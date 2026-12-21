@@ -365,23 +365,41 @@ its names in a case other than lowercase, or whose `+` spelling MB registers
 whole; since 2026-12-21, CANON-WITH-2, before a release carried it, also
 those with a run of parts MB registers whole; and since 2026-12-21,
 CANON-WITH-3, before a release carried it, each of their tracks moved or
-not with only the featured credits below).
-**A move re-derives the primary credit and the composers; the settle keeps
-a featured credit only where it is still named** (since 2026-12-21,
-CANON-WITH-3, `occurrence.settle_featured`): a renamed or merged track
-brings the old track's rows along, and those named the old key — the
-rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
-0.3.14's cut. A featured row stays where the reading of one of the track's
-files names that artist besides the head (`_ArtistReading.featured`, its
-own cut, each part as written, as MB's artists of that name, alias or sort
-name and as the AI canon's verdict on it: "Stiven Rivic" of "Michael &
-Levan & Stiven Rivic", "Years & Years" and never "Years" of "Elton John,
-Years & Years") or where MusicBrainz's
-credit of a slot on the track does (the mint's key,
-`discography.held_slot_keys`); a track the cut of one of whose files'
-tags waits on MusicBrainz (a node fed by slices), or a slot of which the
-node holds no key for, keeps its rows until a later move or re-read reaches
-it.
+not rid of the featured credits below).
+**A move re-derives the primary credit and the composers; the settle takes
+off a featured credit only where today's reading contradicts it on
+MusicBrainz's evidence** (since 2026-12-21, CANON-WITH-3 and CANON-WITH-4,
+`occurrence.settle_featured`): a renamed or merged track brings the old
+track's rows along, and those named the old key — the rehearsal on the
+master's data left "Michael & Levan ; Levan [featured]", 0.3.14's cut. Each
+tag artist of the track's files is cut as the reading cuts it before MB is
+asked (the feat./vs./pres. cut, each segment at its separators); a row the
+tag spells as a span (a piece or a run of pieces, compared by the identity
+fold and the joining word's spellings) is contradicted where that span
+overlaps, without containing it, a part of today's cut MB registers whole —
+the segment whole, else a run `compound_parts` takes (`registered_whole`'s
+one batch; on a node fed by slices as MB's answers bear it out): inside it
+("Levan" of "Michael & Levan & Stiven Rivic", "Years" of "Elton John, Years
+& Years", "The Hurricanes" of "Johnny And The Hurricanes", "Like Mike" of
+"Dimitri Vegas & Like Mike, Diplo & Fatboy Slim feat. …") or across its edge
+("Eli, Sean Doron" of "Jos & Eli, Sean Doron & Jenia"), where MB does not
+register the straddling span whole too (two MB names that disagree on the
+cut are no evidence against either). A row goes where
+every span the track's tags spell it as is contradicted so and MB's credit
+of no slot on the track names it (the mint's key,
+`discography.held_slot_keys`). Every other row stays: one a reading leaves
+undecided ("Terry Hall" of "Sinéad O'Connor & Terry Hall": `name_parts`
+folds no apostrophe, MB writes "O’Connor"), a part read on its own
+("Diplo"), a row no tag spells ("Wisdome" on Earth, Wind & Fire's "Let's
+Groove") — and a part the owner re-tagged away stays, as in 0.3.14, until
+the tag has a featured writer of its own that recomputes from today's tag
+(B-539). Until CANON-WITH-4 a row went for no reading naming it: of the 45
+the third rehearsal's step took off, nothing contradicts 25, right credits
+among them ("Munich Machine" on 8 tracks of "Fenati At Piano With Munich
+Machine, The", "Diplo", "Terry Hall"). A
+track a contradicting part's answer waits for (a node fed by slices), or a
+slot of which the node holds no key for, keeps its rows until a later move
+or re-read reaches it.
 It runs on the tracks a settle's moves left or reached, and on every track
 of the copies a re-read or `compound_case_v1` settles. None is added: **the
 tag writes no featured credit since 2026-12-02** (CANON-SYNC-1 puts a file

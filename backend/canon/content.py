@@ -2874,6 +2874,12 @@ def compound_parts(name: str, registered: dict = None) -> list:
     every separator at once, the lowercase ones before 2026-12-20 too).
     `registered`: registered_whole's answer for these runs among others'
     (a caller cutting many names asks once), else asked here."""
+    return [(p, gids) for _at, p, gids in compound_parts_at(name, registered)]
+
+
+def compound_parts_at(name: str, registered: dict = None) -> list:
+    """compound_parts with each part's place among the separators' cut
+    (_cut): [((i, j), part, gids)], the part being cut pieces i..j-1."""
     spans, runs = _cut(name)
     if registered is None:
         registered = registered_whole(set(runs.values())) if runs else {}
@@ -2881,10 +2887,10 @@ def compound_parts(name: str, registered: dict = None) -> list:
     while i < len(spans):
         j = next((j for j in range(len(spans), i + 1, -1) if runs.get((i, j)) in registered), None)
         if j is None:
-            parts.append((name[spans[i][0]:spans[i][1]], None))
+            parts.append(((i, i + 1), name[spans[i][0]:spans[i][1]], None))
             i += 1
         else:
-            parts.append((runs[(i, j)], registered[runs[(i, j)]]))
+            parts.append(((i, j), runs[(i, j)], registered[runs[(i, j)]]))
             i = j
     return parts
 

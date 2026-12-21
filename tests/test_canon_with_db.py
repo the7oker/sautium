@@ -1151,9 +1151,10 @@ def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
 # "Michael" to "Michael & Levan", and the credits read "Michael & Levan ;
 # Levan [featured] ; Stiven Rivic [featured]": the move rewrote the primary
 # alone, and the old track's other rows — written by a cut before today's
-# reading — came along with its rename. A track's featured row stays where
-# today's reading of one of its files names that artist besides the head, or
-# MusicBrainz's credit of a slot on it does; the tag writes none (since
+# reading — came along with its rename. A track's featured row goes where
+# today's reading of its files contradicts it on MusicBrainz's evidence and
+# MusicBrainz's credit of no slot on it names it (CANON-WITH-4, below: until
+# then every row no reading named went); the tag writes none (since
 # 2026-12-02, B-539), so none is added.
 
 def _credits(cur, title: str) -> tuple:
@@ -1189,12 +1190,12 @@ def _feature(cur, track: str, *names) -> None:
     ("Jos & Eli, Sean Doron & Jenia", ("Jos", "Eli", "Sean Doron", "Jenia"), "Jos & Eli",
      ("Eli, Sean Doron", "Jenia"), ["Jenia"]),
 ))
-def test_a_moved_file_s_track_keeps_the_featured_credits_its_reading_names(node, tag, names, run, old, kept):
+def test_a_moved_file_s_track_loses_the_featured_credits_its_reading_contradicts(node, tag, names, run, old, kept):
     """A file read by its first word while MusicBrainz registered no run of
     its tag, with the credits an older cut wrote: once MusicBrainz registers
     the run, compound_case_v1 moves the file to the run's track, and that
-    track keeps the featured credits today's reading names and no other.
-    Red before: the rename brought every old row along."""
+    track loses the featured credits the tag spells inside the run or across
+    its edge. Red before: the rename brought every old row along."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1211,12 +1212,15 @@ def test_a_moved_file_s_track_keeps_the_featured_credits_its_reading_names(node,
         assert (_start(node)["moved"], _credits(cur, "Song")) == (0, ([run], kept))
 
 
-def test_a_part_names_the_artist_musicbrainz_names_it_by(node):
-    """A featured row the canon renamed to MusicBrainz's name stays where
-    the tag spells the part by an alias of it ("PvD" for Paul van Dyk), as
-    the reading reads a name; a part is never cut again ("Lumen Drift feat.
-    Moth Radio & Kite" names "Moth Radio & Kite" whole: its "Moth Radio" and
-    "Kite" rows, an older cut's, go)."""
+def test_a_row_no_tag_spells_stays_and_a_feat_part_is_cut_at_its_separators(node):
+    """A featured row the canon renamed to MusicBrainz's name ("Paul van
+    Dyk", the tag's "PvD" an alias of it) is no span of the tag: nothing
+    contradicts it, so it stays. A part of the feat. cut is cut at its own
+    separators as the head is: "Lumen Drift feat. Moth Radio & Kite" keeps
+    the "Moth Radio" and "Kite" rows an older cut wrote while MusicBrainz
+    registers no "Moth Radio & Kite", and loses them once it does
+    (CANON-WITH-4; CANON-WITH-3 dropped them on the absence of a reading
+    that named them)."""
     import database
     from canon import occurrence
     with _cur(node) as cur:
@@ -1227,12 +1231,18 @@ def test_a_part_names_the_artist_musicbrainz_names_it_by(node):
         _scan_song("Trance/Aly", "Aly & Fila and PvD", "Song")
         _feature(cur, _track_of(cur, "Song"), "Fila", "Paul van Dyk")
         _scan_song("Trance/Lumen Drift", "Lumen Drift feat. Moth Radio & Kite", "Signal Fires")
-        _feature(cur, _track_of(cur, "Signal Fires"), "Moth Radio & Kite", "Moth Radio", "Kite")
+        signal = _track_of(cur, "Signal Fires")
+        _feature(cur, signal, "Moth Radio & Kite", "Moth Radio", "Kite")
         s.artist(mbid(), "Aly & Fila")
         assert _start(node)["moved"] == 1
         assert _credits(cur, "Song") == (["Aly & Fila"], ["Paul van Dyk"])
         with database.SessionLocal() as db:
-            assert occurrence.settle_featured(db, [_track_of(cur, "Signal Fires")]) == 2
+            assert occurrence.settle_featured(db, [signal]) == 0
+            db.commit()
+        assert _credits(cur, "Signal Fires") == (["Lumen Drift"], ["Kite", "Moth Radio", "Moth Radio & Kite"])
+        s.artist(mbid(), "Moth Radio & Kite")
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [signal]) == 2
             db.commit()
         assert _credits(cur, "Signal Fires") == (["Lumen Drift"], ["Moth Radio & Kite"])
 
@@ -1258,12 +1268,12 @@ def test_a_tag_s_other_parts_are_no_featured_credit(node):
         assert _credits(cur, "Song") == _credits(cur, "Other Song") == (["3 Access & You"], [])
 
 
-def test_a_copy_the_step_asks_and_does_not_move_keeps_the_featured_credits_its_reading_names(node):
+def test_a_copy_the_step_asks_and_does_not_move_loses_the_featured_credits_its_reading_contradicts(node):
     """125469, "Elton John, Years & Years": "Years & Years" is one part (a
     band MusicBrainz registers), so the file stays on Elton John's track and
-    compound_case_v1 moves nothing — and the copy it asks keeps, by the same
-    writer, the featured credits today's reading names: "Years & Years",
-    never "Years". Red before: "Years" stayed."""
+    compound_case_v1 moves nothing — and the copy it asks loses, by the same
+    writer, the featured credits the tag spells inside the band: "Years",
+    never "Years & Years". Red before: "Years" stayed."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1279,13 +1289,12 @@ def test_a_copy_the_step_asks_and_does_not_move_keeps_the_featured_credits_its_r
         assert _credits(cur, "It's a Sin") == (["Elton John"], ["Years & Years"])
 
 
-def test_a_track_two_files_share_keeps_what_either_reading_names(node):
+def test_a_track_two_files_share_keeps_what_no_tag_contradicts(node):
     """A track's credits are the track's: the file the step moves lands on
     the track another copy's file is on ("Michael & Levan feat. Paul
-    Thomas"), and the track keeps the featured credits either file's reading
-    names — Stiven Rivic by the one, Paul Thomas by the other — and drops
-    the moved file's "Levan", which neither names. Red before: "Levan"
-    stayed."""
+    Thomas"), and the track keeps Stiven Rivic and Paul Thomas, whom no tag
+    contradicts, and drops the moved file's "Levan", which both tags spell
+    inside the duo MusicBrainz registers. Red before: "Levan" stayed."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1307,13 +1316,24 @@ def test_a_track_two_files_share_keeps_what_either_reading_names(node):
         assert _credits(cur, "Song") == (["Michael & Levan"], ["Paul Thomas", "Stiven Rivic"])
 
 
-def test_a_featured_credit_musicbrainz_names_stays_though_no_reading_names_it(node, monkeypatch):
+def test_a_featured_credit_musicbrainz_names_stays_whatever_the_tag_says(node, monkeypatch):
     """The rip 0.3.14 read whole ("Jeff Golub With Brian Auger"), with a row
-    an older cut wrote on each of its tracks: compound_case_v1 moves each
-    file to the phantom's track, and the sixth keeps Christopher Cross, whom
-    MusicBrainz's credit of its slot names though the tag does not; Brian
-    Auger stays on every one (the reading and MusicBrainz both name him),
-    the old cut's row goes. Red before: the old row stayed on all eleven."""
+    an older cut wrote on each of its tracks ("Brian"): compound_case_v1
+    moves each file to the phantom's track, which keeps the featured credits
+    it holds — Brian Auger on every one, Christopher Cross on the sixth,
+    whom MusicBrainz's credit of its slot names though the tag does not —
+    and "Brian", which no tag names as a span, so nothing contradicts it
+    (CANON-WITH-4; CANON-WITH-3 dropped it, for no reading named it).
+
+    MusicBrainz's credit of a slot keeps a row a tag contradicts: once
+    MusicBrainz registers a band "Brian Auger & Christopher Cross" (made
+    up) and the fifth and sixth files are re-tagged "Jeff Golub With Brian
+    Auger & Christopher Cross", the tag names both members inside the band;
+    the sixth keeps both (its slot's credit names them), the fifth keeps
+    Brian Auger (its credit names him) and loses an older cut's Christopher
+    Cross."""
+    import database
+    from canon import occurrence
     with _cur(node) as cur:
         _catalogue(Slice(cur.connection.cursor()))
         _artists(cur)
@@ -1325,15 +1345,28 @@ def test_a_featured_credit_musicbrainz_names_stays_though_no_reading_names_it(no
         assert [(n, t) for n, t, _r in _rip(cur)] == _slots(cur, album)
         for n, (title, *_rest) in enumerate(TRACKS, 1):
             assert _credits(cur, title) == (
-                ["Jeff Golub"], ["Brian Auger", "Christopher Cross"] if n == WITH_CROSS else ["Brian Auger"])
+                ["Jeff Golub"], ["Brian", "Brian Auger", "Christopher Cross"] if n == WITH_CROSS
+                else ["Brian", "Brian Auger"])
+        fifth, sixth = (TRACKS[n - 1][0] for n in (WITH_CROSS - 1, WITH_CROSS))
+        _feature(cur, _track_of(cur, fifth), "Christopher Cross")
+        Slice(cur.connection.cursor()).artist(mbid(), "Brian Auger & Christopher Cross")
+        cur.execute("UPDATE media_files SET raw_artist = %s WHERE track_number IN (%s, %s)",
+                    (f"{TAG} & Christopher Cross", WITH_CROSS - 1, WITH_CROSS))
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [_track_of(cur, fifth), _track_of(cur, sixth)]) == 1
+            db.commit()
+        assert _credits(cur, fifth) == (["Jeff Golub"], ["Brian", "Brian Auger"])
+        assert _credits(cur, sixth) == (["Jeff Golub"], ["Brian", "Brian Auger", "Christopher Cross"])
 
 
-def test_a_file_re_read_under_a_tag_that_drops_a_part_drops_its_credit(node):
+def test_a_file_re_read_under_a_tag_that_drops_a_part_keeps_its_credit(node):
     """The owner re-tags "Michael & Levan & Stiven Rivic" as "Michael &
-    Levan": the re-read keeps the file's track (its artist read alike) and
-    the track drops Stiven Rivic, whom no tag names now (rehome_file_track
-    carries a track's rows along; the re-read's settle keeps what is
-    named)."""
+    Levan": the re-read keeps the file's track (its artist read alike), and
+    its settle takes off the older cut's "Levan", whom the tag names inside
+    the duo MusicBrainz registers whole, and keeps Stiven Rivic, whom the
+    tag no longer names: nothing contradicts the row, so it stays, as in
+    0.3.14, until the tag has a featured writer of its own (B-539;
+    CANON-WITH-3 dropped it, CANON-WITH-4 keeps it)."""
     import database
     import scanner
     from config import settings
@@ -1345,8 +1378,8 @@ def test_a_file_re_read_under_a_tag_that_drops_a_part_drops_its_credit(node):
         _scan_song("Trance/Michael & Levan", "Michael & Levan & Stiven Rivic", "Song")
         track = str(track_uuid("Song", "Michael & Levan"))
         assert _track_of(cur, "Song") == track
-        _feature(cur, track, "Stiven Rivic")
-        assert _credits(cur, "Song") == (["Michael & Levan"], ["Stiven Rivic"])
+        _feature(cur, track, "Levan", "Stiven Rivic")
+        assert _credits(cur, "Song") == (["Michael & Levan"], ["Levan", "Stiven Rivic"])
         root = f"{settings.music_library_path}/Trance/Michael & Levan"
         md = {"file_path": f"{root}/01. Song.flac", "title": "Song", "artist": "Michael & Levan",
               "album_artist": None, "album": "Michael & Levan", "track_number": 1, "disc_number": 1,
@@ -1358,14 +1391,14 @@ def test_a_file_re_read_under_a_tag_that_drops_a_part_drops_its_credit(node):
                                 {md["file_path"]: ("Michael & Levan", "Michael & Levan & Stiven Rivic", None, None)},
                                 {"errors": 0}, {}, set())
         assert _track_of(cur, "Song") == track
-        assert _credits(cur, "Song") == (["Michael & Levan"], [])
+        assert _credits(cur, "Song") == (["Michael & Levan"], ["Stiven Rivic"])
 
 
 def test_a_track_whose_slot_this_node_holds_no_key_for_keeps_its_featured_credits(node):
     """A slot on the moved track whose release this node does not hold (a
     dump reloaded since the mint): MusicBrainz's word on its credit is not
-    here, so the track keeps every featured row — a row goes only where the
-    reading and MusicBrainz have both spoken."""
+    here, so the track keeps every featured row — the credit may name the
+    "Levan" the tag contradicts, and a row goes only where it does not."""
     import uuid
     from uuid_utils import artist_uuid
     with _cur(node) as cur:
@@ -1384,3 +1417,152 @@ def test_a_track_whose_slot_this_node_holds_no_key_for_keeps_its_featured_credit
         s.artist(mbid(), "Michael & Levan")
         assert _start(node)["moved"] == 1
         assert _credits(cur, "Song") == (["Michael & Levan"], ["Levan", "Stiven Rivic"])
+
+
+# -- a featured row goes only where MusicBrainz contradicts its cut (CANON-WITH-4)
+#
+# The third release rehearsal on a copy of the master's data (2026-12-21):
+# settle_featured removed 45 featured rows, 34 of them for the ABSENCE of a
+# reading that named them — and today's reading is often undecided: it keeps
+# "Peter Gabriel & Sinéad O'Connor" whole (name_parts folds no apostrophe,
+# MusicBrainz writes "O’Connor"), a duo one of whose names MusicBrainz does
+# not know, a head the feat. cut leaves whole. A step deletes an
+# owner-visible row only on positive evidence that it is wrong: a featured
+# row goes only where a tag of its track names it as a span that overlaps a
+# part MusicBrainz registers whole without containing it — inside the part
+# ("Levan" of "Michael & Levan"), or across its edge ("Eli, Sean Doron" of
+# "Jos & Eli, Sean Doron & Jenia").
+
+@pytest.mark.parametrize("tag, mb, rows, kept", (
+    # 1 track each: MusicBrainz spells her "Sinéad O’Connor"
+    ("Peter Gabriel & Sinéad O'Connor", ("Peter Gabriel", "Sinéad O\u2019Connor"),
+     ("Sinéad O\u2019Connor",), ["Sinéad O\u2019Connor"]),
+    ("Sinéad O'Connor & Terry Hall", ("Sinéad O\u2019Connor", "Terry Hall"), ("Terry Hall",), ["Terry Hall"]),
+    # Eparrei: the head of the feat. cut is cut at its own separators;
+    # "Like Mike" is a fragment of the duo MusicBrainz registers
+    ("Dimitri Vegas & Like Mike, Diplo & Fatboy Slim feat. Bonde Do Role & Pin",
+     ("Dimitri Vegas", "Like Mike", "Dimitri Vegas & Like Mike", "Diplo", "Fatboy Slim"),
+     ("Like Mike", "Diplo", "Fatboy Slim", "Bonde Do Role & Pin"), ["Bonde Do Role & Pin", "Diplo", "Fatboy Slim"]),
+    # 8 tracks: "Fenati At Piano" is no MusicBrainz artist; "The" stays as well
+    ("Fenati At Piano With  Munich Machine, The", ("Munich Machine", "The"),
+     ("Munich Machine", "The"), ["Munich Machine", "The"]),
+    # duos MusicBrainz registers whole: a member's own credit goes
+    ("Kobana & Yane3dots", ("Kobana & Yane3dots", "Kobana", "Yane3dots"), ("Yane3dots",), []),
+    ("Napalm & D-Phrag", ("Napalm & D-Phrag", "Napalm", "D-Phrag"), ("D-Phrag",), []),
+    # 6 tracks: the band, by its joining word in another spelling
+    ("Johnny And The Hurricanes", ("Johnny and the Hurricanes", "The Hurricanes"), ("The Hurricanes",), []),
+    # duos read whole only because one name is unknown to MusicBrainz
+    ("John Noir & Archie Belov", ("Archie Belov",), ("Archie Belov",), ["Archie Belov"]),
+    ("Amber Long & Robert Mason Deck", ("Amber Long",), ("Robert Mason Deck",), ["Robert Mason Deck"]),
+    ("Vkira & Art In Motion", ("Art In Motion",), ("Art In Motion",), ["Art In Motion"]),
+    ("Valentine Morgen & Rembrand", ("Rembrand",), ("Rembrand",), ["Rembrand"]),
+    # "Let's Groove": a row no tag spells
+    ("Earth, Wind & Fire", ("Earth, Wind & Fire", "Wisdome"), ("Wisdome",), ["Wisdome"]),
+    # the rehearsal's right removals
+    ("Michael & Levan & Stiven Rivic", ("Michael", "Levan", "Stiven Rivic", "Michael & Levan"),
+     ("Levan", "Stiven Rivic"), ["Stiven Rivic"]),
+    ("Aly & Fila and Paul Thomas", ("Aly", "Fila", "Paul Thomas", "Aly & Fila"),
+     ("Fila", "Paul Thomas"), ["Paul Thomas"]),
+    ("Jos & Eli, Sean Doron & Jenia", ("Jos", "Eli", "Sean Doron", "Jenia", "Jos & Eli"),
+     ("Eli, Sean Doron", "Jenia"), ["Jenia"]),
+    ("Elton John, Years & Years", ("Elton John", "Years", "Years & Years"),
+     ("Years", "Years & Years"), ["Years & Years"]),
+    # made up: two names MusicBrainz registers disagree on the cut — the
+    # head's run is taken, and the other is no evidence against it
+    ("Anna & Ben & Cleo", ("Anna", "Ben", "Cleo", "Anna & Ben", "Ben & Cleo"),
+     ("Ben", "Ben & Cleo"), ["Ben & Cleo"]),
+))
+def test_a_featured_row_goes_only_where_musicbrainz_contradicts_its_cut(node, tag, mb, rows, kept):
+    """The rehearsal's shapes, each a track with the featured rows an older
+    cut wrote: a row stays unless the tag names it as a span that overlaps a
+    part MusicBrainz registers whole without containing it ("Ben & Cleo",
+    which MusicBrainz registers too, is no span it contradicts). Red before, for
+    the rows kept here a reading left undecided: Sinéad O’Connor, Terry
+    Hall, Diplo, Fatboy Slim, Munich Machine, The, the four duos' second
+    names, Wisdome."""
+    import database
+    from canon import occurrence
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in mb:
+            s.artist(mbid(), name)
+        _scan_song("Shapes/Song", tag, "Song")
+        track = _track_of(cur, "Song")
+        _feature(cur, track, *rows)
+        with database.SessionLocal() as db:
+            gone = occurrence.settle_featured(db, [track])
+            db.commit()
+        assert sorted(_credits(cur, "Song")[1]) == sorted(kept)
+        assert gone == len(rows) - len(kept)
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [track]) == 0
+
+
+def test_a_row_goes_where_every_tag_that_spells_it_contradicts_it(node):
+    """A track's credits are the track's: a row one file's tag spells inside
+    a part MusicBrainz registers whole stays where another file's tag on the
+    track spells it as a part of its own ("Levan" of "Michael & Levan &
+    Stiven Rivic" and of "Michael & Levan feat. Levan"), and goes once no
+    tag does."""
+    import database
+    from canon import occurrence
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Michael", "Levan", "Stiven Rivic", "Michael & Levan"):
+            s.artist(mbid(), name)
+        _scan_song("Trance/Michael & Levan", "Michael & Levan & Stiven Rivic", "Song")
+        _scan_song("Trance/Michael & Levan feat. Levan", "Michael & Levan feat. Levan", "Song")
+        track = str(track_uuid("Song", "Michael & Levan"))
+        cur.execute("SELECT DISTINCT track_id::text AS t FROM media_files")
+        assert [r["t"] for r in cur.fetchall()] == [track]
+        _feature(cur, track, "Levan")
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [track]) == 0
+            db.commit()
+        assert _credits(cur, "Song")[1] == ["Levan"]
+        cur.execute("UPDATE media_files SET raw_artist = 'Michael & Levan' "
+                    "WHERE raw_artist = 'Michael & Levan feat. Levan'")
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [track]) == 1
+            db.commit()
+        assert _credits(cur, "Song")[1] == []
+
+
+@pytest.mark.parametrize("answer", ("the duo", "another artist"))
+def test_a_slice_node_contradicts_a_cut_only_as_musicbrainz_answers_it(node, monkeypatch, answer):
+    """On a node fed by slices, a part the slice registers whole contradicts
+    a featured row only as MusicBrainz's answer bears the part out
+    (confirm.part_premise, as the reading's cut confirms one): the track
+    keeps its rows while the answer is not here, and where MusicBrainz names
+    the MBID otherwise."""
+    import database
+    import mb_answers
+    from canon import occurrence
+    from desktop.p2p import mb_asks
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        gids = {name: mbid() for name in ("Michael", "Levan", "Stiven Rivic", "Michael & Levan")}
+        for name, gid in gids.items():
+            s.artist(gid, name)
+        _scan_song("Trance/Michael & Levan", "Michael & Levan & Stiven Rivic", "Song")
+        _feature(cur, _track_of(cur, "Song"), "Levan", "Stiven Rivic")
+        cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+        monkeypatch.setattr(mb_answers, "_wakers", {})
+        mb = FakeMusicBrainz().install(monkeypatch)
+        for name, gid in gids.items():
+            mb.artist(gid, "Michael" if answer == "another artist" and name == "Michael & Levan" else name)
+
+        def settle():
+            with database.SessionLocal() as db:
+                occurrence.settle_copies(db, complete=True, recredit=True)
+                db.commit()
+
+        settle()
+        assert _credits(cur, "Song")[1] == ["Levan", "Stiven Rivic"]
+        assert drain()
+        for _ in range(6):
+            settle()
+            if not drain():
+                break
+        assert _credits(cur, "Song")[1] == (["Stiven Rivic"] if answer == "the duo" else ["Levan", "Stiven Rivic"])
