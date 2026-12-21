@@ -11,42 +11,42 @@
   "requirements-ml.txt",
   "requirements.txt"
  ],
- "runtime": "f4ace46c878252900c84c564c33c08f996726df8769142dff5df1211bf8688bf",
+ "runtime": "fddf8529ccde66512ab702d46fe873759bf1da6dd27a8663b81cb4f5807ad19b",
  "registries": [
   "ghcr.io/the7oker/sautium-node"
  ],
  "images": {
   "m0-a0-s0": {
-   "digest": "sha256:0093af05b218600406b15ae9d981861492a6baf92353d2443230fad79bc8a4e9",
+   "digest": "sha256:e9950c7411867298ade8ee95651b401cbec8f9065c82704bf2d6c15763c1404a",
    "bytes": {
-    "amd64": 508830414,
-    "arm64": 491147830
+    "amd64": 349059754,
+    "arm64": 344536628
    },
-   "sources": "sha256:5a42acaa568c00e6d77467041afd449c182f392ac10532090727145d34ee3705"
+   "sources": "sha256:263be49cbc75452f43db8502b69f0bfb95ba631fd15a099928d20306a46f8017"
   },
   "m0-a1-s0": {
-   "digest": "sha256:694ab09c808712943b12a33d83cf5f7f44274fc4403d30394f718dcd58f95170",
+   "digest": "sha256:abc66db02578a853704af14789a714fb08c34038abd37103a97fb82c1fea0918",
    "bytes": {
-    "amd64": 713299635,
-    "arm64": 700347860
+    "amd64": 553528905,
+    "arm64": 553736641
    },
-   "sources": "sha256:5423c1f798999646b4fc63f87c6938e51ff7217a4bfcec9bea4a350021e0289e"
+   "sources": "sha256:de7f1121870654c6b81a600cf4cb3aea64f1301c3288102f2c6571adf2c4c1eb"
   },
   "m1-a0-s1": {
-   "digest": "sha256:d0e614c27dc4a41c8f731c0d0a54dfed521f55ab4bb2c0f20976a8b0a8738b72",
+   "digest": "sha256:169506a2cc40d11e2f7d4e6101d1ded3da3fe46092d0b577aa1c3a24e2967abd",
    "bytes": {
-    "amd64": 1037099904,
-    "arm64": 948544067
+    "amd64": 878049750,
+    "arm64": 802216868
    },
-   "sources": "sha256:62f2c051ebfd18f5494f4f2ff631db537f0c0232dbcc73572fd52a2894eba1ed"
+   "sources": "sha256:9481e7b822cf2ce885062c83ff0a1f4e1315f95ee7f03b292631e9f8be222d99"
   },
   "m1-a1-s1": {
-   "digest": "sha256:cdfdab3f606850a0cdf41c3ac6654a990bd2816cc67fbdae74d9d505842643fb",
+   "digest": "sha256:a028172159338edf7796e1b21933d0bfdb4113a247affd6844bbdf940a51343e",
    "bytes": {
-    "amd64": 1241569127,
-    "arm64": 1157744100
+    "amd64": 1082518891,
+    "arm64": 1011416885
    },
-   "sources": "sha256:cdf86ca73373c5b979c4327c58c64892b3fff0f6961929eb2f0e92690c94ec1a"
+   "sources": "sha256:b2174082fba0141241b7c416bb5c005d933044e5dcb6b956a295e4f2338654d2"
   }
  }
 }
