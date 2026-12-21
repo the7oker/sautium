@@ -7,8 +7,7 @@ fact and its time — the scan whether its walk found an audio file.
   at the one writer of the library's folders (the launcher's host-signed
   Add, the Web UI's on a node that picks under roots, a setup node's .env
   folder at the start); the first scan round that walked a folder and was
-  not cancelled; the first listen at its start, on the tracker's writer —
-  an excerpt never.
+  not cancelled; the first listen at its start, on the tracker's writer.
 - "Once" is first_run_milestones' PRIMARY KEY: a second folder, scan or
   listen, and the same after a restart, say nothing; with diagnostics off
   the step is kept and never said, then or later.
@@ -193,12 +192,12 @@ def test_a_round_that_walked_no_folder_of_the_library_is_no_first_scan(node, lib
 
 # -- the first listen -------------------------------------------------------------------------
 
-def _item(cur, excerpt=False) -> QueueItem:
+def _item(cur) -> QueueItem:
     tid = str(uuid.uuid4())
     cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'A Title')", (tid,))
     return QueueItem(track_id=tid, media_file_id=None, source={"kind": "proxy", "token": "tok" + tid},
                      title="A Title", artist="An Artist", duration_seconds=200.0,
-                     preview=True, provider="youtube", excerpt=excerpt)
+                     preview=True, provider="youtube")
 
 
 def _play(item, positions=(0.0, 1.0)) -> None:
@@ -207,8 +206,7 @@ def _play(item, positions=(0.0, 1.0)) -> None:
     assert tracker.written(10)
 
 
-def test_the_first_listen_is_said_at_its_start_once_and_an_excerpt_never(node):
-    _play(_item(node, excerpt=True))
+def test_the_first_listen_is_said_at_its_start_once(node):
     assert _steps(node) == []
 
     _play(_item(node))                                   # still playing: a quit now writes no listen

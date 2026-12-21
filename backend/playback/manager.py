@@ -984,9 +984,13 @@ class PlaybackManager:
                 event = {"all": False}
             if event is None:
                 return
-            head = run["failed"].get(id(items[0])) if items else code
+            # the head's reason — `heard` only when every slot said is one,
+            # else the first other reason (the page says a spent listen as
+            # nothing wrong)
+            told = [run["failed"][id(it)] for it in (failed if event["all"] else firsts)] or [code]
+            reason = next((r for r in told if r != "heard"), "heard")
             self._stream_event = {"id": new_id(), "kind": "not_streamable",
-                                  "album": run["album"], "reason": head or code, **event}
+                                  "album": run["album"], "reason": reason, **event}
         self._push_status(dict(self._latest_status))
 
     def _play_started(self, items: list, start: QueueItem) -> None:
@@ -1267,11 +1271,10 @@ class PlaybackManager:
 
     def _ask_lyrics(self, item: QueueItem) -> None:
         """The track that plays has its lyrics asked of LRCLIB (lrclib.ask,
-        the lazy rule of LYRICS-2): once per track, off this thread. An
-        excerpt is nothing (CLAUDE.md), and a stream with no copy here is
-        asked only where the deployment lets a stream be enriched
-        (STREAMING_PREVIEW_ANALYZE)."""
-        if item.track_id == self._lyrics_key or item.excerpt:
+        the lazy rule of LYRICS-2): once per track, off this thread. A stream
+        with no copy here is asked only where the deployment lets a stream be
+        enriched (STREAMING_PREVIEW_ANALYZE)."""
+        if item.track_id == self._lyrics_key:
             return
         if item.media_file_id is None and not settings.streaming_preview_analyze:
             return
@@ -1433,7 +1436,6 @@ class PlaybackManager:
             "radio_mode": self.radio_mode,
             "preview": preview,
             "provider": item.provider if preview else None,
-            "excerpt": bool(item.excerpt) if preview else False,
             "preview_track_id": item.track_id if preview else None,
             "output": self.output_info,
             # Stale-tab detection: tabs compare this against the build they
@@ -2129,7 +2131,6 @@ class PlaybackManager:
             "preview": bool(first.stream_token),
             "album_id": first.album_id,
             "provider": first.provider if first.stream_token else None,
-            "excerpt": bool(first.excerpt) if first.stream_token else False,
             # as a playing stream's status names it: the track Now Playing draws (B-478)
             "preview_track_id": first.track_id if first.stream_token else None,
             "output": self.output_info,
@@ -2549,8 +2550,7 @@ class PlaybackManager:
                 kept = [it for it in self.queue.snapshot()
                         if it.source.get("kind") in ("file", "track", "hqp")]
                 items = [{**asdict(it), "play": None,
-                          **({"provider": None, "excerpt": False}
-                             if it.source.get("kind") == "track" else {})}
+                          **({"provider": None} if it.source.get("kind") == "track" else {})}
                          for it in kept]
                 stored = {"items": items}
                 heard = tracker.heard_to_keep()

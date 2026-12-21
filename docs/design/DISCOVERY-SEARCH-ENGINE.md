@@ -277,7 +277,7 @@ all→both), not just a WHERE filter. Any path through `owned_files` is owned-on
 so a file-level tool (quality) is physically inapplicable to phantoms. It came back
 on 2026-11-17 as a track-level gate over the track's own copies, not a
 two-source tool: a stream's tier is the serving provider's, decided at play time
-(the demo channel, a lossless provider, the 30 s excerpt), and the database holds
+(the demo channel, a lossless provider), and the database holds
 none per track, so a phantom passes no quality gate.
 
 **`corpus='all'` branches only at the `owned_files` boundary, not the whole query.**

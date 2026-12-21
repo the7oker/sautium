@@ -679,8 +679,8 @@ def test_the_start_step_wakes_the_owned_artists_of_albums_holding_musicbrainz_s_
 @pytest.mark.parametrize("new_played", (None, "2026-05-01"))
 def test_a_fold_keeps_the_demo_channel_s_one_full_play(node, new_played):
     """The phantom track's full demo stream was spent; the copy's track it
-    folds into keeps it — the earlier of two — and the channel streams it
-    as an excerpt from then on. Before, the cascade took the row with the
+    folds into keeps it — the earlier of two — and the channel does not
+    stream it again. Before, the cascade took the row with the
     old track: the survivor had a second full stream open."""
     import database
     from canon.identity import _update_track_uuid

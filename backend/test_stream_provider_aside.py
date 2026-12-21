@@ -54,7 +54,7 @@ def registry(monkeypatch):
     woke = []
     monkeypatch.setattr(base, "_aside_listeners", [woke.append])
     reg = ProviderRegistry()
-    for prov in (_Plain("demo", demo_limited=True), _Plain("clip", excerpt=True),
+    for prov in (_Plain("demo", demo_limited=True), _Plain("other"),
                  _Stateful("lossless-x", lossless=True), _Plain("lossless-a", lossless=True)):
         reg.register(prov)
     monkeypatch.setattr(service, "_registry", reg)
@@ -67,9 +67,9 @@ def _order():
 
 def test_the_ranking_is_unchanged_for_providers_without_the_state(registry):
     reg, _ = registry
-    assert _order() == ["lossless-a", "lossless-x", "demo", "clip"]
+    assert _order() == ["lossless-a", "lossless-x", "demo", "other"]
     assert service.providers_aside() == []
-    for pid in ("demo", "clip", "lossless-a"):
+    for pid in ("demo", "other", "lossless-a"):
         plain = reg.get(pid)
         assert plain.stepped_aside() is None and plain.check_again() is None
 
@@ -78,7 +78,7 @@ def test_a_provider_that_stepped_aside_is_registered_and_not_offered(registry):
     reg, _ = registry
     prov = reg.get("lossless-x")
     prov.aside = ASIDE
-    assert _order() == ["lossless-a", "demo", "clip"]
+    assert _order() == ["lossless-a", "demo", "other"]
     assert service.providers_aside() == [(prov, ASIDE)]
     other = reg.get("lossless-a")
     other.stepped_aside = lambda: ASIDE
@@ -87,7 +87,7 @@ def test_a_provider_that_stepped_aside_is_registered_and_not_offered(registry):
     assert service.get_provider("lossless-x") is prov          # provenance, names, Check again
     assert prov in reg.enabled()
     prov.aside = None
-    assert _order() == ["lossless-a", "lossless-x", "demo", "clip"]
+    assert _order() == ["lossless-a", "lossless-x", "demo", "other"]
     assert service.providers_aside() == []
 
 
@@ -95,7 +95,7 @@ def test_the_only_lossless_provider_aside_leaves_the_next_one_first(registry):
     reg, _ = registry
     reg.get("lossless-x").aside = ASIDE
     reg._by_id.pop("lossless-a")
-    assert _order() == ["demo", "clip"]
+    assert _order() == ["demo", "other"]
     assert service.get_provider().manifest.id == "demo"
 
 
@@ -240,3 +240,13 @@ def test_only_a_provider_built_for_a_newer_contract_is_warned_about(caplog):
         reg.register(_Plain("newer", contract_version=CONTRACT_VERSION + 1))
     assert [r.getMessage() for r in caplog.records] == [
         f"provider newer built for contract v{CONTRACT_VERSION + 1}, host is v{CONTRACT_VERSION}"]
+
+
+def test_a_provider_that_serves_excerpts_is_not_registered():
+    """The host serves no excerpt (contract 4): a track streams in full or
+    not at all, so a manifest that says `excerpt` is refused at the door —
+    the loader logs it and the node goes on without it."""
+    reg = ProviderRegistry()
+    with pytest.raises(ValueError, match="excerpts"):
+        reg.register(_Plain("clip", excerpt=True))
+    assert reg.enabled() == []

@@ -1433,8 +1433,8 @@ CREATE TABLE IF NOT EXISTS media_files (
 -- ============================================================
 
 -- Registered stream providers: the persisted snapshot of every provider
--- manifest the backend has loaded (the core YouTube and excerpt providers and
--- any bring-your-own plugin), upserted at every start. analysis_sources rows
+-- manifest the backend has loaded (the core YouTube provider and any
+-- bring-your-own plugin), upserted at every start. analysis_sources rows
 -- reference it, so an analysis outlives its plugin with the provider's name
 -- and tier intact, and a provider core has never heard of needs no schema
 -- change — the enum this replaced (2026-09-18) hardcoded a closed module's
@@ -1445,7 +1445,6 @@ CREATE TABLE IF NOT EXISTS stream_providers (
     id            VARCHAR(32) PRIMARY KEY,     -- ProviderManifest.id
     name          TEXT NOT NULL,               -- ProviderManifest.name (UI)
     lossless      BOOLEAN NOT NULL,
-    excerpt       BOOLEAN NOT NULL DEFAULT false,
     demo_limited  BOOLEAN NOT NULL DEFAULT false,
     version       TEXT,
     registered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -2634,8 +2633,9 @@ CREATE TABLE IF NOT EXISTS track_rewrites (
 );
 
 -- The demo channel (YouTube) streams a track in full at most ONCE: the row is
--- written the moment a listen passes 90 %, and from then on the track streams
--- only as a 30 s excerpt. One row per track; on a life-data merge the earliest
+-- written the moment a listen passes 90 %, and from then on the track does
+-- not stream from it again (no excerpt stands in since 2026-12-21,
+-- PREVIEW-OUT-1). One row per track; on a life-data merge the earliest
 -- listen wins. provider is VARCHAR, not an enum — provider ids are plugin ids.
 CREATE TABLE IF NOT EXISTS demo_plays (
     track_id UUID PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,

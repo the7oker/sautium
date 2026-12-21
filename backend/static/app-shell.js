@@ -98,16 +98,21 @@
   const STREAM_REASONS = {
     region: 'not available in this region',
     no_match: 'no recording of this length',
-    no_clip: 'no 30-second clip',
     not_found: 'no streaming source has it',
     nowhere: 'no streaming source has it',
-    excerpt_only: 'only a 30-second excerpt streams here',
+    heard: 'heard in full — it streams once',
     unknown: "couldn't be fetched",
     off: 'streaming is off on this node',
     not_here: 'its file is not here now',
   };
   function streamReason(code) {
     return STREAM_REASONS[code] || STREAM_REASONS.unknown;
+  }
+  // A row whose track does not stream here, in a line: a track whose one
+  // full listen is spent says so as its own sentence, never as a failure
+  function unstreamedLine(code) {
+    return code === 'heard' ? 'Heard in full — it streams once'
+      : `Doesn't stream here — ${streamReason(code)}`;
   }
   function streamLine(st) {
     if (!st) return '';
@@ -122,7 +127,7 @@
     if (st.state === 'failed' && st.reason === 'not_here') {
       return st.why ? notHereWords(st.why).title : 'Its file is not here now';
     }
-    if (st.state === 'failed') return `Doesn't stream here — ${streamReason(st.reason)}`;
+    if (st.state === 'failed') return unstreamedLine(st.reason);
     return '';
   }
   // The owner's own music with no file that opens here now — its disk out
@@ -133,20 +138,20 @@
   const NOT_HERE = {
     disk: {
       title: 'On a disk that is not connected',
-      streams: 'Playing it now streams it: each track once in full, then 30-second excerpts — until the disk is back.',
+      streams: 'Playing it now streams it: each track once in full — until the disk is back.',
       waits: 'It cannot play until the disk is connected.',
       part: 'Some tracks are on a disk that is not connected',
-      partStreams: 'Playing them now streams them: each track once in full, then 30-second excerpts — until the disk is back.',
+      partStreams: 'Playing them now streams them: each track once in full — until the disk is back.',
       partWaits: 'They cannot play until the disk is connected.',
       button: 'Its disk is not connected',
       mark: 'not connected',
     },
     away: {
       title: 'Your copy is away',
-      streams: 'Playing it now streams it: each track once in full, then 30-second excerpts — until its files are back.',
+      streams: 'Playing it now streams it: each track once in full — until its files are back.',
       waits: 'It cannot play until its files are back.',
       part: 'Your copy of some tracks is away',
-      partStreams: 'Playing them now streams them: each track once in full, then 30-second excerpts — until their files are back.',
+      partStreams: 'Playing them now streams them: each track once in full — until their files are back.',
       partWaits: 'They cannot play until their files are back.',
       button: 'Your copy is away',
       mark: 'away',
@@ -199,7 +204,7 @@
                 ${lines}
                 <div class="track-buffering" hidden></div>
               </div>
-              <span class="track-dur" data-dur="${escapeHtml(fmtDuration(t.duration))}"><span class="track-excerpt" hidden>30s</span><span class="track-dur-num">${fmtDuration(t.duration)}</span></span>
+              <span class="track-dur" data-dur="${escapeHtml(fmtDuration(t.duration))}"><span class="track-dur-num">${fmtDuration(t.duration)}</span></span>
               <span class="track-add" aria-label="Add to queue">${SVG_PLUS}</span>
             </div>
           `;
@@ -321,23 +326,11 @@
   // the node knows and says "no art" for the rest. encodeURIComponent leaves
   // ' ( ) as they are, and these URLs land in quoted inline handlers
   // (artistAvatarInner) and the mini-player's unquoted CSS url().
-  // Deezer's catalog art is the one exception (B-328): its terms forbid the
-  // node any copy, so the browser loads it from Deezer's CDN itself, under
-  // the CDN's current name — the one image host the page's policy names
-  // (csp.py; an older phantom carries the CDN's older name) — with nothing
-  // of the URL but its MD5 and size, so nothing in it can end an attribute
-  // or a url(). It sends no referrer (the page names none), and where it
-  // does not load the cover falls back as one that 404s — but for an image
-  // the CDN no longer has, which it redirects to its own blank placeholder:
-  // that loads, and no fallback can see it.
   const CAA_FRONT = /^https:\/\/coverartarchive\.org\/release-group\/([0-9a-f-]{36})\/front-500$/;
-  const DEEZER_COVER = /^https:\/\/(?:cdn-images|e-cdns-images)\.dzcdn\.net\/images\/cover\/([0-9a-f]{32}\/[0-9]{2,4}x[0-9]{2,4}-[0-9]{6}-[0-9]{1,3}-[0-9]-[0-9]\.jpg)$/;
   function artSrc(url) {
     if (!url) return '';
     const m = CAA_FRONT.exec(url);
     if (m) return '/api/covers/caa/' + m[1];
-    const dz = DEEZER_COVER.exec(url);
-    if (dz) return 'https://cdn-images.dzcdn.net/images/cover/' + dz[1];
     return '/api/covers/art?url=' + encodeURIComponent(url)
       .replace(/['()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   }
@@ -1551,7 +1544,6 @@
       this.albumText = document.getElementById('npAlbumText');
       this.year = document.getElementById('npYearText');
       this.qBadge = document.getElementById('npQBadge');
-      this.excerptBadge = document.getElementById('npExcerptBadge');
       this.keyPill = document.getElementById('npKeyPill');
       this.bpm = document.getElementById('npBpm');
       this.bpmNum = document.getElementById('npBpmNum');
@@ -1841,12 +1833,7 @@
     onStatus(data) {
       if (!data) return;
 
-      // [30s] rides the status, not the detail fetch: the stream's excerpt
-      // flag is a fact about the buffer playing NOW (a spent demo listen turns
-      // a replay into an excerpt), and the quality badge beside it stays the
-      // provider's tier from the detail.
-      if (this.excerptBadge) this.excerptBadge.hidden = !data.excerpt;
-      // Nothing else of the status is said here: this screen shows the
+      // Nothing of the status is said here: this screen shows the
       // player alone — the track, its badges, the bar, the controls. What
       // happened to the output, a failed play's Why?, a build it waits for
       // are toasts (the block "The output's words"; § Notices in CLAUDE.md)
@@ -7057,7 +7044,7 @@
                 ${psub ? `<div class="track-sub">${escapeHtml(psub)}</div>` : ''}
                 <div class="track-buffering" hidden></div>
               </div>
-              <span class="track-dur"><span class="track-excerpt" hidden>30s</span><span class="track-dur-num">${fmtDuration(t.duration)}</span></span>
+              <span class="track-dur"><span class="track-dur-num">${fmtDuration(t.duration)}</span></span>
               <span class="track-add" aria-label="Add to queue">${SVG_PLUS}</span>
             </div>
           `);
@@ -7247,15 +7234,14 @@
       updatePlayingHighlight();
 
       if (streamsOut) {
-        // The rows that stream: dimmed where no source has the track, [30s]
-        // where it plays as an excerpt — the phantom rows' own readings. The
+        // The rows that stream: dimmed where no source has the track or its
+        // one full listen is spent — the phantom rows' own readings. The
         // quality badge stays his copy's.
         fetch('/api/player/phantom-availability/' + encodeURIComponent(albumId))
           .then(r => r.ok ? r.json() : null)
           .then(body => {
             if (body && screen.isConnected) {
               applyPhantomMissing(screen, body.unavailable);
-              applyPhantomExcerpts(screen, body.excerpt);
             }
           })
           .catch(err => console.warn('what streams of the album could not be read', err));
@@ -7274,7 +7260,6 @@
               applyNotStreamable(screen, body.not_streamable);
               updateStreamQualityBadge(screen, body.quality);
               applyPhantomDurations(screen, body.durations, d);
-              applyPhantomExcerpts(screen, body.excerpt);
             }
           })
           .catch(() => {});
@@ -7790,7 +7775,6 @@
     try { body = resp ? await resp.json() : null; } catch (_) {}
     if (!resp || !resp.ok) { await reportPlaybackResult(resp, body); return; }
     applyPhantomMissing(screen, body && body.missing);
-    applyPhantomExcerpts(screen, body && body.excerpt);
   }
 
   // The bar's "▶ From here", before "Add to:" — on the album page's rows
@@ -8048,10 +8032,12 @@
     streamEventsMet.add(ev.id);
     const album = ev.album ? `“${escapeHtml(ev.album)}”` : 'This album';
     const why = escapeHtml(streamReason(ev.reason));
+    // A listen spent is nothing wrong: said, not raised as an error
+    const kind = ev.reason === 'heard' ? 'info' : 'error';
     notices.toast(ev.all
-      ? { kind: 'error', key: 'player.not_streamable', title: `Nothing on ${album} streams here`,
+      ? { kind, key: 'player.not_streamable', title: `Nothing on ${album} streams here`,
           text: `${why}.` }
-      : { kind: 'error', key: 'player.not_streamable', title: `${album} doesn't stream here`,
+      : { kind, key: 'player.not_streamable', title: `${album} doesn't stream here`,
           text: `${why}. Playing from the first track that does.` });
   }
   document.addEventListener('np-update', (e) => onStreamEvent(e.detail));
@@ -8351,6 +8337,13 @@
       // A new queue made while its output did not answer (503
       // `output_down`): the status says it, on every page (`waiting`)
       if (detail.reason === 'output_down') return false;
+      // A play none of whose tracks streams again, each one's full listen
+      // spent (404 `heard`): nothing is wrong, the person is told so
+      if (detail.reason === 'heard') {
+        notices.toast({ kind: 'info', key: 'player.heard', title: 'Heard in full',
+                        text: escapeProfileHtml(msg) });
+        return false;
+      }
       // The owner's own music with no file here now, on a node that streams
       // nothing (409 `not_here`): the output is fine — said where the tap was
       if (detail.reason === 'not_here') {
@@ -8427,9 +8420,10 @@
       el.className = 'am-unstreamable';
       row.appendChild(el);
     }
-    const text = "Doesn't stream here";
+    const heard = verdict.reason === 'heard';
+    const text = heard ? 'Heard in full' : "Doesn't stream here";
     if (el.textContent !== text) el.textContent = text;
-    el.title = streamReason(verdict.reason);
+    el.title = heard ? 'Each track has had its one full listen here.' : streamReason(verdict.reason);
   }
 
   // Each phantom row's line under its title: the state of the queue slot that
@@ -8441,9 +8435,6 @@
     const albumId = screen.dataset.phantomAlbumId;
     const byTrack = new Map();
     for (const st of ((window.streamSlots && window.streamSlots.slots) || [])) {
-      // a radio slot (played whole or not at all) says nothing of how a tap
-      // on this album streams the track — it may well play as its excerpt
-      if (st.whole) continue;
       if (st.album_id === albumId && !byTrack.has(st.track_id)) byTrack.set(st.track_id, st);
     }
     const unavailable = screen._unavailable || new Map();
@@ -8453,7 +8444,7 @@
       const tid = row.getAttribute('data-track-id');
       const st = byTrack.get(tid);
       const text = st ? streamLine(st)
-        : unavailable.has(tid) ? `Doesn't stream here — ${streamReason(unavailable.get(tid))}` : '';
+        : unavailable.has(tid) ? unstreamedLine(unavailable.get(tid)) : '';
       if (line.textContent !== text) line.textContent = text;
       line.hidden = !text;
       line.classList.toggle('is-quiet', !st || st.state !== 'buffering');
@@ -8463,22 +8454,6 @@
     const screen = document.querySelector('.detail-screen[data-phantom-album-id]');
     if (screen) paintStreamLines(screen);
   });
-
-  // Tag the phantom rows that will play as a 30 s excerpt — the track's demo
-  // listen is spent, or nothing full-length has it. Driven by the `excerpt`
-  // list of the availability and stream responses; matched by track_id and
-  // re-applied on each, so a listen spent mid-stream shows up on the next
-  // preview-events refresh.
-  function applyPhantomExcerpts(screen, excerpt) {
-    if (!screen || !Array.isArray(excerpt)) return;
-    const ids = new Set(excerpt.filter(Boolean));
-    screen.querySelectorAll('.track-row.is-phantom-track[data-track-id]').forEach(row => {
-      const on = ids.has(row.getAttribute('data-track-id'));
-      row.classList.toggle('is-excerpt', on);
-      const tag = row.querySelector('.track-excerpt');
-      if (tag) tag.hidden = !on;
-    });
-  }
 
   // Provider-resolved durations for tracks MusicBrainz had no length for. The
   // backend never persists these (length_ms stays MB-canonical), so they arrive
@@ -8578,8 +8553,8 @@
       ].filter(Boolean).join(' · '));
     }
     // The availability verdict moves with the stream too: a demo listen spent
-    // mid-album turns that row into a 30 s excerpt, and the resolve behind it
-    // is cached, so re-reading it here costs one request.
+    // mid-album turns that row heard, and the resolve behind it is cached, so
+    // re-reading it here costs one request.
     let av;
     try {
       const resp = await fetch('/api/player/phantom-availability/' + encodeURIComponent(albumId));
@@ -8590,7 +8565,6 @@
     applyPhantomMissing(screen, av.unavailable);
     applyNotStreamable(screen, av.not_streamable);
     updateStreamQualityBadge(screen, av.quality);
-    applyPhantomExcerpts(screen, av.excerpt);
   }
 
   // (Re)load the "Similar albums" shelf for the open phantom album. Streaming
@@ -8849,10 +8823,8 @@
           await reportPlaybackResult(resp, body);
           return;
         }
-        // Grey out + disable the rows the provider couldn't find; tag the
-        // ones that stream as excerpts.
+        // Grey out + disable the rows nothing streams here.
         applyPhantomMissing(screen, body && body.missing);
-        applyPhantomExcerpts(screen, body && body.excerpt);
         if (body && body.track_count === 0) {
           // Nothing on it streams here → keep the button disabled.
           btn.disabled = true;
@@ -15882,14 +15854,14 @@
   function demoRuntimeMissingHtml() {
     const run = consoleCommandHtml('setup --preset full');
     return run
-      ? 'This install was set up without the full-length channel\'s runtime: tracks stream as 30-second '
-        + `excerpts. On the machine, run ${run}`
+      ? 'This install was set up without the full-length channel\'s runtime: music beyond your library '
+        + `does not stream here. On the machine, run ${run}`
       : window.Sautium.console.kind === 'by_hand'
         ? 'The full-length channel\'s runtime is missing from this node\'s image, which Sautium\'s compose '
-          + 'files build with it: tracks stream as 30-second excerpts. Build it again as '
+          + 'files build with it: music beyond your library does not stream here. Build it again as '
           + '<code>docs/DOCKER.md</code> › Updating a node set up by hand says.'
-      : 'The full-length channel\'s runtime is missing here: tracks stream as 30-second excerpts. The launcher '
-        + 'fetches it again the next time it starts Sautium.';
+      : 'The full-length channel\'s runtime is missing here: music beyond your library does not stream '
+        + 'until it is back. The launcher fetches it again the next time it starts Sautium.';
   }
   function readAsShown(el) {
     const closed = [...el.querySelectorAll('details:not([open])')];
@@ -15964,11 +15936,11 @@
       title: 'Last.fm paused',
       text: `Bios, tags and similar artists resume ${fmtUntil(n.until)}.`,
     }),
-    // NOTICES-HOME-1 C1: the source is
-    // shared by the artist photos and the catalog's 30-second excerpts
+    // NOTICES-HOME-1 C1: the source is the artist photos' (and a provider
+    // plugin's that names it)
     'cooldown.deezer': n => ({
-      title: 'Photos and excerpts paused',
-      text: `Deezer rate-limited${noticeStrikes(n)} — artist photos and 30-second excerpts resume ${fmtUntil(n.until)}.`,
+      title: 'Artist photos paused',
+      text: `Deezer rate-limited${noticeStrikes(n)} — artist photos resume ${fmtUntil(n.until)}.`,
     }),
     // Armed only on a node without the MusicBrainz database, whose canon
     // re-makes other nodes' slices on MusicBrainz's answers (backend/mb_answers.py).
@@ -19760,21 +19732,20 @@
   // from the channel: the screen is drawn again at every notice. Last.fm's
   // stands in place of "Idle" — while the pass works on (lyrics, the
   // embeddings: steps Last.fm does not gate), its own line under it; Deezer's
-  // — artist photos and the 30-second excerpts, fetched as they are needed —
-  // whatever the switch says (NOTICES-HOME-1 C1). Last.fm's is armed by a
+  // — artist photos, fetched as they are needed — whatever the switch says (NOTICES-HOME-1 C1). Last.fm's is armed by a
   // refusal and by an outage alike (LASTFM-LEDGER-1): its line names
   // neither. Draft words (WORDS-SITTING Group 4).
-  function _cooldownLine(n, what) {
+  function _cooldownLine(n, what, verb = 'resumes') {
     if (n.data.source === 'lastfm') return `${what} · Last.fm is asked again ${fmtUntil(n.until)}`;
     const name = escapeHtml(n.data.source === 'deezer' ? 'Deezer' : n.data.source);
-    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${what.includes(' and ') ? 'resume' : 'resumes'} ${fmtUntil(n.until)}`;
+    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${verb} ${fmtUntil(n.until)}`;
   }
   function _bgPauseLines(enabled, working) {
     return notices.list().filter(n => n.domain === 'enrichment'
                                       && (n.key !== 'cooldown.lastfm' || (enabled && working)))
-      .map(n => _cooldownLine(n, n.key === 'cooldown.lastfm' ? 'Bios, tags and similar artists paused'
-        : n.key === 'cooldown.deezer' ? 'Artist photos and 30-second excerpts paused'
-          : `${escapeHtml(n.data.source)} paused`))
+      .map(n => (n.key === 'cooldown.lastfm' ? _cooldownLine(n, 'Bios, tags and similar artists paused')
+        : n.key === 'cooldown.deezer' ? _cooldownLine(n, 'Artist photos paused', 'resume')
+          : _cooldownLine(n, `${escapeHtml(n.data.source)} paused`)))
       .map(line => `
         <div class="form-row stacked" data-bg-pause>
           <div class="row-stack-sub" style="color:var(--color-text-dim);font-size:calc(11.5*var(--px));">${line}</div>
@@ -23495,7 +23466,7 @@
      switch of before (`radio.streamed`). A sub-line only where the label
      alone does not say what the row does; the line over them all says what
      off means. */
-  const PHANTOM_RADIO_LINE = "Off: they play your own tracks. On: they mix in tracks beyond your library — always whole, never a 30-second excerpt. A demo track radio plays to its end has had its one full listen: from then on it plays as a 30-second excerpt, and radio leaves it out.";
+  const PHANTOM_RADIO_LINE = "Off: they play your own tracks. On: they mix in tracks beyond your library. A track radio plays to its end has had its one full listen, and radio leaves it out from then on.";
   const PHANTOM_PLACE_GROUPS = [
     ['Home', [['favourite_artists', 'Favourite artists'], ['recommendations', 'Recommendations']]],
     ['Now Playing', [['similar_tracks', 'Similar tracks']]],
@@ -23946,7 +23917,7 @@
     const what = f.disk ? 'disk' : 'folder';
     const counts = `${_count(f.albums, 'album', 'albums')} · ${_count(f.tracks, 'track', 'tracks')}`;
     const sub = !f.connected
-      ? (streams ? `Its albums stream until the ${what} is back: each track once in full, then 30-second excerpts.`
+      ? (streams ? `Its albums stream until the ${what} is back: each track once in full.`
                  : `Its albums cannot play until the ${what} is back.`)
       : f.pullable ? SAFE_TO_PULL : '';
     const [head, under] = f.disk ? f.name.split(' · ') : [fmtPathForDisplay(f.name), ''];

@@ -474,8 +474,8 @@ def test_a_rows_button_does_what_the_toasts_does():
 # ---- a provider that stepped aside (streaming/base.py SteppedAside) --------
 
 def _providers(monkeypatch):
-    """A lossless provider with a live state and the excerpt provider of the
-    same catalog: one health key, which is also the first one's id."""
+    """A lossless provider with a live state and a lossy provider of the same
+    catalog: one health key, which is also the first one's id."""
     from streaming import service
     from streaming.base import ProviderManifest, ProviderRegistry, StreamProvider
 
@@ -497,12 +497,12 @@ def _providers(monkeypatch):
                 self.aside = None
 
     registry = ProviderRegistry()
-    lossless, clip = _P("cat", lossless=True), _P("cat_clip", lossless=False, excerpt=True)
+    lossless, lossy = _P("cat", lossless=True), _P("cat_lossy", lossless=False)
     registry.register(lossless)
-    registry.register(clip)
+    registry.register(lossy)
     monkeypatch.setattr(service, "_registry", registry)
     monkeypatch.setattr(service, "provider_health", {})
-    return service, lossless, clip
+    return service, lossless, lossy
 
 
 def _aside(**over):
@@ -520,7 +520,7 @@ def test_a_provider_that_stepped_aside_is_a_notice_in_its_own_voice(cur, monkeyp
     """Its state as it stands, the module's words, under the provider's own
     id — and the catalog answering, which clears the shared upstream's
     silence under the same name, leaves it."""
-    service, lossless, clip = _providers(monkeypatch)
+    service, lossless, lossy = _providers(monkeypatch)
     assert _streaming_items() == {}
     lossless.aside = _aside(detail="the tier ended")
     service.note_provider_health({"cat": "quota"}, set())
@@ -535,10 +535,10 @@ def test_a_provider_that_stepped_aside_is_a_notice_in_its_own_voice(cur, monkeyp
     assert service.note_provider_health({}, {"cat"}) is True          # the catalog answers
     assert sorted(_streaming_items()) == ["streaming.aside.cat"]
     # its own id, where that is not the upstream's name either
-    clip.aside = _aside()
-    assert sorted(_streaming_items()) == ["streaming.aside.cat", "streaming.aside.cat_clip"]
-    assert _streaming_items()["streaming.aside.cat_clip"]["data"]["provider"] == "cat_clip"
-    lossless.aside = clip.aside = None
+    lossy.aside = _aside()
+    assert sorted(_streaming_items()) == ["streaming.aside.cat", "streaming.aside.cat_lossy"]
+    assert _streaming_items()["streaming.aside.cat_lossy"]["data"]["provider"] == "cat_lossy"
+    lossless.aside = lossy.aside = None
     assert _streaming_items() == {}
 
 
@@ -547,7 +547,7 @@ def test_a_providers_change_wakes_the_notices_channel(cur, dsn, monkeypatch):
     every open tab's snapshot waits on — either way, through the listener
     the service registered when it was imported."""
     import select
-    _, lossless, _clip = _providers(monkeypatch)
+    _, lossless, _lossy = _providers(monkeypatch)
     listener = psycopg2.connect(dsn)
     listener.autocommit = True
     try:
@@ -566,7 +566,7 @@ def test_a_providers_change_wakes_the_notices_channel(cur, dsn, monkeypatch):
 
 def test_check_again_has_the_provider_read_its_state_and_answers_the_tap(cur, monkeypatch):
     from fastapi import HTTPException
-    _, lossless, _clip = _providers(monkeypatch)
+    _, lossless, _lossy = _providers(monkeypatch)
     lossless.aside = _aside()
     answer = settings_router.post_stream_provider_check("cat")
     assert lossless.checks == 1

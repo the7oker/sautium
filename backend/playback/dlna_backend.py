@@ -2290,8 +2290,7 @@ class DlnaBackend(PlayerBackend):
         top, neither of which a DAP's UPnP stack follows. Fetched by the rule
         of every outside cover the node shows (covers.fetch_art: the URL
         shapes and hosts of ART_SOURCES, the size cap); a URL of no source's
-        shape is no cover, and nothing is fetched for it — Deezer's catalog
-        art among them, of which the node keeps no copy (B-328). The renderer
+        shape is no cover, and nothing is fetched for it. The renderer
         is handed its track only once this answers, so the wait is short."""
         from covers import art_source, fetch_art
         source = art_source(url)
@@ -2610,8 +2609,8 @@ class DlnaBackend(PlayerBackend):
             if mime is not None:
                 break
             index, ss, url_override, start_at = index + 1, 0.0, None, 0.0
-        # The wait may have (re)fetched the stream — as an excerpt, or from
-        # another provider — and the proxy's track-ready hook has brought the
+        # The wait may have (re)fetched the stream — from another provider —
+        # and the proxy's track-ready hook has brought the
         # item up to date; the DIDL below and the track-end detection read
         # this length, so re-read it now.
         self._length = item.duration_seconds or 0.0

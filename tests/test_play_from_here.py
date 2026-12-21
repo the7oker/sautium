@@ -205,14 +205,6 @@ def test_a_queue_nothing_of_which_sounded_has_no_stop(mgr):
     assert tracker.stop_in([_file(1), _file(2)]) is None   # equal tracks, other slots
 
 
-def test_an_excerpts_stop_is_its_tracks_start(mgr):
-    from playback import tracker
-    items = [_file(n) for n in (1, 2)]
-    items[1].excerpt = True
-    _heard(items, 1, 20.0, length=30.0)
-    assert tracker.stop_in(items) == (1, 0.0)
-
-
 def test_a_stopped_status_says_where_the_queues_listen_stopped(mgr):
     from playback.base import PlaybackStatus
     items = [_file(n) for n in (1, 2, 3)]

@@ -240,8 +240,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/artist_kin.py` | our own similar artists: the formula, the round, the readers' fragment | DATABASE_ARCHITECTURE § Our own similar artists |
 | `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |
 | `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` | the zero-shot values as readers see them | DATABASE_ARCHITECTURE |
-| `backend/streaming/demo.py` | the demo policy: one full listen, then the excerpt | PHANTOM-DISCOVERY § Streaming |
-| `backend/streaming/deezer_catalog.py` + `deezer_preview.py` | the Deezer public API in core | PHANTOM-DISCOVERY § Streaming |
+| `backend/streaming/demo.py` | the demo policy: one full listen, then none | PHANTOM-DISCOVERY § Streaming |
 | `backend/device_auth.py` | device tokens, the account, the boxed credential channel | P2P_NETWORK |
 | `desktop/password_strength.py` + `desktop/password_lists/` | the one password estimate | P2P_NETWORK |
 | `desktop/node_identity.py` + `desktop/identity_birth.py` + `desktop/identity_file.py` | the identity: derivation, the key's making, the identity file | P2P_NETWORK |

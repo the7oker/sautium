@@ -245,7 +245,7 @@ def test_a_start_left_out_starts_at_the_next_kept_and_none_after_it_is_refused(n
     import routers.player as player
     known = {node["phantoms"][1]: "nowhere"}
     monkeypatch.setattr(player, "_known_unstreamable",
-                        lambda queries, whole=False: {q.track_id: known[q.track_id]
+                        lambda queries: {q.track_id: known[q.track_id]
                                                       for q in queries if q.track_id in known})
     player.play_phantom_album(player.PlayPhantomAlbumRequest(
         album_id=node["streamed"], start_track_id=node["phantoms"][1]))
@@ -489,10 +489,11 @@ def test_a_slot_the_session_does_not_hold_is_refused(node):
     assert e.value.status_code == 400
 
 
-def test_a_stop_on_a_track_that_plays_as_an_excerpt_now_starts_at_zero(node, monkeypatch):
-    """A streamed slot whose demo listen is spent plays as the 30 s clip
-    where the demo channel is all that plays it: a second past it is no
-    place in it. A provider that plays it whole keeps the second."""
+def test_a_stop_on_a_track_heard_in_full_since_resumes_at_the_next_from_its_start(node, monkeypatch):
+    """A streamed slot whose demo listen is spent does not stream again
+    where the demo channel is all that plays it: it is left out, and the
+    resume starts at the next track, from its start. A provider that is not
+    limited plays it, and keeps the second."""
     player, cur = node["player"], node["cur"]
     player.play_phantom_album(player.PlayPhantomAlbumRequest(album_id=node["streamed"]))
     _heard(node, 2, 80.0)
@@ -505,10 +506,12 @@ def test_a_stop_on_a_track_that_plays_as_an_excerpt_now_starts_at_zero(node, mon
     resume = player.PlaySessionRequest(session_id=session,
                                        start=player.SessionStart(position=1, seconds=80.0))
     player.play_session(resume)
-    assert node["out"].starts[-1] == (2, 80.0)          # a full-length provider plays it whole
+    assert node["out"].starts[-1] == (2, 80.0)          # a provider not limited plays it
     monkeypatch.setattr(_Catalog, "manifest", ProviderManifest(
         id="catalog", name="Catalog", kind="direct_url", lossless=False, demo_limited=True))
     player.play_session(resume)
+    assert [it.track_id for it in node["mgr"].queue.snapshot()] == [node["phantoms"][0],
+                                                                    node["phantoms"][2]]
     assert node["out"].starts[-1] == (2, 0.0)
 
 

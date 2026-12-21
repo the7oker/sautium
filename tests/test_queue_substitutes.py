@@ -61,13 +61,13 @@ def test_reresolve_and_swap_play_keep_the_origin_and_bump_the_version():
     assert (row["play"], row["preview"], row["track_id"]) == ("proxy", True, "held-2")
     assert held.stream_token == "t1"
     # the lane's landing reaches a substituted slot as it reaches a queued stream
-    assert q.refresh_proxy_items("t1", provider="youtube", excerpt=False, duration_seconds=200.0)
+    assert q.refresh_proxy_items("t1", provider="youtube", duration_seconds=200.0)
     assert (held.provider, held.duration_seconds) == ("youtube", 200.0)
     # an item that left the queue lands nothing
     assert not q.swap_play(_held(9), None, {"kind": "proxy", "token": "zz"})
     # a way in that is a stream no more: what the stream told of itself goes
     assert q.swap_play(held, held.play, {"kind": "unplayable", "reason": "x"})
-    assert (held.provider, held.excerpt, held.stream_token) == (None, False, None)
+    assert (held.provider, held.stream_token) == (None, None)
 
 
 def test_reresolve_reads_outside_the_queues_lock_and_lands_as_a_read_of_the_reach_does():
@@ -213,6 +213,8 @@ def lane(monkeypatch):
                         lambda queries: [[] if q.track_id.endswith("nowhere") else [(prov, None)]
                                          for q in queries])
     monkeypatch.setattr(player, "_refused_code", lambda tid: None)
+    from streaming import demo
+    monkeypatch.setattr(demo, "consumed", lambda track_ids: set())     # no listen spent
     q = CanonicalQueue()
     told = {"ready": [], "failed": [], "changed": 0}
     anchor = {"slot": 1}
@@ -440,21 +442,19 @@ def test_with_streaming_off_a_streamed_slot_says_so_and_comes_back_when_it_is_up
 
 def test_bytes_adopted_from_ram_tell_the_slot_what_they_are(lane, monkeypatch):
     """H1: a slot whose track is in RAM already (a re-queued album) lands at
-    once — told its provider and, for an excerpt, the clip's own length, as
-    any landing is: the demo ledger and the play tracker read them."""
+    once — told its provider, as any landing is: the demo ledger reads it."""
     from playback import substitute
     import routers.player as player
     monkeypatch.setattr(substitute, "db_query", lambda sql, params: [])
     ln, q, prov, proxy, told, anchor, settle = lane
 
-    class _Clip(StreamProvider):
-        manifest = ProviderManifest(id="clip", name="Clip", kind="direct_url", lossless=False,
-                                    excerpt=True)
+    class _Other(StreamProvider):
+        manifest = ProviderManifest(id="other", name="Other", kind="direct_url", lossless=True)
 
         def fetch(self, query):
-            return FetchedAudio(data=b"ID3" + b"\x00" * 64, mime="audio/mpeg", excerpt=True, seconds=30.0)
-    clip = _Clip()
-    monkeypatch.setattr(player, "_resolve_waterfall", lambda queries: [[(clip, None)] for _ in queries])
+            return FetchedAudio(data=b"fLaC" + b"\x00" * 64, mime="audio/flac", lossless=True)
+    other = _Other()
+    monkeypatch.setattr(player, "_resolve_waterfall", lambda queries: [[(other, None)] for _ in queries])
     q.replace([_track(1)])
     _native(q)
     settle()
@@ -465,7 +465,7 @@ def test_bytes_adopted_from_ram_tell_the_slot_what_they_are(lane, monkeypatch):
     settle()
     assert _wait(lambda: again.opener()["kind"] == "proxy")
     assert again.play["token"] != q.item_at(1).play["token"]
-    assert (again.provider, again.excerpt, again.duration_seconds) == ("clip", True, 30.0)
+    assert again.provider == "other"
 
 
 def test_a_cue_slice_to_cut_for_hqplayer_starts_the_media_proxy_it_is_cut_on(monkeypatch):

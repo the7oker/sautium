@@ -53,6 +53,11 @@ WAV_MIME = "audio/wav"
 FLAC_TIER = "flac"
 
 _CACHE_DIR = Path(__file__).parent.parent / "data" / "transcode_cache"
+# A stream buffer's transcodes, one folder a proxy token: they go with the
+# buffer's bytes (forget_stream) and every one at the proxy's start, when no
+# token of the last process is alive (forget_streams) — a stream is never
+# kept on disk past its buffer, the demo channel's one full listen included
+_STREAM_DIR = "stream"
 _BUDGET_BYTES = 1024 * 1024 * 1024       # Opus tracks, FLAC cuts and whole FLACs
 _index_lock = threading.Lock()
 # Three families of encode, each with its own locks and its own cap, so none
@@ -90,7 +95,7 @@ def _evict_if_needed(keep: Path) -> None:
     files = []
     total = 0
     for pattern in ("*.ogg", "*.flac"):
-        for p in _CACHE_DIR.glob(pattern):
+        for p in _CACHE_DIR.rglob(pattern):
             try:
                 st = p.stat()
             except OSError:
@@ -161,30 +166,81 @@ def opus_path_for_file(source_path: str, quality: str, ss: float = 0.0) -> Optio
                     out_args=_opus_args(bitrate), stdin_bytes=None, family="offset")
 
 
+def _stream_folder(token: str) -> Path:
+    return _CACHE_DIR / _STREAM_DIR / hashlib.sha1(token.encode()).hexdigest()[:20]
+
+
+def sweep(folder: Path) -> int:
+    """Delete every file under `folder`, then the folders that leaves empty,
+    `folder` among them. A file that will not go — Windows refuses one a
+    reader still holds open — is said and left, for the next sweep of its
+    folder or the cache's bound: never a failure of the caller's, a budget
+    pass or a start. Returns how many files went."""
+    if not folder.exists():
+        return 0
+    deleted = 0
+    for p in [*sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True), folder]:
+        try:
+            if p.is_dir():
+                if not any(p.iterdir()):
+                    p.rmdir()
+            else:
+                p.unlink()
+                deleted += 1
+        except FileNotFoundError:
+            continue                    # another sweep, or the cache's bound, took it
+        except OSError as e:
+            logger.warning("transcode %s not deleted: %s", p.name, e)
+    return deleted
+
+
+def forget_stream(token: str) -> None:
+    """Delete every transcode of the buffer `token` names: its bytes left RAM
+    (the budget, or its one full demo listen ended), and a refetch is new
+    bytes that make their own."""
+    sweep(_stream_folder(token))
+
+
+def forget_streams() -> None:
+    """Delete every stream transcode — at the node's media proxy's start
+    (streaming.service.ensure_proxy), which no token of an earlier process
+    outlives."""
+    sweep(_CACHE_DIR / _STREAM_DIR)
+
+
+def _bytes_mark(source_bytes: bytes) -> str:
+    """Which buffer a token holds now: a refetch may land other bytes under
+    the same token, and a transcode of the last ones a sweep could not
+    delete is never theirs."""
+    edge = hashlib.sha1(source_bytes[:65536] + source_bytes[-65536:]).hexdigest()[:16]
+    return f"{len(source_bytes)}:{edge}"
+
+
 def opus_path_for_bytes(token: str, source_bytes: bytes, quality: str,
                         ss: float = 0.0) -> Optional[str]:
-    """Cached Opus of an in-memory buffer (phantom stream), optionally from
-    `ss` seconds. Keyed by the proxy token + bitrate + offset — a token maps
-    to one fetched buffer for its life."""
+    """Opus of an in-memory buffer (phantom stream), optionally from `ss`
+    seconds, kept as long as the buffer is (forget_stream). Keyed by the
+    proxy token + the buffer it holds + bitrate + offset."""
     bitrate = OPUS_BITRATES.get(quality)
     if bitrate is None:
         return None
-    key = hashlib.sha1(f"{token}|{bitrate}|{int(ss)}".encode()).hexdigest()
+    key = hashlib.sha1(f"{token}|{_bytes_mark(source_bytes)}|{bitrate}|{int(ss)}".encode()).hexdigest()
     return _produce(key, suffix=".ogg", label=f"opus {bitrate}k",
                     args_in=_seek_args(ss, ["-i", "pipe:0"]),
-                    out_args=_opus_args(bitrate), stdin_bytes=source_bytes, family="offset")
+                    out_args=_opus_args(bitrate), stdin_bytes=source_bytes, family="offset",
+                    folder=_stream_folder(token))
 
 
 def flac_from_second_for_bytes(token: str, source_bytes: bytes, second: float) -> str:
-    """Cached lossless FLAC of an in-memory FLAC buffer from `second` on,
-    decoded and encoded again — one streaming/from_second.py does not cut by
-    its own frames, begun at a second for the stream contract
-    (streaming/proxy.py). Keyed as the Opus of a buffer is."""
-    key = hashlib.sha1(f"{token}|from|{second:.3f}".encode()).hexdigest()
+    """Lossless FLAC of an in-memory FLAC buffer from `second` on, decoded
+    and encoded again — one streaming/from_second.py does not cut by its own
+    frames, begun at a second for the stream contract (streaming/proxy.py).
+    Kept and keyed as the Opus of a buffer is."""
+    key = hashlib.sha1(f"{token}|{_bytes_mark(source_bytes)}|from|{second:.3f}".encode()).hexdigest()
     return _produce(key, suffix=".flac", label="flac from a second",
                     args_in=["-ss", f"{second:.3f}", "-i", "pipe:0"],
                     out_args=["-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", "-f", "flac"],
-                    stdin_bytes=source_bytes, family="offset")
+                    stdin_bytes=source_bytes, family="offset", folder=_stream_folder(token))
 
 
 def flac_path_for_file(source_path: str) -> str:
@@ -615,8 +671,10 @@ def flac_fragment_path_for_file(source_path: str, start: float, length: float, *
 
 
 def _produce(key: str, *, suffix: str, label: str, args_in: list,
-             out_args: list, stdin_bytes: Optional[bytes], family: str) -> str:
-    out = _CACHE_DIR / f"{key}{suffix}"
+             out_args: list, stdin_bytes: Optional[bytes], family: str,
+             folder: Optional[Path] = None) -> str:
+    folder = folder or _CACHE_DIR
+    out = folder / f"{key}{suffix}"
     if out.exists():
         os.utime(out, None)                     # bump access time for LRU
         return str(out)
@@ -624,7 +682,7 @@ def _produce(key: str, *, suffix: str, label: str, args_in: list,
         if out.exists():
             os.utime(out, None)
             return str(out)
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         with _encodes[family]:
             run_ffmpeg(args_in, out_args, out, stdin_bytes)

@@ -730,15 +730,19 @@ def format_track_info(row: dict, features: dict | None) -> str:
 def queue_outcome(r: dict, verb: str) -> str:
     """What a play / queue route of entities did, in a line for the
     assistant: the library's tracks, the streamed ones — each in its place
-    from the tap — and what had nothing playable or does not stream here."""
+    from the tap — and what had nothing playable, had its one full listen
+    (`heard`) or does not stream here."""
     parts = []
     if r.get("queued"):
         parts.append(f"{r['queued']} track(s) from the library")
     if r.get("streaming"):
         parts.append(f"{r['streaming']} streamed, each in its place")
     missing = len(r.get("not_found") or [])
-    unstreamable = len(r.get("not_streamable") or [])
+    left = r.get("not_streamable") or []
+    heard = sum(1 for t in left if t.get("reason") == "heard")
+    unstreamable = len(left) - heard
     tail = "".join([f" ({missing} had nothing playable)" if missing else "",
+                    f" ({heard} had their one full listen and do not stream again)" if heard else "",
                     f" ({unstreamable} do not stream here)" if unstreamable else ""])
     return f"{verb}: " + (", ".join(parts) or "nothing") + tail
 

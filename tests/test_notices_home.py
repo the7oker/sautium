@@ -139,15 +139,15 @@ process.stdout.write(JSON.stringify(out));
 def test_the_enrichment_line_says_its_services_pauses():
     """Last.fm's cooldown stands in place of "Idle" while the switch is on —
     under a working step, its own line;
-    Deezer's — the photos and the 30-second excerpts — is said whatever the
-    switch; with neither, "Idle" as before."""
+    Deezer's — the artist photos — is said whatever the switch; with
+    neither, "Idle" as before."""
     js = _functions("escapeHtml", "noticeStrikes", "_cooldownLine", "_bgPauseLines", "_bgEnrichStatusLine")
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _ENRICHMENT % json.dumps(ONE_OF_EACH)],
                                     capture_output=True, text=True, check=True).stdout)
     text = {k: re.sub(r"<[^>]+>", "", v) for k, v in out.items()}
     assert "Paused · Last.fm is asked again at 14:20" in text["on"]
     assert "Idle" not in text["on"]
-    deezer = "Artist photos and 30-second excerpts paused · Deezer asked to slow down (2× in a row) — resume at 14:20"
+    deezer = "Artist photos paused · Deezer asked to slow down (2× in a row) — resume at 14:20"
     assert deezer in text["on"] and deezer in text["off"]
     assert "Last.fm" not in text["off"]
     # the pass works on through Last.fm's pause (lyrics, the embeddings): it says so, the pause under it

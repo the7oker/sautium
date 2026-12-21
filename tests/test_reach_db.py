@@ -1752,18 +1752,19 @@ def test_a_copy_set_away_streams_its_queued_slot_and_is_its_file_again_when_back
     assert out.changed == ["rebind", "rebind"]
 
 
-def test_a_slot_back_on_its_file_shows_the_files_length_not_the_excerpts(node):
-    """A stream's landing writes its own length on the slot (an excerpt's
-    30 s): the file back, the slot shows the file's."""
+def test_a_slot_back_on_its_file_shows_the_files_length_not_the_streams(node):
+    """A stream's landing writes its own length on the slot (the catalog's,
+    or what the resolve recovered): the file back, the slot shows the
+    file's."""
     mgr = node["mgr"]
     first, _second = _queue(node)
     node["gone"](True)
     mgr.reach_changed()
     assert _streams(first)
-    first.duration_seconds, first.excerpt = 30.0, True
+    first.duration_seconds = 214.0
     node["gone"](False)
     mgr.reach_changed()
-    assert (first.play, first.duration_seconds, first.excerpt) == (None, 200.0, False)
+    assert (first.play, first.duration_seconds) == (None, 200.0)
 
 
 def test_the_start_looks_at_the_folder_before_the_first_queue_is_read(node, monkeypatch):

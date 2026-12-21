@@ -70,8 +70,7 @@ def test_an_album_all_out_on_a_node_that_streams_says_so_and_its_rows_stream():
     assert page["out"] == {
         "all": True, "streams": True, "noPlay": False,
         "title": "On a disk that is not connected",
-        "text": "Playing it now streams it: each track once in full, then 30-second excerpts — "
-                "until the disk is back.",
+        "text": "Playing it now streams it: each track once in full — until the disk is back.",
         "button": "Its disk is not connected"}
     assert _node(WORDS + "console.log(JSON.stringify([notHereWords('disk').mark, "
                  "notHereWords('away').mark]));") == ["not connected", "away"]
@@ -104,6 +103,7 @@ def test_an_album_partly_out_reads_each_row_by_its_own_file_and_keeps_play():
 LINE = "\n".join([
     _block("const STREAM_REASONS = {", "\n  };\n"),
     _block("function streamReason(code) {"),
+    _block("function unstreamedLine(code) {"),
     _block("function streamLine(st) {"),
     WORDS,
 ])
@@ -125,6 +125,105 @@ console.log(JSON.stringify([
 """)
     assert lines == ["Your copy is away", "On a disk that is not connected", "Its file is not here now",
                      "Doesn't stream here — streaming is off on this node", "Waiting"]
+
+
+def test_a_track_heard_in_full_says_so_as_its_own_sentence_never_as_a_failure():
+    """PREVIEW-OUT-1: a track whose one full listen is spent does not stream
+    again — its queue row and its album row say so in the owner's words,
+    never "Doesn't stream here"; every other reason keeps its line."""
+    lines = _node(LINE + """
+console.log(JSON.stringify([
+  streamLine({ state: 'failed', reason: 'heard' }),
+  unstreamedLine('heard'),
+  unstreamedLine('nowhere'),
+  unstreamedLine('excerpt_only'),
+]));
+""")
+    assert lines == ["Heard in full — it streams once", "Heard in full — it streams once",
+                     "Doesn't stream here — no streaming source has it",
+                     "Doesn't stream here — couldn't be fetched"]
+
+
+# The album screen's rows and header, on a stand-in of the DOM the screen
+# draws: the rows' lines (applyPhantomMissing → paintStreamLines) and the
+# header's mark (applyNotStreamable), as availability's answer paints them
+HEARD_CODE = LINE + "\n" + "\n".join([
+    _block("function applyPhantomMissing(screen, missing) {"),
+    _block("function applyNotStreamable(screen, verdict) {"),
+    _block("function paintStreamLines(screen) {"),
+])
+HEARD_DRIVER = r"""
+const window = { streamSlots: { slots: %(slots)s } };
+const el = () => {
+  const classes = new Set();
+  return { textContent: '', hidden: false, title: '', className: '',
+           classList: { toggle(c, x) { if (x) classes.add(c); else classes.delete(c); },
+                        contains: c => classes.has(c) } };
+};
+const document = { createElement: () => el() };
+const rows = %(rows)s.map(tid => {
+  const row = el(), line = el();
+  row.querySelector = () => line;
+  row.getAttribute = () => tid;
+  row.line = line;
+  return row;
+});
+const meta = { children: [], appendChild(c) { this.children.push(c); } };
+const screen = {
+  isConnected: true, dataset: { phantomAlbumId: 'alb' },
+  querySelectorAll: () => rows,
+  querySelector: sel => sel === '.album-meta-row' ? meta
+    : sel === '.am-unstreamable' ? (meta.children[0] || null) : null,
+};
+applyPhantomMissing(screen, %(missing)s);
+applyNotStreamable(screen, %(verdict)s);
+const mark = meta.children[0] || null;
+console.log(JSON.stringify({
+  rows: rows.map(r => ({ line: r.line.textContent, hidden: r.line.hidden,
+                         dimmed: r.classList.contains('is-unavailable') })),
+  mark: mark && { text: mark.textContent, title: mark.title, cls: mark.className },
+}));
+"""
+
+
+def _heard_screen(rows, missing, verdict, slots=()):
+    return _node(HEARD_CODE + "\n" + HEARD_DRIVER % {
+        "rows": json.dumps(rows), "missing": json.dumps(missing), "verdict": json.dumps(verdict),
+        "slots": json.dumps(list(slots))})
+
+
+def test_an_album_row_heard_in_full_is_dimmed_with_its_line_and_the_header_says_heard_in_full():
+    """Availability's `heard` rows are dimmed, each with its own line; an
+    album all of whose tracks are heard says "Heard in full" in its header,
+    its title the sentence of why; any other verdict keeps "Doesn't stream
+    here". A row whose slot the queue holds says the slot's state."""
+    out = _heard_screen(["t1", "t2", "t3"],
+                        [{"track_id": "t1", "reason": "heard"}, {"track_id": "t2", "reason": "nowhere"}],
+                        None)
+    assert out == {"rows": [
+        {"line": "Heard in full — it streams once", "hidden": False, "dimmed": True},
+        {"line": "Doesn't stream here — no streaming source has it", "hidden": False, "dimmed": True},
+        {"line": "", "hidden": True, "dimmed": False}], "mark": None}
+    out = _heard_screen(["t1", "t2"], [{"track_id": "t1", "reason": "heard"},
+                                       {"track_id": "t2", "reason": "heard"}], {"reason": "heard"},
+                        slots=[{"album_id": "alb", "track_id": "t2", "state": "waiting"}])
+    assert [r["line"] for r in out["rows"]] == ["Heard in full — it streams once", "Waiting"]
+    assert out["mark"] == {"text": "Heard in full", "title": "Each track has had its one full listen here.",
+                           "cls": "am-unstreamable"}
+    out = _heard_screen(["t1"], [{"track_id": "t1", "reason": "region"}], {"reason": "region"})
+    assert out["mark"] == {"text": "Doesn't stream here", "title": "not available in this region",
+                           "cls": "am-unstreamable"}
+
+
+def test_a_play_none_of_whose_tracks_streams_again_is_an_info_toast_in_the_nodes_words():
+    """The route's 404 `heard`: nothing is wrong — an info toast titled
+    "Heard in full", the node's sentence its text, never the output's
+    dialog."""
+    words = "“Alyth” has had its one full listen and does not stream again."
+    out = _node(UNAVAILABLE.replace("status: 503", "status: 404")
+                % {"details": json.dumps([{"reason": "heard", "message": words}])})
+    assert out == {"said": [False], "unavailable": [], "toasts": [
+        {"kind": "info", "key": "player.heard", "title": "Heard in full", "text": words}]}
 
 
 ROWS = WORDS + "\n" + _block("function albumOutRow(t, rowKind, albumId, lines, attrs = '') {") + r"""

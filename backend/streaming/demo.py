@@ -1,22 +1,26 @@
 """The demo policy: the demo channel (a provider with ``manifest.demo_limited``
 — YouTube) streams a track in full at most ONCE. Streaming here is an
 acquaintance tool, not a free replacement for a streaming service; past its
-one listen a track streams only as the catalog's 30 s excerpt.
+one listen a track does not stream from the demo channel again — it is
+`heard` (routers/player.py), and only a full-length provider that is not
+demo-limited (a bring-your-own module) still plays it. No excerpt stands in:
+the host serves none (streaming/base.py, contract 4).
 
 One ledger (``demo_plays``: track_id, provider, played_at — life data, backed
 up and merged, never synced) and three readers/writers of it:
 
 - the resolve waterfall (routers/player.py) asks ``consumed`` once per pass
   and builds a spent track's chain WITHOUT its demo-limited providers, so the
-  chain holds the excerpt provider's real answer, never a lazy guess;
+  chain holds what is left — often nothing: the track is heard;
 - the media proxy asks ``link_admissible`` before every chain link it is
   about to fetch — a chain is a plan made at resolve time, the decision "may
   this stream from the demo channel NOW" belongs to the moment the bytes are
   fetched;
 - the status observer writes the ledger the moment a demo-channel listen
   passes CONSUMED_FRACTION, and when that listen ends drops the spent buffer
-  from the proxy: a replay refetches, and the gate cascades it to the
-  excerpt. The slot that played it is spent: the fetch lane never fetches
+  from the proxy: a replay refetches, and the gate walks it past the demo
+  channel — to a provider still admitted, or to `heard`. The slot that
+  played it is spent: the fetch lane never fetches
   it again unasked (the queue's row reads nothing, as any played row;
   B-479); the same track queued again ahead, or Previous back onto it, asks
   anew past the demo channel. What an output has already buffered for itself (a browser blob,
@@ -58,9 +62,9 @@ def mark_consumed(track_id: str, provider_id: str) -> None:
     db_execute(
         "INSERT INTO demo_plays (track_id, provider) VALUES (%(t)s::uuid, %(p)s) "
         "ON CONFLICT (track_id) DO NOTHING", {"t": track_id, "p": provider_id})
-    logger.info("demo listen spent: track %s via %s — streams as an excerpt from now on",
-                track_id, provider_id)
-    preview_events.ping()   # the open album page re-reads availability → the row tag
+    logger.info("demo listen spent: track %s via %s — it does not stream from the demo "
+                "channel again", track_id, provider_id)
+    preview_events.ping()   # the open album page re-reads availability → the row's heard line
 
 
 def admits(provider, track_id: Optional[str], spent: set) -> bool:
@@ -90,7 +94,7 @@ def _demo_provider_id(item) -> Optional[str]:
     queued: a slot that is the track itself, or stands in for a copy this
     output cannot reach, streams as a queued stream does (2026-11-22; before
     it such a listen was never spent)."""
-    if item is None or not item.stream_token or item.excerpt or not item.track_id:
+    if item is None or not item.stream_token or not item.track_id:
         return None
     from . import service
     prov = service.get_provider(item.provider) if item.provider else None

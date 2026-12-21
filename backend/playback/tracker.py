@@ -550,8 +550,7 @@ def track_play_event(state_name: str, position: float, length: float,
             if plays_on and not sounds:
                 settled = True
                 if state_name == "paused" and item is not None and ours:
-                    _last_heard = (item, 0.0 if item.excerpt else position,
-                                   0.0 if item.excerpt else length)
+                    _last_heard = (item, position, length)
                     _heard_open = False
                 elif afresh and ours and owed == "away":
                     _heard_open = False
@@ -688,17 +687,7 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
     _carried = False
 
     if item is not None and not taken:
-        # What sounded last, whatever it counts as: an excerpt's second is no
-        # place in the track — its stop is the track's start
-        _last_heard = (item, 0.0 if item.excerpt else position,
-                       0.0 if item.excerpt else length)
-
-    if item is not None and item.excerpt:
-        # A 30 s excerpt is not a listen: no history row (25 s of it would
-        # read as `completed`), no stats, no scrobble, no now-playing. It does
-        # end whatever listen was open — the track before it is over.
-        ended, _play_session = _play_session, None
-        return ended
+        _last_heard = (item, position, length)
 
     if ident is None:
         if _play_session is not None:

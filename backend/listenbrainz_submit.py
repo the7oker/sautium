@@ -3,7 +3,7 @@
 The tracker reports a listen where it scrobbles to Last.fm — the scrobble
 rule's point (playback/tracker.py: half the track or four minutes, at least
 30 s; or heard to its end) — and `playing_now` where it sends Last.fm's
-now-playing. An excerpt opens no listen, so none is ever submitted.
+now-playing.
 
 A listen is not sent from the poller's thread: queue() writes it to the
 outbox (`listenbrainz_outbox`) in one statement — the names, the MBIDs this

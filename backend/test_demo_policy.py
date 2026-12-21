@@ -23,14 +23,13 @@ class _P(StreamProvider):
 
 
 PROVIDERS = {"youtube": _P("youtube", demo_limited=True),
-             "deezer": _P("deezer", lossless=True),
-             "deezer_preview": _P("deezer_preview", excerpt=True)}
+             "deezer": _P("deezer", lossless=True)}
 
 
-def _item(track_id, provider, *, excerpt=False):
+def _item(track_id, provider):
     return QueueItem(track_id=track_id, media_file_id=None,
                      source={"kind": "proxy", "token": "tok" + track_id},
-                     title=track_id, artist="A", preview=True, provider=provider, excerpt=excerpt)
+                     title=track_id, artist="A", preview=True, provider=provider)
 
 
 def _tick(state, position, length=200.0):
@@ -49,10 +48,10 @@ def policy(monkeypatch):
 
 def test_admits_drops_only_demo_limited_providers_for_spent_tracks():
     spent = {"t1"}
-    yt, dz, clip = PROVIDERS["youtube"], PROVIDERS["deezer"], PROVIDERS["deezer_preview"]
+    yt, dz = PROVIDERS["youtube"], PROVIDERS["deezer"]
     assert not demo.admits(yt, "t1", spent)
     assert demo.admits(yt, "t2", spent) and demo.admits(yt, None, spent)
-    assert demo.admits(dz, "t1", spent) and demo.admits(clip, "t1", spent)
+    assert demo.admits(dz, "t1", spent)
 
 
 def test_a_demo_listen_is_spent_once_past_ninety_percent_and_the_buffer_drops_after(policy):
@@ -81,9 +80,9 @@ def test_a_stop_ends_the_listen_and_a_seek_into_the_last_tenth_counts(policy):
     assert marks == [("t1", "youtube")] and drops == ["t1"]
 
 
-def test_excerpts_and_unlimited_providers_are_never_watched(policy):
+def test_unlimited_providers_and_files_are_never_watched(policy):
     marks, drops = policy
-    for item in (_item("t1", "deezer_preview", excerpt=True), _item("t2", "deezer"),
+    for item in (_item("t2", "deezer"),
                  QueueItem(track_id="t3", media_file_id=5, source={"kind": "file", "path": "x"})):
         demo.status_observer(_tick("playing", 199.0), item)
         demo.status_observer(_tick("stopped", 0.0), item)

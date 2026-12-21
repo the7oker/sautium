@@ -620,7 +620,9 @@ def test_streaming_starts_and_stops_with_the_streaming_library(streaming):
 
     switch["on"] = True
     assert service.follow_switch(conf) is True and service.is_enabled()
-    assert [p.manifest.id for p in service.providers_preferred()] == ["deezer_preview"]
+    # No demo channel's runtime and no plugin: nothing streams beyond the
+    # library (no excerpt provider stands in since PREVIEW-OUT-1)
+    assert service.providers_preferred() == [] and not service.providers_registered()
     hooks = (len(proxy.track_ready_hooks), len(proxy.track_failed_hooks), len(observers))
     assert hooks == (2, 1, 1)
     lyrics = service._lyrics_enricher

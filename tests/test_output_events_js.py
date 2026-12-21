@@ -696,7 +696,7 @@ NOW_PLAYING_ELEMENTS = [
     "div#npCoverFallback.np-cover-fallback", "div.np-cover-scrim", "button#npLyricsBtn.np-lyrics-btn", "svg",
     "div.np-below", "h1#npTitleLine.np-title", "div#npArtistLine.np-artist", "div.np-album", "span#npAlbumText",
     "span#npYearText.np-year", "div.np-meta-row", "span#npQBadge.np-q-badge",
-    "span#npExcerptBadge.np-q-badge.is-neutral", "div#npKeyPill.np-key-pill", "div#npBpm.np-bpm",
+    "div#npKeyPill.np-key-pill", "div#npBpm.np-bpm",
     "span#npBpmNum.np-bpm-num", "span.np-bpm-label", "div#npEnergy.np-energy", "span#npEnergyDots.np-energy-dots",
     "div.np-progress-wrap", "div#npProgressTrack.np-progress-track", "div#npProgressFill.np-progress-fill",
     "div#npProgressHead.np-progress-head", "div.np-progress-meta", "span#npTimeCurrent",
@@ -718,12 +718,11 @@ NOW_PLAYING_ASK_WORDS = ["async tryFetchDetail(words) {", "if (words && this._wo
 # The two status handlers, statement by statement
 NOW_PLAYING_HANDLERS = {
     "sheet": {
-        "reads": {"excerpt", "length", "progress_percent", "position_formatted", "length_formatted", "state",
+        "reads": {"length", "progress_percent", "position_formatted", "length_formatted", "state",
                   "source", "radio_mode", "song", "artist", "album", "cover_id", "media_file_id", "cover_url",
                   "provider_cover_url", "preview", "preview_track_id", "provider", "album_id", "track_id",
                   "at_end"},
-        "writes": ["this.excerptBadge.hidden = !data.excerpt",
-                   "this.timeCurrent.textContent = data.position_formatted || '0:00'",
+        "writes": ["this.timeCurrent.textContent = data.position_formatted || '0:00'",
                    "this.timeTotal.textContent = data.length_formatted || '0:00'",
                    "this.title.textContent = data.song || '—'", "this.artist.textContent = data.artist || ''",
                    "this.albumText.textContent = data.album || ''", "this.year.textContent = ''",
@@ -935,7 +934,7 @@ def test_now_playing_renders_no_notice():
     def after(text, old, new):
         return swap(text, old, old + new)
     meta_end = '        <div class="np-progress-wrap">'
-    sheet_at = "      if (this.excerptBadge) this.excerptBadge.hidden = !data.excerpt;\n"
+    sheet_at = "      this._trackLength = data.length || 0;\n"
     mini_at = "      this.title.textContent = data.song || '—';\n      const artist = data.artist || '';\n"
     tail = "\n  window.notices = notices;\n"                 # the script outside the two objects
     listener = "  document.addEventListener('np-update', (e) => { %s });\n"

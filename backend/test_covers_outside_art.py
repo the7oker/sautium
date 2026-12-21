@@ -1,7 +1,7 @@
 """Outside covers — a phantom album's Cover Art Archive front, a streamed
 track's provider art — fetched by the node (covers.fetch_art, by
 covers.ART_SOURCES) and served by it (routers/covers.py); never Deezer's
-catalog art, which the browser loads from Deezer's CDN (B-328). The image hosts are
+catalog art, of which the node keeps no copy (B-328). The image hosts are
 scripted: httpx.MockTransport behind the routes, a stub of fetch_art for the
 breaker. No DB, no network. Run:
 

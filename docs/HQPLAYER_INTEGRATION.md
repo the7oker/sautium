@@ -1969,7 +1969,7 @@ consumer outside the stream contract asking such a cut (a renderer handed a
 lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser
 share. A DFF and a DSD WavPack go as they are and do not
 begin at a second: their seek is refused in words, as a seek in a buffer that
-is no FLAC (a 30 s excerpt) is. The same file queued at two slots has one URL:
+is no FLAC is. The same file queued at two slots has one URL:
 there a playing HQPlayer is stopped before a start at a second, so its own
 advance onto the other slot cannot open that one from the second (paused or
 stopped, it advances onto nothing). After a node restart under such a take,
@@ -2435,8 +2435,8 @@ Playing's button waits with the loading), and after a Stop made outside a
 queue edit or a play press, Play starts its track. The window ahead keeps
 the bytes of a start under way in RAM until HQPlayer reads them, and is not
 worked out while a queue edit is in flight. Bytes that land in another size
-or type than HQPlayer was told (another provider, the excerpt after a spent
-demo listen) are handed to it again: behind the entry it plays, in step or
+or type than HQPlayer was told (another provider after a spent demo
+listen) are handed to it again: behind the entry it plays, in step or
 on a tail mirror; afresh, resting where it rested, when it is stopped;
 otherwise by the next hand-over that reads its playlist, and a start waiting
 for them goes as a play press. One wait is left, by HQPlayer's own choice:

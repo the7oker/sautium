@@ -107,7 +107,7 @@ def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):
     item = QueueItem(track_id="0f0e0d0c-0b0a-4908-8706-050403020100", media_file_id=None,
                      source={"kind": "proxy", "token": "t"}, title="A Private Title",
                      artist="A Private Artist", duration_seconds=200.0, preview=True,
-                     provider="youtube", excerpt=False)
+                     provider="youtube")
     with caplog.at_level(logging.INFO):
         for pos in (0.0, 150.0, 199.0):
             tracker.track_play_event("playing", pos, 200.0, item)

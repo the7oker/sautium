@@ -7883,8 +7883,8 @@ def test_a_tap_on_a_stream_whose_bytes_were_dropped_waits_for_them_off_hqplayer(
 
 def test_a_refetch_in_another_shape_is_handed_to_hqplayer_again_before_it_gets_there(fake, monkeypatch):
     """HQPlayer holds each entry with the length its probe read when it was
-    added; bytes that come back in another shape (another provider, the
-    excerpt after a spent demo listen) are handed to it again — the entry
+    added; bytes that come back in another shape (another provider after a
+    spent demo listen) are handed to it again — the entry
     replaced where it stands, behind the one it plays — as they land."""
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
     try:
@@ -8530,7 +8530,7 @@ def test_previous_onto_a_stream_reshaped_behind_the_entry_read_takes_the_queue_a
         assert _wait(lambda: proxy._peek(toks[4]).audio is not None)       # the window's refetch
         proxy.enforce_budget({toks[3], toks[4]}, [toks[2]], 0)            # slot 2's bytes dropped
         prov.go.clear()
-        prov.data = b"fLaC" + b"\x01" * 2000           # its refetch: another shape (an excerpt)
+        prov.data = b"fLaC" + b"\x01" * 2000           # its refetch: another shape (another provider's)
         n = len(fake.commands)
         assert b.previous()
         assert _wait(lambda: mgr._latest_status.get("state") == "loading"

@@ -9,7 +9,7 @@ rule applied to the queue): a file on this node's disk for any output; the
 copy in an HQPlayer's own library when that HQPlayer is the output, and
 preferred there over a rip here; else a stream through the media proxy —
 the same demo channel a not-owned track streams through, one full listen
-then the excerpt. A streamed track queued at the tap is such a slot from
+and no more. A streamed track queued at the tap is such a slot from
 the start (`source` kind `track`, since 2026-11-22): it takes its place in
 the queue at once, and its stream comes to it there.
 
@@ -69,10 +69,9 @@ LEAD = 4
 REASONS = {
     "region": "not available in this region",
     "no_match": "no recording of this length",
-    "no_clip": "no 30-second clip",
     "not_found": "no streaming source has it",
     "nowhere": "no streaming source has it",
-    "excerpt_only": "only a 30-second excerpt streams here",
+    "heard": "heard in full — it streams once",
     "unknown": "couldn't be fetched",
     "off": "streaming is off on this node",
     "not_here": "its file is not here now",
@@ -195,8 +194,7 @@ def _stream_play(item, fill_streams: Callable[[], bool] = _fill_streams) -> dict
     one place that asks who queued it: a slot an automatic fill queued as
     the owner's own copy (`own_fill`, whatever its origin is by now) is
     no stream for want of that copy unless radio may stream
-    (`fill_streams`: his switch) — and then whole or not at all, the lane's
-    rule for every `whole` slot. Otherwise it is a gap of its slot — not
+    (`fill_streams`: his switch). Otherwise it is a gap of its slot — not
     here, said on its row, walked past — until a read finds its copy."""
     play = item.play or {}
     if item.own_fill and not fill_streams():
@@ -564,7 +562,8 @@ class Lane:
     def _resolve_now(self, todo: list) -> None:
         from streaming import service as streaming_service
         # The resolve and the query builders live with the play endpoints.
-        from routers.player import _phantom_track_query, _refused_code, _resolve_waterfall
+        from routers.player import _phantom_track_query, _resolve_waterfall, _unstreamable_code
+        from streaming import demo
         if not streams():
             self._unstreamed(todo)
             if streams():
@@ -587,25 +586,17 @@ class Lane:
         if not queries:
             return
         chains = _resolve_waterfall(queries)
+        spent = demo.consumed(q.track_id for q, chain in zip(queries, chains) if not chain)
         by_track: dict = {}
         named: set = set()
         for (it, marked), q, chain in zip(slots, queries, chains):
             if not chain:
-                self._fail(it, marked, _refused_code(it.track_id) or "nowhere")
+                self._fail(it, marked, _unstreamable_code(it.track_id, spent))
                 continue
-            if it.whole:
-                # Radio's: a full-length link or nothing — a demo listen spent
-                # since the batch was built leaves the excerpt alone, and that
-                # is no way in for this slot
-                chain = [(p, sid) for p, sid in chain if not p.manifest.excerpt]
-                if not chain:
-                    self._fail(it, marked, "excerpt_only")
-                    continue
             # A track queued twice waits for one fetch — of the same chain
-            key = (it.track_id, it.whole)
-            tok = by_track.get(key)
+            tok = by_track.get(it.track_id)
             if tok is None:
-                tok = by_track[key] = proxy.mint(q, chain)
+                tok = by_track[it.track_id] = proxy.mint(q, chain)
             # Named and kept under the lane's lock: a prune between the two
             # would cancel a token a slot names
             with self._lock:
@@ -618,7 +609,7 @@ class Lane:
             e = proxy._peek(tok)
             if e is not None and e.ready.is_set() and e.audio is not None:
                 # In RAM already (a re-queued album): it lands now, told as
-                # any landing is — its provider, an excerpt's own length
+                # any landing is — its provider
                 self._landed(e)
         self.prune()
         self._changed()
@@ -628,17 +619,14 @@ class Lane:
 
     def _landed(self, e) -> None:
         """The proxy's track-ready hook: every slot naming this token is told
-        what landed — the provider that served it, an excerpt's own length (a
-        refetch may land on another provider, or as an excerpt: an output
-        reads the item at load) — then every slot pending it streams it now,
-        and an output parked on one goes."""
+        what landed — the provider that served it (a refetch may land on
+        another provider: an output reads the item at load) — then every slot
+        pending it streams it now, and an output parked on one goes."""
         if not e.query.media_file_id:
             # an owned file's transcode tells the slot nothing: it is the file
-            excerpt = bool(e.audio.excerpt)
             self._queue.refresh_proxy_items(
-                e.token, provider=e.provider.manifest.id if e.provider else None, excerpt=excerpt,
-                duration_seconds=(e.audio.seconds if excerpt and e.audio.seconds
-                                  else e.query.duration))     # None keeps the slot's own
+                e.token, provider=e.provider.manifest.id if e.provider else None,
+                duration_seconds=e.query.duration)     # None keeps the slot's own
         for it, play in self._pending_on(e.token):
             land = {"kind": "proxy", "token": e.token, "lane": True}
             if play.get("transcode"):
@@ -738,8 +726,8 @@ class Lane:
 
     def slots(self) -> list:
         """Every streamed slot's state, in queue order: {index, track_id,
-        album_id (the album it was queued from), whole? (radio's: never an excerpt),
-        state, progress?, reason?, why?} — `waiting` (its fetch not begun: beyond the
+        album_id (the album it was queued from), state, progress?, reason?,
+        why?} — `waiting` (its fetch not begun: beyond the
         window, behind another in the lane, unresolved, its bytes dropped by
         the budget), `buffering` (its fetch runs; progress where the provider
         gives it), `ready`, `failed` (reason: the code; why: 'disk' | 'away'
@@ -758,8 +746,6 @@ class Lane:
                 continue
             src = it.opener()
             row = {"index": index, "track_id": it.track_id, "album_id": it.album_id}
-            if it.whole:
-                row["whole"] = True
             if src.get("kind") == "unplayable":
                 row.update(state="failed", reason=src.get("code") or "unknown")
                 if src.get("why"):

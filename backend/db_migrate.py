@@ -342,6 +342,19 @@ unless a file, a session, a profile or a friend wears it. Album covers and
 the pictures of the owner's files are untouched. From then on the browser
 loads a photo from Deezer's CDN.
 
+The previews' step (`preview_out_v1`, 2026-12-21, PREVIEW-OUT-1: Deezer's
+terms let its recordings, excerpts too, be heard only through its Widget)
+clears once what the core's 30 s excerpts left (`_preview_out`, after the
+delta 130_preview_out.sql dropped the provider's row): the stored queue's
+items lose the `excerpt` and `whole` keys their fields no longer take (the
+queue would not restore with them), an excerpt provider named on one and a
+Deezer cover; an album's or a session's Deezer cover — a phantom's minted
+before 2026-06-12 — becomes its release group's Cover Art Archive front
+where the canon gave the group, else none; and the transcode cache is
+emptied, its Opus copies of excerpt buffers not to be told by name from the
+rest (an owned file's is made again at its next play). From then on the core
+names no Deezer art and serves no excerpt.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -366,6 +379,8 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
+from typing import Optional
 
 import psycopg2
 import psycopg2.extras
@@ -1821,6 +1836,11 @@ def apply_pending() -> dict:
                         "at their next showing, the rest picked again: %s", out["artist_photo_live"])
             _mark(conn, "artist_photo_live_v1")
 
+        if not _marked(conn, "preview_out_v1"):
+            out["preview_out"] = _preview_out(conn)
+            logger.info("what the 30 s excerpts left, cleared once: %s", out["preview_out"])
+            _mark(conn, "preview_out_v1")
+
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
             out["zero_shot"] = _load_zero_shot_labels(conn)
@@ -2026,6 +2046,67 @@ def _let_go_stored_photos(conn) -> dict:
                         WHERE provider_artist_id IS NOT NULL AND picture IS NULL AND NOT moved""")
         owed = cur.fetchone()[0]
     return {"covers": covers, "addresses_owed": owed, "picked_again": marked + unpicked}
+
+
+# Deezer's image CDN, under any of its names: the only covers it served the
+# core were the catalog art a phantom was minted with before 2026-06-12
+_DEEZER_ART = r"^https?://([a-z0-9-]+\.)*dzcdn\.net/"
+
+
+def _preview_out(conn, transcode_cache: Optional[Path] = None) -> dict:
+    """preview_out_v1 (PREVIEW-OUT-1, the module docstring's ledger), after
+    130_preview_out.sql:
+    - every item of the stored queue (`player.queue`) drops `excerpt` and
+      `whole`, and an excerpt provider or a Deezer cover it names;
+    - a listening session's Deezer cover becomes the CAA front of the album
+      that wore it (the session's origin album first), else none — before
+      the albums, whose covers say which group it was;
+    - an album's Deezer cover becomes its release group's CAA front where
+      the canon gave the group (never the AI canon's, as
+      caa.fill_held_album_covers), else none;
+    - the transcode cache (`transcode_cache`, the node's own when None) is
+      emptied.
+    Idempotent: a second run finds nothing. The rows commit with the marker
+    (`_mark`)."""
+    from caa import CAA_FRONT_URL
+    from streaming import transcode
+    prefix, suffix = CAA_FRONT_URL.split("{rg}")
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE user_settings
+               SET value = jsonb_set(value, '{items}', (
+                     SELECT COALESCE(jsonb_agg(
+                              (it - 'excerpt' - 'whole')
+                              || CASE WHEN it->>'provider' = 'deezer_preview'
+                                      THEN '{"provider": null}'::jsonb ELSE '{}'::jsonb END
+                              || CASE WHEN it->>'cover_url' ~* %(dz)s
+                                      THEN '{"cover_url": null}'::jsonb ELSE '{}'::jsonb END
+                              ORDER BY n), '[]'::jsonb)
+                       FROM jsonb_array_elements(value->'items') WITH ORDINALITY AS e(it, n)))
+             WHERE key = 'player.queue' AND jsonb_typeof(value->'items') = 'array'
+               AND EXISTS (SELECT 1 FROM jsonb_array_elements(value->'items') it
+                            WHERE it ?| ARRAY['excerpt', 'whole']
+                               OR it->>'provider' = 'deezer_preview' OR it->>'cover_url' ~* %(dz)s)
+        """, {"dz": _DEEZER_ART})
+        queue = cur.rowcount
+        group = """CASE WHEN al.musicbrainz_id IS NOT NULL
+                             AND al.mb_match_confidence IS DISTINCT FROM 'ai'
+                        THEN %(prefix)s || al.musicbrainz_id::text || %(suffix)s END"""
+        cur.execute(f"""
+            UPDATE listening_sessions s
+               SET cover_url = (SELECT {group} FROM albums al WHERE al.cover_url = s.cover_url
+                                 ORDER BY (al.id = s.origin_album_id) DESC NULLS LAST, al.id
+                                 LIMIT 1)
+             WHERE s.cover_url ~* %(dz)s
+        """, {"dz": _DEEZER_ART, "prefix": prefix, "suffix": suffix})
+        sessions = cur.rowcount
+        cur.execute(f"""
+            UPDATE albums al SET cover_url = {group}, updated_at = now()
+             WHERE al.cover_url ~* %(dz)s
+        """, {"dz": _DEEZER_ART, "prefix": prefix, "suffix": suffix})
+        albums = cur.rowcount
+    swept = transcode.sweep(transcode_cache or transcode._CACHE_DIR)
+    return {"queue": queue, "sessions": sessions, "albums": albums, "transcodes": swept}
 
 
 def _fold_group_rows() -> dict:
