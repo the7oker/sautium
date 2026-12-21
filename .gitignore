@@ -111,6 +111,9 @@ htmlcov/
 /pgsql.old/
 /_postgresql_download.*
 /python312/
+# Microsoft's C++ runtime, unpacked from its redistributable (desktop/vc_runtime.py)
+/vc-redist/
+/_vc-redist_download.*
 # The model stack the backend installs beside the runtime (backend/ml_stack.py), and its wheels
 /ml/
 # Media tools and Node the launcher bootstraps into the project root (desktop/db_init.py)

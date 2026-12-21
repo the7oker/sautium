@@ -847,6 +847,19 @@ locks fails `tests/test_locks.py`.
 Commit the four with the requirements change; the whole suite runs on the
 tree that carries them.
 
+Microsoft's C++ runtime that a Windows node places beside its programs
+(`desktop/vc_runtime.py`, since 2026-12-21) is named by a reading of the
+import tables, not derived: `POSTGRESQL` for EDB's zip, `INTERPRETER` for the
+two interpreters' wheels. A new EDB pin, or a Windows lock that moves a
+package with native code (torch, torchvision, torchaudio, ctranslate2,
+numba, mojimoji, libtorrent in `desktop/requirements.txt`), is read again:
+each binary's imported runtime DLLs must be in its folder's list, and its
+linker version (the optional header's) at most the pinned redistributable's
+(14.52): an app-local runtime older than the toolset a binary was built
+with is unsupported, and it is the copy every node loads first. A new name
+or a newer toolset moves the list or the `vc-redist` pin in the same
+commit.
+
 ## The macOS PostgreSQL asset
 
 The launcher runs PostgreSQL from its own `pgsql/` on both OSes (since
@@ -996,7 +1009,10 @@ re-downloads every asset over the public URL and verifies it.
    `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback),
    installs the launcher's packages
    into the bundled Python and starts the launcher, which then downloads
-   PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, a Python for the
+   PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, Microsoft's C++
+   runtime (its redistributable, unpacked and never run: the DLLs go beside
+   PostgreSQL's programs and both Pythons, `desktop/vc_runtime.py`, since
+   2026-12-21), a Python for the
    backend and its core packages from the release's lock, ffmpeg,
    fpcalc and deno beside the tree — ~0.7 GB; the app opens then, and the AI
    models install in the background (HARDWARE-TIERS § 7, "A launcher is Nano

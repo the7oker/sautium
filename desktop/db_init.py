@@ -28,6 +28,7 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import sql
 
+from desktop import vc_runtime
 from desktop.config_manager import LOOPBACK
 from desktop.downloads import ARTIFACTS, MACOS_PG, Refused, fetch
 
@@ -320,7 +321,25 @@ def ensure_postgres(progress_cb: Optional[Callable] = None) -> Optional[str]:
     tried again at the next start with what was staged. Only a node with no
     such tree (a new install, a Mac moving from Homebrew) is stopped, with
     the reason. The data folder is never touched here (initialize_cluster's),
-    nor Homebrew's packages: they may serve the person's own databases."""
+    nor Homebrew's packages: they may serve the person's own databases.
+
+    On Windows the tree holds Microsoft's C++ runtime beside its programs
+    (vc_runtime: EDB's zip carries none beside them): put into a new tree
+    before it runs, and into the tree in place at every start. A tree in
+    place that cannot have it this start (offline, a release before
+    WIN-VCRT-1 installed it) runs on the machine's own while its programs
+    load that."""
+    from desktop.utils import get_project_root
+    failure = _settle_tree(progress_cb)
+    if failure is None and IS_WINDOWS:
+        failure = _place_runtime(get_project_root() / "pgsql" / "bin", progress_cb, in_place=True)
+    return failure
+
+
+def _settle_tree(progress_cb: Optional[Callable]) -> Optional[str]:
+    """ensure_postgres's tree of the pin in pgsql/, or the one of the
+    major the node runs on while the pin's cannot be had: None, otherwise
+    why the node cannot start."""
     from desktop.utils import get_project_root
     refusal = data_folder_refusal()
     if refusal is not None:
@@ -392,7 +411,60 @@ def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional
             _write_tree_record(staging / "pgsql", {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
         except OSError as e:
             return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+    if IS_WINDOWS:
+        # The runtime too, so a swap never leaves the node a tree whose
+        # programs cannot load
+        return _place_runtime(staging / "pgsql" / "bin", progress_cb, in_place=False)
     return None
+
+
+def _not_downloaded(e: Exception) -> str:
+    return (f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: "
+            "check the internet connection, then start Sautium again.")
+
+
+def _not_unpacked(e: Exception) -> str:
+    return (f"PostgreSQL could not be unpacked ({e}). Sautium cannot start without it: check the free "
+            "disk space, then start Sautium again.")
+
+
+def _place_runtime(bin_dir: Path, progress_cb: Optional[Callable], in_place: bool) -> Optional[str]:
+    """Microsoft's C++ runtime beside the programs in `bin_dir`: None once
+    it is, or, `in_place`, while those programs load the machine's own;
+    otherwise why the node cannot start. A staged tree is never judged by
+    its programs: _get_pg_env's PATH names the tree in place, where the
+    loader would find that tree's copies and pass a tree that, swapped in,
+    has none."""
+    try:
+        vc_runtime.place(bin_dir, vc_runtime.POSTGRESQL, progress_cb)
+        return None
+    except vc_runtime.Unavailable as e:
+        failure = _not_downloaded(e)
+    except OSError as e:
+        failure = _not_unpacked(e)
+    if in_place and _programs_load(bin_dir):
+        logger.warning("PostgreSQL's C++ runtime is not in %s (%s): this start runs on the machine's own, and the "
+                       "next start places it", bin_dir, failure)
+        return None
+    logger.error("PostgreSQL's C++ runtime is not in %s: %s", bin_dir, failure)
+    return failure
+
+
+def _programs_load(bin_dir: Path) -> bool:
+    """Whether the server in `bin_dir` starts on the DLLs the loader finds:
+    postgres imports the whole runtime (vcruntime140 itself, msvcp140 and
+    vcruntime140_1 through ICU), and the loader resolves every import before
+    main runs, so `--version` ends with 0 only when each was found; a missing
+    one ends it with DLL_NOT_FOUND, no dialog under the launcher's error
+    mode."""
+    postgres = bin_dir / "postgres.exe"
+    if not postgres.exists():
+        return False
+    try:
+        return _run_pg_cmd([str(postgres), "--version"]).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.warning("%s --version: %s", postgres, e)
+        return False
 
 
 def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Optional[Callable]) -> Optional[str]:
@@ -422,8 +494,7 @@ def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Opt
             fetch(name, archive, _progress)
         except (OSError, http.client.HTTPException, Refused) as e:
             logger.error("PostgreSQL did not download: %s", e)
-            return (f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: "
-                    "check the internet connection, then start Sautium again.")
+            return _not_downloaded(e)
         if progress_cb:
             progress_cb("Unpacking PostgreSQL…")
         try:
@@ -438,8 +509,7 @@ def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Opt
             _write_tree_record(staging / "pgsql", {name: artifact.sha256})
         except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
             logger.error("PostgreSQL was not unpacked: %s", e)
-            return (f"PostgreSQL could not be unpacked ({e}). Sautium cannot start without it: check the free "
-                    "disk space, then start Sautium again.")
+            return _not_unpacked(e)
     finally:
         _remove_file(archive)
     return None
@@ -939,6 +1009,12 @@ def _datadir_pg_major(data_dir: Path) -> Optional[int]:
 # initdb's bound: a cut one leaves only its own folder (initialize_cluster)
 INITDB_TIMEOUT_S = 300
 
+# A Windows program's exit code when the loader did not find a DLL it
+# imports (STATUS_DLL_NOT_FOUND): it wrote nothing, and with the launcher's
+# error mode no dialog said it either (utils.fail_critical_errors)
+DLL_NOT_FOUND = 0xC0000135
+DLL_NOT_FOUND_SAID = "a library it needs was not found (0xC0000135)"
+
 
 def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
                        notes: Optional[list] = None) -> Optional[str]:
@@ -1021,7 +1097,8 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
             return f"The database could not be created (initdb): initdb did not finish in {INITDB_TIMEOUT_S} s"
 
         if result.returncode != 0:
-            err_msg = result.stderr or result.stdout or "Unknown error"
+            err_msg = (result.stderr or result.stdout
+                       or (DLL_NOT_FOUND_SAID if result.returncode == DLL_NOT_FOUND else "Unknown error"))
             logger.error(f"initdb failed (rc={result.returncode}): {err_msg}")
             return f"The database could not be created (initdb): {err_msg.strip()[:200]}"
 

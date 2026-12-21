@@ -20,6 +20,7 @@ from typing import Optional
 
 import customtkinter as ctk
 
+from desktop import vc_runtime
 from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
 from desktop.config_manager import load_config, save_config, update_config
 from desktop.node_identity import IdentitySettling
@@ -1075,6 +1076,15 @@ class LauncherApp(ctk.CTk):
                     self.ui_call(lambda: self._progress_text.configure(text=msg),
                     )
 
+                # libtorrent imports Microsoft's msvcp140, which the installer's
+                # runtime lacks: beside it before the DHT's first import. A
+                # node without it runs on the LAN alone, said in the log
+                runtime = vc_runtime.launcher_runtime()
+                if runtime is not None:
+                    try:
+                        vc_runtime.place(runtime, vc_runtime.INTERPRETER, progress)
+                    except (vc_runtime.Unavailable, OSError) as e:
+                        logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
                 from desktop.p2p.p2p_manager import P2PManager
                 from desktop.node_identity import get_node_id
                 from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
@@ -2361,8 +2371,11 @@ def main():
 
     # Before anything looks for a tool: a GUI launch has neither Sautium's own
     # tools nor Homebrew on PATH.
-    from desktop.utils import claim_windows_app_identity, repair_gui_path
+    from desktop.utils import claim_windows_app_identity, fail_critical_errors, repair_gui_path
     repair_gui_path()
+    # Before the first child: one that cannot load a DLL ends with its
+    # status rather than wait behind a dialog
+    fail_critical_errors()
     # Before the first window: the taskbar identity the installer's shortcut
     # carries, the mutex Setup waits on, the icon every window gets.
     claim_windows_app_identity()

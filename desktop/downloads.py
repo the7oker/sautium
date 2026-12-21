@@ -6,7 +6,8 @@ match is deleted and the step fails; nothing in it is used.
 A version moves with its digest, in one commit. Where the publisher prints
 its own sums they were checked against it at the pin — python.org's MD5,
 PyPI, nodejs.org's SHASUMS256 (its signature checked for the macOS
-tarballs), GitHub's asset digests, gyan.dev's .sha256, deno's .sha256sum —
+tarballs), GitHub's asset digests, gyan.dev's .sha256, deno's .sha256sum,
+the SHA-256 in the path of Microsoft's own download address —
 and the rest (EDB's PostgreSQL, fpcalc) were taken from the file as served
 then: from that day on a changed file is refused. Sautium's own macOS tools
 are pinned at the digest of the archive build.sh made (scripts/macos-tools).
@@ -58,6 +59,14 @@ ARTIFACTS = {
         "https://github.com/andreiramani/pgvector_pgsql_windows/releases/download/0.8.3_18.4/"
         "vector.v0.8.3-pg18.zip",
         "861e2b4cfe2b041065c22047a875adcc1c9257f41b53bc84ce5f813a9154e6df"),
+    # Microsoft's C++ runtime for PostgreSQL and the two interpreters on
+    # Windows, unpacked, never run (vc_runtime): the v14 redistributable,
+    # 14.52.37025.0, the file aka.ms/vc14/vc_redist.x64.exe named on
+    # 2026-12-21; its address carries its SHA-256
+    "vc-redist": Artifact(
+        "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/"
+        "7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe",
+        "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835"),
     # The media tools (db_init._MEDIA_TOOLS)
     "ffmpeg": Artifact(
         "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/"

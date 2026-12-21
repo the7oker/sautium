@@ -218,6 +218,7 @@ The key modules, each with the document that holds its record (that doc's
 | Module | What | Record |
 |---|---|---|
 | `desktop/macos_tools.py` + `scripts/macos-tools/` | a Mac's own ffmpeg, ffprobe and git: their build, their release, their install before the first clone | RELEASING |
+| `desktop/vc_runtime.py` | Microsoft's C++ runtime beside PostgreSQL's programs and both interpreters on Windows: fetched from Microsoft by each node, unpacked, never run | PROGRESS |
 | `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` | the console setup of a Linux Docker node; the one tier rule | NODE-RUNTIME |
 | `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
