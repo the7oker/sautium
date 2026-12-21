@@ -700,7 +700,8 @@ function drag(p, el, y0, y1, { steps = 12, ms = 16, hold = 200, x = 100, type = 
 const at = o => ({ shown: !!o.parentNode && !o.hidden, classes: o.className, offset: o.style.getPropertyValue('--sheet-drag') });
 const sized = (o, card = '.add-gear-sheet') => { o.querySelector(card)._rect = { y: 400, height: 400 }; };  // a quarter: 100
 const posts = p => p.asked.filter(a => a.method !== 'GET');
-const TERMS = { version: 1, sha256: 'ab12', title: 'Data terms', body: 'Records computed from music.', accepted: [] };
+const TERMS = { version: 1, sha256: 'ab12', title: 'Data terms', body: 'Records computed from music.', accepted: [],
+                ask: true };
 const termsPage = (post, terms = TERMS) => page({ answers: {
   '/api/settings/terms': opts => (opts.method === 'POST' ? post(opts) : { ok: true, json: async () => terms }),
 } });
@@ -841,9 +842,52 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     const said = s => ({ msg: s.querySelector('[data-msg]').textContent, disabled: s.querySelector('[data-answer="not_now"]').disabled });
     out.termsRefused = { button: { ...at(o), ...said(o), posts: posts(p) }, drag: { ...at(n), ...said(n), posts: posts(q) } };
   }
+  // -- Accept in flight: the pressed button spins, both are latched, a click
+  //    meanwhile sends nothing; the node's answer takes the sheet — or, refused,
+  //    frees the buttons with its words
+  {
+    let answer = null;
+    const p = termsPage(() => new Promise(r => { answer = r; }));
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    const accept = o.querySelector('[data-answer="accept"]'), notNow = o.querySelector('[data-answer="not_now"]');
+    const look = () => ({ accept: { disabled: accept.disabled, spins: accept.classList.contains('is-loading') },
+                          notNow: { disabled: notNow.disabled, spins: notNow.classList.contains('is-loading') } });
+    accept.click();
+    await flush();
+    const waiting = look();
+    for (const b of [accept, notNow]) if (!b.disabled) b.click();    // the browser sends no click to a disabled button
+    await flush();
+    const clicked = posts(p).length;
+    answer({ ok: false, json: async () => ({ detail: 'The node holds another version now.' }) });
+    await flush();
+    const refusedAt = { ...look(), shown: at(o).shown, msg: o.querySelector('[data-msg]').textContent };
+    accept.click();
+    await flush();
+    answer({ ok: true, json: async () => ({}) });
+    await flush();
+    out.termsPending = { waiting, clicked, refused: refusedAt, ...at(o), posts: posts(p).map(a => a.body.answer),
+                         toasts: p.toasts };
+  }
+  // -- the node's ask, answered before the sheet read its text (a connect's
+  //    word computed before an answer that commits as it is sent): the text
+  //    read says nothing is asked, and no sheet opens; Network's row still
+  //    opens it to read
+  {
+    const answered = { ...TERMS, ask: false, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] };
+    const p = termsPage(refused, answered);
+    await p.openTermsSheet();
+    const asked = !!p.document.querySelector('[data-terms-sheet]');
+    await p.openTermsSheet({ fromRow: true });
+    const row = p.document.querySelector('[data-terms-sheet]');
+    const q = termsPage(refused, { ...TERMS, ask: false, not_now: 1 });
+    await q.openTermsSheet();
+    out.termsStale = { asked, row: !!row && !row.hasAttribute('data-asking'),
+                       putOff: !!q.document.querySelector('[data-terms-sheet]') };
+  }
   // -- the terms opened from Network once accepted: a drag closes them
   {
-    const p = termsPage(refused, { ...TERMS, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] });
+    const p = termsPage(refused, { ...TERMS, ask: false, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] });
     await p.openTermsSheet({ fromRow: true });
     const o = p.document.querySelector('[data-terms-sheet]');
     sized(o);
@@ -1013,6 +1057,54 @@ def test_a_drag_while_accept_is_in_flight_waits_for_that_answer(family):
                             "offset": "800px"}
     assert {k: a[k] for k in ("shown", "posts", "toasts")} == {"shown": False, "posts": ["accept"],
                                                                "toasts": ["Terms accepted"]}
+
+
+def test_an_answer_in_flight_shows_on_the_button_that_gave_it(family):
+    """TERMS-CLICK-1 (the owner's first-run smoke of 0.3.16, 2026-12-21: the
+    first click on Accept "did not close" the sheet). The sheet closed on its
+    own request's answer all along; what the person saw was an answer in
+    flight drawn as no answer — the buttons latched and nothing on them said
+    so. Accept pressed: it spins, both buttons are latched, a click meanwhile
+    sends nothing; refused, the buttons are free again with the node's words;
+    accepted, the sheet is gone with its toast — one request each time."""
+    t = family["termsPending"]
+    assert t["waiting"] == {"accept": {"disabled": True, "spins": True},
+                            "notNow": {"disabled": True, "spins": False}}
+    assert t["clicked"] == 1
+    assert t["refused"] == {"accept": {"disabled": False, "spins": False},
+                            "notNow": {"disabled": False, "spins": False},
+                            "shown": True, "msg": "The node holds another version now."}
+    assert {k: t[k] for k in ("shown", "posts", "toasts")} == {"shown": False, "posts": ["accept", "accept"],
+                                                               "toasts": ["Terms accepted"]}
+
+
+def test_a_latched_profile_button_looks_latched():
+    """A disabled profile button — the latch every sheet's answer sets while
+    the node takes it (onceInFlight's caller) — takes the house's disabled
+    look: the primary the disabled chip's, as `.btn-primary:disabled`, the
+    others faded, as `.btn-secondary:disabled`; and the press dip skips it.
+    Until TERMS-CLICK-1 it looked exactly as a live one, so a slow answer
+    read as a click that did not take. Its spinner (`.is-loading`) is the
+    transport's, small at the button's end, so the word stays where it was."""
+    rules = _rules(CSS)
+    chip = rules[".btn-primary:disabled"]
+    assert rules[".profile-btn:disabled"] == {"cursor": "default"}
+    assert rules[".profile-btn.primary:disabled"] == {k: chip[k] for k in ("background", "color")} | {
+        "border-color": "var(--color-divider)"}
+    assert rules[".profile-btn:not(.primary):disabled"] == {"opacity": "0.5"}
+    spin = rules[".profile-btn.is-loading::after"]
+    assert spin["inset"] == "auto" and spin["width"] == spin["height"]
+
+
+def test_the_nodes_ask_opens_the_terms_only_while_they_ask(family):
+    """The `terms` word a connection opens with is computed as it connects:
+    an answer that commits meanwhile is told after it (the stream is
+    registered first, so its `terms` word follows), and the ask it carried
+    is stale by the time the sheet reads its text. The read decides: an ask
+    whose text says it is answered — accepted, or put off — opens nothing
+    (it opened the accepted sheet over a page that had just accepted).
+    Network's row opens the sheet whatever the state, to read it."""
+    assert family["termsStale"] == {"asked": False, "row": True, "putOff": False}
 
 
 def test_a_not_now_the_node_refuses_brings_the_terms_back_with_its_words(family):

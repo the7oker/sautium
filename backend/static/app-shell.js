@@ -19991,11 +19991,17 @@
      release that brings a version — and Network's Terms row opens it to
      read the terms, accept them later or see when they were accepted. The
      text is TERMS.md's, read as the sheet opens: it opens with its text in
-     hand. Accept and Not now answer that text
-     (its version and sha256) through one route; an answer on any page
-     takes the asking sheet off every page. No scrim tap or Escape answers
-     for the person: the asking sheet leaves by its two buttons, and a drag
-     down is Not now's (B-450). */
+     hand, and that read is what decides — the word a connection opens with
+     is computed as it connects, so an answer committed meanwhile is told
+     only after it, and an ask whose text is answered by then opens nothing.
+     Accept and Not now answer that text
+     (its version and sha256) through one route; the page that answered
+     closes its sheet on its own request's answer, and the word takes the
+     asking sheet off every other page. The button that answered spins
+     until the node takes the answer, both latched: a slow node is a
+     pending answer, never a click that did not take (TERMS-CLICK-1). No
+     scrim tap or Escape answers for the person: the asking sheet leaves by
+     its two buttons, and a drag down is Not now's (B-450). */
   function termsAcceptedOn(t) {
     return (t.accepted || []).find(a => a.version === t.version) || null;
   }
@@ -20012,6 +20018,7 @@
                                    text: 'The node did not hand over the terms. Try again.' });
       return;
     }
+    if (!fromRow && !t.ask) return;
     const accepted = termsAcceptedOn(t);
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay terms-overlay';
@@ -20056,6 +20063,7 @@
     const reply = btn => answering || (answering = onceInFlight(overlay, async () => {
       const answer = btn.dataset.answer;
       buttons.forEach(b => { b.disabled = true; });
+      btn.classList.add('is-loading');
       msg.textContent = '';
       try {
         const r = await fetch('/api/settings/terms', {
@@ -20076,6 +20084,7 @@
       } catch (_) {
         msg.textContent = 'The node did not answer. Try again.';
       } finally {
+        btn.classList.remove('is-loading');
         buttons.forEach(b => { b.disabled = false; });
       }
     }).finally(() => { answering = null; }));

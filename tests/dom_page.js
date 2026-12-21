@@ -136,6 +136,7 @@ class Element extends Node_ {
     this.dataset = new Proxy({}, {
       get: (_, k) => typeof k === 'string' ? this.getAttribute('data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())) ?? undefined : undefined,
       set: (_, k, v) => { this.setAttribute('data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), v); return true; },
+      deleteProperty: (_, k) => { this.removeAttribute('data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())); return true; },
     });
   }
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
