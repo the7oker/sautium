@@ -373,11 +373,15 @@ brings the old track's rows along, and those named the old key — the
 rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
 0.3.14's cut. A featured row stays where the reading of one of the track's
 files names that artist besides the head (`_ArtistReading.featured`, its
-own cut: "Stiven Rivic" of "Michael & Levan & Stiven Rivic", "Years & Years"
-and never "Years" of "Elton John, Years & Years") or where MusicBrainz's
+own cut, each part as written, as MB's artists of that name, alias or sort
+name and as the AI canon's verdict on it: "Stiven Rivic" of "Michael &
+Levan & Stiven Rivic", "Years & Years" and never "Years" of "Elton John,
+Years & Years") or where MusicBrainz's
 credit of a slot on the track does (the mint's key,
-`discography.held_slot_keys`); a track a file of which waits on
-MusicBrainz, or a slot of which the node holds no key for, keeps its rows.
+`discography.held_slot_keys`); a track the cut of one of whose files'
+tags waits on MusicBrainz (a node fed by slices), or a slot of which the
+node holds no key for, keeps its rows until a later move or re-read reaches
+it.
 It runs on the tracks a settle's moves left or reached, and on every track
 of the copies a re-read or `compound_case_v1` settles. None is added: **the
 tag writes no featured credit since 2026-12-02** (CANON-SYNC-1 puts a file

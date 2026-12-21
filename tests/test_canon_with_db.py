@@ -1211,6 +1211,32 @@ def test_a_moved_file_s_track_keeps_the_featured_credits_its_reading_names(node,
         assert (_start(node)["moved"], _credits(cur, "Song")) == (0, ([run], kept))
 
 
+def test_a_part_names_the_artist_musicbrainz_names_it_by(node):
+    """A featured row the canon renamed to MusicBrainz's name stays where
+    the tag spells the part by an alias of it ("PvD" for Paul van Dyk), as
+    the reading reads a name; a part is never cut again ("Lumen Drift feat.
+    Moth Radio & Kite" names "Moth Radio & Kite" whole: its "Moth Radio" and
+    "Kite" rows, an older cut's, go)."""
+    import database
+    from canon import occurrence
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Aly", "Fila", "Lumen Drift", "Moth Radio", "Kite"):
+            s.artist(mbid(), name)
+        s.artist(mbid(), "Paul van Dyk", aliases=("PvD",))
+        _scan_song("Trance/Aly", "Aly & Fila and PvD", "Song")
+        _feature(cur, _track_of(cur, "Song"), "Fila", "Paul van Dyk")
+        _scan_song("Trance/Lumen Drift", "Lumen Drift feat. Moth Radio & Kite", "Signal Fires")
+        _feature(cur, _track_of(cur, "Signal Fires"), "Moth Radio & Kite", "Moth Radio", "Kite")
+        s.artist(mbid(), "Aly & Fila")
+        assert _start(node)["moved"] == 1
+        assert _credits(cur, "Song") == (["Aly & Fila"], ["Paul van Dyk"])
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [_track_of(cur, "Signal Fires")]) == 2
+            db.commit()
+        assert _credits(cur, "Signal Fires") == (["Lumen Drift"], ["Moth Radio & Kite"])
+
+
 def test_a_tag_s_other_parts_are_no_featured_credit(node):
     """138606, "3 Access & You with Ovnimoon": the move to "3 Access & You"
     adds no credit for Ovnimoon, as a fresh scan of the file adds none —

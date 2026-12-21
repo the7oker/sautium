@@ -480,8 +480,10 @@ class _ArtistReading:
 
     def featured(self, name: str) -> set:
         """The artist rows a tag name names besides its head, as the reading
-        cuts it (_cut): each part keyed as written and as the MusicBrainz
-        artists that part names (_read). _Wait as _cut."""
+        cuts it (_cut): each part keyed as written, as the MusicBrainz
+        artists of its name, alias or sort name (_named) and as the AI
+        canon's verdict on it — never cut again, never waiting on a part.
+        _Wait as _cut."""
         from canon.content import _VA_NAMES
         from canon.identity import _clean_artist_name
         cleaned = _clean_artist_name(name) or name
@@ -489,17 +491,13 @@ class _ArtistReading:
             return set()
         out = set()
         for part in self._cut(cleaned)[1:]:
-            if self._names.get(part) is None:
-                self._names[part] = self._read(part)
-            out |= {str(artist_uuid(part))} | self._names[part][1].keys()
+            verdict = self._verdict(part)
+            out |= ({str(artist_uuid(part))} | self._named(part).keys()
+                    | ({str(artist_uuid(verdict))} if verdict else set()))
         return out
 
     def _read(self, name: str):
         from canon.identity import _clean_artist_name
-        from canon.match import _PHANTOM_SEP, _own_spellings
-        from db_pool import db_query
-        from desktop.p2p.mb_slice_queries import name_spellings
-        from uuid_utils import artist_uuid
         from canon.content import _VA_GID, _VA_NAME, _VA_NAMES
         cleaned = _clean_artist_name(name) or name
         self._spelling[name] = cleaned
@@ -507,6 +505,17 @@ class _ArtistReading:
             # a placeholder ("Various", "VA") is MusicBrainz's Various Artists
             return _VA_NAME, {str(artist_uuid(_VA_NAME)): (_VA_NAME, [_VA_GID])}
         cleaned = self._cut(cleaned)[0]
+        return cleaned, self._named(cleaned)
+
+    def _named(self, cleaned: str) -> Dict[str, Tuple[str, list]]:
+        """The MusicBrainz artists a name names: by name (&↔and↔+, MB's
+        punctuation, the unaccent fold), by alias where the name is no
+        compound, an inverted "Last, First" by sort name — {row id: (MB
+        name, gids)}, Various Artists never."""
+        from canon.match import _PHANTOM_SEP, _own_spellings
+        from canon.content import _VA_GID
+        from db_pool import db_query
+        from desktop.p2p.mb_slice_queries import name_spellings
         spellings = list(dict.fromkeys(v.lower() for v in name_spellings(cleaned)))
         rows = db_query("""
             SELECT a.gid::text AS gid, a.name FROM mb_artist a
@@ -530,7 +539,7 @@ class _ArtistReading:
                 artists[u] = (r["name"], [])
             if r["gid"] not in artists[u][1]:
                 artists[u][1].append(r["gid"])
-        return cleaned, artists
+        return artists
 
     def _decide(self, spelling: str, artists: Dict[str, Tuple[str, list]], album: Optional[str],
                 titles: Sequence[str], title: Optional[str], seconds: Optional[float]) -> str:
@@ -1353,9 +1362,12 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     scan puts a file on its head's track at once, so the canon's split of a
     compound meets no track; B-539), so none is added here. A row a cut
     before today's reading wrote ("Levan", from "Michael", "Levan", "Stiven
-    Rivic") goes; a track a file of which waits on MusicBrainz, or a slot of
-    which this node holds no key for, keeps its rows: both readers have to
-    have spoken. Only a track an owned file is on. Returns the rows gone.
+    Rivic") goes. Both readers have to have spoken: a track the cut of one
+    of whose files' tags waits on MusicBrainz (a node fed by slices), or a
+    slot of which this node holds no key for, keeps its rows until a later
+    move or re-read reaches it. The cut alone names the parts, so a copy
+    whose head waits (on its album or title channel) is judged all the same.
+    Only a track an owned file is on. Returns the rows gone.
 
     The writer behind a move (settle_copies: a renamed or merged track
     carries the old track's rows, which named the old key) and behind a
