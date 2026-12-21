@@ -390,7 +390,7 @@ REACH = "\n".join([
     "const _reachScreens = new Set();",
     _block("function followReach(screen, ask, text, rerender) {"),
     _block("function refreshReach(screen) {"),
-    _block("async function askAgain(el, slot) {"),
+    _block("async function askAgain(el, slot, key) {"),
     "let _reachKey = null;",
     _block("function reachChanged(said) {"),
 ])
@@ -496,13 +496,16 @@ SHELF_DRIVER = WORDS + "\n" + "\n".join([
     "const _reachScreens = new Set();",
     _block("function followReach(screen, ask, text, rerender) {"),
     _block("function refreshReach(screen) {"),
-    _block("async function askAgain(el, slot) {"),
+    _block("async function askAgain(el, slot, key) {"),
     _block("function markAlbumTile(tile, why) {"),
     _block("function albumTiles(root) {"),
     _block("async function askAlbumMarks(tiles) {"),
     _block("function setAlbumMarks(tiles, said) {"),
     _block("async function markShownAlbums(root, onSaid) {"),
     _block("function followAlbumMarks(row, onSaid) {"),
+    "const _ownedFollowers = new Set();",
+    "let _ownedKey = null;",
+    _block("function followOwned(el, ask, text, rerender, key) {"),
     _block("async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {"),
 ]) + r"""
 // A row of album tiles as the page holds it: each tile its id, its class
@@ -594,7 +597,7 @@ def test_every_row_of_album_tiles_draws_the_mark_and_follows_it_in_place():
     assert "markShownAlbums(body);\n      followAlbumMarks(body);" in block
     paging = _block("function attachBlockPaging(screen, descriptor, body, cursor, params, spill) {")
     assert "if (descriptor.layout === 'albums') markShownAlbums(page);" in paging
-    assert "followAlbumMarks(row);" in _block("async function fetchShuffle(screen) {")
+    assert "followAlbumMarks(row);" in _block("function drawShuffle(row, text, key) {")
     assert "followAlbumMarks(slot);" in _block("async function loadPhantomSimilar(screen, albumId) {")
     album = _block("async function renderAlbum(root, albumId) {")
     assert "if (similarReach !== _reachKey) markShownAlbums(slot, noteSimilarMarks);\n" \
@@ -613,7 +616,7 @@ MEMO_DRIVER = WORDS + "\n" + "\n".join([
     "let _reachKey = 'k1';",
     _block("function followReach(screen, ask, text, rerender) {"),
     _block("function refreshReach(screen) {"),
-    _block("async function askAgain(el, slot) {"),
+    _block("async function askAgain(el, slot, key) {"),
     _block("function markAlbumTile(tile, why) {"),
     _block("function albumTiles(root) {"),
     _block("async function askAlbumMarks(tiles) {"),

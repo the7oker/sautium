@@ -70,8 +70,8 @@ class Page:
     async def open(self) -> "Page":
         """Connected: the connect's wake read, the name the node gave the
         connection, what the node is with the folder its console
-        commands are said in, the switches of music beyond the library and
-        the network's terms."""
+        commands are said in, the switches of music beyond the library, the
+        network's terms and the key of the owner's files."""
         from routers import player as player_router
         self.events = (await player_router.events_stream(tab=None)).body_iterator
         self.words: list = []
@@ -80,6 +80,7 @@ class Page:
         self.console = await self.named("console")
         assert await self.named("phantoms") == PHANTOMS
         assert await self.named("terms") == TERMS
+        self.owned = await self.named("owned")
         return self
 
     async def next(self) -> tuple:
@@ -840,6 +841,42 @@ def test_a_release_callback_that_fails_is_its_own_failure(monkeypatch, caplog):
         with canon.algo_canon():
             pass
     assert ran == [1] and "on_algo_released broken failed" in caplog.text
+
+
+# -- the owner's files' word (HOME-SCAN-1, B-542) ---------------------------------
+
+def test_a_change_of_the_owners_files_reaches_every_page_as_a_new_key(trail, monkeypatch):
+    """library_counts' word that the owner's files changed — a scan queue's
+    end, files removed — is said to every page by name as a key: another than
+    the one its connect said, and the one a later connect says. Two words the
+    page has not read yet are one; a word of another of the library's
+    channels (a listen) says none, and nor does the canon's word on the
+    files' channel that a track is now another — Home asks its shelves at a
+    scan's end, never at every wake of the Library or a fold of tracklists."""
+    import library_counts
+    monkeypatch.setattr(library_counts, "_subscribers", [])
+    monkeypatch.setattr(library_counts, "moved", lambda: None)
+    library_counts.subscribe(settings_router._tell_owned, library_counts.OWNED_CHANGED,
+                             library_counts.files_word)
+
+    async def scenario():
+        page = await Page().open()
+        await page.named("guidance")
+        await asyncio.to_thread(library_counts._heard, [Note("sautium_listens")])
+        await asyncio.to_thread(library_counts._heard,
+                                [Note("sautium_files_removed", "track 1a 2b"), Note("sautium_files_removed", "track 3c 4d")])
+        await page.nothing_more()
+        await asyncio.to_thread(library_counts._heard, [Note("sautium_scan_done")])
+        await asyncio.to_thread(library_counts._heard,
+                                [Note("sautium_files_removed", "track 1a 2b"), Note("sautium_files_removed")])
+        said = await page.named("owned")
+        assert set(said) == {"key"} and said["key"] != page.owned["key"]
+        await page.nothing_more()
+        later = await Page().open()
+        assert later.owned == said
+        for p in (page, later):
+            await p.close()
+    asyncio.run(scenario())
 
 
 def test_no_screen_and_not_the_library_holds_a_stream_of_its_own():

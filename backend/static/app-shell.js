@@ -1012,8 +1012,8 @@
      a connection's name at its connect; `console`, what the node is and
      the checkout the host agent said; `phantoms`, the switches of music
      beyond the library (followPlaces); `terms`, the network's data terms
-     (openTermsSheet) — and is no wake: only who asked for it by name hears
-     it.
+     (openTermsSheet); `owned`, the owner's files changed (followOwned) — and
+     is no wake: only who asked for it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -4153,8 +4153,11 @@
   // `kind` is either a string ('artist'|'album') or a custom renderer
   // function(item) -> HTMLElement. Rows whose tiles come from a BATCH
   // renderer instead pass `opts.renderPage(items) -> DocumentFragment`.
+  // disconnect() ends the paging: a page on its way when the row is drawn
+  // again from its first page lands nowhere.
   function attachInfiniteScroll(row, endpoint, initialCursor, kind, opts = {}) {
     if (!initialCursor) return { disconnect() {} };
+    let ended = false;
 
     const pager = createPager(endpoint, initialCursor, opts);
     const sentinel = document.createElement('div');
@@ -4171,6 +4174,7 @@
         console.warn('Infinite scroll fetch failed:', err);
         return;
       }
+      if (ended) return;
       if (opts.renderPage) row.insertBefore(opts.renderPage(items), sentinel);
       else appendTilesBeforeSentinel(row, items, kind, sentinel);
       if (pager.exhausted) {
@@ -4184,7 +4188,7 @@
     }, { root: row, threshold: 0, rootMargin: '0px 200px 0px 0px' });
     observer.observe(sentinel);
 
-    return { disconnect: () => observer.disconnect() };
+    return { disconnect: () => { ended = true; observer.disconnect(); } };
   }
 
   // Three independent fetches, each section renders as its endpoint
@@ -4207,9 +4211,11 @@
     // state: the owned collection (album_variants exist for scanned files,
     // never for phantoms) and past listening. Both stay hidden until their
     // first page proves there is something to show — a node living entirely
-    // on streamed music has no collection, a fresh one has no history.
-    // Favourite artists and Recommendations fall back to the seed picks, so
-    // they always have content and never need this.
+    // on streamed music has no collection, a fresh one has no history. The
+    // collection's shelf stays on the screen, hidden, for the owner's files'
+    // word to show (followOwned): a first scan's albums come in under the
+    // person's eyes. Favourite artists and Recommendations fall back to the
+    // seed picks, so they always have content and never need this.
     const newSec = createHomeSection(screen, 'New in my collection');
     newSec.section.hidden = true;
     const histSec = createHomeSection(screen, 'Listening history');
@@ -4255,11 +4261,8 @@
     }, { albums: false, place: 'favourite_artists' }).catch(sectionFailure(favSec, 'favourite-artists')),
 
     homeShelf(newSec, '/api/home/new-in-library?limit=20', data => {
-      if (!data.albums.length) {
-        newSec.section.remove();
-        return null;
-      }
-      newSec.section.hidden = false;
+      newSec.section.hidden = !data.albums.length;
+      if (!data.albums.length) return null;
       fillHomeRow(newSec.row, data.albums, 'album');
       return attachInfiniteScroll(newSec.row, '/api/home/new-in-library',
         data.next_cursor, 'album');
@@ -4273,19 +4276,28 @@
   }
 
   // A Home shelf: its first page drawn by `fill(data)`, which also starts
-  // its paging. An album shelf's marks follow what opens here
-  // (followAlbumMarks); the shelf of a place follows its switch
-  // (followPlaces): its row drawn again from the new answer.
+  // its paging and returns its handle. An album shelf's marks follow what
+  // opens here (followAlbumMarks); every shelf follows the owner's files
+  // (followOwned), the shelf of a place its switch too (followPlaces): its
+  // row drawn again from a new answer that differs, in one task, its paging
+  // started again — and whichever word asked, both followers then hold the
+  // text the row shows.
   async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {
+    const key = _ownedKey;
     const r = await fetch(url);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const text = await r.text();
-    fill(JSON.parse(text));
-    if (albums) followAlbumMarks(sec.row);
-    if (place) followPlaces(sec.row, [place], url, text, t => {
-      sec.row.replaceChildren();
-      fill(JSON.parse(t));
-    });
+    const row = sec.row;
+    let paging = fill(JSON.parse(text));
+    const again = t => {
+      if (paging) paging.disconnect();
+      row.replaceChildren();
+      paging = fill(JSON.parse(t));
+      for (const follow of [row._owned, row._places]) if (follow) follow.text = t;
+    };
+    if (albums) followAlbumMarks(row);
+    followOwned(row, url, text, again, key);
+    if (place) followPlaces(row, [place], url, text, again);
   }
 
   /* ---------- Discovery screen (Step 1.5b) ----------
@@ -5778,31 +5790,46 @@
   // gone, polluting the network panel with cancelled requests.
   let _shuffleScroll = null;
 
+  const SHUFFLE_FIRST_URL = '/api/discovery/shuffle?limit=14';
+
   async function fetchShuffle(screen) {
     const row = screen.querySelector('#discoveryShuffleRow');
     if (_shuffleScroll) { _shuffleScroll.disconnect(); _shuffleScroll = null; }
     row.innerHTML = '';
     try {
-      const resp = await fetch('/api/discovery/shuffle?limit=14');
+      const key = _ownedKey;
+      const resp = await fetch(SHUFFLE_FIRST_URL);
       if (!resp.ok) throw httpError(resp);
-      const data = await resp.json();
-      const albums = data.albums || [];
-      if (albums.length === 0) {
-        row.innerHTML = '<p class="placeholder-body">No albums in library yet.</p>';
-        return;
-      }
-      const frag = document.createDocumentFragment();
-      for (const a of albums) frag.appendChild(renderMosaicTile(a));
-      row.appendChild(frag);
-      _shuffleScroll = attachInfiniteScroll(
-        row, '/api/discovery/shuffle', data.next_cursor, renderMosaicTile,
-        { limit: 14 }
-      );
-      followAlbumMarks(row);
+      drawShuffle(row, await resp.text(), key);
     } catch (err) {
       console.warn('shuffle failed:', err);
       row.innerHTML = '<p class="placeholder-body">Could not load shuffle.</p>';
     }
+  }
+
+  // The shuffle's first page. A library with no album yet says so and
+  // follows the owner's files (followOwned): the first albums a scan brings
+  // replace the line. A shuffle that shows albums keeps its draw — the next
+  // visit draws again — and follows them no more. `key`: the owner's files'
+  // key the text was asked under (an answer of the follower's: the one its
+  // ask recorded).
+  function drawShuffle(row, text, key) {
+    const data = JSON.parse(text);
+    const albums = data.albums || [];
+    if (albums.length === 0) {
+      row.innerHTML = '<p class="placeholder-body">No albums in library yet.</p>';
+      followOwned(row, SHUFFLE_FIRST_URL, text, t => drawShuffle(row, t, row._owned.key), key);
+      return;
+    }
+    unfollowOwned(row);
+    const frag = document.createDocumentFragment();
+    for (const a of albums) frag.appendChild(renderMosaicTile(a));
+    row.replaceChildren(frag);
+    _shuffleScroll = attachInfiniteScroll(
+      row, '/api/discovery/shuffle', data.next_cursor, renderMosaicTile,
+      { limit: 14 }
+    );
+    followAlbumMarks(row);
   }
 
   /* ---------- Artist + Album detail screens (Step 1.4) ----------
@@ -6072,11 +6099,19 @@
   function refreshReach(screen) {
     return askAgain(screen, '_reach');
   }
-  // A follower's payload asked again (`slot`: what it follows, `_reach` or
-  // `_places`), drawn again only where the answer differs.
-  async function askAgain(el, slot) {
+  // A follower's payload asked again (`slot`: what it follows, `_reach`,
+  // `_places` or `_owned`), drawn again only where the answer differs. Of
+  // the asks of one payload on one element only the latest draws, whichever
+  // follower asked (a shelf's owned and place followers ask the same): two
+  // words close together ask twice, and the earlier answer, arriving last,
+  // is older than what it would draw over. `key`, for the owner's files: the
+  // key the ask was made under, the follower's once it is answered.
+  async function askAgain(el, slot, key) {
     const follow = el[slot];
     if (!follow) return false;
+    const asks = el._asks || (el._asks = new Map());
+    const asked = (asks.get(follow.ask) || 0) + 1;
+    asks.set(follow.ask, asked);
     let text;
     try {
       if (typeof follow.ask === 'function') {
@@ -6087,7 +6122,9 @@
         text = await resp.text();
       }
     } catch (_) { return false; }      // the node is away: the page's own reconnect repaints
-    if (text == null || !el.isConnected || el[slot] !== follow || text === follow.text) return false;
+    if (text == null || !el.isConnected || el[slot] !== follow || asks.get(follow.ask) !== asked) return false;
+    if (key !== undefined) follow.key = key;
+    if (text === follow.text) return false;
     follow.text = text;
     follow.rerender(text);
     return true;
@@ -6154,6 +6191,52 @@
       if (!screen) _reachScreens.delete(ref);
       else if (screen.isConnected && screen.dataset.creditsOf
                && (every || ids.has(screen.dataset.creditsOf))) refreshReach(screen);
+    });
+  });
+
+  /* The owner's files changed: a scan's end — the scan queue's, its
+     canon's included, never a file of it —, files removed, an HQPlayer
+     library's import; never the canon's word that a track is now another.
+     The node says it among the Library's words (`owned`) as a key, at every
+     connect and at each change. What follows it names how its payload is
+     asked, the text it was drawn from, how it is drawn again and the key it
+     was asked under (followOwned: Home's shelves, Discovery's shuffle while
+     it has no album to show); a key it was not asked under asks it again —
+     a change, one said while the page's connection was down, or one said
+     while its payload was on its way —, and so does every later word until
+     an ask is answered: one that failed is asked again at the next, the
+     reconnect's included. A follower asked before the page heard any key
+     holds the first one heard: the state it loaded in. An open album or
+     artist page asks its own at a change (refreshReach). Each is drawn again
+     only where the answer differs, so a scan that changed nothing touches
+     no DOM. Held weakly, as the reach followers are (B-542: Home showed a
+     first scan's albums only after a reload). */
+  const _ownedFollowers = new Set();
+  let _ownedKey = null;
+  function followOwned(el, ask, text, rerender, key) {
+    if (!el._ownedRef) _ownedFollowers.add(el._ownedRef = new WeakRef(el));
+    const follow = el._owned = { ask, text, rerender, key: key === null ? _ownedKey : key };
+    if (follow.key !== _ownedKey) askAgain(el, '_owned', _ownedKey);
+  }
+  function unfollowOwned(el) {
+    if (el._ownedRef) _ownedFollowers.delete(el._ownedRef);
+    el._owned = el._ownedRef = null;
+  }
+  libraryWake.onEvent('owned', said => {
+    const moved = _ownedKey !== null && said.key !== _ownedKey;
+    _ownedKey = said.key;
+    _ownedFollowers.forEach(ref => {
+      const el = ref.deref();
+      if (!el) { _ownedFollowers.delete(ref); return; }
+      if (!el.isConnected) return;
+      if (el._owned.key === null) el._owned.key = said.key;
+      else if (el._owned.key !== said.key) askAgain(el, '_owned', said.key);
+    });
+    if (!moved) return;
+    _reachScreens.forEach(ref => {
+      const screen = ref.deref();
+      if (!screen) _reachScreens.delete(ref);
+      else if (screen.isConnected && screen.dataset.creditsOf) refreshReach(screen);
     });
   });
 

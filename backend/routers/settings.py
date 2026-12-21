@@ -111,6 +111,16 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     the owner moves one (put_phantom_prefs). A page showing a place whose
 #     value moved asks it again, redrawn only where the answer differs
 #     (app-shell.js followPlaces; PHANTOM-PLACES-1, B-425).
+#   `owned` — the owner's files changed: the library's own word for it
+#     (library_counts.OWNED_CHANGED — the scan queue's end, its canon's
+#     included; files removed; and the listener's sweep at its (re)connect;
+#     never the canon's word that a track is now another, library_counts.
+#     files_word), as a key {"key"} a page compares: at connect, and at each
+#     such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
+#     empty shuffle, an album or artist page) asks it again on a key it did
+#     not hold, redrawn only where the answer differs (app-shell.js
+#     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
+#     after a reload).
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -227,6 +237,28 @@ def _tell_phantoms() -> None:
         with _library_sse_lock:
             _phantoms_said = said
         _tell_library_streams("phantoms")
+
+
+# How often the owner's files changed in this process (_tell_owned). The
+# `owned` word's key is this process's run and that count: a page whose
+# connection was down for a word hears another key at its next connect, and
+# so does every page of a node started again.
+_owned_run = secrets.token_hex(4)
+_owned_seq = 0
+
+
+def _tell_owned() -> None:
+    """The library's own word that the owner's files changed
+    (library_counts.OWNED_CHANGED and files_word, on its listener's thread):
+    every page is told the new key (`owned`)."""
+    global _owned_seq
+    with _library_sse_lock:
+        _owned_seq += 1
+    _tell_library_streams("owned")
+
+
+def _owned_word() -> Dict[str, str]:
+    return {"key": f"{_owned_run}.{_owned_seq}"}
 
 
 # Past this many ids `albums` says "every one": a dump job's or a first
@@ -794,6 +826,7 @@ on_listen_stopped(_listen_stopped_said)
 
 def start_sync_listener() -> None:
     _sync_listener.start()
+    library_counts.subscribe(_tell_owned, library_counts.OWNED_CHANGED, library_counts.files_word)
     library_counts.start()
     _guidance.start()
 
@@ -2884,13 +2917,15 @@ async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]
     hours, that it asks the page's (put_quiet_zone) —, the place its console
     steps are said in, the switches of music beyond the library, the
     network's terms (`terms`: the sheet asks where they are unanswered), the
-    trail."""
+    key of the owner's files (`owned`: a page that missed a change hears
+    another), the trail."""
     from routers.host import console_place
     words: List[Tuple[str, Any]] = [("wake", None),
                                     ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False}),
                                     ("console", (await asyncio.to_thread(console_place))._asdict()),
                                     ("phantoms", await asyncio.to_thread(phantom_places)),
-                                    ("terms", await asyncio.to_thread(terms_state))]
+                                    ("terms", await asyncio.to_thread(terms_state)),
+                                    ("owned", _owned_word())]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -2937,6 +2972,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("phantoms", _phantoms_said))
     if "terms" in owed:
         words.append(("terms", _terms_said))
+    if "owned" in owed:
+        words.append(("owned", _owned_word()))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))

@@ -725,7 +725,7 @@ def recount() -> None:
     the text model runs here; the caller's Library wake says it. About 0.2 s
     on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
     are made (a pass's end, an analysis run's end) and when the owned set
-    changes (_LIBRARY_CHANGED) — never at a page's read, which a
+    changes (library_counts.OWNED_CHANGED) — never at a page's read, which a
     scan asks for several times a second. A read for the page, as the page's
     own: it does not wait for the music. Two at once count in turn, so the
     later count's figures are the ones kept. A count that fails leaves the
@@ -745,15 +745,6 @@ def _count_now() -> None:
         _set(coverage=_count_coverage())
 
 
-# The library's own word that its owned set changed (library_counts'
-# listener): a scan's end (every exit of the scan queue — an import, a prune,
-# a copy set aside as away — and an HQPlayer library's import that added
-# files) and files removed (the media_files and hqp_library_files delete
-# triggers, a copy set aside, a track's id the canon rewrote); and each
-# (re)connect, which sweeps what was said while nobody listened.
-_LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
-
-
 def models_arrived() -> None:
     """The text model runs here — from the loop's start, or from the moment a
     launcher's model stack attached (ml_stack.attach): the library's word from
@@ -762,7 +753,7 @@ def models_arrived() -> None:
     stopped loop takes none: its start does this."""
     if not _state["running"]:
         return
-    library_counts.subscribe(_recount_and_say, _LIBRARY_CHANGED)
+    library_counts.subscribe(_recount_and_say, library_counts.OWNED_CHANGED)
     recount()
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()

@@ -181,6 +181,41 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
         {k: int(_count_phantoms()[k]) for k in ("tracks", "artists", "albums")}
 
 
+def test_the_owners_files_changing_is_said_to_the_pages_at_the_librarys_word(lib, monkeypatch):
+    """The node's start subscribes the pages' `owned` word to the library's
+    own word that the owner's files changed (library_counts.OWNED_CHANGED):
+    the listener's connect, a scan's end and the delete trigger each tell the
+    pages a new key (B-542: Home redraws its shelves at it). The canon's word
+    on the files' channel that a track is now another changes no file of his
+    and tells them none."""
+    import queue
+
+    import library_counts
+    told = queue.Queue()
+    monkeypatch.setattr(library_counts, "_subscribers", [])
+    monkeypatch.setattr(lib.settings, "_tell_library_streams",
+                        lambda kind: told.put(lib.settings._owned_word()["key"]) if kind == "owned" else None)
+    monkeypatch.setattr(lib.settings._sync_listener, "start", lambda: None)
+    monkeypatch.setattr(lib.settings._guidance, "start", lambda: None)
+    keys = [lib.settings._owned_word()["key"]]
+    lib.settings.start_sync_listener()
+    keys.append(told.get(timeout=WAIT))                 # the listener's connect: its sweep
+    first = lib.owned_track(1)
+    _said_in_one(lib.cur, "sautium_scan_done")
+    keys.append(told.get(timeout=WAIT))
+    # the canon's word, then a listen's, heard in that order: the listen's
+    # marker comes first only if the canon's told the pages nothing
+    library_counts.subscribe(lambda: told.put("a listen"), ("sautium_listens",))
+    lib.cur.execute("SELECT pg_notify('sautium_files_removed', %s)", (f"track {first} {uuid.uuid4()}",))
+    _said_in_one(lib.cur, "sautium_listens")
+    assert told.get(timeout=WAIT) == "a listen"
+    lib.cur.execute("DELETE FROM media_files WHERE track_id = %s", (first,))
+    keys.append(told.get(timeout=WAIT))
+    assert len(set(keys)) == 4
+    assert (lib.settings._tell_owned, frozenset(library_counts.OWNED_CHANGED),
+            library_counts.files_word) in library_counts._subscribers
+
+
 def test_a_cli_command_that_writes_nothing_says_nothing(lib, monkeypatch):
     """Help, a usage error and a command that reads alone send no word: a
     page open on the node counts nothing for them."""
