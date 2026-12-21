@@ -32,7 +32,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey 
 from desktop import sync_client  # noqa: E402
 from desktop.p2p import record_sig as rs  # noqa: E402
 from desktop.p2p import sync_queries, terms  # noqa: E402
-from tests.p2p.sealed_records import TERMS_TEXT, lyric_vector, pub  # noqa: E402
+from tests.p2p.sealed_records import (TERMS_TEXT, hold_lyric_set, lyric_set,  # noqa: E402
+                                      lyric_vector, pub, seal_track)
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
 
 NODE = Ed25519PrivateKey.generate()
@@ -244,6 +245,92 @@ def test_a_set_holding_a_negative_zero_is_served_as_sealed_and_relayed_by_the_no
         pcur.execute("SELECT id, xmin::text FROM lyrics_embeddings ORDER BY id")
         assert pcur.fetchall() == held and len(held) == 6
     peer.close()
+
+
+# The seal guards as a node holds them before delta 128: 128's, the vectors
+# compared as floats
+def _guards_before_128(delta: str) -> str:
+    older = delta
+    for kind in ("vector", "halfvec"):
+        for row in ("NEW", "OLD"):
+            older = older.replace(f"{kind}_send({row}.vector)", f"{row}.vector")
+    assert older != delta
+    return older
+
+
+@pytest.mark.parametrize("node", ["fresh", "updated"])
+def test_a_zeros_sign_changed_under_its_seal_sheds_it(conn, node):
+    """B-466 (SYNC-SEAL-2): a seal binds a vector's bytes, and pgvector's
+    equality holds -0 = +0 — a guard comparing the floats kept the seal of a
+    segment or a lyric chunk whose zero changed sign, over bytes it no longer
+    covers: every importer would refuse it as "seal invalid", the holder's
+    own check with it. Each guard compares the stored bytes since delta 128,
+    on a fresh node (001 and every delta after it, 113's lyric guard among
+    them) and on one that ran the files before 128 (twice: it is
+    idempotent)."""
+    import sign_audio
+    track = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        if node == "updated":
+            delta = (REPO / "desktop" / "migrations" / "128_seal_guard_bytes.sql").read_text(
+                encoding="utf-8")
+            cur.execute(_guards_before_128(delta))
+            for _ in range(2):
+                cur.execute(delta)
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'sung')", (track,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (rs.SEGMENT_MODEL_UUID, rs.SEGMENT_MODEL_NAME))
+        seal_track(cur, NODE, track, rs.SEGMENT_MODEL_UUID, recording=str(uuid.uuid4()),
+                   segments=2, negative_zero=True)
+        hold_lyric_set(cur, *lyric_set(NODE, track, chunks=2, negative_zero=True))
+    assert sign_audio.verify_all()
+    shed = {}
+    with conn.cursor() as cur:
+        for table, kind, index in (("embedding_segments", "vector", "segment_index"),
+                                   ("lyrics_embeddings", "halfvec", "chunk_index")):
+            cur.execute(f"SELECT vector::text FROM {table} WHERE {index} = 0")
+            [(held,)] = cur.fetchall()
+            assert held.startswith("[-0,")
+            flipped = "[0," + held[len("[-0,"):]
+            cur.execute(f"SELECT %s::{kind} = %s::{kind}", (held, flipped))
+            assert cur.fetchone() == (True,)                  # equal floats, other bytes
+            cur.execute(f"UPDATE {table} SET vector = %s::{kind} WHERE {index} = 0", (flipped,))
+            cur.execute(f"SELECT {index}, signature IS NULL, batch_root IS NULL FROM {table} "
+                        f"ORDER BY {index}")
+            shed[table] = cur.fetchall()
+    assert shed == {table: [(0, True, True), (1, False, False)]
+                    for table in ("embedding_segments", "lyrics_embeddings")}
+    assert sign_audio.verify_all()                            # every seal left covers its bytes
+
+
+def test_the_baseline_and_delta_128_hold_the_same_guards(conn):
+    """001 alone holds the guards 128 makes, to the catalogue's text, and a
+    second run of 128 changes nothing."""
+    from tests.conftest import PG, _recreate
+    guards = ("SELECT proname, pg_get_functiondef(oid) FROM pg_proc WHERE proname IN "
+              "('seal_guard_embedding_segments', 'seal_guard_lyrics_embeddings') ORDER BY 1")
+    name = "sautium_test_seal_guard_bytes_baseline"
+    assert _recreate(name, create=True)
+    try:
+        baseline = psycopg2.connect(dbname=name, **PG)
+        baseline.autocommit = True
+        with baseline.cursor() as cur:
+            cur.execute((REPO / "desktop" / "migrations" / "001_initial.sql").read_text(
+                encoding="utf-8"))
+            cur.execute(guards)
+            alone = cur.fetchall()
+        baseline.close()
+    finally:
+        _recreate(name, create=False)
+    with conn.cursor() as cur:
+        cur.execute(guards)
+        with_deltas = cur.fetchall()
+        cur.execute((REPO / "desktop" / "migrations" / "128_seal_guard_bytes.sql").read_text(
+            encoding="utf-8"))
+        cur.execute(guards)
+        assert cur.fetchall() == with_deltas
+    assert with_deltas == alone and len(alone) == 2
+    assert all("_send(NEW.vector) IS DISTINCT FROM" in body for _name, body in alone)
 
 
 def test_the_migration_step_gives_each_vector_its_texts_hash(conn, scratch_dsn):

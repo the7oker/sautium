@@ -127,14 +127,13 @@ def test_the_carry_offers_the_raised_artists_sealed_tracks(node):
     anchor, then the track is, under its binding's recording."""
     from canon.content import promote_name_anchors
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from desktop import sync_client
-    from desktop.p2p import sync_queries
+    from desktop.p2p import record_sig as rs, sync_queries
     from tests.p2p.sealed_records import seal_track
-    model = sync_client.model_uuid("clap")
+    model = rs.SEGMENT_MODEL_UUID
     gid, rec = mbid(), mbid()
     with node.cursor() as cur:
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512) "
-                    "ON CONFLICT DO NOTHING", (model,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512) "
+                    "ON CONFLICT DO NOTHING", (model, rs.SEGMENT_MODEL_NAME))
         s = Slice(cur)
         aurora = Library(cur, "Aurora")
         _owned_recording(cur, s, aurora.album("LP", [("T1", 200.0)]),

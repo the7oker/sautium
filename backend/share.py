@@ -30,7 +30,9 @@ Content: the structural rows the records need (like the seed: albums,
 tracklists, credits, genres, descriptions), then EVERY sealed analysis
 record the node holds per sync category — segments, audio features,
 instruments, track↔recording bindings; its own and what it received, each
-under its author's seal, exactly what the node serves on the network. The
+under its author's seal, exactly what the node serves on the network (so
+not a grid of a model other than record_sig.SEGMENT_MODEL_UUID, since
+2026-12-21). The
 envelopes carry their records in each kind's format (record_sig), so a file
 written before the records' cutover of 2026-11-10 still reads: its segments
 import, its v3 features fail the gate. "What I
@@ -246,7 +248,7 @@ _ENGAGED_ALBUMS = """
 # holds the seed's picks and whatever the network gave it; that is its
 # enrichment, and this is the scope that exports it. Bounded by what has
 # analysis, never the minted catalog.
-_ANALYSED_ALBUMS = """
+_ANALYSED_ALBUMS = f"""
     SELECT DISTINCT x.album_id::text AS id
       FROM (SELECT at2.album_id, at2.track_id FROM album_tracks at2
             UNION ALL
@@ -255,7 +257,7 @@ _ANALYSED_ALBUMS = """
      WHERE x.track_id IN (
                SELECT e.track_id FROM embeddings e
                  JOIN embedding_segments es ON es.embedding_id = e.id
-                WHERE es.signature IS NOT NULL
+                WHERE es.signature IS NOT NULL AND {sq.served_model("e")}
                UNION
                SELECT af.track_id FROM audio_features af WHERE af.signature IS NOT NULL
                UNION

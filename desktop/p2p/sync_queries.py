@@ -110,6 +110,20 @@ EMPTY_INVENTORY = {"tracks": [], "embeddings": [], "audio_features": [], "instru
 # be a promise the inventory then breaks.
 _SIGNED = "signature IS NOT NULL AND batch_root IS NOT NULL"
 
+
+def served_model(embedding: str = "e") -> str:
+    """The predicate that an embedding row `embedding` (its alias) is of the
+    one model a segment is of (record_sig.SEGMENT_MODEL_UUID): the grid this
+    node serves of a track, one at most (embeddings is UNIQUE(track_id,
+    model_id)) — the pull, the inventory's row, the carry's offer and what
+    a node holds (HELD_EMBEDDING) read it. A grid of another model (a
+    peer's, taken before the gate refused them) is served nowhere and held
+    by nobody, a gap the served grid fills and replaces: until 2026-12-21 a track's sealed
+    segments of every model went out as one bundle under the first one's
+    fields, which every asker's gate dropped, at every sync (SYNC-SEAL-2,
+    B-467)."""
+    return f"{embedding}.model_id = '{record_sig.SEGMENT_MODEL_UUID}'::uuid"
+
 # What this node HOLDS of a track's analysis: its own (a first-hand source),
 # or what an author sealed. The sync's planner asks for no held record, its
 # importers replace none, the carry admits none and the gap sets count none
@@ -125,17 +139,22 @@ _SIGNED = "signature IS NOT NULL AND batch_root IS NOT NULL"
 # takes an unlinked analysis) — a peer's grid in its place would stay there
 # wherever enrichment.reanalyze_imported is off. A copy that is away counts:
 # away is never gone (ROOT-1), and its pass reads the file once it is back.
-# A track held only at an HQPlayer's library has no file a pass reads. Row-level, over embeddings `e` and
+# A track held only at an HQPlayer's library has no file a pass reads. A grid
+# is held only of the served model (served_model; since 2026-12-21,
+# SYNC-SEAL-2): what the holdings and the announce say a node holds is of the
+# model its inventory serves, and a track whose grid is of another model alone
+# is a gap — its served grid, once it lands, replaces an imported one of
+# another model (sync_client._write_bundle). Row-level, over embeddings `e` and
 # a record table `a` (audio_features, track_instruments), each LEFT JOINed to analysis_sources `s`. A
 # grid's segments are read as their bundle's counts (embedding_seals, kept by triggers on
 # embedding_segments), never segment by segment: the vectors are the database's largest heap.
-HELD_EMBEDDING = """((s.id IS NOT NULL AND NOT s.imported)
+HELD_EMBEDDING = f"""({served_model("e")} AND ((s.id IS NOT NULL AND NOT s.imported)
      OR EXISTS (SELECT 1 FROM embedding_seals z
                  WHERE z.embedding_id = e.id AND z.segments > 0
                    AND (z.unsigned = 0
                         OR (s.id IS NULL
                             AND EXISTS (SELECT 1 FROM media_files f
-                                         WHERE f.track_id = e.track_id AND f.is_analysis_source)))))"""
+                                         WHERE f.track_id = e.track_id AND f.is_analysis_source))))))"""
 HELD_RECORD = "(a.signature IS NOT NULL OR (s.id IS NOT NULL AND NOT s.imported))"
 # What an import of a record of methodology {v} never replaces: this node's
 # own record, or a sealed one of a methodology no older. So an imported
@@ -231,7 +250,8 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
 
     Returns category -> list, every list drawn from sealed records: the
     versioned categories as [uuid, analysis_version, sealed segment count]
-    triples (embeddings, only those with a sealed segment) and [uuid,
+    triples (embeddings, only those with a sealed segment, of the grid the
+    pull serves — served_model) and [uuid,
     analysis_version] pairs (audio_features, instruments), so peers can
     re-pull rows produced by an older analysis methodology — existence alone
     never delivers upgrades; `tracks` is the asked uuids any of them names.
@@ -268,7 +288,7 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
              FROM embeddings e
              JOIN embedding_segments es ON es.embedding_id = e.id
                    AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
-             WHERE e.track_id = ANY(%s::uuid[])
+             WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")}
                AND {not_withheld("segments", "e.track_id")}
              GROUP BY e.track_id""")
     ]
@@ -557,7 +577,8 @@ def off_grid_sql(embedding: str = "e", source: str = "s") -> str:
 
 def pull_segments(conn, uuids: list[str], own=None) -> dict:
     """Per-track CLAP segment bundles with their seals — the signed, synced
-    unit (the importer derives the mean locally; see record_sig.py). Vectors
+    unit (the importer derives the mean locally; see record_sig.py): one a
+    track, its grid of the pinned model (served_model). Vectors
     travel as base64 of the canonical float32-LE bytes so vector_hash verifies
     over the received bytes with no float re-derivation. The response-level
     `batches` map carries each seal's Worker timestamp so the full chain
@@ -581,7 +602,7 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
             INNER JOIN embedding_models em ON em.id = e.model_id
             INNER JOIN embedding_segments es ON es.embedding_id = e.id
             LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
-            WHERE e.track_id = ANY(%s::uuid[])
+            WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")}
               AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
               AND NOT {off_grid_sql()}
               AND {not_withheld("segments", "e.track_id")}
@@ -819,14 +840,15 @@ def get_enriched_artist_uuids(conn) -> list[str]:
 # ---------------------------------------------------------------------------
 
 # The tracks whose first-hand analysis this node holds sealed — a segment
-# signed and stamped, counted in its bundle's embedding_seals row: what the
-# offer draws from (get_pushable_tracks), and what offer_is_cut counts.
-_FIRST_HAND_SEALED = """
+# signed and stamped, counted in its bundle's embedding_seals row, of the grid
+# the pull serves (served_model): what the offer draws from
+# (get_pushable_tracks), and what offer_is_cut counts.
+_FIRST_HAND_SEALED = f"""
     SELECT DISTINCT e.track_id
       FROM embeddings e
       JOIN analysis_sources s ON s.id = e.analysis_source_id
       JOIN embedding_seals z ON z.embedding_id = e.id
-     WHERE NOT s.imported AND z.stamped > 0"""
+     WHERE NOT s.imported AND z.stamped > 0 AND {served_model("e")}"""
 
 
 def offer_is_cut(conn) -> bool:

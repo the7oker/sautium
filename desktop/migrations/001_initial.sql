@@ -1877,11 +1877,13 @@ CREATE INDEX IF NOT EXISTS idx_audio_features_unsigned
 -- onto a row of the same declaration, every seal verified there. A record's
 -- value counts in the form its hash reads it: a float bit for bit
 -- (float8send — its shortest repr tells -0.0 from 0.0, which float8's
--- equality does not), the instruments map as its text (JSONB's equality
--- takes 1 and 1.0 for one number).
+-- equality does not), a vector as its stored bytes (vector_send,
+-- halfvec_send: pgvector's equality holds -0 = +0 too — SYNC-SEAL-2, B-466,
+-- 2026-12-21), the instruments map as its text (JSONB's equality takes 1 and
+-- 1.0 for one number).
 CREATE OR REPLACE FUNCTION seal_guard_embedding_segments() RETURNS trigger AS $$
 BEGIN
-    IF (NEW.vector IS DISTINCT FROM OLD.vector
+    IF (vector_send(NEW.vector) IS DISTINCT FROM vector_send(OLD.vector)
         OR NEW.segment_index IS DISTINCT FROM OLD.segment_index)
        AND NEW.signature IS NOT DISTINCT FROM OLD.signature THEN
         NEW.author_pubkey := NULL;
@@ -3043,8 +3045,9 @@ CREATE INDEX IF NOT EXISTS idx_lyrics_embeddings_unsigned
 
 CREATE OR REPLACE FUNCTION seal_guard_lyrics_embeddings() RETURNS trigger AS $$
 BEGIN
-    -- the track uuid is in the payload: a canon rename or merge sheds it too
-    IF (NEW.vector IS DISTINCT FROM OLD.vector
+    -- the track uuid is in the payload: a canon rename or merge sheds it too;
+    -- the vector counts as its bytes (seal_guard_embedding_segments)
+    IF (halfvec_send(NEW.vector) IS DISTINCT FROM halfvec_send(OLD.vector)
         OR NEW.track_id IS DISTINCT FROM OLD.track_id
         OR NEW.model_id IS DISTINCT FROM OLD.model_id
         OR NEW.chunk_index IS DISTINCT FROM OLD.chunk_index

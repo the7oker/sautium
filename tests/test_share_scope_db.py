@@ -21,10 +21,10 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 import share  # noqa: E402
-from desktop import sync_client  # noqa: E402
+from desktop.p2p import record_sig as rs  # noqa: E402
 from tests.p2p.sealed_records import seal_track  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()
 
 
@@ -34,7 +34,8 @@ def conn(scratch_dsn):
     c.autocommit = True
     with c.cursor() as cur:
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches, track_mbids CASCADE")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
     yield c
     c.close()
 

@@ -131,6 +131,18 @@ def test_the_lyric_model_is_the_pinned_one():
     assert MAX_CHUNKS_PER_TRACK == rs.LYRICS_MAX_CHUNKS
 
 
+def test_the_segment_model_is_the_pinned_one():
+    """The one model a segment is of (B-467): the CLAP this build loads, by
+    the id the backend gives its name — a release that moves it moves
+    sync_client.GATE_REV too (tests/p2p/test_sync_refusals_db.py)."""
+    import model_cache
+    import uuid_utils
+    from config import Settings
+    assert Settings.model_fields["embedding_model"].default == rs.SEGMENT_MODEL_NAME
+    assert rs.SEGMENT_MODEL_NAME in model_cache.HUB_REVISIONS
+    assert str(uuid_utils.embedding_model_uuid(rs.SEGMENT_MODEL_NAME)) == rs.SEGMENT_MODEL_UUID
+
+
 def test_the_features_blob_is_the_nine_fields_in_their_order():
     assert rs.FEATURE_ORDER == ["bpm", "key", "mode", "key_confidence", "energy", "energy_db",
                                 "brightness", "dynamic_range_db", "zero_crossing_rate"]

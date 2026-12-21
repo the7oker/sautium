@@ -451,7 +451,9 @@ def test_labels_without_the_models_scale_fail_no_write(cur):
 def test_the_import_gate_refuses_a_bundle_off_the_unit_sphere_or_under_a_model_id_not_its_names(
         cur, conn, scratch_dsn, monkeypatch, caplog):
     """Sealed validly by its author, each: the page's good bundle imports,
-    the others are dropped whole."""
+    the others are dropped whole — a model id not its name's under the
+    pinned model, refused for its name; a misnamed one of another model,
+    for its model first (record_sig.SEGMENT_MODEL_UUID)."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from desktop import sync_client
     from desktop.p2p import birth_cert, sync_queries, witness
@@ -460,20 +462,24 @@ def test_the_import_gate_refuses_a_bundle_off_the_unit_sphere_or_under_a_model_i
 
     for mirror in (birth_cert, witness, sync_client):
         monkeypatch.setattr(mirror, "TRUSTED_AUTHORITIES", [ISSUER])
+    # a holder before SYNC-SEAL-2, which served a grid of every model
+    monkeypatch.setattr(sync_queries, "served_model", lambda *a, **k: "true")
     assert sync_client.model_uuid(DOC["model"]) == MODEL
     misnamed = str(uuid.uuid4())                            # a model row whose id is not its name's
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
                 (misnamed, f"clap-{misnamed[:8]}"))
     author = Ed25519PrivateKey.generate()
     tracks = {"good": (MODEL, 1.0), "stretched": (MODEL, 64.0), "shrunk": (MODEL, 0.5),
-              "misnamed": (misnamed, 1.0)}
+              "renamed": (MODEL, 1.0), "misnamed": (misnamed, 1.0)}
     ids = {}
     for name, (model, stretch) in tracks.items():
         ids[name] = _track(cur, name)
         seal_track(cur, author, ids[name], model, recording=str(uuid.uuid4()),
                    chromaprint=f"AQAA{name}", stretch=stretch)
     payload = sync_queries.pull_segments(conn, list(ids.values()))
-    assert len(payload["items"]) == 4
+    assert len(payload["items"]) == 5
+    renamed, = (i for i in payload["items"] if i["track_uuid"] == ids["renamed"])
+    renamed["model_name"] = "clap-renamed"                  # no seal covers the name
     for table in ("embeddings", "audio_features", "track_mbids", "analysis_sources"):
         cur.execute(f"DELETE FROM {table} WHERE track_id = ANY(%s::uuid[])", (list(ids.values()),))
 
@@ -485,11 +491,12 @@ def test_the_import_gate_refuses_a_bundle_off_the_unit_sphere_or_under_a_model_i
         client._close_conn()
     assert caplog.text.count("not a unit vector") == 2
     assert caplog.text.count("its model id is not its model name's") == 1
+    assert caplog.text.count("a model this release does not compute") == 1
     cur.execute("""SELECT t.title, count(es.id) FROM tracks t
                    LEFT JOIN embeddings e ON e.track_id = t.id
                    LEFT JOIN embedding_segments es ON es.embedding_id = e.id
                    WHERE t.id = ANY(%s::uuid[]) GROUP BY t.title""", (list(ids.values()),))
-    assert dict(cur.fetchall()) == {"good": 3, "stretched": 0, "shrunk": 0, "misnamed": 0}
+    assert dict(cur.fetchall()) == {"good": 3, "stretched": 0, "shrunk": 0, "renamed": 0, "misnamed": 0}
     cur.execute("SELECT count(*) FROM zero_shot_scores s JOIN embeddings e ON e.id = s.embedding_id "
                 "WHERE e.track_id = %s", (ids["good"],))
     assert cur.fetchone()[0] == 12

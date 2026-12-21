@@ -4127,7 +4127,9 @@ merged between devices.
   importer at every sync, while the holder's own `verify_all` held. A stored
   vector's text is read by `record_sig.vector_text_values` alone, wherever
   its bytes are sealed or served. halfvec and vector `=` hold `-0 = +0`, so
-  `IS DISTINCT FROM` does not see a sign change of a zero either.
+  `IS DISTINCT FROM` does not see a sign change of a zero either: the seal
+  guards compare `vector_send`/`halfvec_send`, the stored bytes, since
+  2026-12-21 (SYNC-SEAL-2, B-466, delta 128).
 
 - **A write of segments with the triggers off leaves the seal counts
   behind.** Since 2026-12-11 (ANALYSED-SET-1, migration 108) the readers

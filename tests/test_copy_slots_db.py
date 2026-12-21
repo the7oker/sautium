@@ -635,14 +635,14 @@ def test_the_seed_report_finds_the_copy_s_analysis_on_the_pick_its_group_and_no_
     slots on phantom tracks with no analysis."""
     import seed_export
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from desktop import sync_client
+    from desktop.p2p import record_sig as rs
     from tests.p2p.sealed_records import seal_track
-    author, model = Ed25519PrivateKey.generate(), sync_client.model_uuid("clap")
+    author, model = Ed25519PrivateKey.generate(), rs.SEGMENT_MODEL_UUID
     with _cur(node) as cur:
         album, _group_mbid, _recs, _best = _nights(cur)
         _canon()
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512) "
-                    "ON CONFLICT DO NOTHING", (model,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512) "
+                    "ON CONFLICT DO NOTHING", (model, rs.SEGMENT_MODEL_NAME))
         cur.execute("SELECT DISTINCT track_id::text AS t FROM media_files")
         for r in cur.fetchall():
             seal_track(node.cursor(), author, r["t"], model, recording=mbid(), first_hand=True)

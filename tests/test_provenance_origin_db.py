@@ -49,11 +49,8 @@ from desktop.p2p import record_sig as rs  # noqa: E402
 from tests.p2p.fingerprints import encode, flip, noise  # noqa: E402
 from tests.p2p.sealed_records import pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import ISSUER  # noqa: E402
-from uuid_utils import embedding_model_uuid  # noqa: E402
 
-# the id the backend gives the model of that name (uuid_utils), as the
-# importer checks it
-MODEL = str(embedding_model_uuid("clap"))
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()          # another node, whose records travel
 NODE = Ed25519PrivateKey.generate()            # this node's own key
 MIGRATION = REPO / "desktop" / "migrations" / "055_analysis_sources_per_origin.sql"
@@ -84,8 +81,8 @@ def conn(scratch_dsn, monkeypatch):
     with c.cursor() as cur:
         cur.execute("TRUNCATE tracks, albums, embedding_models, signing_batches, stream_providers "
                     "CASCADE")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
-                    (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
         cur.execute("INSERT INTO stream_providers (id, name, lossless) VALUES "
                     "('lossless-test', 'A lossless provider', true), "
                     "('lossy-test', 'A lossy provider', false)")
@@ -1107,7 +1104,7 @@ def test_the_elected_file_replaces_another_materials_analysis_whatever_its_quali
 
     import numpy as np
     generator = embeddings.AudioEmbeddingGenerator.__new__(embeddings.AudioEmbeddingGenerator)
-    model = types.SimpleNamespace(id=MODEL, name="clap")
+    model = types.SimpleNamespace(id=MODEL, name=rs.SEGMENT_MODEL_NAME)
     vec = np.full((1, 512), 1 / np.sqrt(512), dtype=np.float32)     # a unit vector, as CLAP's are
     with conn.cursor() as cur:
         track = _track(cur)
@@ -1125,6 +1122,35 @@ def test_the_elected_file_replaces_another_materials_analysis_whatever_its_quali
     with conn.cursor() as cur:
         cur.execute("SELECT analysis_source_id FROM embeddings WHERE track_id = %s", (track,))
         assert cur.fetchone() == (other,)
+
+
+def test_the_passs_grid_replaces_a_peers_grid_of_another_model_and_no_own_one(conn, session):
+    """As an import's (SYNC-SEAL-2, 2026-12-21): the pass's grid replaces a
+    peer's grid of another model, which nobody holds; a grid of this node's
+    own analysis in another model stays."""
+    import types
+
+    import numpy as np
+    generator = embeddings.AudioEmbeddingGenerator.__new__(embeddings.AudioEmbeddingGenerator)
+    model = types.SimpleNamespace(id=MODEL, name=rs.SEGMENT_MODEL_NAME)
+    vec = np.full((1, 512), 1 / np.sqrt(512), dtype=np.float32)
+    second, third = sync_client.model_uuid("clap-2"), sync_client.model_uuid("clap-3")
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES "
+                    "(%s, 'clap-2', 512), (%s, 'clap-3', 512)", (second, third))
+        track = _track(cur)
+        taken, mine = _source(cur, track, OTHER, imported=True), _source(cur, track, NEAR)
+        for model_id, source in ((second, taken), (third, mine)):
+            cur.execute("""INSERT INTO embeddings (track_id, model_id, vector, analysis_source_id)
+                           VALUES (%s, %s, %s::vector, %s)""",
+                        (track, model_id, "[" + ",".join(["0.03"] * 512) + "]", source))
+        own = _source(cur, track, FP)
+    assert generator._persist_analysis(session, track, model, [0], vec, vec[0], own) is True
+    session.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT model_id::text, analysis_source_id FROM embeddings WHERE track_id = %s",
+                    (track,))
+        assert set(cur.fetchall()) == {(MODEL, own), (third, mine)}
 
 
 def test_an_owned_tracks_unlinked_grid_is_held_and_a_phantoms_is_a_gap(conn):
@@ -1589,7 +1615,8 @@ def test_a_bundle_no_column_can_hold_drops_alone(conn, scratch_dsn, craft):
         name = "m" * (sync_client.MODEL_NAME_CHARS + 1)
         crafted = _crafted_bundle(bad, sync_client.model_uuid(name), name, [_unit_vector(512, 1)])
     else:
-        crafted = _crafted_bundle(bad, MODEL, "clap", [_unit_vector(512, 1), _unit_vector(256, 2)])
+        crafted = _crafted_bundle(bad, MODEL, rs.SEGMENT_MODEL_NAME,
+                                  [_unit_vector(512, 1), _unit_vector(256, 2)])
     assert _import(scratch_dsn, "segments", _merged(crafted, good_bundle)) == 1
     with conn.cursor() as cur:
         cur.execute("SELECT track_id::text FROM embeddings")
@@ -1723,7 +1750,7 @@ def _passes(monkeypatch, features=None, tagger=None):
     monkeypatch.setattr(audio_analysis, "load_full_track_48k", silence)
     monkeypatch.setattr(audio_analysis.AudioAnalyzer, "load_model", lambda self: tagger)
     return types.SimpleNamespace(
-        sonic=lambda track, force=False: gen(model_name="clap", device="cpu").sonic_pass(
+        sonic=lambda track, force=False: gen(model_name=rs.SEGMENT_MODEL_NAME, device="cpu").sonic_pass(
             force=force, track_ids=[uuid.UUID(track)]),
         instruments=lambda track, force=False: audio_analysis.AudioAnalyzer(
             device="cpu").instrument_pass(force=force, track_ids=[uuid.UUID(track)]))

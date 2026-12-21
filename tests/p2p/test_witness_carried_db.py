@@ -22,12 +22,12 @@ import psycopg2.pool  # noqa: E402
 
 from desktop import sync_client  # noqa: E402
 from desktop.p2p import (birth_cert, identity_proof, identity_registry, peer_auth,  # noqa: E402
-                         slice_trust, sync_queries, sync_walk, witness)
+                         record_sig as rs, slice_trust, sync_queries, sync_walk, witness)
 from tests.p2p.sealed_records import pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
 from tests.walk_plans import fixed_plan  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
+MODEL = rs.SEGMENT_MODEL_UUID
 OWN_KEY = Ed25519PrivateKey.generate()
 OWN = pub(OWN_KEY)
 
@@ -74,8 +74,8 @@ def pool(scratch_dsn):
 def conn(pool):
     with pool() as c:
         with c.cursor() as cur:
-            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512) "
-                        "ON CONFLICT DO NOTHING", (MODEL,))
+            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512) "
+                        "ON CONFLICT DO NOTHING", (MODEL, rs.SEGMENT_MODEL_NAME))
         yield c
 
 

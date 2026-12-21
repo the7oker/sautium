@@ -63,7 +63,7 @@ from config import settings  # noqa: E402
 from desktop import node_identity, sync_client  # noqa: E402
 from desktop.api_client import BackendAPIClient  # noqa: E402
 from desktop.p2p import (birth_cert, identity_proof, identity_registry,  # noqa: E402
-                         sync_queries, sync_walk, witness)
+                         record_sig as rs, sync_queries, sync_walk, witness)
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
 from desktop.p2p import terms  # noqa: E402
 from tests.p2p.sealed_records import (TERMS_TEXT, hold_lyric_set, lyric_set, pub,  # noqa: E402
@@ -72,7 +72,7 @@ from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
 from tests.p2p.pinned_peer import DockerSurface, Served, tls_context  # noqa: E402
 from tests.walk_plans import fixed_plan  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
+MODEL = rs.SEGMENT_MODEL_UUID
 INSTRUMENTS = {"piano": 0.62, "drum kit": 0.45, "violin, fiddle": 0.011}
 
 
@@ -261,8 +261,8 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
     for conn in (docker_db, launcher_db):
         with conn.cursor() as cur:
             cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches CASCADE")
-            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
-                        (MODEL,))
+            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                        (MODEL, rs.SEGMENT_MODEL_NAME))
             _label(cur)
             for n, track in tracks.items():
                 cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, f"track {n}"))

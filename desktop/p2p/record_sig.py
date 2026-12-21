@@ -105,6 +105,16 @@ TIMESTAMP_VERSION = 2
 # a verifier knows which windowing a signature refers to.
 GRID_VERSION = 1
 
+# The one model a segment is of (config.embedding_model, the one CLAP
+# model_cache loads; pinned to them by test): a track's grid in another
+# model's space compares with no grid of this one, so a holder serves this
+# model's grid alone and the import gate takes no other (SYNC-SEAL-2, B-467: a holder
+# of two models' grids served them as one bundle under the first's fields,
+# and every asker dropped it at every sync). Its id is
+# uuid_utils.embedding_model_uuid of the name.
+SEGMENT_MODEL_NAME = "laion/clap-htsat-unfused"
+SEGMENT_MODEL_UUID = "389b93e6-7387-5c65-bef6-4efc6088472d"
+
 
 def blake2b_hex(data: bytes) -> str:
     """32-byte BLAKE2b digest, hex. The content-hash primitive throughout."""

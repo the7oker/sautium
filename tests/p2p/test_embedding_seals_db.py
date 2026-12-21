@@ -15,7 +15,9 @@ the migrations — skipped without a cluster.
   rule the gap sets and the importers compose too; the announce tail and
   the holdings filter run whole), the carry's first-hand sealed set (its
   offer and offer_is_cut), the enriched artists, the holdings version and
-  the notary's pending tracks.
+  the notary's pending tracks. Since SYNC-SEAL-2 (2026-12-21, B-467) a grid
+  is held and offered of the served model alone: the oracle's held rule and
+  first-hand set take sync_queries.served_model too.
 - A write with the triggers off is put right by embedding_seals_recount()."""
 
 import sys
@@ -45,7 +47,7 @@ from desktop.p2p import birth_cert, record_sig as rs, sync_queries, witness  # n
 from tests.p2p.sealed_records import pub, seal_track, vector  # noqa: E402
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 OTHER = sync_client.model_uuid("other")
 SIG, AUTHOR, ROOT = "s" * 128, "a" * 64, "b" * 64
 KEY = Ed25519PrivateKey.generate()
@@ -78,6 +80,9 @@ OLD_ENRICHED = """SELECT DISTINCT ta.artist_id::text AS artist_uuid
            FROM track_artists ta
            WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.track_id = ta.track_id)
               OR EXISTS (SELECT 1 FROM audio_features af WHERE af.track_id = ta.track_id)"""
+# held and offered since SYNC-SEAL-2 (2026-12-21, B-467): the served model's grid alone
+OLD_HELD_SERVED = f"({sync_queries.served_model('e')} AND {OLD_HELD_EMBEDDING})"
+OLD_FIRST_HAND_SERVED = OLD_FIRST_HAND_SEALED + f"\n       AND {sync_queries.served_model('e')}"
 OLD_UNSEALED = "(SELECT count(*) FROM embedding_segments WHERE signature IS NULL)"
 OLD_PENDING = f"""
         SELECT DISTINCT e.track_id::text AS tid
@@ -111,7 +116,7 @@ def conn(scratch_dsn):
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches, "
                     "seed_picks CASCADE")
         cur.execute("INSERT INTO embedding_models (id, name, dimension) "
-                    "VALUES (%s, 'clap', 512), (%s, 'other', 512)", (MODEL, OTHER))
+                    "VALUES (%s, %s, 512), (%s, 'other', 512)", (MODEL, rs.SEGMENT_MODEL_NAME, OTHER))
         cur.execute("""INSERT INTO signing_batches (batch_root, author_pubkey, worker_date,
                                                     worker_sig, authority)
                        VALUES (%s, %s, now(), 'w', %s)""", (ROOT, AUTHOR, ISSUER))
@@ -519,8 +524,8 @@ def _held(conn, rule) -> list:
 
 def _same_readers(conn, monkeypatch=None) -> None:
     """Every reader's answer under the counts against its SQL before them."""
-    assert _held(conn, sync_queries.HELD_EMBEDDING) == _held(conn, OLD_HELD_EMBEDDING)
-    assert _first_hand(conn) == _first_hand(conn, OLD_FIRST_HAND_SEALED)
+    assert _held(conn, sync_queries.HELD_EMBEDDING) == _held(conn, OLD_HELD_SERVED)
+    assert _first_hand(conn) == _first_hand(conn, OLD_FIRST_HAND_SERVED)
     assert (sorted(sync_queries.get_enriched_artist_uuids(conn))
             == sorted(r[0] for r in _rows(conn, OLD_ENRICHED)))
     version = sync_queries.holdings_version(conn)
@@ -530,11 +535,11 @@ def _same_readers(conn, monkeypatch=None) -> None:
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         assert sorted(sign_audio._pending_tracks(cur, False)) == sorted(r[0] for r in _rows(conn, OLD_PENDING))
     old_sets = {
-        "_FIRST_HAND_SEALED": OLD_FIRST_HAND_SEALED,
+        "_FIRST_HAND_SEALED": OLD_FIRST_HAND_SERVED,
         "ANNOUNCE_TAIL_SQL": sync_queries.ANNOUNCE_TAIL_SQL.replace(
-            sync_queries.HELD_EMBEDDING, OLD_HELD_EMBEDDING),
+            sync_queries.HELD_EMBEDDING, OLD_HELD_SERVED),
         "_HOLDINGS_TRACKS_SQL": sync_queries._HOLDINGS_TRACKS_SQL.replace(
-            sync_queries.HELD_EMBEDDING, OLD_HELD_EMBEDDING),
+            sync_queries.HELD_EMBEDDING, OLD_HELD_SERVED),
     }
     for name, old in old_sets.items():
         assert old != getattr(sync_queries, name), name           # the oracle is the earlier SQL
@@ -638,7 +643,7 @@ def library(conn):
         t = track(n)                                                    # off its declaration's grid
         _bundle(cur, t, _source(cur, t, duration=20), "uuuuu")
         n += 1
-        t = track(n)                                                    # two models, one held
+        t = track(n)        # two models: an imported grid half sealed, its own of another model
         _bundle(cur, t, _source(cur, t, imported=True), "su")
         _bundle(cur, t, _source(cur, t), "ss", model=OTHER)
         n += 1

@@ -22,11 +22,10 @@ for p in (REPO, REPO / "backend"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries, terms  # noqa: E402
+from desktop.p2p import record_sig as rs, sync_queries, terms  # noqa: E402
 from tests.p2p.sealed_records import TERMS_TEXT, hold_lyric_set, lyric_set, seal_track  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()
 KINDS = ("lyrics_vector", "segments", "audio_features", "instruments")
 
@@ -40,7 +39,8 @@ def conn(scratch_dsn, monkeypatch):
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches, track_mbids, "
                     "terms_accepted CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key = 'discovery.phantom_layer'")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
         cur.execute("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)", (TERMS_TEXT,))
     yield c
     c.close()

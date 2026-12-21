@@ -205,13 +205,14 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             warns.append(f"{label}: {len(unlike)}/{len(printed)} slot titles differ from "
                          f"MusicBrainz's print beyond the fold, e.g. {eg} (informational)")
         waivable = warns if p["analysis_waiver"] else fatal
+        # the grid the export ships (pull_segments): the served model's
         analysis = sq.db_query(
             conn,
-            """SELECT COUNT(*) AS n,
+            f"""SELECT COUNT(*) AS n,
                       COUNT(*) FILTER (WHERE NOT EXISTS (
                           SELECT 1 FROM embeddings e
                           JOIN embedding_segments es ON es.embedding_id = e.id
-                          WHERE e.track_id = at2.track_id
+                          WHERE e.track_id = at2.track_id AND {sq.served_model("e")}
                             AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
                       )) AS no_segments,
                       COUNT(*) FILTER (WHERE NOT EXISTS (
@@ -426,8 +427,10 @@ def envelope_chunks(conn, track_ids: list[str], *,
     """Yield (category, envelope) — the VERBATIM output of the pull
     handlers in desktop/p2p/sync_queries.py, per chunk of `chunk` tracks,
     so the importer replays it through the ordinary verify-and-import gate.
-    Every sealed analysis record the node holds, under its author's seal —
-    what the node serves on the network is what it ships in a file."""
+    Every sealed analysis record the node serves, under its author's seal —
+    what the node serves on the network is what it ships in a file (a grid
+    of a model other than record_sig.SEGMENT_MODEL_UUID it holds and serves
+    neither, since 2026-12-21)."""
     for i in range(0, len(track_ids), chunk):
         part = track_ids[i:i + chunk]
         for category, pull in ANALYSIS_CATEGORIES:

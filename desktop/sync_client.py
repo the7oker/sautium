@@ -85,8 +85,11 @@ INVENTORY_CHUNK = 10_000
 # revision: a refusal is the verdict of the rules that made it, so it stands
 # only under the same revision. Moved with any change to those rules — the
 # grid (GRID_VERSION, GRID_WINDOW_S, MAX_GRID_WINDOWS, _on_the_grid's window
-# over), a segment's dimensions or its unit band, and since 2026-12-15 a
-# lyric set's text rule (LYRICS_TEXT_RULE) and its vectors' dimensions;
+# over), a segment's dimensions or its unit band, since 2026-12-15 a lyric
+# set's text rule (LYRICS_TEXT_RULE) and its vectors' dimensions, and since
+# 2026-12-21 the one model a segment is of (record_sig.SEGMENT_MODEL_UUID: a
+# release pinning another CLAP moves it, or the bundles of the new model
+# refused before would stay refused);
 # tests/p2p/test_sync_refusals_db.py pins them beside it —, and the records
 # refused before are then asked for again.
 GATE_REV = 1
@@ -1501,7 +1504,11 @@ class SyncClient:
         segments seal-intact, derive the track mean locally. A bundle with ANY
         invalid OR MISSING seal is dropped whole — a broken seal on
         TLS-protected wire is evidence of tampering, and an unsigned one is a
-        claim this node would go on to redistribute unattributably. Returns
+        claim this node would go on to redistribute unattributably. A bundle of
+        any model but the one a segment is of (record_sig.SEGMENT_MODEL_UUID)
+        is refused, its seals remembered (since 2026-12-21, SYNC-SEAL-2,
+        B-467): a grid in another space compares with none of this model's,
+        and a node holding one beside its own served both as one bundle. Returns
         the count of imported tracks; `authors` gains the author of every
         bundle whose seals all verified under one key."""
         batch_ok = self._batch_verifier(batches)
@@ -1525,6 +1532,11 @@ class SyncClient:
             prov = item["provenance"]
             if not _on_the_grid(item.get("segments"), prov["duration_seconds"]):
                 refuse(item, "segments off the grid", of_its_seals=True)
+                continue
+            # Before the name, which no seal covers: a bundle of another
+            # model is its author's whatever name rides with it
+            if item["model_uuid"].lower() != rs.SEGMENT_MODEL_UUID:
+                refuse(item, "a model this release does not compute", of_its_seals=True)
                 continue
             if not _names_its_model(item):
                 refuse(item, "its model id is not its model name's")
@@ -1649,6 +1661,19 @@ class SyncClient:
              self._vec_text(mean), self._source_id(source_map, item),
              item.get("analysis_version", 1)))
         emb_id = cur.fetchone()[0]
+        # An author's grid of another model, taken before the gate refused
+        # them, goes as this one lands (SYNC-SEAL-2, 2026-12-21): it is held
+        # by nobody (sync_queries.HELD_EMBEDDING), and a second grid beside
+        # this one breaks the readers of "the track's grid" (search.py's
+        # target). This node's own grid of any model is never touched; the
+        # analysis pass keeps the same rule (embeddings._persist_analysis).
+        # Its source row stays, linked to nothing: it goes with the track,
+        # and material.root_among takes it as any other row.
+        cur.execute(
+            """DELETE FROM embeddings e USING analysis_sources s
+                WHERE e.track_id = %s AND e.model_id <> %s::uuid
+                  AND s.id = e.analysis_source_id AND s.imported""",
+            (item["track_uuid"], item["model_uuid"]))
         # The grid is atomic — an upgraded imported-mean row never
         # mixes leftover segments from another pull.
         cur.execute(
