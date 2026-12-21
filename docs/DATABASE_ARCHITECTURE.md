@@ -1640,7 +1640,16 @@ evidence). The binding names its matcher (`artist_photo_bindings`: `mb_link`
 or `catalogue_overlap`, per MBID, per row where no MBID is decided; a pick
 the name alone or the followers made is worn on a row of one MBID, never
 bound — on a row of several, decided or not, since 2026-12-20 none is worn
-and the row shows initials, PHOTO-NAMESAKE-1, B-507); the pick keeps
+and the row shows initials, PHOTO-NAMESAKE-1, B-507; a search that finds no
+namesake, since 2026-12-21, wears only a candidate whose catalogue holds an
+album he owns or heard, bound as such — never on a row of several — and
+else none, PHOTO-SCRIPT-1, B-543). Names and titles compare by
+`streaming.base.norm_key`, every script's letters kept — a name word by
+word, "R.E.M." no "Rem" (a name it leaves empty, "!!!", by its own text);
+the key before it kept a-z0-9
+alone, and every CJK or Cyrillic name was a namesake of every other — the
+faces it chose for such names gave way once (`db_migrate`'s
+`artist_photo_fold_v1`). The pick keeps
 what decided it (`artist_photo_picks`: the row's MBIDs his owned tracks
 credit, the Deezer pages MusicBrainz linked its MBID to, for a search his
 owned albums). A scan's end, files removed, each start's connect sweep, a

@@ -4545,9 +4545,21 @@ merged between devices.
   Soundtrack)"), so plain containment fails in both directions. Deezer's advanced query
   `artist:"X" album:"Y"` looks like the shortcut and is a trap: it answers
   with other artists' COVERS of that album (John Beal for "Vangelis / Blade
-  Runner"), trading a wrong namesake for an outright wrong artist. Photos are
-  pinned once and never re-resolved, so anything resolved before this stays
-  wrong until its `artists.photo_cover_id` is cleared.
+  Runner"), trading a wrong namesake for an outright wrong artist. Photos were
+  pinned once and never re-resolved until PHOTO-ID-1 (2026-12-18), which
+  picks one again when its input moves.
+- **A comparison key of a-z0-9 alone makes every non-Latin name the empty
+  string** (2026-12-21, B-543). The photo search's namesake check folded
+  巫娜 and 陈悦 both to "" — two namesakes of one name, and 陈悦, with more
+  followers, wore her row's photo. A key that compares names across
+  catalogs keeps the letters and digits of every script
+  (`streaming.base.norm_key`, the one such key; a name word by word, as
+  "R.E.M." is not "Rem"), and a name it leaves empty ("!!!") compares by
+  its own text, never as "". The album match
+  key (`discography.release_match_key`), the genre/tag `name_key` columns,
+  `hqp_library.label` and `gear_registry._name_keys` still keep a-z0-9
+  alone (PHOTO-SCRIPT-1's audit); the transliterating keys (`transliterate`,
+  `ai_canon`) read the name into Latin first, on purpose.
 - **Content hashing dedups files, not refetches.** `covers` keys on a BLAKE2
   of the bytes, which is exact for a file on disk and useless for anything
   pulled over a CDN: Deezer re-encodes on the fly, so the same artist photo
