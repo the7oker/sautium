@@ -914,3 +914,231 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         assert cur.fetchone()["n"] == 60
         assert _card_counts(cur) == cards
         assert _start(node)["moved"] == 0
+
+
+# -- a run of parts MusicBrainz registers whole (CANON-WITH-2) -------------------
+#
+# The release rehearsal on a copy of the master's data (2026-12-21): a file
+# tagged "Flowers And Sea Creatures & Da" (ID3v1 cuts at 30 characters) was
+# read by 0.3.14 as the band "Flowers and Sea Creatures" (Montréal) and its
+# row bound to it; compound_case_v1 read it as "Flowers" — "Flowers", "Sea
+# Creatures" and "Da" are each MusicBrainz's names, and the parts were cut at
+# every separator at once — and the settle handed the band's MBID on to the
+# generic "Flowers" row. Lowercase "and" had the same flaw before CANON-WITH-1.
+
+BAND = mbid()
+
+
+def _flowers(cur, band: str = "Flowers and Sea Creatures") -> dict:
+    """MusicBrainz's band and the three names its tag's words are too."""
+    s = Slice(cur.connection.cursor())
+    gids = {band: BAND}
+    s.artist(BAND, band)
+    for name in ("Flowers", "Sea Creatures", "Da"):
+        gids[name] = mbid()
+        s.artist(gids[name], name)
+    return gids
+
+
+def _bound(cur) -> list:
+    cur.execute("""SELECT am.mbid::text AS m, a.name FROM artist_mbids am
+                     JOIN artists a ON a.id = am.artist_id ORDER BY 2""")
+    return [(r["name"], r["m"]) for r in cur.fetchall()]
+
+
+def _bind(cur, name: str, gid: str) -> None:
+    from uuid_utils import artist_uuid
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                (gid, str(artist_uuid(name))))
+
+
+@pytest.mark.parametrize("tag, band, parts", (
+    ("Flowers And Sea Creatures & Da", "Flowers and Sea Creatures", ("Flowers And Sea Creatures", "Da")),
+    ("Flowers and Sea Creatures & Da", "Flowers and Sea Creatures", ("Flowers and Sea Creatures", "Da")),
+    ("Flowers & Sea Creatures with Da", "Flowers + Sea Creatures", ("Flowers & Sea Creatures", "Da")),
+    ("Da & Flowers and Sea Creatures", "Flowers and Sea Creatures", ("Da", "Flowers and Sea Creatures")),
+))
+def test_a_run_of_parts_musicbrainz_registers_whole_is_one_part(node, tag, band, parts):
+    """A run of a compound's parts that MusicBrainz registers whole is one
+    part — by name, its joining word spelt "&", "and" or "+" in any case, as
+    the whole is compared — though each of its words is an artist too: the
+    tag "Flowers And Sea Creatures & Da" is the band and "Da", never
+    "Flowers", "Sea Creatures" and "Da"; the band MusicBrainz spells with "+"
+    is one part of "Flowers & Sea Creatures with Da"; a run after the head
+    is one part too. The file goes to its head's track. Red before: the parts were
+    cut at every separator, in title case since CANON-WITH-1 and in
+    lowercase before it."""
+    from canon.content import name_parts
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        gids = _flowers(cur, band)
+        got = name_parts(tag)
+        assert [p for p, _g in got] == list(parts)
+        assert [g for _p, g in got] == [[BAND] if p != "Da" else [gids["Da"]] for p in parts]
+        _scan_song("Flowers/Wake", tag, "Wake")
+        head = "Da" if parts[0] == "Da" else band
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", head))
+
+
+def test_the_longest_run_musicbrainz_registers_from_each_part_is_the_part(node):
+    """Read from the head, the longest run MusicBrainz registers whole is
+    the part: "Peter, Paul And Mary & Doc Watson" is the trio and Doc
+    Watson, though "Peter, Paul" and "Paul and Mary" are names too."""
+    from canon.content import name_parts
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        gids = {}
+        for name in ("Peter", "Paul", "Mary", "Doc Watson", "Peter, Paul and Mary", "Peter, Paul",
+                     "Paul and Mary"):
+            gids[name] = mbid()
+            s.artist(gids[name], name)
+        assert name_parts("Peter, Paul And Mary & Doc Watson") == [
+            ("Peter, Paul And Mary", [gids["Peter, Paul and Mary"]]), ("Doc Watson", [gids["Doc Watson"]])]
+        assert name_parts("Peter & Paul and Mary") == [
+            ("Peter", [gids["Peter"]]), ("Paul and Mary", [gids["Paul and Mary"]])]
+
+
+def test_a_band_read_whole_by_0_3_14_stays_whole_at_the_start_with_its_binding(node, monkeypatch):
+    """The rehearsal's file: 0.3.14 read "Flowers And Sea Creatures & Da" as
+    the band (its "And" no separator then) and the canon bound the band's
+    row. compound_case_v1 asks its copy and moves nothing; the band keeps
+    its MBID, "Flowers" takes none. Red before: the file went to "Flowers"
+    and the band's MBID with it."""
+    from canon import content
+    tag = "Flowers And Sea Creatures & Da"
+    with _cur(node) as cur:
+        gids = _flowers(cur)
+        with monkeypatch.context() as m:
+            m.setattr(content, "_COLLAB_RE", re.compile(content._COLLAB_SEP))
+            _scan_song("Flowers And Sea Creatures/Wake", tag, "Wake")
+        _bind(cur, "Flowers and Sea Creatures", BAND)
+        st = _start(node)
+        assert (st["names"], st["asked"], st.get("moved")) == (1, 1, 0)
+        assert _bound(cur) == [("Flowers and Sea Creatures", BAND)]
+        assert gids["Flowers"] not in [g for _n, g in _bound(cur)]
+
+
+def test_a_name_read_by_its_first_word_is_taken_back_at_the_start(node):
+    """"Flowers and Sea Creatures & Da", read as "Flowers" while MusicBrainz
+    held no band of that name: once it does, compound_case_v1 settles the
+    copy onto the band's track — and "Flowers"'s own MBID stays his, for
+    the band is not named "Flowers" (the hand-on below). Red before: the
+    step did not ask the copy (its joining words lowercase), and the
+    reading cut the band at every separator."""
+    from uuid_utils import track_uuid
+    tag = "Flowers and Sea Creatures & Da"
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        flowers = mbid()
+        for gid, name in ((flowers, "Flowers"), (mbid(), "Sea Creatures"), (mbid(), "Da")):
+            s.artist(gid, name)
+        _scan_song("Flowers and Sea Creatures/Wake", tag, "Wake")
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers"))
+        _bind(cur, "Flowers", flowers)
+        s.artist(BAND, "Flowers and Sea Creatures")
+        st = _start(node)
+        assert (st["names"], st["asked"], st.get("moved")) == (1, 1, 1)
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers and Sea Creatures"))
+        assert _bound(cur) == [("Flowers", flowers)]
+        assert _start(node)["moved"] == 0
+
+
+def test_an_mbid_goes_with_the_files_only_to_a_row_its_artist_is_named_by(node):
+    """A binding names an artist: an artist row every file left for one
+    other row hands its MBID on only where MusicBrainz names that artist by
+    the row's name — its name, or an alias. A row read in an older spelling
+    ("Flowers & Sea Creatures", the band's "&" before its "and" was read)
+    hands the band's MBID to "Flowers and Sea Creatures"; a file the owner
+    re-tags "Flowers" leaves the band's MBID where it is. Red before: the
+    band's MBID went to "Flowers"."""
+    import database
+    from canon import occurrence
+    from uuid_utils import artist_uuid, track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        flowers = mbid()
+        s.artist(flowers, "Flowers")
+        _scan_song("Flowers & Sea Creatures/Wake", "Flowers & Sea Creatures", "Wake")
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers & Sea Creatures"))
+        s.artist(BAND, "Flowers and Sea Creatures", aliases=("Flowers n Sea Creatures",))
+        _bind(cur, "Flowers & Sea Creatures", BAND)
+
+        def settle():
+            with database.SessionLocal() as db:
+                st = occurrence.settle_copies(db, complete=True)
+                db.commit()
+            return st
+
+        assert settle()["moved"] == 1
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers and Sea Creatures"))
+        assert _bound(cur) == [("Flowers and Sea Creatures", BAND)]
+
+        cur.execute("UPDATE media_files SET raw_artist = 'Flowers'")
+        assert settle()["moved"] == 1
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers"))
+        assert _bound(cur) == [("Flowers and Sea Creatures", BAND)]
+
+        # an alias names the artist as its name does, where the row's name
+        # is no compound: a compound's alias is a collaboration MusicBrainz
+        # redirects onto a member, as the reading reads it
+        alias, duo = str(artist_uuid("Flowers n Sea Creatures")), str(artist_uuid("Flowers n Sea Creatures & Da"))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Flowers n Sea Creatures'), "
+                    "(%s, 'Flowers n Sea Creatures & Da')", (alias, duo))
+        cur.execute("INSERT INTO mb_artist_alias (id, artist, name, sort_name) "
+                    "SELECT %s, id, 'Flowers n Sea Creatures & Da', 'Flowers n Sea Creatures & Da' "
+                    "FROM mb_artist WHERE gid = %s", (next(mb_fakes._ids), BAND))
+        with database.SessionLocal() as db:
+            occurrence._hand_on_facts(db, {str(artist_uuid("Flowers and Sea Creatures")): {alias}})
+            occurrence._hand_on_facts(db, {alias: {duo}})
+            db.commit()
+        assert _bound(cur) == [("Flowers n Sea Creatures", BAND)]
+
+
+@pytest.mark.parametrize("fed", ("the dump", "slices"))
+def test_a_run_reads_one_way_on_a_node_with_the_dump_and_on_one_fed_by_slices(node, monkeypatch, fed):
+    """"Flowers & Sea Creatures with Da", the band MusicBrainz spells
+    "Flowers + Sea Creatures": a node with the dump reads its run by the
+    slice's rows, a node fed by slices by MusicBrainz's answers too (the
+    slice nominates, the answers decide: confirm.part_premise holds a run
+    to its name, as it was nominated) — both read the band. Red before: the
+    parts were cut at every separator ("Flowers"), and a node fed by slices
+    confirmed a part by its own spelling alone."""
+    import database
+    import mb_answers
+    from canon import occurrence
+    from desktop.p2p import mb_asks
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        gids = _flowers(cur, "Flowers + Sea Creatures")
+        if fed == "slices":
+            cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+            monkeypatch.setattr(mb_answers, "_wakers", {})
+            mb = FakeMusicBrainz().install(monkeypatch)
+            for name, gid in gids.items():
+                mb.artist(gid, name)
+        _scan_song("Flowers/Wake", "Flowers & Sea Creatures with Da", "Wake")
+        for _ in range(6):
+            with database.SessionLocal() as db:
+                occurrence.settle_copies(db, complete=True)
+                db.commit()
+            if not drain():
+                break
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers + Sea Creatures"))
+
+
+def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
+    """A node fed by slices holds a compound's parts to MusicBrainz's
+    answers (confirm.part_premise): a run of parts is nominated by name, its
+    joining word in any spelling, so its answer confirms it so — "Flowers &
+    Sea Creatures" is the band MusicBrainz names "Flowers + Sea Creatures" —
+    and never by an alias, as the whole is never (a collaboration's alias is
+    a credit's redirect onto a member); a plain part by its name or an
+    alias, as before. Red before: the premise took the part's own spelling alone, and
+    the run read one way on a dump node and another on a slice node."""
+    from canon import confirm
+    assert confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers + Sea Creatures", "aliases": []})
+    assert not confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers", "aliases": [
+        {"name": "Flowers and Sea Creatures"}]})
+    assert not confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers", "aliases": [
+        {"name": "Flowers & Sea Creatures"}]})
+    assert confirm.part_premise("Da", {"name": "Dee", "aliases": [{"name": "da"}]})

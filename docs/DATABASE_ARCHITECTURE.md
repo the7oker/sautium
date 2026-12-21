@@ -244,7 +244,11 @@ kept (its joining word spelt `&`, `and` or `+`: "Florence And The
 Machine" is "Florence + the Machine"), a compound every part of which MB
 knows its first part (its joining words in any case since 2026-12-20,
 CANON-WITH-1 B-516: a tag title-cases MB's " with " — "Jeff Golub With
-Brian Auger" — and was read whole while "with" read as Jeff Golub); then
+Brian Auger" — and was read whole while "with" read as Jeff Golub; a run
+of its parts MB registers whole, compared as the whole is, one part — from
+the head, the longest — since 2026-12-21, CANON-WITH-2: the parts were cut
+at every separator at once, so "Flowers And Sea Creatures & Da" read as
+"Flowers", in lowercase before 2026-12-20 too, `content.compound_parts`); then
 ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
 unaccent fold), by alias where the name is no compound and by its own
 spelling (never its joining word respelt: MB keeps a collaboration's "X and
@@ -338,7 +342,11 @@ refuted pair), written as MusicBrainz names it, and the album, title and
 print channels read MusicBrainz's answers; an answer not here yet leaves
 the tag's spelling and is asked for the artist the file is on, whose pass
 its arrival wakes. An artist row every file left for one row hands its
-MBIDs to that row.
+MBIDs to that row — since 2026-12-21 (CANON-WITH-2) only those whose
+artist MB names by that row's name, or an alias where that name is no
+compound: a binding names an artist, and the files may have gone to
+someone else (a compound's head, a re-tag); such a binding stays on the
+row the canon bound.
 **The reading is the one writer of a file's track**: the canon's rename
 (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
 artist row a file's identity names where it is (`identity.names_a_file`)
@@ -354,7 +362,8 @@ that names a file's artist (it wakes that artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
 its names in a case other than lowercase, or whose `+` spelling MB registers
-whole).
+whole; since 2026-12-21, CANON-WITH-2, before a release carried it, also
+those with a run of parts MB registers whole).
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.

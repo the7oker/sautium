@@ -280,8 +280,11 @@ goes to the track its identity names through the one settle
 (canon.occurrence.settle_copies, _replay_compound_case) — a track whose
 files all leave it merges into the one they reach, its listens, analysis
 and bindings with it, and the moves wake both artists' canon. A name
-MusicBrainz registers whole stays whole, as in every reading.
-`IDENTITY_RULE` stays 2: `normalize` did not change.
+MusicBrainz registers whole stays whole, as in every reading, and since
+2026-12-21 (CANON-WITH-2, before a release carried the step) so does a run
+of a compound's parts ("Flowers And Sea Creatures & Da" is the band
+"Flowers and Sea Creatures", never "Flowers"): the step asks those copies
+too, in any case. `IDENTITY_RULE` stays 2: `normalize` did not change.
 
 The group-rows step (`group_rows_v1`, 2026-12-20, CANON-COLLAB-ROW-1 B-519)
 folds once every row of this node's own with no copy into the row that
@@ -1843,7 +1846,7 @@ def _replay_identities(conn) -> dict:
 
 _TAG_ARTISTS_SQL = """
     SELECT DISTINCT coalesce(nullif(raw_artist, ''), raw_album_artist) AS name FROM {t}
-     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) ~* ' and | with | & | [+] '"""
+     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) ~* ' and | with | & | [+] | / |,|;'"""
 _MB_NAMED_SQL = "SELECT DISTINCT lower(name) FROM mb_artist WHERE lower(name) = ANY(%s)"
 _COPIES_OF_SQL = """
     SELECT DISTINCT album_variant_id FROM {t}
@@ -1851,30 +1854,39 @@ _COPIES_OF_SQL = """
 
 
 def _replay_compound_case(conn) -> dict:
-    """compound_case_v1 (CANON-WITH-1, B-516): the copies holding a file
-    whose tag artist this slice reads otherwise — the case-blind separators
-    split it otherwise than the lowercase ones did ("A With B", "A And B"),
-    or a spelling of its joining word as "+" (or of its "+" as "and"/"&") is
-    a name MusicBrainz registers whole (mb_slice_queries.joiner_spellings) —
-    settled by the one writer: each file on the track its identity names
-    (file_identity, whose reading keeps a name MusicBrainz registers whole),
-    a moved file waking its artists' canon. Idempotent: a copy whose files
-    are where their identity says moves nothing."""
-    from canon.content import _COLLAB_RE, _COLLAB_SEP
+    """compound_case_v1 (CANON-WITH-1, B-516; CANON-WITH-2): the copies
+    holding a file whose tag artist the reading reads otherwise than 0.3.14
+    did — its parts cut otherwise ("A With B", "A And B": the case-blind
+    separators), a run of its parts MusicBrainz registers whole one part
+    ("Flowers and Sea Creatures & Da": compound_parts), or a spelling of its
+    joining word as "+" (or of its "+" as "and"/"&") a name MusicBrainz
+    registers whole (mb_slice_queries.joiner_spellings) — settled by the one
+    writer: each file on the track its identity names (file_identity, whose
+    reading keeps a name MusicBrainz registers whole), a moved file waking
+    its artists' canon. Idempotent: a copy whose files are where their
+    identity says moves nothing."""
+    from canon.content import _COLLAB_SEP, compound_parts, compound_runs
+    from canon.match import registered_whole
     from canon.occurrence import settle_copies
     from database import get_db_context
     from desktop.p2p.mb_slice_queries import joiner_spellings
+
+    def cut_otherwise(name: str, registered: dict) -> bool:
+        parts = compound_parts(name, registered)
+        return (any(whole for _p, whole in parts)
+                or [p for p, _w in parts] != [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()])
+
     with conn.cursor() as cur:
         tags = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_TAG_ARTISTS_SQL.format(t=t))
             tags |= {r[0] for r in cur.fetchall()}
+        registered = registered_whole(set().union(*map(compound_runs, tags)))
         plus = {n: {v.lower() for v in joiner_spellings(n)
                     if (" + " in v) != (" + " in " ".join(n.split()))} for n in tags}
         cur.execute(_MB_NAMED_SQL, (sorted(set().union(*plus.values())),))
         named = {r[0] for r in cur.fetchall()}
-        names = sorted(n for n in tags
-                       if _COLLAB_RE.split(n) != re.split(_COLLAB_SEP, n) or plus[n] & named)
+        names = sorted(n for n in tags if plus[n] & named or cut_otherwise(n, registered))
         variants = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_COPIES_OF_SQL.format(t=t), (names,))
