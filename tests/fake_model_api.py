@@ -6,9 +6,11 @@ A test points a client at `api.url` and gives the fake a script: one step
 per model request, in order — `{"text": ...}` answers in words,
 `{"tool": name, "input": {...}}` calls a function tool (`"namespace"` for a
 Codex MCP tool), `{"custom": name, "input": "..."}` calls a Codex freeform
-tool. Past the script the answer is the text "done". Every request body is
-kept, so a test reads what the client offered the model and what each tool
-call returned."""
+tool, and on the Messages API and Chat Completions `{"tools": [{"tool": ...,
+"input": ...}, ...]}` calls several in one answer, after the words of its
+`"text"` if it has one. Past the script the answer is the text "done". Every
+request body is kept, so a test reads what the client offered the model and
+what each tool call returned."""
 
 import json
 import re
@@ -59,32 +61,36 @@ class FakeModelApi:
                 self.wfile.write(data)
 
             def _messages(self, n, step, body):
-                if "tool" in step:
-                    block = {"type": "tool_use", "id": f"toolu_{n}", "name": step["tool"],
-                             "input": step.get("input", {})}
-                    stop = "tool_use"
-                else:
-                    block = {"type": "text", "text": step["text"]}
-                    stop = "end_turn"
+                calls = _calls(step, f"toolu_{n}")
+                blocks = [{"type": "text", "text": step["text"]}] if "text" in step else []
+                blocks += [{"type": "tool_use", "id": call_id, "name": call["tool"],
+                            "input": call.get("input", {})} for call_id, call in calls]
+                stop = "tool_use" if calls else "end_turn"
                 usage = {"input_tokens": 1, "output_tokens": 1}
                 if not body.get("stream"):
                     return self._send(200, "application/json", json.dumps({
                         "id": f"msg_{n}", "type": "message", "role": "assistant",
-                        "model": body.get("model", "m"), "content": [block],
+                        "model": body.get("model", "m"), "content": blocks,
                         "stop_reason": stop, "stop_sequence": None, "usage": usage}))
-                start = dict(block, input={}) if "tool" in step else dict(block, text="")
-                delta = ({"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
-                         if "tool" in step else {"type": "text_delta", "text": block["text"]})
                 events = [
                     ("message_start", {"type": "message_start", "message": {
                         "id": f"msg_{n}", "type": "message", "role": "assistant",
                         "model": body.get("model", "m"), "content": [], "stop_reason": None,
                         "stop_sequence": None, "usage": usage}}),
-                    ("content_block_start", {"type": "content_block_start", "index": 0,
-                                             "content_block": start}),
-                    ("content_block_delta", {"type": "content_block_delta", "index": 0,
-                                             "delta": delta}),
-                    ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                ]
+                for index, block in enumerate(blocks):
+                    tool = block["type"] == "tool_use"
+                    start = dict(block, input={}) if tool else dict(block, text="")
+                    delta = ({"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+                             if tool else {"type": "text_delta", "text": block["text"]})
+                    events += [
+                        ("content_block_start", {"type": "content_block_start", "index": index,
+                                                 "content_block": start}),
+                        ("content_block_delta", {"type": "content_block_delta", "index": index,
+                                                 "delta": delta}),
+                        ("content_block_stop", {"type": "content_block_stop", "index": index}),
+                    ]
+                events += [
                     ("message_delta", {"type": "message_delta", "usage": {"output_tokens": 1},
                                        "delta": {"stop_reason": stop, "stop_sequence": None}}),
                     ("message_stop", {"type": "message_stop"}),
@@ -118,11 +124,22 @@ class FakeModelApi:
 
             def _completions(self, n, step, body):
                 message = {"role": "assistant", "content": step.get("text")}
-                finish = "stop"
-                if "tool" in step:
-                    message["tool_calls"] = [{"id": f"call_{n}", "type": "function", "function": {
-                        "name": step["tool"], "arguments": json.dumps(step.get("input", {}))}}]
-                    finish = "tool_calls"
+                calls = [{"id": call_id, "type": "function", "function": {
+                    "name": call["tool"], "arguments": json.dumps(call.get("input", {}))}}
+                    for call_id, call in _calls(step, f"call_{n}")]
+                finish = "tool_calls" if calls else "stop"
+                if calls:
+                    message["tool_calls"] = calls
+                if body.get("stream"):
+                    deltas = [{"role": "assistant", "content": step["text"]}] if "text" in step else []
+                    deltas += [{"tool_calls": [dict(call, index=index)]} for index, call in enumerate(calls)]
+                    chunks = [{"index": 0, "delta": delta, "finish_reason": None} for delta in deltas]
+                    chunks.append({"index": 0, "delta": {}, "finish_reason": finish})
+                    return self._send(200, "text/event-stream", "".join(
+                        "data: " + json.dumps({"id": f"chatcmpl-{n}", "object": "chat.completion.chunk",
+                                               "created": 0, "model": body.get("model", "m"),
+                                               "choices": [choice]}) + "\n\n"
+                        for choice in chunks) + "data: [DONE]\n\n")
                 self._send(200, "application/json", json.dumps({
                     "id": f"chatcmpl-{n}", "object": "chat.completion", "created": 0,
                     "model": body.get("model", "m"),
@@ -144,6 +161,14 @@ class FakeModelApi:
     def bodies(self, suffix: str) -> list[dict]:
         """The request bodies sent to the endpoint ending in `suffix`."""
         return [b for p, b in self.requests if p.endswith(suffix)]
+
+
+def _calls(step: dict, prefix: str) -> list[tuple[str, dict]]:
+    """A step's tool calls with their ids: `prefix` for a step's one call,
+    `prefix_i` for each of several."""
+    if "tools" in step:
+        return [(f"{prefix}_{i}", call) for i, call in enumerate(step["tools"])]
+    return [(prefix, step)] if "tool" in step else []
 
 
 def anthropic_tools(body: dict) -> list[str]:

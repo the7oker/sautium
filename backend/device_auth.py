@@ -299,14 +299,20 @@ def prime() -> None:
 
 
 # The account's id as this process last read or wrote it ("" with no
-# account). Its writers here say it (_account_written); an account made by
-# another process (the launcher's wizard) is there before this one starts.
+# account; None before the first read). Read once, as the epoch is, "no
+# account" included: the token derives from it, and only this process's
+# writers change it, each saying so (_place_account, _undo_account). An
+# account another process places — the launcher's wizard, before this one
+# starts; an identity file imported by hand in a Docker node's console, which
+# its restart follows — is this process's at its next start. Read from the
+# file at every ask while there was none, it changed the token with no word,
+# and a stream a browser paired before it opened stayed open (B-458).
 _account_id_cache: Optional[str] = None
 
 
 def _account_id() -> str:
     global _account_id_cache
-    if not _account_id_cache:
+    if _account_id_cache is None:
         account = _account()
         _account_id_cache = (account or {}).get("account_id") or ""
     return _account_id_cache
@@ -320,10 +326,8 @@ def _account_written(account: Optional[dict]) -> None:
 
 def _place_account(d, account: dict) -> None:
     """The account's file and its id in the grant, one step under
-    _grant_lock: with no account the id is read from the file at every ask
-    (_account_id), so the file landing is the grant's change, and no bound
-    act (act_under) checks before it and writes after it. Said after it
-    (_grant_changed)."""
+    _grant_lock: no bound act (act_under) checks before the change and
+    writes after it. Said after it (_grant_changed)."""
     from desktop.node_identity import write_account
     with _grant_lock:
         write_account(d, account)

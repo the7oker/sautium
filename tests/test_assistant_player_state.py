@@ -279,7 +279,7 @@ def test_an_api_turn_with_a_queue_sends_a_prompt_that_names_none_of_it(monkeypat
 
     chat._build_provider_stream(provider, 1, "what is this?", [], None)
 
-    assert set(sent) == {"message", "history", "system_prompt", "model"}
+    assert set(sent) == {"message", "history", "system_prompt", "model", "turn"}
     assert "get_player_state" in sent["system_prompt"] and not _leaks(json.dumps(sent, ensure_ascii=False))
 
 
@@ -389,7 +389,7 @@ def test_a_codex_turn_with_a_queue_carries_the_message_alone(monkeypatch, tmp_pa
     monkeypatch.setattr(codex_runner, "library_turn", __import__("contextlib").nullcontext)
     spawned = []
 
-    def spawn(cmd):
+    def spawn(cmd, turn):
         spawned.append(cmd)
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(codex_runner, "_spawn_codex", spawn)

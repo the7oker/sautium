@@ -720,7 +720,7 @@ def test_a_codex_chat_whose_thread_the_cli_does_not_hold_goes_on_as_a_new_thread
     from providers.base import StreamDone, TextDelta
     calls = []
 
-    def stream(message, thread_id, resume, model):
+    def stream(message, thread_id, resume, model, turn):
         calls.append((thread_id, resume))
         if resume:
             yield StreamDone(model="m", provider="codex",
@@ -735,7 +735,7 @@ def test_a_codex_chat_whose_thread_the_cli_does_not_hold_goes_on_as_a_new_thread
     assert calls == [("0199", True), (None, False)]
     assert events[-1].agent_session_id == "new-thread" and events[-1].error is None
 
-    def other(message, thread_id, resume, model):
+    def other(message, thread_id, resume, model, turn):
         calls.append((thread_id, resume))
         yield StreamDone(model="m", provider="codex", error="Codex timed out after 150s")
 
@@ -783,7 +783,7 @@ def test_a_codex_failure_after_the_answer_began_is_the_answer_as_it_was(monkeypa
     from providers.base import StreamDone, TextDelta
     calls = []
 
-    def stream(message, thread_id, resume, model):
+    def stream(message, thread_id, resume, model, turn):
         calls.append(resume)
         yield TextDelta(text="part of an answer")
         yield StreamDone(model="m", provider="codex",
@@ -963,6 +963,7 @@ def test_the_launchers_codex_home_is_its_persons_own(codex_home, caplog, monkeyp
 
 def test_a_removal_that_fails_fails_the_codex_spawn(codex_home, monkeypatch):
     import codex_runner
+    from providers.base import TurnEnd
     (codex_home.home / "skills").mkdir()
 
     def busy(*a, **k):
@@ -975,10 +976,10 @@ def test_a_removal_that_fails_fails_the_codex_spawn(codex_home, monkeypatch):
     monkeypatch.setattr(codex_runner, "_write_instructions", lambda wd: wd / "instructions.md")
     monkeypatch.setattr(codex_runner, "_write_text_instructions", lambda wd, text: wd / "text.md")
     monkeypatch.setattr(codex_runner, "_codex_workdir", lambda: codex_home.home)
-    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd: spawned.append(cmd))
+    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd, turn: spawned.append(cmd))
     monkeypatch.setattr(subprocess, "run", lambda cmd, **k: spawned.append(cmd))
 
-    done = list(codex_runner._codex_stream("hi", None, False, None))[-1]
+    done = list(codex_runner._codex_stream("hi", None, False, None, TurnEnd()))[-1]
 
     assert "could not be cleared" in done.error and "busy" in done.error
     assert codex_runner.call_codex_oneshot("hi", "system") is None

@@ -13,6 +13,7 @@ from providers.base import (
     StreamEvent,
     TextDelta,
     ToolStart,
+    TurnEnd,
 )
 
 logger = logging.getLogger(__name__)
@@ -237,12 +238,14 @@ class AnthropicProvider(BaseProvider):
         history: Optional[list[ProviderMessage]] = None,
         system_prompt: str = "",
         model: Optional[str] = None,
+        turn: Optional[TurnEnd] = None,
     ) -> Iterator[StreamEvent]:
         """Streaming variant of `chat`. Yields `TextDelta`s as the model
         produces tokens, `ToolStart` whenever the model invokes a tool,
         and ends with `StreamDone`. Tool execution still happens
         synchronously between iterations — only token generation is
-        streamed."""
+        streamed. Once `turn` has ended it stops before its next model call
+        and before each tool."""
         from tools.converters import to_anthropic_tools
         from tools.executor import execute_tool
         from tools import REGISTRY
@@ -260,7 +263,11 @@ class AnthropicProvider(BaseProvider):
         tool_calls_count = 0
         start_time = time.time()
 
+        turn = turn or TurnEnd()
+
         for iteration in range(MAX_ITERATIONS):
+            if turn.ended:
+                return
             if time.time() - start_time > TIMEOUT_SECONDS:
                 logger.warning("Anthropic provider timeout reached")
                 yield StreamDone(
@@ -344,6 +351,8 @@ class AnthropicProvider(BaseProvider):
             tool_results = []
             for block in final_msg.content:
                 if block.type == "tool_use":
+                    if turn.ended:
+                        return
                     logger.info(
                         f"Tool call [{iteration+1}]: {block.name}({json.dumps(block.input)[:200]})"
                     )

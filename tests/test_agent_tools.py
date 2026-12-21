@@ -429,7 +429,7 @@ def test_a_codex_turn_hands_its_servers_the_login_password_off_its_command_line(
     monkeypatch.setattr(runner, "MCP_CONFIG_PATH", str(library))
     spawned = []
     spawn = codex_runner._spawn_codex
-    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd: spawned.append(cmd) or spawn(cmd))
+    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd, turn: spawned.append(cmd) or spawn(cmd, turn))
     codex([{"tool": "ping", "namespace": "mcp__postgres", "input": {"note": "postgres"}},
            {"text": "ok"}])
 
@@ -477,7 +477,7 @@ def test_no_codex_spawn_sends_openai_its_analytics(codex, shared, monkeypatch):
     `analytics.enabled=false`, and codex took it — each model request says so."""
     spawned = []
     spawn = codex_runner._spawn_codex
-    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd: spawned.append(cmd) or spawn(cmd))
+    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd, turn: spawned.append(cmd) or spawn(cmd, turn))
     run = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: spawned.append(cmd) or run(cmd, **kw))
     api = codex([{"text": "ok"}, {"text": "again"}, {"text": "Evening Set"}])

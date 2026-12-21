@@ -127,9 +127,10 @@ def test_the_account_exists_before_its_key(tmp_path, monkeypatch):
     monkeypatch.setattr(device_auth, "_identity_dir", lambda: tmp_path)
     monkeypatch.setattr(device_auth, "_account_id_cache", None)
     monkeypatch.setattr(device_auth, "_epoch_cache", 3)
+    monkeypatch.setattr(device_auth, "_grant_listeners", [])
     before = device_auth.current_token(b"secret")
     account = ni.new_account("owner", "a made-up one", source="form")
-    ni.write_account(tmp_path, account)
+    device_auth._place_account(tmp_path, account)
     assert (tmp_path / "account.json").stat().st_mode & 0o077 == 0
     assert device_auth.account_configured() and not device_auth.key_ready()
     assert device_auth.key_state() == "interrupted"          # nothing makes it in this process
@@ -139,6 +140,29 @@ def test_the_account_exists_before_its_key(tmp_path, monkeypatch):
     other = ni.new_account("owner", "a made-up one", source="form")
     device_auth._account_written(other)
     assert device_auth.current_token(b"secret") != token     # another account, another token
+
+
+def test_an_account_another_process_places_changes_no_token_until_this_one_starts_again(tmp_path, monkeypatch):
+    """B-458: a backend with no account reads that once, as it reads an
+    account. One another process places beside it (an identity file imported
+    by hand in a Docker node's console) changes nothing in its view, the
+    token included, until it starts again; only its own writer changes it,
+    and says so."""
+    monkeypatch.setattr(device_auth, "_identity_dir", lambda: tmp_path)
+    monkeypatch.setattr(device_auth, "_account_id_cache", None)
+    monkeypatch.setattr(device_auth, "_epoch_cache", 3)
+    heard = []
+    monkeypatch.setattr(device_auth, "_grant_listeners", [lambda: heard.append(device_auth.current_token(b"secret"))])
+    unowned = device_auth.current_token(b"secret")
+    elsewhere = ni.new_account("owner", "a made-up one", source="file")
+    ni.write_account(tmp_path, elsewhere)                  # another process's write: the file alone
+    assert device_auth.current_token(b"secret") == unowned and heard == []
+    monkeypatch.setattr(device_auth, "_account_id_cache", None)   # its next start
+    started_again = device_auth.current_token(b"secret")
+    assert started_again != unowned
+    mine = ni.new_account("owner", "a made-up one", source="form")
+    device_auth._place_account(tmp_path, mine)             # this process's own writer
+    assert heard == [device_auth.current_token(b"secret")] and heard[0] not in (unowned, started_again)
 
 
 def test_a_new_account_is_refused_over_another_and_a_random_key_has_no_password(tmp_path):

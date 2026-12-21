@@ -51,7 +51,7 @@ def _account(monkeypatch, verified: bool, identity_dir) -> list:
     monkeypatch.setattr(p2p, "_born", born)
     monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
     monkeypatch.setattr(p2p, "_worker_post", post)
-    monkeypatch.setattr(p2p, "_db_execute", lambda *a, **k: None)
+    monkeypatch.setattr(p2p, "_db_execute", lambda *a, **k: {"id": 1})     # the reservation's row
     from config import settings
     monkeypatch.setattr(settings, "p2p_identity_dir", str(identity_dir))
     return sent

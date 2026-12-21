@@ -335,6 +335,11 @@ def failure_message(text: str) -> str:
 # way is inside the job, and ending the job would close it with every tab, so
 # the job is only where the CLI is a grandchild. On macOS LaunchServices
 # starts the browser under launchd, outside the session.
+#
+# An assistant's chat turn is ended the same way (B-456, a sign-out of the
+# token that started it): its CLI and the MCP servers the CLI starts, whose
+# tools reach the backend under the host's key. A turn opens no browser, so
+# on Windows every turn is in a job (spawn_whole, end_whole).
 
 _SHIMS = (".cmd", ".bat")
 _CREATE_SUSPENDED = 0x00000004
@@ -419,6 +424,56 @@ def _windows_job(pid: int):
     return job
 
 
+def spawn_whole(cmd: list, kwargs: dict, in_job: bool):
+    """`cmd` spawned (Popen `kwargs`) so that end_whole ends all it starts: on
+    POSIX a session of its own, on Windows with `in_job` a Job object that
+    holds it before its first instruction (created suspended, put in the
+    job, resumed). Returns (the process, its job or None). A job that cannot
+    hold it ends the process, waits for it and raises OSError."""
+    kwargs = dict(kwargs)
+    if in_job:
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | _CREATE_SUSPENDED
+    elif sys.platform != "win32":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    if not in_job:
+        return proc, None
+    try:
+        return proc, _windows_job(proc.pid)
+    except OSError:
+        # Created suspended: it ends only by a kill, and is waited for only
+        # once that kill went through
+        try:
+            proc.kill()
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+        proc.wait()
+        raise
+
+
+def end_whole(proc: subprocess.Popen, job) -> None:
+    """End what spawn_whole started: its job, its process group, or on
+    Windows with no job the process alone. A kill and no wait; raises
+    OSError (ProcessLookupError: nothing left) for the caller to say."""
+    if job is not None:
+        k32 = _kernel32()[0]
+        if not k32.TerminateJobObject(job, 1):
+            import ctypes
+            raise ctypes.WinError(ctypes.get_last_error())
+    elif sys.platform != "win32":
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        proc.kill()
+
+
+def close_job(job) -> None:
+    """A job's handle, once nothing will end it (its process waited for)."""
+    if job is not None:
+        _kernel32()[0].CloseHandle(job)
+
+
 class AgentLogin:
     """One sign-in at a time for one agent. `start()` on a finished
     instance starts over; on a running one it returns the current
@@ -484,11 +539,6 @@ class AgentLogin:
                 kwargs.pop(key, None)
             kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
-            shim = _is_shim(self._cmd)
-            if shim:
-                kwargs["creationflags"] = kwargs.get("creationflags", 0) | _CREATE_SUSPENDED
-            elif sys.platform != "win32":
-                kwargs["start_new_session"] = True
             self._text = ""
             self._cancelled = False
             self._cancelled_by = None
@@ -501,21 +551,7 @@ class AgentLogin:
             self._ending = False
             self._completed = False
             self._started_at = time.time()
-            proc = subprocess.Popen(self._cmd, **kwargs)
-            job = None
-            if shim:
-                try:
-                    job = _windows_job(proc.pid)
-                except OSError:
-                    # Created suspended: it ends only by a kill, and is
-                    # waited for only once that kill went through
-                    try:
-                        proc.kill()
-                    finally:
-                        proc.stdin.close()
-                        proc.stdout.close()
-                    proc.wait()
-                    raise
+            proc, job = spawn_whole(self._cmd, kwargs, in_job=_is_shim(self._cmd))
             self._proc, self._job = proc, job
             self._timer = threading.Timer(self._deadline, self._expire)
             self._timer.daemon = True
@@ -604,17 +640,8 @@ class AgentLogin:
         on Windows when it is a shim, the CLI itself otherwise (§ what a
         kill ends). Under the lock the run's end takes to close the job, so
         a handle is never ended after it was closed: a kill and no wait."""
-        proc, job = self._proc, self._job
         try:
-            if job is not None:
-                k32 = _kernel32()[0]
-                if not k32.TerminateJobObject(job, 1):
-                    import ctypes
-                    raise ctypes.WinError(ctypes.get_last_error())
-            elif sys.platform != "win32":
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
+            end_whole(self._proc, self._job)
         except ProcessLookupError:
             logger.debug("%s sign-in: nothing left to end", self.agent)
         except OSError as e:
@@ -661,9 +688,8 @@ class AgentLogin:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
-            if self._job is not None:
-                _kernel32()[0].CloseHandle(self._job)
-                self._job = None
+            close_job(self._job)
+            self._job = None
             self._exit_code = rc
             self._completed = rc == 0 or landed
             if self._completed:

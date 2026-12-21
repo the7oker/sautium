@@ -615,6 +615,7 @@ def spawns(tmp_path, monkeypatch):
     import codex_cli
     import codex_runner
     from config import settings
+    from providers.base import TurnEnd
 
     exe = tmp_path / "cli"
     exe.write_text("")
@@ -641,7 +642,7 @@ def spawns(tmp_path, monkeypatch):
         return Proc()
 
     def refused(into):
-        def spawn(cmd, *args):
+        def spawn(cmd, *args, **kwargs):
             into.append(cmd)
             raise OSError(2, "recorded, not run")
         return spawn
@@ -670,11 +671,12 @@ def spawns(tmp_path, monkeypatch):
         monkeypatch.setattr(runner, "IN_DOCKER", in_docker)
         for tools in (runner.LIBRARY, runner.RESEARCH, runner.TEXT):
             runner.call_claude_code("hello", "system", session_id="s0", resume=True, tools=tools, max_turns=3)
-        list(runner._claude_code_stream("hello", str(tmp_path / "system.md"), None, "s0", True, None))
+        list(runner._claude_code_stream("hello", str(tmp_path / "system.md"), None, "s0", True, None,
+                                        TurnEnd()))
     claude_code._cli_status()
 
     for resume in (False, True):
-        list(codex_runner._codex_stream("hello", "thread-0", resume, None))
+        list(codex_runner._codex_stream("hello", "thread-0", resume, None, TurnEnd()))
     codex_runner.call_codex_oneshot("hello", "system")
     codex_cli._cli_status()
     monkeypatch.setattr(codex_runner, "_codex_home", lambda: tmp_path / "no-home")
@@ -723,6 +725,7 @@ def test_every_variable_a_spawn_sets_is_on_the_lean_on_list(tmp_path, monkeypatc
     import claude_code_runner as runner
     import codex_runner
     from desktop import agent_login
+    from providers.base import TurnEnd
 
     monkeypatch.setattr(os.environ, "copy", lambda: {})
     monkeypatch.setattr(os, "geteuid", lambda: 0)
@@ -736,7 +739,7 @@ def test_every_variable_a_spawn_sets_is_on_the_lean_on_list(tmp_path, monkeypatc
 
     claude = set(runner._claude_env()) | set(runner.spawn_kwargs({})["env"])
     claude |= set(agent_login.native_popen_kwargs({})["env"])
-    codex_runner._spawn_codex(["codex"])
+    codex_runner._spawn_codex(["codex"], TurnEnd())
     codex = set(started[0]) | set(agent_login.native_popen_kwargs({})["env"])
 
     assert {"MAX_THINKING_TOKENS", "ENABLE_TOOL_SEARCH", "HOME"} <= claude

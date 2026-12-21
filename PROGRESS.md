@@ -2106,7 +2106,12 @@ user brings.
   reconnect is refused before the signing-out tab stored the new token
   clears the old one and reloads on the storage event (today's cross-tab
   behaviour for any request in flight; the reconnect's second makes it
-  rare; B-454). The sign-ins: cancelled under `_grant_lock` with the
+  rare; B-454). Closed with no change on 2026-12-21 (AUTH-LOWS-4, the
+  design session's word): the tab that reloads is one the owner is not
+  looking at — he is in the tab that signs the others out — and it has
+  reloaded before he returns to it; a cross-tab marker, with a lease for a
+  tab that dies mid-rotation, is more machinery than one unseen reload is
+  worth. The sign-ins: cancelled under `_grant_lock` with the
   record of their start, which now keeps the token that spawned the run;
   the run's end says `cancelled_by: "sign_out"`, the AI screen says it
   where a failure is (draft words), no change report and no support
@@ -2128,19 +2133,80 @@ user brings.
   which carries the callback's nonce, is told only to the one that started
   it: `/lastfm/auth/status` named it to every paired browser, so a device
   that read it could finish, after its sign-out, a flow the launcher
-  started, which no change ends. Left: a chat turn a signed-out token
-  started runs to its end, its tools included, though its reply stream
-  ends (B-456).
+  started, which no change ends. A chat turn a signed-out token started
+  ran to its end, its tools included, though its reply stream ended
+  (B-456); since 2026-12-21 it ends too (below).
 - **The friend acts that let a stranger in ask their token at their write
-  (2026-12-14, AUTH-LOWS-3, B-446).** An invite by email (its id kept
-  after the Worker's send, so a refusal leaves a mail whose acceptance
-  adds nobody here), an add (`/friends/add`, the master's removal flag and
-  the contact in one act), Add back (`/friend-requests/{id}/add`) and an
-  unblock (`PATCH /friends/{id}` with `is_blocked: false`) write through
-  `act_as_signer`, as an invite link does. They are no change reports: a
-  friend added shows in the list. An invite refused at its write after the
-  Worker's send is sent again when the owner's own tab resends it under
-  its new token: two mails, the first one's link unknown (B-457).
+  (2026-12-14, AUTH-LOWS-3, B-446).** An invite by email, an add
+  (`/friends/add`, the master's removal flag and the contact in one act),
+  Add back (`/friend-requests/{id}/add`) and an unblock (`PATCH
+  /friends/{id}` with `is_blocked: false`) write through `act_as_signer`,
+  as an invite link does. They are no change reports: a friend added shows
+  in the list. The invite's id was kept after the Worker's send, so one
+  refused at its write was mailed already, and the owner's own tab, which
+  resends under its new token, mailed it again: two mails, the first one's
+  link unknown here (B-457). Since 2026-12-21 the invite is decided before
+  its mail goes (below).
+- **A chat turn ends with the token that started it (2026-12-21,
+  AUTH-LOWS-4, B-456).** The run (`routers/chat._LiveRun`) keeps the
+  token that signed its send (`signed_by`) and is asked it once it is in
+  the record of turns under way, on the loop, by the door's own check: a
+  sign-out before that line meets the door's 401 with nothing written (the
+  owner's tab sends it again under its new token), one after it finds the
+  run. The word is the grant's event (`_turns_follow_grant`, on
+  `device_auth.on_grant_change`), which ends each run a token no longer of
+  now started (`providers.base.TurnEnd`): an API provider (Anthropic,
+  OpenAI and the OpenAI-compatible) stops before its next model call and
+  before each tool; an agent CLI's turn is spawned whole — a session of its own on POSIX, a
+  Job object on Windows, the sign-in's machinery
+  (`agent_login.spawn_whole`, `end_whole`), now every turn's — and killed
+  whole, the MCP servers it started among it, whose tools reach the
+  backend under the host's key, which no sign-out ends. A model call or
+  tool request already sent completes, as a request past the door does. A
+  turn so stopped says no last word (`StreamDone`), and the chat says its
+  end; one whose last word came first — a CLI killed after its result, the
+  base one-call `chat_stream` — ran to its end and is a reply as any other
+  (the provider decides, never a check in the reader). The reply keeps
+  what it said; its end's words — "Sign out › All other devices ended this
+  reply. Ask again." (the owner's, 2026-12-21) — are the persisted reply's
+  last paragraph, or the reply alone with no ⚠️, and the stream's `done`
+  carries them as `provider_error`, so the live bubble shows them as the
+  muted line a provider's failure is; no `chat.error` support event, no
+  title call. Every paired browser holds the one token, so the owner's
+  own turn under way ends at his own "All other devices" too (accepted:
+  the node cannot tell his device from the others). A turn the host's key
+  started is ended by no change. The stateless `POST /api/chat` ("legacy",
+  no caller left) is gone with it.
+- **An invite by email is decided before its mail goes (2026-12-21,
+  AUTH-LOWS-4, B-457).** Its row is reserved under its token
+  (`act_as_signer`: an `INSERT … RETURNING id` with no `invite_id`, so it
+  matches no acceptance, as a pre-049 row), then the Worker sends, then the
+  id is written to the row; a send the Worker refused (busy, its error),
+  or whose answer never came or could not be read, takes the reservation
+  back — a mail it sent all the same adds nobody here, as before. A
+  sign-out before the reservation: nothing is mailed, and the resend
+  mails once; one after it: the invite stands, as any act committed before
+  a sign-out does. A deviation from AUTH-LOWS-3's order ("the id kept
+  after the Worker's send"), the design session's yes: the act is still a
+  commit alone under `_grant_lock`, and the network stays outside it. A
+  process that stops
+  between the Worker's send and the id's write leaves a row without an id
+  beside a sent mail: its link adds nobody here, the 30-day sweep takes the
+  row, the page said "The node is not answering right now. Try again.", no
+  retry mails anything unasked (`auth.js` resends a refusal, never a
+  network failure), and the owner's own resend mails a new invite, which
+  is the one that counts.
+- **A node with no account keeps that as it keeps its epoch (2026-12-21,
+  AUTH-LOWS-4, B-458).** The account's id in the token was read once and
+  kept — but "no account" was read from the file at every ask, so an
+  account another process placed beside a running backend changed the
+  token with no word, and a stream a browser paired before it opened
+  stayed open. Now "no account" is kept too (`device_auth._account_id`);
+  only this process's own writers change it (`_place_account`,
+  `_undo_account`), each saying so; another process's account is this
+  one's at its next start. The one such writer beside a running backend is
+  the by-hand console import (`identity_file`'s doc), which a restart
+  follows.
 
 ### Streaming is a demo channel (2026-09-17)
 

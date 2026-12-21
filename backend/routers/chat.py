@@ -19,12 +19,14 @@ import logging
 import threading
 from typing import AsyncIterator, Iterator, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+import device_auth
 from db_pool import db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute
 from entity_hydration import hydrate_artists, hydrate_albums, hydrate_tracks
-from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart
+from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
+from routers.auth import signed_by, signed_out
 from serving import EventStream
 from tools.block_parser import (
     BlocksFilter,
@@ -125,9 +127,8 @@ def _hydrate_blocks(blocks: list[dict]) -> list[dict]:
 
 
 def _tracks_from_blocks(blocks: list[dict]) -> list[dict]:
-    """Pull the hydrated tracks out of a block list — kept for
-    backward compatibility with the existing /api/chat response shape
-    and with old `tracks_data` rendering on cached messages.
+    """Pull the hydrated tracks out of a block list — the `done` event's
+    `tracks` and the `tracks_data` column old messages render from.
     """
     for b in blocks:
         if b.get("kind") == "tracks":
@@ -294,13 +295,19 @@ class _LiveRun:
     from the producer's thread: the stream awaits it, so the stop of the
     server — or a client leaving — ends the stream at once. A queue
     waited on in a worker thread held a stop until its keepalive came.
+
+    The run keeps the token that started it (`signed_by`: the digest the
+    signing middleware checked, None for the host's own key), and ends with
+    it (`turn`, _turns_follow_grant).
     """
 
-    def __init__(self):
+    def __init__(self, signed_by: Optional[bytes] = None):
         self._lock = threading.Lock()
         self._history: list[str] = []
         self._subscribers: list[tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = []
         self._closed = False
+        self.signed_by = signed_by
+        self.turn = TurnEnd()
 
     def publish(self, sse: str):
         with self._lock:
@@ -365,6 +372,41 @@ def _turn_ended(session_id: int) -> None:
             hold, _turns_hold = _turns_hold, None
     if hold is not None:
         hold.end()
+
+
+# A turn ended by Sign out › "All other devices" (TurnEnd.reason), and what
+# its reply says of that (B-456; the owner's words, 2026-12-21)
+TURN_ENDED_BY_SIGN_OUT = "sign_out"
+SIGNED_OUT_REPLY = "Sign out › All other devices ended this reply. Ask again."
+
+
+def _turns_follow_grant() -> None:
+    """The token of now changed (device_auth.on_grant_change, in the thread
+    that changed it): a turn under way that a token no longer of now started
+    ends (B-456) — an API provider before its next tool or model call, a
+    CLI's whole process tree at once, so its MCP servers send the backend
+    nothing more; a model call or tool request already sent completes, as a
+    request past the door does. Its reply keeps what was written and says why it stops.
+    Before, a device signed out mid-turn had what it asked the assistant to
+    do — play, the queue, HQPlayer's settings — still happen, its reply
+    unread. Every paired browser holds the one token, so the owner's own
+    turn under way ends too at his "All other devices": the node cannot
+    tell his device from the others. One the host's key started is ended by
+    no change. A run that enters the record after this pass asks its token
+    as it does (send_message), so none slips between."""
+    with _active_runs_lock:
+        signed = [run for run in _active_runs.values() if run.signed_by is not None]
+    if not signed:
+        return
+    from routers.auth import _secret
+    secret = _secret()
+    ended = [run for run in signed
+             if not device_auth.token_lives(secret, run.signed_by) and run.turn.end(TURN_ENDED_BY_SIGN_OUT)]
+    if ended:
+        logger.info(f"{len(ended)} assistant turn(s) ended: the token that started them was signed out")
+
+
+device_auth.on_grant_change(_turns_follow_grant)
 
 
 async def _run_event_stream(run: _LiveRun) -> AsyncIterator[str]:
@@ -560,10 +602,12 @@ def _build_provider_stream(
     message: str,
     history: list[dict],
     model: Optional[str],
+    turn: Optional[TurnEnd] = None,
 ) -> Iterator[StreamEvent]:
     """Pick the right streaming source for the provider name. For
     `claude_code` we go through the subprocess runner; for API
-    providers we use `BaseProvider.chat_stream`."""
+    providers we use `BaseProvider.chat_stream`. `turn` ends it from
+    outside (the run's)."""
     from assistant_prompt import get_system_prompt
 
     if provider_name == "claude_code":
@@ -577,6 +621,7 @@ def _build_provider_stream(
             session_id=claude_sid,
             resume=bool(claude_sid),
             model=model,
+            turn=turn,
         )
 
     if provider_name == "codex":
@@ -590,6 +635,7 @@ def _build_provider_stream(
             thread_id=thread_id,
             resume=bool(thread_id),
             model=model,
+            turn=turn,
         )
 
     from providers import get_provider
@@ -606,6 +652,7 @@ def _build_provider_stream(
         history=pm_history,
         system_prompt=prompt,
         model=model,
+        turn=turn,
     )
 
 
@@ -627,7 +674,7 @@ def _record_chat_error(session_id: int, final: StreamDone) -> None:
 
 
 @router.post("/sessions/{session_id}/messages")
-async def send_message(session_id: int, req: ChatMessageRequest):
+async def send_message(session_id: int, req: ChatMessageRequest, request: Request):
     """Stream the assistant's reply as Server-Sent Events.
 
     Pre-stream (synchronous): pick provider, save user message,
@@ -643,6 +690,9 @@ async def send_message(session_id: int, req: ChatMessageRequest):
       - `done`   — final event with the persisted assistant message
                    and run metadata (model, provider, tool count).
       - `error`  — sent in place of `done` on a fatal failure.
+
+    The turn ends with the token that started it (_turns_follow_grant): its
+    `done` then carries the words of that end as `provider_error`.
     """
     provider_name = _resolve_provider(req.provider)
     model_resolved = _resolve_model(provider_name, req.model)
@@ -656,7 +706,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
     # Atomically claim the session's generation slot — two concurrent
     # sends (second tab, double-tap) must not spawn two subprocesses
     # over the same Claude session.
-    run = _LiveRun()
+    run = _LiveRun(signed_by(request))
     with _active_runs_lock:
         if session_id in _active_runs:
             raise HTTPException(
@@ -664,6 +714,14 @@ async def send_message(session_id: int, req: ChatMessageRequest):
                 detail="A reply is already being generated for this session",
             )
         _active_runs[session_id] = run
+    # Asked once it is in the record, on the loop as the door asks: a change
+    # of the grant made before this line is met here — nothing written, the
+    # door's own refusal, which the owner's tab sends again under its new
+    # token — and one after it finds the run (_turns_follow_grant)
+    if run.signed_by is not None and not request.state.token_lives(run.signed_by):
+        _turn_ended(session_id)
+        run.close()
+        raise signed_out()
 
     try:
         # Persist the user message and bump session metadata before we
@@ -701,6 +759,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
                 message=req.message,
                 history=history,
                 model=model_resolved,
+                turn=run.turn,
             )
         except HTTPException:
             raise
@@ -748,6 +807,10 @@ async def send_message(session_id: int, req: ChatMessageRequest):
                     run.publish(_format_sse("tool", {"name": ev.name}))
                 elif isinstance(ev, StreamDone):
                     final = ev
+            # Ended from outside before its last word (TurnEnd: a provider
+            # stopped so says none): what it said so far is the reply. One
+            # whose last word came first ran to its end.
+            ended = run.turn.reason if final is None else None
 
             for sse in feed_filter(blocks_filter.flush()):
                 run.publish(sse)
@@ -769,7 +832,9 @@ async def send_message(session_id: int, req: ChatMessageRequest):
             # refreshes. Embed the action link as inline markdown so
             # the link is preserved through the markdown renderer on
             # history reloads.
-            if not clean_text and final and final.error:
+            if ended is not None:
+                clean_text = f"{clean_text}\n\n— {SIGNED_OUT_REPLY}" if clean_text else SIGNED_OUT_REPLY
+            elif not clean_text and final and final.error:
                 clean_text = f"⚠️ {final.error}"
                 _record_chat_error(session_id, final)
                 act = getattr(final, "error_action", None)
@@ -790,7 +855,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
                 for t in tracks
             ] if tracks else None
 
-            model_name = final.model if final else ""
+            model_name = final.model if final else model_resolved
             provider_used = final.provider if final else provider_name
             tool_calls_count = final.tool_calls_count if final else 0
             retrieval_log = (
@@ -834,7 +899,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
             # Skip title generation on a provider error/timeout — it spawns
             # ANOTHER (slow) model call and would delay the error `done` past
             # the ~180s point where the client drops the stream.
-            if not history_rows and not (final and final.error):
+            if not history_rows and not (final and final.error) and ended is None:
                 ai_title = _generate_session_title(
                     req.message, clean_text, provider_used or provider_name,
                 )
@@ -860,7 +925,9 @@ async def send_message(session_id: int, req: ChatMessageRequest):
             }
             if ai_title:
                 done_payload["title"] = ai_title
-            if final and final.error:
+            if ended is not None:
+                done_payload["provider_error"] = SIGNED_OUT_REPLY
+            elif final and final.error:
                 done_payload["provider_error"] = final.error
             if final and getattr(final, "error_action", None):
                 done_payload["provider_error_action"] = final.error_action
@@ -963,46 +1030,3 @@ async def list_feedback(limit: int = 50):
         LIMIT %(limit)s
     """, {"limit": limit})
     return rows
-
-
-# ---------------------------------------------------------------------------
-# Legacy endpoint (backward compatibility with current frontend)
-# ---------------------------------------------------------------------------
-
-class LegacyChatRequest(BaseModel):
-    message: str
-    history: list[dict] = []
-
-
-@router.post("")
-async def legacy_chat(req: LegacyChatRequest):
-    """Stateless chat endpoint for backward compatibility with existing frontend."""
-    from providers import get_provider as _get_provider
-    if _get_provider("claude_code") is None:
-        raise HTTPException(status_code=503, detail="Claude Code is not installed or not signed in")
-
-    try:
-        from claude_code_runner import call_claude_code
-        from assistant_prompt import get_system_prompt
-
-        prompt = get_system_prompt("claude_code")
-
-        result = call_claude_code(
-            message=req.message,
-            system_prompt=prompt,
-        )
-        raw_blocks, clean_answer = extract_blocks_with_fallback(result.get("answer", ""))
-        blocks = _hydrate_blocks(raw_blocks)
-        tracks = _tracks_from_blocks(blocks)
-        return {
-            "answer": clean_answer,
-            "blocks": blocks,
-            "tracks": tracks,
-            "filters_detected": {},
-            "retrieval_log": [],
-            "model": result.get("model", "claude-code"),
-            "tracks_retrieved": len(tracks),
-        }
-    except Exception as e:
-        logger.error(f"Claude Code chat failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
