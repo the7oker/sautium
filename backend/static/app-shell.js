@@ -19991,9 +19991,11 @@
      release that brings a version — and Network's Terms row opens it to
      read the terms, accept them later or see when they were accepted. The
      text is TERMS.md's, read as the sheet opens: it opens with its text in
-     hand, and that read is what decides — the word a connection opens with
-     is computed as it connects, so an answer committed meanwhile is told
-     only after it, and an ask whose text is answered by then opens nothing.
+     hand. An ask opens it only while the newest of what it heard still
+     asks: the word a connection opens with is computed as it connects, so
+     an answer committed meanwhile is told only after it — an ask whose read
+     finds the text answered opens nothing, and neither does one whose read
+     an answer's word overtook (claimFresh).
      Accept and Not now answer that text
      (its version and sha256) through one route; the page that answered
      closes its sheet on its own request's answer, and the word takes the
@@ -20007,6 +20009,7 @@
   }
   async function openTermsSheet({ fromRow = false } = {}) {
     if (document.querySelector('[data-terms-sheet]')) return;
+    const fresh = fromRow ? () => true : claimFresh('terms.ask');
     let t = null;
     try {
       const r = await fetch('/api/settings/terms');
@@ -20018,7 +20021,7 @@
                                    text: 'The node did not hand over the terms. Try again.' });
       return;
     }
-    if (!fromRow && !t.ask) return;
+    if (!fromRow && !(t.ask && fresh())) return;
     const accepted = termsAcceptedOn(t);
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay terms-overlay';
@@ -20093,12 +20096,16 @@
     addGearDrag(overlay, () => reply(overlay.querySelector('[data-answer="not_now"]')));
   }
   // The node's word on the terms: it asks — the sheet opens, if none is
-  // open — or it was answered on some page, and a sheet that asked leaves
+  // open — or it was answered on some page, and a sheet that asked leaves,
+  // as does one an ask is still reading the text for
   libraryWake.onEvent('terms', said => {
     if (!said) return;
     const open = document.querySelector('[data-terms-sheet]');
     if (said.ask) openTermsSheet();
-    else if (open && open.hasAttribute('data-asking')) open.remove();
+    else {
+      claimFresh('terms.ask');
+      if (open && open.hasAttribute('data-asking')) open.remove();
+    }
   });
 
   /* Network's Terms group: the version accepted and when, or that none is,

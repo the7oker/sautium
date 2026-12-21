@@ -652,7 +652,7 @@ const flush = () => new Promise(r => setImmediate(r));
 function page({ width = 360, height = 800, panNone = input.panNone, answers = {} } = {}) {
   const win = new Window({ innerWidth: width, innerHeight: height });
   const document = win.document;
-  const asked = [], toasts = [], aborted = [];
+  const asked = [], toasts = [], aborted = [], words = {};
   const ctx = {
     window: win, document, console, setTimeout: () => 0,
     escapeHtml: s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`),
@@ -663,7 +663,8 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
     mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
     openCompareByEar() {}, stepUpHostNote: () => '', parseHash: () => 'home', render() {},
     notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
-    libraryWake: { on: () => ({ abort: () => aborted.push('library') }) },
+    libraryWake: { on: () => ({ abort: () => aborted.push('library') }),
+                   onEvent: (name, fn) => { words[name] = fn; return { abort() {} }; } },
     openModal: html => {
       const d = document.createElement('dialog');
       d.innerHTML = html;
@@ -685,7 +686,7 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
   vm.runInContext(input.code + `
     this.__ = { openFriendActions, openSettingsPicker, addGearSheet, openHqpCard, openBackupSheet,
                 openTermsSheet, askAboutTheKey, openAlbumsSortPicker, openVariantPicker };`, ctx);
-  return { win, document, asked, toasts, aborted, ...ctx.__,
+  return { win, document, asked, toasts, aborted, words, ...ctx.__,
            finger: (el, x, y, o = {}) => finger(win, el, x, y, { panNone, ...o }) };
 }
 
@@ -856,7 +857,9 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     accept.click();
     await flush();
     const waiting = look();
-    for (const b of [accept, notNow]) if (!b.disabled) b.click();    // the browser sends no click to a disabled button
+    // a browser sends a disabled button no click; one sent all the same (a key's
+    // path, a page that missed the latch) meets the sheet's own latch
+    for (const b of [accept, notNow]) b.click();
     await flush();
     const clicked = posts(p).length;
     answer({ ok: false, json: async () => ({ detail: 'The node holds another version now.' }) });
@@ -882,8 +885,21 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     const row = p.document.querySelector('[data-terms-sheet]');
     const q = termsPage(refused, { ...TERMS, ask: false, not_now: 1 });
     await q.openTermsSheet();
+    // the read made before another page's answer, its word arriving while the
+    // read is on its way back: the newer word wins, and nothing is left asking
+    const crossing = async word => {
+      let read = null;
+      const c = page({ answers: { '/api/settings/terms': () => new Promise(r => { read = r; }) } });
+      c.words.terms({ ...TERMS });
+      await flush();
+      if (word) c.words.terms({ version: 1, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }], ask: false });
+      read({ ok: true, json: async () => TERMS });
+      await flush();
+      return !!c.document.querySelector('[data-terms-sheet]');
+    };
     out.termsStale = { asked, row: !!row && !row.hasAttribute('data-asking'),
-                       putOff: !!q.document.querySelector('[data-terms-sheet]') };
+                       putOff: !!q.document.querySelector('[data-terms-sheet]'),
+                       overtaken: await crossing(true), notOvertaken: await crossing(false) };
   }
   // -- the terms opened from Network once accepted: a drag closes them
   {
@@ -963,12 +979,13 @@ def _run_family() -> dict:
     code = "\n".join([
         _between(SHELL, "  const SHEET_CLAIM", "\n  // The transport button spins"),
         _function("onceInFlight"),
+        _between(SHELL, "  const _freshSeq = new Map();", "\n  /* ---- The output's words"),
         _function("openFriendActions"),
         _function("openSettingsPicker"),
         _object("addGearSheet"),
         _function("openHqpCard"),
         _function("openBackupSheet"),
-        _between(SHELL, "  function termsAcceptedOn(", "\n  // The node's word on the terms"),
+        _between(SHELL, "  function termsAcceptedOn(", "\n  /* Network's Terms group"),
         _between(SHELL, "  let keySheetOpen = false;", "\n  // The key's making in words"),
         _between(SHELL, "  const ALBUMS_SORTS = [", "\n  const ALBUMS_SORT_CHECK_SVG"),
         _function("openAlbumsSortPicker"),
@@ -1100,11 +1117,15 @@ def test_the_nodes_ask_opens_the_terms_only_while_they_ask(family):
     """The `terms` word a connection opens with is computed as it connects:
     an answer that commits meanwhile is told after it (the stream is
     registered first, so its `terms` word follows), and the ask it carried
-    is stale by the time the sheet reads its text. The read decides: an ask
-    whose text says it is answered — accepted, or put off — opens nothing
-    (it opened the accepted sheet over a page that had just accepted).
-    Network's row opens the sheet whatever the state, to read it."""
-    assert family["termsStale"] == {"asked": False, "row": True, "putOff": False}
+    is stale by the time the sheet reads its text. An ask opens the sheet
+    only while the newest of what it heard still asks: a read that finds the
+    text answered — accepted, or put off — opens nothing (it opened the
+    accepted sheet over a page that had just accepted), and neither does a
+    read the answer's word overtook on its way back (it left an asking sheet
+    no word would take away). Network's row opens the sheet whatever the
+    state, to read it."""
+    assert family["termsStale"] == {"asked": False, "row": True, "putOff": False,
+                                    "overtaken": False, "notOvertaken": True}
 
 
 def test_a_not_now_the_node_refuses_brings_the_terms_back_with_its_words(family):
