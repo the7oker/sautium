@@ -243,8 +243,10 @@ class ResolvedSource:
     track lengths MusicBrainz left blank — see player._backfill_phantom_durations.
     A provider's ``_resolve`` may return a bare source-id str (back-compat) or
     this richer object; the host normalises both in ``resolve()``.
-    ``artwork_url`` is shown only if its shape is one of covers.ART_SOURCES:
-    the node fetches every outside cover itself, and nothing else."""
+    ``artwork_url`` is shown only if its shape is one of covers.ART_SOURCES —
+    the node fetches every outside cover itself, and nothing else — or
+    Deezer's catalog art, which the browser loads from Deezer's CDN
+    (app-shell.js artSrc; the node keeps no copy of it, B-328)."""
     source_id: str
     duration: Optional[float] = None
     artwork_url: Optional[str] = None   # provider album art — fallback when the CAA cover 404s

@@ -8,9 +8,14 @@ decided a pick is kept with it; the library's word marks a pick whose input
 moved, and the next showing picks it again — through the route's one
 throttle, never on a plain showing of a settled photo.
 
+PHOTO-LIVE-1 (B-328): the photo is kept as its address alone — the MD5
+Deezer's image store files it under — and the route answers with a redirect
+to Deezer's CDN; the photos stored before go once (db_migrate's
+`artist_photo_live_v1`), a kept pick asking its address alone.
+
 Deezer and MusicBrainz are fakes at the node's doors to them (deezer_photos
-._get, artist_photo._picture_bytes, tests/mb_fakes.FakeMusicBrainz); the
-database is real (conftest.scratch_dsn)."""
+._get, artist_photo._picture_bytes, tests/mb_fakes.FakeMusicBrainz), built on
+Deezer's recorded answers; the database is real (conftest.scratch_dsn)."""
 
 import asyncio
 import io
@@ -35,8 +40,25 @@ from tests.mb_fakes import FakeMusicBrainz, Library, Slice, drain, mbid, slice_f
 FR = "c2cd5413-40cd-4840-b1ad-5b762acfb085"     # Space, the French disco group
 LV = "63134699-ca51-464b-816d-3f32efd4a093"     # Space, the Liverpool band
 FR_PAGE, FR_SILHOUETTE_PAGE, LV_PAGE = 159967712, 159967642, 7766
-SILHOUETTE = "https://e-cdns-images.dzcdn.net/images/artist/d41d8cd98f00b204e9800998ecf8427e/1000x1000.jpg"
+# The silhouette's address, as the API answers for a page with no picture
+SILHOUETTE = "https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg"
 DUMP = "20261121-002203"
+REDIRECT_KEPT = "private, max-age=86400"
+NONE_SETTLED, NONE_YET = "public, max-age=300", "public, max-age=60"
+
+# Deezer's answer to artist/27 (2026-12-21), its picture's fields as recorded
+RECORDED_ARTIST = {
+    "id": 27, "name": "Daft Punk", "link": "https://www.deezer.com/artist/27",
+    "picture": "https://api.deezer.com/artist/27/image",
+    "picture_small": "https://cdn-images.dzcdn.net/images/artist/638e69b9caaf9f9f3f8826febea7b543/56x56-000000-80-0-0.jpg",
+    "picture_medium": "https://cdn-images.dzcdn.net/images/artist/638e69b9caaf9f9f3f8826febea7b543/250x250-000000-80-0-0.jpg",
+    "picture_big": "https://cdn-images.dzcdn.net/images/artist/638e69b9caaf9f9f3f8826febea7b543/500x500-000000-80-0-0.jpg",
+    "picture_xl": "https://cdn-images.dzcdn.net/images/artist/638e69b9caaf9f9f3f8826febea7b543/1000x1000-000000-80-0-0.jpg",
+    "nb_album": 38, "nb_fan": 5262103, "radio": True, "type": "artist"}
+
+
+def md5(page: int) -> str:
+    return f"{page:032x}"
 
 
 class FakeDeezer:
@@ -51,7 +73,9 @@ class FakeDeezer:
         self.pictures: list = []
 
     def add(self, id_, name, fans, albums=(), picture=True):
-        pic = (f"https://e-cdns-images.dzcdn.net/images/artist/{id_:032x}/1000x1000.jpg"
+        """An artist page; his picture's address has the recorded shape,
+        the MD5 his id (`md5`)."""
+        pic = (f"https://cdn-images.dzcdn.net/images/artist/{md5(id_)}/1000x1000-000000-80-0-0.jpg"
                if picture else SILHOUETTE)
         self.artists[id_] = {"id": id_, "name": name, "nb_fan": fans, "picture_xl": pic}
         self.search.setdefault(name, []).append(id_)
@@ -194,9 +218,21 @@ def _space(cur, links=True):
     return lib
 
 
-def _view(artist_id, shown="tile", etag=""):
+def _view(artist_id, shown="tile"):
     from routers.covers import get_artist_photo
-    return asyncio.run(get_artist_photo(artist_id, shown=shown, if_none_match=etag))
+    return asyncio.run(get_artist_photo(artist_id, shown=shown))
+
+
+def _sent_to(resp, page):
+    """The route sent the browser to Deezer's picture of `page`, kept a day,
+    with no referrer."""
+    return (resp.status_code, resp.headers["location"], resp.headers["cache-control"],
+            resp.headers["referrer-policy"], resp.body) == (
+        302, deezer_photos.picture_url(md5(page)), REDIRECT_KEPT, "no-referrer", b"")
+
+
+def _none(resp, kept=NONE_SETTLED):
+    return (resp.status_code, resp.headers["cache-control"], resp.body) == (404, kept, b"")
 
 
 def _one(cur, sql, *args):
@@ -216,7 +252,14 @@ def _bindings(cur):
 
 
 def _photo(cur, artist_id):
-    return _one(cur, "SELECT photo_cover_id::text FROM artists WHERE id = %s", artist_id)[0]
+    """The MD5 of the picture the row wears, None for none."""
+    row = _one(cur, "SELECT encode(picture, 'hex') FROM artist_photo_picks WHERE artist_id = %s", artist_id)
+    return row[0] if row else None
+
+
+def _stored(cur):
+    """Covers the artist photos' lane stored: none, ever, since B-328."""
+    return _one(cur, "SELECT count(*) FROM covers WHERE source_path LIKE 'artist-photo:%%'")[0]
 
 
 # ── the link ─────────────────────────────────────────────────────────────────
@@ -225,21 +268,20 @@ def test_space_wears_the_french_groups_picture_by_its_musicbrainz_link(node):
     """B-484's case end to end: the row holds both namesakes and the phantom
     layer names the Liverpool band most; his owned tracks credit the French
     MBID, whose MusicBrainz link names Deezer's 159967712 — no search, no
-    catalogue, the silhouette page passed over. Shown again with its ETag:
-    a 304 from one lookup, Deezer never reached."""
+    catalogue, the silhouette page passed over. The browser is sent to the
+    picture on Deezer's CDN; the node keeps its MD5, the picture read once
+    for the silhouette's test and never stored. Shown again: the same
+    redirect from one lookup, Deezer never reached."""
     lib = _space(node)
     _dump(node)
-    resp = _view(lib.id, shown="page")
-    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+    assert _sent_to(_view(lib.id, shown="page"), FR_PAGE)
     assert node.deezer.calls() == [f"artist/{FR_SILHOUETTE_PAGE}", f"artist/{FR_PAGE}",
                                    node.deezer.artists[FR_PAGE]["picture_xl"]]
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
     assert _pick(node, lib.id) == (FR, FR_PAGE, [FR, ], None, False)
-    assert _one(node, "SELECT source_path FROM covers WHERE id = %s", _photo(node, lib.id)) == ("artist-photo:Space",)
+    assert _photo(node, lib.id) == md5(FR_PAGE) and _stored(node) == 0
 
-    again = _view(lib.id, etag=resp.headers["etag"])
-    assert again.status_code == 304 and again.headers["etag"] == resp.headers["etag"]
-    assert _view(lib.id).body == resp.body
+    assert _sent_to(_view(lib.id), FR_PAGE)
     assert node.deezer.calls() == []
 
 
@@ -255,6 +297,29 @@ def test_two_pages_for_one_mbid_a_real_picture_then_the_most_fans_then_the_lower
     assert deezer_photos.picture(d.artists[11]) is None
     assert deezer_photos.picture({"picture_xl": "https://e-cdns-images.dzcdn.net/images/artist//1000x1000.jpg"}) is None
     assert deezer_photos.pick_linked([999]) is None             # Deezer has no such artist
+
+
+def test_a_picture_is_kept_as_its_md5_and_shown_from_the_cdns_one_name(caplog):
+    """The recorded answer's picture is its MD5; the address the browser is
+    sent to is the CDN's current name (the one image host the page's policy
+    allows) at picture_xl's size, under the older name too. An address of
+    no shape the CDN answers with is no picture, said in the log."""
+    import csp
+    assert deezer_photos.picture(RECORDED_ARTIST) == "638e69b9caaf9f9f3f8826febea7b543"
+    assert deezer_photos.picture_url("638e69b9caaf9f9f3f8826febea7b543") == RECORDED_ARTIST["picture_xl"]
+    older = {"picture_xl": RECORDED_ARTIST["picture_xl"].replace("cdn-images", "e-cdns-images")}
+    assert deezer_photos.picture(older) == "638e69b9caaf9f9f3f8826febea7b543"
+    assert deezer_photos.picture({"picture_big": RECORDED_ARTIST["picture_big"]}) == \
+        "638e69b9caaf9f9f3f8826febea7b543"
+    for odd in ("https://images.example.com/artist/638e69b9caaf9f9f3f8826febea7b543/1000x1000.jpg",
+                RECORDED_ARTIST["picture_xl"].replace("https://", "http://"),
+                RECORDED_ARTIST["picture_xl"] + "?x=1",
+                RECORDED_ARTIST["picture_xl"].replace("dzcdn.net", "dzcdn.net.example.com")):
+        assert deezer_photos.picture({"id": 27, "picture_xl": odd}) is None
+    assert "a picture address of no known shape" in caplog.text
+    assert deezer_photos.picture_url("0" * 32).startswith(deezer_photos.IMAGE_HOST + "/")
+    directives = dict(d.split(" ", 1) for d in csp.POLICY.split("; "))
+    assert directives["img-src"] == f"'self' {deezer_photos.IMAGE_HOST}"
 
 
 def test_deezer_artist_pages_are_read_with_or_without_a_locale():
@@ -277,7 +342,7 @@ def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_marked_when_a_li
     owned albums it read; a link MusicBrainz gives later marks it."""
     lib = _space(node, links=False)
     _dump(node)
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), FR_PAGE)
     calls = node.deezer.calls()
     assert calls[0] == "search:Space" and f"artist/{FR_PAGE}/albums" in calls
     assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
@@ -287,8 +352,8 @@ def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_marked_when_a_li
     _link(node, node.fr_mb, f"https://www.deezer.com/artist/{FR_PAGE}")
     assert artist_photo.recheck() == 1
     assert _pick(node, lib.id)[4] is True
-    _view(lib.id)
-    assert node.deezer.calls() == [f"artist/{FR_PAGE}"]          # the same artist: no picture fetched
+    assert _sent_to(_view(lib.id), FR_PAGE)
+    assert node.deezer.calls() == [f"artist/{FR_PAGE}"]          # the same picture: not read again
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
     assert _pick(node, lib.id) == (FR, FR_PAGE, [FR], None, False)
 
@@ -304,7 +369,7 @@ def test_a_row_with_no_mbid_is_bound_to_its_row_by_owned_albums_before_the_phant
     d = node.deezer
     d.add(LV_PAGE, "Space", 6188, albums=("Spiders", "Tin Planet", "Suburban Rock 'n' Roll"))
     d.add(FR_PAGE, "Space", 2883, albums=("Magic Fly",))
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), FR_PAGE)
     assert _bindings(node) == [("row", FR_PAGE, "catalogue_overlap")]
     assert _pick(node, lib.id)[:2] == (None, FR_PAGE)
 
@@ -313,7 +378,7 @@ def test_a_name_with_one_namesake_is_worn_and_never_bound(node):
     lib = Library(node, "Unique Name")
     lib.album("Only Album", [("Only Song", 300)])
     node.deezer.add(5, "Unique Name", 40)
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), 5)
     assert node.deezer.calls() == ["search:Unique Name", node.deezer.artists[5]["picture_xl"]]   # unweighed
     assert _bindings(node) == []
     assert _pick(node, lib.id)[1] == 5
@@ -324,8 +389,7 @@ def test_a_name_with_one_namesake_is_worn_and_never_bound(node):
 def test_a_scan_that_trades_one_namesakes_albums_for_the_others_marks_the_pick_and_the_next_view_picks_again(node):
     lib = _space(node)
     _dump(node)
-    first = _view(lib.id)
-    old_cover = _photo(node, lib.id)
+    assert _sent_to(_view(lib.id), FR_PAGE)
     node.deezer.calls()
     # the scan: the French album's files gone, a Liverpool album's come
     node.execute("DELETE FROM media_files WHERE album_variant_id IN "
@@ -335,65 +399,48 @@ def test_a_scan_that_trades_one_namesakes_albums_for_the_others_marks_the_pick_a
     assert _pick(node, lib.id)[4] is True
     assert node.deezer.calls() == []                            # marked, nothing fetched
 
-    second = _view(lib.id, etag=first.headers["etag"])
-    assert second.status_code == 200 and second.headers["etag"] != first.headers["etag"]
+    assert _sent_to(_view(lib.id), LV_PAGE)
     assert node.deezer.calls() == [f"artist/{LV_PAGE}", node.deezer.artists[LV_PAGE]["picture_xl"]]
     assert _pick(node, lib.id) == (LV, LV_PAGE, [LV], None, False)
+    assert _photo(node, lib.id) == md5(LV_PAGE)
     assert sorted(_bindings(node)) == [(LV, LV_PAGE, "mb_link"), (FR, FR_PAGE, "mb_link")]
-    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", old_cover) == (0,)   # replaced, let go
     assert artist_photo.recheck() == 0
 
 
 def test_a_scan_that_changes_nothing_relevant_marks_nothing(node):
     lib = _space(node)
     _dump(node)
-    etag = _view(lib.id).headers["etag"]
+    _view(lib.id)
     node.deezer.calls()
     _owned_album(node, lib, node.fr_credit, "Deliverance", [("Deliverance", 320)], FR)   # more of the same MBID
     other = Library(node, "Someone Else")
     other.album("Theirs", [("Their Song", 200)])
     assert artist_photo.recheck() == 0
-    assert _view(lib.id, etag=etag).status_code == 304
+    assert _sent_to(_view(lib.id), FR_PAGE)
     assert node.deezer.calls() == []
 
 
-def test_a_photo_pinned_before_reads_as_unverified_and_a_pinned_silhouette_as_none(node):
-    """Every photo pinned before PHOTO-ID-1 has no pick: its next showing
-    picks it. Deezer's silhouette pinned as a photo is none — the pick that
-    finds no picture pins the sentinel over it; a real photo the provider
-    has no picture for stays (replaced, never removed)."""
-    import covers
-    from database import get_db_context
+def test_a_photo_the_provider_lost_stays_on_a_row_of_one_mbid_and_goes_on_a_row_of_namesakes(node):
+    """Deezer has lost the French group's picture since it was picked (its
+    page answers the silhouette). On the row of both namesakes the photo
+    worn goes — whose face it is the evidence no longer says: none, kept
+    five minutes. On a row of one MBID it is his: it stays (replaced, never
+    removed), and the browser is sent to the address it had."""
     lib = _space(node)
     _dump(node)
-    with get_db_context() as db:
-        silhouette = str(covers.ingest_cover(db, node.deezer.picture_bytes("old"), "external", "artist-photo:Space"))
-        real = str(covers.ingest_cover(db, node.deezer.picture_bytes("older"), "external", "artist-photo:Space"))
-    node.execute("UPDATE covers SET perceptual_hash = %s # 3 WHERE id = %s",   # 2 bits from Deezer's
-                 (artist_photo.SILHOUETTE_PHASH, silhouette))
-    node.deezer.artists[FR_PAGE]["picture_xl"] = SILHOUETTE      # Deezer lost its picture since
+    _view(lib.id)
+    node.deezer.artists[FR_PAGE]["picture_xl"] = SILHOUETTE
+    node.execute("UPDATE artist_photo_picks SET moved = TRUE")
     node.deezer.calls()
+    assert _none(_view(lib.id))
+    assert _photo(node, lib.id) is None and _pick(node, lib.id)[:2] == (FR, None)
 
-    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (silhouette, lib.id))
-    assert _view(lib.id).status_code == 404
-    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
-    assert _pick(node, lib.id)[:2] == (FR, None)
-
-    # a photo pinned before on a row of namesakes: whose face it is no one
-    # knows, so with no picture to replace it the row wears none; the cover
-    # stays while a file wears it
-    node.execute("DELETE FROM artist_photo_picks")
-    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (real, lib.id))
-    node.execute("UPDATE media_files SET cover_id = %s WHERE id = (SELECT min(id) FROM media_files)", (real,))
-    assert _view(lib.id).status_code == 404
-    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
-    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", real) == (1,)
-    # on a row of one MBID it is his: it stays
-    node.execute("DELETE FROM artist_photo_picks")
     node.execute("DELETE FROM artist_mbids WHERE mbid = %s", (LV,))
-    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (real, lib.id))
-    assert _view(lib.id).status_code == 200
-    assert _photo(node, lib.id) == real
+    node.execute("UPDATE artist_photo_picks SET moved = TRUE, provider_artist_id = %s, picture = decode(%s, 'hex')",
+                 (FR_PAGE, md5(FR_PAGE)))
+    assert _sent_to(_view(lib.id), FR_PAGE)
+    assert _photo(node, lib.id) == md5(FR_PAGE) and _pick(node, lib.id)[:2] == (FR, FR_PAGE)
+    assert node.deezer.calls() == [f"artist/{FR_SILHOUETTE_PAGE}", f"artist/{FR_PAGE}"] * 2
 
 
 def test_a_link_deezer_lost_falls_back_to_the_search_and_is_not_marked_again(node):
@@ -405,25 +452,22 @@ def test_a_link_deezer_lost_falls_back_to_the_search_and_is_not_marked_again(nod
     _dump(node)
     _link(node, node.fr_mb, "https://www.deezer.com/artist/424242")
     node.deezer.gone.add(LV_PAGE)
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), FR_PAGE)
     assert node.deezer.calls()[:2] == ["artist/424242", "search:Space"]
     assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
     assert artist_photo.recheck() == 0 and artist_photo.recheck() == 0
 
 
 def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch):
-    """A grid of photos pinned before: while one is picked, the rest are
-    served as they are, at once — no wait, no read of the pick's; the
-    artist page's own photo waits its turn."""
-    import covers
-    from database import get_db_context
+    """A grid of photos whose picks were marked: while one is picked, the
+    rest are served as they are, at once — no wait, no read of the pick's;
+    the artist page's own photo waits its turn."""
     from routers import covers as covers_route
     from routers.covers import get_artist_photo
     lib = _space(node)
     _dump(node)
-    with get_db_context() as db:
-        old = str(covers.ingest_cover(db, node.deezer.picture_bytes("older"), "external", "artist-photo:Space"))
-    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (old, lib.id))
+    _view(lib.id)
+    node.execute("UPDATE artist_photo_picks SET moved = TRUE")
     node.deezer.calls()
 
     monkeypatch.setattr(covers_route, "_PHOTO_WAIT_BUDGET", 30.0)
@@ -432,29 +476,35 @@ def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch
     async def busy(shown):
         await covers_route._photo_sem.acquire()
         try:
-            return await asyncio.wait_for(get_artist_photo(lib.id, shown=shown, if_none_match=""), 1.0)
+            return await asyncio.wait_for(get_artist_photo(lib.id, shown=shown), 1.0)
         finally:
             covers_route._photo_sem.release()
-    assert asyncio.run(busy("tile")).status_code == 200
-    assert node.deezer.calls() == [] and _pick(node, lib.id) is None
+    assert _sent_to(asyncio.run(busy("tile")), FR_PAGE)
+    assert node.deezer.calls() == [] and _pick(node, lib.id)[4] is True
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(busy("page"))                               # the page's own waits its turn
 
 
 def test_a_silhouette_served_under_a_pictures_own_address_is_no_picture(node, monkeypatch):
     """Deezer serves its silhouette under an address of its own too (one
-    linked page of 53 read on the master's copy): the bytes tell, and the
-    row wears the sentinel, the fetched cover let go."""
+    linked page of 53 read on the master's copy): the bytes, read once in
+    memory, tell — the row wears none, and nothing of the picture is kept.
+    An image that does not decode is no face either."""
     import covers
     lib = _space(node)
     _dump(node)
     url = node.deezer.artists[FR_PAGE]["picture_xl"]
     monkeypatch.setattr(artist_photo, "SILHOUETTE_PHASH",
-                        covers._encode_and_hash(node.deezer.picture_bytes(url))[6])
-    assert _view(lib.id).status_code == 404
-    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
-    assert _pick(node, lib.id)[:2] == (FR, None)
-    assert _one(node, "SELECT count(*) FROM covers WHERE source_path LIKE 'artist-photo:%%'") == (0,)
+                        covers.perceptual_hash(node.deezer.picture_bytes(url)) ^ 0b101)   # 2 bits off
+    node.deezer.calls()
+    assert _none(_view(lib.id))
+    assert node.deezer.calls()[-1] == url
+    assert _photo(node, lib.id) is None and _pick(node, lib.id)[:2] == (FR, None)
+    assert _stored(node) == 0
+
+    monkeypatch.setattr(artist_photo, "_picture_bytes", lambda url: b"<html>not an image</html>")
+    node.execute("UPDATE artist_photo_picks SET moved = TRUE")
+    assert _none(_view(lib.id)) and _photo(node, lib.id) is None
 
 
 def test_while_the_source_cools_down_a_pick_waits_and_the_worn_photo_is_served(node):
@@ -462,7 +512,7 @@ def test_while_the_source_cools_down_a_pick_waits_and_the_worn_photo_is_served(n
     lib = _space(node)
     _dump(node)
     api_cooldown.arm("deezer", "test")
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id), NONE_YET)                       # asked again within a minute
     assert node.deezer.calls() == [] and _pick(node, lib.id) is None
 
 
@@ -478,7 +528,7 @@ def test_a_node_of_slices_asks_musicbrainz_for_the_link_and_waits_for_it(node, m
     mb.artist(FR, "Space", urls=[f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
                                  f"https://www.deezer.com/fr/artist/{FR_PAGE}",
                                  "https://officialspaceband.bandcamp.com/"])
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id), NONE_YET)
     assert _one(node, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", FR) \
         == (mb_answers.PRIORITY_DISCOVERY,)
     assert _view(lib.id, shown="page").status_code == 404
@@ -492,7 +542,7 @@ def test_a_node_of_slices_asks_musicbrainz_for_the_link_and_waits_for_it(node, m
                                                f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
                                                f"https://www.deezer.com/fr/artist/{FR_PAGE}"]
     assert mb_answers.artist(FR)["urls"] == ["https://officialspaceband.bandcamp.com/"]
-    assert _view(lib.id, shown="page").status_code == 200
+    assert _sent_to(_view(lib.id, shown="page"), FR_PAGE)
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
 
 
@@ -624,9 +674,9 @@ def test_on_a_row_of_namesakes_a_search_with_no_evidence_wears_the_initials(node
     the next showing asks again."""
     lib = _era(node, ERA_JP, ERA_FR)
     node.deezer.add(ERA_OTHER_PAGE, "Era", 12, albums=("Elsewhere",))
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id))
     assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums", f"artist/{ERA_OTHER_PAGE}/albums"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _photo(node, lib.id) is None
     assert _pick(node, lib.id) == (ERA_JP, None, [ERA_JP], [node.kasumi[1]], False)
     assert _bindings(node) == []
     assert artist_photo.recheck() == 0
@@ -647,7 +697,7 @@ def test_on_a_row_of_namesakes_a_lone_namesake_is_weighed_by_its_catalogue(node)
     node.execute("DELETE FROM artist_photo_picks")              # picked afresh: Deezer's lone "Era" the band
     node.deezer.search["Era"] = []
     node.deezer.add(ERA_JP_PAGE, "Era", 900, albums=("Kasumi",))
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), ERA_JP_PAGE)
     assert node.deezer.calls() == ["search:Era", f"artist/{ERA_JP_PAGE}/albums",
                                    node.deezer.artists[ERA_JP_PAGE]["picture_xl"]]
     assert _bindings(node) == [(ERA_JP, ERA_JP_PAGE, "catalogue_overlap")]
@@ -672,7 +722,7 @@ def test_a_row_of_namesakes_with_none_decided_wears_the_initials_too_and_with_no
     node.execute("DELETE FROM artist_photo_picks")
     assert _view(lib.id).status_code == 404
     assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
+    assert _photo(node, lib.id) is None and _bindings(node) == []
 
 
 def test_a_face_a_search_chose_with_no_evidence_is_marked_once_its_row_holds_namesakes_and_dropped_when_shown(node):
@@ -681,15 +731,13 @@ def test_a_face_a_search_chose_with_no_evidence_is_marked_once_its_row_holds_nam
     row held the Japanese MBID alone, then gains eRa's. The re-check (each
     start's connect sweep among its events) marks that pick and no other —
     not a namesake row the overlap bound, not a row of one MBID — fetching
-    nothing; its next showing drops the face for the initials and lets its
-    cover go. Run again, the re-check marks nothing, and the showing reads
-    no Deezer."""
+    nothing; its next showing drops the face for the initials. Run again,
+    the re-check marks nothing, and the showing reads no Deezer."""
     lib = _era(node, ERA_JP)
-    assert _view(lib.id).status_code == 200                     # a row of one MBID: the name alone chose eRa
+    assert _sent_to(_view(lib.id), ERA_PAGE)                    # a row of one MBID: the name alone chose eRa
     assert _pick(node, lib.id)[:2] == (ERA_JP, ERA_PAGE) and _bindings(node) == []
-    face = _photo(node, lib.id)
     space = _space(node, links=False)                           # a row of namesakes the overlap bound
-    assert _view(space.id).status_code == 200
+    assert _sent_to(_view(space.id), FR_PAGE)
     assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
     node.deezer.calls()
     assert artist_photo.recheck() == 0
@@ -700,13 +748,12 @@ def test_a_face_a_search_chose_with_no_evidence_is_marked_once_its_row_holds_nam
     assert _pick(node, lib.id)[4] is True and _pick(node, space.id)[4] is False
     assert node.deezer.calls() == []                            # marked, nothing fetched
 
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id))
     assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _photo(node, lib.id) is None
     assert _pick(node, lib.id) == (ERA_JP, None, [ERA_JP], [node.kasumi[1]], False)
-    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == (0,)
     assert artist_photo.recheck() == 0
-    assert _view(lib.id).status_code == 404 and node.deezer.calls() == []
+    assert _none(_view(lib.id)) and node.deezer.calls() == []
 
 
 def test_on_a_row_of_namesakes_a_face_the_evidence_does_not_name_goes_though_the_page_it_names_has_no_picture(node):
@@ -717,7 +764,7 @@ def test_on_a_row_of_namesakes_a_face_the_evidence_does_not_name_goes_though_the
     nothing again."""
     lib = _era(node, ERA_JP)
     _view(lib.id)
-    face = _photo(node, lib.id)
+    assert _photo(node, lib.id) == md5(ERA_PAGE)
     node.deezer.add(ERA_JP_PAGE, "Era", 900, albums=("Kasumi",), picture=False)
     node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
                  (ERA_FR, lib.id))
@@ -725,9 +772,8 @@ def test_on_a_row_of_namesakes_a_face_the_evidence_does_not_name_goes_though_the
     node.deezer.calls()
     assert _view(lib.id).status_code == 404
     assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums", f"artist/{ERA_JP_PAGE}/albums"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _photo(node, lib.id) is None
     assert _bindings(node) == [(ERA_JP, ERA_JP_PAGE, "catalogue_overlap")]
-    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == (0,)
     assert artist_photo.recheck() == 0
 
 
@@ -744,8 +790,8 @@ def test_on_a_row_of_namesakes_a_face_goes_when_no_evidence_names_its_artist_now
     _link(node, node.fr_mb, "https://www.deezer.com/artist/424242")
     node.deezer.gone |= {FR_PAGE, FR_SILHOUETTE_PAGE}
     assert artist_photo.recheck() == 1
-    assert _view(lib.id).status_code == 404
-    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
+    assert _none(_view(lib.id))
+    assert _photo(node, lib.id) is None and _bindings(node) == []
     assert artist_photo.recheck() == 0
 
 
@@ -862,15 +908,15 @@ def test_wu_na_wears_the_initials_never_chen_yues_face(node):
     lib = Library(node, "巫娜")
     lib.album("琴心", [("琴心", 300)])
     _wu_na_on(node.deezer)
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id))
     assert node.deezer.calls() == ["search:巫娜"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _photo(node, lib.id) is None
     assert _pick(node, lib.id)[:2] == (None, None) and _bindings(node) == []
 
 
-def _start_once(scratch_dsn, monkeypatch) -> dict:
-    """db_migrate.apply_pending at a start, every step of its ledger but the
-    photo step's taken as done."""
+def _start_once(scratch_dsn, monkeypatch, steps=("artist_photo_fold_v1",)) -> dict:
+    """db_migrate.apply_pending at a start, every step of its ledger but
+    `steps` taken as done."""
     import db_migrate
     from config import settings
     from urllib.parse import urlparse
@@ -882,37 +928,60 @@ def _start_once(scratch_dsn, monkeypatch) -> dict:
             m.setattr(settings, key, value)
         marked = db_migrate._marked
         m.setattr(db_migrate, "_marked", lambda conn, step: (
-            marked(conn, step) if step == "artist_photo_fold_v1" else True))
+            marked(conn, step) if step in steps else True))
         return db_migrate.apply_pending()
 
 
-def test_the_step_lets_go_of_the_faces_the_old_key_chose_and_of_nothing_else(node, scratch_dsn, monkeypatch):
-    """The states the old key left, as picks and pins hold them:
-    - 巫娜 wears 陈悦's face, a search's pick;
+def _old_node(cur):
+    """The schema before B-328 on this database: an artist wore his photo as
+    a cover (`artists.photo_cover_id`, as 001 had it) and a pick had no
+    address (129 adds the column empty)."""
+    cur.execute("ALTER TABLE artists ADD COLUMN IF NOT EXISTS photo_cover_id UUID "
+                "REFERENCES covers(id) ON DELETE SET NULL")
+    cur.execute("DELETE FROM _schema_migrations WHERE filename IN ('artist_photo_fold_v1', 'artist_photo_live_v1')")
+
+
+def _stored_face(cur, name):
+    import covers
+    from database import get_db_context
+    with get_db_context() as db:
+        return str(covers.ingest_cover(db, cur.deezer.picture_bytes(name), "external", f"artist-photo:{name}"))
+
+
+def _column(cur):
+    return _one(cur, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'artists' "
+                     "AND column_name = 'photo_cover_id'")[0]
+
+
+def test_the_steps_let_go_of_the_stored_faces_and_keep_the_pointers(node, scratch_dsn, monkeypatch):
+    """The states a node before B-328 holds, as picks and pins hold them:
+    - 巫娜 wears 陈悦's face, a search's pick (PHOTO-SCRIPT-1's case);
     - 窦唯's search found a silhouette: the initials, a search's pick;
     - "!!!", a name the old key read as nothing, wears a search's face;
     - Бумбокс wears a face pinned before PHOTO-ID-1, no pick;
     - Океан Ельзи wears the face MusicBrainz's link names;
-    - Björk wears a search's face: plain accented Latin.
-    The start's step gives way the first, third and fourth faces (their
-    covers let go) and marks the searches' picks; the link's face and Björk's
-    stay as they are. Run again, it finds nothing, and a later start does not
-    run it. Her next showing picks her own page under the name key: the
-    initials, no picture fetched."""
+    - Björk wears a search's face: plain accented Latin;
+    - Portishead wears a face no Deezer artist of his pick names (one the
+      provider had no picture to replace with);
+    - an album's cover, a file's own picture, and one face a file wears too.
+    The fold clears the faces the old key chose (巫娜's, "!!!"'s) and marks
+    the searches' picks of such names; then the stored photos go: every face
+    cover but the one a file wears too, the column with them; the kept Deezer
+    artists (Океан Ельзи's, Björk's) owe their address, Portishead and
+    Бумбокс are picked again. Album covers are untouched. Run again, neither
+    step finds anything, and a later start runs neither."""
     import covers
     from database import get_db_context
-    node.execute("DELETE FROM _schema_migrations WHERE filename = 'artist_photo_fold_v1'")
+    _old_node(node)
     okean_mbid = mbid()
     rows, faces = {}, {}
-    for name in ("巫娜", "窦唯", "!!!", "Бумбокс", "Океан Ельзи", "Björk"):
+    for name in ("巫娜", "窦唯", "!!!", "Бумбокс", "Океан Ельзи", "Björk", "Portishead"):
         rows[name] = Library(node, name).id
         if name != "窦唯":
-            with get_db_context() as db:
-                faces[name] = str(covers.ingest_cover(db, node.deezer.picture_bytes(name), "external",
-                                                      f"artist-photo:{name}"))
+            faces[name] = _stored_face(node, name)
     for name, mbid_, worn, searched in (("巫娜", None, CHEN_YUE, True), ("窦唯", None, None, True),
                                          ("!!!", None, 3333, True), ("Океан Ельзи", okean_mbid, 1111, False),
-                                         ("Björk", None, 2222, True)):
+                                         ("Björk", None, 2222, True), ("Portishead", None, None, False)):
         node.execute("INSERT INTO artist_photo_picks (artist_id, mbid, provider_artist_id, owned_mbids, "
                      "owned_albums, linked_ids) VALUES (%s, %s, %s, %s::uuid[], %s::uuid[], %s::bigint[])",
                      (rows[name], mbid_, worn, [okean_mbid] if mbid_ else [],
@@ -921,31 +990,106 @@ def test_the_step_lets_go_of_the_faces_the_old_key_chose_and_of_nothing_else(nod
                  "VALUES (%s, 'deezer', 1111, 'mb_link')", (okean_mbid,))
     for name in rows:
         node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s",
-                     (faces.get(name, artist_photo.SENTINEL), rows[name]))
+                     (faces.get(name, str(covers.SENTINEL_COVER_ID)), rows[name]))
+    with get_db_context() as db:
+        album_art = str(covers.ingest_cover(db, node.deezer.picture_bytes("sleeve"), "external", "/music/a/cover.jpg"))
+        own_art = str(covers.ingest_cover(db, node.deezer.picture_bytes("embedded"), "embedded", "/music/a/01.flac"))
+    node.execute("UPDATE media_files SET cover_id = %s WHERE id = (SELECT min(id) FROM media_files)", (own_art,))
+    node.execute("UPDATE media_files SET cover_id = %s WHERE id = (SELECT max(id) FROM media_files)",
+                 (faces["Björk"],))
 
-    assert _start_once(scratch_dsn, monkeypatch)["artist_photo_fold"] == {"faces": 3, "picks": 3}
-    worn = {name: _photo(node, i) for name, i in rows.items()}
-    assert worn == {"巫娜": artist_photo.SENTINEL, "窦唯": artist_photo.SENTINEL, "!!!": artist_photo.SENTINEL,
-                    "Бумбокс": artist_photo.SENTINEL, "Океан Ельзи": faces["Океан Ельзи"],
-                    "Björk": faces["Björk"]}
+    out = _start_once(scratch_dsn, monkeypatch, ("artist_photo_fold_v1", "artist_photo_live_v1"))
+    assert out["artist_photo_fold"] == {"faces": 2, "picks": 3}
+    assert out["artist_photo_live"] == {"covers": 5, "addresses_owed": 2, "picked_again": 2}
+    assert _column(node) == 0
     picks = {name: _pick(node, i)[1::3] for name, i in rows.items() if name != "Бумбокс"}
     assert picks == {"巫娜": (None, True), "窦唯": (None, True), "!!!": (None, True),
-                     "Океан Ельзи": (1111, False), "Björk": (2222, False)}
-    assert _pick(node, rows["Бумбокс"]) is None
-    for name in ("巫娜", "!!!", "Бумбокс"):
-        assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", faces[name]) == (0,)
+                     "Океан Ельзи": (1111, False), "Björk": (2222, False), "Portishead": (None, True)}
+    assert _pick(node, rows["Бумбокс"]) is None and _stored(node) == 1     # the one a file wears
+    for name, face in faces.items():
+        assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == ((1,) if name == "Björk" else (0,))
+    for kept in (album_art, own_art, str(covers.SENTINEL_COVER_ID)):
+        assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", kept) == (1,)
     assert _bindings(node) == [(okean_mbid, 1111, "mb_link")]
 
+    import db_migrate
+    import psycopg2
     with get_db_context() as db:
         assert artist_photo.drop_misread_faces(db) == {"faces": 0, "picks": 0}
-    assert "artist_photo_fold" not in _start_once(scratch_dsn, monkeypatch)
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        assert db_migrate._let_go_stored_photos(conn) == {"covers": 0, "addresses_owed": 2, "picked_again": 0}
+        conn.commit()
+    finally:
+        conn.close()
+    again = _start_once(scratch_dsn, monkeypatch, ("artist_photo_fold_v1", "artist_photo_live_v1"))
+    assert "artist_photo_fold" not in again and "artist_photo_live" not in again
 
-    _wu_na_on(node.deezer)
-    node.deezer.calls()
-    assert _view(rows["巫娜"]).status_code == 404
-    assert node.deezer.calls() == ["search:巫娜"]
-    assert _photo(node, rows["巫娜"]) == artist_photo.SENTINEL
-    assert _pick(node, rows["巫娜"])[1::3] == (None, False)
+    # The next showings: Океан Ельзи's address alone (one artist/{id}, the
+    # picture read once); Björk's Deezer page is gone, so the pick is marked
+    # and the showing after picks him whole; 巫娜 her own page — the initials
+    d = node.deezer
+    d.add(1111, "Океан Ельзи", 300_000)
+    d.add(2222, "Björk", 2_000_000)
+    d.gone.add(2222)
+    _wu_na_on(d)
+    d.calls()
+    assert _sent_to(_view(rows["Океан Ельзи"]), 1111)
+    assert d.calls() == ["artist/1111", d.artists[1111]["picture_xl"]]
+    assert _pick(node, rows["Океан Ельзи"])[1::3] == (1111, False) and _photo(node, rows["Океан Ельзи"]) == md5(1111)
+    assert _sent_to(_view(rows["Океан Ельзи"]), 1111) and d.calls() == []
+
+    assert _none(_view(rows["Björk"]), NONE_YET)
+    assert d.calls() == ["artist/2222"] and _pick(node, rows["Björk"])[1::3] == (2222, True)
+    d.gone.discard(2222)
+    assert _sent_to(_view(rows["Björk"]), 2222)
+    assert d.calls()[0] == "search:Björk"
+
+    assert _none(_view(rows["巫娜"]))
+    assert d.calls() == ["search:巫娜"]
+    assert _photo(node, rows["巫娜"]) is None and _pick(node, rows["巫娜"])[1::3] == (None, False)
+
+
+def test_an_address_owed_waits_out_a_rate_limit_and_is_asked_again(node, monkeypatch):
+    """A kept pick asks its address behind the throttle and the cooldown: a
+    rate limit arms the cooldown and leaves the pick as it was, a transient
+    failure too; the next showing asks again."""
+    import api_cooldown
+    from photo_fetch import RateLimitError, TransientFetchError
+    lib = Library(node, "Unique Name")
+    node.execute("INSERT INTO artist_photo_picks (artist_id, provider_artist_id, owned_mbids) "
+                 "VALUES (%s, 5, '{}')", (lib.id,))
+    node.deezer.add(5, "Unique Name", 40)
+    real = deezer_photos._get
+
+    def limited(url, params):
+        raise RateLimitError("429")
+    monkeypatch.setattr(deezer_photos, "_get", limited)
+    assert _none(_view(lib.id), NONE_YET)
+    assert api_cooldown.cooling_down("deezer")
+    api_cooldown.clear("deezer")
+
+    def flaky(url, params):
+        raise TransientFetchError("timeout")
+    monkeypatch.setattr(deezer_photos, "_get", flaky)
+    assert _none(_view(lib.id), NONE_YET)
+    assert _one(node, "SELECT provider_artist_id, picture, moved FROM artist_photo_picks") == (5, None, False)
+
+    monkeypatch.setattr(deezer_photos, "_get", real)
+    assert _sent_to(_view(lib.id), 5)
+
+
+def test_the_delta_gives_a_pick_its_address_and_runs_again_as_a_no_op(node):
+    import psycopg2
+    sql = (REPO / "desktop/migrations/129_artist_photo_live.sql").read_text(encoding="utf-8")
+    lib = Library(node, "Unique Name")
+    node.execute(sql)
+    node.execute(sql)
+    node.execute("INSERT INTO artist_photo_picks (artist_id, provider_artist_id, picture, owned_mbids) "
+                 "VALUES (%s, 5, decode(%s, 'hex'), '{}')", (lib.id, md5(5)))
+    assert _photo(node, lib.id) == md5(5)
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        node.execute("UPDATE artist_photo_picks SET picture = decode('00ff', 'hex')")
 
 
 def test_a_spelling_deezer_does_not_share_is_bound_by_the_album_he_owns(node):
@@ -959,7 +1103,7 @@ def test_a_spelling_deezer_does_not_share_is_bound_by_the_album_he_owns(node):
     d.add(78, "Paul Simon", 600_000, albums=("Graceland",))
     d.add(77, "Simon & Garfunkel", 900_000, albums=("Bridge Over Troubled Water",))
     d.search["Simon and Garfunkel"] = [78, 77]
-    assert _view(lib.id).status_code == 200
+    assert _sent_to(_view(lib.id), 77)
     assert node.deezer.calls() == ["search:Simon and Garfunkel", "artist/78/albums", "artist/77/albums",
                                    d.artists[77]["picture_xl"]]
     assert _bindings(node) == [("row", 77, "catalogue_overlap")]
@@ -974,6 +1118,6 @@ def test_on_a_row_of_namesakes_a_stranger_his_album_names_is_not_worn(node):
     node.deezer.add(5100, "Erasure", 800_000, albums=("Kasumi",))
     node.deezer.search["Era"] = [5100]
     node.deezer.calls()
-    assert _view(lib.id).status_code == 404
+    assert _none(_view(lib.id))
     assert node.deezer.calls() == ["search:Era"]
-    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
+    assert _photo(node, lib.id) is None and _bindings(node) == []

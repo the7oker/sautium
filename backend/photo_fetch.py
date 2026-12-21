@@ -1,7 +1,7 @@
 """Shared exceptions for external artist-photo / album-cover fetching.
 
 Deezer's JSON API (`deezer_photos`), the artist photos' source, signals
-recoverable failures through these types so the cover resolver can tell
+recoverable failures through these types so the photo's pick can tell
 three outcomes apart (Last.fm's `album.getInfo` cover lookup did too until
 2026-12-09: its terms forbid storing its images; a folder's outside cover is
 the Cover Art Archive's, through the outside-art route's own policy,
@@ -9,7 +9,7 @@ routers/covers._art_lookup):
 
   - a transient hiccup (timeout, 5xx)  → leave unresolved, retry later;
   - an active rate-limit (429/quota)   → enter a global cooldown;
-  - a genuine "no such image"          → pin the sentinel (a None return,
+  - a genuine "no such image"          → settle on none (a None return,
                                           not an exception).
 
 The transient-vs-permanent distinction is load-bearing: conflating them
@@ -24,7 +24,7 @@ every artist it did. History: `git log -- backend/lastfm_photos.py`.)
 class TransientFetchError(Exception):
     """A photo/cover fetch failed for a recoverable reason (timeout,
     connection reset, 5xx). The caller leaves the target unresolved so
-    the next request retries instead of pinning a permanent sentinel."""
+    the next request retries instead of settling on none."""
 
 
 class RateLimitError(TransientFetchError):

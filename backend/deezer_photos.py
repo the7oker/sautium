@@ -57,6 +57,12 @@ to its Deezer artist pages ("free streaming" URL relationships), and
 `artist/{id}` answers that page's picture — `pick_linked`. The search and
 its evidence are the fallback, for an MBID MusicBrainz links to no Deezer
 page and an artist with no MBID (backend/artist_photo.py decides which).
+
+A picture is kept as its address alone (B-328, 2026-12-21): Deezer's terms
+(III.4) forbid "any local copy of any Content", photographs among it, so the
+node keeps the MD5 its image store files the picture under (`picture`) and
+the browser loads it from the CDN (`picture_url`) — the node holds no byte
+of it.
 """
 
 import logging
@@ -98,6 +104,16 @@ _NO_DATA = 800
 # Space's second page, 159967642, answers the latter; on the master's copy
 # 71 artists wore it as their photo (2026-12-18).
 _SILHOUETTE = re.compile(r"/images/artist/(?:d41d8cd98f00b204e9800998ecf8427e)?/")
+
+# A picture's address as the API answers it — the CDN under either of its
+# names, the MD5 its image store files it under, a size — and the one address
+# the node hands the browser for it: the CDN's current name (the one image
+# host the Web UI's Content-Security-Policy names, csp.py) at the size the
+# API calls picture_xl, which every view of an artist shows.
+_PICTURE = re.compile(r"https://(?:cdn-images|e-cdns-images)\.dzcdn\.net/images/artist/([0-9a-f]{32})/"
+                      r"[0-9]{2,4}x[0-9]{2,4}-[0-9]{6}-[0-9]{1,3}-[0-9]-[0-9]\.jpg")
+IMAGE_HOST = "https://cdn-images.dzcdn.net"
+_PICTURE_URL = IMAGE_HOST + "/images/artist/{}/1000x1000-000000-80-0-0.jpg"
 
 
 # What parts a name into words: anything not a letter or a digit of any script
@@ -173,9 +189,22 @@ def _get(url: str, params: dict) -> dict:
 
 
 def picture(artist: dict) -> Optional[str]:
-    """The artist's picture URL, or None for none or the silhouette."""
+    """The MD5 of the artist's picture (its address's part a node keeps), or
+    None for none, the silhouette, or an address of no shape Deezer's CDN
+    answers with — the browser would be sent to a host it may not load."""
     pic = artist.get("picture_xl") or artist.get("picture_big") or ""
-    return None if (not pic or _SILHOUETTE.search(pic)) else pic
+    if not pic or _SILHOUETTE.search(pic):
+        return None
+    m = _PICTURE.fullmatch(pic)
+    if m is None:
+        logger.warning("deezer artist id=%s: a picture address of no known shape: %r", artist.get("id"), pic)
+        return None
+    return m.group(1)
+
+
+def picture_url(md5: str) -> str:
+    """The address the browser loads a picture from."""
+    return _PICTURE_URL.format(md5)
 
 
 def _catalogue_overlap(artist_id, tiers: Sequence[Sequence[str]]) -> tuple:
@@ -271,6 +300,12 @@ def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (),
     return _pick(data, name, [list(t) for t in tiers], weigh_lone)
 
 
+def artist(artist_id: int) -> dict:
+    """`artist/{id}`'s answer. Raises NoData where Deezer has no such artist,
+    else as `search_pick`."""
+    return _get(_ARTIST_URL.format(artist_id), {})
+
+
 def pick_linked(ids: Sequence[int]) -> Optional[dict]:
     """Of the Deezer artist pages MusicBrainz links one MBID to, the one whose
     picture it wears: a real picture first, then the most fans, then the lower
@@ -280,7 +315,7 @@ def pick_linked(ids: Sequence[int]) -> Optional[dict]:
     found = []
     for i in sorted(set(ids)):
         try:
-            found.append(_get(_ARTIST_URL.format(i), {}))
+            found.append(artist(i))
         except NoData:
             logger.info("deezer: MusicBrainz links artist id=%s, which Deezer does not have", i)
     if not found:

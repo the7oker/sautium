@@ -1,6 +1,7 @@
 """Outside covers — a phantom album's Cover Art Archive front, a streamed
 track's provider art — fetched by the node (covers.fetch_art, by
-covers.ART_SOURCES) and served by it (routers/covers.py). The image hosts are
+covers.ART_SOURCES) and served by it (routers/covers.py); never Deezer's
+catalog art, which the browser loads from Deezer's CDN (B-328). The image hosts are
 scripted: httpx.MockTransport behind the routes, a stub of fetch_art for the
 breaker. No DB, no network. Run:
 
@@ -23,6 +24,7 @@ CAA = f"https://coverartarchive.org/release-group/{RG}/front-500"
 MD5 = "5718f7c81c27e0b2417e2a4c45224f8a"
 DEEZER = f"https://cdn-images.dzcdn.net/images/cover/{MD5}/1000x1000-000000-80-0-0.jpg"
 YOUTUBE = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+ANOTHER = "https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg"
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
 MONTH = "public, max-age=2592000"
 DAY = "public, max-age=86400"
@@ -76,7 +78,7 @@ def _art(node, url):
     return node.get("/api/covers/art", params={"url": url})
 
 
-@pytest.mark.parametrize("url", [DEEZER, YOUTUBE], ids=["deezer", "youtube"])
+@pytest.mark.parametrize("url", [YOUTUBE], ids=["youtube"])
 def test_a_provider_cover_comes_through_the_node_and_keeps_a_month(node, hosts, url):
     hosts.answer[url] = _image()
     browser = {"Cookie": "session=1", "Referer": "http://192.0.2.7:8800/",
@@ -96,6 +98,7 @@ def test_a_provider_cover_comes_through_the_node_and_keeps_a_month(node, hosts, 
 
 @pytest.mark.parametrize("url", [
     "https://images.example.com/cover.jpg",
+    DEEZER,
     DEEZER.replace("https://", "http://"),
     "https://cdnt-preview.dzcdn.net/api/1/1/d/6/b/0/d6bc80aadfa1d7625d59a6620f229371.mp3",
     DEEZER.replace("dzcdn.net", "dzcdn.net.example.com"),
@@ -105,7 +108,7 @@ def test_a_provider_cover_comes_through_the_node_and_keeps_a_month(node, hosts, 
     f"https://coverartarchive.org/release/{RG}/front",
     "http://localhost:8800/api/settings",
     "/\\images.example.com/pixel.gif",
-], ids=["another host", "not https", "the provider's audio", "a lookalike host", "other digits",
+], ids=["another host", "deezer's catalog art", "not https", "the provider's audio", "a lookalike host", "other digits",
         "userinfo", "a query", "another caa form", "the node itself", "a backslash"])
 def test_a_url_off_the_list_is_no_art_and_nothing_is_fetched(node, hosts, url):
     r = _art(node, url)
@@ -136,15 +139,14 @@ def test_a_caa_redirect_within_cover_art_archive_is_followed(node, hosts):
 
 
 def test_a_redirect_off_the_sources_hosts_is_no_art(node, hosts):
-    """Deezer redirects a cover it has not to its own blank placeholder; a
-    CAA redirect may lead only to Cover Art Archive or the Internet Archive."""
-    blank = "/images/cover/d41d8cd98f00b204e9800998ecf8427e/1000x1000-000000-80-0-0.jpg"
-    hosts.answer[DEEZER] = httpx.Response(302, headers={"location": blank})
+    """A YouTube thumbnail follows no redirect; a CAA redirect may lead only
+    to Cover Art Archive or the Internet Archive."""
+    hosts.answer[YOUTUBE] = httpx.Response(302, headers={"location": "/vi/x/default.jpg"})
     hosts.answer[CAA] = httpx.Response(307, headers={"location": "https://images.example.com/x.jpg"})
-    for url in (DEEZER, CAA):
+    for url in (YOUTUBE, CAA):
         r = _art(node, url)
         assert (r.status_code, r.headers["cache-control"]) == (404, DAY)
-    assert hosts.asked == [DEEZER, CAA]           # neither redirect was followed
+    assert hosts.asked == [YOUTUBE, CAA]           # neither redirect was followed
 
 
 @pytest.mark.parametrize("reply, kept", [
@@ -156,8 +158,8 @@ def test_a_redirect_off_the_sources_hosts_is_no_art(node, hosts):
 def test_only_a_raster_image_within_the_cap_is_served(node, hosts, reply, kept):
     """Anything but an image is the host's trouble (an interstitial, a
     captive portal) and is asked again; an image over the cap is no art."""
-    hosts.answer[DEEZER] = reply
-    r = _art(node, DEEZER)
+    hosts.answer[YOUTUBE] = reply
+    r = _art(node, YOUTUBE)
     assert (r.status_code, r.content, r.headers["cache-control"]) == (404, b"", kept)
 
 
@@ -179,15 +181,15 @@ def test_upstream_trouble_defers_a_minute_and_is_asked_again(node, hosts):
 
 def test_the_node_keeps_a_miss_a_day_and_a_cover_a_month(node, hosts):
     hosts.answer[YOUTUBE] = [httpx.Response(404), _image()]
-    hosts.answer[DEEZER] = [_image(), _image(b"\xff\xd8 new")]
+    hosts.answer[ANOTHER] = [_image(), _image(b"\xff\xd8 new")]
     assert _art(node, YOUTUBE).status_code == 404
-    assert _art(node, DEEZER).content == JPEG
+    assert _art(node, ANOTHER).content == JPEG
     covers._art_misses[YOUTUBE] = time.monotonic() - 1           # its day is over
-    until, mime, body = covers._art_cache[DEEZER]
-    covers._art_cache[DEEZER] = (time.monotonic() - 1, mime, body)   # and its month
+    until, mime, body = covers._art_cache[ANOTHER]
+    covers._art_cache[ANOTHER] = (time.monotonic() - 1, mime, body)   # and its month
     assert _art(node, YOUTUBE).content == JPEG
-    assert _art(node, DEEZER).content == b"\xff\xd8 new"
-    assert hosts.asked == [YOUTUBE, DEEZER, YOUTUBE, DEEZER]
+    assert _art(node, ANOTHER).content == b"\xff\xd8 new"
+    assert hosts.asked == [YOUTUBE, ANOTHER, YOUTUBE, ANOTHER]
     assert covers._art_cache_bytes == len(JPEG) + len(b"\xff\xd8 new")
 
 
@@ -321,7 +323,7 @@ def test_a_source_down_holds_back_no_other(monkeypatch):
         probe = asyncio.create_task(covers._art_lookup("caa", "d"))
         await asyncio.sleep(0)
         assert (await covers._art_lookup("caa", "e"))[0] == 503       # CAA's probe is out
-        assert (await covers._art_lookup("deezer", "f"))[0] == 200    # Deezer is asked all the same
+        assert (await covers._art_lookup("youtube", "f"))[0] == 200   # YouTube is asked all the same
         assert covers._art_open == {"caa"}
         gate.set()
         await probe
@@ -342,7 +344,7 @@ def test_the_node_asks_a_source_so_much_at_once_and_defers_the_rest(monkeypatch)
         assert (await covers._art_lookup("caa", "one more"))[0] == 503
         await asyncio.sleep(0)                   # the held fetches reach the host
         assert len(up.calls) == covers._ART_MAX_FETCHES
-        assert (await covers._art_lookup("deezer", "art"))[0] == 200     # another source's share
+        assert (await covers._art_lookup("youtube", "art"))[0] == 200    # another source's share
         gate.set()
         assert {r[0] for r in await asyncio.gather(*held)} == {200}
         assert not covers._art_failures.get("caa")           # deferring is no failure of the host
@@ -369,9 +371,9 @@ def test_a_browser_that_leaves_mid_fetch_strands_no_one(monkeypatch):
         gate = asyncio.Event()
         up = _Upstream((gate, 200))
         monkeypatch.setattr(covers, "fetch_art", up)
-        first = asyncio.create_task(covers._art_lookup("deezer", "a"))
+        first = asyncio.create_task(covers._art_lookup("youtube", "a"))
         await asyncio.sleep(0)
-        second = asyncio.create_task(covers._art_lookup("deezer", "a"))
+        second = asyncio.create_task(covers._art_lookup("youtube", "a"))
         await asyncio.sleep(0)
         first.cancel()
         gate.set()

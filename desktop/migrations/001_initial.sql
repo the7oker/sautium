@@ -1283,17 +1283,12 @@ INSERT INTO covers (
 )
 ON CONFLICT (id) DO NOTHING;
 
--- Artist photo cover. Picked lazily at a /api/covers/photo/{id} request
--- (backend/artist_photo.py): Deezer's picture of the artist the binding below
--- names → encode → cache. No picture lands on the sentinel cover so we don't
--- ask again on every request. ALTER instead of inline column because covers
--- is defined after artists in this file.
-ALTER TABLE artists ADD COLUMN IF NOT EXISTS photo_cover_id UUID
-    REFERENCES covers(id) ON DELETE SET NULL;
-
--- An artist's photo by identifier (PHOTO-ID-1, 2026-12-18). Local only, as
--- the picture is Deezer's and the pick ours: never synced, sealed, carried,
--- shared or seeded.
+-- An artist's photo by identifier (PHOTO-ID-1, 2026-12-18), picked lazily at
+-- a /api/covers/photo/{id} request (backend/artist_photo.py). Kept as its
+-- address alone (PHOTO-LIVE-1, 2026-12-21, B-328): the browser loads the
+-- picture from Deezer's CDN, whose terms forbid the node any copy. Local
+-- only, as the picture is Deezer's and the pick ours: never synced, sealed,
+-- carried, shared or seeded.
 DO $$ BEGIN
     CREATE TYPE photo_provider AS ENUM ('deezer');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -1317,14 +1312,18 @@ CREATE TABLE IF NOT EXISTS artist_photo_bindings (
     CONSTRAINT artist_photo_bindings_row_by_overlap CHECK (mbid IS NOT NULL OR matcher = 'catalogue_overlap')
 );
 
--- The photo an artist row wears and what decided it. No row: a photo pinned
--- before PHOTO-ID-1, or none yet — picked at its next request. `moved`: the
--- input changed since (a scan's end, files removed, a canon run, a MusicBrainz
--- link that came); picked again at its next request, once.
+-- The photo an artist row wears and what decided it. No row: none yet —
+-- picked at its next request. `moved`: the input changed since (a scan's end,
+-- files removed, a canon run, a MusicBrainz link that came); picked again at
+-- its next request, once. `picture`: the MD5 the provider's image store files
+-- the picture under, its address's one part kept (16 bytes); NULL beside a
+-- provider artist: its address owed — a pick the step artist_photo_live_v1
+-- kept from before, asked at its next request.
 CREATE TABLE IF NOT EXISTS artist_photo_picks (
     artist_id          UUID PRIMARY KEY REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
     mbid               UUID,            -- the MBID whose binding it wears; NULL: the row's own
-    provider_artist_id BIGINT,          -- the provider artist whose picture photo_cover_id is; NULL: none
+    provider_artist_id BIGINT,          -- the provider artist whose picture it wears; NULL: none
+    picture            BYTEA CONSTRAINT artist_photo_picks_picture_md5 CHECK (octet_length(picture) = 16),
     owned_mbids        UUID[] NOT NULL, -- the row's MBIDs his owned tracks credit, sorted
     owned_albums       UUID[],          -- a search's evidence: his owned albums' groups, sorted
     linked_ids         BIGINT[],        -- the Deezer pages MusicBrainz linked the MBID to, sorted; NULL: unknown

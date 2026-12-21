@@ -30,20 +30,32 @@ Which picture an artist row wears is decided in three steps:
    but for the silhouette, which is none, and another namesake's face: on a
    row of namesakes only the picture of the artist the evidence names now.
 
+A photo is an address, never bytes (B-328, 2026-12-21: Deezer's terms forbid
+any local copy of its content, photographs among it): the pick keeps the
+Deezer artist and the MD5 its image store files the picture under
+(`artist_photo_picks.picture`), and routers/covers sends the browser to
+Deezer's CDN for it. A picture is read here once — in memory, for the
+silhouette's test (`_no_face`), and dropped.
+
 What decided a pick is stored with it (`artist_photo_picks`): the row's MBIDs
 his owned tracks credit, the Deezer pages MusicBrainz linked its MBID to and,
 for a search, his owned albums. The library's
 word that it changed — a scan's end, files removed, a canon run's end, a dump
 load — compares them for every settled pick and marks those whose input moved
 (`recheck`), and on what is a row of namesakes now a face no binding names;
-a marked pick, and every photo pinned before this slice (no pick
-row), is picked again lazily at its next request (routers/covers, through the
-one throttle and cooldown). Nothing walks the photos. Once, the faces a
-search chose for a name the key before B-543 misread (`drop_misread_faces`,
-db_migrate's `artist_photo_fold_v1`) gave way at a start, to be picked again.
+a marked pick, and a row with no pick, is picked again lazily at its next
+request (routers/covers, through the one throttle and cooldown). Nothing
+walks the photos. Once, the faces a search chose for a name the key before
+B-543 misread (`drop_misread_faces`, db_migrate's `artist_photo_fold_v1`)
+gave way at a start, to be picked again; and once the photos the node kept
+before B-328 went (db_migrate's `artist_photo_live_v1`): a pick that names
+its Deezer artist kept it, its address asked at its next showing
+(`readdress`, no search), and a row that wore a photo with no artist named
+is picked again.
 
 Local only: the picture is Deezer's and the pick ours — neither table is
-synced, sealed, carried, shared or seeded.
+synced, sealed, carried, shared or seeded; the node's backup holds the
+pointers, never a picture.
 """
 
 import logging
@@ -56,21 +68,19 @@ from sqlalchemy.orm import Session
 
 import api_cooldown
 import deezer_photos
-from covers import SENTINEL_COVER_ID, ingest_cover
+from covers import perceptual_hash
 from desktop import tls_trust
 from photo_fetch import RateLimitError, TransientFetchError
 from streaming.base import norm_key
 
 logger = logging.getLogger(__name__)
 
-# Deezer's silhouette as photos pinned before 2026-12-18 hold it: its
-# perceptual hash (covers.perceptual_hash) and the radius of its encodes —
-# on the master's copy two, at 0 and 6 bits, the nearest real photo at 14.
+# Deezer's silhouette: its perceptual hash (covers.perceptual_hash) and the
+# radius of its encodes, as the photos the master kept until B-328 measured
+# it — two, at 0 and 6 bits, the nearest real photo at 14.
 SILHOUETTE_PHASH = -2191389992265815671
 SILHOUETTE_RADIUS = 8
-
-# Cover ids as the database reads them back (psycopg2 reads a uuid as text)
-SENTINEL = str(SENTINEL_COVER_ID)
+_BITS64 = (1 << 64) - 1
 
 # The rows a decision is made for: an array of artist ids, or (recheck) every
 # settled pick
@@ -306,8 +316,9 @@ def _evidence(db: Session, artist_id: str, mbid: Optional[str]) -> List[List[str
 # ── the picture ──────────────────────────────────────────────────────────────
 
 def _picture_bytes(url: str) -> bytes:
-    """The picture's bytes; a failure is transient — the pick is left as it
-    was and asked again at a later request, never pinned as none."""
+    """The picture's bytes, held by the caller for one test; a failure is
+    transient — the pick is left as it was and asked again at a later
+    request, never pinned as none."""
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True,
                           verify=tls_trust.context()) as client:
@@ -321,44 +332,33 @@ def _picture_bytes(url: str) -> bytes:
     return resp.content
 
 
-def _none_worn(db: Session, cover_id) -> bool:
-    """The row wears no photo: none yet, the sentinel, or Deezer's silhouette
-    pinned before it was known for one."""
-    if cover_id is None or str(cover_id) == SENTINEL:
-        return True
-    return bool(db.execute(text("""
-        SELECT bit_count((perceptual_hash # CAST(:s AS bigint))::bit(64)) <= :r
-          FROM covers WHERE id = :c"""),
-        {"s": SILHOUETTE_PHASH, "r": SILHOUETTE_RADIUS, "c": cover_id}).scalar())
+def _no_face(md5: str) -> bool:
+    """The picture at this address is no face: Deezer's silhouette, which it
+    serves under a picture's own address too (on the master's copy one
+    linked page of 53 read), or no picture at all. Its bytes are read for
+    this test alone and dropped: the node keeps no copy (B-328)."""
+    phash = perceptual_hash(_picture_bytes(deezer_photos.picture_url(md5)))
+    return phash is None or ((phash ^ SILHOUETTE_PHASH) & _BITS64).bit_count() <= SILHOUETTE_RADIUS
 
 
-def _let_go(db: Session, cover_id) -> None:
-    """A photo replaced: its cover row goes when nothing else wears it."""
-    if cover_id is None or str(cover_id) == SENTINEL:
-        return
-    db.execute(text("""
-        DELETE FROM covers c
-         WHERE c.id = :c AND c.source_path LIKE 'artist-photo:%'
-           AND NOT EXISTS (SELECT 1 FROM artists WHERE photo_cover_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM media_files WHERE cover_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM listening_sessions WHERE cover_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM user_profile WHERE avatar_cover_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM friends WHERE avatar_cover_id = c.id)"""),
-        {"c": cover_id})
+def needs_pick(picked: bool, moved: bool) -> bool:
+    """A request picks: no pick yet, or a pick whose input moved."""
+    return not picked or moved
 
 
-def needs_pick(photo_cover_id, picked: bool, moved: bool) -> bool:
-    """A request picks: no photo yet, one pinned before this slice (no pick),
-    or a pick whose input moved."""
-    return photo_cover_id is None or not picked or moved
+def owes_address(picked: bool, moved: bool, provider_artist_id, picture) -> bool:
+    """A settled pick that names its Deezer artist and not yet his picture's
+    address: one db_migrate's `artist_photo_live_v1` kept. Its next request
+    asks the address alone (`readdress`)."""
+    return picked and not moved and provider_artist_id is not None and picture is None
 
 
 class Plan(NamedTuple):
     """What a pick reads of the database before it asks Deezer anything."""
     name: str
-    photo: Optional[str]            # the cover the row wears
+    picture: Optional[str]          # the MD5 of the picture the row wears
     worn_id: Optional[int]          # its pick's provider artist
-    picked: bool                    # a pick stands (not a photo pinned before PHOTO-ID-1)
+    picked: bool                    # a pick stands
     prev_mbid: Optional[str]        # the MBID that pick was for
     several: bool                   # the row holds several MBIDs: namesakes
     decision: Decision
@@ -377,7 +377,7 @@ def plan(db: Session, artist_id: str, priority: int) -> Optional[Plan]:
         if not got:
             return None
         row = db.execute(text("""
-            SELECT a.name, a.photo_cover_id::text, p.provider_artist_id, p.artist_id IS NOT NULL,
+            SELECT a.name, encode(p.picture, 'hex'), p.provider_artist_id, p.artist_id IS NOT NULL,
                    p.mbid::text, (SELECT count(*) FROM artist_mbids am WHERE am.artist_id = a.id) > 1
               FROM artists a LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
              WHERE a.id = :id"""), {"id": artist_id}).first()
@@ -423,9 +423,8 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
             if p.several and not by_overlap:
                 chosen = None
         picture = deezer_photos.picture(chosen) if chosen else None
-        same = (chosen is not None and p.picked and p.worn_id == int(chosen["id"])
-                and not _none_worn(db, p.photo))
-        data = _picture_bytes(picture) if picture and not same else None
+        if picture is not None and picture != p.picture and _no_face(picture):
+            picture = None
         api_cooldown.clear("deezer")   # a clean response clears any prior cooldown
     except RateLimitError as e:
         logger.warning("artist photo rate-limited via Deezer for %r: %s", p.name, e)
@@ -435,30 +434,20 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
         logger.warning("artist photo transient via Deezer for %r: %s", p.name, e)
         return False
 
-    cover = (ingest_cover(db, data, source_type="external", source_path=f"artist-photo:{p.name}")
-             if data is not None else None)
-    if cover is not None and _none_worn(db, cover):
-        # Deezer serves its silhouette under a picture's own address too (on
-        # the master's copy one linked page of 53 read): no picture
-        _let_go(db, cover)
-        cover = None
-    # The photo worn is this MBID's on a row of one MBID: picked for it, or
-    # pinned before — no namesake's face to mistake it for. On a row of
-    # namesakes only the picture of the artist the evidence names now is
-    # (`same`, or a new one): a face a search chose with no evidence, or one
-    # an earlier pick matched where the evidence names another page now,
-    # gives way (B-507)
-    its_own = not p.several and (not p.picked or p.prev_mbid == d.mbid)
-    if same:
-        wears, worn = p.photo, p.worn_id
-    elif cover is not None:
-        wears, worn = str(cover), int(chosen["id"])
-    elif _none_worn(db, p.photo) or not its_own:
-        wears, worn = SENTINEL, None
-    else:
+    # The photo worn is this MBID's on a row of one MBID: picked for it — no
+    # namesake's face to mistake it for. On a row of namesakes only the
+    # picture of the artist the evidence names now is: a face a search chose
+    # with no evidence, or one an earlier pick matched where the evidence
+    # names another page now, gives way (B-507)
+    its_own = not p.several and p.prev_mbid == d.mbid
+    if picture is not None:
+        wears, worn = picture, int(chosen["id"])
+    elif p.picture is not None and its_own:
         # The provider has no picture of this artist: the photo stays —
         # replaced, never removed
-        wears, worn = p.photo, p.worn_id if p.picked else None
+        wears, worn = p.picture, p.worn_id
+    else:
+        wears, worn = None, None
 
     if matcher is None:
         db.execute(text("DELETE FROM artist_photo_bindings WHERE artist_id = :id OR mbid = CAST(:mbid AS uuid)"),
@@ -476,21 +465,57 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
             # a row bound by its own overlap until an MBID was decided for it
             db.execute(text("DELETE FROM artist_photo_bindings WHERE artist_id = :id"), {"id": artist_id})
     db.execute(text("""
-        INSERT INTO artist_photo_picks (artist_id, mbid, provider_artist_id, owned_mbids, owned_albums, linked_ids)
-        VALUES (:id, CAST(:mbid AS uuid), :worn, CAST(:om AS uuid[]), CAST(:oa AS uuid[]), CAST(:li AS bigint[]))
+        INSERT INTO artist_photo_picks (artist_id, mbid, provider_artist_id, picture,
+                                        owned_mbids, owned_albums, linked_ids)
+        VALUES (:id, CAST(:mbid AS uuid), :worn, decode(:pic, 'hex'),
+                CAST(:om AS uuid[]), CAST(:oa AS uuid[]), CAST(:li AS bigint[]))
         ON CONFLICT (artist_id) DO UPDATE
            SET mbid = EXCLUDED.mbid, provider_artist_id = EXCLUDED.provider_artist_id,
+               picture = EXCLUDED.picture,
                owned_mbids = EXCLUDED.owned_mbids, owned_albums = EXCLUDED.owned_albums,
                linked_ids = EXCLUDED.linked_ids, moved = FALSE, picked_at = now()"""),
-        {"id": artist_id, "mbid": d.mbid, "worn": worn, "om": d.owned_mbids,
+        {"id": artist_id, "mbid": d.mbid, "worn": worn, "pic": wears, "om": d.owned_mbids,
          "oa": d.owned_albums if searched else None, "li": p.linked})
-    if wears != p.photo:
-        db.execute(text("UPDATE artists SET photo_cover_id = :c WHERE id = :id"),
-                   {"c": wears, "id": artist_id})
-        _let_go(db, p.photo)
+    if wears != p.picture:
         logger.info("artist photo of %r: %s%s", p.name,
                     f"Deezer artist {worn} by {matcher or 'name'}" if worn is not None else "none",
                     f" for MBID {d.mbid}" if d.mbid else "")
+    return True
+
+
+def readdress(db: Session, artist_id: str, provider_artist_id: int) -> bool:
+    """The address of the picture a kept pick's Deezer artist wears (a pick
+    `owes_address`, as db_migrate's `artist_photo_live_v1` left it): one
+    `artist/{id}`, no search, the picture read once for
+    the silhouette's test. Where Deezer has no such artist now, or no picture
+    of him, the pick is marked, to be picked again whole at its next showing.
+    False on a rate limit (which arms the cooldown) or a transient failure:
+    the pick is left as it was and a later showing asks again. Behind
+    routers/covers' throttle, as `pick`."""
+    try:
+        try:
+            artist = deezer_photos.artist(provider_artist_id)
+        except deezer_photos.NoData:
+            artist = None
+        picture = deezer_photos.picture(artist) if artist else None
+        if picture is not None and _no_face(picture):
+            picture = None
+        api_cooldown.clear("deezer")
+    except RateLimitError as e:
+        logger.warning("artist photo's address rate-limited via Deezer for artist id=%s: %s",
+                       provider_artist_id, e)
+        api_cooldown.arm("deezer", str(e))
+        return False
+    except TransientFetchError as e:
+        logger.warning("artist photo's address transient via Deezer for artist id=%s: %s",
+                       provider_artist_id, e)
+        return False
+    db.execute(text("""
+        UPDATE artist_photo_picks SET picture = decode(:pic, 'hex'), moved = :pic IS NULL
+         WHERE artist_id = :id AND provider_artist_id = :p AND picture IS NULL AND NOT moved"""),
+        {"pic": picture, "id": artist_id, "p": provider_artist_id})
+    logger.info("artist photo of %s: Deezer artist %s's %s", artist_id, provider_artist_id,
+                "address kept" if picture else "picture gone, picked again at its next showing")
     return True
 
 
@@ -535,12 +560,11 @@ def recheck() -> int:
                             -- or the row has gained a namesake since)
                             OR (EXISTS (SELECT 1 FROM row_mbids rm
                                          WHERE rm.artist_id = p.artist_id AND rm.n > 1)
+                                AND p.provider_artist_id IS NOT NULL
                                 AND NOT EXISTS (SELECT 1 FROM artist_photo_bindings b
                                                  WHERE (b.mbid = p.mbid OR b.artist_id = p.artist_id)
-                                                   AND b.provider_artist_id = p.provider_artist_id)
-                                AND EXISTS (SELECT 1 FROM artists ar
-                                             WHERE ar.id = p.artist_id AND ar.photo_cover_id <> :sentinel)))"""),
-                    {**_link_params(db), "sentinel": SENTINEL}).rowcount
+                                                   AND b.provider_artist_id = p.provider_artist_id)))"""),
+                    _link_params(db)).rowcount
     except Exception as e:
         logger.error("artist photos: the re-check failed: %s", e, exc_info=True)
         return 0
@@ -570,40 +594,30 @@ def drop_misread_faces(db: Session) -> dict:
     way, once (db_migrate's `artist_photo_fold_v1`, B-543): 巫娜 wore 陈悦's.
     A face is a derived value — this removes no row — and its next showing
     picks it again under the name key, the right ones back at one search and
-    one picture each. Every face such a row wears but one an `mb_link`
-    binding names — a search's, one kept from an earlier search, one pinned
-    before PHOTO-ID-1 — takes the sentinel, its cover let go and its pick's
-    provider artist cleared; that pick and every other pick a search made for
-    such a name is marked. Nothing else is touched, and a second run finds
-    nothing. Returns the counts."""
+    one picture each. Every face such a row's pick names but one an
+    `mb_link` binding names — a search's, one kept from an earlier search —
+    is cleared, its Deezer artist and its address; that pick and every other
+    pick a search made for such a name is marked. Nothing else is touched,
+    and a second run finds nothing. Returns the counts."""
     rows = db.execute(text("""
-        SELECT a.id::text, a.name FROM artists a
+        SELECT a.id::text, a.name FROM artists a JOIN artist_photo_picks p ON p.artist_id = a.id
          WHERE (octet_length(a.name) <> char_length(a.name) OR a.name !~ '[A-Za-z0-9]')
-           AND (a.photo_cover_id <> CAST(:s AS uuid)
-                OR EXISTS (SELECT 1 FROM artist_photo_picks p
-                            WHERE p.artist_id = a.id AND p.owned_albums IS NOT NULL AND NOT p.moved))"""),
-        {"s": SENTINEL}).fetchall()
+           AND (p.provider_artist_id IS NOT NULL OR (p.owned_albums IS NOT NULL AND NOT p.moved))""")
+                      ).fetchall()
     ids = [i for i, name in rows if _misread(name)]
-    faces = db.execute(text("""
-        WITH faces AS (
-            SELECT a.id, a.photo_cover_id AS cover
-              FROM artists a LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
-             WHERE a.id = ANY(CAST(:ids AS uuid[])) AND a.photo_cover_id <> CAST(:s AS uuid)
-               AND NOT EXISTS (SELECT 1 FROM artist_photo_bindings b
-                                WHERE b.matcher = 'mb_link' AND b.mbid = p.mbid
-                                  AND b.provider_artist_id = p.provider_artist_id))
-        UPDATE artists a SET photo_cover_id = CAST(:s AS uuid)
-          FROM faces WHERE a.id = faces.id
-        RETURNING a.id::text, faces.cover::text"""), {"ids": ids, "s": SENTINEL}).fetchall()
-    voided = [r[0] for r in faces]
+    voided = [r[0] for r in db.execute(text("""
+        SELECT p.artist_id::text FROM artist_photo_picks p
+         WHERE p.artist_id = ANY(CAST(:ids AS uuid[])) AND p.provider_artist_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM artist_photo_bindings b
+                            WHERE b.matcher = 'mb_link' AND b.mbid = p.mbid
+                              AND b.provider_artist_id = p.provider_artist_id)"""), {"ids": ids})]
     picks = db.execute(text("""
         UPDATE artist_photo_picks
            SET moved = TRUE,
                provider_artist_id = CASE WHEN artist_id = ANY(CAST(:voided AS uuid[])) THEN NULL
-                                         ELSE provider_artist_id END
+                                         ELSE provider_artist_id END,
+               picture = CASE WHEN artist_id = ANY(CAST(:voided AS uuid[])) THEN NULL ELSE picture END
          WHERE artist_id = ANY(CAST(:voided AS uuid[]))
             OR (artist_id = ANY(CAST(:ids AS uuid[])) AND owned_albums IS NOT NULL AND NOT moved)"""),
         {"voided": voided, "ids": ids}).rowcount
-    for cover in {r[1] for r in faces}:
-        _let_go(db, cover)
     return {"faces": len(voided), "picks": picks}

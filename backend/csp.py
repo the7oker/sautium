@@ -3,11 +3,18 @@
 Every load the Web UI makes is the node's own — its scripts, sheets and
 typefaces under /static/, every cover through /api/covers/ (an outside one
 too: the node fetches it), the API and its event streams, the browser
-output's media. Until this policy only the code kept it so, and a hotlink a
-later change let in would have told an image host the listener's address
-without a sign. The policy names this origin and nothing else, so that the
-browser itself refuses the rest and tells REPORT_PATH. Nor does the browser
-look up, before a click, the hosts the page's links name.
+output's media — but Deezer's pictures. Until this policy only the code kept
+it so, and a hotlink a later change let in would have told an image host the
+listener's address without a sign. The policy names this origin and, for
+images alone, Deezer's image CDN (deezer_photos.IMAGE_HOST) and nothing
+else, so that the browser itself refuses the rest and tells REPORT_PATH. Nor
+does the browser look up, before a click, the hosts the page's links name.
+
+Deezer's CDN since 2026-12-21 (B-328): its terms forbid the node any copy of
+an artist's photo or an album's catalog art, so the browser loads them from
+the CDN itself — a photo through /api/covers/photo's redirect, catalog art
+by the address app-shell.js's artSrc rebuilds. The page sends no referrer
+(index.html), so the CDN learns the listener's address and no more.
 
 It allows what the pages hold today and no more:
 - inline script and style: app-shell.js's templates carry on* handlers (a
@@ -34,6 +41,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 
 import auth_hmac
+from deezer_photos import IMAGE_HOST
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +51,7 @@ POLICY = "; ".join((
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self'",
+    f"img-src 'self' {IMAGE_HOST}",
     "media-src 'self' blob: data:",
     "font-src 'self'",
     "connect-src 'self'",

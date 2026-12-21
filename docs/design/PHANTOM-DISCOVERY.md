@@ -439,7 +439,9 @@ Deezer-era phantom rows purged), discography now derives from
   (tile `onerror` hides a 404). No throttle apparatus at all. (Since
   2026-08-30 the node fronts it for the browser's cache,
   `/api/covers/caa/{rg}`; since 2026-10-25 the browser asks no image host
-  at all — a provider's art comes through `/api/covers/art` too.)
+  at all — a provider's art comes through `/api/covers/art` too — but,
+  since 2026-12-21, Deezer's CDN for its catalog art, of which the node
+  keeps no copy.)
 - **Background step re-enabled** (`_step_sync_discographies`): pure
   local-DB work now, 50 canonized artists per batch, oldest-stale first.
   `python /app/discography.py` backfills the whole canonized set.

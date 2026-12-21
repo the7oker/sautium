@@ -55,8 +55,9 @@ SENTINEL_COVER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
 
 logger = logging.getLogger(__name__)
 
-# The artist photos (artist_photo.py) ingest their pictures here too
-# (`ingest_cover`, source_path "artist-photo:<name>").
+# An artist's photo is no cover: the node keeps its address alone, never its
+# bytes (artist_photo.py, B-328), and reads a picture here only for its
+# perceptual hash (`perceptual_hash`), Deezer's silhouette's test.
 
 # What a cover is decoded as — the raster formats covers come in, nothing a
 # Pillow plugin reads beyond them (EPS through Ghostscript, WMF/EMF through
@@ -209,6 +210,22 @@ def open_cover(data: bytes) -> Optional[Image.Image]:
     return img
 
 
+def _phash(img: Image.Image) -> Optional[int]:
+    try:
+        return _phash_to_signed_int64(int(str(imagehash.phash(img)), 16))
+    except Exception as e:
+        logger.debug(f"phash failed: {e}")
+        return None
+
+
+def perceptual_hash(data: bytes) -> Optional[int]:
+    """The picture's perceptual hash as `covers.perceptual_hash` keeps one,
+    or None where the bytes are no picture open_cover takes. Nothing is
+    kept."""
+    img = open_cover(data)
+    return None if img is None else _phash(img)
+
+
 def _encode_and_hash(data: bytes):
     """Decode source bytes → (webp_bytes, w, h, orig_w, orig_h, orig_format, phash).
 
@@ -222,11 +239,7 @@ def _encode_and_hash(data: bytes):
     orig_w, orig_h = img.size
     orig_format = (img.format or "").lower()
 
-    phash_int: Optional[int] = None
-    try:
-        phash_int = _phash_to_signed_int64(int(str(imagehash.phash(img)), 16))
-    except Exception as e:
-        logger.debug(f"phash failed: {e}")
+    phash_int = _phash(img)
 
     if img.mode not in ("RGB", "RGBA"):
         img = img.convert("RGB")
@@ -434,10 +447,16 @@ def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
 # renderer through its /art/ (playback/dlna_backend.py): a phantom album's
 # Cover Art Archive front, a streamed track's provider art. Each source by
 # the one URL shape the node hands out, matched whole, and the hosts its
-# redirects may lead to (None: a redirect is no art — Deezer's leads to its
-# own blank placeholder). Nothing else is fetched, whoever asks: no open
-# proxy. A provider plugin whose art lives elsewhere shows no cover until its
-# host is added here.
+# redirects may lead to (None: a redirect is no art). Nothing else is
+# fetched, whoever asks: no open proxy. A provider plugin whose art lives
+# elsewhere shows no cover until its host is added here.
+#
+# Deezer's catalog art (an album's cover_xl, which the catalog resolve hands
+# the core and the bring-your-own lossless provider alike) is not among them
+# (B-328, 2026-12-21): Deezer's terms forbid any local copy of its content,
+# so the node fetches none of it — the browser loads it from Deezer's CDN
+# (app-shell.js `artSrc`), and a DLNA renderer, which must never be sent to
+# the internet, shows no art for it, as for an album with none.
 _caa_prefix, _caa_suffix = CAA_FRONT_URL.split("{rg}")
 ART_SOURCES = {
     # The URL the node mints for a phantom (caa.CAA_FRONT_URL). Cover Art
@@ -447,11 +466,6 @@ ART_SOURCES = {
                        + r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
                        + re.escape(_caa_suffix)),
             re.compile(r"coverartarchive\.org|(?:[a-z0-9-]+\.)*archive\.org")),
-    # Deezer's catalog art (cover_xl / cover_big off its public API), for the
-    # core resolve and the bring-your-own lossless provider alike; the CDN's
-    # older name is in phantoms minted before 2026-06-12.
-    "deezer": (re.compile(r"https://(?:cdn-images|e-cdns-images)\.dzcdn\.net/images/cover/[0-9a-f]{32}/"
-                          r"[0-9]{2,4}x[0-9]{2,4}-[0-9]{6}-[0-9]{1,3}-[0-9]-[0-9]\.jpg"), None),
     # The demo channel's matched video (streaming/youtube.py builds the URL).
     "youtube": (re.compile(r"https://i\.ytimg\.com/vi/[A-Za-z0-9_-]{11}/hqdefault\.jpg"), None),
 }
