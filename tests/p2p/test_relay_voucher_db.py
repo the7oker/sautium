@@ -16,6 +16,7 @@ faked as test_relay_admit fakes it. The hours of the product are seconds
 here."""
 
 import asyncio
+import logging
 import sys
 import time
 from pathlib import Path
@@ -73,11 +74,24 @@ def _rows(conn, who: Node = CLIENT, live: bool = False) -> dict:
         return dict(cur.fetchall())
 
 
-def _node_client(dsn: str, who: Node = CLIENT):
+class _Wall:
+    """The voucher book's clock as the test says it (ChatClient's `clock`):
+    a voucher's age is the test's to set, never the host's wall — a WSL2
+    time-sync set moves it by seconds under load (B-525) — nor the real
+    seconds a loaded loop takes to get somewhere (B-524)."""
+
+    def __init__(self):
+        self.now = time.time()
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _node_client(dsn: str, who: Node = CLIENT, clock=time.time):
     """A node behind carrier NAT on the test's database, its own store."""
     store = ChatService(dsn, who.seed, who.pub)
     port = _free_port()
-    client = cc.ChatClient(store, identity=lambda: _ident(who), announce_port=lambda: port)
+    client = cc.ChatClient(store, identity=lambda: _ident(who), announce_port=lambda: port, clock=clock)
     client.running, client.reachability = True, "cgnat"
     return client
 
@@ -401,29 +415,38 @@ def test_a_relay_that_carries_the_node_renews_and_keeps_proving_it_past_its_firs
 
 
 def test_a_relay_let_in_for_a_moment_near_its_vouchers_end_gets_no_renewal(
-        scratch_dsn, book, monkeypatch, seconds):
+        scratch_dsn, book, monkeypatch, seconds, caplog):
     """A relay in the book refuses the node's dials until its voucher's
     last hour, then lets one in: however long it holds it from there, it has
     not carried the node MIN_CARRY_S by the end, so no renewal comes — the
-    stream ends with the voucher and the place is never moved."""
+    stream ends with the voucher and the place is never moved. The book's
+    clock is the test's: the dial is in the voucher's last hour however long
+    the loop takes to make it (B-524: a wall set or a stall of 1.5 s put the
+    test's sleep past the end, and no dial came)."""
+    caplog.set_level(logging.INFO, logger=cc.logger.name)
     signed = []
     relay = _heard_relay(monkeypatch, signed)
+    wall = _Wall()
 
     async def scene():
         async with relay:
-            client = _node_client(scratch_dsn)
+            client = _node_client(scratch_dsn, clock=wall)
             until = await client._vouch(HOST.pub, "take", ("127.0.0.1", relay.port))
             # its voucher's last "hour", less than MIN_CARRY_S before its end
-            await asyncio.sleep(until - time.time() - cc.ChatClient.MIN_CARRY_S + 0.5)
+            last = cc.ChatClient.MIN_CARRY_S - 0.5
+            wall.now = until - last
 
             async def resolve():
                 return None, ("127.0.0.1", relay.port)
+            loop = asyncio.get_running_loop()
+            began = loop.time()
             await asyncio.wait_for(
                 client._relay_subscription_loop(HOST.pub, resolve, is_master=False), 10)
-            return until, time.time()
-    until, ended_at = asyncio.run(scene())
+            return until, last, loop.time() - began
+    until, last, held = asyncio.run(scene())
     assert len(signed) == 1                                          # one dial, no renewal
-    assert until - 0.1 <= ended_at < until + 1                       # the stream ended with its voucher
+    assert held >= last - 0.1                                        # carried to its voucher's end...
+    assert "its voucher lapsed before the stream carried us long enough" in caplog.text   # ...and let go there
     assert _rows(book) == {HOST.pub: until + ChatService.VOUCHER_PLACE_SLACK_S}
 
 

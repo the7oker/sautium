@@ -536,10 +536,17 @@ _clock_subs: list = []
 _clock_lock = threading.Lock()
 _clock_thread: Optional[threading.Thread] = None
 _TFD_TIMER_ABSTIME, _TFD_TIMER_CANCEL_ON_SET = 1, 2
-# A set that moved the wall by less is no step to a wait whose boundary is an
-# hour's: WSL2's and Hyper-V's time sync sets the clock every ~34 s by
-# milliseconds, and each word would wake every waiter and its pages
-CLOCK_STEP_S = 1.0
+# How far the wall may move from the monotonic clock, since the waiters last
+# read it, before they read it again: the most a wait to a time of day (the
+# quiet hours, the dumps' night — a minute's boundaries) lands off its time
+# while the sets go one way, as a VM's rate error makes them (sets either way,
+# a hand's against the drift, up to twice it).
+# A VM's time sync sets its wall every 32-34 s while the monotonic clock
+# carries the VM's rate error (B-525, a WSL2 lab: +0.4..0.6 s a set one
+# night, +1.4..2.4 s another, none for stretches) — each set no step, their
+# sum one once it reaches this; a boot's NTP step, a resume or a hand's set
+# is minutes or more
+CLOCK_STEP_S = 30.0
 
 
 class _Timespec(ctypes.Structure):
@@ -577,17 +584,25 @@ def _clock_stepped() -> None:
             logger.exception("a clock step's subscriber failed")
 
 
-def _heard_set(offset: float, tell: Callable[[], None] = _clock_stepped) -> float:
+def _heard_set(read: float, last: float,
+               tell: Callable[[], None] = _clock_stepped) -> tuple[float, float]:
     """The kernel said the wall clock was set: the waiters hear it (`tell`)
-    when it moved by CLOCK_STEP_S or more against the monotonic clock since
-    `offset`, the two's last difference. Returns the difference now."""
+    when it moved CLOCK_STEP_S or more against the monotonic clock since they
+    last read it — `read`, the two's difference then, so the small sets add
+    up — and `last`, the difference before this set. Returns (read, last)
+    as they stand now."""
     now = time.time() - time.monotonic()
-    if abs(now - offset) < CLOCK_STEP_S:
-        logger.debug("the wall clock was set by %+.3f s: no step", now - offset)
-        return now
-    logger.info("the wall clock was set by %+.0f s: the waits to a time of day read it again", now - offset)
+    if abs(now - read) < CLOCK_STEP_S:
+        logger.debug("the wall clock was set by %+.3f s, %+.3f s since the waits read it: no step",
+                     now - last, now - read)
+        return read, now
+    if abs(now - last) >= CLOCK_STEP_S:
+        logger.info("the wall clock was set by %+.0f s: the waits to a time of day read it again", now - last)
+    else:
+        logger.debug("the wall clock's sets came to %+.1f s: the waits to a time of day read it again",
+                     now - read)
     tell()
-    return now
+    return now, now
 
 
 def _watch_clock_steps() -> None:
@@ -598,7 +613,7 @@ def _watch_clock_steps() -> None:
                      os.strerror(ctypes.get_errno()))
         return
     far = _Itimerspec()
-    offset = time.time() - time.monotonic()
+    read = last = time.time() - time.monotonic()
     while True:
         # A moment ten years on, which never comes: a set of the clock
         # cancels the timer, and the read says so
@@ -613,7 +628,7 @@ def _watch_clock_steps() -> None:
         except OSError as e:
             if e.errno != errno.ECANCELED:
                 raise
-        offset = _heard_set(offset)
+        read, last = _heard_set(read, last)
 
 
 class QuietHours:

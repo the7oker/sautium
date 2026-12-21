@@ -865,9 +865,13 @@ classified. One thread (`load_meter.QuietHours`) sleeps to the hours' next
 boundary — the boundary is the event —, and a change of the setting wakes
 it, and so does a set of the wall clock (an NTP step at the boot of a Pi
 whose clock came from a file; on Linux the kernel's word, a timerfd armed
-with `TFD_TIMER_CANCEL_ON_SET`, `load_meter.on_clock_step`, passed on for
-a set of a second or more — WSL2's time sync sets the clock every ~34 s by
-milliseconds —; the dumps' night hears it too). The hours, the music and a
+with `TFD_TIMER_CANCEL_ON_SET`, `load_meter.on_clock_step`, passed on once
+the wall has moved `CLOCK_STEP_S` (30 s) from the monotonic clock since the
+waiters last read it, the sets adding up — a VM's time sync sets the wall
+every 32–34 s while its monotonic clock runs slow, on a WSL2 lab by
++0.4..0.6 s a set on 2026-12-21 and +1.4..2.4 s on 2026-12-20 (B-525): no
+set alone is a step, and a wait to a time of day lands within 30 s of it,
+never a night's drift late —; the dumps' night hears it too). The hours, the music and a
 Stop hold the analysis run at its next track (since 2026-12-09, QUIET-WORDS-1,
 B-295; before it, at its next batch — on a Pi's CPU up to an hour of
 instruments): each pass asks before every track of a batch

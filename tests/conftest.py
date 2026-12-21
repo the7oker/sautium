@@ -441,7 +441,10 @@ def _no_queue_write_left() -> None:
         if (isinstance(t, threading.Timer)
                 and getattr(t.function, "__func__", None) is manager.PlaybackManager._persist_queue):
             t.cancel()
-            t.join(10)
+            # One still starting (another thread in its start(), listed before
+            # it runs) cannot be joined — and, cancelled, never writes (B-526)
+            if t.is_alive():
+                t.join(10)
 
 
 @pytest.fixture(autouse=True)

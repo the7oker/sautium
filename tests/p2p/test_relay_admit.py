@@ -635,8 +635,8 @@ def _ident(who: Node):
 
 # The voucher book's store, room for every relay: the book itself is
 # tests/p2p/test_relay_voucher_db.py's, on its real SQL.
-_ROOMY_BOOK = SimpleNamespace(vouch_relay=lambda client, relay, how, until, places, at: until,
-                              vouched_relays=lambda client: [])
+_ROOMY_BOOK = SimpleNamespace(vouch_relay=lambda client, relay, how, until, places, at, now: until,
+                              vouched_relays=lambda client, now: [])
 
 
 def _client(port: int):

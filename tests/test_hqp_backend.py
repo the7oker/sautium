@@ -3681,7 +3681,16 @@ def test_status_takes_over_as_soon_as_its_position_moves(traced, fake, metered, 
 def test_a_position_that_stands_still_after_it_moved_runs_on_the_clock_from_where_it_stood(traced, fake, metered,
                                                                                           clocked):
     fake.status_extra["output_delay"] = "20000000"           # 20 s: it stands still inside the stretch
+    # Status at 0 until the clock runs — the meter heard the start — then its
+    # own: the fake's position moves a second at each read, and the reads a
+    # start asks for come milliseconds apart, so under a stall Status had
+    # moved to 4 before the meter's first frame was read, and the stand
+    # began before the clock (B-526)
+    fake.start_polls = 100
     assert traced.select(2)
+    assert _wait(lambda: any(p > raw for _, _, raw, p in clocked), 10.0)
+    with fake._lock:
+        fake._starting = 0
     assert _wait(lambda: any(raw >= 3.0 for _, _, raw, _ in clocked), 10.0)
     n = len(clocked)
     fake.held_polls = 5

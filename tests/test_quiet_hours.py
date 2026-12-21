@@ -19,6 +19,7 @@
 
 import ast
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -210,20 +211,56 @@ def test_a_step_of_the_wall_clock_wakes_the_thread_to_read_the_hours_again(night
     n.hours.start()
     n.step.rest()
     assert n.switch.quiet and n.step.passes == 1
-    offset = n.clock.time() - n.clock.monotonic()
+    read = last = n.clock.time() - n.clock.monotonic()
     n.clock.jump(0.004, monotonic=0)                    # a hypervisor's resync: no step
-    offset = load_meter._heard_set(offset, n.tell_steps)
+    read, last = load_meter._heard_set(read, last, n.tell_steps)
     n.step.wake_if_due(n.clock.monotonic())
     assert n.step.passes == 1
     n.clock.jump(9 * 3600 + 2 * 60, monotonic=0)        # the step: the wall alone
     n.step.wake_if_due(n.clock.monotonic())
     assert n.switch.quiet and n.step.passes == 1        # nothing by the monotonic clock
-    load_meter._heard_set(offset, n.tell_steps)
+    load_meter._heard_set(read, last, n.tell_steps)
     n.step.rest()
     assert not n.switch.quiet and n.step.passes == 2
     assert n.step.deadline == pytest.approx(n.clock.monotonic() + (23 * 60 - 9 * 60 - 5) * 60, abs=1)
     n.hours.stop()
     assert n.stepped == []
+
+
+def test_a_vms_time_sync_sets_add_up_to_a_step_said_at_debug(night, caplog):
+    """B-525: a VM's time sync sets the wall every ~34 s by up to seconds
+    while its monotonic clock runs slow. No set alone is a step — no wake,
+    no word at info — but they add up from the waiters' last read, and the
+    sum that reaches CLOCK_STEP_S wakes them: a wait to 08:00 held through a
+    night of sets lands within CLOCK_STEP_S of it, never the night's drift
+    late. A set of CLOCK_STEP_S or more alone is said at info."""
+    caplog.set_level(logging.DEBUG, logger=load_meter.logger.name)
+    n = night()
+    n.to(0, 3)
+    n.hours.start()
+    n.step.rest()
+    assert n.switch.quiet and n.step.passes == 1
+    read = last = n.clock.time() - n.clock.monotonic()
+    sets = 0
+    while True:
+        n.clock.jump(34 + 1.9, monotonic=34)            # 34 s by the monotonic clock, the wall set +1.9 s
+        sets += 1
+        read, last = load_meter._heard_set(read, last, n.tell_steps)
+        n.step.wake_if_due(n.clock.monotonic())
+        n.step.rest()
+        if n.step.passes > 1:
+            break
+        assert sets * 1.9 < load_meter.CLOCK_STEP_S
+    assert sets * 1.9 >= load_meter.CLOCK_STEP_S        # woken by the sum, once
+    assert n.step.passes == 2 and n.switch.quiet
+    assert "the wall clock's sets came to" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.INFO and "wall clock" in r.getMessage()]
+    n.clock.jump(load_meter.CLOCK_STEP_S + 1, monotonic=0)     # a hand's set of the clock
+    load_meter._heard_set(read, last, n.tell_steps)
+    n.step.rest()
+    assert n.step.passes == 3
+    assert [r.levelno for r in caplog.records if "the wall clock was set by +31 s" in r.getMessage()] == [logging.INFO]
+    n.hours.stop()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the kernel's clock-set word is Linux's")

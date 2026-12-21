@@ -2954,6 +2954,20 @@ device on the network; none of them may hold for it more than a bound.
   finds the chosen renderer at none of its addresses runs the Output scan
   once (`routers.player.scan_once`) and plays where it was found.
 
+### A renderer's events that land out of order (2026-12-21, B-526)
+
+Two NOTIFYs of one subscription in flight at once land in either order, and
+async_upnp_client reads no SEQ: the load's STOPPED taken after its Play's
+PLAYING read as the track's end. `dlna_backend._EventHandler` keeps the newest
+SEQ taken per SID; an event 1..16 behind it (mod 2^32, past the wrap) is
+answered and not taken, on the early path too. What it alone carried (a
+LastChange names only what changed) is read again: the left event is the
+word that its service changed, and the backend reads AVTransport
+(GetTransportInfo, GetMediaInfo, GetPositionInfo) or RenderingControl
+(GetVolume, GetMute) through the library's own answer-to-variable map, one
+read per service at a time, after a load under way. Open: a poll's answer
+against an event (B-530) — an action has no SEQ.
+
 ### What a string or a picture from outside makes the node open (2026-11-03)
 
 - **The built-in output opens a rip here or the proxy's stream, nothing

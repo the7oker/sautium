@@ -23,6 +23,7 @@ import logging
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
@@ -321,23 +322,105 @@ def _ensure_loop() -> asyncio.AbstractEventLoop:
 _EARLY_EVENT_SECONDS = 30.0
 _EARLY_EVENTS = 16
 _NOTIFY_BODY_MAX = 64 * 1024
+# A NOTIFY at most this many behind the newest one taken of its subscription
+# is a late one (UDA's SEQ: 0 for the initial event, one more per message,
+# 4294967295 wrapping to 1). Further behind is a renderer numbering afresh,
+# and the same number again one that does not number at all: both are taken
+# as they come. One that numbers afresh under the same SID before its 17th
+# event (UDA keeps the count across a renewal) has its events left until
+# their number passes the newest taken: accepted, no renderer seen doing it
+_LATE_EVENTS = 16
+# A late event left is itself the word that its service changed: the service
+# is read again by the actions whose answers carry its evented state, the
+# library's own map of each answer to its variable (B-526)
+_READ_AGAIN = {"AVT": (("GetTransportInfo", "GetMediaInfo", "GetPositionInfo"), {"InstanceID": 0}),
+               "RC": (("GetVolume", "GetMute"), {"InstanceID": 0, "Channel": "Master"})}
 
 if HAS_UPNP:
     class _EventHandler(UpnpEventHandler):
-        """The library's handler with its early events bounded. An event
-        whose SID no subscription knows is kept only while a SUBSCRIBE of
-        this node's is in flight or just answered — at most _EARLY_EVENTS,
-        each for _EARLY_EVENT_SECONDS — and played to its subscription
-        when the answer names it; any other is refused as UPnP says (412).
-        The library kept every such event, without bound and for good."""
+        """The library's handler with its early events bounded and its late
+        ones left. An event whose SID no subscription knows is kept only
+        while a SUBSCRIBE of this node's is in flight or just answered — at
+        most _EARLY_EVENTS, each for _EARLY_EVENT_SECONDS — and played to
+        its subscription when the answer names it; any other is refused as
+        UPnP says (412). The library kept every such event, without bound
+        and for good. An event older than one already taken of its
+        subscription (_late) is answered and not taken — the library reads
+        no SEQ, and two NOTIFYs in flight at once land in either order — and
+        its service read again by the reader its backend gave (read_late:
+        AVTransport and RenderingControl; ConnectionManager's sink list is
+        read at attach alone): what it alone carried is the renderer's state
+        as it stands now."""
 
         def __init__(self, notify_server, requester) -> None:
             super().__init__(notify_server, requester)
             self._early: OrderedDict = OrderedDict()    # SID -> (monotonic time, request)
             self._expect_until = 0.0
+            self._newest: dict = {}                     # SID -> the newest SEQ taken
+            self._readers = weakref.WeakKeyDictionary()  # UpnpService -> WeakMethod of its reader
+            # Early SIDs a late event of was left. One whose early event the
+            # bound pushed out can go with the SID (_late's sweep) before its
+            # answer: past 16 SUBSCRIBEs at once, never met
+            self._owed: set = set()
+            self._reading: dict = {}                    # UpnpService -> its read under way
+            self._again: set = set()                    # services owed one more read after it
+
+        def read_late(self, service, reader) -> None:
+            """`reader(service)`, a coroutine method, reads `service` again
+            whenever a late event of it is left. Held weakly, never keeping
+            a backend; one let go says no to it itself (_read_late)."""
+            self._readers[service] = weakref.WeakMethod(reader)
+
+        def _read_again(self, service) -> None:
+            """One read of a service at a time: the answers of two in flight
+            land in either order, as their events did. An event left during
+            one is owed one more, begun at its end — its answers may predate
+            the change the event said."""
+            if service in self._reading:
+                self._again.add(service)
+                return
+            ref = self._readers.get(service)
+            reader = ref() if ref is not None else None
+            if reader is None:
+                return
+            task = asyncio.ensure_future(reader(service))
+            self._reading[service] = task
+            task.add_done_callback(lambda _task: self._read_ended(service))
+
+        def _read_ended(self, service) -> None:
+            del self._reading[service]
+            if service in self._again:
+                self._again.discard(service)
+                self._read_again(service)
 
         def _expect(self) -> None:
             self._expect_until = max(self._expect_until, time.monotonic() + _EARLY_EVENT_SECONDS)
+
+        def _late(self, sid: str, headers) -> bool:
+            """Whether this NOTIFY is older than one of its subscription
+            already taken: the older one's state, taken last, would stand
+            over the newer — the STOPPED of a URI's load landing after its
+            Play's PLAYING read the renderer as stopped under its own play,
+            and the listen it began ended at 0 % (B-526). What it alone
+            carried (a LastChange names only what changed — another app's
+            URI while stopped, a Mute overtaken by a Volume, the initial
+            event's snapshot after the first change) its caller reads again
+            (_read_again)."""
+            try:
+                seq = int(headers.get("SEQ"))
+            except (TypeError, ValueError):
+                return False
+            newest = self._newest.get(sid)
+            if newest is not None and 1 <= (newest - seq) % 2 ** 32 <= _LATE_EVENTS:
+                logger.debug("GENA event %d of %s after %d: late, not taken", seq, sid, newest)
+                return True
+            if newest is None:
+                for gone in [k for k in self._newest
+                             if self.service_for_sid(k) is None and k not in self._early]:
+                    del self._newest[gone]
+                    self._owed.discard(gone)
+            self._newest[sid] = seq
+            return False
 
         async def handle_notify(self, http_request):
             headers = http_request.headers
@@ -346,13 +429,20 @@ if HAS_UPNP:
                 return await super().handle_notify(http_request)
             if not sid:
                 return HTTPStatus.PRECONDITION_FAILED
-            if self.service_for_sid(sid) is not None:
+            service = self.service_for_sid(sid)
+            if service is not None:
+                if self._late(sid, headers):
+                    self._read_again(service)
+                    return HTTPStatus.OK
                 return await super().handle_notify(http_request)
             now = time.monotonic()
             for stale in [k for k, (at, _) in self._early.items() if now - at > _EARLY_EVENT_SECONDS]:
                 del self._early[stale]
             if now > self._expect_until:
                 return HTTPStatus.PRECONDITION_FAILED
+            if self._late(sid, headers):
+                self._owed.add(sid)         # read again once the SUBSCRIBE's answer names it
+                return HTTPStatus.OK
             self._early[sid] = (now, http_request)
             self._early.move_to_end(sid)
             while len(self._early) > _EARLY_EVENTS:
@@ -363,6 +453,11 @@ if HAS_UPNP:
             early = self._early.pop(answer[0], None)
             if early is not None and time.monotonic() - early[0] <= _EARLY_EVENT_SECONDS:
                 await super().handle_notify(early[1])
+            if answer[0] in self._owed:
+                self._owed.discard(answer[0])
+                service = self.service_for_sid(answer[0])
+                if service is not None:
+                    self._read_again(service)
             return answer
 
         async def async_subscribe(self, service, *args, **kwargs):
@@ -999,6 +1094,10 @@ class DlnaBackend(PlayerBackend):
 
         self._dmr = DmrDevice(device, notify_server.event_handler)
         self._dmr.on_event = self._on_gena_event
+        for name in _READ_AGAIN:
+            service = self._dmr._service(name)
+            if service is not None:
+                notify_server.event_handler.read_late(service, self._read_late)
         try:
             await self._subscribe()
         except Detached:
@@ -1209,6 +1308,32 @@ class DlnaBackend(PlayerBackend):
         """Transport-state changes arrive here (renderer's own remote
         included). Runs on the dlna-loop."""
         asyncio.ensure_future(self._handle_state_change(), loop=self._loop)
+
+    async def _read_late(self, service) -> None:
+        """A late event of `service` was left (_EventHandler._late): the
+        service read again, each answer to the variable it carries by the
+        library's own map (_async_poll_state_variables); what changed comes
+        to _on_gena_event as an event does. After a load under way: the load
+        owns the conversation with the renderer (_load_lock's release is its
+        end), as it does the status; a load asked during the read waits its
+        round trips, three at most, once per events landing out of order. An answer set after an event taken
+        meanwhile can still be the older word, as a poll's can (B-530): an
+        action has no SEQ. Runs on the dlna-loop."""
+        name = next((n for n in _READ_AGAIN if self._dmr._service(n) is service), None)
+        if name is None:
+            return
+        actions, args = _READ_AGAIN[name]
+        async with self._load_lock:
+            if self._closed or self._gone:
+                return
+            try:
+                await self._dmr._async_poll_state_variables(name, list(actions), **args)
+            except Detached:
+                logger.debug("%s: let go before a late %s event's state was read again", self.label, name)
+            except UpnpError as e:
+                # Its next event or the position poll says it: the renderer
+                # away, which their own paths take
+                logger.info("%s: a late %s event's state not read again (%s)", self.label, name, e)
 
     async def _handle_state_change(self) -> None:
         if self._closed or self._gone:
