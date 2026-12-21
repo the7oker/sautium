@@ -284,7 +284,12 @@ MusicBrainz registers whole stays whole, as in every reading, and since
 2026-12-21 (CANON-WITH-2, before a release carried the step) so does a run
 of a compound's parts ("Flowers And Sea Creatures & Da" is the band
 "Flowers and Sea Creatures", never "Flowers"): the step asks those copies
-too, in any case. `IDENTITY_RULE` stays 2: `normalize` did not change.
+too, in any case. Since 2026-12-21 too (CANON-WITH-3, before a release
+carried the step) every track of the copies it asks, moved or not, keeps
+only the featured credits today's reading or MusicBrainz's credit names
+(canon.occurrence.settle_featured): a moved track brought 0.3.14's cut
+along ("Michael & Levan ; Levan [featured]"). `IDENTITY_RULE` stays 2:
+`normalize` did not change.
 
 The group-rows step (`group_rows_v1`, 2026-12-20, CANON-COLLAB-ROW-1 B-519)
 folds once every row of this node's own with no copy into the row that
@@ -1863,8 +1868,13 @@ def _replay_compound_case(conn) -> dict:
     registers whole (mb_slice_queries.joiner_spellings) — settled by the one
     writer: each file on the track its identity names (file_identity, whose
     reading keeps a name MusicBrainz registers whole), a moved file waking
-    its artists' canon. Idempotent: a copy whose files are where their
-    identity says moves nothing."""
+    its artists' canon, and every track of the copies, moved or not, with
+    the featured credits today's reading or MusicBrainz's credit names and
+    no other (occurrence.settle_featured, CANON-WITH-3: the rehearsal on
+    the master's data left 0.3.14's cut on the moved tracks, "Michael &
+    Levan ; Levan [featured]", and on an unmoved one, "Elton John ; Years
+    [featured]"). Idempotent: a copy whose files are where their identity
+    says moves nothing."""
     from canon.content import _COLLAB_SEP, compound_parts, compound_runs
     from canon.match import registered_whole
     from canon.occurrence import settle_copies
@@ -1896,7 +1906,7 @@ def _replay_compound_case(conn) -> dict:
     if variants:
         logger.info("compound_case_v1: settling %d copies of %d tag artists", len(variants), len(names))
         with get_db_context() as db:
-            out.update(settle_copies(db, sorted(variants), complete=True))
+            out.update(settle_copies(db, sorted(variants), complete=True, recredit=True))
             db.commit()
     return out
 

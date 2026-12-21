@@ -363,7 +363,28 @@ the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
 its names in a case other than lowercase, or whose `+` spelling MB registers
 whole; since 2026-12-21, CANON-WITH-2, before a release carried it, also
-those with a run of parts MB registers whole).
+those with a run of parts MB registers whole; and since 2026-12-21,
+CANON-WITH-3, before a release carried it, each of their tracks moved or
+not with only the featured credits below).
+**A move re-derives the primary credit and the composers; the settle keeps
+a featured credit only where it is still named** (since 2026-12-21,
+CANON-WITH-3, `occurrence.settle_featured`): a renamed or merged track
+brings the old track's rows along, and those named the old key — the
+rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
+0.3.14's cut. A featured row stays where the reading of one of the track's
+files names that artist besides the head (`_ArtistReading.featured`, its
+own cut: "Stiven Rivic" of "Michael & Levan & Stiven Rivic", "Years & Years"
+and never "Years" of "Elton John, Years & Years") or where MusicBrainz's
+credit of a slot on the track does (the mint's key,
+`discography.held_slot_keys`); a track a file of which waits on
+MusicBrainz, or a slot of which the node holds no key for, keeps its rows.
+It runs on the tracks a settle's moves left or reached, and on every track
+of the copies a re-read or `compound_case_v1` settles. None is added: **the
+tag writes no featured credit since 2026-12-02** (CANON-SYNC-1 puts a file
+on its head's track at the scan, so the canon's split of a compound meets
+no track and writes its members only) — "3 Access & You with Ovnimoon"
+credits no Ovnimoon, on a fresh scan as after the move; whether the tag's
+other parts should be credited is B-539, the owner's to decide.
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.
