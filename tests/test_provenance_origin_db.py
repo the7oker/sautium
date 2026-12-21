@@ -1124,6 +1124,35 @@ def test_the_elected_file_replaces_another_materials_analysis_whatever_its_quali
         assert cur.fetchone() == (other,)
 
 
+def test_the_passs_grid_replaces_a_peers_grid_of_another_model_and_no_own_one(conn, session):
+    """One grid a track (SYNC-SEAL-2, 2026-12-21), as an import keeps it: the
+    pass's grid replaces a peer's grid of another model, which nobody holds;
+    a grid of this node's own analysis in another model stays."""
+    import types
+
+    import numpy as np
+    generator = embeddings.AudioEmbeddingGenerator.__new__(embeddings.AudioEmbeddingGenerator)
+    model = types.SimpleNamespace(id=MODEL, name=rs.SEGMENT_MODEL_NAME)
+    vec = np.full((1, 512), 1 / np.sqrt(512), dtype=np.float32)
+    second, third = sync_client.model_uuid("clap-2"), sync_client.model_uuid("clap-3")
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES "
+                    "(%s, 'clap-2', 512), (%s, 'clap-3', 512)", (second, third))
+        track = _track(cur)
+        taken, mine = _source(cur, track, OTHER, imported=True), _source(cur, track, NEAR)
+        for model_id, source in ((second, taken), (third, mine)):
+            cur.execute("""INSERT INTO embeddings (track_id, model_id, vector, analysis_source_id)
+                           VALUES (%s, %s, %s::vector, %s)""",
+                        (track, model_id, "[" + ",".join(["0.03"] * 512) + "]", source))
+        own = _source(cur, track, FP)
+    assert generator._persist_analysis(session, track, model, [0], vec, vec[0], own) is True
+    session.commit()
+    with conn.cursor() as cur:
+        cur.execute("SELECT model_id::text, analysis_source_id FROM embeddings WHERE track_id = %s",
+                    (track,))
+        assert set(cur.fetchall()) == {(MODEL, own), (third, mine)}
+
+
 def test_an_owned_tracks_unlinked_grid_is_held_and_a_phantoms_is_a_gap(conn):
     with conn.cursor() as cur:
         owned, phantom = _track(cur, "owned"), _track(cur, "phantom")

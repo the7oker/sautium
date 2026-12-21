@@ -266,10 +266,11 @@ def test_a_track_with_no_lyric_set_is_a_gap_only_for_a_node_that_searches_lyrics
     """A track whose analysis is all held is no gap — until the walk pulls
     lyric vectors and it holds none; a set of its own or a sealed peer's
     closes it again."""
-    model = sync_client.model_uuid("clap")
+    model = rs.SEGMENT_MODEL_UUID
     artist = str(uuid.uuid4())
     with conn.cursor() as cur:
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (model,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (model, rs.SEGMENT_MODEL_NAME))
         cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'sung by')", (artist,))
         cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
                     (TRACK, artist))

@@ -276,8 +276,12 @@ newer methodology no newer than the release computes (2026-11-10).
 - **`model_uuid`** pins the model version so recompute-verification
   compares like with like. A segment is of one model, the release's CLAP
   (`record_sig.SEGMENT_MODEL_NAME`, `SEGMENT_MODEL_UUID`; since 2026-12-21,
-  SYNC-SEAL-2, B-467): a holder serves that model's grid of a track alone —
-  the pull, the inventory's row, the carry's offer — and the import gate
+  SYNC-SEAL-2, B-467): a holder serves and holds that model's grid of a
+  track alone — the pull, the inventory's row, the carry's offer, and what
+  its holdings, announce and planner count held (`HELD_EMBEDDING`): a grid
+  of another model is a gap, and the served grid, when it lands, replaces
+  an imported one (one grid a track; this node's own is never touched) —
+  and the import gate
   refuses a bundle of any other, remembering it by its seals (the model is
   in every one), as the lyric gate takes its one model alone. Until then a holder
   of two models' grids of a track (a peer's bundle of another model taken

@@ -115,9 +115,10 @@ def served_model(embedding: str = "e") -> str:
     """The predicate that an embedding row `embedding` (its alias) is of the
     one model a segment is of (record_sig.SEGMENT_MODEL_UUID): the grid this
     node serves of a track, one at most (embeddings is UNIQUE(track_id,
-    model_id)) — the pull, the inventory's row and the carry's offer read
-    it. A grid of another model (a peer's, taken before the gate refused
-    them) is held here and served nowhere: until 2026-12-21 a track's sealed
+    model_id)) — the pull, the inventory's row, the carry's offer and what
+    a node holds (HELD_EMBEDDING) read it. A grid of another model (a
+    peer's, taken before the gate refused them) is served nowhere and held
+    by nobody, a gap the served grid fills and replaces: until 2026-12-21 a track's sealed
     segments of every model went out as one bundle under the first one's
     fields, which every asker's gate dropped, at every sync (SYNC-SEAL-2,
     B-467)."""
@@ -138,17 +139,22 @@ def served_model(embedding: str = "e") -> str:
 # takes an unlinked analysis) — a peer's grid in its place would stay there
 # wherever enrichment.reanalyze_imported is off. A copy that is away counts:
 # away is never gone (ROOT-1), and its pass reads the file once it is back.
-# A track held only at an HQPlayer's library has no file a pass reads. Row-level, over embeddings `e` and
+# A track held only at an HQPlayer's library has no file a pass reads. A grid
+# is held only of the served model (served_model; since 2026-12-21,
+# SYNC-SEAL-2): what the holdings and the announce say a node holds is what
+# its inventory serves, and a track whose grid is of another model alone is a
+# gap — its served grid, once it lands, replaces an imported one of another
+# model (sync_client._write_bundle). Row-level, over embeddings `e` and
 # a record table `a` (audio_features, track_instruments), each LEFT JOINed to analysis_sources `s`. A
 # grid's segments are read as their bundle's counts (embedding_seals, kept by triggers on
 # embedding_segments), never segment by segment: the vectors are the database's largest heap.
-HELD_EMBEDDING = """((s.id IS NOT NULL AND NOT s.imported)
+HELD_EMBEDDING = f"""({served_model("e")} AND ((s.id IS NOT NULL AND NOT s.imported)
      OR EXISTS (SELECT 1 FROM embedding_seals z
                  WHERE z.embedding_id = e.id AND z.segments > 0
                    AND (z.unsigned = 0
                         OR (s.id IS NULL
                             AND EXISTS (SELECT 1 FROM media_files f
-                                         WHERE f.track_id = e.track_id AND f.is_analysis_source)))))"""
+                                         WHERE f.track_id = e.track_id AND f.is_analysis_source))))))"""
 HELD_RECORD = "(a.signature IS NOT NULL OR (s.id IS NOT NULL AND NOT s.imported))"
 # What an import of a record of methodology {v} never replaces: this node's
 # own record, or a sealed one of a methodology no older. So an imported

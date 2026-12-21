@@ -23,11 +23,11 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries, sync_walk  # noqa: E402
+from desktop.p2p import record_sig as rs, sync_queries, sync_walk  # noqa: E402
 
 ALBUM = str(uuid.UUID(int=500))
 OWNED, PHANTOM, OFFLIST, ANALYSED = (str(uuid.UUID(int=n)) for n in (501, 502, 503, 504))
-MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
+MODEL = rs.SEGMENT_MODEL_UUID
 
 
 @pytest.fixture
@@ -38,7 +38,8 @@ def conn(scratch_dsn):
         cur.execute("TRUNCATE tracks, albums, embedding_models, track_mbids CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key = 'discovery.phantom_layer'")
         cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'LP')", (ALBUM,))
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
         for n, tid in enumerate((OWNED, PHANTOM, OFFLIST, ANALYSED), 1):
             cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, f"t{n}"))
             if tid != OFFLIST:                                    # on the tracklist, canonized

@@ -334,6 +334,70 @@ def test_a_bundle_of_another_model_is_refused_once(conn, scratch_dsn):
     assert both.pulls == ["segments"]
 
 
+def _grids(conn, track) -> set:
+    """The track's grids: (embedding id, model, imported, segments)."""
+    with conn.cursor() as cur:
+        cur.execute("""SELECT e.id, e.model_id::text, s.imported, count(es.id)
+                         FROM embeddings e JOIN analysis_sources s ON s.id = e.analysis_source_id
+                         LEFT JOIN embedding_segments es ON es.embedding_id = e.id
+                        WHERE e.track_id = %s GROUP BY 1, 2, 3""", (track,))
+        return set(cur.fetchall())
+
+
+def _grid_of_another_model(conn, track, first_hand: bool) -> None:
+    """This node's grid of the track in another model's space alone — a
+    peer's taken before the gate refused them, or its own (a node that once
+    ran another CLAP)."""
+    with conn.cursor() as cur:
+        seal_track(cur, OTHER_AUTHOR, track, OTHER_MODEL, recording=str(uuid.uuid4()),
+                   chromaprint="AQAAother", first_hand=first_hand)
+        for table in ("audio_features", "track_instruments", "track_mbids"):
+            cur.execute(f"DELETE FROM {table} WHERE track_id = %s", (track,))
+
+
+def test_a_grid_of_another_model_is_held_by_nobody_and_the_served_one_replaces_it(conn,
+                                                                                  scratch_dsn):
+    """What a node says it holds is what its inventory serves (P2P_NETWORK §
+    the holdings filter): a grid of another model alone is no holding — not
+    in the holdings, nor the announce, nor the inventory — but a gap, and the
+    served model's grid, once it lands, replaces an imported one: one grid a
+    track. A grid of this node's own analysis is never touched: the served
+    grid lands beside it (SYNC-SEAL-2, 2026-12-21)."""
+    def holds(track) -> bool:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT {sync_queries.HOLDS_SEGMENTS.format(t='%s::uuid')}", (track,))
+            return cur.fetchone()[0]
+
+    def holdings() -> set:
+        with conn.cursor() as cur:
+            cur.execute(sync_queries._HOLDINGS_TRACKS_SQL)
+            return {r[0] for r in cur.fetchall()}
+
+    taken, own = str(uuid.uuid4()), str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'taken'), (%s, 'own')", (taken, own))
+    peers = {track: _Peer(conn, track, AUTHOR) for track in (taken, own)}
+    _grid_of_another_model(conn, taken, first_hand=False)
+    _grid_of_another_model(conn, own, first_hand=True)
+    (own_grid,) = _grids(conn, own)
+    for track in (taken, own):
+        assert not holds(track)
+        assert track not in holdings()
+        assert sync_queries.get_inventory(conn, [track])["embeddings"] == []
+
+    for track, peer in peers.items():
+        _walk(peer, scratch_dsn, track)
+        assert peer.pulls == ["segments", "audio-features", "instruments"]
+        assert holds(track) and track in holdings()
+    assert {g[1:] for g in _grids(conn, taken)} == {(MODEL, True, 3)}
+    assert {g[1:] for g in _grids(conn, own)} == {(MODEL, True, 3), own_grid[1:]}
+    assert own_grid in _grids(conn, own)
+    for track, peer in peers.items():
+        peer.pulls.clear()
+        _walk(peer, scratch_dsn, track)
+        assert peer.pulls == [] and _refusals(conn) == []
+
+
 # -- lyric vector sets (LYRIC-SEALS-1, B-463) ---------------------------------
 
 @pytest.fixture

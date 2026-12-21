@@ -853,9 +853,9 @@ order. One statement trigger per kind of write on
 by the statement's own deltas, so no writer carries code for it — the
 analysis pass, an import, the notary, the seal guard's shed, a merge, a
 cascade. The rules stay in Python and read the counts instead of the
-segments: what a node holds (`sync_queries.HELD_EMBEDDING`, and through
-it the announce tail, the holdings filter, the gap sets and the
-importers), what the carry offers (`_FIRST_HAND_SEALED`) and what the
+segments: what a node holds (`sync_queries.HELD_EMBEDDING`, of the served
+model alone since 2026-12-21, and through it the announce tail, the
+holdings filter, the gap sets and the importers), what the carry offers (`_FIRST_HAND_SEALED`) and what the
 notary owes (`sign_audio._pending_tracks`). The rows are keyed by the
 bundle and never by its track, so a merge or a rename that re-points
 `embeddings.track_id` leaves them as they are. Counts move only by

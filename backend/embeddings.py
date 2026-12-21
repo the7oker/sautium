@@ -448,6 +448,14 @@ class AudioEmbeddingGenerator:
         """), {"tid": str(track_id), "mid": str(model.id),
                "vec": str(mean), "sid": analysis_source_id,
                "ver": EMBEDDING_ANALYSIS_VERSION}).scalar()
+        # One grid a track, as an import keeps it (sync_client._write_bundle):
+        # a peer's grid of another model, held by nobody
+        # (sync_queries.HELD_EMBEDDING), goes as this node's own lands
+        db.execute(sa_text("""
+            DELETE FROM embeddings e USING analysis_sources s
+             WHERE e.track_id = :tid AND e.model_id <> :mid
+               AND s.id = e.analysis_source_id AND s.imported
+        """), {"tid": str(track_id), "mid": str(model.id)})
         db.execute(sa_text(
             "DELETE FROM embedding_segments WHERE embedding_id = :eid"),
             {"eid": eid})
