@@ -200,15 +200,26 @@ class P2PManager:
         self._mapping_changed(ext)
         self._dht_service.reannounce_now()
 
+    def _seen_elsewhere(self) -> None:
+        """The DHT's peers see this machine at another internet address (the
+        ISP's change): the verdict is asked again, its local tell comparing
+        it with the router's (backend/main._seen_elsewhere, the Docker
+        node's)."""
+        if self._chat_client:
+            self._chat_client.recheck_reachability()
+
     async def _lan_moved(self, old: Optional[str], new: Optional[str]) -> None:
         """The address this machine's default route leaves from moved
         (desktop/p2p/lan_address.AddressWatch): the LAN beacon goes out from
-        the new one now; the router's mapping follows in its keeper, which
-        then re-announces and asks the verdict (_mapping_followed) — with no
-        keeper running (no miniupnpc, no listener), both are asked here.
+        the new one now; the router's mapping follows in its keeper —
+        running, or about to (start) — which then re-announces and asks the
+        verdict (_mapping_followed); with no keeper (no miniupnpc, no
+        listener), both are asked here.
         No default route is nowhere to set anything up: the next route is a
-        move again (backend/main._lan_moved, the Docker node's)."""
+        move again, for the keeper too (UPnPService.route_lost;
+        backend/main._lan_moved, the Docker node's)."""
         if new is None:
+            self._upnp.route_lost()
             return
         self._lan_discovery.beacon_now()
         if self._upnp.address_moved():
@@ -305,6 +316,7 @@ class P2PManager:
         )
         if self._load_meter is not None:
             self._dht_service.set_pace_provider(self._load_meter.announce_pace)
+        self._dht_service.set_seen_elsewhere_listener(self._seen_elsewhere)
         docker_ports = p2p_cfg.get("docker_ports", [])
         invite_code = account_info.get("invite_code", "") if account_info else ""
         self._lan_discovery = LANDiscovery(
@@ -518,12 +530,16 @@ class P2PManager:
             # The router's mapping, the beacon, the DHT and the verdict follow
             # this machine's LAN address as it moves. Heard from before the
             # first mapping: a move while it is made is the keeper's first
-            # round's to follow (UPnPService.address_moved)
+            # round's to follow and tell, never this runtime's as well
+            # (UPnPService.will_keep, address_moved)
+            keeps = self._upnp.is_available and not self._no_listener
+            if keeps:
+                self._upnp.will_keep()
             self._address_watch_task = asyncio.create_task(AddressWatch(self._lan_moved).run())
             self._address_watch_task.add_done_callback(_said_if_failed("the LAN address's watch"))
 
             # Try UPnP port mapping (best-effort) — of a port something holds
-            if self._upnp.is_available and not self._no_listener:
+            if keeps:
                 _progress("Trying UPnP port mapping...")
                 ext_ip = await asyncio.get_event_loop().run_in_executor(
                     None, self._upnp.open_ports

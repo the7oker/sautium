@@ -3994,7 +3994,7 @@ it for 45 minutes more.
 - **A mapping names the address toward the router, read at each request**
   (`upnp_service.lan_address`), not miniupnpc's `lanaddr` of discovery
   (which stands in only where the control URL names the router by a host
-  name).
+  name that does not resolve; until 2026-12-21 no name was resolved).
   Where the default route leads to the router, that is the default route's
   interface address.
 - **The node hears the default route's source move** (`lan_address.AddressWatch`).
@@ -4019,6 +4019,33 @@ it for 45 minutes more.
   with the cable's MAC, and NetworkManager dropped the Wi-Fi's address. The
   setup now offers `/etc/sysctl.d/90-sautium-arp.conf` where two links share
   a network.
+
+### The command line never maps for good; one move is told once (2026-12-21)
+
+NET-ADDR-2 (B-474, B-475, B-476), the follow-up to NET-ADDR-1.
+
+- **`portmap map` asks for the node's lease and never for a mapping for
+  good** (`--lease` is gone). `--keep` runs the node's own keeper, which
+  follows the host's address as it moves. A permanent mapping outlives the
+  command, and after a move it leads to whichever device gets the address
+  next. Before, the command asked for a permanent mapping by default and
+  `--keep` re-asserted it at the address of its start. A bridge-networked
+  node's mapping now lives only while `--keep` runs.
+- **One move, one telling.** The keeper tells a round only where the node
+  stands somewhere new (the default route's source, the address its
+  mappings name, the router, each as the round read it). A runtime says its
+  keeper as it opens, so a move during the open is never told by both. A
+  route back after none is told once, even at the same address, and a round
+  with no route tells no move.
+- **A control URL's host name is resolved** (AF_INET, once per discovery,
+  as miniupnpc does for every request). That revises NET-ADDR-1's "never
+  resolved": with no name resolved, an unheard move was renewed at the
+  address of before on a router that maps any client.
+- **A renewal reads the router's external address again,** and the DHT's
+  peers seeing another address asks the verdict too. A stale one beside the
+  DHT-observed one made the verdict's local tell say "cgnat" for 6 hours. The
+  two reads of an ISP's change come minutes apart; a mismatch with the other
+  side's address of before is that lag, never "cgnat".
 
 ### A Play from Listening history goes on with that session (2026-12-20)
 

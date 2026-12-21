@@ -181,6 +181,16 @@ launcher node does, and sees its own addresses (no `SAUTIUM_HOST_IPS`
 literal to rot). Behind a trusted front the peer surface binds loopback
 (`SAUTIUM_HOST_NETWORK`).
 
+**A bridge-networked node's peer port is mapped from its host.** On the
+Docker Desktop files, SSDP does not cross the bridge, so the node maps
+nothing itself. `python -m desktop.portmap map 8801 --keep`, run on the
+host, holds the mapping. Since 2026-12-21 (NET-ADDR-2, B-475) it runs the
+node's own keeper in the foreground: the node's 10-minute lease, never a
+mapping for good, renewed, and followed as the host's LAN address moves.
+**The mapping lives only while that command runs**, and lapses within 10
+minutes of its end. Without `--keep`, it lapses 10 minutes after it is
+made (P2P_NETWORK § the mapping follows the LAN address).
+
 ### The host agent
 
 **The host agent** (Linux, since 2026-11-15; `scripts/host_agent.py`,

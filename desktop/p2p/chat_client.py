@@ -126,6 +126,12 @@ def upnp_heuristic(upnp, dht):
             wan = None
     observed = getattr(dht, "observed_external_ip", None) if dht else None
     if wan and observed and wan != observed:
+        # The ISP's change, read minutes apart: the router's renewal and the
+        # DHT's voters each see it in their own time. A mismatch with the
+        # other side's address of before is that lag, not a NAT above
+        if observed == getattr(upnp, "external_ip_before", None) or \
+                wan == getattr(dht, "observed_before", None):
+            return None
         return ("cgnat", f"router WAN {wan} != observed {observed}")
     return None
 

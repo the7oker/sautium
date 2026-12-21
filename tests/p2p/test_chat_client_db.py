@@ -557,7 +557,7 @@ def test_a_mapping_of_the_peer_port_asks_the_verdict_again(monkeypatch):
     monkeypatch.setattr(p2p_chat, "_client", SimpleNamespace(recheck_reachability=lambda: rechecks.append(1)))
     monkeypatch.setattr(main, "_dht_service", SimpleNamespace(set_announce_port=ports.append))
     ready = asyncio.Event
-    upnp = SimpleNamespace(is_available=True, open_ports=lambda: "198.51.100.1",
+    upnp = SimpleNamespace(is_available=True, will_keep=lambda: None, open_ports=lambda: "198.51.100.1",
                            get_external_port=lambda p: 28801)
 
     async def keep(port, on_external, on_followed):
@@ -583,7 +583,7 @@ def test_a_lost_mapping_announces_the_local_port_and_asks_the_verdict_again(monk
     rechecks, ports = [], []
     monkeypatch.setattr(p2p_chat, "_client", SimpleNamespace(recheck_reachability=lambda: rechecks.append(1)))
     monkeypatch.setattr(main, "_dht_service", SimpleNamespace(set_announce_port=ports.append))
-    upnp = SimpleNamespace(is_available=True, open_ports=lambda: "198.51.100.1",
+    upnp = SimpleNamespace(is_available=True, will_keep=lambda: None, open_ports=lambda: "198.51.100.1",
                            get_external_port=lambda p: 8802)
 
     async def keep(port, on_external, on_followed):
