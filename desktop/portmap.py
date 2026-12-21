@@ -151,11 +151,11 @@ def cmd_map(args) -> None:
                   f'name="Sautium P2P (TCP {port})" dir=in action=allow '
                   f"protocol=TCP localport={port} profile=any")
     if not args.keep:
-        print(f"lease: {LEASE_DURATION}s - it lapses then. Re-run this command before it does, "
-              f"or use --keep to hold it open and follow this machine's address as it moves.")
+        print(f"lease: {LEASE_DURATION}s, then it lapses. Run this again before then, "
+              f"or use --keep to hold it open and follow this machine's address.")
         return
-    print(f"lease: {LEASE_DURATION}s, renewed every {int(LEASE_DURATION * RENEW_RATIO)}s and moved with "
-          f"this machine's address as it moves (Ctrl-C to stop)")
+    print(f"lease: {LEASE_DURATION}s, renewed every {int(LEASE_DURATION * RENEW_RATIO)}s and moved when "
+          f"this machine's address changes (Ctrl-C to stop)")
     try:
         asyncio.run(_keep(u, port, external, proto, args.name))
     except KeyboardInterrupt:
@@ -222,7 +222,7 @@ def main(argv=None) -> None:
     m.add_argument("--name", default="", help="description shown on the router")
     how.add_argument("--keep", action="store_true",
                      help="stay running: renew the lease and follow this "
-                          "machine's address as it moves")
+                          "machine's address when it changes")
     m.set_defaults(func=cmd_map)
 
     un = sub.add_parser("unmap", help="remove a mapping")

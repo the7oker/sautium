@@ -158,6 +158,7 @@ def test_the_router_is_asked_for_the_nodes_lease_and_never_for_good(monkeypatch,
     portmap.main(["map", str(port)])
     server.shutdown()
     assert leases == [portmap.LEASE_DURATION] == [600]
-    assert "lease: 600s - it lapses then." in capsys.readouterr().out
+    assert "lease: 600s, then it lapses. Run this again before then, or use --keep to hold it open and follow " \
+        "this machine's address." in capsys.readouterr().out
     with pytest.raises(SystemExit):
         portmap.main(["map", str(port), "--lease", "0"])                # no permanent mapping to ask for
