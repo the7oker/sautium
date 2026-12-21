@@ -3392,13 +3392,13 @@ def phantom_availability(album_id: str) -> dict:
     # Nothing on the album streams here: said before Play, with the reason of
     # its first track — `heard` only when every track's listen is spent, else
     # the first other reason (the header says "Heard in full" of them all)
-    ordered = [reasons[t] for t in dict.fromkeys(q.track_id for q in queries if q.track_id)]
-    verdict = next((r for r in ordered if r != "heard"), "heard")
+    verdict = None
+    if all_ids and unavailable == all_ids:
+        ordered = [reasons[t] for t in dict.fromkeys(q.track_id for q in queries if q.track_id)]
+        verdict = {"reason": next((r for r in ordered if r != "heard"), "heard")}
 
     return {"unavailable": [{"track_id": t, "reason": reasons[t]} for t in unavailable],
-            "quality": quality, "durations": durations,
-            "not_streamable": ({"reason": verdict}
-                               if all_ids and unavailable == all_ids else None)}
+            "quality": quality, "durations": durations, "not_streamable": verdict}
 
 
 class PlayPhantomAlbumRequest(BaseModel):
