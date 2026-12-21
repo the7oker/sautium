@@ -30,8 +30,9 @@ from pathlib import Path
 
 import pytest
 
-from desktop import db_init, downloads, utils
+from desktop import db_init, downloads, utils, vc_runtime
 from desktop.downloads import Artifact
+from tests import vc_redist_fakes
 
 
 def tar_xz(path: Path, files: dict) -> Path:
@@ -338,10 +339,12 @@ def test_a_server_windows_has_not_ended_or_pg_ctl_that_does_not_run_is_said(tmp_
 
 
 def test_windows_takes_its_zip_by_its_parts_with_pgvector_in_the_new_tree(node, tmp_path, monkeypatch):
-    """Windows' tree is EDB's zip but pgAdmin and the rest; pgvector is not in
-    it, so it is put into the new tree before the swap (a node never runs a
-    tree without it), and the record keys both."""
+    """Windows' tree is EDB's zip but pgAdmin and the rest; pgvector and
+    Microsoft's C++ runtime are not in it, so both are put into the new tree
+    before the swap (a node never runs a tree without them), and the record
+    keys the zip and pgvector."""
     monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    vc_redist_fakes.pin(monkeypatch, tmp_path)
     assert db_init.pg_artifact() == "postgresql"
     edb = tmp_path / "edb.zip"
     with zipfile.ZipFile(edb, "w") as zf:
@@ -360,16 +363,24 @@ def test_windows_takes_its_zip_by_its_parts_with_pgvector_in_the_new_tree(node, 
     old_tree(node.root)
     (node.root / "pgsql" / "lib").mkdir()
     (node.root / "pgsql" / "lib" / "vector.dll").write_bytes(b"MZ")
+    swapped_in = []
+    swap = db_init._swap
+    monkeypatch.setattr(db_init, "_swap", lambda pgsql, staging, retired: (
+        swapped_in.append(sorted(p.name for p in (staging / "pgsql" / "bin").iterdir())),
+        swap(pgsql, staging, retired))[1])
 
     assert db_init.ensure_postgres() is None
+    assert swapped_in == [["msvcp140.dll", "pg_ctl.exe", "vcruntime140.dll", "vcruntime140_1.dll"]]
     pgsql = node.root / "pgsql"
     assert sorted(p.relative_to(pgsql).as_posix() for p in pgsql.rglob("*") if p.is_file()) == [
-        "ARTIFACT", "bin/pg_ctl.exe", "lib/libpq.dll", "lib/vector.dll", "share/extension/plpgsql.control",
-        "share/extension/vector.control"]
+        "ARTIFACT", "bin/msvcp140.dll", "bin/pg_ctl.exe", "bin/vcruntime140.dll", "bin/vcruntime140_1.dll",
+        "lib/libpq.dll", "lib/vector.dll", "share/extension/plpgsql.control", "share/extension/vector.control"]
     assert (pgsql / "ARTIFACT").read_text() == (f"pgvector {vector_pin.sha256}\n"
                                                 f"postgresql {edb_pin.sha256}\n")
-    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql", "vc-redist"]
+    assert (pgsql / "bin" / "msvcp140.dll").read_bytes() == vc_redist_fakes.dlls()["msvcp140.dll"]
     monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("fetched again"))
+    monkeypatch.setattr(vc_runtime, "fetch", lambda *a, **k: pytest.fail("fetched again"))
     assert db_init.ensure_postgres() is None and db_init.ensure_pgvector_windows() is None
 
 
@@ -378,6 +389,7 @@ def test_windows_pgvector_that_does_not_download_keeps_the_staged_server_tree(no
     next start puts pgvector into the staged tree, EDB's zip not fetched
     again."""
     monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    vc_redist_fakes.pin(monkeypatch, tmp_path)
     edb = tmp_path / "edb.zip"
     with zipfile.ZipFile(edb, "w") as zf:
         zf.writestr("pgsql/bin/pg_ctl.exe", b"pg_ctl (PostgreSQL) 18.7\n")
@@ -436,6 +448,102 @@ def test_windows_takes_pgvectors_new_pin_into_the_tree_it_runs(node, tmp_path, m
     monkeypatch.setitem(downloads.ARTIFACTS, "pgvector", Artifact((tmp_path / "gone.zip").as_uri(), "1" * 64))
     assert db_init.ensure_pgvector_windows().startswith("pgvector, the database's search extension, did not "
                                                          "download (")
+
+
+def test_windows_gives_the_tree_in_place_microsofts_runtime_at_every_start(node, tmp_path, monkeypatch):
+    """A node a release before WIN-VCRT-1 installed has the pin's tree and
+    no runtime in it: the next start places it, EDB's zip not fetched
+    again; a DLL removed since is put back from the copy kept beside the
+    tree."""
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    vc_redist_fakes.pin(monkeypatch, tmp_path)
+    pgsql = node.root / "pgsql"
+    (pgsql / "bin").mkdir(parents=True)
+    (pgsql / "bin" / "initdb.exe").write_bytes(b"MZ")
+    (pgsql / "ARTIFACT").write_text(f"postgresql {downloads.ARTIFACTS['postgresql'].sha256}\n")
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("PostgreSQL fetched again"))
+
+    said = []
+    assert db_init.ensure_postgres(said.append) is None
+    assert said == [vc_runtime.DOWNLOADING]
+    assert sorted(p.name for p in (pgsql / "bin").iterdir()) == [
+        "initdb.exe", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+
+    (pgsql / "bin" / "vcruntime140_1.dll").unlink()
+    monkeypatch.setattr(vc_runtime, "fetch", lambda *a, **k: pytest.fail("the package fetched again"))
+    assert db_init.ensure_postgres(said.append) is None
+    assert said == [vc_runtime.DOWNLOADING]
+    assert (pgsql / "bin" / "vcruntime140_1.dll").read_bytes() == vc_redist_fakes.dlls()["vcruntime140_1.dll"]
+
+
+def test_windows_without_the_runtime_and_no_way_to_have_it_starts_only_on_the_machines_own(
+        node, tmp_path, monkeypatch, caplog):
+    """A node a release before WIN-VCRT-1 installed, offline at its next
+    start: no runtime beside its tree. On a Windows with Microsoft's
+    redistributable its server loads that, so it starts, said; on one
+    without, the loader ends it with DLL_NOT_FOUND and the start stops with
+    the download's line. A tree that holds the DLLs runs on them."""
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    vc_redist_fakes.unreachable(monkeypatch, tmp_path)
+    pgsql = node.root / "pgsql"
+    (pgsql / "bin").mkdir(parents=True)
+    (pgsql / "bin" / "postgres.exe").write_bytes(b"MZ")
+    (pgsql / "ARTIFACT").write_text(f"postgresql {downloads.ARTIFACTS['postgresql'].sha256}\n")
+    ran = []
+    status = {"postgres.exe": db_init.DLL_NOT_FOUND}
+    monkeypatch.setattr(db_init, "_run_pg_cmd", lambda cmd, env=None, timeout=60: (
+        ran.append(cmd), types.SimpleNamespace(returncode=status[Path(cmd[0]).name], stdout="", stderr=""))[1])
+
+    said = db_init.ensure_postgres()
+    assert said.startswith("PostgreSQL, the database, did not download (Microsoft's C++ runtime: ")
+    assert said.endswith("). Sautium cannot start without it: check the internet connection, then start "
+                         "Sautium again.")
+    assert ran == [[str(pgsql / "bin" / "postgres.exe"), "--version"]]
+
+    status["postgres.exe"] = 0
+    assert db_init.ensure_postgres() is None
+    assert "this start runs on the machine's own" in caplog.text
+
+    status["postgres.exe"] = db_init.DLL_NOT_FOUND
+    for name in vc_runtime.POSTGRESQL:
+        (pgsql / "bin" / name).write_bytes(b"MZ an earlier pin's")
+    assert db_init.ensure_postgres() is None
+
+
+def test_windows_keeps_a_new_tree_whose_runtime_cannot_be_had_out_of_the_node(node, tmp_path, monkeypatch):
+    """A new tree without the runtime is not swapped in, even where its
+    server would load the machine's own (a staged tree is never judged by
+    its programs: PATH names the tree in place, whose copies the loader
+    would find); the node starts on its tree, which loads the machine's."""
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    edb = tmp_path / "edb.zip"
+    with zipfile.ZipFile(edb, "w") as zf:
+        zf.writestr("pgsql/bin/pg_ctl.exe", b"pg_ctl (PostgreSQL) 18.7\n")
+        zf.writestr("pgsql/bin/postgres.exe", b"postgres (PostgreSQL) 18.7\n")
+        zf.writestr("pgsql/lib/libpq.dll", b"MZ")
+    edb_pin = pinned(monkeypatch, "postgresql", edb)
+    vector = tmp_path / "pgvector.zip"
+    with zipfile.ZipFile(vector, "w") as zf:
+        zf.writestr("pgvector/lib/vector.dll", b"MZ")
+        zf.writestr("pgvector/share/extension/vector.control", b"default_version = '0.8.1'")
+    pinned(monkeypatch, "pgvector", vector)
+    vc_redist_fakes.unreachable(monkeypatch, tmp_path)
+    old_tree(node.root)
+    (node.root / "pgsql" / "bin" / "pg_ctl.exe").write_text("pg_ctl (PostgreSQL) 18.4\n")
+    (node.root / "pgsql" / "bin" / "postgres.exe").write_text("postgres (PostgreSQL) 18.4\n")
+
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "bin" / "pg_ctl.exe").read_text() == "pg_ctl (PostgreSQL) 18.4\n"
+    assert node.pg_ctl.calls == []
+    staged = node.root / "pgsql.new" / "pgsql"
+    assert (staged / "ARTIFACT").read_text() == (f"pgvector {downloads.ARTIFACTS['pgvector'].sha256}\n"
+                                                 f"postgresql {edb_pin.sha256}\n")
+    assert not (staged / "bin" / "msvcp140.dll").exists()
+
+    vc_redist_fakes.pin(monkeypatch, tmp_path)
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "bin" / "pg_ctl.exe").read_text() == "pg_ctl (PostgreSQL) 18.7\n"
+    assert (node.root / "pgsql" / "bin" / "msvcp140.dll").read_bytes() == vc_redist_fakes.dlls()["msvcp140.dll"]
 
 
 def test_the_pins_are_this_releases_major():
@@ -605,6 +713,18 @@ def test_an_initdb_that_fails_or_does_not_end_leaves_no_data_folder_and_the_next
     assert db_init.initialize_cluster("pw") is None
     assert (cluster.data / "global" / "pg_control").exists()
     assert sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
+
+
+def test_an_initdb_windows_could_not_load_says_so(cluster, monkeypatch):
+    """A DLL initdb imports is missing: the loader ends it with
+    STATUS_DLL_NOT_FOUND before it writes a word (no dialog under the
+    launcher's error mode), and the line names that, not "Unknown error"."""
+    monkeypatch.setattr(db_init, "_run_pg_cmd",
+                        lambda cmd, env=None, timeout=60: types.SimpleNamespace(returncode=0xC0000135, stdout="",
+                                                                                stderr=""))
+    assert db_init.initialize_cluster("pw") == ("The database could not be created (initdb): a library it needs "
+                                                "was not found (0xC0000135)")
+    assert not cluster.data.exists()
 
 
 def test_an_existing_cluster_gets_pgvectors_settings_once(tmp_path, monkeypatch):

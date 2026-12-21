@@ -1587,6 +1587,33 @@ The short version of the hard-learned lessons:
   Dock tile of its own).
 - **Testing beside the checkout**: `scripts/test-node.ps1 run` points
   LOCALAPPDATA and APPDATA at a sandbox with shifted ports.
+- **Microsoft's C++ runtime travels with no package: each node fetches it**
+  (2026-12-21, WIN-VCRT-1). On a clean Windows 11 (Windows Sandbox) the
+  wizard's initdb stopped on "VCRUNTIME140.dll was not found", then
+  msvcp140 and vcruntime140_1, each its own system dialog: since 2026-03-01
+  every launcher's PostgreSQL had run on a redistributable some other
+  program had installed system-wide. Read off the PE import tables: EDB's
+  zip carries none of the runtime beside its programs (initdb and postgres
+  load ICU, which imports msvcp140); the two interpreters carry vcruntime140
+  and vcruntime140_1 but not msvcp140, which libtorrent (the launcher's),
+  torch, mojimoji and four more of the backend's wheels import. Running
+  `vc_redist.x64.exe` elevates, and Microsoft's terms forbid carrying the
+  DLLs, so `desktop/vc_runtime.py` downloads the pinned redistributable
+  from Microsoft, reads the x64 runtime's cabinet out of its WiX Burn
+  container with zlib (MSZIP; the payload's id differs between versions, so
+  the manifest names it) and places the DLLs app-locally on every Windows
+  node, whatever the machine holds: into a new PostgreSQL tree before it
+  runs (one without them is never swapped in) and into `pgsql/bin` at every
+  start (a tree in place that cannot have them runs on the machine's own
+  while its server loads that, said; otherwise the start stops with the
+  download's line), beside `python312/` and the installer's runtime
+  (without them the backend and the DHT start, said in the log). The
+  lists of DLLs are one reading of the import tables: a moved pin or lock
+  is read again (`docs/RELEASING.md` § The package locks).
+  The launcher sets `SEM_FAILCRITICALERRORS` before its first child
+  (`utils.fail_critical_errors`), inherited by every program it starts: a
+  DLL the loader cannot find ends the program with 0xC0000135, which
+  initdb's line names, instead of a dialog it waits behind.
 
 ### CLI agent sign-in without a console (2026-09-09)
 

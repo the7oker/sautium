@@ -109,6 +109,27 @@ def claim_windows_app_identity() -> None:
     _app_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX)
 
 
+# SetErrorMode's flag: the system shows no dialog of its own for a critical
+# error and hands the error to the process
+SEM_FAILCRITICALERRORS = 0x0001
+
+
+def fail_critical_errors() -> None:
+    """Windows only, before the first child. A program this process starts
+    that cannot load a DLL it imports ends at once with its status
+    (0xC0000135) instead of waiting behind the system's "System Error"
+    dialog for a person to press OK, which is how initdb waited on a clean
+    Windows (WIN-VCRT-1). Every child inherits the error mode (subprocess
+    never asks CREATE_DEFAULT_ERROR_MODE): PostgreSQL's programs, the
+    backend and the tools it starts. What SetErrorMode's documentation
+    advises every application to do at its start."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetErrorMode(kernel32.GetErrorMode() | SEM_FAILCRITICALERRORS)
+
+
 def get_node_executable() -> Optional[Path]:
     """Find a usable Node binary: bundled → PATH."""
     bundled = get_bundled_node_dir()

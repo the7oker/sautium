@@ -25,6 +25,7 @@ from typing import Optional, Callable
 import psutil
 import psycopg2
 
+from desktop import vc_runtime
 from desktop.node_stop import STOP_CEILING_S
 
 logger = logging.getLogger(__name__)
@@ -272,15 +273,23 @@ class ServiceManager:
         return get_backend_python()
 
     def _ensure_backend_python(self, progress_cb: Optional[Callable] = None) -> bool:
-        """Ensure embedded Python 3.12 is available (Windows only)."""
+        """Ensure embedded Python 3.12 is available (Windows only), with the
+        Microsoft C++ runtime its packages import beside it (vc_runtime:
+        python.org's zip carries vcruntime140 alone). Without the runtime
+        the backend still starts, said in the log: what imports it (the
+        model stack's check, Japanese romanisation) fails on its own path,
+        and the next start places it."""
         if sys.platform != "win32":
             return True
 
-        from desktop.python_env import is_python_ready, download_embedded_python
-        if is_python_ready():
-            return True
-
-        return download_embedded_python(progress_cb)
+        from desktop.python_env import download_embedded_python, get_python_dir, is_python_ready
+        if not (is_python_ready() or download_embedded_python(progress_cb)):
+            return False
+        try:
+            vc_runtime.place(get_python_dir(), vc_runtime.INTERPRETER, progress_cb)
+        except (vc_runtime.Unavailable, OSError) as e:
+            logger.error("The backend's C++ runtime is not in %s: %s", get_python_dir(), e)
+        return True
 
     def _ensure_backend_deps(self, progress_cb: Optional[Callable] = None) -> Optional[str]:
         """The backend runtime's packages — the core partition of this
