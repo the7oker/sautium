@@ -481,8 +481,10 @@ class _ArtistReading:
     def registers(self, run: str, gids: list) -> bool:
         """Whether MusicBrainz registers `run` whole, as registered_whole
         found it under `gids`: on a node fed by slices as MusicBrainz's
-        answers bear it out (confirm.part_premise, as _cut confirms a run).
-        _Wait while an answer is not here."""
+        answers bear it out (confirm.part_premise, as _cut confirms a run of
+        parts — by its name alone, its joining word in any spelling, a
+        segment whole too, where _cut's phantom_premise would take more
+        spellings). _Wait while an answer is not here."""
         from canon import confirm
         return not self.checked or bool(self._confirm(run, {"": (run, gids)}, confirm.part_premise))
 
@@ -1354,7 +1356,9 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     registers whole — inside it ("Levan" of "Michael & Levan & Stiven
     Rivic", "Like Mike" of "Dimitri Vegas & Like Mike, Diplo & Fatboy Slim
     feat. …", "The Hurricanes" of "Johnny And The Hurricanes") or across
-    its edge ("Eli, Sean Doron" of "Jos & Eli, Sean Doron & Jenia"). A row
+    its edge ("Eli, Sean Doron" of "Jos & Eli, Sean Doron & Jenia"), unless
+    MusicBrainz registers the straddling span whole too (two of its names
+    that disagree on the cut are no evidence against either). A row
     goes where every span any tag of its track spells it as is contradicted
     so and MusicBrainz's credit of no slot on the track names it (the mint's
     key, discography.held_slot_keys). A row no tag spells stays ("Wisdome"
@@ -1417,11 +1421,17 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
                 break
             named |= {fid for fid, _name in key["featured"]}
         else:
-            try:
+            # every answer the track lacks asked at once; it keeps its rows
+            # while one is not here
+            held: Dict[str, Optional[bool]] = {}
+            for p, gids in sorted({(p, tuple(g)) for a in crossed.keys() - named for c in crossed[a] for p, g in c}):
+                try:
+                    held[p] = read.registers(p, list(gids))
+                except _Wait:
+                    held[p] = None
+            if None not in held.values():
                 gone += [(t, a) for a in sorted(crossed.keys() - named)
-                         if all(any(read.registers(p, gids) for p, gids in c) for c in crossed[a])]
-            except _Wait:
-                continue
+                         if all(any(held[p] for p, _g in c) for c in crossed[a])]
     if gone:
         db.execute(text("""
             DELETE FROM track_artists ta
@@ -1447,17 +1457,18 @@ def _segments(name: str) -> List[str]:
     return safe[2] if safe else [cleaned]
 
 
-def _places(segment: str, registered: dict) -> Tuple[Dict[str, set], list]:
+def _places(segment: str, registered: dict) -> Tuple[Dict[str, set], list, set]:
     """A segment's spans — each run i..j-1 of the pieces its separators cut
     it into (canon.content._cut), one piece and the whole too — by the rows
     they spell, keyed as the reading keys a part as written (artist_uuid,
-    its joining word in any spelling): {row id: {(i, j)}}; and the parts of
+    its joining word in any spelling): {row id: {(i, j)}}; the parts of
     today's cut MusicBrainz registers whole, [((i, j), part, gids)]: the
-    segment itself, else the runs compound_parts takes (`registered`,
-    registered_whole's answer for both)."""
+    segment itself, else the runs compound_parts takes; and every run
+    MusicBrainz registers whole, {(i, j)} (`registered`, registered_whole's
+    answer for the segment and its runs)."""
     from canon.content import _cut, compound_parts_at
     from desktop.p2p.mb_slice_queries import joiner_spellings
-    pieces, _runs = _cut(segment)
+    pieces, runs = _cut(segment)
     spans: Dict[str, set] = defaultdict(set)
     for i in range(len(pieces)):
         for j in range(i + 1, len(pieces) + 1):
@@ -1466,18 +1477,22 @@ def _places(segment: str, registered: dict) -> Tuple[Dict[str, set], list]:
     whole = registered.get(segment)
     parts = ([((0, len(pieces)), segment, whole)] if whole
              else [p for p in compound_parts_at(segment, registered) if p[2]])
-    return spans, parts
+    return spans, parts, {at for at, run in runs.items() if run in registered}
 
 
 def _crossed(rows: set, places: list) -> Dict[str, list]:
     """Of a track's featured `rows`, those its tags spell (`places`, _places
     of each of their segments) only as spans that each overlap a part
-    MusicBrainz registers whole without containing it: {row: per span, the
-    [(part, gids)] it so overlaps}."""
+    MusicBrainz registers whole without containing it — inside the part, or
+    across its edge where MusicBrainz does not register the span whole too
+    (two of its names that disagree on the cut are no evidence against
+    either): {row: per span, the [(part, gids)] it so overlaps}."""
     out: Dict[str, list] = defaultdict(list)
-    for spans, parts in places:
+    for spans, parts, held in places:
         for row in rows & spans.keys():
-            out[row] += [[(p, gids) for (k, l), p, gids in parts if max(i, k) < min(j, l) and not (i <= k and l <= j)]
+            out[row] += [[(p, gids) for (k, l), p, gids in parts
+                          if max(i, k) < min(j, l) and not (i <= k and l <= j)
+                          and (k <= i and j <= l or (i, j) not in held)]
                          for i, j in spans[row]]
     return {row: crossed for row, crossed in out.items() if all(crossed)}
 

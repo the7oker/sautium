@@ -1151,9 +1151,10 @@ def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
 # "Michael" to "Michael & Levan", and the credits read "Michael & Levan ;
 # Levan [featured] ; Stiven Rivic [featured]": the move rewrote the primary
 # alone, and the old track's other rows — written by a cut before today's
-# reading — came along with its rename. A track's featured row stays where
-# today's reading of one of its files names that artist besides the head, or
-# MusicBrainz's credit of a slot on it does; the tag writes none (since
+# reading — came along with its rename. A track's featured row goes where
+# today's reading of its files contradicts it on MusicBrainz's evidence and
+# MusicBrainz's credit of no slot on it names it (CANON-WITH-4, below: until
+# then every row no reading named went); the tag writes none (since
 # 2026-12-02, B-539), so none is added.
 
 def _credits(cur, title: str) -> tuple:
@@ -1189,12 +1190,12 @@ def _feature(cur, track: str, *names) -> None:
     ("Jos & Eli, Sean Doron & Jenia", ("Jos", "Eli", "Sean Doron", "Jenia"), "Jos & Eli",
      ("Eli, Sean Doron", "Jenia"), ["Jenia"]),
 ))
-def test_a_moved_file_s_track_keeps_the_featured_credits_its_reading_names(node, tag, names, run, old, kept):
+def test_a_moved_file_s_track_loses_the_featured_credits_its_reading_contradicts(node, tag, names, run, old, kept):
     """A file read by its first word while MusicBrainz registered no run of
     its tag, with the credits an older cut wrote: once MusicBrainz registers
     the run, compound_case_v1 moves the file to the run's track, and that
-    track keeps the featured credits today's reading names and no other.
-    Red before: the rename brought every old row along."""
+    track loses the featured credits the tag spells inside the run or across
+    its edge. Red before: the rename brought every old row along."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1267,12 +1268,12 @@ def test_a_tag_s_other_parts_are_no_featured_credit(node):
         assert _credits(cur, "Song") == _credits(cur, "Other Song") == (["3 Access & You"], [])
 
 
-def test_a_copy_the_step_asks_and_does_not_move_keeps_the_featured_credits_its_reading_names(node):
+def test_a_copy_the_step_asks_and_does_not_move_loses_the_featured_credits_its_reading_contradicts(node):
     """125469, "Elton John, Years & Years": "Years & Years" is one part (a
     band MusicBrainz registers), so the file stays on Elton John's track and
-    compound_case_v1 moves nothing — and the copy it asks keeps, by the same
-    writer, the featured credits today's reading names: "Years & Years",
-    never "Years". Red before: "Years" stayed."""
+    compound_case_v1 moves nothing — and the copy it asks loses, by the same
+    writer, the featured credits the tag spells inside the band: "Years",
+    never "Years & Years". Red before: "Years" stayed."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1288,13 +1289,12 @@ def test_a_copy_the_step_asks_and_does_not_move_keeps_the_featured_credits_its_r
         assert _credits(cur, "It's a Sin") == (["Elton John"], ["Years & Years"])
 
 
-def test_a_track_two_files_share_keeps_what_either_reading_names(node):
+def test_a_track_two_files_share_keeps_what_no_tag_contradicts(node):
     """A track's credits are the track's: the file the step moves lands on
     the track another copy's file is on ("Michael & Levan feat. Paul
-    Thomas"), and the track keeps the featured credits either file's reading
-    names — Stiven Rivic by the one, Paul Thomas by the other — and drops
-    the moved file's "Levan", which neither names. Red before: "Levan"
-    stayed."""
+    Thomas"), and the track keeps Stiven Rivic and Paul Thomas, whom no tag
+    contradicts, and drops the moved file's "Levan", which both tags spell
+    inside the duo MusicBrainz registers. Red before: "Levan" stayed."""
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
@@ -1467,11 +1467,16 @@ def test_a_track_whose_slot_this_node_holds_no_key_for_keeps_its_featured_credit
      ("Eli, Sean Doron", "Jenia"), ["Jenia"]),
     ("Elton John, Years & Years", ("Elton John", "Years", "Years & Years"),
      ("Years", "Years & Years"), ["Years & Years"]),
+    # made up: two names MusicBrainz registers disagree on the cut — the
+    # head's run is taken, and the other is no evidence against it
+    ("Anna & Ben & Cleo", ("Anna", "Ben", "Cleo", "Anna & Ben", "Ben & Cleo"),
+     ("Ben", "Ben & Cleo"), ["Ben & Cleo"]),
 ))
 def test_a_featured_row_goes_only_where_musicbrainz_contradicts_its_cut(node, tag, mb, rows, kept):
     """The rehearsal's shapes, each a track with the featured rows an older
     cut wrote: a row stays unless the tag names it as a span that overlaps a
-    part MusicBrainz registers whole without containing it. Red before, for
+    part MusicBrainz registers whole without containing it ("Ben & Cleo",
+    which MusicBrainz registers too, is no span it contradicts). Red before, for
     the rows kept here a reading left undecided: Sinéad O’Connor, Terry
     Hall, Diplo, Fatboy Slim, Munich Machine, The, the four duos' second
     names, Wisdome."""

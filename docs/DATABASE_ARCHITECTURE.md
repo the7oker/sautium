@@ -382,7 +382,9 @@ one batch; on a node fed by slices as MB's answers bear it out): inside it
 ("Levan" of "Michael & Levan & Stiven Rivic", "Years" of "Elton John, Years
 & Years", "The Hurricanes" of "Johnny And The Hurricanes", "Like Mike" of
 "Dimitri Vegas & Like Mike, Diplo & Fatboy Slim feat. …") or across its edge
-("Eli, Sean Doron" of "Jos & Eli, Sean Doron & Jenia"). A row goes where
+("Eli, Sean Doron" of "Jos & Eli, Sean Doron & Jenia"), where MB does not
+register the straddling span whole too (two MB names that disagree on the
+cut are no evidence against either). A row goes where
 every span the track's tags spell it as is contradicted so and MB's credit
 of no slot on the track names it (the mint's key,
 `discography.held_slot_keys`). Every other row stays: one a reading leaves
