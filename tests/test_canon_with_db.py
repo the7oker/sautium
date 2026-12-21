@@ -1142,3 +1142,245 @@ def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
     assert not confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers", "aliases": [
         {"name": "Flowers & Sea Creatures"}]})
     assert confirm.part_premise("Da", {"name": "Dee", "aliases": [{"name": "da"}]})
+
+
+# -- a track's featured credits after the re-read (CANON-WITH-3) -----------------
+#
+# The release rehearsal on a copy of the master's data (2026-12-21):
+# compound_case_v1 moved the files of "Michael & Levan & Stiven Rivic" from
+# "Michael" to "Michael & Levan", and the credits read "Michael & Levan ;
+# Levan [featured] ; Stiven Rivic [featured]": the move rewrote the primary
+# alone, and the old track's other rows — written by a cut before today's
+# reading — came along with its rename. A track's featured row stays where
+# today's reading of one of its files names that artist besides the head, or
+# MusicBrainz's credit of a slot on it does; the tag writes none (since
+# 2026-12-02, B-539), so none is added.
+
+def _credits(cur, title: str) -> tuple:
+    """The primary and the featured credits of the track the file titled
+    `title` is on, each by name."""
+    cur.execute("""SELECT ta.role::text AS role, a.name FROM track_artists ta
+                     JOIN artists a ON a.id = ta.artist_id
+                    WHERE ta.track_id = (SELECT track_id FROM media_files WHERE raw_track_name = %s LIMIT 1)
+                    ORDER BY a.name""", (title,))
+    rows = cur.fetchall()
+    return ([r["name"] for r in rows if r["role"] == "primary"],
+            [r["name"] for r in rows if r["role"] == "featured"])
+
+
+def _feature(cur, track: str, *names) -> None:
+    """Featured rows on `track`, as a cut before today's reading wrote them."""
+    from uuid_utils import artist_uuid
+    for name in names:
+        aid = str(artist_uuid(name))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aid, name))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'featured')",
+                    (track, aid))
+
+
+@pytest.mark.parametrize("tag, names, run, old, kept", (
+    # 137936 and seven files more: "Levan" goes, "Stiven Rivic" stays
+    ("Michael & Levan & Stiven Rivic", ("Michael", "Levan", "Stiven Rivic"), "Michael & Levan",
+     ("Levan", "Stiven Rivic"), ["Stiven Rivic"]),
+    # 139641: "Fila" goes, "Paul Thomas" stays
+    ("Aly & Fila and Paul Thomas", ("Aly", "Fila", "Paul Thomas"), "Aly & Fila",
+     ("Fila", "Paul Thomas"), ["Paul Thomas"]),
+    # 139392: "Eli, Sean Doron" goes, "Jenia" stays; "Sean Doron" is not added
+    ("Jos & Eli, Sean Doron & Jenia", ("Jos", "Eli", "Sean Doron", "Jenia"), "Jos & Eli",
+     ("Eli, Sean Doron", "Jenia"), ["Jenia"]),
+))
+def test_a_moved_file_s_track_keeps_the_featured_credits_its_reading_names(node, tag, names, run, old, kept):
+    """A file read by its first word while MusicBrainz registered no run of
+    its tag, with the credits an older cut wrote: once MusicBrainz registers
+    the run, compound_case_v1 moves the file to the run's track, and that
+    track keeps the featured credits today's reading names and no other.
+    Red before: the rename brought every old row along."""
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in names:
+            s.artist(mbid(), name)
+        _scan_song(f"Trance/{names[0]}", tag, "Song")
+        assert _track_of(cur, "Song") == str(track_uuid("Song", names[0]))
+        _feature(cur, _track_of(cur, "Song"), *old)
+        s.artist(mbid(), run)
+        st = _start(node)
+        assert (st["names"], st["asked"], st["moved"]) == (1, 1, 1)
+        assert _track_of(cur, "Song") == str(track_uuid("Song", run))
+        assert _credits(cur, "Song") == ([run], kept)
+        assert (_start(node)["moved"], _credits(cur, "Song")) == (0, ([run], kept))
+
+
+def test_a_part_names_the_artist_musicbrainz_names_it_by(node):
+    """A featured row the canon renamed to MusicBrainz's name stays where
+    the tag spells the part by an alias of it ("PvD" for Paul van Dyk), as
+    the reading reads a name; a part is never cut again ("Lumen Drift feat.
+    Moth Radio & Kite" names "Moth Radio & Kite" whole: its "Moth Radio" and
+    "Kite" rows, an older cut's, go)."""
+    import database
+    from canon import occurrence
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Aly", "Fila", "Lumen Drift", "Moth Radio", "Kite"):
+            s.artist(mbid(), name)
+        s.artist(mbid(), "Paul van Dyk", aliases=("PvD",))
+        _scan_song("Trance/Aly", "Aly & Fila and PvD", "Song")
+        _feature(cur, _track_of(cur, "Song"), "Fila", "Paul van Dyk")
+        _scan_song("Trance/Lumen Drift", "Lumen Drift feat. Moth Radio & Kite", "Signal Fires")
+        _feature(cur, _track_of(cur, "Signal Fires"), "Moth Radio & Kite", "Moth Radio", "Kite")
+        s.artist(mbid(), "Aly & Fila")
+        assert _start(node)["moved"] == 1
+        assert _credits(cur, "Song") == (["Aly & Fila"], ["Paul van Dyk"])
+        with database.SessionLocal() as db:
+            assert occurrence.settle_featured(db, [_track_of(cur, "Signal Fires")]) == 2
+            db.commit()
+        assert _credits(cur, "Signal Fires") == (["Lumen Drift"], ["Moth Radio & Kite"])
+
+
+def test_a_tag_s_other_parts_are_no_featured_credit(node):
+    """138606, "3 Access & You with Ovnimoon": the move to "3 Access & You"
+    adds no credit for Ovnimoon, as a fresh scan of the file adds none —
+    the tag writes no featured credit since 2026-12-02 (B-539, the owner's
+    to decide)."""
+    from uuid_utils import track_uuid
+    tag = "3 Access & You with Ovnimoon"
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("3 Access", "You", "Ovnimoon"):
+            s.artist(mbid(), name)
+        _scan_song("Trance/3 Access", tag, "Song")
+        assert _credits(cur, "Song") == (["3 Access"], [])
+        s.artist(mbid(), "3 Access & You")
+        assert _start(node)["moved"] == 1
+        assert _track_of(cur, "Song") == str(track_uuid("Song", "3 Access & You"))
+        fresh = ("Trance/3 Access & You", tag, "Other Song")
+        _scan_song(*fresh)
+        assert _credits(cur, "Song") == _credits(cur, "Other Song") == (["3 Access & You"], [])
+
+
+def test_a_copy_the_step_asks_and_does_not_move_keeps_the_featured_credits_its_reading_names(node):
+    """125469, "Elton John, Years & Years": "Years & Years" is one part (a
+    band MusicBrainz registers), so the file stays on Elton John's track and
+    compound_case_v1 moves nothing — and the copy it asks keeps, by the same
+    writer, the featured credits today's reading names: "Years & Years",
+    never "Years". Red before: "Years" stayed."""
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Elton John", "Years", "Years & Years"):
+            s.artist(mbid(), name)
+        _scan_song("Pop/Elton John", "Elton John, Years & Years", "It's a Sin")
+        track = _track_of(cur, "It's a Sin")
+        assert track == str(track_uuid("It's a Sin", "Elton John"))
+        _feature(cur, track, "Years", "Years & Years")
+        st = _start(node)
+        assert (st["names"], st["asked"], st["moved"]) == (1, 1, 0)
+        assert _track_of(cur, "It's a Sin") == track
+        assert _credits(cur, "It's a Sin") == (["Elton John"], ["Years & Years"])
+
+
+def test_a_track_two_files_share_keeps_what_either_reading_names(node):
+    """A track's credits are the track's: the file the step moves lands on
+    the track another copy's file is on ("Michael & Levan feat. Paul
+    Thomas"), and the track keeps the featured credits either file's reading
+    names — Stiven Rivic by the one, Paul Thomas by the other — and drops
+    the moved file's "Levan", which neither names. Red before: "Levan"
+    stayed."""
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Michael", "Levan", "Stiven Rivic", "Paul Thomas"):
+            s.artist(mbid(), name)
+        _scan_song("Trance/Michael & Levan & Stiven Rivic", "Michael & Levan & Stiven Rivic", "Song")
+        _feature(cur, _track_of(cur, "Song"), "Levan", "Stiven Rivic")
+        _scan_song("Trance/Michael & Levan feat. Paul Thomas", "Michael & Levan feat. Paul Thomas", "Song")
+        cur.execute("SELECT DISTINCT track_id::text AS t FROM media_files")
+        tracks = sorted(r["t"] for r in cur.fetchall())
+        shared = str(track_uuid("Song", "Michael & Levan"))
+        assert tracks == sorted([str(track_uuid("Song", "Michael")), shared])
+        _feature(cur, shared, "Paul Thomas")
+        s.artist(mbid(), "Michael & Levan")
+        st = _start(node)
+        assert (st["asked"], st["moved"]) == (1, 1)
+        cur.execute("SELECT DISTINCT track_id::text AS t FROM media_files")
+        assert [r["t"] for r in cur.fetchall()] == [shared]
+        assert _credits(cur, "Song") == (["Michael & Levan"], ["Paul Thomas", "Stiven Rivic"])
+
+
+def test_a_featured_credit_musicbrainz_names_stays_though_no_reading_names_it(node, monkeypatch):
+    """The rip 0.3.14 read whole ("Jeff Golub With Brian Auger"), with a row
+    an older cut wrote on each of its tracks: compound_case_v1 moves each
+    file to the phantom's track, and the sixth keeps Christopher Cross, whom
+    MusicBrainz's credit of its slot names though the tag does not; Brian
+    Auger stays on every one (the reading and MusicBrainz both name him),
+    the old cut's row goes. Red before: the old row stayed on all eleven."""
+    with _cur(node) as cur:
+        _catalogue(Slice(cur.connection.cursor()))
+        _artists(cur)
+        album = _phantom()
+        _as_0_3_14_read_it(cur, monkeypatch)
+        for _n, t, _r in _rip(cur):
+            _feature(cur, t, "Brian")
+        assert _start(node)["moved"] == len(TRACKS)
+        assert [(n, t) for n, t, _r in _rip(cur)] == _slots(cur, album)
+        for n, (title, *_rest) in enumerate(TRACKS, 1):
+            assert _credits(cur, title) == (
+                ["Jeff Golub"], ["Brian Auger", "Christopher Cross"] if n == WITH_CROSS else ["Brian Auger"])
+
+
+def test_a_file_re_read_under_a_tag_that_drops_a_part_drops_its_credit(node):
+    """The owner re-tags "Michael & Levan & Stiven Rivic" as "Michael &
+    Levan": the re-read keeps the file's track (its artist read alike) and
+    the track drops Stiven Rivic, whom no tag names now (rehome_file_track
+    carries a track's rows along; the re-read's settle keeps what is
+    named)."""
+    import database
+    import scanner
+    from config import settings
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Michael", "Levan", "Stiven Rivic", "Michael & Levan"):
+            s.artist(mbid(), name)
+        _scan_song("Trance/Michael & Levan", "Michael & Levan & Stiven Rivic", "Song")
+        track = str(track_uuid("Song", "Michael & Levan"))
+        assert _track_of(cur, "Song") == track
+        _feature(cur, track, "Stiven Rivic")
+        assert _credits(cur, "Song") == (["Michael & Levan"], ["Stiven Rivic"])
+        root = f"{settings.music_library_path}/Trance/Michael & Levan"
+        md = {"file_path": f"{root}/01. Song.flac", "title": "Song", "artist": "Michael & Levan",
+              "album_artist": None, "album": "Michael & Levan", "track_number": 1, "disc_number": 1,
+              "duration_seconds": 240.0, "file_format": "FLAC", "is_lossless": True,
+              "sample_rate": 44100, "bit_depth": 16}
+        with database.SessionLocal() as db:
+            row = db.execute(scanner._REREAD_ROWS_SQL, {"paths": [md["file_path"]]}).one()
+        scanner.reread_metadata([(root, md, row)],
+                                {md["file_path"]: ("Michael & Levan", "Michael & Levan & Stiven Rivic", None, None)},
+                                {"errors": 0}, {}, set())
+        assert _track_of(cur, "Song") == track
+        assert _credits(cur, "Song") == (["Michael & Levan"], [])
+
+
+def test_a_track_whose_slot_this_node_holds_no_key_for_keeps_its_featured_credits(node):
+    """A slot on the moved track whose release this node does not hold (a
+    dump reloaded since the mint): MusicBrainz's word on its credit is not
+    here, so the track keeps every featured row — a row goes only where the
+    reading and MusicBrainz have both spoken."""
+    import uuid
+    from uuid_utils import artist_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Michael", "Levan", "Stiven Rivic"):
+            s.artist(mbid(), name)
+        _scan_song("Trance/Michael", "Michael & Levan & Stiven Rivic", "Song")
+        track = _track_of(cur, "Song")
+        _feature(cur, track, "Levan", "Stiven Rivic")
+        album = str(uuid.uuid4())
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Elsewhere', %s)", (album, mbid()))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (album, str(artist_uuid("Michael"))))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, length_ms) "
+                    "VALUES (%s, %s, 1, 1, %s, 240000)", (album, track, mbid()))
+        s.artist(mbid(), "Michael & Levan")
+        assert _start(node)["moved"] == 1
+        assert _credits(cur, "Song") == (["Michael & Levan"], ["Levan", "Stiven Rivic"])

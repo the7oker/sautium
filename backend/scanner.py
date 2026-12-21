@@ -1357,8 +1357,9 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 stats["errors"] += 1
         derive_composers(db, derive_due)
         # a title or a track number changed may leave two positions of one
-        # copy on one track (canon.occurrence)
-        settle_copies(db, [row.album_variant_id for _d, _md, row in entries])
+        # copy on one track (canon.occurrence); a changed artist, featured
+        # credits the tags no longer name (rehome_file_track carries them)
+        settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True)
         db.commit()
 
 

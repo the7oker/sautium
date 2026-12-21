@@ -489,7 +489,9 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     lyrics and analysis with it. When the track keeps other files (another
     rip, the HQPlayer's copy) only this file moves, with the analysis made
     from its material (_move_file_analysis); the listens stay — a listen is
-    of the track. Either way the track's primary credit is the tags' artist.
+    of the track. Either way the track's primary credit is the tags' artist;
+    the featured credits a renamed or merged track brings along are the
+    caller's settle's to keep or drop (occurrence.settle_featured).
 
     `split` (the re-read batch moves every file of the track to tracks of
     two or more identities — TITLE's values joined, CANON-CLASSICAL-DESIGN
