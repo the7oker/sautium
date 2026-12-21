@@ -181,22 +181,23 @@ virtual-cable / live-input design is superseded.
 tool, not a free replacement for a streaming service: a track streams
 from it in full at most **once** — the listen is spent when playback
 passes 90 % (`demo_plays`, life data: backed up and merged, never synced)
-— and from then on the track plays as the catalog's own **30 s excerpt**
-(the core `deezer_preview` provider: Deezer public API, no auth), which
-is also what plays when the core channel is missing or has nothing.
-A bring-your-own full-length provider is not limited. Every phantom
-album page wears `[demo]`; a row that will play as an excerpt wears
-`30s`; Now Playing shows `[30s]` beside the quality badge while one
-plays. An excerpt is not the recording: it is never analysed
-(`PreviewEnricher` refuses it before any provenance row) and never a
-listen (no history, stats, scrobble or now-playing). The ledger governs
+— and from then on the track does not stream here: its row reads "Heard
+in full — it streams once", dimmed, and an album all of whose tracks are
+spent says "Heard in full" in its header. Until 2026-12-21 a 30 s excerpt
+of the Deezer catalog played instead (the core `deezer_preview`
+provider); PREVIEW-OUT-1 removed it — Deezer's terms let its recordings,
+excerpts too, be heard only through its Widget — and with it the `[30s]`
+marks. A node with no demo channel (no runtime for it, no plugin) streams
+nothing beyond the library and says so. A bring-your-own full-length
+provider is not limited. Every phantom album page wears `[demo]`. The ledger governs
 what is FETCHED — the resolve leaves the spent channel out of the
 track's chain, the proxy refuses it at fetch time, and the spent buffer
 is dropped when its listen ends — the slot that played it is spent: the
 fetch lane never fetches it again unasked, its row as any played row
 (since 2026-12-18, B-479); a replay or Previous onto it asks anew, as the
-same track queued again ahead does, past the demo channel — as the excerpt
-where its chain holds one, else "Doesn't stream here". What an
+same track queued again ahead does, past the demo channel — from a
+provider not limited where its chain holds one, else it reads "Heard in
+full". What an
 output has buffered for itself (a browser blob, a renderer's cache) is
 beyond reach by design.
 
@@ -308,14 +309,19 @@ audio nor fetches and embeds its lyrics.
 **Streaming is a demo channel, and an excerpt is nothing.** The core
 provider (YouTube, `manifest.demo_limited`) streams a track in full at
 most ONCE — the listen is spent past 90 % (`demo_plays`, life data;
-`backend/streaming/demo.py`) — after which the track plays as the
-catalog's 30 s clip (`deezer_preview`, `manifest.excerpt`), the same
-fallback as when the core channel is missing or has nothing. A
-bring-your-own full-length provider is never limited. An excerpt
-(`FetchedAudio.excerpt`) is refused by `PreviewEnricher` before any
-write, decode or provenance row and ignored by the play tracker: no
-analysis, no listen, no scrobble. The ledger has no settings toggle — it
-is the product's legal posture, not a preference. A stream the enricher
+`backend/streaming/demo.py`) — after which the track does not stream
+here (the reason `heard`: "Heard in full — it streams once"). A
+bring-your-own full-length provider is never limited. The host serves no
+excerpt (since 2026-12-21, PREVIEW-OUT-1; provider contract 4): a manifest
+that says `excerpt` is refused at registration and a fetch that returns one
+is a failed link, so a track streams in full or not at all — the core's
+30 s excerpt provider (`deezer_preview`) and the Deezer catalog resolve
+behind it left the tree that day (the resolve lives on in the bring-your-own
+module that used it). The ledger has no settings toggle — it is the
+product's legal posture, not a preference. A stream's transcodes
+(`data/transcode_cache/stream/<token's hash>/`) go when its bytes leave the
+proxy's RAM — the budget, or its listen spent — and the proxy's start
+sweeps them all: none outlives its buffer. A stream the enricher
 takes waits for its analysis on disk (since 2026-12-01, MODELS-RUN-1):
 `data/stream_spool/`, beside the transcode cache and never its LRU's
 victim, 2 GiB, its files the node's own, opened by no route, token or way
@@ -325,7 +331,6 @@ lies — and gone at its job's end.
 ### Key modules
 
 - `backend/streaming/demo.py` — The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer
-- `backend/streaming/deezer_catalog.py` + `deezer_preview.py` — Deezer public API in core: the catalog resolve (barcode → album tracklist → track gate, one pacer + memo per process) shared as `DeezerCatalogProvider` by the BYO lossless module and the core 30 s excerpt provider (`deezer_preview`, `manifest.excerpt`, always last in `providers_preferred()`)
 
 ## UI
 
@@ -439,9 +444,11 @@ Deezer-era phantom rows purged), discography now derives from
   (tile `onerror` hides a 404). No throttle apparatus at all. (Since
   2026-08-30 the node fronts it for the browser's cache,
   `/api/covers/caa/{rg}`; since 2026-10-25 the browser asks no image host
-  at all — a provider's art comes through `/api/covers/art` too — but,
-  since 2026-12-21, Deezer's CDN for its catalog art, of which the node
-  keeps no copy.)
+  at all — a provider's art comes through `/api/covers/art` too. Deezer's
+  catalog art, which the node may keep no copy of, the page loaded from
+  Deezer's CDN for a day; since 2026-12-21, PREVIEW-OUT-1, the core names
+  none, and a Deezer cover a phantom was minted with became its group's
+  CAA front, else none — db_migrate's `preview_out_v1`.)
 - **Background step re-enabled** (`_step_sync_discographies`): pure
   local-DB work now, 50 canonized artists per batch, oldest-stale first.
   `python /app/discography.py` backfills the whole canonized set.
@@ -564,9 +571,8 @@ asked by MBID (`backend/canon/confirm.py`, `backend/mb_answers.py`).
   lazy, 1-hop bound). Never recurse the similarity graph.
 - **External rate limits** — phantom discographies come from MusicBrainz
   (the dump or its slices), not Deezer, since 2026-06-12 (7c4adc60). Deezer's
-  public API (~50 req/5 s) is still asked for artist images, the catalog
-  resolve and the 30 s excerpt, through one pacer per process
-  (`streaming/deezer_catalog.py`) and the global throttle/cooldown. **Log
+  public API (~50 req/5 s) is asked for artist photos alone since
+  2026-12-21 (PREVIEW-OUT-1), behind the global throttle/cooldown. **Log
   what was skipped** — silent truncation reads as "fully enriched"
   when it isn't.
 - **P2P data poisoning** — structure never travels as rows: each node
@@ -577,8 +583,9 @@ asked by MBID (`backend/canon/confirm.py`, `backend/mb_answers.py`).
   places phantoms can wrongly appear (playback, stats, "your
   library" counts). Most existing queries are naturally safe.
 - **D4 quality/ToS** — the core channel is a demo: one full listen per
-  track, then a 30 s excerpt (since 2026-09-17); a full-length provider is
-  bring-your-own and out of tree. Preview quality is flagged in the UI.
+  track (since 2026-09-17), then nothing (since 2026-12-21; a 30 s excerpt
+  until then); a full-length provider is bring-your-own and out of tree.
+  Preview quality is flagged in the UI.
 
 ## Out of scope
 

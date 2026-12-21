@@ -96,10 +96,9 @@ _photo_last_call = 0.0
 # streamed track's provider art (playback.queue.resolved_artwork). The
 # browser asks the node for every one of them, never the image host: a
 # browser on the LAN would tell that host its address, and an app's web view
-# loads only the node's origin. Deezer's art is the exception (B-328): its
-# terms forbid the node any copy, so the browser loads an artist's photo and
-# an album's catalog art from Deezer's CDN itself (artist photos through
-# /photo's redirect, catalog art by app-shell.js's artSrc). Hotlinked, CAA also answers 307 →
+# loads only the node's origin. An artist's photo is the exception (B-328):
+# Deezer's terms forbid the node any copy, so the browser loads it from
+# Deezer's CDN itself, through /photo's redirect. Hotlinked, CAA also answers 307 →
 # archive.org 302 → 200 with no Cache-Control (heuristic freshness only) and
 # its 404s carry none either — so a shelf of phantom albums re-walked the
 # redirects on every render and re-asked CAA for every artless release

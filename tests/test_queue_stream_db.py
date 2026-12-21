@@ -262,3 +262,73 @@ def test_a_play_whose_first_two_slots_fail_is_said_before_the_rest_are_known(nod
     prov.land(c)
     assert _wait(lambda: mgr.queue.item_at(3).opener()["kind"] == "proxy")
     assert mgr.latest_status["stream_event"]["id"] == first         # no second word: one streamed
+
+
+# -- PREVIEW-OUT-1: a track heard in full, and a node with nothing to stream from ---------
+
+
+def _demo_limited(node, monkeypatch):
+    """The catalog as the demo channel: a track in full at most once."""
+    monkeypatch.setattr(node["prov"], "manifest", ProviderManifest(
+        id="catalog", name="Catalog", kind="direct_url", lossless=False, demo_limited=True))
+
+
+def _spend(node, *tracks):
+    for t in tracks:
+        node["cur"].execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'catalog')", (t,))
+
+
+def test_a_track_heard_in_full_is_said_before_play_and_left_out_of_a_play(node, monkeypatch):
+    """The demo channel all that streams it, a track whose one full listen
+    is spent does not stream again: availability says `heard` before Play —
+    the album's header too once every track is — a tap leaves it out with
+    that reason, and a play none of whose tracks streams again is refused
+    in words (the structured 404 the page says as "Heard in full")."""
+    from fastapi import HTTPException
+    mgr, player = node["mgr"], node["player"]
+    a, b, c = node["phantoms"]
+    _demo_limited(node, monkeypatch)
+    _spend(node, a)
+    av = player.phantom_availability(node["streamed"])
+    assert av["unavailable"] == [{"track_id": a, "reason": "heard"}] and av["not_streamable"] is None
+    answer = player.play_phantom_album(player.PlayPhantomAlbumRequest(album_id=node["streamed"]))
+    assert answer["track_count"] == 2
+    assert answer["not_streamable"] == [{"track_id": a, "title": "Stream 1", "reason": "heard"}]
+    assert _titles(mgr) == ["Stream 2", "Stream 3"]
+
+    _spend(node, b, c)
+    av = player.phantom_availability(node["streamed"])
+    assert sorted(u["reason"] for u in av["unavailable"]) == ["heard"] * 3
+    assert av["not_streamable"] == {"reason": "heard"}
+    with pytest.raises(HTTPException) as e:
+        player.play_entities(player.QueueEntitiesRequest(
+            items=[player.EntityRef(kind="track", id=t) for t in (a, b, c)]))
+    assert (e.value.status_code, e.value.detail) == (404, {
+        "reason": "heard", "message": "3 tracks have had their one full listen and do not stream again."})
+    with pytest.raises(HTTPException) as e:
+        player.play_entities(player.QueueEntitiesRequest(items=[player.EntityRef(kind="track", id=a)]))
+    assert e.value.detail == {"reason": "heard",
+                              "message": "“Stream 1” has had its one full listen and does not stream again."}
+    assert _titles(mgr) == ["Stream 2", "Stream 3"]                # the queue as it was
+    # a provider that is not limited plays them all again
+    monkeypatch.setattr(node["prov"], "manifest", _Catalog.manifest)
+    assert player.phantom_availability(node["streamed"])["unavailable"] == []
+
+
+def test_a_node_with_no_provider_streams_nothing_beyond_the_library_and_says_so(node, monkeypatch):
+    """No demo channel's runtime and no plugin (PREVIEW-OUT-1: no excerpt
+    provider stands in): every row of a not-owned album says `off`, the
+    album too, and a Play is refused with the node's own sentence."""
+    from fastapi import HTTPException
+    from streaming import service as streaming_service
+    player = node["player"]
+    monkeypatch.setattr(streaming_service, "providers_registered", lambda: False)
+    monkeypatch.setattr(streaming_service, "providers_preferred", lambda: [])
+    av = player.phantom_availability(node["streamed"])
+    assert av == {"unavailable": [{"track_id": t, "reason": "off"} for t in node["phantoms"]],
+                  "not_streamable": {"reason": "off"}}
+    with pytest.raises(HTTPException) as e:
+        player.play_phantom_album(player.PlayPhantomAlbumRequest(album_id=node["streamed"]))
+    assert (e.value.status_code, e.value.detail) == (503, {
+        "reason": "streaming", "message": "Music beyond your library does not stream on this node."})
+    assert node["prov"].downloads == []

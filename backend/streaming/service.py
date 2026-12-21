@@ -58,7 +58,8 @@ def wanted(settings) -> bool:
 def demo_runtime() -> bool:
     """The image carries deno, the sandbox yt-dlp runs YouTube's player code
     in (Dockerfile.mac's STREAMING=0 leaves it out): without it the demo
-    channel cannot work, and the node streams excerpts alone."""
+    channel cannot work, and nothing beyond the library streams here but
+    through a bring-your-own provider."""
     return shutil.which("deno") is not None
 
 
@@ -89,20 +90,13 @@ def _start(settings) -> None:
     global _proxy, _registry, _wired
     registry = ProviderRegistry()
     # The provider runs the yt-dlp build the refresh loop puts in place (its
-    # first pass is at start); until one lands it answers "unavailable", and
-    # the excerpt provider below stands in.
+    # first pass is at start); until one lands it answers "unavailable".
     demo = demo_runtime()
     if demo:
         registry.register(YouTubeProvider(ffmpeg_location=settings.ffmpeg_location))
     else:
         logger.info("this install was set up without the demo channel's runtime (deno): "
-                    "tracks stream as 30 s excerpts")
-    # The excerpt provider ships in core and needs no tool: 30 s clips from the
-    # public catalog API — the fallback when the demo channel is missing or a
-    # track's one demo listen is spent (streaming/demo.py), and why a node
-    # without yt-dlp still previews, as excerpts.
-    from .deezer_preview import DeezerPreviewProvider
-    registry.register(DeezerPreviewProvider())
+                    "nothing beyond the library streams but through a provider plugin")
 
     # Bring-your-own providers (e.g. a lossless provider) drop into the
     # local providers directory — NOT bundled here (DRM providers stay out of tree). Core has no
@@ -196,7 +190,7 @@ def restart_enrichers(settings) -> None:
 
 def _on_track_ready(e) -> None:
     """The proxy's hook, CLAP-agnostic: audio features (GPU, gated on a known
-    catalog length; never on an excerpt) + lyrics text and its embedding
+    catalog length) + lyrics text and its embedding
     (network/text, metadata-derived, ungated — see the enricher docstrings
     for the gating rationale)."""
     from .base import attested_lengths
@@ -209,7 +203,6 @@ def _on_track_ready(e) -> None:
             e.audio.lossless,   # ACTUAL fetch quality (may be a degraded tier)
             e.provider.manifest.id,  # the row's provenance (stream_providers)
             mime=e.audio.mime,
-            excerpt=e.audio.excerpt,
         )
     if lyrics is not None:
         lyrics.submit(e.query)
@@ -376,12 +369,12 @@ def _persist_registry(registry: ProviderRegistry) -> None:
         return
     params = []
     for m in manifests:
-        params += [m.id, m.name, m.lossless, m.excerpt, m.demo_limited, m.version]
+        params += [m.id, m.name, m.lossless, m.demo_limited, m.version]
     db_execute(
-        "INSERT INTO stream_providers (id, name, lossless, excerpt, demo_limited, version) "
-        "VALUES " + ", ".join(["(%s, %s, %s, %s, %s, %s)"] * len(manifests)) + " "
+        "INSERT INTO stream_providers (id, name, lossless, demo_limited, version) "
+        "VALUES " + ", ".join(["(%s, %s, %s, %s, %s)"] * len(manifests)) + " "
         "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, "
-        "lossless = EXCLUDED.lossless, excerpt = EXCLUDED.excerpt, "
+        "lossless = EXCLUDED.lossless, "
         "demo_limited = EXCLUDED.demo_limited, version = EXCLUDED.version, "
         "last_seen_at = now()",
         params)
@@ -469,11 +462,10 @@ def providers_registered() -> bool:
 
 
 def providers_preferred() -> list:
-    """The providers on offer, best first: full-length before excerpts, and
-    lossless before lossy within that. The per-track resolve waterfall tries
-    each in order, so a track absent from the lossless provider still streams
-    from YouTube instead of showing up as unavailable, and one the demo
-    channel cannot serve still plays as a 30 s excerpt.
+    """The providers on offer, best first: lossless before lossy. The
+    per-track resolve waterfall tries each in order, so a track absent from
+    the lossless provider still streams from YouTube instead of showing up as
+    unavailable.
 
     A provider that has stepped aside by its own word (base.SteppedAside) is
     registered and not on offer: the resolve never asks it, and a chain built
@@ -491,7 +483,7 @@ def providers_preferred() -> list:
     if registry is None:
         return []
     provs = sorted((p for p in registry.enabled() if p.stepped_aside() is None),
-                   key=lambda p: (p.manifest.excerpt, not p.manifest.lossless, p.manifest.id))
+                   key=lambda p: (not p.manifest.lossless, p.manifest.id))
     # cooling_down() is the cheap cache gate; only read the richer status()
     # (a DB hit) on the rare occasions a source is actually cooling.
     cooling = {p.manifest.cooldown_source for p in provs

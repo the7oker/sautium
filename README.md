@@ -50,8 +50,8 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   redistributing its answers); ListenBrainz listening statistics from the
   public CC0 dump, whole on a dump node or as signed per-artist slices over
   P2P; an optional local MusicBrainz dump as the canonicalization spine;
-  bio-derived classifiers (gender, vocalist); artist photos and catalog
-  lookups from the Deezer public API. Idempotent and incremental.
+  bio-derived classifiers (gender, vocalist); artist photos from the Deezer
+  public API. Idempotent and incremental.
 - **Your Last.fm history, imported** — connecting Last.fm walks the
   account's scrobbles into the node and places each on a canonical track,
   so Favourite artists, Listening history and Recommendations start from
@@ -70,7 +70,7 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   keyed on the track UUID, so a streamed track counts like an owned file.
 - **Music beyond the library** — artists, albums and tracklists the node does
   not own are minted as phantom rows and play through the demo channel: one
-  full listen per track, then the catalog's 30 s excerpt. A bring-your-own
+  full listen per track, then it does not stream again. A bring-your-own
   lossless provider plugs into the same registry.
 - **Radio and similar tracks** — the Radio toggle on Now Playing starts a
   station from the track that is playing, and the station drifts: each
@@ -244,12 +244,13 @@ as a line below says. What leaves, and where:
   the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
   then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
-  Archive, the Deezer public API (artist photos, catalogue lookup, 30-second previews) and LRCLIB (the lyrics of
+  Archive, the Deezer public API (artist photos: the node looks the artist up, your browser loads the picture
+  from Deezer's CDN) and LRCLIB (the lyrics of
   each track you play, by its title, artist, album and length — of every track in your library once you switch
   **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
 - **Beyond your library** — music you do not own plays through the demo channel (YouTube: one full listen a
-  track, then a 30-second excerpt). On by default (off on a Nano node); its switch, Discover new, is in
+  track, then it does not stream again). On by default (off on a Nano node); its switch, Discover new, is in
   **More → Beyond your library**, with a switch for each place it shows.
 - **Your AI provider** — the assistant's questions and the rows it looks up, to the provider you signed in
   with; nothing without one. **AI canonization**, on by default with a Claude Code sign-in, sends Anthropic

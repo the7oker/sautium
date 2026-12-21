@@ -912,8 +912,8 @@ _DEFAULTS: Dict[str, Any] = {
     # Settings action (POST /phantoms/prune) — no startup job ever drops it.
     "discovery.phantom_layer":   True,
     # "Radio and Play similar": off, they are the owner's own tracks alone;
-    # on, they mix in streamed ones — each played whole (a full-length link,
-    # the demo channel's one listen included), never a 30 s excerpt. Moot
+    # on, they mix in streamed ones — the demo channel's one listen
+    # included. Moot
     # while Discover new is off. Off by default for every node (the owner,
     # 2026-11-22, QUEUE-STREAM Q12).
     "radio.streamed":            False,
@@ -1410,7 +1410,8 @@ def _phantom_section() -> Dict[str, Any]:
     return {
         **phantom_places(),
         # False on an install set up without the demo channel's runtime
-        # (deno): what streams there is the 30 s excerpt
+        # (deno): nothing beyond the library streams there but through a
+        # provider plugin
         "demo_runtime": streaming_service.demo_runtime(),
         "tracks":     int(row["tracks"]),
         "artists":    int(row["artists"]),

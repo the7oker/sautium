@@ -100,7 +100,7 @@ def _item(track_id: str) -> QueueItem:
     return QueueItem(track_id=track_id, media_file_id=None,
                      source={"kind": "proxy", "token": "tok" + track_id},
                      title="A Title", artist="An Artist", duration_seconds=200.0,
-                     preview=True, provider="youtube", excerpt=False)
+                     preview=True, provider="youtube")
 
 
 def _listen(track_id: str, positions) -> None:

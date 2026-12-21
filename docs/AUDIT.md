@@ -72,8 +72,8 @@ A. Outbound destinations. List every host the software can connect to, with
        Last.fm sign-in and the import of their own scrobble history),
        backend/musicbrainz.py,
        backend/caa.py, backend/covers.py, backend/routers/covers.py,
-       backend/deezer_photos.py, backend/streaming/deezer_catalog.py,
-       backend/streaming/deezer_preview.py (metadata, artwork, 30 s excerpts),
+       backend/deezer_photos.py and backend/artist_photo.py (metadata,
+       artwork, artist photos),
      backend/streaming/ — the demo channel: the provider whose manifest sets
        demo_limited, and what fetches from it,
      desktop/p2p/email_verify.py, desktop/p2p/birth_cert.py,
@@ -157,16 +157,16 @@ C. Credentials in the tree. Run `gitleaks git -c .gitleaks.toml .` (or
    backend↔desktop mirror pair is identical. Anything else is a finding.
 
 D. Demo policy. The claim: a track not owned by the node streams in full from
-   the demo channel at most ONCE; after that, and whenever the demo channel
-   has nothing, it plays as the catalogue's 30 s excerpt; an excerpt is never
-   analysed, never counted as a listen, never scrobbled. Verify in
-   backend/streaming/demo.py (CONSUMED_FRACTION, consumed(), link_admissible(),
-   the demo_plays ledger and the status observer), backend/routers/player.py
-   (the resolve chain), backend/streaming/enrichment.py (PreviewEnricher
-   refusing FetchedAudio.excerpt), backend/streaming/deezer_preview.py
-   (manifest.excerpt) and backend/playback/ (the play tracker). State
-   whether any code path plays a spent track in full from the demo channel,
-   and whether any setting disables the ledger.
+   the demo channel at most ONCE; after that it does not stream from the
+   demo channel at all, and the host serves no excerpt of any provider.
+   Verify in backend/streaming/demo.py (CONSUMED_FRACTION, consumed(),
+   link_admissible(), the demo_plays ledger and the status observer),
+   backend/routers/player.py (the resolve chain), backend/streaming/base.py
+   (ProviderRegistry.register refusing manifest.excerpt) and
+   backend/streaming/proxy.py (a fetch refused for FetchedAudio.excerpt).
+   State whether any code path plays a spent track in full from the demo
+   channel, whether any path serves an excerpt, and whether any setting
+   disables the ledger.
 
 E. Sync gate. The claim: a record arriving over the peer network is
    inserted only if its author seal verifies; unsigned or mis-signed records
@@ -299,8 +299,8 @@ and by design; the report should list them as matches, not discrepancies:
 - The **cover routes take no signature** (`/api/covers/*`: an `<img>`
   cannot sign one), so anyone on the LAN can make the node fetch an outside
   cover: only a Cover Art Archive front or a YouTube thumbnail (Deezer's
-  catalog art until 2026-12-21: the browser loads it from Deezer's CDN
-  since), each by its exact URL shape (`ART_SOURCES` in
+  catalog art until 2026-12-21, when the core stopped naming any), each by
+  its exact URL shape (`ART_SOURCES` in
   `backend/covers.py`, which the DLNA output's covers follow too), redirects
   only within Cover Art Archive and the Internet Archive, raster images up to
   2 MiB, at most 16 fetches at once from each source.

@@ -2581,8 +2581,8 @@ class HqpBackend(PlayerBackend):
     def stream_landed(self, token: str, reshaped: bool) -> None:
         """A stream's bytes landed (the media proxy's fetch thread tells it).
         Where they came in another shape than HQPlayer was told when it added
-        the entry — another provider in the chain, the excerpt after a spent
-        demo listen — the entry is handed to it again first (HQPlayer holds
+        the entry — another provider in the chain — the entry is handed to it
+        again first (HQPlayer holds
         the length its probe read), then a start parked on the stream goes."""
         if not reshaped:
             self._land(token)

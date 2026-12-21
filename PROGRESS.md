@@ -793,7 +793,10 @@ implementation details live in the code, DB and git history.
   since the batch) makes the slot fail and be walked past, never a 30 s
   clip. Since 2026-11-24 the owner's own files in a batch (and in Play
   similar) carry the mark too: one whose file is not here now is a gap of
-  its slot, a stream — whole — only while the switch is on. The batch is
+  its slot, a stream — whole — only while the switch is on. Since
+  2026-12-21 (PREVIEW-OUT-1) no excerpt is left to fall back to: `whole`
+  went, every slot streams in full or fails (a spent listen `heard`), and
+  `own_fill` alone marks a fill's own copy. The batch is
   appended whole, in one mutation (since 2026-11-22,
   QUEUE-STREAM body 1): no tap lands inside it; its streams come in the
   queue's order through the fetch lane. With the switch off and nothing of
@@ -2270,7 +2273,8 @@ channel is an acquaintance tool. A track streams from it in full at most
   pacer and memo per process. `providers_preferred()` ranks `(excerpt, not
   lossless, id)` — the excerpt always last — and the excerpt provider is
   registered unconditionally, which is what makes a node without yt-dlp
-  still preview.
+  still preview. (Until 2026-12-21: PREVIEW-OUT-1 below took the excerpt
+  provider out, and the resolve went into the BYO module.)
 - **A provider may step aside by its own word (2026-11-14, contract 2).**
   The resolve runs on the public catalog, which answers whatever a BYO
   account's tier is, so a provider whose account lost its tier stayed
@@ -2467,6 +2471,53 @@ services has the mechanism.
   bare `public`: the browser revalidates them, nothing to do.
 - **The stored photos went once** (`artist_photo_live_v1`), the column with
   them: a kept pick asks only its address, one `artist/{id}`.
+
+### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
+
+Deezer's API terms (III.3) let its recordings, excerpts too, be heard only
+"through the Deezer Widget", and the owner never applied as a developer for
+more. His decision of 2026-12-21: the 30 s previews go and no alternative is
+built — a track not owned streams in full once through the demo channel,
+then it is heard and does not stream again. PHANTOM-DISCOVERY § Streaming
+has the mechanism.
+
+- **"An excerpt is nothing" became structural.** The host serves none
+  (provider contract 4): `ProviderRegistry.register` refuses a manifest that
+  says `excerpt` and the proxy fails a fetch that returns one, so a track
+  streams in full or not at all, whatever a plugin says. Every downstream
+  branch on an excerpt — the tracker's, the enricher's, the queue's
+  `excerpt` and radio's `whole`, the `[30s]` marks, the `no_clip` refusal,
+  `excerpt_only` — folded away with it.
+- **"Heard" is its own reason, never a failure.** A track whose one full
+  listen is spent and that nothing else streams says `heard`
+  (`player._unstreamable_code`, before a provider's refusal): its row reads
+  "Heard in full — it streams once", dimmed; an album all of whose tracks
+  are says "Heard in full"; a play none of whose tracks streams again is a
+  structured 404 the page says as an info toast. The proxy's link gate
+  records the refusal as `heard` too, so a slot spent since its queueing
+  fails with it.
+- **A node with nothing to stream from says so.** Without the demo
+  channel's runtime and with no plugin nothing beyond the library streams:
+  availability marks every row `off`, a play is a 503 in the node's words,
+  and the "runtime missing" notice says the music does not stream instead
+  of promising excerpts. A Nano image (no deno), a STREAMING=0 build and a
+  launcher missing deno had streamed only the excerpts, because the excerpt
+  provider was registered unconditionally.
+- **The catalog resolve left core.** Its only other user was the
+  bring-your-own lossless module, which now carries what it needs; core
+  names no Deezer catalog art (artSrc's CDN branch went, the art proxy never
+  had it) — a plugin's Deezer art shows no cover. A Deezer cover a phantom
+  was minted with before 2026-06-12 becomes its release group's CAA front
+  where the canon gave the group, else none (`preview_out_v1`).
+- **No stream outlives its buffer on disk.** A stream's transcodes live
+  under `transcode_cache/stream/<the token's hash>/` and go when its bytes
+  leave RAM (the budget, the spent listen); the proxy's start sweeps them
+  all. The one-time step emptied the whole cache, its excerpt copies not to
+  be told from the rest. The analysis spool (`data/stream_spool/`) still
+  keeps a stream until its analysis (B-549).
+- **Data.** Delta 130 drops `stream_providers.excerpt` and the excerpt
+  provider's row; `preview_out_v1` strips the stored queue's `excerpt` and
+  `whole` (the queue would not restore with them).
 
 ### ListenBrainz replaces Last.fm track stats (2026-09-20)
 

@@ -1097,7 +1097,7 @@ def play_similar(track_id: str, limit: int = 10) -> str:
     """Play a station of tracks acoustically similar to the seed, on the user's
     chosen output (replaces the queue). Owned files, and — when the owner's
     switch "Radio and Play similar" is on — not-owned tracks, each
-    streamed whole (never a 30 s excerpt).
+    streamed in full.
 
     Args:
         track_id: Track UUID of the seed (must be analysed — any owned track is,

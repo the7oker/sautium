@@ -99,8 +99,8 @@ Full-screen modal that slides up from the mini-player. Designed per
 the `docs/design/reference/claude-design-bundle/project/Now Playing
 v4.html` reference, with the five-button transport row of `Now Playing
 v5.html`. Contains: album art, metadata row (Hi-Res badge,
-key, BPM, energy — and, for a streamed 30 s excerpt, a neutral `[30s]`
-badge beside the quality badge), a progress bar that seeks on tap or
+key, BPM, energy; the `[30s]` badge of a streamed excerpt went on
+2026-12-21 with the excerpts), a progress bar that seeks on tap or
 drag, the transport row (queue · previous · play/pause · next · radio)
 and the Similar tracks shelf. Previous, here and on the lock screen,
 restarts the track past its first 3 s and goes to the track before within
@@ -419,7 +419,7 @@ current tab stack (changes hash).
 | Screen | Pushed by | Contents |
 |--------|-----------|----------|
 | **Artist** | Tap on artist name (anywhere) | Hero (name, photo if available), bio (Last.fm), tags, albums grid, popular tracks, similar artists, Last.fm credit end-cap |
-| **Album** | Tap on album cover / title | Cover hero, metadata row (year · duration · format badge), genre chips on a separate row (up to 3), tracklist, **Play all** + **+ Queue** actions. A streaming-library (phantom) album wears a neutral `[demo]` badge in the metadata row beside the streamed-quality badge, its actions are **Stream all** · **Buy** · **+ Queue**, and a row that will play as a 30 s excerpt carries a `30s` tag beside its duration |
+| **Album** | Tap on album cover / title | Cover hero, metadata row (year · duration · format badge), genre chips on a separate row (up to 3), tracklist, **Play all** + **+ Queue** actions. A streaming-library (phantom) album wears a neutral `[demo]` badge in the metadata row beside the streamed-quality badge, its actions are **Stream all** · **Buy** · **+ Queue**; a row whose one full listen is spent is dimmed and reads "Heard in full — it streams once", and an album all of whose tracks are says "Heard in full" in its header (since 2026-12-21; a `30s` tag marked an excerpt row until then) |
 | **Genre** | Tap on a genre chip (from Album / Artist / Discovery) | Hero (the top artist's photo behind the genre name), counts line, description prose, Popular tracks, Artists grid, credit end-cap (Last.fm; ListenBrainz when its counts ranked the tracks). Top albums and a related-genre strip were designed and are not built |
 | **Queue** (current playlist) | Queue button on Now Playing's transport row | The canonical queue with the playing row highlighted (an equaliser glyph where the other rows carry ×), drag-reorder by the handle, × to remove a row, summary "N tracks · time left". A tap jumps to the row (on the playing row it toggles play/pause); a long press plays the row from its start. The full list is rendered — no "and N more" truncation. Clear and Shuffle were designed and are not built |
 | **Listening session** | Tap on a Listening history card | Artists, the tracklist grouped by album, Play / Queue replaying the stored slots; one dot at a time (since 2026-11-25): while the session plays, the amber dot on the playing row (a tap jumps there); otherwise a blue dot where the listen stopped — the track and its second, "2:13 / 4:47" — moved by a tap (no play), and **Resume** (at the stop) or **Play** replays the session from it — a radio's runs its station on from there (since 2026-12-19, § Radio). Since 2026-12-20 (B-503) either goes on with that same session rather than opening another: its card moves to the front of Listening history, and when its queue is replaced or ends, the slots it gained (a radio's batches, a track queued) are added after the ones it had, and none it had are removed; the stop moves to where the listen stopped. A card generated from the Last.fm history carries a last.fm chip linking the owner's library |
@@ -1034,7 +1034,7 @@ or is a thin query over existing data.
 |-------|------------|-----------|
 | Track title / artist / album | `tracks` + `track_artists` + `albums` joins | — |
 | Progress / duration | the status tick on `/api/events`, whichever output is active; a tap or drag on the bar seeks (POST `/api/player/seek`) | — |
-| Quality badge | `media_files.is_lossless` + `bit_depth` + `sample_rate` (Hi-Res = lossless past CD on either axis, > 16-bit or > 48 kHz — 24/44.1 and DSD included; `sql_queries.rip_quality`, since 2026-10-10); a streamed track: the serving provider's tier (`/now-playing-detail`), plus `[30s]` from the status `excerpt` flag | — |
+| Quality badge | `media_files.is_lossless` + `bit_depth` + `sample_rate` (Hi-Res = lossless past CD on either axis, > 16-bit or > 48 kHz — 24/44.1 and DSD included; `sql_queries.rip_quality`, since 2026-10-10); a streamed track: the serving provider's tier (`/now-playing-detail`) | — |
 | Key pill, BPM, energy | `audio_features.key`, `bpm`, `energy` | — |
 | Lyrics panel | `track_lyrics` table; the button is parked (hidden since 2026-08-24) until the sheet exists, GET `/api/player/lyrics/{media_file_id}` is there | + timed-LRC support already partly present |
 | Similar tracks | GET `/api/player/similar/{track_uuid}` — the two-tier scorer radio drifts on (`track_similarity.py`), owned and streamable rows mixed, deterministic (since 2026-07-13; the blueprint named `/search/similar`, a mean-cosine lookup) | — |
@@ -1059,7 +1059,7 @@ or is a thin query over existing data.
 | Block | MVP source | Evolution |
 |-------|------------|-----------|
 | Cover hero | `media_files` cover, embedded or via `cover_id` | — |
-| Metadata row | `albums.release_year`, sum of `media_files.duration_seconds`, `media_files.is_lossless` + `bit_depth` for badge; a phantom album: `[demo]` always, the streamed mix (`/phantom-availability` `quality`) for the badge, its `excerpt` list for the row tags | — |
+| Metadata row | `albums.release_year`, sum of `media_files.duration_seconds`, `media_files.is_lossless` + `bit_depth` for badge; a phantom album: `[demo]` always, the streamed mix (`/phantom-availability` `quality`) for the badge, its `unavailable` reasons (`heard` among them) for the rows' lines and `not_streamable` for the header | — |
 | Artist line | MusicBrainz's credit of the album's release group (`album_credits`, derived for an owned album, read live for a phantom; since 2026-12-07, B-278): the names as credited with their joins ("Robert Rich & B. Lustmord", "Various Artists"), each opening its artist, a special-purpose name text; a composer MusicBrainz writes before its `;` whom the tags name and who performs nowhere stays on the Composer line instead. No credit: the one primary artist of the tracks, or of several the one on more than half, else "Various Artists" | — |
 | Genre chips | `album_genres` + `genres.name`, top 3 by count; none → the artist line's first artist's genres (`genre_queries.album_genre_chips`), none for "Various Artists" | — |
 | Composer line | `track_credits` (the files' composer tags): "Composer: …" / "Composers: …" under the artist line, the ones every shown track has, each a link to his page; none when no file names one (since 2026-11-21), nor when every one of them is an artist of the album — the artist line's or a track's (since 2026-12-07) | MusicBrainz's work relations (CREDITS-MB) |

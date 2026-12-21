@@ -451,12 +451,11 @@ def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
 # fetched, whoever asks: no open proxy. A provider plugin whose art lives
 # elsewhere shows no cover until its host is added here.
 #
-# Deezer's catalog art (an album's cover_xl, which the catalog resolve hands
-# the core and the bring-your-own lossless provider alike) is not among them
-# (B-328, 2026-12-21): Deezer's terms forbid any local copy of its content,
-# so the node fetches none of it — the browser loads it from Deezer's CDN
-# (app-shell.js `artSrc`), and a DLNA renderer, which must never be sent to
-# the internet, shows no art for it, as for an album with none.
+# Deezer's catalog art is not among them (B-328, 2026-12-21): Deezer's terms
+# forbid any local copy of its content, and since PREVIEW-OUT-1 (the same
+# day) the core names none of it — the phantoms minted with it before
+# 2026-06-12 wear their release group's CAA front (db_migrate's
+# preview_out_v1). A plugin that hands its art from there shows none.
 _caa_prefix, _caa_suffix = CAA_FRONT_URL.split("{rg}")
 ART_SOURCES = {
     # The URL the node mints for a phantom (caa.CAA_FRONT_URL). Cover Art

@@ -5,6 +5,7 @@ provider, no network. Run inside the backend container:
     python -m pytest test_streaming_proxy.py -q
 """
 
+import os
 import threading
 import types
 
@@ -53,16 +54,15 @@ class _GatedProvider(StreamProvider):
 class _Instant(StreamProvider):
     """Answers at once; the manifest flags and what it serves are the test's."""
 
-    def __init__(self, pid, *, excerpt=False, demo_limited=False, seconds=None):
+    def __init__(self, pid, *, excerpt=False, demo_limited=False):
         self.manifest = ProviderManifest(id=pid, name=pid, kind="direct_url", lossless=False,
                                          excerpt=excerpt, demo_limited=demo_limited)
-        self._seconds = seconds
         self.fetched: list = []
 
     def fetch(self, query: TrackQuery) -> FetchedAudio:
         self.fetched.append(query.title)
         return FetchedAudio(data=b"x" * 16, mime="audio/mpeg", lossless=False,
-                            excerpt=self.manifest.excerpt, seconds=self._seconds)
+                            excerpt=self.manifest.excerpt)
 
 
 def _q(title):
@@ -208,15 +208,15 @@ def test_a_refusal_with_a_reason_is_told_and_the_failure_carries_the_heads_code(
     resolve's memory), and the failure is shown with the chain head's code;
     a plain failure carries none."""
     from streaming.base import ProviderError
-    region, clip = _Refusing("lossless", "region"), _Refusing("clip", "no_clip")
+    region, other = _Refusing("lossless", "region"), _Refusing("other", "not_found")
     told = []
     proxy = _proxy()
     proxy.link_refused = lambda q, p, code: told.append((q.track_id, p.manifest.id, code))
-    tok = proxy.mint(_q("a1"), [(region, None), (clip, None)])
+    tok = proxy.mint(_q("a1"), [(region, None), (other, None)])
     e = proxy.wait_ready(tok, timeout=5)
     assert e.audio is None and e.code == "region"
     assert proxy.state(tok) == ("failed", None, "region")
-    assert told == [("id-a1", "lossless", "region"), ("id-a1", "clip", "no_clip")]
+    assert told == [("id-a1", "lossless", "region"), ("id-a1", "other", "not_found")]
 
     class _Broken(_Instant):
         def fetch(self, query):
@@ -243,61 +243,130 @@ def test_progress_is_told_in_tenths():
     assert len(said) <= 13 and said[-1] == 1.0              # begin, ten tenths, the end
 
 
-def test_an_excerpt_reports_the_clips_own_length():
-    clip = _Instant("clip", excerpt=True, seconds=30.0)
+def test_a_fetch_that_returns_an_excerpt_is_a_failed_link():
+    """The host serves no excerpt (contract 4): a link whose fetch returns
+    one is passed for the next — and with none left the fetch failed,
+    nothing of the excerpt held or told."""
+    clip, full = _Instant("clip", excerpt=True), _Instant("full")
     proxy = _proxy()
-    tok = proxy.mint(_q("a1"), [(clip, None)])
-    proxy.wait_ready(tok, timeout=5)
-    meta = proxy.preview_meta(tok)
-    assert meta["excerpt"] is True and meta["duration"] == 30.0     # not the 100 s catalog length
-    assert meta["provider"] == "clip"
+    tok = proxy.mint(_q("a1"), [(clip, None), (full, None)])
+    e = proxy.wait_ready(tok, timeout=5)
+    assert e.provider is full and clip.fetched == full.fetched == ["a1"]
+    assert proxy.preview_meta(tok)["duration"] == 100.0 and "excerpt" not in proxy.preview_meta(tok)
+    alone = proxy.mint(_q("a2"), [(clip, None)])
+    e2 = proxy.wait_ready(alone, timeout=5)
+    assert e2.audio is None and "excerpt" in e2.error and e2.code is None
 
 
 def test_the_link_gate_skips_refused_links_and_the_chain_cascades():
-    demo, clip = _Instant("demo", demo_limited=True), _Instant("clip", excerpt=True, seconds=30.0)
+    demo, full = _Instant("demo", demo_limited=True), _Instant("full")
     proxy = _proxy()
     proxy.link_admissible = lambda provider, query: not provider.manifest.demo_limited
-    tok = proxy.mint(_q("a1"), [(demo, None), (clip, None)])
+    tok = proxy.mint(_q("a1"), [(demo, None), (full, None)])
     e = proxy.wait_ready(tok, timeout=5)
-    assert e.audio is not None and e.provider is clip and demo.fetched == []
-    # Every link refused: a fetch failure, not a hang.
+    assert e.audio is not None and e.provider is full and demo.fetched == []
+    # Every link refused: a fetch failure, not a hang — and the demo link the
+    # gate refused says why: the track's one full listen is spent
     proxy.link_admissible = lambda provider, query: False
-    tok2 = proxy.mint(_q("a2"), [(demo, None), (clip, None)])
+    tok2 = proxy.mint(_q("a2"), [(demo, None), (full, None)])
     e2 = proxy.wait_ready(tok2, timeout=5)
     assert e2.audio is None and "demo listen spent" in (e2.error or "")
+    assert e2.code == "heard" and proxy.state(tok2) == ("failed", None, "heard")
 
 
 def test_ram_audio_is_adopted_only_from_a_provider_the_new_chain_names():
-    demo, clip = _Instant("demo", demo_limited=True), _Instant("clip", excerpt=True, seconds=30.0)
+    demo, full = _Instant("demo", demo_limited=True), _Instant("full")
     proxy = _proxy()
-    first = proxy.mint(_q("a1"), [(demo, None), (clip, None)])
+    first = proxy.mint(_q("a1"), [(demo, None), (full, None)])
     assert proxy.wait_ready(first, timeout=5).provider is demo
     # Same track, same providers: the bytes in RAM are reused, nothing fetched.
-    again = proxy.mint(_q("a1"), [(demo, None), (clip, None)])
+    again = proxy.mint(_q("a1"), [(demo, None), (full, None)])
     assert proxy._peek(again).ready.is_set() and demo.fetched == ["a1"]
     # Same track, a chain without the demo channel (its listen spent): the
-    # demo channel's bytes must not come along — the excerpt is fetched.
-    spent = proxy.mint(_q("a1"), [(clip, None)])
+    # demo channel's bytes must not come along — the next provider fetches.
+    spent = proxy.mint(_q("a1"), [(full, None)])
     e = proxy.wait_ready(spent, timeout=5)
-    assert e.provider is clip and clip.fetched == ["a1"]
+    assert e.provider is full and full.fetched == ["a1"]
 
 
 def test_drop_audio_rearms_the_demo_channels_entry_and_a_wait_refetches():
-    demo, clip = _Instant("demo", demo_limited=True), _Instant("clip", excerpt=True, seconds=30.0)
+    demo, full = _Instant("demo", demo_limited=True), _Instant("full")
     proxy = _proxy()
-    tok = proxy.mint(_q("a1"), [(demo, None), (clip, None)])
+    tok = proxy.mint(_q("a1"), [(demo, None), (full, None)])
     proxy.wait_ready(tok, timeout=5)
     assert proxy.drop_audio("id-a1") == 1
     assert proxy.drop_audio("id-a1") == 0               # nothing left to drop
     assert not proxy._peek(tok).ready.is_set() and proxy._peek(tok).evicted
-    # The gate now refuses the demo channel: the refetch lands on the excerpt
-    # and preview_meta reads the clip.
+    # The gate now refuses the demo channel: the refetch lands on the next
+    # provider, which is no demo channel
     proxy.link_admissible = lambda provider, query: not provider.manifest.demo_limited
     e = proxy.wait_ready(tok, timeout=5)
-    assert e.provider is clip and e.audio.excerpt
-    assert proxy.preview_meta(tok)["excerpt"] is True
-    # An excerpt entry is never dropped: only the demo channel's bytes are.
+    assert e.provider is full and full.fetched == ["a1"]
+    # Only the demo channel's bytes are dropped.
     assert proxy.drop_audio("id-a1") == 0
+
+
+def test_a_spent_listen_with_nothing_else_to_ask_fails_heard():
+    """The demo channel's bytes dropped as its listen ended, and the chain
+    holds no other link: the replay's refetch fails as `heard`."""
+    demo = _Instant("demo", demo_limited=True)
+    proxy = _proxy()
+    tok = proxy.mint(_q("a1"), [(demo, None)])
+    proxy.wait_ready(tok, timeout=5)
+    proxy.drop_audio("id-a1")
+    proxy.link_admissible = lambda provider, query: not provider.manifest.demo_limited
+    e = proxy.wait_ready(tok, timeout=5)
+    assert e.audio is None and e.code == "heard" and demo.fetched == ["a1"]
+
+
+def _transcoded(monkeypatch, tmp_path, proxy, tok):
+    """The stream `tok` transcoded twice (Opus from the top and from 30 s),
+    ffmpeg standing in by writing its output."""
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(transcode, "run_ffmpeg",
+                        lambda args_in, out_args, out, stdin: out.write_bytes(b"ogg"))
+    e = proxy.wait_ready(tok, timeout=5)
+    made = [transcode.opus_path_for_bytes(tok, e.audio.data, "opus_96", ss=ss) for ss in (0, 30)]
+    return transcode, made
+
+
+@pytest.mark.parametrize("how", ["spent", "budget"])
+def test_a_streams_transcodes_go_with_its_bytes(monkeypatch, tmp_path, how):
+    """No stream outlives its buffer on disk: the transcodes of a token's
+    bytes go when the bytes leave RAM — its one demo listen ended, or the
+    budget took them — and the owned files' transcodes stay."""
+    demo = _Instant("demo", demo_limited=True)
+    proxy = _proxy()
+    tok = proxy.mint(_q("a1"), [(demo, None)])
+    transcode, made = _transcoded(monkeypatch, tmp_path, proxy, tok)
+    owned = transcode._CACHE_DIR / "owned.ogg"
+    owned.write_bytes(b"owned")
+    assert all(os.path.isfile(p) for p in made)
+    if how == "spent":
+        proxy.drop_audio("id-a1")
+    else:
+        proxy.enforce_budget(set(), [tok], 0)
+    assert not any(os.path.exists(p) for p in made)
+    assert owned.read_bytes() == b"owned"
+
+
+def test_the_proxys_start_sweeps_every_streams_transcodes(monkeypatch, tmp_path):
+    """No token outlives its process: a start finds no stream transcodes of
+    the last one."""
+    proxy = _proxy()
+    tok = proxy.mint(_q("a1"), [(_Instant("p"), None)])
+    transcode, made = _transcoded(monkeypatch, tmp_path, proxy, tok)
+    owned = transcode._CACHE_DIR / "owned.ogg"
+    owned.write_bytes(b"owned")
+    fresh = _proxy()
+    fresh.start()
+    try:
+        assert not (transcode._CACHE_DIR / transcode._STREAM_DIR).exists()
+        assert owned.exists()
+    finally:
+        fresh._httpd.shutdown()
+        fresh._httpd.server_close()
 
 
 def test_track_ready_hooks_all_run_before_the_entry_is_ready():
@@ -642,16 +711,15 @@ def test_a_refetch_that_fails_is_told_and_comes_back_with_no_fetch():
 
 def test_a_refetch_that_lands_in_another_shape_says_so():
     """The demo channel's bytes dropped (its listen spent), the refetch
-    lands on the excerpt: another size and type than the consumers were
-    told — `reshaped`, for the output that holds the entry's length."""
-    demo, clip = _Instant("demo", demo_limited=True), _Instant("clip", excerpt=True, seconds=30.0)
-    clip.fetch = lambda query: FetchedAudio(data=b"y" * 9, mime="audio/ogg", lossless=False,
-                                           excerpt=True, seconds=30.0)
+    lands on the next provider: another size and type than the consumers
+    were told — `reshaped`, for the output that holds the entry's length."""
+    demo, full = _Instant("demo", demo_limited=True), _Instant("full")
+    full.fetch = lambda query: FetchedAudio(data=b"y" * 9, mime="audio/flac", lossless=True)
     proxy = _proxy()
-    tok = proxy.mint(_q("a1"), [(demo, None), (clip, None)])
+    tok = proxy.mint(_q("a1"), [(demo, None), (full, None)])
     e = proxy.wait_ready(tok, timeout=5)
     assert (e.held, e.reshaped) == ((16, "audio/mpeg"), False)
     proxy.drop_audio("id-a1")
     proxy.link_admissible = lambda provider, query: not provider.manifest.demo_limited
     e = proxy.wait_ready(tok, timeout=5)
-    assert (e.held, e.reshaped) == ((9, "audio/ogg"), True)
+    assert (e.held, e.reshaped) == ((9, "audio/flac"), True)

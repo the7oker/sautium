@@ -89,23 +89,15 @@ class QueueItem:
     cover_url: Optional[str] = None
     preview: bool = False
     provider: Optional[str] = None
-    # A 30 s excerpt, not the recording: shown as [30s], never a listen, and
-    # `duration_seconds` is the clip's own length.
-    excerpt: bool = False
     # A slot an automatic fill queued (radio, Play similar) — nobody tapped
-    # it — played whole or not at all: it streams only from a full-length
-    # link (the excerpt is never in its chain, so a slot no full link serves
-    # fails and is walked past, never a 30 s clip), and one queued as a file
-    # of the owner's streams at all only while his switch lets radio stream
+    # it — AS a copy of the owner's own (never as a stream his switch
+    # allowed): it streams at all only while his switch lets radio stream
     # (radio.streamed) — with its file not here it is otherwise a gap, its
     # file again when that opens (playback.substitute._stream_play). A fill
-    # never spends a demo listen of his own album behind his back.
-    whole: bool = False
-    # That fill queued it AS a copy of the owner's own (never as a stream
-    # his switch allowed): said here, apart from its origin — which a
-    # re-bind turns into the track itself when the file leaves the library —
-    # so the rule above holds through a re-bind, a persisted queue's restore
-    # and an output switch.
+    # never spends a demo listen of his own album behind his back. Said
+    # here, apart from its origin — which a re-bind turns into the track
+    # itself when the file leaves the library — so the rule holds through a
+    # re-bind, a persisted queue's restore and an output switch.
     own_fill: bool = False
     # How the ACTIVE output opens this slot when that differs from `source`
     # (playback.substitute, recomputed on every output switch): a `file` /
@@ -222,28 +214,28 @@ class CanonicalQueue:
                     if it.opener().get("kind") == "proxy" and it.opener().get("token") == token]
 
     def refresh_proxy_items(self, token: str, *, provider: Optional[str],
-                            excerpt: bool, duration_seconds: Optional[float]) -> bool:
+                            duration_seconds: Optional[float]) -> bool:
         """Bring every slot streaming `token` up to date with what the proxy
         actually holds for it (the media-proxy track-ready hook). A stream's
         item is built once, when its buffer is first ready; a refetch may
-        land on another provider or, as an excerpt, another length — and an
-        output reads the item at load. True when anything changed (the
-        version is bumped, so the next status tick carries it)."""
+        land on another provider — and an output reads the item at load.
+        True when anything changed (the version is bumped, so the next
+        status tick carries it)."""
         with self._lock:
             changed = False
             for it in self._items:
                 if not any(s.get("kind") in ("proxy", "pending") and s.get("token") == token
                            for s in (it.source, it.play or {})):
                     continue
-                new = (provider, excerpt,
+                new = (provider,
                        duration_seconds if duration_seconds is not None else it.duration_seconds)
-                if new != (it.provider, it.excerpt, it.duration_seconds):
+                if new != (it.provider, it.duration_seconds):
                     first = (it.play or {}).get("kind") == "pending"
-                    shown = new[1:] != (it.excerpt, it.duration_seconds)
-                    it.provider, it.excerpt, it.duration_seconds = new
+                    shown = new[1] != it.duration_seconds
+                    it.provider, it.duration_seconds = new
                     # A first landing is the `slots` message's to tell, unless
-                    # it changes what the row shows (an excerpt's own length);
-                    # a refetch that lands otherwise always does
+                    # it changes what the row shows (its length); a refetch
+                    # that lands otherwise always does
                     changed = changed or not first or shown
             if changed:
                 self._version += 1
@@ -404,8 +396,8 @@ class CanonicalQueue:
     def reread(self, read: tuple, hold: Optional[QueueItem] = None) -> tuple[list, Optional[bool], list]:
         """A read_ways_in applied under the queue's lock, the origin
         untouched: each slot still queued takes its way in. A slot whose way
-        in is a file again keeps nothing the stream told of its length (an
-        excerpt's 30 s). `hold` — the slot the output sounds — keeps its way
+        in is a file again keeps nothing the stream told of its length.
+        `hold` — the slot the output sounds — keeps its way
         in whatever was read. A read any slot of which changed since (the
         lane settled it, a rebind moved it) writes nothing: those slots are
         returned (`raced`), and the read is to be made again, whole — one
@@ -582,7 +574,6 @@ class CanonicalQueue:
                 "cover_id": item.cover_id,
                 "preview": True,
                 "provider": item.provider,
-                "excerpt": item.excerpt,
                 "track_id": item.track_id,
                 "cover_url": item.cover_url,
                 "provider_cover_url": resolved_artwork.get(item.track_id),
@@ -606,12 +597,11 @@ class CanonicalQueue:
 
 def _set_play(item: QueueItem, play: Optional[dict]) -> None:
     """The slot's way in is `play` now; one that is no provider's stream any
-    more keeps nothing a stream told of itself (its provider, an excerpt's
-    flag: the play tracker would count no listen of the file it opens now).
-    Caller holds the queue's lock."""
+    more keeps nothing a stream told of itself (its provider). Caller holds
+    the queue's lock."""
     item.play = play
     if not item.preview and (play is None or play.get("kind") != "proxy" or play.get("transcode")):
-        item.provider, item.excerpt = None, False
+        item.provider = None
 
 
 def _as_read(item: QueueItem) -> tuple:
@@ -1016,7 +1006,7 @@ def items_for_file_spans(spans: list[tuple]) -> dict[tuple, QueueItem]:
     return out
 
 
-def items_for_streamed(queries: list, whole: bool = False) -> list[QueueItem]:
+def items_for_streamed(queries: list) -> list[QueueItem]:
     """QueueItems for streamed tracks — one per TrackQuery (streaming.base),
     in order: the track itself (`{"kind": "track"}`), its way in a stream to
     come — what a tap on a not-owned album or track commits, all its slots in
@@ -1025,8 +1015,7 @@ def items_for_streamed(queries: list, whole: bool = False) -> list[QueueItem]:
     that holds one reads it again as it mirrors, playback.substitute), which
     the fetch lane brings in the queue's order. `duration_seconds` is the
     catalog's length on the album it was queued from, else the one the
-    resolve recovered for a track the catalog gives none (display only).
-    `whole`: streamed from a full-length link or not at all (radio's)."""
+    resolve recovered for a track the catalog gives none (display only)."""
     return [QueueItem(
         track_id=q.track_id,
         media_file_id=None,
@@ -1038,7 +1027,6 @@ def items_for_streamed(queries: list, whole: bool = False) -> list[QueueItem]:
         album_id=q.album_id,
         duration_seconds=q.duration or resolved_durations.get(q.track_id),
         cover_url=q.cover_url,
-        whole=whole,
     ) for q in queries if q.track_id]
 
 
@@ -1069,5 +1057,4 @@ def item_for_proxy_token(token: str) -> Optional[QueueItem]:
         cover_url=meta.get("cover_url"),
         preview=True,
         provider=meta.get("provider"),
-        excerpt=bool(meta.get("excerpt")),
     )

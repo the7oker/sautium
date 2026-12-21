@@ -11,10 +11,9 @@ else, so that the browser itself refuses the rest and tells REPORT_PATH. Nor
 does the browser look up, before a click, the hosts the page's links name.
 
 Deezer's CDN since 2026-12-21 (B-328): its terms forbid the node any copy of
-an artist's photo or an album's catalog art, so the browser loads them from
-the CDN itself — a photo through /api/covers/photo's redirect, catalog art
-by the address app-shell.js's artSrc rebuilds. The page sends no referrer
-(index.html), so the CDN learns the listener's address and no more.
+an artist's photo, so the browser loads it from the CDN itself, through
+/api/covers/photo's redirect. The page sends no referrer (index.html), so
+the CDN learns the listener's address and no more.
 
 It allows what the pages hold today and no more:
 - inline script and style: app-shell.js's templates carry on* handlers (a

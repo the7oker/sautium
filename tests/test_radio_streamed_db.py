@@ -1,11 +1,11 @@
-"""Radio's switch and its rule of the whole track (QUEUE-STREAM-DESIGN §6,
+"""Radio's switch and its rule of a resolved track (QUEUE-STREAM-DESIGN §6,
 §12 Q11/Q12; B-121): radio — and Play similar — mixes in tracks the owner
 does not own only while his switch "Radio and Play similar"
 (`radio.streamed`, off by default) is on, a streamed candidate enters a
-batch only when its chain plays it whole (a full-length head: a full
-provider, or the demo channel while the track's one listen is unspent), the
-batch keeps its length with owned tracks, and a radio slot never falls back
-to the 30 s excerpt — a full link that fails is a failed slot, walked past.
+batch only when a provider resolved it (a full provider, or the demo
+channel while the track's one listen is unspent), the batch keeps its length
+with owned tracks, and a link that fails is a failed slot, walked past — one
+whose listen was spent since is `heard` (PREVIEW-OUT-1).
 Against a real PostgreSQL — a throwaway database built from the migrations —
 with providers on no network; the similarity scorer (track_similarity, its
 own tests) is replaced by the pool each test names."""
@@ -56,9 +56,9 @@ class _Provider(StreamProvider):
     download serves at once, or fails where it is told to."""
     resolve_workers = 2
 
-    def __init__(self, pid, *, excerpt=False, demo=False):
-        self.manifest = ProviderManifest(id=pid, name=pid, kind="direct_url", lossless=not excerpt,
-                                         excerpt=excerpt, demo_limited=demo)
+    def __init__(self, pid, *, demo=False):
+        self.manifest = ProviderManifest(id=pid, name=pid, kind="direct_url", lossless=True,
+                                         demo_limited=demo)
         self.has: set = set()
         self.fails: set = set()
         self.silent: set = set()
@@ -84,9 +84,7 @@ class _Provider(StreamProvider):
         self.downloads.append(sid)
         if sid in self.fails:
             raise ProviderError(f"{self.manifest.id}: cut off")
-        return FetchedAudio(data=b"fLaC" + b"\x00" * 64, mime="audio/flac",
-                            lossless=not self.manifest.excerpt, excerpt=self.manifest.excerpt,
-                            seconds=30.0 if self.manifest.excerpt else None)
+        return FetchedAudio(data=b"fLaC" + b"\x00" * 64, mime="audio/flac", lossless=True)
 
 
 def _wait(pred, timeout=10.0):
@@ -101,8 +99,8 @@ def _wait(pred, timeout=10.0):
 @pytest.fixture
 def node(scratch_dsn, monkeypatch):
     """Twelve owned tracks, eight streamed ones (an album of the catalog),
-    one artist each; a full-length provider, the demo channel and the
-    excerpt provider, best first; a manager on an output that takes
+    one artist each; a full-length provider and the demo channel, best
+    first; a manager on an output that takes
     everything, its lane on a media proxy (no port)."""
     import db_pool
     import routers.player as player
@@ -148,8 +146,8 @@ def node(scratch_dsn, monkeypatch):
                     "VALUES (%s, %s, %s, 200000)", (streamed_album, t, i))
         streamed.append({"track_id": t, "artist": artist, "is_owned": False, "playable": False,
                          "file_id": None, "location": None})
-    full, demo_ch, clip = _Provider("full"), _Provider("demo", demo=True), _Provider("clip", excerpt=True)
-    provs = [full, demo_ch, clip]           # a test may narrow the offer in place
+    full, demo_ch = _Provider("full"), _Provider("demo", demo=True)
+    provs = [full, demo_ch]                 # a test may narrow the offer in place
     proxy = MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"k")
     proxy.link_refused = player.note_refusal
     monkeypatch.setattr(streaming_service, "_proxy", proxy)
@@ -186,7 +184,7 @@ def node(scratch_dsn, monkeypatch):
     model = str(uuid.uuid4())
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (model,))
     yield {"mgr": mgr, "player": player, "cur": cur, "owned": owned, "streamed": streamed, "model": model,
-           "pool": pool_rows, "asked": asked, "providers": provs, "full": full, "demo": demo_ch, "clip": clip, "proxy": proxy}
+           "pool": pool_rows, "asked": asked, "providers": provs, "full": full, "demo": demo_ch, "proxy": proxy}
     conn.close()
     pool.closeall()
 
@@ -226,29 +224,27 @@ def test_the_switch_is_off_by_default_and_the_streaming_library_screen_carries_i
 
 def test_switch_off_radio_is_owned_tracks_only_and_asks_no_provider(node):
     node["pool"][:] = node["streamed"][:4] + node["owned"]
-    for p in (node["full"], node["demo"], node["clip"]):
+    for p in (node["full"], node["demo"]):
         p.has.update(r["track_id"] for r in node["streamed"])
     batch = _batch(node)
     assert len(batch) == 10
     assert all(item.source["kind"] == "file" for item, _r in batch)
-    assert node["full"].resolved == node["demo"].resolved == node["clip"].resolved == []
+    assert node["full"].resolved == node["demo"].resolved == []
 
 
-def test_an_excerpt_only_track_never_enters_a_batch_and_owned_ones_keep_its_length(node):
-    """Two streamed candidates only the excerpt provider has, one the full
-    provider has, one the demo channel has (its listen unspent): the two
-    whole ones qualify, owned tracks fill the rest — ten."""
+def test_a_track_no_provider_has_never_enters_a_batch_and_owned_ones_keep_its_length(node):
+    """Two streamed candidates no provider has, one the full provider has,
+    one the demo channel has (its listen unspent): the two resolved ones
+    qualify, owned tracks fill the rest — ten."""
     _switch(node, True)
     s = node["streamed"]
     node["pool"][:] = s[:4] + node["owned"]
-    node["clip"].has.update(r["track_id"] for r in s[:4])
     node["full"].has.add(s[2]["track_id"])
     node["demo"].has.add(s[3]["track_id"])
     batch = _batch(node)
     assert len(batch) == 10
     streamed = [(item, r) for item, r in batch if item.source["kind"] == "track"]
     assert {r["track_id"] for _i, r in streamed} == {s[2]["track_id"], s[3]["track_id"]}
-    assert all(item.whole for item, _r in streamed)
     # never first, never adjacent: owned tracks between them
     kinds = [item.source["kind"] for item, _r in batch]
     assert kinds[0] == "file" and "track,track" not in ",".join(kinds)
@@ -260,7 +256,6 @@ def test_a_track_whose_demo_listen_is_spent_does_not_qualify(node):
     node["pool"][:] = s[:2] + node["owned"]
     for r in s[:2]:
         node["demo"].has.add(r["track_id"])
-        node["clip"].has.add(r["track_id"])
     node["cur"].execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'demo')",
                         (s[0]["track_id"],))
     batch = _batch(node)
@@ -270,7 +265,7 @@ def test_a_track_whose_demo_listen_is_spent_does_not_qualify(node):
 
 
 def test_at_most_four_qualify_a_batch_from_the_resolved_candidates(node):
-    """Eight streamed candidates all whole, two owned tracks: four streamed
+    """Eight streamed candidates all resolved, two owned tracks: four streamed
     (the cap), the owned two first."""
     _switch(node, True)
     s = node["streamed"]
@@ -306,8 +301,7 @@ def test_candidates_passed_over_are_not_asked_about_again_in_the_station(node):
     _switch(node, True)
     player = node["player"]
     s = node["streamed"]
-    node["pool"][:] = s[:3] + node["owned"]
-    node["clip"].has.update(r["track_id"] for r in s[:3])       # excerpts only
+    node["pool"][:] = s[:3] + node["owned"]                     # no provider has them
     batch, passed = player._radio_build_batch("seed", set(), None)
     assert passed == {r["track_id"] for r in s[:3]}
     assert all(item.source["kind"] == "file" for item, _r in batch)
@@ -315,9 +309,9 @@ def test_candidates_passed_over_are_not_asked_about_again_in_the_station(node):
 
 def test_a_lazy_head_vouches_for_nothing(node):
     player = node["player"]
-    assert not player._plays_whole([(node["full"], None)])
-    assert player._plays_whole([(node["full"], "sid"), (node["clip"], None)])
-    assert not player._plays_whole([(node["clip"], "sid")])
+    assert not player._resolved_head([(node["full"], None)])
+    assert player._resolved_head([(node["full"], "sid"), (node["demo"], None)])
+    assert not player._resolved_head([])
 
 
 def test_a_seed_that_gives_nothing_is_not_asked_again_at_every_tick(node, monkeypatch):
@@ -342,62 +336,37 @@ def test_a_seed_that_gives_nothing_is_not_asked_again_at_every_tick(node, monkey
     mgr.set_radio_mode(False)
 
 
-def test_a_radio_slot_whose_full_link_fails_is_failed_never_an_excerpt(node):
-    """The lane strips the excerpt from a whole slot's chain: the full link
-    cut off is a failed slot, and the excerpt provider is never asked to
-    download it."""
+def test_a_radio_slot_whose_full_link_fails_is_a_failed_slot(node):
+    """The full link cut off, and no other link has the track: a failed
+    slot, walked past."""
     _switch(node, True)
     mgr, player = node["mgr"], node["player"]
     t = node["streamed"][0]["track_id"]
     node["full"].has.add(t)
-    node["clip"].has.add(t)
     node["full"].fails.add(t)
     q = player._phantom_track_queries([t])[t]
-    mgr.replace_queue(player.queue_mod.items_for_streamed([q], whole=True), play=False)
+    mgr.replace_queue(player.queue_mod.items_for_streamed([q]), play=False)
     assert _wait(lambda: mgr.queue.item_at(1).opener()["kind"] == "unplayable")
     assert node["full"].downloads == [t]
-    assert node["clip"].downloads == []
     assert mgr.queue.item_at(1).opener()["code"] == "unknown"
 
 
-def test_a_radio_slot_whose_demo_listen_was_spent_since_the_batch_fails_as_excerpt_only(node):
+def test_a_slot_whose_demo_listen_was_spent_since_it_was_queued_fails_heard(node):
+    """A track's one full listen spent after its slot was queued: the slot's
+    resolve finds nothing left to ask, and the slot says why — heard, a tap's
+    and a fill's alike; the row's words are its own sentence."""
     _switch(node, True)
     mgr, player = node["mgr"], node["player"]
     t = node["streamed"][0]["track_id"]
     node["demo"].has.add(t)
-    node["clip"].has.add(t)
     q = player._phantom_track_queries([t])[t]
     node["cur"].execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'demo')", (t,))
-    mgr.replace_queue(player.queue_mod.items_for_streamed([q], whole=True), play=False)
+    mgr.replace_queue(player.queue_mod.items_for_streamed([q]), play=False)
     assert _wait(lambda: mgr.queue.item_at(1).opener()["kind"] == "unplayable")
-    assert mgr.queue.item_at(1).opener()["code"] == "excerpt_only"
-    assert node["clip"].downloads == []
-    # the same track queued by a person's tap streams as its excerpt, as ever
-    mgr.replace_queue(player.queue_mod.items_for_streamed([q]), play=False)
-    assert _wait(lambda: mgr.queue.item_at(1).opener()["kind"] == "proxy")
-    assert mgr.queue.item_at(1).excerpt is True
-
-
-def test_a_whole_slot_does_not_adopt_an_excerpt_already_in_ram(node, monkeypatch):
-    """The same track streamed as an excerpt for a tap (the full provider had
-    it not then), then queued by radio once the full provider has it: the
-    excerpt in RAM is not the radio slot's — it is fetched whole."""
-    _switch(node, True)
-    mgr, player = node["mgr"], node["player"]
-    t = node["streamed"][0]["track_id"]
-    node["clip"].has.add(t)
-    q = player._phantom_track_queries([t])[t]
-    mgr.replace_queue(player.queue_mod.items_for_streamed([q]), play=False)
-    assert _wait(lambda: mgr.queue.item_at(1).opener()["kind"] == "proxy")
-    assert mgr.queue.item_at(1).excerpt is True
-    node["full"].has.add(t)
-    monkeypatch.setattr(player, "_chain_cache", {})
-    mgr.append(player.queue_mod.items_for_streamed([q], whole=True))
-    assert _wait(lambda: mgr.queue.item_at(2).opener()["kind"] == "proxy")
-    assert node["full"].downloads == [t]
-    tok = mgr.queue.item_at(2).opener()["token"]
-    assert node["proxy"]._peek(tok).provider is node["full"]
-    assert node["proxy"]._peek(tok).audio.excerpt is False
+    assert mgr.queue.item_at(1).opener()["code"] == "heard"
+    assert mgr.queue.item_at(1).opener()["reason"] == "heard in full — it streams once"
+    assert [(s["state"], s["reason"]) for s in mgr.lane.slots()] == [("failed", "heard")]
+    assert node["demo"].downloads == []
 
 
 def test_radio_appends_its_batch_whole_and_takes_the_switch_at_each_batch(node):
@@ -412,8 +381,7 @@ def test_radio_appends_its_batch_whole_and_takes_the_switch_at_each_batch(node):
     player._radio_fill("seed", gen)
     assert len(mgr.queue) == 10
     assert sum(1 for it in mgr.queue.snapshot() if it.source["kind"] == "track") == 2
-    assert all(it.whole for it in mgr.queue.snapshot())     # every slot of a fill says so
-    # ...and which it is: his own copy, or a stream his switch allowed
+    # every slot of a fill says which it is: his own copy, or a stream his switch allowed
     assert all(it.own_fill == (it.source["kind"] == "file") for it in mgr.queue.snapshot())
     _switch(node, False)
     player._radio_played.clear()
@@ -457,12 +425,12 @@ def test_play_similar_follows_the_switch(node):
     answer = player.play_similar(player.PlaySimilarRequest(track_id=s[7]["track_id"], limit=6))
     assert answer["count"] == 3
     assert all(t["is_owned"] for t in answer["tracks"])
-    assert all(it.source["kind"] == "file" and it.whole for it in mgr.queue.snapshot())
+    assert all(it.source["kind"] == "file" and it.own_fill for it in mgr.queue.snapshot())
     _switch(node, True)
     answer = player.play_similar(player.PlaySimilarRequest(track_id=s[7]["track_id"], limit=6))
     assert answer["count"] == 6
     streamed = [it for it in mgr.queue.snapshot() if it.source["kind"] == "track"]
-    assert len(streamed) == 3 and all(it.whole for it in streamed)
+    assert len(streamed) == 3 and not any(it.own_fill for it in streamed)
     _switch(node, False)
     node["pool"][:] = s[:3]
     with pytest.raises(HTTPException) as e:
@@ -470,34 +438,35 @@ def test_play_similar_follows_the_switch(node):
     assert e.value.status_code == 404 and "Radio and Play similar" in e.value.detail
 
 
-def test_play_similar_leaves_out_what_the_node_knows_plays_only_as_an_excerpt(node):
-    """A track whose demo listen is spent, with no full provider in its
-    order: Play similar does not commit a slot that could only fail."""
+def test_play_similar_leaves_out_what_the_node_knows_is_heard(node):
+    """A track whose demo listen is spent, with no other provider in its
+    order: Play similar does not commit a slot that could only fail, and
+    says why."""
     _switch(node, True)
     mgr, player, cur = node["mgr"], node["player"], node["cur"]
     s = node["streamed"]
     _embed(node, s[7]["track_id"])
-    node["providers"][:] = [node["demo"], node["clip"]]
+    node["providers"][:] = [node["demo"]]
     node["demo"].has.update(r["track_id"] for r in s[:2])
     cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'demo')", (s[0]["track_id"],))
     node["pool"][:] = s[:2] + node["owned"][:2]
     answer = player.play_similar(player.PlaySimilarRequest(track_id=s[7]["track_id"], limit=4))
-    assert [m["reason"] for m in answer["not_streamable"]] == ["excerpt_only"]
+    assert [m["reason"] for m in answer["not_streamable"]] == ["heard"]
     assert answer["count"] == 3
     assert [it.track_id for it in mgr.queue.snapshot()
             if it.source["kind"] == "track"] == [s[1]["track_id"]]
 
 
-def test_a_radio_slot_keeps_its_rule_across_a_restart(node):
+def test_a_fills_slot_keeps_its_rule_across_a_restart(node):
     from playback.manager import PlaybackManager
     mgr, player = node["mgr"], node["player"]
-    t = node["streamed"][0]["track_id"]
-    q = player._phantom_track_queries([t])[t]
-    mgr.replace_queue(player.queue_mod.items_for_streamed([q], whole=True), play=False)
+    f = node["owned"][0]
+    mgr.replace_queue(player._fills(player.queue_mod.items_for_owned_rows(
+        [{"id": f["file_id"], "location": "local"}])), play=False)
     mgr._persist_queue()
     again = PlaybackManager()
     again._restore_persisted_queue()
-    assert [(it.track_id, it.whole) for it in again.queue.snapshot()] == [(t, True)]
+    assert [(it.track_id, it.own_fill) for it in again.queue.snapshot()] == [(f["track_id"], True)]
 
 
 def test_the_real_scorer_filters_the_served_rows_before_its_limit(node):
@@ -566,7 +535,7 @@ def test_the_real_scorer_serves_no_track_whose_only_copy_is_not_here_now(node, m
 def test_radio_and_play_similar_never_stream_his_album_from_a_disk_that_is_out_on_their_own(node, monkeypatch):
     """Automatic fills do not spend his listens: with radio.streamed off a
     track with no copy here now is left out, and no provider is asked; with
-    it on it is a slot played whole, like any streamed track."""
+    it on it is a slot that streams, like any streamed track."""
     from fastapi import HTTPException
     mgr, player, cur = node["mgr"], node["player"], node["cur"]
     monkeypatch.setattr(player.track_similarity, "similar_tracks", _SCORER)
@@ -588,12 +557,12 @@ def test_radio_and_play_similar_never_stream_his_album_from_a_disk_that_is_out_o
     with pytest.raises(HTTPException) as e:
         player.play_similar(player.PlaySimilarRequest(track_id=seed, limit=6))
     assert e.value.status_code == 404 and len(mgr.queue) == 0
-    assert node["full"].resolved == node["demo"].resolved == node["clip"].resolved == []
+    assert node["full"].resolved == node["demo"].resolved == []
 
     _switch(node, True)
     batch, _passed = player._radio_build_batch(seed, {seed}, None)
     assert sorted(item.track_id for item, _r in batch) == sorted(owned)
-    assert all(item.source == {"kind": "track"} and item.whole for item, _r in batch)
+    assert all(item.source == {"kind": "track"} for item, _r in batch)
 
 
 def _station(node, monkeypatch, n: int = 4) -> list:
@@ -610,7 +579,7 @@ def _station(node, monkeypatch, n: int = 4) -> list:
     player._radio_played.clear()
     player._radio_fill("seed", mgr.queue.generation)
     items = mgr.queue.snapshot()
-    assert [it.source["kind"] for it in items] == ["file"] * n and all(it.whole for it in items)
+    assert [it.source["kind"] for it in items] == ["file"] * n and all(it.own_fill for it in items)
     return items
 
 
@@ -635,8 +604,8 @@ def test_a_stations_own_files_whose_folder_goes_are_gaps_never_streams(node, mon
            "lane": True}
     assert [it.play for it in items] == [gap] * 4
     assert _wait(_no_resolve_runs) and mgr.lane.pick() is None
-    assert node["full"].resolved == node["demo"].resolved == node["clip"].resolved == []
-    assert node["full"].downloads == node["demo"].downloads == node["clip"].downloads == []
+    assert node["full"].resolved == node["demo"].resolved == []
+    assert node["full"].downloads == node["demo"].downloads == []
     assert [(s["state"], s["reason"]) for s in mgr.lane.slots()] == [("failed", "not_here")] * 4
     late = player._fills(queue_mod.items_for_owned_rows(
         [{"id": node["owned"][5]["file_id"], "location": "local"}]))
@@ -648,23 +617,20 @@ def test_a_stations_own_files_whose_folder_goes_are_gaps_never_streams(node, mon
     mgr.set_radio_mode(False)
 
 
-def test_with_radios_switch_on_a_stations_file_that_is_not_here_streams_whole_or_not_at_all(
-        node, monkeypatch):
+def test_with_radios_switch_on_a_stations_file_that_is_not_here_streams(node, monkeypatch):
     """The owner's switch lets radio stream what he has no copy of here:
-    then a station's own slot whose folder went streams — from a
-    full-length link or not at all, radio's rule for every slot of its."""
+    then a station's own slot whose folder went streams where a provider
+    has it, and fails as any slot where none does."""
     mgr = node["mgr"]
     items = _station(node, monkeypatch)
     node["full"].has.update(it.track_id for it in items[:3])
-    node["clip"].has.add(items[3].track_id)             # only its 30 s clip streams
     _music_folder(monkeypatch, gone=True)
     mgr.reach_changed()                                 # the switch off: gaps
     assert all(it.play["code"] == "not_here" for it in items)
     _switch(node, True)
     mgr.reach_changed()
-    assert _wait(lambda: items[3].opener().get("code") == "excerpt_only")
+    assert _wait(lambda: items[3].opener().get("code") == "nowhere")
     assert _wait(lambda: all(it.opener()["kind"] == "proxy" for it in items[:3]))
-    assert node["clip"].downloads == []
     mgr.set_radio_mode(False)
 
 
@@ -674,7 +640,7 @@ def test_a_fills_own_slot_whose_file_left_the_library_is_still_no_stream_behind_
     kept: the re-bind makes the slot the track itself — and it is still the
     slot a fill queued as his own copy (QueueItem.own_fill, whatever its
     origin became, kept by a persisted queue too): no stream with his
-    switch off, no provider asked; with it on, whole."""
+    switch off, no provider asked; with it on, it streams."""
     from dataclasses import asdict
     from playback.queue import QueueItem
     mgr, cur = node["mgr"], node["cur"]
@@ -689,7 +655,6 @@ def test_a_fills_own_slot_whose_file_left_the_library_is_still_no_stream_behind_
     _switch(node, True)
     mgr.reach_changed()
     assert _wait(lambda: items[0].opener()["kind"] == "proxy")
-    assert node["clip"].downloads == []
     mgr.set_radio_mode(False)
 
 

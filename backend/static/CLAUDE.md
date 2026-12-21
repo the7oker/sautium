@@ -453,11 +453,11 @@ the browser refuses any other load it governs, and any frame around the page
 (`X-Frame-Options: DENY` beside it). Every load must be
 the node's: a script, sheet or typeface under `/static/`, a cover through
 `coverUrl`/`artSrc` (an outside one is fetched by the node), an API call or
-event stream by its node path. Deezer's pictures are the exception (since
-2026-12-21, B-328: its terms let the node keep no copy): an artist's photo
-through `photoSrc` (the node's route answers with a redirect to the CDN), an
-album's catalog art by the CDN address `artSrc` rebuilds; every `<img>` of
-a photo carries `PHOTO_IMG` (`referrerpolicy="no-referrer"`) and keeps the
+event stream by its node path. An artist's photo is the exception (since
+2026-12-21, B-328: Deezer's terms let the node keep no copy): it loads
+through `photoSrc`, the node's route answering with a redirect to Deezer's
+CDN — an album's cover never does (`artSrc` asks the node for every one,
+since PREVIEW-OUT-1); every `<img>` of a photo carries `PHOTO_IMG` (`referrerpolicy="no-referrer"`) and keeps the
 initials beneath it, which show where the CDN is out of reach. A new kind of load — a `data:` or `blob:`
 image, a worker, a frame, `eval` — changes the policy in the same commit,
 with `tests/test_csp.py`; `scripts/ui-shots.mjs` lists what each screen

@@ -767,16 +767,18 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     demo = {name: out["demo"][name] for name in ("the Linux file, no agent", "set up by hand", "a launcher's",
                                                    "a launcher's copy")}
     assert demo == {
-        "the Linux file, no agent": ("This install was set up without the full-length channel's runtime: tracks "
-                                     "stream as 30-second excerpts. On the machine, run ./sautium setup --preset "
-                                     "full in the folder Sautium was installed in Copy"),
+        "the Linux file, no agent": ("This install was set up without the full-length channel's runtime: music "
+                                     "beyond your library does not stream here. On the machine, run ./sautium "
+                                     "setup --preset full in the folder Sautium was installed in Copy"),
         "set up by hand": ("The full-length channel's runtime is missing from this node's image, which Sautium's "
-                           "compose files build with it: tracks stream as 30-second excerpts. Build it again as "
-                           "docs/DOCKER.md › Updating a node set up by hand says."),
-        "a launcher's": ("The full-length channel's runtime is missing here: tracks stream as 30-second excerpts. "
-                         "The launcher fetches it again the next time it starts Sautium."),
-        "a launcher's copy": ("The full-length channel's runtime is missing here: tracks stream as 30-second "
-                              "excerpts. The launcher fetches it again the next time it starts Sautium."),
+                           "compose files build with it: music beyond your library does not stream here. Build "
+                           "it again as docs/DOCKER.md › Updating a node set up by hand says."),
+        "a launcher's": ("The full-length channel's runtime is missing here: music beyond your library does not "
+                         "stream until it is back. The launcher fetches it again the next time it starts "
+                         "Sautium."),
+        "a launcher's copy": ("The full-length channel's runtime is missing here: music beyond your library does "
+                              "not stream until it is back. The launcher fetches it again the next time it "
+                              "starts Sautium."),
     }
     # The host's own sentence never becomes markup, and no button is offered mid-update
     assert "<b>local</b>" not in out["software"]["update refused"]["raw"]

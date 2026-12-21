@@ -248,9 +248,10 @@ class _Entry:
     # The fetch under way: its cancel and its progress (contract 3)
     ctx: Optional[FetchContext] = None
     progress: Optional[float] = None
-    # Why the links that refused said so — (provider id, Refused code) — and
-    # the reason the failure is shown with: the chain head's code, else the
-    # first coded one (None: a plain failure, "couldn't be fetched")
+    # Why the links that refused said so — (provider id, Refused code, or
+    # `heard` where the host refused a link whose one full listen is spent)
+    # — and the reason the failure is shown with: the chain head's code, else
+    # the first coded one (None: a plain failure, "couldn't be fetched")
     refusals: list = field(default_factory=list)
     code: Optional[str] = None
     cancelled: bool = False
@@ -367,6 +368,7 @@ class MediaProxy:
 
     # ---- lifecycle -------------------------------------------------------
     def start(self) -> None:
+        transcode.forget_streams()
         handler = _make_handler(self)
         self._httpd = _BoundedServer((self._bind_host, self.port), handler)
         threading.Thread(target=self._httpd.serve_forever, daemon=True,
@@ -483,13 +485,15 @@ class MediaProxy:
                 self._evict(e)
                 evicted.append(e)
         for e in evicted:
+            transcode.forget_stream(e.token)
             self._said(e)
         return freed
 
     @staticmethod
     def _evict(e: _Entry) -> None:
         """Drop an entry's audio and re-arm it: metadata + chain stay, the next
-        wait/GET refetches transparently. Caller holds _lock."""
+        wait/GET refetches transparently. Caller holds _lock, and deletes the
+        entry's transcodes once it lets go (transcode.forget_stream)."""
         e.audio = None
         e.error = None
         e.code = None
@@ -522,6 +526,7 @@ class MediaProxy:
                     e.spent = True
                     dropped.append(e)
         for e in dropped:
+            transcode.forget_stream(e.token)
             self._said(e)
         return len(dropped)
 
@@ -639,14 +644,6 @@ class MediaProxy:
                 e.ready.set()                    # already in hand — waiters return at once
             self._entries[tok] = e
         return tok
-
-    @staticmethod
-    def _seconds(e: _Entry) -> Optional[float]:
-        """How much audio the entry holds, in seconds: the clip's own length
-        for an excerpt, the catalog length otherwise."""
-        if e.audio is not None and e.audio.excerpt and e.audio.seconds:
-            return e.audio.seconds
-        return e.query.duration
 
     # ---- materialization: what a GET would have to produce ----------------
     def materialize_file(self, token: str, q: Optional[str],
@@ -1046,7 +1043,6 @@ class MediaProxy:
         return {"chain": [p.manifest.id for p, _ in e.chain],
                 "provider": e.provider.manifest.id if e.provider else None,
                 "ready": e.ready.is_set(), "error": e.error,
-                "excerpt": bool(e.audio is not None and e.audio.excerpt),
                 "fetch_seconds": e.fetch_seconds}
 
     def source_rate(self, token: str) -> Optional[int]:
@@ -1069,14 +1065,11 @@ class MediaProxy:
             e = self._entries.get(token)
         if e is None:
             return None
-        # An excerpt reports the clip's own length: the queue, the renderer's
-        # DIDL and the tracker are told about THIS buffer, not the recording.
         return {"artist": e.query.artist, "title": e.query.title,
                 "album": e.query.album, "album_id": e.query.album_id,
                 "provider": e.provider.manifest.id,
                 "track_id": e.query.track_id, "cover_url": e.query.cover_url,
-                "duration": self._seconds(e), "media_file_id": e.query.media_file_id,
-                "excerpt": bool(e.audio is not None and e.audio.excerpt)}
+                "duration": e.query.duration, "media_file_id": e.query.media_file_id}
 
     def wait_ready(self, token: str, timeout=_UNSET_TIMEOUT, *,
                    front: bool = False) -> _Entry:
@@ -1182,8 +1175,11 @@ class MediaProxy:
                 if ctx.cancelled.is_set():
                     break
                 if not self.link_admissible(prov, e.query):
+                    # The host's own refusal, shown as the link's: the
+                    # track's one full listen is spent
                     last_err = last_err or ProviderError(
                         f"{prov.manifest.id}: demo listen spent")
+                    e.refusals.append((prov.manifest.id, "heard"))
                     logger.info("preview link refused %s via %s: demo listen spent",
                                 shown(token), prov.manifest.id)
                     continue
@@ -1202,6 +1198,11 @@ class MediaProxy:
                         audio = prov.download(sid) if sid else prov.fetch(e.query)
                     if ctx.cancelled.is_set():
                         break                   # waited out, and nobody wants it
+                    # The host serves no excerpt (contract 4): a track
+                    # streams in full or the next link is asked
+                    if audio.excerpt:
+                        raise ProviderError(f"{prov.manifest.id}: an excerpt, "
+                                            "which this host does not serve")
                     e.audio = audio
                     e.provider = prov                     # the one that actually served
                     e.fetch_seconds = time.monotonic() - started

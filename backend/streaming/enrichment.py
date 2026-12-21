@@ -222,16 +222,14 @@ class PreviewEnricher(_StreamWorker):
 
     def submit(self, track_id: Optional[str], data: Optional[bytes],
                lengths: tuple, lossless: bool, provider_id: str,
-               mime: str = "", excerpt: bool = False) -> None:
+               mime: str = "") -> None:
         """Spool a fetched stream for its analysis. No-ops without an fpcalc
         that passed the fingerprint self-test, a track_id, catalog lengths
-        (unverified match — see GATE) or audio, and for an excerpt: nothing
-        of it is written. ``lossless`` is the ACTUAL fetch quality (lossless
-        provider fetch=True, degraded tiers/YouTube=False); ``provider_id`` is
-        the serving provider's manifest id — the row's provenance. An
-        ``excerpt`` (a 30 s clip) is refused here, before any write, decode
-        or provenance row: it is not the recording, and every first-hand
-        stream analysis is signed and synced."""
+        (unverified match — see GATE) or audio. ``lossless`` is the ACTUAL
+        fetch quality (lossless provider fetch=True, degraded tiers/YouTube=
+        False); ``provider_id`` is the serving provider's manifest id — the
+        row's provenance. Never an excerpt: the host serves none
+        (streaming/base.py, contract 4)."""
         if not track_id or not lengths or not data:
             return
         # Streamed audio with no fingerprint has no address and is never
@@ -241,9 +239,6 @@ class PreviewEnricher(_StreamWorker):
         # why, once per fpcalc found; one installed later is taken then)
         import provenance
         if not provenance.fingerprinter().ok:
-            return
-        if excerpt:
-            logger.debug("preview enrich skip %s: excerpt, not the recording", track_id)
             return
         record = {"track_id": str(uuid.UUID(str(track_id))), "provider_id": provider_id,
                   "lossless": bool(lossless), "lengths": [float(n) for n in lengths],

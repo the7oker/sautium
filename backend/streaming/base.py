@@ -149,10 +149,14 @@ def tokens_shared(a: str, b: str) -> float:
 # host warns only about a module built for a contract newer than its own. 3
 # (2026-11-22) adds the fetch's context — fetching(): a cancel to stop on and
 # a progress to report — and a refusal's reason (Refused), both optional to
-# read and raise: a version 2 module is served unchanged. A breaking change to
-# TrackQuery / FetchedAudio / fetch() bumps it too, and then names the oldest
-# version still served.
-CONTRACT_VERSION = 3
+# read and raise: a version 2 module is served unchanged. 4 (2026-12-21,
+# PREVIEW-OUT-1) serves no excerpt: a manifest that says `excerpt` is not
+# registered, a fetch that returns one is a failed link, and what only an
+# excerpt provider says — FetchedAudio.seconds, the refusal `no_clip` — is
+# gone; a version 3 module that is no excerpt provider is served unchanged.
+# A breaking change to TrackQuery / FetchedAudio / fetch() bumps it too, and
+# then names the oldest version still served.
+CONTRACT_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -164,8 +168,8 @@ class ProviderManifest:
     version: str = "1.0.0"
     type: str = "stream_provider"
     contract_version: int = CONTRACT_VERSION
-    # Serves 30 s excerpts, never the whole recording: ranked after every
-    # full-length provider, shown as [30s], never analysed, never a listen.
+    # Serves excerpts, never the whole recording. The host serves none
+    # (contract 4): such a provider is not registered (ProviderRegistry).
     excerpt: bool = False
     # The demo channel: a track streams from here in full at most once —
     # streaming/demo.py keeps the ledger and drops the provider from a track's
@@ -229,11 +233,10 @@ class FetchedAudio:
     # degrade within its own tiers (lossless→lossy when the region has no lossless tier),
     # so enrichment provenance reads this, not manifest.lossless.
     lossless: bool = False
-    # A 30 s excerpt rather than the recording: not analysed, not tracked as a
-    # listen, and `seconds` (the audio's own length) is what the queue and the
-    # renderer are told — the catalog length would be a lie about this buffer.
+    # An excerpt rather than the recording. The host serves none (contract 4):
+    # a fetch that returns one is a failed link, and the next provider in the
+    # track's chain is asked (streaming.proxy).
     excerpt: bool = False
-    seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -243,10 +246,8 @@ class ResolvedSource:
     track lengths MusicBrainz left blank — see player._backfill_phantom_durations.
     A provider's ``_resolve`` may return a bare source-id str (back-compat) or
     this richer object; the host normalises both in ``resolve()``.
-    ``artwork_url`` is shown only if its shape is one of covers.ART_SOURCES —
-    the node fetches every outside cover itself, and nothing else — or
-    Deezer's catalog art, which the browser loads from Deezer's CDN
-    (app-shell.js artSrc; the node keeps no copy of it, B-328)."""
+    ``artwork_url`` is shown only if its shape is one of covers.ART_SOURCES:
+    the node fetches every outside cover itself, and nothing else."""
     source_id: str
     duration: Optional[float] = None
     artwork_url: Optional[str] = None   # provider album art — fallback when the CAA cover 404s
@@ -263,15 +264,14 @@ class ProviderUnavailable(ProviderError):
 
 # A refusal's reasons, as the host reads them (contract 3): what a person is
 # told on the row, and what the host remembers beside the resolve's answers.
-REFUSAL_CODES = ("region", "no_match", "no_clip", "not_found")
+REFUSAL_CODES = ("region", "no_match", "not_found")
 
 
 class Refused(ProviderError):
     """The provider knows why it cannot serve the track, and says it with a
     code of REFUSAL_CODES: `region` — not available in this region; `no_match`
     — no recording of that length (or by that artist) on this service;
-    `no_clip` — no 30 s clip; `not_found` — the service has nothing under that
-    name. A fact of the catalog, not of the hour: the host remembers it for
+    `not_found` — the service has nothing under that name. A fact of the catalog, not of the hour: the host remembers it for
     the track and this provider, and leaves the provider out of the track's
     next resolve. Anything else stays a plain ProviderError — a cut connection
     is not remembered."""
@@ -503,9 +503,13 @@ class ProviderRegistry:
         # configuration error to refuse, not a silent last-wins.
         if m.id in self._by_id:
             raise ValueError(f"stream provider id {m.id!r} is already registered")
+        # The host serves no excerpt (contract 4): a track streams in full or
+        # not at all — the demo channel's one listen, a full-length provider
+        if m.excerpt:
+            raise ValueError(f"stream provider {m.id!r} serves excerpts, which this host does not")
         self._by_id[m.id] = provider
-        logger.info("registered stream provider: %s (%s, lossless=%s, excerpt=%s, "
-                    "demo_limited=%s)", m.id, m.kind, m.lossless, m.excerpt, m.demo_limited)
+        logger.info("registered stream provider: %s (%s, lossless=%s, demo_limited=%s)",
+                    m.id, m.kind, m.lossless, m.demo_limited)
 
     def get(self, provider_id: str) -> Optional[StreamProvider]:
         return self._by_id.get(provider_id)

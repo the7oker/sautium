@@ -322,7 +322,6 @@
              media_file_id: first.id, track_id: first.track_id,
              cover_url: first.cover_url,
              provider_cover_url: first.provider_cover_url,
-             excerpt: !!first.excerpt,
              length, length_formatted: mmss(length) };
   }
 

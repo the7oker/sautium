@@ -111,13 +111,9 @@ _RG = "f5093c06-23e3-404f-aeaa-40f72885ee3a"
 _CAA = f"https://coverartarchive.org/release-group/{_RG}/front-500"
 _DEEZER = ("https://cdn-images.dzcdn.net/images/cover/5718f7c81c27e0b2417e2a4c45224f8a/"
            "1000x1000-000000-80-0-0.jpg")
-# The CDN's older name, as a phantom minted before 2026-06-12 may carry it
+# The CDN's older name, as a phantom minted before 2026-06-12 carried it
 _DEEZER_OLD = ("https://e-cdns-images.dzcdn.net/images/cover/0e3bf0fab4de0e5bbb1e5f4ba1cbdc49/"
                "500x500-000000-80-0-0.jpg")
-_DEEZER_OLD_NOW = _DEEZER_OLD.replace("e-cdns-images", "cdn-images")
-_DEEZER_ODD = [_DEEZER + "?x=1", _DEEZER.replace("/cover/", "/artist/"),
-               _DEEZER.replace("cdn-images.dzcdn.net", "cdn-images.dzcdn.net.example.com"),
-               _DEEZER.replace("https://", "http://")]
 _YOUTUBE = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
 
 
@@ -127,17 +123,17 @@ def test_every_cover_the_page_shows_comes_from_the_node():
     front, a provider's art, whatever a phantom's cover_url holds — is asked
     of the node too (/api/covers/caa, /api/covers/art), never of its host,
     and travels encoded whatever it carries: a cover_url comes from data a
-    share file can bring. Deezer's catalog art alone goes to Deezer's CDN
-    (B-328: the node keeps no copy), under the one name the page's policy
-    allows, rebuilt of nothing but its MD5 and size; a URL that only looks
-    like it is asked of the node, which fetches none."""
+    share file can bring. Deezer's catalog art is no exception since
+    PREVIEW-OUT-1: the core names none, so the page asks the node, which
+    fetches none of it (B-328) — no page loads an album's cover from
+    Deezer's CDN."""
     odd = "https://images.example.com/it's (1).jpg"
     hostile = ["/\\images.example.com/pixel.gif", "/\t/images.example.com/pixel.gif",
                '/x" onerror="alert(1)', "/x';alert(1);'", "javascript:alert(1)",
                "//images.example.com/x.jpg", f"/api/covers/caa/{_RG}"]
     spec = {"caa": _CAA, "provider": [_DEEZER, _YOUTUBE], "odd": odd, "items": [
         {"cover_url": _CAA}, {"cover_url": _DEEZER}, {"cover_url": _DEEZER_OLD}, {"cover_url": odd},
-        *({"cover_url": h} for h in hostile + _DEEZER_ODD),
+        *({"cover_url": h} for h in hostile),
         {"cover_id": "c0ffee00-0000-4000-8000-000000000001"}, {"media_file_id": 7}]}
     proc = subprocess.run(
         [NODE, "-e", _COVERS, "--", str(STATIC / "app-shell.js"), str(STATIC / "player.js")],
@@ -148,16 +144,14 @@ def test_every_cover_the_page_shows_comes_from_the_node():
         return "/api/covers/art?url=" + quote(url, safe="")
 
     caa = f"/api/covers/caa/{_RG}"
-    assert out["cover"] == [caa, _DEEZER, _DEEZER_OLD_NOW, art(odd), *map(art, hostile + _DEEZER_ODD),
+    assert out["cover"] == [caa, art(_DEEZER), art(_DEEZER_OLD), art(odd), *map(art, hostile),
                             "/api/covers/c0ffee00-0000-4000-8000-000000000001", "/api/covers/by-media/7"]
-    assert out["paint"] == [[caa, _DEEZER], [caa, art(_YOUTUBE)]]
-    assert out["mini"] == [caa, _DEEZER]
-    assert out["session"] == [caa, _DEEZER, art(_YOUTUBE)]
+    assert out["paint"] == [[caa, art(_DEEZER)], [caa, art(_YOUTUBE)]]
+    assert out["mini"] == [caa, art(_DEEZER)]
+    assert out["session"] == [caa, art(_DEEZER), art(_YOUTUBE)]
     # The avatar's fallback sits in a quoted inline handler: the quote in the
     # URL travels encoded, or it would end the handler's string.
     assert out["shown"][-2:] == ["/api/covers/photo/a1", art(odd)]
-    assert set(out["elsewhere"]) == {_DEEZER, _DEEZER_OLD_NOW}
+    assert out["elsewhere"] == []
     # Nothing that could end an attribute, a handler's string or a CSS url().
-    assert [u for u in out["shown"]
-            if not re.fullmatch(r"/api/covers/[A-Za-z0-9_.~!*%/?=-]+", u)
-            and not re.fullmatch(r"https://cdn-images\.dzcdn\.net/images/cover/[0-9a-f]{32}/[0-9x-]+\.jpg", u)] == []
+    assert [u for u in out["shown"] if not re.fullmatch(r"/api/covers/[A-Za-z0-9_.~!*%/?=-]+", u)] == []

@@ -218,9 +218,9 @@ design records live in their area's doc:
   (carry too), chat, Support and the DHT key re-announce never wait
   (HARDWARE-TIERS § 7).
 - **Streaming is a demo channel; an excerpt is nothing.** The core provider
-  streams a track in full at most ONCE (`demo_plays`), then a 30 s excerpt,
-  which gets no analysis, listen or scrobble. No toggle: it is the product's
-  legal posture.
+  streams a track in full at most ONCE (`demo_plays`), then not at all; the
+  host serves no excerpt (a provider's is refused). No toggle: it is the
+  product's legal posture.
 
 ---
 
@@ -472,9 +472,8 @@ device. Four classes of reach, one rule each:
    because core genuinely is bound to none of them; a brand name there would
    describe coupling that does not exist. Where an integration IS real, name
    it plainly, with what it gives and on what terms: the **Deezer public API**
-   for artist images, catalog lookup and 30 s previews, no auth
-   (`deezer_photos.py`, `covers.py`, `streaming/deezer_catalog.py`,
-   `streaming/deezer_preview.py`); **YouTube** as the demo channel
+   for artist photos alone, no auth, the browser loading each from Deezer's
+   CDN (`deezer_photos.py`, `artist_photo.py`); **YouTube** as the demo channel
    (`streaming/demo.py`). Credit each one in `THIRD_PARTY_NOTICES.md` — a
    lawful call to a public API is attribution, not exposure. Data literals
    stay as they are (`origin='deezer'`, provider ids, enum values) — never
@@ -483,8 +482,8 @@ device. Four classes of reach, one rule each:
    What must stay out of the tree is a **capability, not a name**: credentials
    for someone's paid account, stream decryption, or bulk retrieval of a
    licensed catalog. This project does none of that — the ledger in
-   "Enrichment Pipeline Conventions" (one full demo listen per track, then a
-   30 s excerpt) is the posture, stated openly rather than worked around. A
+   "Enrichment Pipeline Conventions" (one full demo listen per track, then
+   none) is the posture, stated openly rather than worked around. A
    bring-your-own module a user installs for themselves is reached through the
    plugin contract and never mirrored here.
 2. **No host specifics in tracked files.** No LAN / WSL / Tailscale addresses,

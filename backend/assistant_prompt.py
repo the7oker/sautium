@@ -281,7 +281,8 @@ imported row is the track length))
 **local_play_stats** (track_id UUID PRIMARY KEY, play_count, skip_count, total_listen_time, \
 avg_percent_listened, last_played_at) - aggregated local listening stats per track
 **demo_plays** (track_id UUID PRIMARY KEY, provider, played_at) - not-owned tracks whose ONE full demo \
-stream (YouTube) is used up; from then on the track streams only as a 30 s excerpt
+stream (YouTube) is used up; from then on the track does not stream here (a bring-your-own full-length \
+provider is not limited)
 **lb_recording** (recording_mbid UUID PRIMARY KEY, listen_count BIGINT, user_count INT, artist_mbids UUID[], \
 dump_version) - ListenBrainz listening statistics per MusicBrainz recording, joined through track_mbids; \
 LOWER BOUNDS (sums over LB users' all-time top-1000 lists), so rank by them, never quote them as totals

@@ -702,7 +702,6 @@ class StreamProvider(Base):
     id = Column(String(32), primary_key=True)
     name = Column(Text, nullable=False)
     lossless = Column(Boolean, nullable=False)
-    excerpt = Column(Boolean, nullable=False, server_default="false")
     demo_limited = Column(Boolean, nullable=False, server_default="false")
     version = Column(Text)
     registered_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

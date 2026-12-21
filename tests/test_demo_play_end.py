@@ -56,11 +56,11 @@ class _Demo(StreamProvider):
         return FetchedAudio(data=b"fLaC" + b"\x00" * 4092, mime="audio/flac", lossless=False)
 
 
-class _Excerpt(StreamProvider):
-    """A 30 s excerpt, ranked after every full-length link; every fetch
-    answers at once, counted by track."""
-    manifest = ProviderManifest(id="clips", name="Clips", kind="direct_url", lossless=False,
-                                excerpt=True)
+class _Full(StreamProvider):
+    """A full-length provider that is no demo channel (a bring-your-own
+    module), ranked after it here; every fetch answers at once, counted by
+    track."""
+    manifest = ProviderManifest(id="full", name="Full", kind="direct_url", lossless=True)
 
     def __init__(self):
         self.fetches: dict = {}
@@ -69,8 +69,7 @@ class _Excerpt(StreamProvider):
     def fetch(self, query):
         with self._lock:
             self.fetches[query.track_id] = self.fetches.get(query.track_id, 0) + 1
-        return FetchedAudio(data=b"fLaC" + b"\x00" * 2044, mime="audio/flac", lossless=False,
-                            excerpt=True, seconds=30.0)
+        return FetchedAudio(data=b"fLaC" + b"\x00" * 2044, mime="audio/flac", lossless=True)
 
 
 @pytest.fixture
@@ -93,9 +92,9 @@ def node(fake, listens, scratch_dsn, monkeypatch):
     tracks = [str(uuid.uuid4()) for _ in range(3)]
     for i, t in enumerate(tracks, 1):
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (t, f"Stream {i}"))
-    prov, clips = _Demo(), _Excerpt()
+    prov, full = _Demo(), _Full()
     # The chain each streamed slot resolves to: the demo channel alone; a
-    # test adds the excerpt after it before it attaches
+    # test adds the full provider after it before it attaches
     chain = [(prov, None)]
     proxy = streaming_service._proxy
     monkeypatch.setattr(streaming_service, "is_enabled", lambda: True)
@@ -126,7 +125,7 @@ def node(fake, listens, scratch_dsn, monkeypatch):
         backends.append(_attach(mgr))
         return backends[-1]
 
-    yield {"mgr": mgr, "prov": prov, "clips": clips, "chain": chain, "proxy": proxy, "tracks": tracks,
+    yield {"mgr": mgr, "prov": prov, "full": full, "chain": chain, "proxy": proxy, "tracks": tracks,
            "attach": attach, "cur": cur}
     for b in backends:
         b.shutdown()
@@ -226,23 +225,36 @@ def test_a_spent_stream_is_never_fetched_again_for_the_slot_that_played_it(node,
 
 def test_the_same_track_queued_again_ahead_streams_past_the_spent_demo_listen(node, fake):
     """B-480: the track played its one full demo listen at slot 2 and is
-    queued again at slot 4, the excerpt after the demo channel in its chain.
-    The bytes the listen's end dropped are fetched again for slot 4 — a slot
-    still to play, waiting meanwhile — past the demo channel, from the
-    excerpt, once; slot 2, behind the playhead, asks for nothing. A track
-    is one buffer: slot 2 then reads the excerpt there for slot 4, what a
-    Previous back onto it would play."""
-    node["chain"].append((node["clips"], None))
+    queued again at slot 4, a full-length provider that is no demo channel
+    after it in its chain. The bytes the listen's end dropped are fetched
+    again for slot 4 — a slot still to play, waiting meanwhile — past the
+    demo channel, from that provider, once; slot 2, behind the playhead,
+    asks for nothing. A track is one buffer: slot 2 then reads that
+    provider's there for slot 4, what a Previous back onto it would play."""
+    node["chain"].append((node["full"], None))
     mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False, again=True)
-    t, prov, clips = node["tracks"], node["prov"], node["clips"]
+    t, prov, full = node["tracks"], node["prov"], node["full"]
     assert _wait(lambda: mgr._latest_status.get("track_index") == 3
                  and mgr._latest_status.get("state") == "playing", 20.0), seen
-    assert _wait(lambda: clips.fetches == {t[1]: 1} and _row(mgr, 4)["state"] == "ready", 10.0), (
-        clips.fetches, _row(mgr, 4))
+    assert _wait(lambda: full.fetches == {t[1]: 1} and _row(mgr, 4)["state"] == "ready", 10.0), (
+        full.fetches, _row(mgr, 4))
     _polls(fake, 4)
-    assert prov.fetches == {t[1]: 1} and clips.fetches == {t[1]: 1}, (prov.fetches, clips.fetches)
-    assert _row(mgr, 2)["state"] == "ready" and mgr.queue.item_at(2).excerpt, _row(mgr, 2)
-    assert mgr.queue.item_at(4).excerpt
+    assert prov.fetches == {t[1]: 1} and full.fetches == {t[1]: 1}, (prov.fetches, full.fetches)
+    assert _row(mgr, 2)["state"] == "ready" and mgr.queue.item_at(2).provider == "full", _row(mgr, 2)
+    assert mgr.queue.item_at(4).provider == "full"
+
+
+def test_the_same_track_queued_again_ahead_with_nothing_past_the_demo_channel_is_heard(node, fake):
+    """The track played its one full demo listen at slot 2 and is queued
+    again at slot 4, the demo channel alone in its chain: slot 4 does not
+    stream again, and its row says so — heard, never "couldn't be fetched";
+    the demo channel is not asked."""
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False, again=True)
+    t, prov = node["tracks"], node["prov"]
+    assert _wait(lambda: mgr._latest_status.get("track_index") == 3
+                 and mgr._latest_status.get("state") == "playing", 20.0), seen
+    assert _wait(lambda: _row(mgr, 4)["state"] == "failed", 10.0), _row(mgr, 4)
+    assert _row(mgr, 4)["reason"] == "heard" and prov.fetches == {t[1]: 1}
 
 
 def test_a_slot_behind_the_playhead_whose_bytes_the_budget_dropped_reads_nothing_to_come(node, fake):

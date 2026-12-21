@@ -1972,7 +1972,11 @@ def _stream_quality(provider_id: Optional[str]) -> str:
         prov = streaming_service.get_provider(provider_id)
         if prov is not None:
             return "lossless" if prov.manifest.lossless else "lossy"
-        if provider_id == "deezer":   # registry not ready — known-provider fallback
+        # Not registered (yet: a queue restored before the registry is up):
+        # what its manifest said when it last was (stream_providers)
+        row = _db_query_one("SELECT lossless FROM stream_providers WHERE id = %(id)s",
+                            {"id": provider_id})
+        if row is not None and row["lossless"]:
             return "lossless"
     return "lossy"
 
@@ -2501,6 +2505,19 @@ def jump(req: JumpRequest):
 _NOTHING_FROM_HERE = "None of the tracks from this one on can play here."
 
 
+def _nothing_streams(left: list) -> HTTPException:
+    """The refusal of a play none of whose tracks plays here (`left`: what
+    it left out, each with its reason) — structured (`heard`) when every one
+    was left out for its one full listen spent: nothing is wrong, and the
+    page says so as such (reportPlaybackResult)."""
+    if left and all(t["reason"] == "heard" for t in left):
+        return HTTPException(status_code=404, detail={"reason": "heard", "message": (
+            f"“{left[0]['title']}” has had its one full listen and does not stream again."
+            if len(left) == 1 else
+            f"{len(left)} tracks have had their one full listen and do not stream again.")})
+    return HTTPException(status_code=404, detail="Nothing in that list streams here")
+
+
 def _start_index(tids: list, start_track_id: Optional[str]) -> Optional[int]:
     """Where in the request's own tracks (`tids`, in its order) a "from
     here" starts — the first place of that track — or None for no start; a
@@ -2580,7 +2597,7 @@ def play_track(req: PlayTrackRequest):
         added = _add_owned([row], clear_first=True, left=left, archive=lambda: sessions.rotate_session(
             manager.queue, 'track', seed_media_file_id=req.track_id))
         if left:
-            raise HTTPException(status_code=404, detail="Nothing in that list streams here")
+            raise _nothing_streams(left)
         if not added:
             raise HTTPException(
                 status_code=503,
@@ -2665,7 +2682,7 @@ def _play_album_rows(best_album: dict):
 
     items, left = _segment_items(*_reach_segments(rows))
     if not items:
-        raise HTTPException(status_code=404, detail="Nothing in that list streams here")
+        raise _nothing_streams(left)
     try:
         added, _gen = manager.replace_queue(items, play=True, archive=lambda: sessions.rotate_session(
             manager.queue, 'album', origin_album_id=album_id,
@@ -2821,6 +2838,17 @@ def _refused_code(track_id: Optional[str]) -> Optional[str]:
     return next(iter(refused.values()))
 
 
+def _unstreamable_code(track_id: Optional[str], spent: set) -> str:
+    """Why a track nothing streams here does not stream, as a reason code:
+    `heard` — its one full demo listen is spent (streaming/demo.py) — before
+    any provider's refusal, for it is the reason that tells the person
+    something (Buy); else what a provider said refusing it; else `nowhere`.
+    `spent`: demo.consumed of the tracks asked about."""
+    if track_id in spent:
+        return "heard"
+    return _refused_code(track_id) or "nowhere"
+
+
 def _resolve_waterfall(queries: list, unanswered_ids: Optional[set] = None) -> list:
     """Per-track lossless-first fallback CHAIN ``[(provider, source_id), ...]``.
     Each track resolves to its best provider (lossless before YouTube lossy);
@@ -2954,18 +2982,6 @@ def _resolve_waterfall(queries: list, unanswered_ids: Optional[set] = None) -> l
     if unanswered_ids is not None:
         unanswered_ids.update(queries[i].track_id for i in unanswered if queries[i].track_id)
     return chains
-
-
-def _excerpt_ids(items: list) -> list:
-    """Track ids among ``(query, chain)`` items that will stream as a 30 s
-    excerpt: every chain the track resolved on is headed by the excerpt
-    provider (a demo listen spent, or nothing full-length has it)."""
-    full, clipped = set(), set()
-    for q, chain in items:
-        if not q.track_id or not chain:
-            continue
-        (clipped if chain[0][0].manifest.excerpt else full).add(q.track_id)
-    return sorted(clipped - full)
 
 
 def _provider_label(items: list) -> Optional[str]:
@@ -3333,10 +3349,20 @@ def phantom_availability(album_id: str) -> dict:
     ANY of its tracklist rows resolves (the same title can appear at several
     durations — one match is enough). The resolve behind it is cached per track
     (_chain_cache), which is also what the Play that follows this page view
-    reads — so the album resolves ONCE, off the path to the first sound."""
+    reads — so the album resolves ONCE, off the path to the first sound.
+
+    A node with no provider registered at all (an install without the demo
+    channel's runtime, and no plugin) streams nothing beyond the library:
+    every row says so (`off`), as the album does."""
+    from streaming import demo
     from streaming import service as streaming_service
     if not streaming_service.is_enabled():
         return {"unavailable": []}
+    if not streaming_service.providers_registered():
+        ids = list(dict.fromkeys(q.track_id for q in _phantom_album_queries(album_id)
+                                 if q.track_id))
+        return {"unavailable": [{"track_id": t, "reason": "off"} for t in ids],
+                "not_streamable": {"reason": "off"} if ids else None}
     if not streaming_service.providers_preferred():
         return {"unavailable": []}
 
@@ -3360,16 +3386,13 @@ def phantom_availability(album_id: str) -> dict:
     # (not persisted — see _resolved_durations).
     durations = {t: _resolved_durations[t] for t in all_ids
                  if t in _resolved_durations}
-    # Why each unavailable row does not stream here: what a provider said
-    # when it refused it (_refusals), else no source has it
-    reasons = {t: _refused_code(t) or "nowhere" for t in unavailable}
+    # Why each unavailable row does not stream here (_unstreamable_code)
+    spent = demo.consumed(unavailable)
+    reasons = {t: _unstreamable_code(t, spent) for t in unavailable}
     first = next((q.track_id for q in queries if q.track_id), None)
 
     return {"unavailable": [{"track_id": t, "reason": reasons[t]} for t in unavailable],
             "quality": quality, "durations": durations,
-            # Rows that will play as a 30 s excerpt (an excerpt head counts as
-            # lossy in `quality` — it is).
-            "excerpt": _excerpt_ids(list(zip(queries, chains))),
             # Nothing on the album streams here: said before Play, with the
             # reason of its first track
             "not_streamable": ({"reason": reasons.get(first, "nowhere")}
@@ -3431,26 +3454,28 @@ def _streaming_503(msg: str) -> HTTPException:
 
 
 def _ensure_streaming_ready() -> None:
-    """Pre-flight for the phantom endpoints: the subsystem is up AND at least
-    one provider is registered (a missing yt-dlp leaves the registry empty —
-    one honest 503 beats every track greyed out as provider-missing)."""
+    """Pre-flight for the phantom endpoints: the subsystem is up AND a
+    provider is on offer — one honest 503 beats every track greyed out as
+    provider-missing. A node with none registered at all (no demo channel's
+    runtime, no plugin) says so as a fact of the node; one whose providers
+    have stepped aside or cool down, as one of the moment."""
     from streaming import service as streaming_service
     if not streaming_service.is_enabled():
         raise _streaming_503("Streaming preview is disabled on this node")
+    if not streaming_service.providers_registered():
+        raise _streaming_503("Music beyond your library does not stream on this node.")
     if not streaming_service.providers_preferred():
         raise _streaming_503("No streaming provider is available right now — "
                              "see the backend log")
 
 
-def _known_unstreamable(queries: list, whole: bool = False) -> dict:
-    """track_id -> why, for the queries the node ALREADY knows nothing streams
-    here: a resolve's empty chain still cached, or every provider having
-    refused the track (_refusals). Never resolves — a tap that asked the
+def _known_unstreamable(queries: list) -> dict:
+    """track_id -> why (_unstreamable_code), for the queries the node
+    ALREADY knows nothing streams here: no provider left in its order (its
+    one full demo listen spent, every other refusing it), or a resolve's
+    empty chain still cached. Never resolves — a tap that asked the
     providers before it committed would let a later tap commit first, the
-    queue's order the resolve's timing (B-124). `whole` (a slot played whole
-    or not at all): also what the node knows streams only as an excerpt —
-    no full-length provider left in its order (its demo listen spent), or a
-    cached chain headed by the excerpt."""
+    queue's order the resolve's timing (B-124)."""
     from streaming import demo
     from streaming import service as streaming_service
     provs = streaming_service.providers_preferred()
@@ -3465,23 +3490,18 @@ def _known_unstreamable(queries: list, whole: bool = False) -> dict:
         hit = _chain_cache.get((tid, order))
         fresh = hit is not None and now - hit[0] < _CHAIN_TTL_S
         if (provs and not order) or (fresh and not hit[1]):
-            out[tid] = _refused_code(tid) or "nowhere"
-        elif whole and (
-                (provs and all(p.manifest.excerpt for p in provs if p.manifest.id in order))
-                or (fresh and hit[1][0][0].manifest.excerpt)):
-            out[tid] = "excerpt_only"
+            out[tid] = _unstreamable_code(tid, spent)
     return out
 
 
-def _streamed_items(queries: list, whole: bool = False) -> tuple[list, list]:
+def _streamed_items(queries: list) -> tuple[list, list]:
     """The slots a tap commits for streamed tracks (playback.queue.
     items_for_streamed), in order, and what it leaves out — only what the
     node already knows does not stream here, each with why."""
-    known = _known_unstreamable(queries, whole=whole)
+    known = _known_unstreamable(queries)
     left = [{"track_id": q.track_id, "title": q.title, "reason": known[q.track_id]}
             for q in queries if q.track_id in known]
-    return queue_mod.items_for_streamed([q for q in queries if q.track_id not in known],
-                                        whole=whole), left
+    return queue_mod.items_for_streamed([q for q in queries if q.track_id not in known]), left
 
 
 def _tapped(queries: list, items: list, left: list, **extra) -> dict:
@@ -3639,8 +3659,9 @@ def _gone() -> list:
 # every one that takes owned music goes through ONE split (_reach_segments) —
 # a copy that opens where there is one, else the track's stream, queued as
 # the track itself, exactly as a not-owned track streams: the demo channel's
-# one full listen, then the excerpt (no ledger exemption for a copy the node
-# cannot read: it has rows, not bytes), a provider told nothing but title,
+# one full listen, then not again until the copy is back (no ledger
+# exemption for a copy the node cannot read: it has rows, not bytes), a
+# provider told nothing but title,
 # artist and length. Where this node streams nothing the track is left out
 # with why, and a request none of whose slots opens is refused before the
 # queue or the output is touched (_not_here). Why a row names no file that
@@ -3875,10 +3896,9 @@ def _entity_segments(refs: list) -> tuple[list, list, list, list]:
 
 def _segment_items(segments: list, left: Optional[list] = None, *,
                    fill: bool = False) -> tuple[list, list]:
-    """One list of slots for ('owned', [file rows]) / ('phantom' | 'whole',
+    """One list of slots for ('owned', [file rows]) / ('phantom',
     [TrackQuery]) segments, in the caller's order — owned files as files,
-    streamed tracks as the tracks themselves (their streams the lane's;
-    'whole' ones never as an excerpt, radio's rule) — and
+    streamed tracks as the tracks themselves (their streams the lane's) — and
     what of the streamed ones the node already knows does not stream here,
     left out with why, after what the split already left (`left`).
     Committed in ONE mutation by the caller: nothing tapped meanwhile lands
@@ -3890,20 +3910,10 @@ def _segment_items(segments: list, left: Optional[list] = None, *,
             owned = queue_mod.items_for_owned_rows(payload)
             items.extend(_fills(owned) if fill else owned)
         else:
-            streamed, out = _streamed_items(payload, whole=kind == "whole")
+            streamed, out = _streamed_items(payload)
             items.extend(streamed)
             left.extend(out)
     return items, left
-
-
-def _excerpt_only(track_id: str) -> bool:
-    """A streamed track that will play as the 30 s excerpt: its demo listen
-    spent, and no provider here plays it whole beyond the demo channel (a
-    bring-your-own full-length provider never is limited)."""
-    from streaming import demo, service as streaming_service
-    whole = any(not p.manifest.demo_limited and not p.manifest.excerpt
-                for p in streaming_service.providers_preferred())
-    return not whole and bool(demo.consumed([track_id]))
 
 
 def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = True,
@@ -3929,7 +3939,7 @@ def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = 
     (PlaybackManager._set_station)."""
     items, left = _segment_items(segments, fill=fill)
     if not items:
-        raise HTTPException(status_code=404, detail="Nothing in that list streams here")
+        raise _nothing_streams(left)
     begin = None
     if start is not None:
         tids, at, second = start
@@ -3938,8 +3948,6 @@ def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = 
             raise HTTPException(status_code=404, detail=_NOTHING_FROM_HERE)
         if head.track_id != tids[at]:
             second = 0.0
-        elif second and head.source.get("kind") == "track" and _excerpt_only(head.track_id):
-            second = 0.0        # it plays as the 30 s excerpt now: a second past it is none
         begin = (head, second)
     added, _gen = manager.replace_queue(
         items, play=play, archive=archive, start=begin,
@@ -4230,11 +4238,10 @@ def play_similar(req: PlaySimilarRequest):
     Now Playing shelf drift on) takes a track UUID, so a streamed phantom
     seeds a station as well as an owned file does. The results are the
     owner's own files, mixed — while his switch "Radio plays tracks you don't
-    own" is on (radio.streamed, since 2026-11-22) — with streamed tracks,
-    each played whole, never as a 30 s excerpt (radio's rule)."""
+    own" is on (radio.streamed, since 2026-11-22) — with streamed tracks."""
     # a copy the ACTIVE output opens itself (a local file, or one held at the
     # HQPlayer that is the output) queues as owned; anything else streams —
-    # radio's rule, its switch and never an excerpt: a static station. Owned
+    # radio's rule and its switch: a static station. Owned
     # only, the scorer's top-N is of the owner's own (never what a mixed
     # top-N left of them)
     if not _db_query_one("SELECT 1 AS ok FROM embeddings WHERE track_id = %(t)s::uuid LIMIT 1",
@@ -4253,11 +4260,11 @@ def play_similar(req: PlaySimilarRequest):
         if n:
             _push_segment(segments, "owned", [{"id": r["file_id"], "location": r["location"]}])
         elif r["track_id"] in queries:
-            _push_segment(segments, "whole", [queries[r["track_id"]]])
+            _push_segment(segments, "phantom", [queries[r["track_id"]]])
     if not segments:
         raise HTTPException(status_code=404, detail=(
             "No similar tracks found" if streams else _radio_owned_only_words("Play similar")))
-    if any(k == "whole" for k, _p in segments):
+    if any(k == "phantom" for k, _p in segments):
         _ensure_streaming_ready()
 
     seed_mf = _db_query_one(f"""
@@ -4320,7 +4327,7 @@ def play_tracks(req: PlayTracksRequest):
                                seed_media_file_id=rows[at or 0]["asked"]))
         wanted = len(rows) - len(left)
         if not wanted:
-            raise HTTPException(status_code=404, detail="Nothing in that list streams here")
+            raise _nothing_streams(left)
         if added < wanted:
             raise HTTPException(
                 status_code=503,
@@ -4396,12 +4403,11 @@ def queue_tracks(req: QueueTracksRequest):
 # Radio drifts: each batch is CLAP-similar to the CURRENTLY playing track. It
 # is the owner's own tracks alone unless his switch "Radio plays tracks you
 # don't own" (radio.streamed, off by default since 2026-11-22, B-121) is on:
-# then a capped number of streamed tracks mixes in, each one played WHOLE — a
-# streamed candidate qualifies only when its chain's head is full-length (a
-# bring-your-own full provider, or the demo channel while the track's one
-# listen is unspent: radio may spend it, past 90 % heard), and its slot never
-# falls back to the 30 s excerpt (QueueItem.whole). Owned tracks take the
-# places of candidates that do not qualify, so a batch keeps its length. The
+# then a capped number of streamed tracks mixes in — a streamed candidate
+# qualifies only when a provider resolved it (a bring-your-own full provider,
+# or the demo channel while the track's one listen is unspent: radio may
+# spend it, past 90 % heard). Owned tracks take the places of candidates that
+# do not qualify, so a batch keeps its length. The
 # status observer refills near the end of the queue, so radio runs on; the
 # fetch lane brings a batch's streams in the queue's order, LEAD slots ahead.
 
@@ -4410,8 +4416,8 @@ _RADIO_MAX_PHANTOM = 4          # cap streamed tracks per batch — owned ones b
                                 # them give the single-lane fetcher free buffer time,
                                 # so a slow stream can't starve the playhead
 _RADIO_PHANTOM_POOL = 12        # streamed candidates resolved per batch (of the
-                                # 30): enough that four qualify where some stream
-                                # only as an excerpt, one waterfall pass
+                                # 30): enough that four qualify where some are
+                                # heard or nowhere, one waterfall pass
 _RADIO_PHANTOM_EVERY = 2        # place a phantom only after this many owned (spacing)
 _RADIO_REFILL_AT = 3            # refill when <= this many tracks remain ahead
 _RADIO_ARTIST_CAP = 2           # tracks per artist within one pool — raw KNN
@@ -4439,11 +4445,10 @@ _radio_gen: Optional[int] = None           # the queue generation the memory abo
 def _fills(items: list) -> list:
     """`items`, the owner's own copies an automatic fill queues (a radio
     batch, Play similar), marked as nobody's tap and as his own copy
-    (QueueItem.whole, own_fill): with
-    its copy not here such a slot never streams behind his back — only
-    while his switch lets radio stream, and then whole."""
+    (QueueItem.own_fill): with its copy not here such a slot never streams
+    behind his back — only while his switch lets radio stream."""
     for it in items:
-        it.whole = it.own_fill = True
+        it.own_fill = True
     return items
 
 
@@ -4481,13 +4486,13 @@ def _radio_owned_only_words(what: str) -> str:
     return head
 
 
-def _plays_whole(chain: list) -> bool:
-    """A streamed radio candidate's chain plays it whole: its head is a
-    full-length link a provider RESOLVED — the demo channel's only while the
-    track's one listen is unspent, which the waterfall already says by
-    leaving it out. A lazy head (a provider that cannot pre-resolve, asked
-    only at fetch) vouches for nothing: no place in a batch on a guess."""
-    return bool(chain) and chain[0][1] is not None and not chain[0][0].manifest.excerpt
+def _resolved_head(chain: list) -> bool:
+    """A streamed radio candidate's chain plays it: its head is a link a
+    provider RESOLVED — the demo channel's only while the track's one listen
+    is unspent, which the waterfall already says by leaving it out. A lazy
+    head (a provider that cannot pre-resolve, asked only at fetch) vouches
+    for nothing: no place in a batch on a guess."""
+    return bool(chain) and chain[0][1] is not None
 
 
 def _radio_similar(seed_uuid: str, exclude: set, limit: int, served: bool) -> list:
@@ -4528,11 +4533,11 @@ def _radio_build_batch(seed_uuid: str, played: set,
     of their own), and — with his switch on — the nearest streamed ones (a
     top _RADIO_PHANTOM_POOL of their own), resolved first (one waterfall
     pass — the lane's later resolve reads the cache), of which only those
-    whose chain plays them whole qualify; up to _RADIO_MAX_PHANTOM of them
+    whose chain a provider resolved qualify; up to _RADIO_MAX_PHANTOM of them
     are spaced out between owned tracks (which give the single fetch lane
     its time), owned ones filling the batch where few qualify. Returns the
     batch's slots in order — owned files as files, a streamed track as the
-    track itself, its stream the lane's, never an excerpt — with the rows
+    track itself, its stream the lane's — with the rows
     they came from; and the streamed candidates passed over, which the
     station does not ask about again. "Owned" means the ACTIVE output opens
     the copy itself (a local file, or one held at the HQPlayer that is the
@@ -4547,7 +4552,7 @@ def _radio_build_batch(seed_uuid: str, played: set,
         silent: set = set()
         chains = (_resolve_waterfall([queries[r["track_id"]] for r in candidates], silent)
                   if candidates else [])
-        phantom = [r for r, ch in zip(candidates, chains) if _plays_whole(ch)]
+        phantom = [r for r, ch in zip(candidates, chains) if _resolved_head(ch)]
         # passed over on a definite answer only: a provider silent this time
         # (a timeout, a quota) is asked again at the next batch
         passed |= {r["track_id"] for r in candidates} - {r["track_id"] for r in phantom} - silent
@@ -4563,7 +4568,7 @@ def _radio_build_batch(seed_uuid: str, played: set,
             item = next(iter(_fills(queue_mod.items_for_owned_rows(
                 [{"id": r["file_id"], "location": r["location"]}]))), None)
         else:
-            item = queue_mod.items_for_streamed([queries[r["track_id"]]], whole=True)[0]
+            item = queue_mod.items_for_streamed([queries[r["track_id"]]])[0]
         if item is not None:
             batch.append((item, r))
     return batch, passed
@@ -4684,7 +4689,7 @@ _radio_start_lock = threading.Lock()
 def radio_start(req: RadioStartRequest):
     """Start drifting radio from a seed: keep the current track playing, clear what
     follows, and fill the queue in the background with a CLAP-similar batch —
-    owned, and streamed ones played whole when the owner's switch is on. The
+    owned, and streamed ones when the owner's switch is on. The
     poller refills near the end so it runs on. Async — the streamed
     candidates' resolve is slow; the toggle returns at once and the queue grows
     behind the seed a whole batch at a time, each streamed slot's stream the

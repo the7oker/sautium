@@ -233,14 +233,13 @@ def test_a_play_asks_off_its_own_thread_and_only_with_the_names_lrclib_needs(mon
     assert seen == [("lrclib-ask", ("t", "A Title", "An Artist", "An Album", 200.0))]
 
 
-def _play(manager, track, file_id, title, excerpt=False):
+def _play(manager, track, file_id, title):
     from playback.manager import PlaybackManager
     from playback.queue import QueueItem
     PlaybackManager._ask_lyrics(manager, QueueItem(
         track_id=track, media_file_id=file_id,
         source={"kind": "file"} if file_id else {"kind": "track"}, title=title,
-        artist="An Artist", album="An Album", duration_seconds=30.0 if excerpt else 200.0,
-        excerpt=excerpt))
+        artist="An Artist", album="An Album", duration_seconds=200.0))
 
 
 def test_a_play_asks_the_track_it_plays_once_and_never_what_it_holds(cur, lrclib_fake,
@@ -266,14 +265,13 @@ def test_a_play_asks_the_track_it_plays_once_and_never_what_it_holds(cur, lrclib
     assert cur.fetchone()[0] == "[00:01.00] A line"
 
 
-def test_an_excerpt_is_never_asked_and_a_stream_only_where_streams_are_enriched(
+def test_a_stream_is_asked_only_where_streams_are_enriched(
         cur, lrclib_fake, asked_later, monkeypatch):
-    """An excerpt is nothing (CLAUDE.md). A stream with no copy here is
-    asked only where STREAMING_PREVIEW_ANALYZE lets the node enrich one
-    (PHANTOM-DISCOVERY § Streaming follows Discover new)."""
+    """A stream with no copy here is asked only where
+    STREAMING_PREVIEW_ANALYZE lets the node enrich one (PHANTOM-DISCOVERY §
+    Streaming follows Discover new)."""
     from config import settings
     track, _ = _owned(cur, "A Streamed Song")
-    _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song", excerpt=True)
     monkeypatch.setattr(settings, "streaming_preview_analyze", False)
     _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song")
     assert asked_later == [] and lrclib_fake.requests == []

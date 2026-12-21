@@ -3,7 +3,7 @@ enricher takes waits on disk for its analysis — while HQPlayer plays on this
 machine, and across a restart — never in the process past the proxy's own
 budget. One pair a track (the bytes as fetched, a record written last), a
 bound of its own beside the transcode cache, a replacement only at a higher
-material rank, an excerpt never written; the files the node's own and no way
+material rank; the files the node's own and no way
 in of playback's; the pair gone at its job's end, kept when the node stops
 first. The analysis itself is a fake here (`analysed`); the real one from the
 spool, on PostgreSQL, is test_analysis_passes_db's."""
@@ -111,15 +111,6 @@ def test_a_job_ends_without_its_analysis_when_the_switch_closes_during_the_music
         assert spool.files() == [f"{track}.audio", f"{track}.json"]
     finally:
         load_meter.listening.open()
-
-
-def test_an_excerpt_is_never_spooled(spool):
-    """T9: CLAUDE.md, an excerpt is nothing — refused before any write."""
-    enricher = spool.make()
-    enricher.submit(_track(), b"thirty seconds", (181.0,), False, "deezer-preview",
-                    mime="audio/mpeg", excerpt=True)
-    spool.written(enricher)
-    assert spool.files() == [] and enricher._jobs == {}
 
 
 def test_a_stream_past_the_bound_is_not_spooled_and_said(spool, monkeypatch, caplog):

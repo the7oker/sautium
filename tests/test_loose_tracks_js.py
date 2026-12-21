@@ -34,7 +34,6 @@ def _line(head: str) -> str:
 
 CODE = "\n".join([
     _line("  const CAA_FRONT = "),
-    _line("  const DEEZER_COVER = "),
     _line("  const PHOTO_IMG = "),
     _function("artSrc"),
     _function("photoSrc"),

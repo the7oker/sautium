@@ -519,7 +519,7 @@ const button = () => {
 };
 const el = () => ({ hidden: false, textContent: '', dataset: {}, setAttribute() {} });
 const npBtn = button(), mpBtn = button();
-const np = { excerptBadge: el(), timeCurrent: el(), timeTotal: el(),
+const np = { timeCurrent: el(), timeTotal: el(),
              radioBtn: el(),
              playPauseIcon: { setAttribute() {}, closest: () => npBtn },
              _paintProgress() {}, tryFetchDetail() {}, lastTrackKey: 'Song|Artist' };
@@ -595,7 +595,7 @@ const cut = (from, to) => {
 };
 const el = () => ({ hidden: false, textContent: '', dataset: {}, setAttribute() {} });
 const icon = { setAttribute() {}, closest: () => ({ classList: { toggle() {} } }) };
-const np = { excerptBadge: el(), timeCurrent: el(), timeTotal: el(), radioBtn: el(), next: { disabled: false },
+const np = { timeCurrent: el(), timeTotal: el(), radioBtn: el(), next: { disabled: false },
              prev: { disabled: false }, playPauseIcon: icon, _paintProgress() {}, tryFetchDetail() {},
              lastTrackKey: 'Song|Artist' };
 const mp = { el: el(), title: el(), artist: el(), next: { disabled: false }, playPauseIcon: icon,
@@ -709,7 +709,7 @@ const icon = key => ({ setAttribute(k, v) { if (k === 'd') drawn[key] = v; },
                        closest: () => ({ classList: { toggle() {} } }) });
 const el = () => ({ hidden: false, textContent: '', dataset: {}, setAttribute() {} });
 const painted = [];
-const np = { excerptBadge: el(), timeCurrent: el(), timeTotal: el(),
+const np = { timeCurrent: el(), timeTotal: el(),
              radioBtn: el(),
              playPauseIcon: icon('np'), _paintProgress(pct) { painted.push(pct); }, tryFetchDetail() {},
              lastTrackKey: 'Song|Artist' };
@@ -873,7 +873,7 @@ vm.createContext(ctx);
 vm.runInContext('this.__np = { ' + cut('    onStatus(data) {', '\n    renderSimilar(tracks) {') + ' };', ctx);
 const np = Object.assign(Object.create(ctx.__np), {
   title: el(), artist: el(), albumText: el(), year: el(), qBadge: el(), keyPill: el(), bpm: el(), bpmNum: el(),
-  energy: el(), energyDots: el(), coverImg: el(), coverFallback: el(), excerptBadge: el(), timeCurrent: el(),
+  energy: el(), energyDots: el(), coverImg: el(), coverFallback: el(), timeCurrent: el(),
   timeTotal: el(), radioBtn: el(), next: { disabled: false }, playPauseIcon: el(), _paintProgress() {},
   lastTrackKey: null, _identity: null, _detailKey: null, _inflightKey: null, _wordsFor: null, lastDetail: null,
 });
