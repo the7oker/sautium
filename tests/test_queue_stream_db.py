@@ -310,9 +310,33 @@ def test_a_track_heard_in_full_is_said_before_play_and_left_out_of_a_play(node, 
     assert e.value.detail == {"reason": "heard",
                               "message": "“Stream 1” has had its one full listen and does not stream again."}
     assert _titles(mgr) == ["Stream 2", "Stream 3"]                # the queue as it was
+    # a single track's tap and its "+" say it too: the panels they come from
+    # say nothing of a 200 that queued nothing
+    for route in (player.play_phantom_track, player.queue_phantom_track):
+        with pytest.raises(HTTPException) as e:
+            route(player.PlayPhantomTrackRequest(track_id=b))
+        assert e.value.detail == {"reason": "heard",
+                                  "message": "“Stream 2” has had its one full listen and does not stream again."}
+    assert _titles(mgr) == ["Stream 2", "Stream 3"]
     # a provider that is not limited plays them all again
     monkeypatch.setattr(node["prov"], "manifest", _Catalog.manifest)
     assert player.phantom_availability(node["streamed"])["unavailable"] == []
+
+
+def test_the_album_says_heard_in_full_only_when_every_track_is(node, monkeypatch):
+    """Its first track heard, the others nowhere: nothing on it streams, and
+    the header says why of the others — never "Heard in full" of tracks no
+    source has."""
+    player = node["player"]
+    a, b, c = node["phantoms"]
+    _demo_limited(node, monkeypatch)
+    _spend(node, a)
+    # no source has b or c; a's one source is the demo channel, spent
+    monkeypatch.setattr(player, "_resolve_waterfall", lambda queries, unanswered_ids=None: [
+        [] for _ in queries])
+    av = player.phantom_availability(node["streamed"])
+    assert {u["track_id"]: u["reason"] for u in av["unavailable"]} == {a: "heard", b: "nowhere", c: "nowhere"}
+    assert av["not_streamable"] == {"reason": "nowhere"}
 
 
 def test_a_node_with_no_provider_streams_nothing_beyond_the_library_and_says_so(node, monkeypatch):

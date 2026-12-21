@@ -13,7 +13,7 @@ import pytest
 
 from playback.dlna_backend import DlnaBackend
 from playback.queue import CanonicalQueue, QueueItem
-from streaming.base import FetchedAudio, ProviderManifest, StreamProvider, TrackQuery
+from streaming.base import FetchedAudio, ProviderError, ProviderManifest, StreamProvider, TrackQuery
 from streaming.proxy import MediaProxy
 
 
@@ -274,6 +274,19 @@ def test_the_link_gate_skips_refused_links_and_the_chain_cascades():
     assert e2.code == "heard" and proxy.state(tok2) == ("failed", None, "heard")
 
 
+def test_a_spent_listen_is_no_reason_where_another_link_failed_for_one_of_its_own():
+    """A full-length link that failed with no reason given may serve the
+    track at the next try: the slot fails plainly, never as heard."""
+    class _Down(_Instant):
+        def fetch(self, query):
+            raise ProviderError("full: timed out")
+    full, demo = _Down("full"), _Instant("demo", demo_limited=True)
+    proxy = _proxy()
+    proxy.link_admissible = lambda provider, query: not provider.manifest.demo_limited
+    e = proxy.wait_ready(proxy.mint(_q("a1"), [(full, None), (demo, None)]), timeout=5)
+    assert e.audio is None and e.code is None and "timed out" in e.error
+
+
 def test_ram_audio_is_adopted_only_from_a_provider_the_new_chain_names():
     demo, full = _Instant("demo", demo_limited=True), _Instant("full")
     proxy = _proxy()
@@ -351,22 +364,55 @@ def test_a_streams_transcodes_go_with_its_bytes(monkeypatch, tmp_path, how):
     assert owned.read_bytes() == b"owned"
 
 
-def test_the_proxys_start_sweeps_every_streams_transcodes(monkeypatch, tmp_path):
-    """No token outlives its process: a start finds no stream transcodes of
-    the last one."""
+def test_the_nodes_proxy_starts_with_no_streams_transcodes_of_the_last_process(monkeypatch, tmp_path):
+    """No token outlives its process: the node's media proxy starts on a
+    cache with no stream transcodes of the last one, the owned files' kept."""
+    from playback import manager as manager_mod
+    from streaming import service
     proxy = _proxy()
     tok = proxy.mint(_q("a1"), [(_Instant("p"), None)])
     transcode, made = _transcoded(monkeypatch, tmp_path, proxy, tok)
     owned = transcode._CACHE_DIR / "owned.ogg"
     owned.write_bytes(b"owned")
-    fresh = _proxy()
-    fresh.start()
-    try:
-        assert not (transcode._CACHE_DIR / transcode._STREAM_DIR).exists()
-        assert owned.exists()
-    finally:
-        fresh._httpd.shutdown()
-        fresh._httpd.server_close()
+    seen = []
+
+    class _Started:
+        def __init__(self, **kw):
+            pass
+
+        def start(self):
+            seen.append(any(os.path.exists(p) for p in made))
+    monkeypatch.setattr(service, "_proxy", None)
+    monkeypatch.setattr(service, "MediaProxy", _Started)
+    monkeypatch.setattr("media_urls.secret", lambda: b"k")
+    monkeypatch.setattr(manager_mod.manager.lane, "attach", lambda p: None)
+    assert isinstance(service.ensure_proxy(), _Started)
+    assert seen == [False] and not (transcode._CACHE_DIR / transcode._STREAM_DIR).exists()
+    assert owned.read_bytes() == b"owned"
+
+
+def test_a_transcode_that_will_not_go_is_said_and_never_another_buffers(monkeypatch, tmp_path, caplog):
+    """Windows refuses to delete a file a reader holds open: the sweep says
+    so and goes on — a budget pass or a start never fails for it — and the
+    bytes a refetch lands under the same token never get that transcode."""
+    from pathlib import Path
+    proxy = _proxy()
+    tok = proxy.mint(_q("a1"), [(_Instant("p"), None)])
+    transcode, made = _transcoded(monkeypatch, tmp_path, proxy, tok)
+    held = Path(made[0])
+    unlink = Path.unlink
+
+    def refuse(self, *a, **kw):
+        if self == held:
+            raise PermissionError(13, "in use by another process")
+        return unlink(self, *a, **kw)
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with caplog.at_level("WARNING", logger="streaming.transcode"):
+        proxy.enforce_budget(set(), [tok], 0)
+    assert held.exists() and not os.path.exists(made[1])
+    assert "not deleted" in caplog.text
+    again = transcode.opus_path_for_bytes(tok, b"other bytes" * 64, "opus_96")
+    assert again != str(held)
 
 
 def test_track_ready_hooks_all_run_before_the_entry_is_ready():

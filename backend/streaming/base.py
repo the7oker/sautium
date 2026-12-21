@@ -153,7 +153,10 @@ def tokens_shared(a: str, b: str) -> float:
 # PREVIEW-OUT-1) serves no excerpt: a manifest that says `excerpt` is not
 # registered, a fetch that returns one is a failed link, and what only an
 # excerpt provider says — FetchedAudio.seconds, the refusal `no_clip` — is
-# gone; a version 3 module that is no excerpt provider is served unchanged.
+# gone, and with them the host's own excerpt provider and Deezer catalog
+# resolve (streaming/deezer_preview.py, deezer_catalog.py): a version 3
+# module that is no excerpt provider and imports neither is served unchanged;
+# one that imports them fails to load, said in the log.
 # A breaking change to TrackQuery / FetchedAudio / fetch() bumps it too, and
 # then names the oldest version still served.
 CONTRACT_VERSION = 4

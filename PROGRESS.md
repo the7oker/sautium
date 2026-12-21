@@ -2492,10 +2492,12 @@ has the mechanism.
   listen is spent and that nothing else streams says `heard`
   (`player._unstreamable_code`, before a provider's refusal): its row reads
   "Heard in full — it streams once", dimmed; an album all of whose tracks
-  are says "Heard in full"; a play none of whose tracks streams again is a
-  structured 404 the page says as an info toast. The proxy's link gate
-  records the refusal as `heard` too, so a slot spent since its queueing
-  fails with it.
+  are says "Heard in full" (one heard among tracks no source has says the
+  others' reason); a play none of whose tracks streams again, and a single
+  track's tap or "+", is a structured 404 the page says as an info toast.
+  The proxy's link gate records the refusal as `heard` too, so a slot spent
+  since its queueing fails with it — unless another link of its chain
+  failed with no reason given, which another try may still serve.
 - **A node with nothing to stream from says so.** Without the demo
   channel's runtime and with no plugin nothing beyond the library streams:
   availability marks every row `off`, a play is a 503 in the node's words,
@@ -2511,9 +2513,12 @@ has the mechanism.
   where the canon gave the group, else none (`preview_out_v1`).
 - **No stream outlives its buffer on disk.** A stream's transcodes live
   under `transcode_cache/stream/<the token's hash>/` and go when its bytes
-  leave RAM (the budget, the spent listen); the proxy's start sweeps them
-  all. The one-time step emptied the whole cache, its excerpt copies not to
-  be told from the rest. The analysis spool (`data/stream_spool/`) still
+  leave RAM (the budget, the spent listen); the node's media proxy's start
+  sweeps them all. A file Windows will not delete while a reader holds it is
+  said and left for the next sweep, never a failed start; a transcode is
+  keyed by the bytes it was made of, so a refetch under the same token never
+  gets the last buffer's. The one-time step emptied the whole cache, its
+  excerpt copies not to be told from the rest. The analysis spool (`data/stream_spool/`) still
   keeps a stream until its analysis (B-549).
 - **Data.** Delta 130 drops `stream_providers.excerpt` and the excerpt
   provider's row; `preview_out_v1` strips the stored queue's `excerpt` and

@@ -377,7 +377,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -2106,11 +2105,7 @@ def _preview_out(conn, transcode_cache: Optional[Path] = None) -> dict:
              WHERE al.cover_url ~* %(dz)s
         """, {"dz": _DEEZER_ART, "prefix": prefix, "suffix": suffix})
         albums = cur.rowcount
-    folder = transcode_cache or transcode._CACHE_DIR
-    swept = 0
-    if folder.exists():
-        swept = sum(1 for p in folder.rglob("*") if p.is_file())
-        shutil.rmtree(folder)
+    swept = transcode.sweep(transcode_cache or transcode._CACHE_DIR)
     return {"queue": queue, "sessions": sessions, "albums": albums, "transcodes": swept}
 
 

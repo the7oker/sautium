@@ -984,9 +984,13 @@ class PlaybackManager:
                 event = {"all": False}
             if event is None:
                 return
-            head = run["failed"].get(id(items[0])) if items else code
+            # the head's reason — `heard` only when every slot said is one,
+            # else the first other reason (the page says a spent listen as
+            # nothing wrong)
+            told = [run["failed"][id(it)] for it in (failed if event["all"] else firsts)] or [code]
+            reason = next((r for r in told if r != "heard"), "heard")
             self._stream_event = {"id": new_id(), "kind": "not_streamable",
-                                  "album": run["album"], "reason": head or code, **event}
+                                  "album": run["album"], "reason": reason, **event}
         self._push_status(dict(self._latest_status))
 
     def _play_started(self, items: list, start: QueueItem) -> None:

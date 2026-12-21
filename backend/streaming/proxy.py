@@ -368,7 +368,6 @@ class MediaProxy:
 
     # ---- lifecycle -------------------------------------------------------
     def start(self) -> None:
-        transcode.forget_streams()
         handler = _make_handler(self)
         self._httpd = _BoundedServer((self._bind_host, self.port), handler)
         threading.Thread(target=self._httpd.serve_forever, daemon=True,
@@ -1171,6 +1170,7 @@ class MediaProxy:
             # DOWNLOAD (the lossless provider has the track but no lossless tier for this account) falls
             # through to the next provider (e.g. YouTube) instead of dropping it.
             last_err = None
+            plain = False                       # a link failed with no reason given
             for prov, sid in e.chain:
                 if ctx.cancelled.is_set():
                     break
@@ -1220,13 +1220,17 @@ class MediaProxy:
                         logger.exception("the refusal of %s was not remembered", shown(token))
                 except ProviderError as ex:
                     last_err = ex
+                    plain = True
                     logger.warning("preview fetch failed %s via %s: %s",
                                    shown(token), prov.manifest.id, ex)
             if e.audio is None and last_err is not None and not ctx.cancelled.is_set():
                 e.error = str(last_err)
                 head = e.chain[0][0].manifest.id if e.chain else None
-                codes = dict(e.refusals)
-                e.code = codes.get(head) or (e.refusals[0][1] if e.refusals else None)
+                # A spent listen is the reason only where no other link
+                # failed for one of its own: another try may still serve it
+                said = [(p, c) for p, c in e.refusals if c != "heard" or not plain]
+                codes = dict(said)
+                e.code = codes.get(head) or (said[0][1] if said else None)
         except Exception as ex:  # provider bug — surface, don't hang the GET
             e.error = f"unexpected: {ex}"
             logger.error("preview fetch crashed %s: %s", shown(token), ex, exc_info=True)

@@ -318,6 +318,10 @@ def ensure_proxy() -> Optional[MediaProxy]:
     if _proxy is None:
         from config import settings
         import media_urls
+        from . import transcode
+        # No token of an earlier process outlives it: the stream transcodes
+        # it left go before this one serves any
+        transcode.forget_streams()
         proxy = MediaProxy(
             port=settings.media_proxy_port,
             advertised_host=settings.media_proxy_advertised_host,

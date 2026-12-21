@@ -29,7 +29,6 @@ import json
 import logging
 import os
 import struct
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -171,40 +170,61 @@ def _stream_folder(token: str) -> Path:
     return _CACHE_DIR / _STREAM_DIR / hashlib.sha1(token.encode()).hexdigest()[:20]
 
 
+def sweep(folder: Path) -> int:
+    """Delete every file under `folder`, then the folders that leaves empty,
+    `folder` among them. A file that will not go — Windows refuses one a
+    reader still holds open — is said and left, for the next sweep of its
+    folder or the cache's bound: never a failure of the caller's, a budget
+    pass or a start. Returns how many files went."""
+    if not folder.exists():
+        return 0
+    deleted = 0
+    for p in [*sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True), folder]:
+        try:
+            if p.is_dir():
+                if not any(p.iterdir()):
+                    p.rmdir()
+            else:
+                p.unlink()
+                deleted += 1
+        except FileNotFoundError:
+            continue                    # another sweep, or the cache's bound, took it
+        except OSError as e:
+            logger.warning("transcode %s not deleted: %s", p.name, e)
+    return deleted
+
+
 def forget_stream(token: str) -> None:
     """Delete every transcode of the buffer `token` names: its bytes left RAM
     (the budget, or its one full demo listen ended), and a refetch is new
     bytes that make their own."""
-    folder = _stream_folder(token)
-    if not folder.exists():
-        return
-    try:
-        shutil.rmtree(folder)
-    except OSError as e:
-        # A transcode of these bytes still under way wrote into the folder
-        # as it went: what it leaves is the next start's (forget_streams) or
-        # the cache's bound's
-        logger.warning("stream transcodes %s not all deleted: %s", folder.name, e)
+    sweep(_stream_folder(token))
 
 
 def forget_streams() -> None:
-    """Delete every stream transcode — at the proxy's start, which no token
-    of an earlier process outlives."""
-    folder = _CACHE_DIR / _STREAM_DIR
-    if folder.exists():
-        shutil.rmtree(folder)
+    """Delete every stream transcode — at the node's media proxy's start
+    (streaming.service.ensure_proxy), which no token of an earlier process
+    outlives."""
+    sweep(_CACHE_DIR / _STREAM_DIR)
+
+
+def _bytes_mark(source_bytes: bytes) -> str:
+    """Which buffer a token holds now: a refetch may land other bytes under
+    the same token, and a transcode of the last ones a sweep could not
+    delete is never theirs."""
+    edge = hashlib.sha1(source_bytes[:65536] + source_bytes[-65536:]).hexdigest()[:16]
+    return f"{len(source_bytes)}:{edge}"
 
 
 def opus_path_for_bytes(token: str, source_bytes: bytes, quality: str,
                         ss: float = 0.0) -> Optional[str]:
     """Opus of an in-memory buffer (phantom stream), optionally from `ss`
     seconds, kept as long as the buffer is (forget_stream). Keyed by the
-    proxy token + bitrate + offset — a token maps to one fetched buffer for
-    its life."""
+    proxy token + the buffer it holds + bitrate + offset."""
     bitrate = OPUS_BITRATES.get(quality)
     if bitrate is None:
         return None
-    key = hashlib.sha1(f"{token}|{bitrate}|{int(ss)}".encode()).hexdigest()
+    key = hashlib.sha1(f"{token}|{_bytes_mark(source_bytes)}|{bitrate}|{int(ss)}".encode()).hexdigest()
     return _produce(key, suffix=".ogg", label=f"opus {bitrate}k",
                     args_in=_seek_args(ss, ["-i", "pipe:0"]),
                     out_args=_opus_args(bitrate), stdin_bytes=source_bytes, family="offset",
@@ -216,7 +236,7 @@ def flac_from_second_for_bytes(token: str, source_bytes: bytes, second: float) -
     and encoded again — one streaming/from_second.py does not cut by its own
     frames, begun at a second for the stream contract (streaming/proxy.py).
     Kept and keyed as the Opus of a buffer is."""
-    key = hashlib.sha1(f"{token}|from|{second:.3f}".encode()).hexdigest()
+    key = hashlib.sha1(f"{token}|{_bytes_mark(source_bytes)}|from|{second:.3f}".encode()).hexdigest()
     return _produce(key, suffix=".flac", label="flac from a second",
                     args_in=["-ss", f"{second:.3f}", "-i", "pipe:0"],
                     out_args=["-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", "-f", "flac"],

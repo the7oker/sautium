@@ -3389,13 +3389,15 @@ def phantom_availability(album_id: str) -> dict:
     # Why each unavailable row does not stream here (_unstreamable_code)
     spent = demo.consumed(unavailable)
     reasons = {t: _unstreamable_code(t, spent) for t in unavailable}
-    first = next((q.track_id for q in queries if q.track_id), None)
+    # Nothing on the album streams here: said before Play, with the reason of
+    # its first track — `heard` only when every track's listen is spent, else
+    # the first other reason (the header says "Heard in full" of them all)
+    ordered = [reasons[t] for t in dict.fromkeys(q.track_id for q in queries if q.track_id)]
+    verdict = next((r for r in ordered if r != "heard"), "heard")
 
     return {"unavailable": [{"track_id": t, "reason": reasons[t]} for t in unavailable],
             "quality": quality, "durations": durations,
-            # Nothing on the album streams here: said before Play, with the
-            # reason of its first track
-            "not_streamable": ({"reason": reasons.get(first, "nowhere")}
+            "not_streamable": ({"reason": verdict}
                                if all_ids and unavailable == all_ids else None)}
 
 
@@ -3572,6 +3574,10 @@ def play_phantom_track(req: PlayPhantomTrackRequest):
         raise HTTPException(status_code=404, detail="Phantom track not found")
     items, left = _streamed_items([q])
     if not items:
+        if left and left[0]["reason"] == "heard":
+            # said as such: the panels a single track is tapped from say
+            # nothing of a 200 that queued nothing
+            raise _nothing_streams(left)
         return _tapped([q], items, left)
     try:
         # A single streamed track is a 'track'-origin session seeded by its
@@ -3593,6 +3599,8 @@ def _queue_streamed(queries: list, position: str) -> dict:
     (B-124). The canonical queue is the output's to follow, so this works
     with no output attached."""
     items, left = _streamed_items(queries)
+    if not items and left and all(t["reason"] == "heard" for t in left):
+        raise _nothing_streams(left)            # said as such, as play_phantom_track's
     if items:
         try:
             manager.append(items, "next" if position == "next" else "end")
