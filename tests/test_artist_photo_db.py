@@ -977,6 +977,8 @@ def test_the_steps_let_go_of_the_stored_faces_and_keep_the_pointers(node, scratc
     rows, faces = {}, {}
     for name in ("巫娜", "窦唯", "!!!", "Бумбокс", "Океан Ельзи", "Björk", "Portishead"):
         rows[name] = Library(node, name).id
+        if name == "Portishead":                                # two files, each with its picture
+            Library(node, name).album("Dummy", [("Mysterons", 306), ("Sour Times", 254)])
         if name != "窦唯":
             faces[name] = _stored_face(node, name)
     for name, mbid_, worn, searched in (("巫娜", None, CHEN_YUE, True), ("窦唯", None, None, True),
