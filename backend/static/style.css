@@ -6713,6 +6713,27 @@ a.am-kind { text-decoration: none; }
 }
 .profile-btn.primary { background: var(--color-amber); color: var(--color-foundation); }
 .profile-btn.secondary { background: transparent; color: var(--color-text); border-color: var(--color-divider); }
+/* Latched while its act is in flight (onceInFlight's caller sets disabled):
+   the primary takes the disabled chip's look, as .btn-primary:disabled —
+   half an amber fill still reads as one to tap — and the others fade, as
+   .btn-secondary:disabled. A latch that looked live read as a click that
+   did not take (TERMS-CLICK-1). */
+.profile-btn:disabled { cursor: default; }
+.profile-btn.primary:disabled {
+  background: var(--color-surface-lo);
+  color: var(--color-text-dim);
+  border-color: var(--color-divider);
+}
+.profile-btn:not(.primary):disabled { opacity: 0.5; }
+/* The act's own button spins (.is-loading, the transport's), small at its
+   end: its word stays where it stood */
+.profile-btn.is-loading::after {
+  inset: auto;
+  top: calc(50% - 8 * var(--px));
+  right: calc(14 * var(--px));
+  width: calc(16 * var(--px));
+  height: calc(16 * var(--px));
+}
 
 /* =====================================================================
  * Add-gear sheet (search input + recent matches; silent input)
@@ -8317,7 +8338,6 @@ html { -webkit-tap-highlight-color: transparent; }
 /* A folder's copies away, a count beside its counts (FOLDER-AWAY-1); its
    Rescan and its removal wait while the folder is out (paintLibraryFolders) */
 .folder-row .folder-away { font-size: calc(12.5 * var(--px)); color: var(--color-text-muted); margin-top: calc(2 * var(--px)); }
-.folder-row .folder-actions .profile-btn:disabled { opacity: 0.5; cursor: default; }
 .folder-row.is-new { background: var(--color-amber-stripe); }
 .folder-row.is-new .row-stack-label { color: var(--color-amber); }
 .manage-tokens-row .add-folder { display: inline-flex; align-items: center; gap: calc(8 * var(--px)); }

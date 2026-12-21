@@ -520,7 +520,12 @@ second activation impossible while the first is in flight — never
   because the optimistic re-render puts the next row's `×` under the
   finger. Enter/keydown paths call the same guarded `submit()` and check
   the button's `disabled` first. `playerCmd`/`playTrack` in `player.js`
-  carry their own per-command latch.
+  carry their own per-command latch. A latched button looks latched:
+  `disabled` takes its class's disabled look (`.btn-primary`,
+  `.btn-secondary`, and `.profile-btn` since 2026-12-21), and the button
+  whose answer is in flight may spin (`.is-loading`) — the data terms'
+  Accept on a slow first start looked live and read as a click that did not
+  take (TERMS-CLICK-1).
 - **`serialized(key, fn)`** — a per-key write chain for settings and
   toggles, so rapid on-off-on lands in tap order and the server ends
   where the finger left the switch. A toggle reads its own DOM state
