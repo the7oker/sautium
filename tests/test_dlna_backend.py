@@ -220,7 +220,12 @@ class FakeRenderer:
         self.status = "OK"
         self.uri = self.meta = self.next_uri = self.next_meta = ""
         self.volume = 50
+        self.muted = False
         self.notifying = True             # False: its events stop too
+        # Its events name only what changed since the last (UDA's LastChange);
+        # False: every event carries the service's whole state
+        self.changed_only = False
+        self._evented: dict[str, dict] = {}    # service key → its state as last evented
         self.faults: dict[str, list] = {}  # action → UPnP error codes to answer it with, in turn
         # Seconds after a Seek is answered until it takes effect: the renderer
         # plays on from where it was meanwhile, and says so
@@ -250,11 +255,11 @@ class FakeRenderer:
         # (its wake, on the renderer's loop; the release, set on the test's thread)
         self._holds: dict[str, tuple[asyncio.Event, threading.Event]] = {}
         self.answered: list[str] = []          # actions in the order their answers went
-        # Its first AVTransport event that says STOPPED on a loaded URI goes
-        # out once the next event of that subscription is answered, with its
+        # The first event `late_when(service key, its LastChange)` picks goes
+        # out once the next event of its subscription is answered, with its
         # own (older) SEQ: two NOTIFYs in flight at once, landing out of order
         # (B-526). `late_answered`: the node's answer to it
-        self.late_stop = False
+        self.late_when: Optional[Callable[[str, str], bool]] = None
         self._late: Optional[tuple[str, asyncio.Event]] = None
         self.late_answered: Optional[int] = None
         self._base = 0.0                  # position at _t0
@@ -451,7 +456,18 @@ class FakeRenderer:
                 "NextAVTransportURI": self.next_uri, "NumberOfTracks": "1" if self.uri else "0"}
 
     async def _changed(self):
-        await self._notify_all("avt", self._last_change("AVT", self._avt_state()))
+        news = self._news("avt", self._avt_state())
+        if news:
+            await self._notify_all("avt", self._last_change("AVT", news))
+
+    def _rc_state(self) -> dict:
+        return {"Volume": self.volume, "Mute": int(self.muted)}
+
+    def _news(self, svc: str, values: dict) -> dict:
+        """What an event of `svc` names: all of `values`, or with
+        changed_only what moved since the last event of it."""
+        before, self._evented[svc] = self._evented.get(svc, {}), dict(values)
+        return {k: v for k, v in values.items() if before.get(k) != v} if self.changed_only else values
 
     @staticmethod
     def _last_change(kind: str, values: dict) -> dict:
@@ -474,7 +490,7 @@ class FakeRenderer:
             if action == "SetVolume":
                 self.volume = int(args["DesiredVolume"])
                 return {}
-            return {"CurrentMute": "0"} if action == "GetMute" else {}
+            return {"CurrentMute": str(int(self.muted))} if action == "GetMute" else {}
         if action == "SetAVTransportURI":
             if not self.takes(args.get("CurrentURIMetaData", "")):
                 raise Fault(714, "Illegal MIME-type")
@@ -644,9 +660,11 @@ class FakeRenderer:
         # tells a device its answer was read, and the order is all this is for
         await asyncio.sleep(0.05)
         if svc == "avt":
-            values = self._last_change("AVT", self._avt_state())
+            self._evented[svc] = self._avt_state()
+            values = self._last_change("AVT", self._evented[svc])
         elif svc == "rc":
-            values = self._last_change("RCS", {"Volume": self.volume, "Mute": 0})
+            self._evented[svc] = self._rc_state()
+            values = self._last_change("RCS", self._evented[svc])
         else:
             values = {"SinkProtocolInfo": ",".join(self.sink), "SourceProtocolInfo": "",
                       "CurrentConnectionIDs": "0"}
@@ -667,9 +685,8 @@ class FakeRenderer:
                 f"{props}</e:propertyset>")
         seq = self._seq[sid]
         self._seq[sid] = seq + 1
-        change = values.get("LastChange", "")
-        late = (self.late_stop and self._late is None and _svc == "avt"
-                and 'TransportState val="STOPPED"' in change and 'CurrentTrackURI val=""' not in change)
+        late = (self.late_when is not None and self._late is None
+                and self.late_when(_svc, values.get("LastChange", "")))
         if late:
             self._late = (sid, asyncio.Event())
             await self._late[1].wait()
@@ -707,6 +724,39 @@ class FakeRenderer:
             self._base, self._t0, self.state = 0.0, self._now(), "PLAYING"
         self.next_uri = self.next_meta = ""
         self._run(self._changed())
+
+    def another_loads(self, uri: str) -> None:
+        """Another UPnP controller sets its URI, the transport stopped."""
+        self.uri, self.meta, self.next_uri, self.next_meta = uri, "", "", ""
+        self.state, self._base, self._t0 = "STOPPED", 0.0, None
+        self._event_soon("avt")
+
+    def another_sets_next(self, uri: str) -> None:
+        self.next_uri = uri
+        self._event_soon("avt")
+
+    def another_plays(self) -> None:
+        self._base, self._t0, self.state = 0.0, self._now(), "PLAYING"
+        self._event_soon("avt")
+
+    def on_device(self, *, mute: Optional[bool] = None, volume: Optional[int] = None) -> None:
+        """Its own buttons: a mute or a volume, each its own event."""
+        if mute is not None:
+            self.muted = mute
+        if volume is not None:
+            self.volume = volume
+        self._event_soon("rc")
+
+    def _event_soon(self, svc: str) -> None:
+        """An event of `svc` for the change just made: what it names read
+        now, its NOTIFY sent on the renderer's loop and not waited for — one
+        held (late_when) waits there for the next."""
+        async def begin():
+            kind, state = ("AVT", self._avt_state()) if svc == "avt" else ("RCS", self._rc_state())
+            news = self._news(svc, state)
+            if news:
+                self.stage.ensure_future(self._notify_all(svc, self._last_change(kind, news)))
+        self._run(begin())
 
     def called(self, action: str) -> list[dict]:
         return [args for name, args in self.calls if name == action]
@@ -1854,7 +1904,8 @@ def test_an_event_older_than_one_taken_is_not_taken(tmp_path, proxy, renderers, 
     is answered and left, and the track plays one listen."""
     listened, lastfm = heard
     r = renderers()
-    r.late_stop = True
+    r.late_when = lambda svc, change: (svc == "avt" and 'TransportState val="STOPPED"' in change
+                                       and 'CurrentTrackURI val=""' not in change)
     said = []
     push = manager._push_status
 
@@ -1869,6 +1920,54 @@ def test_an_event_older_than_one_taken_is_not_taken(tmp_path, proxy, renderers, 
     assert tracker.written(10)
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1")]
+
+
+def test_another_apps_uri_left_late_while_stopped_is_read_again(tmp_path, proxy, renderers, manager, quality,
+                                                                heard):
+    """B-526 (a'): stopped on our track, the renderer is loaded by another
+    app, which sets its next URI too, the transport still stopped. Its events
+    name only what changed, and the load's — the other URI's one word —
+    lands after the next URI's and is left as late. Left, the node kept our
+    URI, and the other app's Play read as our track playing again: a second
+    now-playing of it until a position read said whose URI plays. The
+    service read again, the node knows the other URI before the Play."""
+    listened, lastfm = heard
+    r = renderers()
+    r.changed_only = True
+    other = "http://192.0.2.9:8200/other-app/stream.flac"
+    r.late_when = lambda svc, change: svc == "avt" and f'AVTransportURI val="{other}"' in change
+    _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0)])
+    _playing_at(manager, r, 3)
+    assert manager.backend().stop()
+    wait_for(lambda: r.state == "STOPPED" and manager.latest_status.get("state") == "stopped", what="stopped")
+    assert tracker.written(10)
+    said, wrote = list(lastfm), list(listened)
+    r.another_loads(other)
+    r.another_sets_next(other + "?next")
+    wait_for(lambda: r.late_answered == 200, what="the load's event, late")
+    r.stage.rest()                      # what the left event set off, ended
+    r.another_plays()
+    wait_for(lambda: manager.latest_status.get("source") == "external", what="the other app's play said")
+    assert tracker.written(10)
+    assert lastfm == said and listened == wrote
+
+
+def test_a_mute_left_late_behind_a_volume_is_read_again(tmp_path, proxy, renderers, manager, quality):
+    """B-526 (a'): the renderer's own buttons mute it, then move its volume:
+    two RenderingControl events naming only what changed, the volume's
+    answered first. The mute's, late, is left — and the service read again
+    (GetVolume, GetMute), so the node holds both: RenderingControl has no
+    poll, and the mute would have waited for its own next change."""
+    r = renderers()
+    r.changed_only = True
+    r.late_when = lambda svc, change: svc == "rc" and 'Mute channel="Master" val="1"' in change
+    _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0)])
+    _playing_at(manager, r, 2)
+    r.on_device(mute=True)
+    r.on_device(volume=30)
+    wait_for(lambda: r.late_answered == 200, what="the mute's event, late")
+    r.stage.rest()                      # what the left event set off, ended
+    assert (manager.backend()._dmr.is_volume_muted, manager.latest_status.get("volume")) == (True, 30.0)
 
 
 def test_a_stop_on_the_renderer_a_switch_went_to_ends_the_listen(tmp_path, proxy, renderers, manager,
