@@ -34,7 +34,8 @@ from discography import fold_group_rows, release_match_key, title_residual
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
-from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids
+from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids, registered_whole
+from desktop.p2p.mb_slice_queries import joiner_spellings
 from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
 from canon.split import normalize_compound_artist
@@ -2836,6 +2837,41 @@ _COLLAB_SEP = r' & | and | with | / |,|;'
 _COLLAB_RE = re.compile(_COLLAB_SEP, re.IGNORECASE)
 
 
+def compound_parts(name: str) -> list:
+    """A compound name's parts [(part, gids)]: cut at its separators
+    (_COLLAB_RE), where a run of two or more parts that MusicBrainz
+    registers whole is one part, with the MBIDs it is registered under —
+    compared as the whole is (match.registered_whole: by name, its joining
+    word spelt "&", "and" or "+" in any case) — and any other part's gids
+    None. From the head, the longest such run; the whole name is never one,
+    for a whole is its callers' own rule (match_whole_gids, asked first).
+    "Flowers And Sea Creatures & Da" is the band "Flowers and Sea Creatures"
+    and "Da", never "Flowers", though "Flowers", "Sea Creatures" and "Da" are
+    artists too (CANON-WITH-2, 2026-12-21: the parts were cut at every
+    separator at once, the lowercase ones before 2026-12-20 too)."""
+    bounds = [0] + [x for m in _COLLAB_RE.finditer(name) for x in m.span()] + [len(name)]
+    spans = []
+    for a, b in zip(bounds[::2], bounds[1::2]):
+        piece = name[a:b]
+        if piece.strip():
+            a += len(piece) - len(piece.lstrip())
+            spans.append((a, a + len(piece.strip())))
+    n = len(spans)
+    runs = {(i, j): name[spans[i][0]:spans[j - 1][1]]
+            for i in range(n) for j in range(i + 2, n + 1) if j - i < n}
+    whole = registered_whole(set(runs.values())) if runs else {}
+    parts, i = [], 0
+    while i < n:
+        j = next((j for j in range(n, i + 1, -1) if runs.get((i, j)) in whole), None)
+        if j is None:
+            parts.append((name[spans[i][0]:spans[i][1]], None))
+            i += 1
+        else:
+            parts.append((runs[(i, j)], whole[runs[(i, j)]]))
+            i = j
+    return parts
+
+
 def _collab_members(artist_id, name: str, plan: dict) -> list:
     """The MB-deterministic 'split this collaboration' signal, or [].
 
@@ -2864,9 +2900,13 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     # "Hans Zimmer and Lisa Gerrard" is not "Lisa Gerrard & Klaus Badelt",
     # however many of Gladiator's recordings that pair carries — the credit
     # most often met would drop Hans Zimmer (CANON-SYNC-1 Q7). The credit
-    # count ties on the credit's id, so two nodes pick the same one.
+    # count ties on the credit's id, so two nodes pick the same one. A run
+    # of parts MusicBrainz registers whole is one part, named as the whole is
+    # (by name, its joining word's spellings, never an alias).
     recs = [r for alb in plan["albums"] for r in alb["recordings"].values()]
-    parts = [p.strip() for p in _COLLAB_RE.split(name) if p.strip()]
+    parts = compound_parts(name)
+    forms = [(i, v, whole is None) for i, (p, whole) in enumerate(parts)
+             for v in ([p] if whole is None else joiner_spellings(p))]
     credits = db_query("""
         WITH c AS (
             SELECT rec.artist_credit AS cid, ac.artist_count AS n, count(*) AS k
@@ -2875,21 +2915,26 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
               AND EXISTS (SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
                            WHERE acn.artist_credit = rec.artist_credit AND a.gid = ANY(%(voted)s::uuid[]))
             GROUP BY rec.artist_credit, ac.artist_count),
+        f AS (
+            SELECT f.i, lower(f.p) AS p, f.alias
+              FROM unnest(%(idx)s::int[], %(forms)s::text[], %(alias)s::bool[]) f(i, p, alias)),
         known AS (
-            SELECT lower(p) AS p FROM unnest(%(parts)s::text[]) p
-             WHERE EXISTS (SELECT 1 FROM mb_artist a WHERE lower(a.name) = lower(p))
-                OR EXISTS (SELECT 1 FROM mb_artist_alias al WHERE lower(al.name) = lower(p)))
+            SELECT DISTINCT f.i FROM f
+             WHERE EXISTS (SELECT 1 FROM mb_artist a WHERE lower(a.name) = f.p)
+                OR (f.alias AND EXISTS (SELECT 1 FROM mb_artist_alias al WHERE lower(al.name) = f.p)))
         SELECT c.cid, c.n,
                NOT EXISTS (
                    SELECT 1 FROM known
                     WHERE NOT EXISTS (
-                        SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
-                         WHERE acn.artist_credit = c.cid
-                           AND (lower(acn.name) = known.p OR lower(a.name) = known.p
-                                OR EXISTS (SELECT 1 FROM mb_artist_alias al
-                                            WHERE al.artist = a.id AND lower(al.name) = known.p)))) AS names_parts
+                        SELECT 1 FROM f JOIN mb_artist_credit_name acn ON acn.artist_credit = c.cid
+                          JOIN mb_artist a ON a.id = acn.artist
+                         WHERE f.i = known.i
+                           AND (lower(acn.name) = f.p OR lower(a.name) = f.p
+                                OR (f.alias AND EXISTS (SELECT 1 FROM mb_artist_alias al
+                                                         WHERE al.artist = a.id AND lower(al.name) = f.p))))) AS names_parts
         FROM c ORDER BY c.k DESC, c.cid
-    """, {"recs": recs, "voted": plan["artist_mbids"], "parts": parts}) if recs else []
+    """, {"recs": recs, "voted": plan["artist_mbids"], "idx": [i for i, _v, _a in forms],
+          "forms": [v for _i, v, _a in forms], "alias": [a for _i, _v, a in forms]}) if recs else []
     if credits:
         if credits[0]["n"] < 2:
             return []   # content spoke and said single-artist credit → not a collab
@@ -2919,7 +2964,8 @@ def name_parts(name: str, parts: list = None) -> list:
     """A compound's parts by the name alone, each with the MB artists that
     bear it [(part, gids)], or [] — deterministic name evidence: the whole is
     NOT an mb_artist (a caller that reads no recording asks match_whole_gids
-    first) AND every separator part IS one (exact name/alias). Source order =
+    first) AND every part (compound_parts) IS one: a run MusicBrainz
+    registers whole, or a part's exact name or alias. Source order =
     credit order (position 0 = primary). A part whose exact name is ambiguous
     (several MB namesakes) still splits, its MBID left to content evidence.
     `; ` is MusicBrainz's own separator of a classical release's performer
@@ -2927,7 +2973,7 @@ def name_parts(name: str, parts: list = None) -> list:
     The collaboration split's name path and the file identity's reading of an
     unbound file's artist (canon.occurrence) are this one rule."""
     if parts is None:
-        parts = [p.strip() for p in _COLLAB_RE.split(name) if p.strip()]
+        parts = compound_parts(name)
     if len(parts) < 2:
         return []
     # "Kaji, Meiko" is a REORDERED person ("Meiko Kaji"), not a collaboration —
@@ -2939,11 +2985,11 @@ def name_parts(name: str, parts: list = None) -> list:
                 SELECT 1 FROM mb_artist WHERE lower(name) = lower(%(s)s)
                 UNION ALL
                 SELECT 1 FROM mb_artist_alias WHERE lower(name) = lower(%(s)s)
-                LIMIT 1""", {"s": f"{parts[1]} {parts[0]}"})):
+                LIMIT 1""", {"s": f"{parts[1][0]} {parts[0][0]}"})):
         return []
     members = []
-    for p in parts:
-        gids = sorted({r["gid"] for r in db_query("""
+    for p, whole in parts:
+        gids = whole or sorted({r["gid"] for r in db_query("""
             SELECT a.gid::text AS gid FROM mb_artist a WHERE lower(a.name) = lower(%(p)s)
             UNION
             SELECT a.gid::text FROM mb_artist a

@@ -190,7 +190,8 @@ class _ArtistReading:
     ("Various", "VA") MusicBrainz's Various Artists, a safe
     compound's first part (feat./vs./pres., canon.split), a name MusicBrainz
     registers whole kept whole, else the first part of a compound every part
-    of which MusicBrainz knows (canon.content.name_parts). That name is then
+    of which MusicBrainz knows, a run of parts it registers whole one part
+    (canon.content.name_parts). That name is then
     resolved to one MusicBrainz artist and written as its name: by name
     (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
     no compound (a compound's alias is a credit's redirect onto a member),
@@ -1279,17 +1280,44 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
     """An artist row every owned file left, all for one other row: the facts
     the canon wrote on it (its MBIDs: the canon binds the row the tag names,
     the reading names the files MusicBrainz's way) go with them to that row,
-    where it holds none of its own. Never between rows of different files."""
-    for old, new in left.items():
-        if len(new) != 1 or old in new:
+    where it holds none of its own. Never between rows of different files.
+    A binding names an artist, so an MBID goes only to a row MusicBrainz
+    names that artist by: its name (the binding's own, the catalogue's or
+    MusicBrainz's answer's) or an alias, as the row is keyed (artist_uuid).
+    The head of a compound the reading cut otherwise, or the artist the
+    files were re-tagged as, is someone else; that row's own pass binds it
+    by its own evidence (CANON-WITH-2, 2026-12-21: the MBID of the band
+    "Flowers and Sea Creatures" went on to the row "Flowers")."""
+    from canon.content import _VA_GID, _VA_NAME
+    to = {old: next(iter(new)) for old, new in left.items() if len(new) == 1 and old not in new}
+    if not to:
+        return
+    named: Dict[str, list] = defaultdict(list)
+    # Various Artists is named as the reading names it, whatever a slice says
+    for r in db.execute(text("""
+            SELECT am.artist_id::text AS old, am.mbid::text AS mbid,
+                   ARRAY(SELECT am.name WHERE am.name IS NOT NULL
+                         UNION SELECT CAST(:va_name AS text) WHERE am.mbid = CAST(:va AS uuid)
+                         UNION SELECT m.name FROM mb_artist m WHERE m.gid = am.mbid
+                         UNION SELECT al.name FROM mb_artist m JOIN mb_artist_alias al ON al.artist = m.id
+                                WHERE m.gid = am.mbid
+                         UNION SELECT w.name FROM mbws_artists w WHERE w.mbid = am.mbid
+                         UNION SELECT wa.name FROM mbws_artist_aliases wa WHERE wa.artist = am.mbid) AS names
+              FROM artist_mbids am
+             WHERE am.artist_id = ANY(CAST(:olds AS uuid[]))"""),
+                        {"olds": list(to), "va": _VA_GID, "va_name": _VA_NAME}):
+        if any(str(artist_uuid(n)) == to[r.old] for n in r.names):
+            named[r.old].append(r.mbid)
+    for old, new in to.items():
+        if not named[old]:
             continue
         db.execute(text("""
             UPDATE artist_mbids SET artist_id = CAST(:new AS uuid)
-             WHERE artist_id = CAST(:old AS uuid)
+             WHERE artist_id = CAST(:old AS uuid) AND mbid = ANY(CAST(:mbids AS uuid[]))
                AND NOT EXISTS (SELECT 1 FROM artist_mbids WHERE artist_id = CAST(:new AS uuid))
                AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                                 WHERE ta.artist_id = CAST(:old AS uuid) AND ta.role = 'primary')"""),
-                   {"old": old, "new": next(iter(new))})
+                   {"old": old, "new": new, "mbids": named[old]})
 
 
 def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:

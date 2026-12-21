@@ -202,8 +202,11 @@ def exact_premise(name: str, a: dict) -> bool:
 
 def part_premise(part: str, a: dict) -> bool:
     """`part` of a compound name is MusicBrainz's name or an alias of `a`, as
-    the name path of a collaboration split nominates its members."""
-    return bool((part or "").strip()) and _spelled(a, both_eq=[part])
+    the name path of a collaboration split nominates its members — a run of
+    parts MusicBrainz registers whole by its name, its joining word in any
+    spelling (canon.content.compound_parts)."""
+    from desktop.p2p.mb_slice_queries import joiner_spellings
+    return bool((part or "").strip()) and _spelled(a, name_eq=joiner_spellings(part), both_eq=[part])
 
 
 def credit_premise(local_name: str, credit: Sequence[dict]) -> bool:

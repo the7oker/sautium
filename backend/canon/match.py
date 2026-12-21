@@ -39,13 +39,30 @@ def match_whole_gids(name: str) -> list:
     bands carry the '&'/'and' form as their NAME (Jon and Vangelis, Gerry and the
     Pacemakers), so name-match keeps them whole without the trap. Shared by the
     content `_collab_members` guard and the phantom canon — the &↔and↔+ home."""
-    seen = []
-    for v in joiner_spellings(name):
-        for r in db_query("SELECT gid::text AS gid FROM mb_artist "
-                          "WHERE lower(name) = lower(%(q)s)", {"q": v}):
-            if r["gid"] not in seen:
-                seen.append(r["gid"])
-    return seen
+    return registered_whole([name]).get(name, [])
+
+
+def registered_whole(names) -> dict:
+    """match_whole_gids for many names in one query: each name MusicBrainz
+    registers whole → its MBIDs, a name it does not absent. The one
+    comparison of a whole, for the whole name and for a run of a compound's
+    parts (canon.content.compound_parts)."""
+    spellings = {n: joiner_spellings(n) for n in names}
+    probes = sorted({v for vs in spellings.values() for v in vs})
+    if not probes:
+        return {}
+    by_spelling: dict = {}
+    for r in db_query("""
+            SELECT v.s, a.gid::text AS gid FROM unnest(%(v)s::text[]) v(s)
+              JOIN mb_artist a ON lower(a.name) = lower(v.s)
+             ORDER BY a.gid""", {"v": probes}):
+        by_spelling.setdefault(r["s"], []).append(r["gid"])
+    out = {}
+    for n, vs in spellings.items():
+        gids = list(dict.fromkeys(g for v in vs for g in by_spelling.get(v, ())))
+        if gids:
+            out[n] = gids
+    return out
 
 
 def _probe_variants(name: str) -> list:
