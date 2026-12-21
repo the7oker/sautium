@@ -21,12 +21,12 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries  # noqa: E402
+from desktop.p2p import record_sig as rs, sync_queries  # noqa: E402
 
 TRACK = str(uuid.UUID(int=101))
 OTHER = str(uuid.UUID(int=102))          # a track here the peer was never asked about
 ARTIST = str(uuid.UUID(int=201))
-MODEL = str(uuid.UUID(int=301))
+MODEL = rs.SEGMENT_MODEL_UUID
 
 
 @pytest.fixture
@@ -40,7 +40,8 @@ def conn(scratch_dsn):
                     (TRACK, OTHER))
         cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
                     (TRACK, ARTIST))
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
     yield c
     c.close()
 

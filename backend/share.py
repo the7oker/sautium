@@ -248,7 +248,7 @@ _ENGAGED_ALBUMS = """
 # holds the seed's picks and whatever the network gave it; that is its
 # enrichment, and this is the scope that exports it. Bounded by what has
 # analysis, never the minted catalog.
-_ANALYSED_ALBUMS = """
+_ANALYSED_ALBUMS = f"""
     SELECT DISTINCT x.album_id::text AS id
       FROM (SELECT at2.album_id, at2.track_id FROM album_tracks at2
             UNION ALL
@@ -257,7 +257,7 @@ _ANALYSED_ALBUMS = """
      WHERE x.track_id IN (
                SELECT e.track_id FROM embeddings e
                  JOIN embedding_segments es ON es.embedding_id = e.id
-                WHERE es.signature IS NOT NULL
+                WHERE es.signature IS NOT NULL AND {sq.served_model("e")}
                UNION
                SELECT af.track_id FROM audio_features af WHERE af.signature IS NOT NULL
                UNION

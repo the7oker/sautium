@@ -1661,13 +1661,14 @@ class SyncClient:
              self._vec_text(mean), self._source_id(source_map, item),
              item.get("analysis_version", 1)))
         emb_id = cur.fetchone()[0]
-        # One grid a track: an author's grid of another model, taken before
-        # the gate refused them, goes as this one lands (SYNC-SEAL-2,
-        # 2026-12-21) — it is held by nobody (sync_queries.HELD_EMBEDDING),
-        # and a second grid beside it would break every reader of "the
-        # track's grid" (search.py's target). This node's own grid of any
-        # model is never touched; the analysis pass keeps the same rule
-        # (embeddings._persist_analysis).
+        # An author's grid of another model, taken before the gate refused
+        # them, goes as this one lands (SYNC-SEAL-2, 2026-12-21): it is held
+        # by nobody (sync_queries.HELD_EMBEDDING), and a second grid beside
+        # this one breaks the readers of "the track's grid" (search.py's
+        # target). This node's own grid of any model is never touched; the
+        # analysis pass keeps the same rule (embeddings._persist_analysis).
+        # Its source row stays, linked to nothing: it goes with the track,
+        # and material.root_among takes it as any other row.
         cur.execute(
             """DELETE FROM embeddings e USING analysis_sources s
                 WHERE e.track_id = %s AND e.model_id <> %s::uuid

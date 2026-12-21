@@ -141,10 +141,10 @@ def served_model(embedding: str = "e") -> str:
 # away is never gone (ROOT-1), and its pass reads the file once it is back.
 # A track held only at an HQPlayer's library has no file a pass reads. A grid
 # is held only of the served model (served_model; since 2026-12-21,
-# SYNC-SEAL-2): what the holdings and the announce say a node holds is what
-# its inventory serves, and a track whose grid is of another model alone is a
-# gap — its served grid, once it lands, replaces an imported one of another
-# model (sync_client._write_bundle). Row-level, over embeddings `e` and
+# SYNC-SEAL-2): what the holdings and the announce say a node holds is of the
+# model its inventory serves, and a track whose grid is of another model alone
+# is a gap — its served grid, once it lands, replaces an imported one of
+# another model (sync_client._write_bundle). Row-level, over embeddings `e` and
 # a record table `a` (audio_features, track_instruments), each LEFT JOINed to analysis_sources `s`. A
 # grid's segments are read as their bundle's counts (embedding_seals, kept by triggers on
 # embedding_segments), never segment by segment: the vectors are the database's largest heap.

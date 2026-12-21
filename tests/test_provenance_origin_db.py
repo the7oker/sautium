@@ -1125,9 +1125,9 @@ def test_the_elected_file_replaces_another_materials_analysis_whatever_its_quali
 
 
 def test_the_passs_grid_replaces_a_peers_grid_of_another_model_and_no_own_one(conn, session):
-    """One grid a track (SYNC-SEAL-2, 2026-12-21), as an import keeps it: the
-    pass's grid replaces a peer's grid of another model, which nobody holds;
-    a grid of this node's own analysis in another model stays."""
+    """As an import's (SYNC-SEAL-2, 2026-12-21): the pass's grid replaces a
+    peer's grid of another model, which nobody holds; a grid of this node's
+    own analysis in another model stays."""
     import types
 
     import numpy as np

@@ -280,8 +280,11 @@ newer methodology no newer than the release computes (2026-11-10).
   track alone — the pull, the inventory's row, the carry's offer, and what
   its holdings, announce and planner count held (`HELD_EMBEDDING`): a grid
   of another model is a gap, and the served grid, when it lands, replaces
-  an imported one (one grid a track; this node's own is never touched) —
-  and the import gate
+  an imported one (a first-hand one stays beside it; a pair held before
+  2026-12-21, the served grid beside a peer's of another model, stays
+  until a served grid of the track is written again: the readers that take
+  one grid a track, `search.py`'s and `track_similarity`'s targets, fail on
+  it) — and the import gate
   refuses a bundle of any other, remembering it by its seals (the model is
   in every one), as the lyric gate takes its one model alone. Until then a holder
   of two models' grids of a track (a peer's bundle of another model taken
