@@ -60,6 +60,15 @@ CHANNELS = ("sautium_scan_done", "sautium_files_removed", "sautium_library", "sa
 OWNED_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
+def files_word(notify) -> bool:
+    """A word of the files themselves: any but the canon's on their channel —
+    "track <old> <new>", a track's uuid rewritten
+    (canon.identity._update_track_uuid), which the queue and the counts
+    follow but which changes no file of his. A background pass folding
+    phantom tracklists says it at each commit."""
+    return not notify.payload.startswith("track ")
+
+
 class Counted:
     """One screen's figures: `count()` run again after moved(), at the next
     read(). read() returns the figures counted last — waiting only while
@@ -115,7 +124,7 @@ class Counted:
 
 
 _counted: List[Counted] = []
-_subscribers: List[Tuple[Callable[[], None], frozenset]] = []
+_subscribers: List[Tuple[Callable[[], None], frozenset, Optional[Callable[[Any], bool]]]] = []
 _lock = threading.Lock()
 
 
@@ -143,16 +152,18 @@ def moved() -> None:
     notify_library_subscribers()
 
 
-def subscribe(fn: Callable[[], None], channels: Iterable[str]) -> None:
+def subscribe(fn: Callable[[], None], channels: Iterable[str],
+              picks: Optional[Callable[[Any], bool]] = None) -> None:
     """`fn` counts when the listener hears one of `channels` (of CHANNELS)
     and at its connect's sweep, on the listener's thread, after the pages'
-    wake. A failure of `fn` is its own to log: one that reached the
+    wake; with `picks`, only a notification of theirs it picks (files_word).
+    A failure of `fn` is its own to log: one that reached the
     listener would end the channel for every screen (db_pool.Listener).
     A function is subscribed once: the loop's start and a launcher's
     attach of the models both say they arrived (background_enrichment)."""
     with _lock:
-        if not any(f is fn for f, _ in _subscribers):
-            _subscribers.append((fn, frozenset(channels)))
+        if not any(f is fn for f, _, _ in _subscribers):
+            _subscribers.append((fn, frozenset(channels), picks))
 
 
 def unsubscribe(fn: Callable[[], None]) -> None:
@@ -165,9 +176,10 @@ def _heard(notifies: Optional[list] = None) -> None:
     and an import's included, so nothing wakes a page ahead of it — then the
     subscribers."""
     moved()
-    heard = None if notifies is None else {n.channel for n in notifies}
     with _lock:
-        fns = [fn for fn, channels in _subscribers if heard is None or heard & channels]
+        fns = [fn for fn, channels, picks in _subscribers
+               if notifies is None or any(n.channel in channels and (picks is None or picks(n))
+                                          for n in notifies)]
     for fn in fns:
         fn()
 

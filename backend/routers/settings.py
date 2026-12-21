@@ -113,9 +113,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     (app-shell.js followPlaces; PHANTOM-PLACES-1, B-425).
 #   `owned` — the owner's files changed: the library's own word for it
 #     (library_counts.OWNED_CHANGED — the scan queue's end, its canon's
-#     included; files removed; and the listener's sweep at its (re)connect),
-#     as a key {"key"} a page compares: at connect, and at each such word —
-#     never per file of a scan. A page showing his library (Home's shelves, Discovery's
+#     included; files removed; and the listener's sweep at its (re)connect;
+#     never the canon's word that a track is now another, library_counts.
+#     files_word), as a key {"key"} a page compares: at connect, and at each
+#     such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
 #     empty shuffle, an album or artist page) asks it again on a key it did
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
@@ -248,8 +249,8 @@ _owned_seq = 0
 
 def _tell_owned() -> None:
     """The library's own word that the owner's files changed
-    (library_counts.OWNED_CHANGED, on its listener's thread): every page is
-    told the new key (`owned`)."""
+    (library_counts.OWNED_CHANGED and files_word, on its listener's thread):
+    every page is told the new key (`owned`)."""
     global _owned_seq
     with _library_sse_lock:
         _owned_seq += 1
@@ -825,7 +826,7 @@ on_listen_stopped(_listen_stopped_said)
 
 def start_sync_listener() -> None:
     _sync_listener.start()
-    library_counts.subscribe(_tell_owned, library_counts.OWNED_CHANGED)
+    library_counts.subscribe(_tell_owned, library_counts.OWNED_CHANGED, library_counts.files_word)
     library_counts.start()
     _guidance.start()
 

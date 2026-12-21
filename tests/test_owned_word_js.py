@@ -9,8 +9,12 @@ shelf again only where its answer differs — the rest of the screen, tile for
 tile, stays as it was; New in my collection, hidden while the collection is
 empty, comes in with the albums. Discovery's shuffle with no album follows the
 word until its first albums come, then keeps its draw. An open album or artist
-page asks its own payload again. A screen left is asked nothing, and of two
-asks close together only the later draws. Skipped where Node is not."""
+page asks its own payload again. A screen left is asked nothing; of two asks
+of one payload close together only the later draws, whichever word asked; a
+word said while a shelf's first page was on its way asks it again, and an ask
+that failed is asked again at the next word, a reconnect's included. A page
+of a shelf on its way when the shelf is drawn again lands nowhere. Skipped
+where Node is not."""
 
 import json
 import shutil
@@ -73,11 +77,12 @@ function page() {
   // a node is connected while the page's document holds it
   Object.defineProperty(Object.getPrototypeOf(document.createElement('div')), 'isConnected',
                         { get() { return document.contains(this); }, configurable: true });
-  const asked = [], handlers = {}, answers = {}, gates = {}, observers = [];
+  const asked = [], handlers = {}, answers = {}, gates = {}, fails = {}, observers = [];
   class IntersectionObserver {
-    constructor(cb, opts) { this.live = true; observers.push(this); }
+    constructor(cb, opts) { this.cb = cb; this.live = true; observers.push(this); }
     observe() {}
     disconnect() { this.live = false; }
+    fire() { this.cb([{ isIntersecting: true }]); }     // the row scrolled to its end
   }
   const tile = (cls, attr) => item => {
     const el = document.createElement('button');
@@ -102,15 +107,25 @@ function page() {
       // the answer as the node holds it when asked, however late it arrives
       const text = typeof answers[url] === 'string' ? answers[url] : JSON.stringify(answers[url]);
       if (gates[url] && gates[url].length) await gates[url].shift();
+      if (fails[url]) { fails[url] -= 1; return { ok: false, status: 503 }; }
       return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
     },
   };
   vm.createContext(ctx);
   vm.runInContext(input.code + `
     this.__api = { renderHome, fetchShuffle, followReach, followOwned };`, ctx);
-  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, observers };
+  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, fails, observers };
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+const homeOn = p => {
+  const root = p.document.createElement('div');
+  p.document.body.appendChild(root);
+  const section = title => [...root.querySelectorAll('.home-section')]
+    .find(s => s.querySelector('.home-section-title').textContent === title);
+  const tiles = title => section(title).hidden ? 'hidden'
+    : [...section(title).querySelector('.home-row').children].map(el => el.textContent || el.className);
+  return { root, section, tiles };
+};
 
 const HISTORY = '/api/home/listening-history?limit=20';
 const FAV = '/api/home/favourite-artists?limit=100';
@@ -231,7 +246,7 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     p.answers['/api/artists/a1'] = 'A1';
     p.handlers.owned({ key: 'run.1' }); await settle();
     p.handlers.owned({ key: 'run.2' }); await settle();
-    out.pageAsked = p.asked.splice(0);
+    out.screenAsked = p.asked.splice(0);
     out.pageDrawn = drawn;
   }
 
@@ -241,7 +256,7 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     const el = p.document.createElement('div');
     p.document.body.appendChild(el);
     const drawn = [];
-    p.api.followOwned(el, '/api/x', 'T0', t => drawn.push(t));
+    p.api.followOwned(el, '/api/x', 'T0', t => drawn.push(t), null);
     p.handlers.owned({ key: 'run.1' });
     let first, second;
     p.gates['/api/x'] = [new Promise(r => { first = r; }), new Promise(r => { second = r; })];
@@ -254,6 +269,91 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     second(); await settle();
     first(); await settle();
     out.raceDrawn = drawn;
+  }
+
+  // -- the owned and the place follower of one shelf ask close together: the later ask draws
+  {
+    const p = page();
+    const home = homeOn(p);
+    Object.assign(p.answers, {
+      [HISTORY]: { sessions: [], next_cursor: null }, [FAV]: { artists: [{ id: 'ar1' }] },
+      [NEW]: { albums: [], next_cursor: null }, [REC]: { albums: [{ id: 'first' }] },
+    });
+    await p.api.renderHome(home.root);
+    p.handlers.phantoms(phantoms());
+    p.handlers.owned({ key: 'run.1' });
+    let ownedAsk, placeAsk;
+    p.gates[REC] = [new Promise(r => { ownedAsk = r; }), new Promise(r => { placeAsk = r; })];
+    p.answers[REC] = { albums: [{ id: 'before-the-switch' }] };
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    p.answers[REC] = { albums: [{ id: 'after-the-switch' }] };
+    p.handlers.phantoms(phantoms(false)); await settle();
+    placeAsk(); await settle();
+    ownedAsk(); await settle();
+    out.crossDrawn = home.tiles('Recommendations');
+  }
+
+  // -- a scan ends while New in my collection's first page is on its way
+  {
+    const p = page();
+    const home = homeOn(p);
+    Object.assign(p.answers, {
+      [HISTORY]: { sessions: [], next_cursor: null }, [FAV]: { artists: [{ id: 'ar1' }] },
+      [NEW]: { albums: [], next_cursor: null }, [REC]: { albums: [{ id: 'r1' }] },
+    });
+    p.handlers.owned({ key: 'run.1' });                 // the page heard its key before Home
+    let open;
+    p.gates[NEW] = [new Promise(r => { open = r; })];
+    const drawn = p.api.renderHome(home.root);
+    await settle();
+    p.answers[NEW] = { albums: [{ id: 'al1' }], next_cursor: null };
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    open(); await drawn; await settle();
+    out.onTheWayAsked = p.asked.filter(u => u === NEW).length;
+    out.onTheWay = home.tiles('New in my collection');
+  }
+
+  // -- an ask that failed is asked again at the next word, the reconnect's same key included
+  {
+    const p = page();
+    const el = p.document.createElement('div');
+    p.document.body.appendChild(el);
+    const drawn = [];
+    p.handlers.owned({ key: 'run.1' });
+    p.api.followOwned(el, '/api/y', 'Y0', t => drawn.push(t), 'run.1');
+    p.answers['/api/y'] = 'Y1';
+    p.fails['/api/y'] = 1;
+    p.handlers.owned({ key: 'run.2' }); await settle();   // the node busy: the ask fails
+    out.failedDrawn = drawn.slice();
+    p.handlers.owned({ key: 'run.2' }); await settle();   // the stream's reconnect says the same key
+    p.handlers.owned({ key: 'run.2' }); await settle();   // answered: nothing more is asked
+    out.retryAsked = p.asked.splice(0);
+    out.retryDrawn = drawn;
+  }
+
+  // -- a page of New in my collection on its way when the shelf is drawn again lands nowhere
+  {
+    const p = page();
+    const home = homeOn(p);
+    Object.assign(p.answers, {
+      [HISTORY]: { sessions: [], next_cursor: null }, [FAV]: { artists: [{ id: 'ar1' }] },
+      [NEW]: { albums: [{ id: 'al2' }, { id: 'al1' }],
+               next_cursor: { before: 't', before_arrived: 't', before_id: 'al1' } },
+      [REC]: { albums: [{ id: 'r1' }] },
+    });
+    await p.api.renderHome(home.root);
+    p.handlers.owned({ key: 'run.1' });
+    const PAGE2 = '/api/home/new-in-library?limit=20&before=t&before_arrived=t&before_id=al1';
+    p.answers[PAGE2] = { albums: [{ id: 'old-page' }], next_cursor: null };
+    let land;
+    p.gates[PAGE2] = [new Promise(r => { land = r; })];
+    p.observers[0].fire(); await settle();
+    p.answers[NEW] = { albums: [{ id: 'al3' }, { id: 'al2' }],
+                       next_cursor: { before: 'u', before_arrived: 'u', before_id: 'al2' } };
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    land(); await settle();
+    out.pageAsked = p.asked.includes(PAGE2);
+    out.pageOnTheWay = home.tiles('New in my collection');
   }
 
   process.stdout.write(JSON.stringify(out));
@@ -319,12 +419,38 @@ def test_discoverys_empty_shuffle_gives_way_to_the_first_albums_and_then_keeps_i
 
 
 def test_an_open_album_or_artist_page_asks_its_own_payload_again(out):
-    assert out["pageAsked"] == ["/api/artists/a1"]
+    assert out["screenAsked"] == ["/api/artists/a1"]
     assert out["pageDrawn"] == ["A1"]
 
 
 def test_of_two_asks_close_together_only_the_later_draws(out):
     assert out["raceDrawn"] == ["T2"]
+
+
+def test_of_a_shelfs_owned_and_place_asks_the_later_draws_whichever_word_asked(out):
+    """The files' word asks Recommendations, then the owner moves its place's
+    switch: the switch's answer, come first, is drawn, and the files' ask,
+    made before the switch moved, arrives last and draws nothing."""
+    assert out["crossDrawn"] == ["after-the-switch"]
+
+
+def test_a_word_said_while_a_shelfs_first_page_was_on_its_way_asks_it_again(out):
+    assert out["onTheWayAsked"] == 2
+    assert out["onTheWay"] == ["al1"]
+
+
+def test_an_ask_that_failed_is_asked_again_at_the_reconnects_word(out):
+    """A first scan's end that met a busy node still comes in without a
+    reload: the stream's reconnect says the same key, and the follower whose
+    ask under it was never answered asks again."""
+    assert out["failedDrawn"] == []
+    assert out["retryAsked"] == ["/api/y", "/api/y"]
+    assert out["retryDrawn"] == ["Y1"]
+
+
+def test_a_page_on_its_way_when_the_shelf_is_drawn_again_lands_nowhere(out):
+    assert out["pageAsked"] is True
+    assert out["pageOnTheWay"] == ["al3", "al2", "home-row-sentinel"]
 
 
 def test_the_page_hears_the_word_by_name_once():

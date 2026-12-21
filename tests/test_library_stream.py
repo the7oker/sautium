@@ -850,20 +850,25 @@ def test_a_change_of_the_owners_files_reaches_every_page_as_a_new_key(trail, mon
     end, files removed — is said to every page by name as a key: another than
     the one its connect said, and the one a later connect says. Two words the
     page has not read yet are one; a word of another of the library's
-    channels (a listen) says none — Home asks its shelves at a scan's end,
-    never at every wake of the Library."""
+    channels (a listen) says none, and nor does the canon's word on the
+    files' channel that a track is now another — Home asks its shelves at a
+    scan's end, never at every wake of the Library or a fold of tracklists."""
     import library_counts
     monkeypatch.setattr(library_counts, "_subscribers", [])
     monkeypatch.setattr(library_counts, "moved", lambda: None)
-    library_counts.subscribe(settings_router._tell_owned, library_counts.OWNED_CHANGED)
+    library_counts.subscribe(settings_router._tell_owned, library_counts.OWNED_CHANGED,
+                             library_counts.files_word)
 
     async def scenario():
         page = await Page().open()
         await page.named("guidance")
         await asyncio.to_thread(library_counts._heard, [Note("sautium_listens")])
+        await asyncio.to_thread(library_counts._heard,
+                                [Note("sautium_files_removed", "track 1a 2b"), Note("sautium_files_removed", "track 3c 4d")])
         await page.nothing_more()
         await asyncio.to_thread(library_counts._heard, [Note("sautium_scan_done")])
-        await asyncio.to_thread(library_counts._heard, [Note("sautium_files_removed")])
+        await asyncio.to_thread(library_counts._heard,
+                                [Note("sautium_files_removed", "track 1a 2b"), Note("sautium_files_removed")])
         said = await page.named("owned")
         assert set(said) == {"key"} and said["key"] != page.owned["key"]
         await page.nothing_more()

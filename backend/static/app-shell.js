@@ -4153,8 +4153,11 @@
   // `kind` is either a string ('artist'|'album') or a custom renderer
   // function(item) -> HTMLElement. Rows whose tiles come from a BATCH
   // renderer instead pass `opts.renderPage(items) -> DocumentFragment`.
+  // disconnect() ends the paging: a page on its way when the row is drawn
+  // again from its first page lands nowhere.
   function attachInfiniteScroll(row, endpoint, initialCursor, kind, opts = {}) {
     if (!initialCursor) return { disconnect() {} };
+    let ended = false;
 
     const pager = createPager(endpoint, initialCursor, opts);
     const sentinel = document.createElement('div');
@@ -4171,6 +4174,7 @@
         console.warn('Infinite scroll fetch failed:', err);
         return;
       }
+      if (ended) return;
       if (opts.renderPage) row.insertBefore(opts.renderPage(items), sentinel);
       else appendTilesBeforeSentinel(row, items, kind, sentinel);
       if (pager.exhausted) {
@@ -4184,7 +4188,7 @@
     }, { root: row, threshold: 0, rootMargin: '0px 200px 0px 0px' });
     observer.observe(sentinel);
 
-    return { disconnect: () => observer.disconnect() };
+    return { disconnect: () => { ended = true; observer.disconnect(); } };
   }
 
   // Three independent fetches, each section renders as its endpoint
@@ -4279,6 +4283,7 @@
   // started again — and whichever word asked, both followers then hold the
   // text the row shows.
   async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {
+    const key = _ownedKey;
     const r = await fetch(url);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const text = await r.text();
@@ -4291,7 +4296,7 @@
       for (const follow of [row._owned, row._places]) if (follow) follow.text = t;
     };
     if (albums) followAlbumMarks(row);
-    followOwned(row, url, text, again);
+    followOwned(row, url, text, again, key);
     if (place) followPlaces(row, [place], url, text, again);
   }
 
@@ -5792,9 +5797,10 @@
     if (_shuffleScroll) { _shuffleScroll.disconnect(); _shuffleScroll = null; }
     row.innerHTML = '';
     try {
+      const key = _ownedKey;
       const resp = await fetch(SHUFFLE_FIRST_URL);
       if (!resp.ok) throw httpError(resp);
-      drawShuffle(row, await resp.text());
+      drawShuffle(row, await resp.text(), key);
     } catch (err) {
       console.warn('shuffle failed:', err);
       row.innerHTML = '<p class="placeholder-body">Could not load shuffle.</p>';
@@ -5804,16 +5810,18 @@
   // The shuffle's first page. A library with no album yet says so and
   // follows the owner's files (followOwned): the first albums a scan brings
   // replace the line. A shuffle that shows albums keeps its draw — the next
-  // visit draws again — and follows them no more.
-  function drawShuffle(row, text) {
+  // visit draws again — and follows them no more. `key`: the owner's files'
+  // key the text was asked under (an answer of the follower's: the one its
+  // ask recorded).
+  function drawShuffle(row, text, key) {
     const data = JSON.parse(text);
     const albums = data.albums || [];
     if (albums.length === 0) {
       row.innerHTML = '<p class="placeholder-body">No albums in library yet.</p>';
-      followOwned(row, SHUFFLE_FIRST_URL, text, t => drawShuffle(row, t));
+      followOwned(row, SHUFFLE_FIRST_URL, text, t => drawShuffle(row, t, row._owned.key), key);
       return;
     }
-    row._owned = null;
+    unfollowOwned(row);
     const frag = document.createDocumentFragment();
     for (const a of albums) frag.appendChild(renderMosaicTile(a));
     row.replaceChildren(frag);
@@ -6092,13 +6100,18 @@
     return askAgain(screen, '_reach');
   }
   // A follower's payload asked again (`slot`: what it follows, `_reach`,
-  // `_places` or `_owned`), drawn again only where the answer differs. Only
-  // a follower's latest ask draws: two words close together ask twice, and
-  // the earlier answer, arriving last, is older than what it would draw over.
-  async function askAgain(el, slot) {
+  // `_places` or `_owned`), drawn again only where the answer differs. Of
+  // the asks of one payload on one element only the latest draws, whichever
+  // follower asked (a shelf's owned and place followers ask the same): two
+  // words close together ask twice, and the earlier answer, arriving last,
+  // is older than what it would draw over. `key`, for the owner's files: the
+  // key the ask was made under, the follower's once it is answered.
+  async function askAgain(el, slot, key) {
     const follow = el[slot];
     if (!follow) return false;
-    const asked = follow.asked = (follow.asked || 0) + 1;
+    const asks = el._asks || (el._asks = new Map());
+    const asked = (asks.get(follow.ask) || 0) + 1;
+    asks.set(follow.ask, asked);
     let text;
     try {
       if (typeof follow.ask === 'function') {
@@ -6109,8 +6122,9 @@
         text = await resp.text();
       }
     } catch (_) { return false; }      // the node is away: the page's own reconnect repaints
-    if (text == null || !el.isConnected || el[slot] !== follow || follow.asked !== asked
-        || text === follow.text) return false;
+    if (text == null || !el.isConnected || el[slot] !== follow || asks.get(follow.ask) !== asked) return false;
+    if (key !== undefined) follow.key = key;
+    if (text === follow.text) return false;
     follow.text = text;
     follow.rerender(text);
     return true;
@@ -6182,33 +6196,43 @@
 
   /* The owner's files changed: a scan's end — the scan queue's, its
      canon's included, never a file of it —, files removed, an HQPlayer
-     library's import. The node says it among the Library's words (`owned`)
-     as a key, at every connect and at each change: the first key a page
-     hears is the state it loaded in; a later, other one — a change, or one
-     said while the page's connection was down — asks what shows his library
-     again. What follows it names how its payload is asked, the text it was
-     drawn from and how it is drawn again (followOwned: Home's shelves,
-     Discovery's shuffle while it has no album to show); an open album or
-     artist page asks its own (refreshReach). Each is drawn again only where
-     the answer differs, so a scan that changed nothing touches no DOM. Held
-     weakly, as the reach followers are (B-542: Home showed a first scan's
-     albums only after a reload). */
+     library's import; never the canon's word that a track is now another.
+     The node says it among the Library's words (`owned`) as a key, at every
+     connect and at each change. What follows it names how its payload is
+     asked, the text it was drawn from, how it is drawn again and the key it
+     was asked under (followOwned: Home's shelves, Discovery's shuffle while
+     it has no album to show); a key it was not asked under asks it again —
+     a change, one said while the page's connection was down, or one said
+     while its payload was on its way —, and so does every later word until
+     an ask is answered: one that failed is asked again at the next, the
+     reconnect's included. A follower asked before the page heard any key
+     holds the first one heard: the state it loaded in. An open album or
+     artist page asks its own at a change (refreshReach). Each is drawn again
+     only where the answer differs, so a scan that changed nothing touches
+     no DOM. Held weakly, as the reach followers are (B-542: Home showed a
+     first scan's albums only after a reload). */
   const _ownedFollowers = new Set();
   let _ownedKey = null;
-  function followOwned(el, ask, text, rerender) {
-    if (!el._owned) _ownedFollowers.add(new WeakRef(el));
-    el._owned = { ask, text, rerender };
+  function followOwned(el, ask, text, rerender, key) {
+    if (!el._ownedRef) _ownedFollowers.add(el._ownedRef = new WeakRef(el));
+    const follow = el._owned = { ask, text, rerender, key: key === null ? _ownedKey : key };
+    if (follow.key !== _ownedKey) askAgain(el, '_owned', _ownedKey);
+  }
+  function unfollowOwned(el) {
+    if (el._ownedRef) _ownedFollowers.delete(el._ownedRef);
+    el._owned = el._ownedRef = null;
   }
   libraryWake.onEvent('owned', said => {
-    const first = _ownedKey === null;
-    if (said.key === _ownedKey) return;
+    const moved = _ownedKey !== null && said.key !== _ownedKey;
     _ownedKey = said.key;
-    if (first) return;
     _ownedFollowers.forEach(ref => {
       const el = ref.deref();
-      if (!el) _ownedFollowers.delete(ref);
-      else if (el.isConnected) askAgain(el, '_owned');
+      if (!el) { _ownedFollowers.delete(ref); return; }
+      if (!el.isConnected) return;
+      if (el._owned.key === null) el._owned.key = said.key;
+      else if (el._owned.key !== said.key) askAgain(el, '_owned', said.key);
     });
+    if (!moved) return;
     _reachScreens.forEach(ref => {
       const screen = ref.deref();
       if (!screen) _reachScreens.delete(ref);
