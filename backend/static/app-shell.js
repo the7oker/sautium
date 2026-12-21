@@ -19735,17 +19735,17 @@
   // — artist photos, fetched as they are needed — whatever the switch says (NOTICES-HOME-1 C1). Last.fm's is armed by a
   // refusal and by an outage alike (LASTFM-LEDGER-1): its line names
   // neither. Draft words (WORDS-SITTING Group 4).
-  function _cooldownLine(n, what) {
+  function _cooldownLine(n, what, verb = 'resumes') {
     if (n.data.source === 'lastfm') return `${what} · Last.fm is asked again ${fmtUntil(n.until)}`;
     const name = escapeHtml(n.data.source === 'deezer' ? 'Deezer' : n.data.source);
-    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${what.includes(' and ') ? 'resume' : 'resumes'} ${fmtUntil(n.until)}`;
+    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${verb} ${fmtUntil(n.until)}`;
   }
   function _bgPauseLines(enabled, working) {
     return notices.list().filter(n => n.domain === 'enrichment'
                                       && (n.key !== 'cooldown.lastfm' || (enabled && working)))
-      .map(n => _cooldownLine(n, n.key === 'cooldown.lastfm' ? 'Bios, tags and similar artists paused'
-        : n.key === 'cooldown.deezer' ? 'Artist photos paused'
-          : `${escapeHtml(n.data.source)} paused`))
+      .map(n => (n.key === 'cooldown.lastfm' ? _cooldownLine(n, 'Bios, tags and similar artists paused')
+        : n.key === 'cooldown.deezer' ? _cooldownLine(n, 'Artist photos paused', 'resume')
+          : _cooldownLine(n, `${escapeHtml(n.data.source)} paused`)))
       .map(line => `
         <div class="form-row stacked" data-bg-pause>
           <div class="row-stack-sub" style="color:var(--color-text-dim);font-size:calc(11.5*var(--px));">${line}</div>

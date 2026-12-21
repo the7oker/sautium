@@ -116,8 +116,9 @@ def _album(cur, cover_url, rg=None, confidence=None) -> str:
 
 def _session(cur, cover_url, origin_album=None) -> str:
     session = str(uuid.uuid4())
-    cur.execute("INSERT INTO listening_sessions (id, origin, cover_url, origin_album_id) "
-                "VALUES (%s, 'album', %s, %s)", (session, cover_url, origin_album))
+    cur.execute("INSERT INTO listening_sessions (id, origin, cover_url, origin_album_id, started_at, ended_at) "
+                "VALUES (%s, 'album', %s, %s, now() - INTERVAL '1 hour', now())",
+                (session, cover_url, origin_album))
     return session
 
 

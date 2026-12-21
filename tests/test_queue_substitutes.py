@@ -213,6 +213,8 @@ def lane(monkeypatch):
                         lambda queries: [[] if q.track_id.endswith("nowhere") else [(prov, None)]
                                          for q in queries])
     monkeypatch.setattr(player, "_refused_code", lambda tid: None)
+    from streaming import demo
+    monkeypatch.setattr(demo, "consumed", lambda track_ids: set())     # no listen spent
     q = CanonicalQueue()
     told = {"ready": [], "failed": [], "changed": 0}
     anchor = {"slot": 1}

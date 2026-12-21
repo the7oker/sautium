@@ -147,11 +147,12 @@ console.log(JSON.stringify([
 # The album screen's rows and header, on a stand-in of the DOM the screen
 # draws: the rows' lines (applyPhantomMissing → paintStreamLines) and the
 # header's mark (applyNotStreamable), as availability's answer paints them
-HEARD_SCREEN = LINE + "\n" + "\n".join([
+HEARD_CODE = LINE + "\n" + "\n".join([
     _block("function applyPhantomMissing(screen, missing) {"),
     _block("function applyNotStreamable(screen, verdict) {"),
     _block("function paintStreamLines(screen) {"),
-]) + r"""
+])
+HEARD_DRIVER = r"""
 const window = { streamSlots: { slots: %(slots)s } };
 const el = () => {
   const classes = new Set();
@@ -186,8 +187,9 @@ console.log(JSON.stringify({
 
 
 def _heard_screen(rows, missing, verdict, slots=()):
-    return _node(HEARD_SCREEN % {"rows": json.dumps(rows), "missing": json.dumps(missing),
-                                 "verdict": json.dumps(verdict), "slots": json.dumps(list(slots))})
+    return _node(HEARD_CODE + "\n" + HEARD_DRIVER % {
+        "rows": json.dumps(rows), "missing": json.dumps(missing), "verdict": json.dumps(verdict),
+        "slots": json.dumps(list(slots))})
 
 
 def test_an_album_row_heard_in_full_is_dimmed_with_its_line_and_the_header_says_heard_in_full():
