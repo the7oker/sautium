@@ -31,6 +31,18 @@ the argument; on a row of namesakes the caller wears no one it chose
 a shortcut here: it answers with other artists' COVERS of the album, so
 it would trade a wrong namesake for an outright wrong artist.)
 
+Names and titles compare by the one key for names across catalogs
+(streaming.base.norm_key: case and accents folded, the letters and digits of
+every script kept), and a name that key leaves empty ("!!!") by its own text
+(B-543, 2026-12-21). The key that kept a-z0-9 alone read every CJK, Cyrillic
+or Greek name as the empty string: 巫娜 and 陈悦, whom Deezer's search for
+巫娜 also answers, were namesakes, and 陈悦 won on followers. A search that
+finds no namesake at all — the artist Deezer does not have, or our spelling
+is not Deezer's ("Simon and Garfunkel") — is answered only by a candidate
+whose catalogue holds his albums, bound as such; with no album to weigh or
+none matching, by no one: a stranger's face is worse than a namesake's, and a
+namesake's worse than none (the owner's "Initials, no photo", B-507).
+
 The evidence comes in tiers (B-484): the albums he OWNS decide first, those
 he completed a listen of next, and the phantom layer's tracklists only break
 a tie the first two leave or decide where nothing is his. A single count
@@ -53,6 +65,7 @@ import httpx
 
 from desktop import tls_trust
 from photo_fetch import RateLimitError, TransientFetchError
+from streaming.base import norm_key
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +81,7 @@ _ALBUMS_URL = "https://api.deezer.com/artist/{}/albums"
 DEEZER_ARTIST_PAGE = r"^https?://(?:www\.)?deezer\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?artist/([0-9]{1,18})/?$"
 _DEEZER_ARTIST_PAGE = re.compile(DEEZER_ARTIST_PAGE, re.IGNORECASE)
 
-_CANDIDATES = 5          # exact-name namesakes to look at
+_CANDIDATES = 5          # the search's answers to look at
 _DISAMBIGUATE_MAX = 3    # ...of which this many are worth a catalogue request
 _CATALOGUE_LIMIT = 100   # albums pulled per candidate (Vangelis alone has 68)
 
@@ -84,19 +97,23 @@ _NO_DATA = 800
 _SILHOUETTE = re.compile(r"/images/artist/(?:d41d8cd98f00b204e9800998ecf8427e)?/")
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+def _name_key(name: str) -> str:
+    """A name as namesakes are compared: its key (norm_key), or — where that
+    is empty, a name of marks alone ("!!!", "†††") — its own text, case
+    folded and its whitespace collapsed. Never empty for a name: "" would be
+    a namesake of every other such name."""
+    return norm_key(name) or " ".join((name or "").casefold().split())
 
 
 def _base(title: str) -> str:
     """The title without its edition baggage: both sides carry their own and
     it rarely agrees — ours says "Blade Runner (Esper Edition MK2)" where
     Deezer says "Blade Runner (Music From The Original Soundtrack)"."""
-    return _norm(re.sub(r"[\(\[].*?[\)\]]|\s[-–]\s.*$", " ", title or ""))
+    return norm_key(re.sub(r"[\(\[].*?[\)\]]|\s[-–]\s.*$", " ", title or ""))
 
 
 def _titles_match(ours: str, theirs: str) -> bool:
-    a, b = _norm(ours), _norm(theirs)
+    a, b = norm_key(ours), norm_key(theirs)
     if not a or not b:
         return False
     if a == b:
@@ -169,46 +186,54 @@ def _catalogue_overlap(artist_id, tiers: Sequence[Sequence[str]]) -> tuple:
 
 
 def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
-          weigh_lone: bool) -> Tuple[dict, bool]:
+          weigh_lone: bool) -> Optional[Tuple[dict, bool]]:
     """The candidate our albums point at — the most owned matches, then the
-    most listened, then the rest — the most-followed one otherwise; and
-    whether the albums chose him. A lone exact namesake is weighed only when
-    `weigh_lone`: otherwise the name alone chooses him."""
-    exact = [a for a in candidates if _norm(a.get("name", "")) == _norm(name)]
-    if not exact:
-        return candidates[0], False   # no exact namesake — Deezer's own best guess
+    most listened, then the rest — the most-followed exact namesake
+    otherwise; and whether the albums chose him. A lone exact namesake is
+    weighed only when `weigh_lone`: otherwise the name alone chooses him.
+    With no exact namesake only the albums choose, among the first the
+    search answered, in its order: None where no album matches or there is
+    none to weigh."""
+    key = _name_key(name)
+    exact = [a for a in candidates if _name_key(a.get("name", "")) == key]
     if len(exact) == 1 and not weigh_lone:
         return exact[0], False
 
-    exact.sort(key=lambda a: a.get("nb_fan") or 0, reverse=True)
+    weighed = sorted(exact, key=lambda a: a.get("nb_fan") or 0, reverse=True) or candidates
     if any(tiers):
         best, best_overlap = None, ()
-        for cand in exact[:_DISAMBIGUATE_MAX]:
+        for cand in weighed[:_DISAMBIGUATE_MAX]:
             overlap = _catalogue_overlap(cand["id"], tiers)
             # Lexicographic: a tier decides only where the tiers above it tie
             if any(overlap) and overlap > best_overlap:
                 best, best_overlap = cand, overlap
         if best is not None:
-            logger.info("deezer namesakes for %r: %d exact — picked id=%s, "
+            logger.info("deezer search for %r: %d exact namesake(s) of %d — picked id=%s, "
                         "albums matching its catalogue (owned, listened, other) %s of %s",
-                        name, len(exact), best["id"], best_overlap,
+                        name, len(exact), len(candidates), best["id"], best_overlap,
                         tuple(len(t) for t in tiers))
             return best, True
+    if not exact:
+        logger.info("deezer search for %r: no namesake among %d, and no album of his "
+                    "in the catalogue of any — none", name, len(candidates))
+        return None
     logger.info("deezer namesakes for %r: %d exact — no catalogue evidence, "
                 "picked id=%s on %s followers", name, len(exact),
-                exact[0]["id"], exact[0].get("nb_fan"))
-    return exact[0], False
+                weighed[0]["id"], weighed[0].get("nb_fan"))
+    return weighed[0], False
 
 
 def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (),
                 weigh_lone: bool = False) -> Optional[Tuple[dict, bool]]:
     """The Deezer artist the name and our albums point at, and whether his
     catalogue's overlap with them chose him (not the name alone or his
-    followers) — or None when the search finds no one.
+    followers) — or None when the search finds no one, or no namesake and
+    no candidate the albums choose.
 
     `tiers` are albums WE credit to this artist, in tiers of evidence — owned,
     listened, the rest (see the module docstring). Passing none is safe; it
-    just leaves popularity as the only tiebreak. `weigh_lone`: the caller
+    leaves popularity as the only tiebreak among namesakes, and a search with
+    no namesake answered by no one. `weigh_lone`: the caller
     wears only what the albums choose (a row of namesakes, B-507), so a lone
     exact namesake's catalogue is read too — one request more.
 

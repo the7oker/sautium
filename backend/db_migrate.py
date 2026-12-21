@@ -314,6 +314,17 @@ stamped or a file is in the library, its first play where a listen of its
 own is — so an update reports none of them as a first. After the library's
 folders (`library_folders_v1`), whose rows it reads. It removes nothing.
 
+The photo step (`artist_photo_fold_v1`, 2026-12-21, PHOTO-SCRIPT-1 B-543)
+lets go once of the faces a search chose under the name key of before, which
+kept a-z0-9 alone and read every name of another script as the empty string,
+namesake of every other (巫娜 wore 陈悦's face): on a row whose name holds a
+letter outside ASCII under the new key, or that the old one read as nothing,
+every face but one a MusicBrainz link names takes the sentinel, and the
+searches' picks of such names are marked (artist_photo.drop_misread_faces).
+Each is picked again at its next showing. Plain accented Latin is left alone:
+it kept its Latin skeleton under the old key. A derived picture, no row: no
+named step of the owner's.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -1779,6 +1790,12 @@ def apply_pending() -> dict:
                         "no event: %s", out["first_steps"])
             _mark(conn, "first_run_milestones_v1")
 
+        if not _marked(conn, "artist_photo_fold_v1"):
+            out["artist_photo_fold"] = _drop_misread_faces()
+            logger.info("artist photos a search chose for a name the old key misread, given way "
+                        "once to be picked again: %s", out["artist_photo_fold"])
+            _mark(conn, "artist_photo_fold_v1")
+
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
             out["zero_shot"] = _load_zero_shot_labels(conn)
@@ -1922,6 +1939,15 @@ def _fold_phantom_groups() -> dict:
         out = fold_phantom_mints(db)
         db.commit()
     return out
+
+
+def _drop_misread_faces() -> dict:
+    """artist_photo_fold_v1 (B-543): artist_photo.drop_misread_faces, in
+    one transaction."""
+    import artist_photo
+    from database import get_db_context
+    with get_db_context() as db:
+        return artist_photo.drop_misread_faces(db)
 
 
 def _fold_group_rows() -> dict:

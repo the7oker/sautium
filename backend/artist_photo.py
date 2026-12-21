@@ -19,9 +19,10 @@ Which picture an artist row wears is decided in three steps:
    albums (`catalogue_overlap`, deezer_photos' tiers: owned, then listened,
    then the rest). A row with no MBID decided is bound by the overlap alone,
    keyed to its row. Where no album matches, the name alone or the most
-   followers choose the search's artist — worn on a row of one MBID, never
+   followers choose the search's namesake — worn on a row of one MBID, never
    bound; on a row of several, decided or not, no one (B-507): the row shows
-   initials rather than, likely, another namesake's face.
+   initials rather than, likely, another namesake's face. A search that
+   finds no namesake wears only what the albums choose (B-543).
 3. **The picture** (`plan`, then `pick` — the database's reads, then
    Deezer's): that artist's, replacing the photo the row wore; where the
    provider has none, the photo stays — a photo is replaced, never removed —
@@ -36,13 +37,16 @@ load — compares them for every settled pick and marks those whose input moved
 (`recheck`), and on what is a row of namesakes now a face no binding names;
 a marked pick, and every photo pinned before this slice (no pick
 row), is picked again lazily at its next request (routers/covers, through the
-one throttle and cooldown). Nothing walks the photos.
+one throttle and cooldown). Nothing walks the photos. Once, the faces a
+search chose for a name the key before B-543 misread (`drop_misread_faces`,
+db_migrate's `artist_photo_fold_v1`) gave way at a start, to be picked again.
 
 Local only: the picture is Deezer's and the pick ours — neither table is
 synced, sealed, carried, shared or seeded.
 """
 
 import logging
+import re
 from typing import Dict, List, NamedTuple, Optional
 
 import httpx
@@ -54,6 +58,7 @@ import deezer_photos
 from covers import SENTINEL_COVER_ID, ingest_cover
 from desktop import tls_trust
 from photo_fetch import RateLimitError, TransientFetchError
+from streaming.base import norm_key
 
 logger = logging.getLogger(__name__)
 
@@ -403,8 +408,9 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
                 matcher = "mb_link"
         searched = matcher is None
         if searched:
-            # Where no album matches, the name alone or his followers choose:
-            # worn on a row of one MBID, never bound. On a row of namesakes
+            # Where no album matches, the name alone or his followers choose
+            # among namesakes: worn on a row of one MBID, never bound (with
+            # no namesake found, no one: B-543). On a row of namesakes
             # only evidence chooses (B-507: Era, the Japanese band, would wear
             # eRa's face) — with none to weigh nothing is searched, and a lone
             # namesake is weighed too
@@ -539,3 +545,63 @@ def recheck() -> int:
     if marked:
         logger.info("artist photos: %d pick(s) whose input moved, picked again when next shown", marked)
     return marked
+
+
+# ── the name key's repair (B-543) ────────────────────────────────────────────
+
+# The key namesakes were compared by until 2026-12-21: a-z0-9 alone, so a name
+# in another script read as "" and every other such name was its namesake
+_OLD_KEY = re.compile(r"[^a-z0-9]+")
+
+
+def _misread(name: str) -> bool:
+    """A name the old key could confuse with another artist's: one holding a
+    letter or digit still outside ASCII under the name key (CJK, Cyrillic,
+    Greek, Hebrew, Arabic; ø, ł), or one the old key read as nothing ("!!!",
+    full-width Latin). Plain accented Latin ("Björk") kept its Latin skeleton
+    under the old key, and a false namesake needed the same skeleton."""
+    return not norm_key(name).isascii() or not _OLD_KEY.sub("", name.lower())
+
+
+def drop_misread_faces(db: Session) -> dict:
+    """The faces a search chose under the old key for a name it misread give
+    way, once (db_migrate's `artist_photo_fold_v1`, B-543): 巫娜 wore 陈悦's.
+    A face is a derived value — this removes no row — and its next showing
+    picks it again under the name key, the right ones back at one search and
+    one picture each. Every face such a row wears but one an `mb_link`
+    binding names — a search's, one kept from an earlier search, one pinned
+    before PHOTO-ID-1 — takes the sentinel, its cover let go and its pick's
+    provider artist cleared; that pick and every other pick a search made for
+    such a name is marked. Nothing else is touched, and a second run finds
+    nothing. Returns the counts."""
+    rows = db.execute(text("""
+        SELECT a.id::text, a.name FROM artists a
+         WHERE (octet_length(a.name) <> char_length(a.name) OR a.name !~ '[A-Za-z0-9]')
+           AND (a.photo_cover_id <> CAST(:s AS uuid)
+                OR EXISTS (SELECT 1 FROM artist_photo_picks p
+                            WHERE p.artist_id = a.id AND p.owned_albums IS NOT NULL AND NOT p.moved))"""),
+        {"s": SENTINEL}).fetchall()
+    ids = [i for i, name in rows if _misread(name)]
+    faces = db.execute(text("""
+        WITH faces AS (
+            SELECT a.id, a.photo_cover_id AS cover
+              FROM artists a LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
+             WHERE a.id = ANY(CAST(:ids AS uuid[])) AND a.photo_cover_id <> CAST(:s AS uuid)
+               AND NOT EXISTS (SELECT 1 FROM artist_photo_bindings b
+                                WHERE b.matcher = 'mb_link' AND b.mbid = p.mbid
+                                  AND b.provider_artist_id = p.provider_artist_id))
+        UPDATE artists a SET photo_cover_id = CAST(:s AS uuid)
+          FROM faces WHERE a.id = faces.id
+        RETURNING a.id::text, faces.cover::text"""), {"ids": ids, "s": SENTINEL}).fetchall()
+    voided = [r[0] for r in faces]
+    picks = db.execute(text("""
+        UPDATE artist_photo_picks
+           SET moved = TRUE,
+               provider_artist_id = CASE WHEN artist_id = ANY(CAST(:voided AS uuid[])) THEN NULL
+                                         ELSE provider_artist_id END
+         WHERE artist_id = ANY(CAST(:voided AS uuid[]))
+            OR (artist_id = ANY(CAST(:ids AS uuid[])) AND owned_albums IS NOT NULL AND NOT moved)"""),
+        {"voided": voided, "ids": ids}).rowcount
+    for cover in {r[1] for r in faces}:
+        _let_go(db, cover)
+    return {"faces": len(voided), "picks": picks}

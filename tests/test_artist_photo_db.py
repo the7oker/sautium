@@ -747,3 +747,190 @@ def test_on_a_row_of_namesakes_a_face_goes_when_no_evidence_names_its_artist_now
     assert _view(lib.id).status_code == 404
     assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
     assert artist_photo.recheck() == 0
+
+
+# ── the name key (B-543) ─────────────────────────────────────────────────────
+
+WU_NA, CHEN_YUE = 9674090, 12390056
+# Deezer's answer to search/artist?q=巫娜&limit=5 (2026-12-21), in its order:
+# her page (the silhouette), then four others — 陈悦 among them, Deezer's
+# "similar artist", with more fans than she has
+WU_NA_SEARCH = [(WU_NA, "巫娜", 68), (63298, "Jia Peng Fang", 1685), (186104, "Shi Zhi-you", 155),
+                (CHEN_YUE, "陈悦", 103), (5407089, "Wang Jian-Min", 29)]
+
+
+def _wu_na_on(deezer, absent=False):
+    for i, name, fans in WU_NA_SEARCH:
+        if not (absent and i == WU_NA):
+            deezer.add(i, name, fans, picture=i != WU_NA)
+    deezer.search["巫娜"] = [i for i, _, _ in WU_NA_SEARCH if not (absent and i == WU_NA)]
+    return [dict(deezer.artists[i]) for i in deezer.search["巫娜"]]
+
+
+@pytest.fixture
+def deezer(monkeypatch):
+    d = FakeDeezer()
+    monkeypatch.setattr(deezer_photos, "_get", d.get)
+    return d
+
+
+def test_names_compare_by_a_key_that_keeps_every_script():
+    key = deezer_photos._name_key
+    assert key("巫娜") == key("巫娜") and key("巫娜") != key("陈悦")
+    assert key("Океан Ельзи") == key("океан ельзи") == key("ОКЕАН  ЕЛЬЗИ")
+    assert key("Björk") == key("Bjork") == key("BJÖRK")
+    assert key("!!!") == key("!!!") and key("!!!") != key("†††") and key("!!!") != key("陈悦")
+    match = deezer_photos._titles_match
+    assert match("琴心", "琴心") and not match("琴心", "故乡")
+    assert match("Ти — моя", "ти моя") and not match("Ти — моя", "Live")
+    assert match("Blade Runner", "Blade Runner (Esper Edition MK2)")
+
+
+def test_wu_na_is_her_own_namesake_and_chen_yue_is_none_of_hers(deezer):
+    """The owner's case: the old key read both names as "" — two namesakes,
+    and 陈悦 won on followers. Under the name key she is the one namesake:
+    the name alone chooses her, unweighed; weighed (a row of namesakes),
+    only her catalogue is read."""
+    found = _wu_na_on(deezer)
+    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) == (found[0], False)
+    assert deezer.calls() == []
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True) == (found[0], False)
+    assert deezer.calls() == [f"artist/{WU_NA}/albums"]
+
+
+def test_a_search_with_no_namesake_wears_only_what_his_albums_choose(deezer):
+    """Deezer without her: four strangers. With no album to weigh, no one —
+    and nothing read; with her albums, the first three in the search's order
+    are weighed, and none holds one: no one. Where Deezer spells her in
+    pinyin, the catalogue holding her album chooses that page, bound as
+    such; so it does for a spelling of ours Deezer does not share."""
+    found = _wu_na_on(deezer, absent=True)
+    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) is None
+    assert deezer.calls() == []
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) is None
+    assert deezer.calls() == [f"artist/{i}/albums" for i, _, _ in WU_NA_SEARCH[1:4]]
+    deezer.add(555, "Wu Na", 40, albums=("琴心",))
+    found = [dict(deezer.artists[i]) for i in (63298, 555, CHEN_YUE)]
+    assert deezer_photos._pick(found, "巫娜", [[], [], ["琴心"]], weigh_lone=False) == (found[1], True)
+    deezer.calls()
+
+    deezer.add(77, "Simon & Garfunkel", 900_000, albums=("Bridge Over Troubled Water",))
+    deezer.add(78, "Paul Simon", 600_000, albums=("Graceland",))
+    deezer.search["Simon and Garfunkel"] = [77, 78]
+    assert deezer_photos.search_pick("Simon and Garfunkel", [["Bridge Over Troubled Water"]]) == (
+        deezer.artists[77], True)
+    assert deezer_photos.search_pick("Simon and Garfunkel") is None
+
+
+def test_vangelis_namesakes_are_weighed_as_before(deezer):
+    """B-507's namesakes: three called exactly "Vangelis", the first Deezer
+    ranks a stranger with one album. His albums choose the composer; with
+    none, the most followed."""
+    deezer.add(4001, "Vangelis", 20, albums=("Other",))
+    deezer.add(4002, "Vangelis", 209_000, albums=("Blade Runner", "Chariots of Fire"))
+    deezer.add(4003, "VANGELIS", 50, albums=("Elsewhere",))
+    deezer.search["Vangelis"] = [4001, 4002, 4003]
+    assert deezer_photos.search_pick("Vangelis", [["Blade Runner (Esper Edition MK2)"], [], []]) == (
+        deezer.artists[4002], True)
+    assert deezer.calls()[1:] == ["artist/4002/albums", "artist/4003/albums", "artist/4001/albums"]
+    assert deezer_photos.search_pick("Vangelis") == (deezer.artists[4002], False)
+
+
+def test_a_name_of_marks_alone_is_a_namesake_of_its_own_text_only(deezer):
+    deezer.add(1, "!!!", 50)
+    deezer.add(2, "†††", 9000)
+    deezer.add(3, "陈悦", 103)
+    deezer.search["!!!"] = [2, 3, 1]
+    assert deezer_photos.search_pick("!!!") == (deezer.artists[1], False)
+
+
+def test_wu_na_wears_the_initials_never_chen_yues_face(node):
+    """End to end on a row of one name: her own page is the namesake and has
+    no picture — the initials; 陈悦's picture is never fetched."""
+    lib = Library(node, "巫娜")
+    lib.album("琴心", [("琴心", 300)])
+    _wu_na_on(node.deezer)
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:巫娜"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _pick(node, lib.id)[:2] == (None, None) and _bindings(node) == []
+
+
+def _start_once(scratch_dsn, monkeypatch) -> dict:
+    """db_migrate.apply_pending at a start, every step of its ledger but the
+    photo step's taken as done."""
+    import db_migrate
+    from config import settings
+    from urllib.parse import urlparse
+    url = urlparse(scratch_dsn)
+    with monkeypatch.context() as m:
+        for key, value in dict(postgres_host=url.hostname, postgres_port=url.port,
+                               postgres_user=url.username, postgres_password=url.password,
+                               postgres_db=url.path.lstrip("/")).items():
+            m.setattr(settings, key, value)
+        marked = db_migrate._marked
+        m.setattr(db_migrate, "_marked", lambda conn, step: (
+            marked(conn, step) if step == "artist_photo_fold_v1" else True))
+        return db_migrate.apply_pending()
+
+
+def test_the_step_lets_go_of_the_faces_the_old_key_chose_and_of_nothing_else(node, scratch_dsn, monkeypatch):
+    """The states the old key left, as picks and pins hold them:
+    - 巫娜 wears 陈悦's face, a search's pick;
+    - 窦唯's search found a silhouette: the initials, a search's pick;
+    - "!!!", a name the old key read as nothing, wears a search's face;
+    - Бумбокс wears a face pinned before PHOTO-ID-1, no pick;
+    - Океан Ельзи wears the face MusicBrainz's link names;
+    - Björk wears a search's face: plain accented Latin.
+    The start's step gives way the first, third and fourth faces (their
+    covers let go) and marks the searches' picks; the link's face and Björk's
+    stay as they are. Run again, it finds nothing, and a later start does not
+    run it. Her next showing picks her own page under the name key: the
+    initials, no picture fetched."""
+    import covers
+    from database import get_db_context
+    node.execute("DELETE FROM _schema_migrations WHERE filename = 'artist_photo_fold_v1'")
+    okean_mbid = mbid()
+    rows, faces = {}, {}
+    for name in ("巫娜", "窦唯", "!!!", "Бумбокс", "Океан Ельзи", "Björk"):
+        rows[name] = Library(node, name).id
+        if name != "窦唯":
+            with get_db_context() as db:
+                faces[name] = str(covers.ingest_cover(db, node.deezer.picture_bytes(name), "external",
+                                                      f"artist-photo:{name}"))
+    for name, mbid_, worn, searched in (("巫娜", None, CHEN_YUE, True), ("窦唯", None, None, True),
+                                         ("!!!", None, 3333, True), ("Океан Ельзи", okean_mbid, 1111, False),
+                                         ("Björk", None, 2222, True)):
+        node.execute("INSERT INTO artist_photo_picks (artist_id, mbid, provider_artist_id, owned_mbids, "
+                     "owned_albums, linked_ids) VALUES (%s, %s, %s, %s::uuid[], %s::uuid[], %s::bigint[])",
+                     (rows[name], mbid_, worn, [okean_mbid] if mbid_ else [],
+                      [] if searched else None, None if searched else [1111]))
+    node.execute("INSERT INTO artist_photo_bindings (mbid, provider, provider_artist_id, matcher) "
+                 "VALUES (%s, 'deezer', 1111, 'mb_link')", (okean_mbid,))
+    for name in rows:
+        node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s",
+                     (faces.get(name, artist_photo.SENTINEL), rows[name]))
+
+    assert _start_once(scratch_dsn, monkeypatch)["artist_photo_fold"] == {"faces": 3, "picks": 3}
+    worn = {name: _photo(node, i) for name, i in rows.items()}
+    assert worn == {"巫娜": artist_photo.SENTINEL, "窦唯": artist_photo.SENTINEL, "!!!": artist_photo.SENTINEL,
+                    "Бумбокс": artist_photo.SENTINEL, "Океан Ельзи": faces["Океан Ельзи"],
+                    "Björk": faces["Björk"]}
+    picks = {name: _pick(node, i)[1::3] for name, i in rows.items() if name != "Бумбокс"}
+    assert picks == {"巫娜": (None, True), "窦唯": (None, True), "!!!": (None, True),
+                     "Океан Ельзи": (1111, False), "Björk": (2222, False)}
+    assert _pick(node, rows["Бумбокс"]) is None
+    for name in ("巫娜", "!!!", "Бумбокс"):
+        assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", faces[name]) == (0,)
+    assert _bindings(node) == [(okean_mbid, 1111, "mb_link")]
+
+    with get_db_context() as db:
+        assert artist_photo.drop_misread_faces(db) == {"faces": 0, "picks": 0}
+    assert "artist_photo_fold" not in _start_once(scratch_dsn, monkeypatch)
+
+    _wu_na_on(node.deezer)
+    node.deezer.calls()
+    assert _view(rows["巫娜"]).status_code == 404
+    assert node.deezer.calls() == ["search:巫娜"]
+    assert _photo(node, rows["巫娜"]) == artist_photo.SENTINEL
+    assert _pick(node, rows["巫娜"])[1::3] == (None, False)
