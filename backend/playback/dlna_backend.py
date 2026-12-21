@@ -347,8 +347,10 @@ if HAS_UPNP:
         and for good. An event older than one already taken of its
         subscription (_late) is answered and not taken — the library reads
         no SEQ, and two NOTIFYs in flight at once land in either order — and
-        its service read again by its reader (read_late): what it alone
-        carried is the renderer's state as it stands now."""
+        its service read again by the reader its backend gave (read_late:
+        AVTransport and RenderingControl; ConnectionManager's sink list is
+        read at attach alone): what it alone carried is the renderer's state
+        as it stands now."""
 
         def __init__(self, notify_server, requester) -> None:
             super().__init__(notify_server, requester)
@@ -356,23 +358,40 @@ if HAS_UPNP:
             self._expect_until = 0.0
             self._newest: dict = {}                     # SID -> the newest SEQ taken
             self._readers = weakref.WeakKeyDictionary()  # UpnpService -> WeakMethod of its reader
-            self._owed: set = set()                     # early SIDs a late event of was left
-            self._reading: set = set()                  # the readers' tasks under way
+            # Early SIDs a late event of was left. One whose early event the
+            # bound pushed out can go with the SID (_late's sweep) before its
+            # answer: past 16 SUBSCRIBEs at once, never met
+            self._owed: set = set()
+            self._reading: dict = {}                    # UpnpService -> its read under way
+            self._again: set = set()                    # services owed one more read after it
 
         def read_late(self, service, reader) -> None:
             """`reader(service)`, a coroutine method, reads `service` again
-            whenever a late event of it is left. Held weakly: a renderer let
-            go takes its reader with it."""
+            whenever a late event of it is left. Held weakly, never keeping
+            a backend; one let go says no to it itself (_read_late)."""
             self._readers[service] = weakref.WeakMethod(reader)
 
         def _read_again(self, service) -> None:
+            """One read of a service at a time: the answers of two in flight
+            land in either order, as their events did. An event left during
+            one is owed one more, begun at its end — its answers may predate
+            the change the event said."""
+            if service in self._reading:
+                self._again.add(service)
+                return
             ref = self._readers.get(service)
             reader = ref() if ref is not None else None
             if reader is None:
                 return
             task = asyncio.ensure_future(reader(service))
-            self._reading.add(task)
-            task.add_done_callback(self._reading.discard)
+            self._reading[service] = task
+            task.add_done_callback(lambda _task: self._read_ended(service))
+
+        def _read_ended(self, service) -> None:
+            del self._reading[service]
+            if service in self._again:
+                self._again.discard(service)
+                self._read_again(service)
 
         def _expect(self) -> None:
             self._expect_until = max(self._expect_until, time.monotonic() + _EARLY_EVENT_SECONDS)
@@ -1294,19 +1313,27 @@ class DlnaBackend(PlayerBackend):
         """A late event of `service` was left (_EventHandler._late): the
         service read again, each answer to the variable it carries by the
         library's own map (_async_poll_state_variables); what changed comes
-        to _on_gena_event as an event does. Runs on the dlna-loop."""
-        if self._closed or self._gone:
-            return
+        to _on_gena_event as an event does. After a load under way: the load
+        owns the conversation with the renderer (_load_lock's release is its
+        end), as it does the status; a load asked during the read waits its
+        round trips, three at most, once per events landing out of order. An answer set after an event taken
+        meanwhile can still be the older word, as a poll's can (B-530): an
+        action has no SEQ. Runs on the dlna-loop."""
         name = next((n for n in _READ_AGAIN if self._dmr._service(n) is service), None)
         if name is None:
             return
         actions, args = _READ_AGAIN[name]
-        try:
-            await self._dmr._async_poll_state_variables(name, list(actions), **args)
-        except (UpnpError, Detached) as e:
-            # Its next event or the position poll says it: the renderer is
-            # away or let go, which their own paths take
-            logger.info("%s: a late %s event's state not read again (%s)", self.label, name, e)
+        async with self._load_lock:
+            if self._closed or self._gone:
+                return
+            try:
+                await self._dmr._async_poll_state_variables(name, list(actions), **args)
+            except Detached:
+                logger.debug("%s: let go before a late %s event's state was read again", self.label, name)
+            except UpnpError as e:
+                # Its next event or the position poll says it: the renderer
+                # away, which their own paths take
+                logger.info("%s: a late %s event's state not read again (%s)", self.label, name, e)
 
     async def _handle_state_change(self) -> None:
         if self._closed or self._gone:

@@ -159,6 +159,13 @@ class _Reader:
         self.reads.append(service)
 
 
+async def _reads_ended(handler) -> None:
+    """Every read again under way ended, and those owed after them."""
+    while handler._reading:
+        # A read's end callback, begun before the gather's, begins the one owed
+        await asyncio.gather(*handler._reading.values())
+
+
 def _taken(notify, seqs) -> tuple[list, list, int]:
     """The events numbered `seqs`, in that order, to a subscription the
     handler knows: (the statuses, the SEQs it was told, how many times its
@@ -170,7 +177,7 @@ def _taken(notify, seqs) -> tuple[list, list, int]:
         handler.read_late(service, reader.read)
         try:
             statuses = [await _post(notify, "uuid:the-renderer-1", _event(n), n) for n in seqs]
-            await asyncio.gather(*handler._reading)
+            await _reads_ended(handler)
             assert set(map(id, reader.reads)) <= {id(service)}
             return statuses, [int(c["LastChange"][1:]) for c in service.changes], len(reader.reads)
         finally:
@@ -219,10 +226,10 @@ def test_an_early_event_older_than_another_early_one_is_not_played(notify):
         handler.read_late(service, reader.read)
         try:
             await handler.async_subscribe(service)
-            await asyncio.gather(*handler._reading)
+            await _reads_ended(handler)
             read = list(reader.reads)
             later = await _post(notify, sid, _event(0), 0)
-            await asyncio.gather(*handler._reading)
+            await _reads_ended(handler)
             return (Renderer.statuses + [later], [int(c["LastChange"][1:]) for c in service.changes],
                     [r is service for r in read], len(reader.reads))
         finally:
@@ -232,3 +239,32 @@ def test_an_early_event_older_than_another_early_one_is_not_played(notify):
     statuses, told, read, reads = asyncio.run(scenario())
     assert set(statuses) == {200} and told == [1]
     assert read == [True] and reads == 2                 # at the answer, and for the later one again
+
+
+def test_events_left_while_their_service_is_read_again_are_owed_one_read_more(notify):
+    """One read of a service at a time — two in flight would set their
+    answers in either order — and late events left during it owe one more
+    read, begun when it ends."""
+    async def scenario():
+        server = await dlna_backend._ensure_notify(dlna_backend._BoundedRequester(timeout=10), None)
+        handler, service, reads, release = server.event_handler, _Service(), [], asyncio.Event()
+
+        class Slow:
+            async def read(self, svc):
+                reads.append(svc)
+                if len(reads) == 1:
+                    await release.wait()
+        reader = Slow()
+        handler._subscriptions["uuid:the-renderer-1"] = service
+        handler.read_late(service, reader.read)
+        try:
+            statuses = [await _post(notify, "uuid:the-renderer-1", _event(n), n) for n in (5, 1, 2, 3)]
+            during = len(reads)
+            release.set()
+            await _reads_ended(handler)
+            return statuses, during, len(reads)
+        finally:
+            await server.async_stop_server()
+            dlna_backend._shared_notify = None
+    statuses, during, reads = asyncio.run(scenario())
+    assert set(statuses) == {200} and (during, reads) == (1, 2)
