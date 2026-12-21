@@ -566,9 +566,9 @@ def test_the_event_stream_says_hello_first_and_carries_the_meter_to_its_page(mon
         assert json.loads((await stream.__anext__())[6:])["t"] == "slots"
         assert json.loads((await stream.__anext__())[6:])["t"] == "reach"      # what opens here, as the page loads
         # the Library's words at connect: a wake, the connection's name, what the node is, the switches of
-        # music beyond the library, the network's terms, the trail
-        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(6)] == [
-            "wake", "stream", "console", "phantoms", "terms", "guidance"]
+        # music beyond the library, the network's terms, the key of the owner's files, the trail
+        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(7)] == [
+            "wake", "stream", "console", "phantoms", "terms", "owned", "guidance"]
         assert json.loads((await stream.__anext__())[6:])["t"] == "notice"
         assert json.loads((await stream.__anext__())[6:])["t"] == "identity"
         assert hqp_meter.meter.want("page-1", True, 1)

@@ -51,6 +51,13 @@ logger = logging.getLogger(__name__)
 FIGURES_MOVED = "sautium_figures_moved"
 CHANNELS = ("sautium_scan_done", "sautium_files_removed", "sautium_library", "sautium_sync_done",
             "sautium_enrich_done", "sautium_album_credits", "sautium_listens", FIGURES_MOVED)
+# The library's own word that the owner's files changed: a scan's end (every
+# exit of the scan queue — an import, a prune, a copy set aside as away — and
+# an HQPlayer library's import that added files) and files removed (the
+# media_files and hqp_library_files delete triggers, a copy set aside, a
+# track's id the canon rewrote); with each (re)connect's sweep of what was
+# said while nobody listened. What follows his files subscribes to it.
+OWNED_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
 class Counted:

@@ -1082,7 +1082,7 @@ async def lifespan(app: FastAPI):
     # again when next shown (artist_photo); a dump load marks its own
     import artist_photo
     import library_counts
-    library_counts.subscribe(artist_photo.recheck, ("sautium_scan_done", "sautium_files_removed"))
+    library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED)
     on_algo_released("artist_photo", artist_photo.recheck)
     _start_slice_rebuilder()
     _start_slice_checker()

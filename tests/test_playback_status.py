@@ -286,9 +286,9 @@ def test_the_status_a_connection_opens_with_carries_the_floor_of_its_events(monk
         assert slots["t"] == "slots" and slots["d"] == {"version": mgr.queue.version, "slots": []}
         assert json.loads((await stream.__anext__())[6:])["t"] == "reach"
         # the Library's words at connect: a wake, the connection's name, what the node is (B-318), the switches of
-        # music beyond the library, the network's terms, the trail
-        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(6)] == [
-            "wake", "stream", "console", "phantoms", "terms", "guidance"]
+        # music beyond the library, the network's terms, the key of the owner's files (B-542), the trail
+        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(7)] == [
+            "wake", "stream", "console", "phantoms", "terms", "owned", "guidance"]
         assert json.loads((await stream.__anext__())[6:])["t"] == "notice"
         assert json.loads((await stream.__anext__())[6:])["t"] == "identity"
         mgr._push_status({"state": "stopped", "output": {}, "output_event": {"id": new_id(), "kind": "refused"}})
