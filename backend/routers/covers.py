@@ -396,11 +396,14 @@ _PHOTO_SQL = text("""
       LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
      WHERE a.id = :id""")
 
-# How long a browser keeps the redirect to a photo: a day, so a grid shown
-# again costs the phone no request to the node, and a photo picked again
-# shows within a day. A photo not there (none yet, or a pick that waits)
-# is asked again within a minute; a pick that found none, within five.
+# How long a browser keeps the redirect to a settled photo: a day, so a grid
+# shown again costs the phone no request to the node, and a photo picked
+# again shows within a day. A photo served while its pick is due (marked,
+# or its address owed) but cannot run now — the cooldown, the throttle busy
+# — is asked again within a minute, as one not there yet; a pick that found
+# none, within five.
 _PHOTO_REDIRECT = "private, max-age=86400"
+_PHOTO_REDIRECT_DUE = "private, max-age=60"
 _NO_PHOTO_YET = "public, max-age=60"
 _NO_PHOTO = "public, max-age=300"
 
@@ -420,13 +423,13 @@ def _serve_photo(row) -> Response:
     days); the node holds none of it (B-328). None: a 404, the initials'
     cue. The redirect names no referrer for the CDN's request (the page
     names none either: index.html)."""
+    settled = not (artist_photo.needs_pick(row.picked, row.moved) or _owes(row))
     if row.picture is None:
-        settled = row.picked and not row.moved and not _owes(row)
         return Response(status_code=404, content=b"",
                         headers={"Cache-Control": _NO_PHOTO if settled else _NO_PHOTO_YET})
     return Response(status_code=302, headers={
         "Location": deezer_photos.picture_url(row.picture),
-        "Cache-Control": _PHOTO_REDIRECT,
+        "Cache-Control": _PHOTO_REDIRECT if settled else _PHOTO_REDIRECT_DUE,
         "Referrer-Policy": "no-referrer"})
 
 
@@ -455,9 +458,9 @@ async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length
     and a kept pick that owes its picture's address (B-328's step) is asked
     that address alone — behind the global photo throttle and the source's
     cooldown; while either holds, the photo the artist wears is served and
-    the next showing asks again. A row that wears a photo or settled on none
-    (but on the artist page itself) never waits for the throttle: it is
-    picked only when the throttle is free. A pick that waits for
+    the next showing asks again. A row that wears a photo, settled on none or
+    owes its address (but on the artist page itself) never waits for the
+    throttle: it is picked only when the throttle is free. A pick that waits for
     MusicBrainz's answer asks Deezer nothing and takes no pace.
     `shown=page`: the artist page's own photo, the person's act — a
     MusicBrainz answer it waits for is asked first in the queue; a tile in a
@@ -479,13 +482,14 @@ async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length
         owes = _owes(row)
         if not (artist_photo.needs_pick(row.picked, row.moved) or owes):
             return _serve_photo(row)
-        # A row that wears a photo or settled on none never waits for the
-        # throttle (a grid of them would hold the browser's few connections
-        # 2.5 s each): it takes the semaphore only when it is free — the
+        # A row that wears a photo, settled on none or owes its address never
+        # waits for the throttle (a grid of them would hold the browser's few
+        # connections 2.5 s each — after B-328's step every row that wore a
+        # photo owes one): it takes the semaphore only when it is free — the
         # check and the take with no turn of the loop between. The artist
-        # page's own photo, a row never picked and one whose address is owed
-        # wait the budget, then are served as they are.
-        waits = not row.picked or owes or shown == "page"
+        # page's own photo and a row never picked wait the budget, then are
+        # served as they are.
+        waits = not row.picked or shown == "page"
         if waits:
             try:
                 await asyncio.wait_for(_photo_sem.acquire(), timeout=_PHOTO_WAIT_BUDGET)

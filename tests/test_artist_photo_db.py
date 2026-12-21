@@ -43,7 +43,9 @@ FR_PAGE, FR_SILHOUETTE_PAGE, LV_PAGE = 159967712, 159967642, 7766
 # The silhouette's address, as the API answers for a page with no picture
 SILHOUETTE = "https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg"
 DUMP = "20261121-002203"
-REDIRECT_KEPT = "private, max-age=86400"
+# The route's four answers: a settled photo's redirect, one served while its
+# pick is due but cannot run, no photo once settled, none yet
+REDIRECT_KEPT, REDIRECT_DUE = "private, max-age=86400", "private, max-age=60"
 NONE_SETTLED, NONE_YET = "public, max-age=300", "public, max-age=60"
 
 # Deezer's answer to artist/27 (2026-12-21), its picture's fields as recorded
@@ -223,12 +225,12 @@ def _view(artist_id, shown="tile"):
     return asyncio.run(get_artist_photo(artist_id, shown=shown))
 
 
-def _sent_to(resp, page):
-    """The route sent the browser to Deezer's picture of `page`, kept a day,
-    with no referrer."""
+def _sent_to(resp, page, kept=REDIRECT_KEPT):
+    """The route sent the browser to Deezer's picture of `page`, kept a day
+    (a minute while its pick is due), with no referrer."""
     return (resp.status_code, resp.headers["location"], resp.headers["cache-control"],
             resp.headers["referrer-policy"], resp.body) == (
-        302, deezer_photos.picture_url(md5(page)), REDIRECT_KEPT, "no-referrer", b"")
+        302, deezer_photos.picture_url(md5(page)), kept, "no-referrer", b"")
 
 
 def _none(resp, kept=NONE_SETTLED):
@@ -460,8 +462,10 @@ def test_a_link_deezer_lost_falls_back_to_the_search_and_is_not_marked_again(nod
 
 def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch):
     """A grid of photos whose picks were marked: while one is picked, the
-    rest are served as they are, at once — no wait, no read of the pick's;
-    the artist page's own photo waits its turn."""
+    rest are served as they are, at once — no wait, no read of the pick's —
+    and the browser asks again within a minute, not a day; the artist page's
+    own photo waits its turn. A row that owes its address (B-328's step)
+    waits for nothing either: none yet, asked again within a minute."""
     from routers import covers as covers_route
     from routers.covers import get_artist_photo
     lib = _space(node)
@@ -479,10 +483,15 @@ def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch
             return await asyncio.wait_for(get_artist_photo(lib.id, shown=shown), 1.0)
         finally:
             covers_route._photo_sem.release()
-    assert _sent_to(asyncio.run(busy("tile")), FR_PAGE)
+    assert _sent_to(asyncio.run(busy("tile")), FR_PAGE, kept=REDIRECT_DUE)
     assert node.deezer.calls() == [] and _pick(node, lib.id)[4] is True
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(busy("page"))                               # the page's own waits its turn
+
+    node.execute("UPDATE artist_photo_picks SET moved = FALSE, picture = NULL")      # owed
+    monkeypatch.setattr(artist_photo, "readdress", lambda *a: pytest.fail("an address asked while busy"))
+    assert _none(asyncio.run(busy("tile")), NONE_YET)
+    assert node.deezer.calls() == []
 
 
 def test_a_silhouette_served_under_a_pictures_own_address_is_no_picture(node, monkeypatch):

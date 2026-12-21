@@ -2443,12 +2443,19 @@ services has the mechanism.
   copy is the CDN's own `max-age`, the node holds none.
 - **One route, one throttle.** The page still asks the node
   (`/api/covers/photo/{id}`), which picks lazily as before and answers with a
-  302 to the CDN — `private, max-age=86400`, so a grid shown again costs no
-  request, and a re-pick shows within a day. An address in the payload would
-  have split the pick into every list's query.
+  302 to the CDN — `private, max-age=86400` for a settled pick, so a grid
+  shown again costs no request, and a re-pick shows within a day; a minute
+  for one served while its pick is due but the throttle or the cooldown
+  holds it, so a face the re-check marked is not kept a day. An address in
+  the payload would have split the pick into every list's query.
 - **The silhouette is caught in memory.** A new picture is read once, its
-  perceptual hash taken and the bytes dropped; the same MD5 is never read
-  twice.
+  perceptual hash taken and the bytes dropped; the MD5 a row already wears
+  is not read again.
+- **What the browser cannot tell.** The CDN redirects an image it no longer
+  has to its own blank placeholder, and the browser shows that: no error
+  fires, so neither the initials nor the next cover in the chain take its
+  place. The node used to turn that redirect into a 404 for catalog art; a
+  script cannot see a cross-origin redirect, so it stays.
 - **Catalog art goes the same way.** A streamed track's Deezer album art had
   come through the node's art proxy (in memory, 30 days); the browser now
   loads it from the CDN by the address `artSrc` rebuilds from its MD5, and a

@@ -327,7 +327,9 @@
   // (csp.py; an older phantom carries the CDN's older name) — with nothing
   // of the URL but its MD5 and size, so nothing in it can end an attribute
   // or a url(). It sends no referrer (the page names none), and where it
-  // does not load the cover falls back as one that 404s.
+  // does not load the cover falls back as one that 404s — but for an image
+  // the CDN no longer has, which it redirects to its own blank placeholder:
+  // that loads, and no fallback can see it.
   const CAA_FRONT = /^https:\/\/coverartarchive\.org\/release-group\/([0-9a-f-]{36})\/front-500$/;
   const DEEZER_COVER = /^https:\/\/(?:cdn-images|e-cdns-images)\.dzcdn\.net\/images\/cover\/([0-9a-f]{32}\/[0-9]{2,4}x[0-9]{2,4}-[0-9]{6}-[0-9]{1,3}-[0-9]-[0-9]\.jpg)$/;
   function artSrc(url) {

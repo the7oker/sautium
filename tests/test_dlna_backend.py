@@ -950,8 +950,10 @@ def test_a_renderers_cover_is_fetched_by_the_rule_of_every_outside_cover(monkeyp
     """The renderer's /art/ asks only what the Web UI's covers ask
     (covers.ART_SOURCES): a URL of a source's shape is fetched and made JPEG;
     any other — a cover_url a share file carried, an address the node was
-    never handed — is no cover, and nothing is fetched for it."""
+    never handed — is no cover, and nothing is fetched for it. Deezer's
+    catalog art among them: the node keeps no copy of it (B-328)."""
     import httpx
+    youtube = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
     deezer = ("https://cdn-images.dzcdn.net/images/cover/5718f7c81c27e0b2417e2a4c45224f8a/"
               "1000x1000-000000-80-0-0.jpg")
     asked = []
@@ -963,10 +965,10 @@ def test_a_renderers_cover_is_fetched_by_the_rule_of_every_outside_cover(monkeyp
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
-    assert asyncio.run(DlnaBackend._fetch_cover_jpeg(deezer))[:2] == b"\xff\xd8"
-    for url in ("http://192.0.2.1/cover.jpg", "https://covers.example.invalid/a.jpg"):
+    assert asyncio.run(DlnaBackend._fetch_cover_jpeg(youtube))[:2] == b"\xff\xd8"
+    for url in (deezer, "http://192.0.2.1/cover.jpg", "https://covers.example.invalid/a.jpg"):
         assert asyncio.run(DlnaBackend._fetch_cover_jpeg(url)) is None
-    assert asked == [deezer]
+    assert asked == [youtube]
 
 
 def _tiny_png() -> bytes:

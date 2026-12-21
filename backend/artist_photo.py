@@ -510,12 +510,14 @@ def readdress(db: Session, artist_id: str, provider_artist_id: int) -> bool:
         logger.warning("artist photo's address transient via Deezer for artist id=%s: %s",
                        provider_artist_id, e)
         return False
-    db.execute(text("""
+    # The pick as the request read it: a re-check that marked it meanwhile wins
+    kept = db.execute(text("""
         UPDATE artist_photo_picks SET picture = decode(:pic, 'hex'), moved = :pic IS NULL
          WHERE artist_id = :id AND provider_artist_id = :p AND picture IS NULL AND NOT moved"""),
-        {"pic": picture, "id": artist_id, "p": provider_artist_id})
-    logger.info("artist photo of %s: Deezer artist %s's %s", artist_id, provider_artist_id,
-                "address kept" if picture else "picture gone, picked again at its next showing")
+        {"pic": picture, "id": artist_id, "p": provider_artist_id}).rowcount
+    if kept:
+        logger.info("artist photo of %s: Deezer artist %s's %s", artist_id, provider_artist_id,
+                    "address kept" if picture else "picture gone, picked again at its next showing")
     return True
 
 
