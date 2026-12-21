@@ -2290,8 +2290,9 @@ class DlnaBackend(PlayerBackend):
         top, neither of which a DAP's UPnP stack follows. Fetched by the rule
         of every outside cover the node shows (covers.fetch_art: the URL
         shapes and hosts of ART_SOURCES, the size cap); a URL of no source's
-        shape is no cover, and nothing is fetched for it. The renderer is
-        handed its track only once this answers, so the wait is short."""
+        shape is no cover, and nothing is fetched for it — Deezer's catalog
+        art among them, of which the node keeps no copy (B-328). The renderer
+        is handed its track only once this answers, so the wait is short."""
         from covers import art_source, fetch_art
         source = art_source(url)
         if source is None:

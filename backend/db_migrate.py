@@ -319,11 +319,28 @@ lets go once of the faces a search chose under the name key of before, which
 kept a-z0-9 alone and read every name of another script as the empty string,
 namesake of every other (巫娜 wore 陈悦's face): on a row whose name holds a
 letter outside ASCII under the new key, or that the old one read as nothing,
-every face but one a MusicBrainz link names takes the sentinel, and the
-searches' picks of such names are marked (artist_photo.drop_misread_faces).
+every face its pick names but one a MusicBrainz link names is cleared, and
+the searches' picks of such names are marked (artist_photo.drop_misread_faces).
 Each is picked again at its next showing. Plain accented Latin is left alone:
 it kept its Latin skeleton under the old key. A derived picture, no row: no
-named step of the owner's.
+named step of the owner's. Since PHOTO-LIVE-1 (the same day, before a release
+carried either step) it reads the picks alone; a face pinned with no pick
+goes with the next step.
+
+The stored photos' step (`artist_photo_live_v1`, 2026-12-21, PHOTO-LIVE-1
+B-328, the owner's decision of that day: Deezer's terms forbid any local copy
+of its content, photographs among it) lets go once of every artist photo the
+node kept as a cover (`_let_go_stored_photos`, after the fold, in the
+marker's transaction): a pick that names its Deezer artist keeps him and asks
+his picture's address at its next showing (one `artist/{id}`,
+artist_photo.readdress); a row that wore a photo with no Deezer artist named
+is picked again at its next showing (one search each, through the throttle);
+`artists.photo_cover_id` is dropped here, as library_folders_v1 drops
+library_roots — its delta (129_artist_photo_live.sql) gave a pick its
+address — and every cover an artist wore or the photos' lane stored goes
+unless a file, a session, a profile or a friend wears it. Album covers and
+the pictures of the owner's files are untouched. From then on the browser
+loads a photo from Deezer's CDN.
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -1796,6 +1813,14 @@ def apply_pending() -> dict:
                         "once to be picked again: %s", out["artist_photo_fold"])
             _mark(conn, "artist_photo_fold_v1")
 
+        # After the fold, which clears the misread names' Deezer artists this
+        # step would keep
+        if not _marked(conn, "artist_photo_live_v1"):
+            out["artist_photo_live"] = _let_go_stored_photos(conn)
+            logger.info("artist photos the node stored, let go once — the addresses owed are asked "
+                        "at their next showing, the rest picked again: %s", out["artist_photo_live"])
+            _mark(conn, "artist_photo_live_v1")
+
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
             out["zero_shot"] = _load_zero_shot_labels(conn)
@@ -1948,6 +1973,59 @@ def _drop_misread_faces() -> dict:
     from database import get_db_context
     with get_db_context() as db:
         return artist_photo.drop_misread_faces(db)
+
+
+def _let_go_stored_photos(conn) -> dict:
+    """artist_photo_live_v1 (B-328, the module docstring's ledger), after
+    129_artist_photo_live.sql:
+    - marks the pick of every row that wore a photo while its pick named no
+      Deezer artist (a photo the provider had none to replace with), to be
+      picked again at its next showing; a row that wore one with no pick at
+      all (pinned before PHOTO-ID-1) is picked at its next showing as it is;
+    - drops `artists.photo_cover_id`, the reference to the bytes;
+    - lets go of every cover an artist wore or the photos' lane stored
+      (`source_path` "artist-photo:…") that no file, session, profile or
+      friend wears — never an album's cover or a file's own picture.
+    A pick that names its Deezer artist keeps him, his picture's address owed
+    (artist_photo.owes_address). Where the column is gone (001 made the
+    database, or the step ran) only the covers are looked for, and a second
+    run lets go of nothing. Committed with the marker (`_mark`)."""
+    from covers import SENTINEL_COVER_ID
+    sentinel = str(SENTINEL_COVER_ID)
+    worn: list = []
+    marked = unpicked = 0
+    with conn.cursor() as cur:
+        cur.execute("""SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                                       WHERE table_schema = current_schema() AND table_name = 'artists'
+                                         AND column_name = 'photo_cover_id')""")
+        if cur.fetchone()[0]:
+            cur.execute("""UPDATE artist_photo_picks p SET moved = TRUE
+                             FROM artists a
+                            WHERE a.id = p.artist_id AND p.provider_artist_id IS NULL AND NOT p.moved
+                              AND a.photo_cover_id <> %s""", (sentinel,))
+            marked = cur.rowcount
+            cur.execute("""SELECT count(*) FROM artists a
+                            WHERE a.photo_cover_id <> %s
+                              AND NOT EXISTS (SELECT 1 FROM artist_photo_picks p WHERE p.artist_id = a.id)""",
+                        (sentinel,))
+            unpicked = cur.fetchone()[0]
+            cur.execute("SELECT DISTINCT photo_cover_id::text FROM artists WHERE photo_cover_id <> %s",
+                        (sentinel,))
+            worn = [r[0] for r in cur.fetchall()]
+            cur.execute("ALTER TABLE artists DROP COLUMN photo_cover_id")
+        cur.execute("""DELETE FROM covers c
+                        WHERE c.id <> %s
+                          AND (c.source_path LIKE 'artist-photo:%%' OR c.id = ANY(%s::uuid[]))
+                          AND NOT EXISTS (SELECT 1 FROM media_files WHERE cover_id = c.id)
+                          AND NOT EXISTS (SELECT 1 FROM listening_sessions WHERE cover_id = c.id)
+                          AND NOT EXISTS (SELECT 1 FROM user_profile WHERE avatar_cover_id = c.id)
+                          AND NOT EXISTS (SELECT 1 FROM friends WHERE avatar_cover_id = c.id)""",
+                    (sentinel, worn))
+        covers = cur.rowcount
+        cur.execute("""SELECT count(*) FROM artist_photo_picks
+                        WHERE provider_artist_id IS NOT NULL AND picture IS NULL AND NOT moved""")
+        owed = cur.fetchone()[0]
+    return {"covers": covers, "addresses_owed": owed, "picked_again": marked + unpicked}
 
 
 def _fold_group_rows() -> dict:

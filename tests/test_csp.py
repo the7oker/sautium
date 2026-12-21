@@ -111,10 +111,14 @@ def test_a_page_is_refused_a_frame_by_both_headers_and_nothing_else_is():
 
 
 def test_the_policy_names_the_nodes_origin_alone():
+    """…and for images alone, Deezer's CDN (B-328)."""
     directives = dict(d.split(" ", 1) for d in csp.POLICY.split("; "))
     assert directives.pop("report-uri") == csp.REPORT_PATH
     for name, sources in directives.items():
-        assert set(sources.split()) <= {"'self'", "'none'", "'unsafe-inline'", "blob:", "data:"}, name
+        allowed = {"'self'", "'none'", "'unsafe-inline'", "blob:", "data:"}
+        if name == "img-src":
+            allowed.add("https://cdn-images.dzcdn.net")
+        assert set(sources.split()) <= allowed, name
     assert directives["default-src"] == "'self'"
     assert [name for name, sources in directives.items()
             if "blob:" in sources or "data:" in sources] == ["media-src"]
@@ -125,12 +129,16 @@ def test_the_policy_names_the_nodes_origin_alone():
 def test_the_policy_allows_what_the_page_needs():
     """The lower bound: the browser output plays a data: clip and blob: tracks
     (player.js), and the page carries inline handlers, style attributes and
-    the build stamp — until those go, 'unsafe-inline' stays."""
+    the build stamp — until those go, 'unsafe-inline' stays. Images come from
+    Deezer's CDN under its one name too, and from no other host: an artist's
+    photo and a release's catalog art, of which the node keeps no copy
+    (B-328)."""
     directives = dict(d.split(" ", 1) for d in csp.POLICY.split("; "))
     assert set(directives["media-src"].split()) == {"'self'", "blob:", "data:"}
     for name in ("script-src", "style-src"):
         assert set(directives[name].split()) == {"'self'", "'unsafe-inline'"}, name
-    for name in ("img-src", "font-src", "connect-src"):
+    assert directives["img-src"] == "'self' https://cdn-images.dzcdn.net"
+    for name in ("font-src", "connect-src"):
         assert directives[name] == "'self'", name
 
 

@@ -321,13 +321,25 @@
   // the node knows and says "no art" for the rest. encodeURIComponent leaves
   // ' ( ) as they are, and these URLs land in quoted inline handlers
   // (artistAvatarInner) and the mini-player's unquoted CSS url().
+  // Deezer's catalog art is the one exception (B-328): its terms forbid the
+  // node any copy, so the browser loads it from Deezer's CDN itself, under
+  // the CDN's current name — the one image host the page's policy names
+  // (csp.py; an older phantom carries the CDN's older name) — with nothing
+  // of the URL but its MD5 and size, so nothing in it can end an attribute
+  // or a url(). It sends no referrer (the page names none), and where it
+  // does not load the cover falls back as one that 404s — but for an image
+  // the CDN no longer has, which it redirects to its own blank placeholder:
+  // that loads, and no fallback can see it.
   const CAA_FRONT = /^https:\/\/coverartarchive\.org\/release-group\/([0-9a-f-]{36})\/front-500$/;
+  const DEEZER_COVER = /^https:\/\/(?:cdn-images|e-cdns-images)\.dzcdn\.net\/images\/cover\/([0-9a-f]{32}\/[0-9]{2,4}x[0-9]{2,4}-[0-9]{6}-[0-9]{1,3}-[0-9]-[0-9]\.jpg)$/;
   function artSrc(url) {
     if (!url) return '';
     const m = CAA_FRONT.exec(url);
-    return m ? '/api/covers/caa/' + m[1]
-      : '/api/covers/art?url=' + encodeURIComponent(url)
-          .replace(/['()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    if (m) return '/api/covers/caa/' + m[1];
+    const dz = DEEZER_COVER.exec(url);
+    if (dz) return 'https://cdn-images.dzcdn.net/images/cover/' + dz[1];
+    return '/api/covers/art?url=' + encodeURIComponent(url)
+      .replace(/['()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   }
   window.artSrc = artSrc;   // player.js: the Media Session's artwork
 
@@ -365,6 +377,17 @@
     tryNext();
   }
 
+  // An artist's photo: the node's route (covers/photo), which picks it and
+  // answers with a redirect to Deezer's CDN — the browser loads the picture
+  // from there (B-328: the node keeps no copy) — or a 404 for none. Every
+  // <img> of one carries PHOTO_IMG: no referrer goes to the CDN (the page
+  // names none either: index.html). `shown=page`: the person opened this
+  // artist.
+  const PHOTO_IMG = 'referrerpolicy="no-referrer"';
+  function photoSrc(artistId, page = false) {
+    return '/api/covers/photo/' + encodeURIComponent(artistId) + (page ? '?shown=page' : '');
+  }
+
   // An album tile's <img>, hidden when nothing loads (the tile's gradient
   // shows): an artist's loose tracks (`loose_artist_id`, SINGLES-1) have no
   // sleeve of their own and wear the artist's photo, else their first file's
@@ -372,12 +395,11 @@
   // the renderer's own attributes.
   function albumCoverImg(item, attrs = '') {
     const own = coverUrl(item);
-    const photo = item && item.loose_artist_id
-      ? '/api/covers/photo/' + encodeURIComponent(item.loose_artist_id) : '';
+    const photo = item && item.loose_artist_id ? photoSrc(item.loose_artist_id) : '';
     if (!photo && !own) return '';
     const hide = `this.onerror=null;this.style.display='none'`;
     const onError = photo && own ? `this.onerror=function(){${hide}};this.src='${own}'` : hide;
-    return `<img src="${photo || own}" alt="" ${attrs} onerror="${onError}">`;
+    return `<img src="${photo || own}" alt="" ${photo ? PHOTO_IMG + ' ' : ''}${attrs} onerror="${onError}">`;
   }
 
   // An artist page's Albums scroll holds its groups in the order the server
@@ -395,8 +417,9 @@
 
   // Artist avatar layered HTML: an initials backdrop with an <img>
   // overlay on top. The <img> covers the initials when it loads
-  // (the artist's photo, covers/photo); on 404/error it removes itself or
-  // falls back to an album cover, revealing the initials beneath.
+  // (the artist's photo, photoSrc); on 404/error — no photo, or the CDN
+  // out of reach (offline, a first view with no internet) — it removes
+  // itself or falls back to an album cover, revealing the initials beneath.
   // `initialsHtml` is the already-styled fallback element string.
   // `albumFallbackUrl` is optional (e.g. coverUrl(item)).
   function artistAvatarInner(artistId, initialsHtml, albumFallbackUrl) {
@@ -407,11 +430,10 @@
       }
       return initialsHtml;
     }
-    const photoUrl = '/api/covers/photo/' + encodeURIComponent(artistId);
     const onError = albumFallbackUrl
       ? `this.onerror=null;this.src='${albumFallbackUrl}'`
       : `this.remove()`;
-    return `${initialsHtml}<img src="${photoUrl}" alt=""
+    return `${initialsHtml}<img src="${photoSrc(artistId)}" alt="" ${PHOTO_IMG}
       loading="lazy" onerror="${onError}">`;
   }
 
@@ -6322,8 +6344,7 @@
     // initials fallback. `shown=page`: the person opened this artist, so a
     // MusicBrainz answer its pick waits for is asked first.
     const heroImg = (d.id && showPhoto)
-      ? `${heroFallback}<img src="/api/covers/photo/${
-          encodeURIComponent(d.id)}?shown=page" alt="" onerror="this.remove()">`
+      ? `${heroFallback}<img src="${photoSrc(d.id, true)}" alt="" ${PHOTO_IMG} onerror="this.remove()">`
       : heroFallback;
 
     const tagsHtml = artistTagsHtml(d.tags);
@@ -9186,15 +9207,14 @@
         style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
     // Hero shows the photo of the top-ranked artist for the genre —
     // gives the screen a recognisable face. Lazy-resolved via the
-    // existing /api/covers/photo endpoint, so the first visit
+    // artist photo's route (photoSrc), so the first visit
     // may briefly land on the gradient fallback before the photo
     // arrives. <img onerror="this.remove()"> reveals the gradient
     // permanently for genres whose top artist has no photo.
     const topArtist = (d.artists && d.artists[0]) || null;
     const heroImg = topArtist
       ? `${heroFallback}<img class="genre-hero-bg"
-            src="/api/covers/photo/${encodeURIComponent(topArtist.id)}"
-            alt="" onerror="this.remove()">`
+            src="${photoSrc(topArtist.id)}" alt="" ${PHOTO_IMG} onerror="this.remove()">`
       : heroFallback;
 
     const stats = [

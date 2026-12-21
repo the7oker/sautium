@@ -2428,6 +2428,46 @@ DATABASE_ARCHITECTURE § "Rate-limit external APIs" has the Worker's side,
   the node serves); a vector with none reads as made from the text stored
   now, and the writer that replaces or removes that text pins it first.
 
+### Deezer's pictures are addresses, never copies (2026-12-21, PHOTO-LIVE-1)
+
+Deezer's API terms (27 October 2026) forbid "any local copy of any Content"
+(III.4) and name photographs among it (VI); the node kept every artist photo
+as a cover. The owner's decision of 2026-12-21: no Wikimedia Commons (its
+CC BY-SA credit would clutter the screens, and a missing photo blocks
+nothing) — the photos become direct links. DATABASE_ARCHITECTURE § External
+services has the mechanism.
+
+- **The pointer is not a copy.** The pick keeps the Deezer artist and the
+  16-byte MD5 his picture is filed under; the address is rebuilt from it in
+  one size. The terms say nothing of identifiers or caching: the browser's
+  copy is the CDN's own `max-age`, the node holds none.
+- **One route, one throttle.** The page still asks the node
+  (`/api/covers/photo/{id}`), which picks lazily as before and answers with a
+  302 to the CDN — `private, max-age=86400` for a settled pick, so a grid
+  shown again costs no request, and a re-pick shows within a day; a minute
+  for one served while its pick is due but the throttle or the cooldown
+  holds it, so a face the re-check marked is not kept a day. An address in
+  the payload would have split the pick into every list's query.
+- **The silhouette is caught in memory.** A new picture is read once, its
+  perceptual hash taken and the bytes dropped; the MD5 a row already wears
+  is not read again.
+- **What the browser cannot tell.** The CDN redirects an image it no longer
+  has to its own blank placeholder, and the browser shows that: no error
+  fires, so neither the initials nor the next cover in the chain take its
+  place. The node used to turn that redirect into a 404 for catalog art; a
+  script cannot see a cross-origin redirect, so it stays.
+- **Catalog art goes the same way.** A streamed track's Deezer album art had
+  come through the node's art proxy (in memory, 30 days); the browser now
+  loads it from the CDN by the address `artSrc` rebuilds from its MD5, and a
+  DLNA renderer gets none (it can follow no HTTPS). Nothing of it was ever
+  on disk.
+- **One host in the policy.** The CDN answers under two names; the page uses
+  `cdn-images.dzcdn.net` alone, and an older phantom's `e-cdns-images` URL is
+  rebuilt to it. Some covers answer with an `Expires` already past beside a
+  bare `public`: the browser revalidates them, nothing to do.
+- **The stored photos went once** (`artist_photo_live_v1`), the column with
+  them: a kept pick asks only its address, one `artist/{id}`.
+
 ### ListenBrainz replaces Last.fm track stats (2026-09-20)
 
 Per-track listening statistics used to be one Last.fm `track.getInfo` call

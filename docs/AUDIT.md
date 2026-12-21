@@ -298,8 +298,9 @@ and by design; the report should list them as matches, not discrepancies:
   timestamped root.
 - The **cover routes take no signature** (`/api/covers/*`: an `<img>`
   cannot sign one), so anyone on the LAN can make the node fetch an outside
-  cover: only a Cover Art Archive front, Deezer's catalog art or a YouTube
-  thumbnail, each by its exact URL shape (`ART_SOURCES` in
+  cover: only a Cover Art Archive front or a YouTube thumbnail (Deezer's
+  catalog art until 2026-12-21: the browser loads it from Deezer's CDN
+  since), each by its exact URL shape (`ART_SOURCES` in
   `backend/covers.py`, which the DLNA output's covers follow too), redirects
   only within Cover Art Archive and the Internet Archive, raster images up to
   2 MiB, at most 16 fetches at once from each source.

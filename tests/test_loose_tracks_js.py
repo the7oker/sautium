@@ -27,9 +27,17 @@ def _function(head: str) -> str:
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
+def _line(head: str) -> str:
+    start = SHELL.index(head)
+    return SHELL[start:SHELL.index("\n", start)]
+
+
 CODE = "\n".join([
-    SHELL[SHELL.index("  const CAA_FRONT = "):SHELL.index("\n", SHELL.index("  const CAA_FRONT = "))],
+    _line("  const CAA_FRONT = "),
+    _line("  const DEEZER_COVER = "),
+    _line("  const PHOTO_IMG = "),
     _function("artSrc"),
+    _function("photoSrc"),
     _function("coverUrl"),
     _function("albumCoverImg"),
     _function("renderAlbumTile"),
@@ -66,12 +74,12 @@ function fail(img) {
   vm.runInContext('(function () {' + img.getAttribute('onerror') + '})', ctx).call(img);
 }
 function chain(img) {
-  const seen = [img.getAttribute('src')];
+  const seen = [img.getAttribute('src')], referrer = img.getAttribute('referrerpolicy');
   for (let i = 0; i < 3 && img.style.display !== 'none'; i++) {
     fail(img);
     if (img.style.display !== 'none') seen.push(img.src);
   }
-  return { seen, hidden: img.style.display === 'none' };
+  return { seen, hidden: img.style.display === 'none', referrer };
 }
 const wrap = html => { const d = document.createElement('div'); d.innerHTML = html; return d; };
 
@@ -115,19 +123,22 @@ def drawn():
 
 
 def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
+    """The photo's request names no referrer: it ends at Deezer's CDN (B-328)."""
     for kind in ("mosaic", "tile", "row"):
         assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7"],
-                                        "hidden": True}, kind
+                                        "hidden": True, "referrer": "no-referrer"}, kind
 
 
 def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True}, kind
+        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True,
+                                       "referrer": "no-referrer"}, kind
 
 
 def test_any_other_album_wears_its_own_cover_as_before(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True}, kind
+        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True,
+                                          "referrer": None}, kind
 
 
 def test_one_gap_stands_wherever_the_albums_group_changes(drawn):

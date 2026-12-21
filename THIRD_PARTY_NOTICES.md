@@ -288,9 +288,11 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
 - **Cover Art Archive** — album art, fetched by the node and served to its
   clients from there.
 - **Deezer public API** — artist images, catalog lookup (barcode → album
-  tracklist → track), the album art of a matched release (fetched by the node,
-  as Cover Art Archive's is) and the 30 s preview clips the catalog publishes,
-  all without authentication.
+  tracklist → track), the album art of a matched release and the 30 s preview
+  clips the catalog publishes, all without authentication. The browser loads
+  an artist's image and a release's art from Deezer's CDN itself; the node
+  keeps only their address (since 2026-12-21: Deezer's terms forbid a local
+  copy).
 - **LRCLIB** — plain and synced lyrics, asked for a track as it is played or
   opened (for the whole library only at the owner's switch), under LRCLIB's
   API terms: an identifying User-Agent, its pace and its `Retry-After`.
