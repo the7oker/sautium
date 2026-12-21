@@ -281,7 +281,7 @@ goes to the track its identity names through the one settle
 files all leave it merges into the one they reach, its listens, analysis
 and bindings with it, and the moves wake both artists' canon. A name
 MusicBrainz registers whole stays whole, as in every reading, and since
-2026-12-21 (CANON-WITH-2, before the step ran on any node) so does a run
+2026-12-21 (CANON-WITH-2, before a release carried the step) so does a run
 of a compound's parts ("Flowers And Sea Creatures & Da" is the band
 "Flowers and Sea Creatures", never "Flowers"): the step asks those copies
 too, in any case. `IDENTITY_RULE` stays 2: `normalize` did not change.

@@ -362,7 +362,7 @@ that names a file's artist (it wakes that artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
 its names in a case other than lowercase, or whose `+` spelling MB registers
-whole; since 2026-12-21, CANON-WITH-2, before it ran on any node, also
+whole; since 2026-12-21, CANON-WITH-2, before a release carried it, also
 those with a run of parts MB registers whole).
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
