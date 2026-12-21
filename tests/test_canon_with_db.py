@@ -1078,13 +1078,52 @@ def test_an_mbid_goes_with_the_files_only_to_a_row_its_artist_is_named_by(node):
         assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers"))
         assert _bound(cur) == [("Flowers and Sea Creatures", BAND)]
 
-        # an alias names the artist as its name does
-        alias = str(artist_uuid("Flowers n Sea Creatures"))
-        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Flowers n Sea Creatures')", (alias,))
+        # an alias names the artist as its name does, where the row's name
+        # is no compound: a compound's alias is a collaboration MusicBrainz
+        # redirects onto a member, as the reading reads it
+        alias, duo = str(artist_uuid("Flowers n Sea Creatures")), str(artist_uuid("Flowers n Sea Creatures & Da"))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Flowers n Sea Creatures'), "
+                    "(%s, 'Flowers n Sea Creatures & Da')", (alias, duo))
+        cur.execute("INSERT INTO mb_artist_alias (id, artist, name, sort_name) "
+                    "SELECT %s, id, 'Flowers n Sea Creatures & Da', 'Flowers n Sea Creatures & Da' "
+                    "FROM mb_artist WHERE gid = %s", (next(mb_fakes._ids), BAND))
         with database.SessionLocal() as db:
             occurrence._hand_on_facts(db, {str(artist_uuid("Flowers and Sea Creatures")): {alias}})
+            occurrence._hand_on_facts(db, {alias: {duo}})
             db.commit()
         assert _bound(cur) == [("Flowers n Sea Creatures", BAND)]
+
+
+@pytest.mark.parametrize("fed", ("the dump", "slices"))
+def test_a_run_reads_one_way_on_a_node_with_the_dump_and_on_one_fed_by_slices(node, monkeypatch, fed):
+    """"Flowers & Sea Creatures with Da", the band MusicBrainz spells
+    "Flowers + Sea Creatures": a node with the dump reads its run by the
+    slice's rows, a node fed by slices by MusicBrainz's answers too (the
+    slice nominates, the answers decide: confirm.part_premise holds a run
+    to its name, as it was nominated) — both read the band. Red before: the
+    parts were cut at every separator ("Flowers"), and a node fed by slices
+    confirmed a part by its own spelling alone."""
+    import database
+    import mb_answers
+    from canon import occurrence
+    from desktop.p2p import mb_asks
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        gids = _flowers(cur, "Flowers + Sea Creatures")
+        if fed == "slices":
+            cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+            monkeypatch.setattr(mb_answers, "_wakers", {})
+            mb = FakeMusicBrainz().install(monkeypatch)
+            for name, gid in gids.items():
+                mb.artist(gid, name)
+        _scan_song("Flowers/Wake", "Flowers & Sea Creatures with Da", "Wake")
+        for _ in range(6):
+            with database.SessionLocal() as db:
+                occurrence.settle_copies(db, complete=True)
+                db.commit()
+            if not drain():
+                break
+        assert _track_of(cur, "Wake") == str(track_uuid("Wake", "Flowers + Sea Creatures"))
 
 
 def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
@@ -1092,11 +1131,14 @@ def test_a_slice_node_confirms_a_run_as_the_name_path_nominates_it(node):
     answers (confirm.part_premise): a run of parts is nominated by name, its
     joining word in any spelling, so its answer confirms it so — "Flowers &
     Sea Creatures" is the band MusicBrainz names "Flowers + Sea Creatures" —
-    and never by an alias of the run respelt, a credit's redirect onto a
-    member. Red before: the premise took the part's own spelling alone, and
+    and never by an alias, as the whole is never (a collaboration's alias is
+    a credit's redirect onto a member); a plain part by its name or an
+    alias, as before. Red before: the premise took the part's own spelling alone, and
     the run read one way on a dump node and another on a slice node."""
     from canon import confirm
     assert confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers + Sea Creatures", "aliases": []})
     assert not confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers", "aliases": [
         {"name": "Flowers and Sea Creatures"}]})
+    assert not confirm.part_premise("Flowers & Sea Creatures", {"name": "Flowers", "aliases": [
+        {"name": "Flowers & Sea Creatures"}]})
     assert confirm.part_premise("Da", {"name": "Dee", "aliases": [{"name": "da"}]})

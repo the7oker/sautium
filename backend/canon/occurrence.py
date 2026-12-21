@@ -1282,16 +1282,24 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
     the reading names the files MusicBrainz's way) go with them to that row,
     where it holds none of its own. Never between rows of different files.
     A binding names an artist, so an MBID goes only to a row MusicBrainz
-    names that artist by: its name (the binding's own, the catalogue's or
-    MusicBrainz's answer's) or an alias, as the row is keyed (artist_uuid).
-    The head of a compound the reading cut otherwise, or the artist the
-    files were re-tagged as, is someone else; that row's own pass binds it
-    by its own evidence (CANON-WITH-2, 2026-12-21: the MBID of the band
-    "Flowers and Sea Creatures" went on to the row "Flowers")."""
+    names that artist by, as the row is keyed (artist_uuid): its name (the
+    binding's own, the catalogue's or MusicBrainz's answer's), or an alias
+    where the row's name is no compound — as the reading reads one (a
+    collaboration's "X and Y" is an alias MusicBrainz redirects onto a
+    member). The head of a compound the reading cut otherwise, or the artist
+    the files were re-tagged as, is someone else: the MBID stays on the row
+    the canon bound, and the new row's own pass binds it by its own evidence
+    (CANON-WITH-2, 2026-12-21: the MBID of the band "Flowers and Sea
+    Creatures" went on to the row "Flowers")."""
     from canon.content import _VA_GID, _VA_NAME
+    from canon.match import _PHANTOM_SEP
     to = {old: next(iter(new)) for old, new in left.items() if len(new) == 1 and old not in new}
     if not to:
         return
+    compound = {r.id for r in db.execute(text("SELECT id::text AS id, name FROM artists "
+                                              "WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                                         {"ids": sorted(set(to.values()))})
+                if re.search(_PHANTOM_SEP, r.name, re.IGNORECASE)}
     named: Dict[str, list] = defaultdict(list)
     # Various Artists is named as the reading names it, whatever a slice says
     for r in db.execute(text("""
@@ -1299,14 +1307,16 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
                    ARRAY(SELECT am.name WHERE am.name IS NOT NULL
                          UNION SELECT CAST(:va_name AS text) WHERE am.mbid = CAST(:va AS uuid)
                          UNION SELECT m.name FROM mb_artist m WHERE m.gid = am.mbid
-                         UNION SELECT al.name FROM mb_artist m JOIN mb_artist_alias al ON al.artist = m.id
-                                WHERE m.gid = am.mbid
-                         UNION SELECT w.name FROM mbws_artists w WHERE w.mbid = am.mbid
-                         UNION SELECT wa.name FROM mbws_artist_aliases wa WHERE wa.artist = am.mbid) AS names
+                         UNION SELECT w.name FROM mbws_artists w WHERE w.mbid = am.mbid) AS names,
+                   ARRAY(SELECT al.name FROM mb_artist m JOIN mb_artist_alias al ON al.artist = m.id
+                          WHERE m.gid = am.mbid
+                         UNION SELECT wa.name FROM mbws_artist_aliases wa WHERE wa.artist = am.mbid) AS aliases
               FROM artist_mbids am
              WHERE am.artist_id = ANY(CAST(:olds AS uuid[]))"""),
                         {"olds": list(to), "va": _VA_GID, "va_name": _VA_NAME}):
-        if any(str(artist_uuid(n)) == to[r.old] for n in r.names):
+        new = to[r.old]
+        names = r.names if new in compound else r.names + r.aliases
+        if any(str(artist_uuid(n)) == new for n in names):
             named[r.old].append(r.mbid)
     for old, new in to.items():
         if not named[old]:

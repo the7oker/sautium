@@ -343,9 +343,10 @@ print channels read MusicBrainz's answers; an answer not here yet leaves
 the tag's spelling and is asked for the artist the file is on, whose pass
 its arrival wakes. An artist row every file left for one row hands its
 MBIDs to that row — since 2026-12-21 (CANON-WITH-2) only those whose
-artist MB names by that row's name or an alias: a binding names an
-artist, and the files may have gone to someone else (a compound's head,
-a re-tag).
+artist MB names by that row's name, or an alias where that name is no
+compound: a binding names an artist, and the files may have gone to
+someone else (a compound's head, a re-tag); such a binding stays on the
+row the canon bound.
 **The reading is the one writer of a file's track**: the canon's rename
 (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
 artist row a file's identity names where it is (`identity.names_a_file`)

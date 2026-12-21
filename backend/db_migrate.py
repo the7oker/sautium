@@ -1865,13 +1865,14 @@ def _replay_compound_case(conn) -> dict:
     reading keeps a name MusicBrainz registers whole), a moved file waking
     its artists' canon. Idempotent: a copy whose files are where their
     identity says moves nothing."""
-    from canon.content import _COLLAB_SEP, compound_parts
+    from canon.content import _COLLAB_SEP, compound_parts, compound_runs
+    from canon.match import registered_whole
     from canon.occurrence import settle_copies
     from database import get_db_context
     from desktop.p2p.mb_slice_queries import joiner_spellings
 
-    def cut_otherwise(name: str) -> bool:
-        parts = compound_parts(name)
+    def cut_otherwise(name: str, registered: dict) -> bool:
+        parts = compound_parts(name, registered)
         return (any(whole for _p, whole in parts)
                 or [p for p, _w in parts] != [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()])
 
@@ -1880,11 +1881,12 @@ def _replay_compound_case(conn) -> dict:
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_TAG_ARTISTS_SQL.format(t=t))
             tags |= {r[0] for r in cur.fetchall()}
+        registered = registered_whole(set().union(*map(compound_runs, tags)))
         plus = {n: {v.lower() for v in joiner_spellings(n)
                     if (" + " in v) != (" + " in " ".join(n.split()))} for n in tags}
         cur.execute(_MB_NAMED_SQL, (sorted(set().union(*plus.values())),))
         named = {r[0] for r in cur.fetchall()}
-        names = sorted(n for n in tags if plus[n] & named or cut_otherwise(n))
+        names = sorted(n for n in tags if plus[n] & named or cut_otherwise(n, registered))
         variants = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_COPIES_OF_SQL.format(t=t), (names,))

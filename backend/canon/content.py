@@ -2837,18 +2837,11 @@ _COLLAB_SEP = r' & | and | with | / |,|;'
 _COLLAB_RE = re.compile(_COLLAB_SEP, re.IGNORECASE)
 
 
-def compound_parts(name: str) -> list:
-    """A compound name's parts [(part, gids)]: cut at its separators
-    (_COLLAB_RE), where a run of two or more parts that MusicBrainz
-    registers whole is one part, with the MBIDs it is registered under —
-    compared as the whole is (match.registered_whole: by name, its joining
-    word spelt "&", "and" or "+" in any case) — and any other part's gids
-    None. From the head, the longest such run; the whole name is never one,
-    for a whole is its callers' own rule (match_whole_gids, asked first).
-    "Flowers And Sea Creatures & Da" is the band "Flowers and Sea Creatures"
-    and "Da", never "Flowers", though "Flowers", "Sea Creatures" and "Da" are
-    artists too (CANON-WITH-2, 2026-12-21: the parts were cut at every
-    separator at once, the lowercase ones before 2026-12-20 too)."""
+def _cut(name: str) -> tuple:
+    """A compound's parts as (start, end) spans of `name`, cut at its
+    separators (_COLLAB_RE) and stripped, and every run of two or more of
+    them short of the whole that crosses no `;` (a classical performer list's
+    own separator, which no band name carries) → its text."""
     bounds = [0] + [x for m in _COLLAB_RE.finditer(name) for x in m.span()] + [len(name)]
     spans = []
     for a, b in zip(bounds[::2], bounds[1::2]):
@@ -2859,15 +2852,39 @@ def compound_parts(name: str) -> list:
     n = len(spans)
     runs = {(i, j): name[spans[i][0]:spans[j - 1][1]]
             for i in range(n) for j in range(i + 2, n + 1) if j - i < n}
-    whole = registered_whole(set(runs.values())) if runs else {}
+    return spans, {k: v for k, v in runs.items() if ";" not in v}
+
+
+def compound_runs(name: str) -> set:
+    """The runs of `name`'s parts compound_parts asks MusicBrainz of."""
+    return set(_cut(name)[1].values())
+
+
+def compound_parts(name: str, registered: dict = None) -> list:
+    """A compound name's parts [(part, gids)]: cut at its separators
+    (_COLLAB_RE), where a run of two or more parts that MusicBrainz
+    registers whole is one part, with the MBIDs it is registered under —
+    compared as the whole is (match.registered_whole: by name, its joining
+    word spelt "&", "and" or "+" in any case, never an alias) — and any other
+    part's gids None. From the head, the longest such run; the whole name is
+    never one, for a whole is its callers' own rule (match_whole_gids, asked
+    first). "Flowers And Sea Creatures & Da" is the band "Flowers and Sea
+    Creatures" and "Da", never "Flowers", though "Flowers", "Sea Creatures"
+    and "Da" are artists too (CANON-WITH-2, 2026-12-21: the parts were cut at
+    every separator at once, the lowercase ones before 2026-12-20 too).
+    `registered`: registered_whole's answer for these runs among others'
+    (a caller cutting many names asks once), else asked here."""
+    spans, runs = _cut(name)
+    if registered is None:
+        registered = registered_whole(set(runs.values())) if runs else {}
     parts, i = [], 0
-    while i < n:
-        j = next((j for j in range(n, i + 1, -1) if runs.get((i, j)) in whole), None)
+    while i < len(spans):
+        j = next((j for j in range(len(spans), i + 1, -1) if runs.get((i, j)) in registered), None)
         if j is None:
             parts.append((name[spans[i][0]:spans[i][1]], None))
             i += 1
         else:
-            parts.append((runs[(i, j)], whole[runs[(i, j)]]))
+            parts.append((runs[(i, j)], registered[runs[(i, j)]]))
             i = j
     return parts
 
