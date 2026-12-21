@@ -4553,8 +4553,9 @@ merged between devices.
   巫娜 and 陈悦 both to "" — two namesakes of one name, and 陈悦, with more
   followers, wore her row's photo. A key that compares names across
   catalogs keeps the letters and digits of every script
-  (`streaming.base.norm_key`, the one such key), and a name it leaves
-  empty ("!!!") compares by its own text, never as "". The album match
+  (`streaming.base.norm_key`, the one such key; a name word by word, as
+  "R.E.M." is not "Rem"), and a name it leaves empty ("!!!") compares by
+  its own text, never as "". The album match
   key (`discography.release_match_key`), the genre/tag `name_key` columns,
   `hqp_library.label` and `gear_registry._name_keys` still keep a-z0-9
   alone (PHOTO-SCRIPT-1's audit); the transliterating keys (`transliterate`,

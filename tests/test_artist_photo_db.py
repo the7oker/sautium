@@ -778,7 +778,8 @@ def test_names_compare_by_a_key_that_keeps_every_script():
     key = deezer_photos._name_key
     assert key("巫娜") == key("巫娜") and key("巫娜") != key("陈悦")
     assert key("Океан Ельзи") == key("океан ельзи") == key("ОКЕАН  ЕЛЬЗИ")
-    assert key("Björk") == key("Bjork") == key("BJÖRK")
+    assert key("Björk") == key("Bjork") == key("BJÖRK") == key("Bjo\u0308rk")
+    assert key("R.E.M.") != key("Rem") and key("M.I.A.") != key("Mia") and key("R.E.M.") == key("R. E. M.")
     assert key("!!!") == key("!!!") and key("!!!") != key("†††") and key("!!!") != key("陈悦")
     match = deezer_photos._titles_match
     assert match("琴心", "琴心") and not match("琴心", "故乡")
@@ -798,20 +799,31 @@ def test_wu_na_is_her_own_namesake_and_chen_yue_is_none_of_hers(deezer):
     assert deezer.calls() == [f"artist/{WU_NA}/albums"]
 
 
-def test_a_search_with_no_namesake_wears_only_what_his_albums_choose(deezer):
+def test_a_search_with_no_namesake_wears_only_what_his_owned_or_heard_albums_choose(deezer):
     """Deezer without her: four strangers. With no album to weigh, no one —
     and nothing read; with her albums, the first three in the search's order
-    are weighed, and none holds one: no one. Where Deezer spells her in
-    pinyin, the catalogue holding her album chooses that page, bound as
-    such; so it does for a spelling of ours Deezer does not share."""
+    are weighed, and none holds one: no one. Jia Peng Fang's catalogue holds
+    one generic title her phantom tracklists name: the phantom layer alone
+    never chooses a stranger — no one, nothing read; the same title on an
+    album she owns or heard chooses him. Where Deezer spells her in pinyin,
+    the catalogue holding her album chooses that page, bound as such; so it
+    does for a spelling of ours Deezer does not share. A row of namesakes
+    wears no stranger: none, nothing read."""
     found = _wu_na_on(deezer, absent=True)
     assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) is None
     assert deezer.calls() == []
     assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) is None
     assert deezer.calls() == [f"artist/{i}/albums" for i, _, _ in WU_NA_SEARCH[1:4]]
+    deezer.albums[63298] = [{"title": "Meditation"}]
+    assert deezer_photos._pick(found, "巫娜", [[], [], ["Meditation"]], weigh_lone=False) is None
+    assert deezer.calls() == []
+    assert deezer_photos._pick(found, "巫娜", [[], ["Meditation"], []], weigh_lone=False) == (found[0], True)
+    deezer.calls()
+
     deezer.add(555, "Wu Na", 40, albums=("琴心",))
     found = [dict(deezer.artists[i]) for i in (63298, 555, CHEN_YUE)]
-    assert deezer_photos._pick(found, "巫娜", [[], [], ["琴心"]], weigh_lone=False) == (found[1], True)
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) == (found[1], True)
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True) is None
     deezer.calls()
 
     deezer.add(77, "Simon & Garfunkel", 900_000, albums=("Bridge Over Troubled Water",))
@@ -934,3 +946,34 @@ def test_the_step_lets_go_of_the_faces_the_old_key_chose_and_of_nothing_else(nod
     assert node.deezer.calls() == ["search:巫娜"]
     assert _photo(node, rows["巫娜"]) == artist_photo.SENTINEL
     assert _pick(node, rows["巫娜"])[1::3] == (None, False)
+
+
+def test_a_spelling_deezer_does_not_share_is_bound_by_the_album_he_owns(node):
+    """Through the pick: our "Simon and Garfunkel" is no namesake of Deezer's
+    "Simon & Garfunkel", whose catalogue holds the album on his shelf — its
+    face, bound to the row by the overlap; Paul Simon, first in the search,
+    holds none."""
+    lib = Library(node, "Simon and Garfunkel")
+    lib.album("Bridge Over Troubled Water", [("The Boxer", 308)])
+    d = node.deezer
+    d.add(78, "Paul Simon", 600_000, albums=("Graceland",))
+    d.add(77, "Simon & Garfunkel", 900_000, albums=("Bridge Over Troubled Water",))
+    d.search["Simon and Garfunkel"] = [78, 77]
+    assert _view(lib.id).status_code == 200
+    assert node.deezer.calls() == ["search:Simon and Garfunkel", "artist/78/albums", "artist/77/albums",
+                                   d.artists[77]["picture_xl"]]
+    assert _bindings(node) == [("row", 77, "catalogue_overlap")]
+    assert _pick(node, lib.id)[:2] == (None, 77)
+
+
+def test_on_a_row_of_namesakes_a_stranger_his_album_names_is_not_worn(node):
+    """Deezer has no "Era" at all, and the stranger it answers holds the
+    album he owns: on a row of namesakes no stranger is worn — the initials,
+    nothing bound, no catalogue read."""
+    lib = _era(node, ERA_JP, ERA_FR)
+    node.deezer.add(5100, "Erasure", 800_000, albums=("Kasumi",))
+    node.deezer.search["Era"] = [5100]
+    node.deezer.calls()
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []

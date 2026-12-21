@@ -22,7 +22,8 @@ Which picture an artist row wears is decided in three steps:
    followers choose the search's namesake — worn on a row of one MBID, never
    bound; on a row of several, decided or not, no one (B-507): the row shows
    initials rather than, likely, another namesake's face. A search that
-   finds no namesake wears only what the albums choose (B-543).
+   finds no namesake wears only what the albums he owns or heard choose,
+   and on a row of several MBIDs no one (B-543).
 3. **The picture** (`plan`, then `pick` — the database's reads, then
    Deezer's): that artist's, replacing the photo the row wore; where the
    provider has none, the photo stays — a photo is replaced, never removed —
@@ -410,7 +411,8 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
         if searched:
             # Where no album matches, the name alone or his followers choose
             # among namesakes: worn on a row of one MBID, never bound (with
-            # no namesake found, no one: B-543). On a row of namesakes
+            # no namesake found, only his owned or heard albums: B-543). On a
+            # row of namesakes
             # only evidence chooses (B-507: Era, the Japanese band, would wear
             # eRa's face) — with none to weigh nothing is searched, and a lone
             # namesake is weighed too

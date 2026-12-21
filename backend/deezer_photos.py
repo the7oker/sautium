@@ -33,15 +33,17 @@ it would trade a wrong namesake for an outright wrong artist.)
 
 Names and titles compare by the one key for names across catalogs
 (streaming.base.norm_key: case and accents folded, the letters and digits of
-every script kept), and a name that key leaves empty ("!!!") by its own text
-(B-543, 2026-12-21). The key that kept a-z0-9 alone read every CJK, Cyrillic
+every script kept) — a name word by word, so "R.E.M." is no "Rem" — and a
+name that key leaves empty ("!!!") by its own text (B-543, 2026-12-21). The key that kept a-z0-9 alone read every CJK, Cyrillic
 or Greek name as the empty string: 巫娜 and 陈悦, whom Deezer's search for
 巫娜 also answers, were namesakes, and 陈悦 won on followers. A search that
 finds no namesake at all — the artist Deezer does not have, or our spelling
 is not Deezer's ("Simon and Garfunkel") — is answered only by a candidate
-whose catalogue holds his albums, bound as such; with no album to weigh or
-none matching, by no one: a stranger's face is worse than a namesake's, and a
-namesake's worse than none (the owner's "Initials, no photo", B-507).
+whose catalogue holds an album he owns or heard (the phantom layer's alone
+never chooses a stranger), bound as such, and never on a row of namesakes;
+with none matching, by no one: a stranger's face is worse than a
+namesake's, and a namesake's worse than none (the owner's "Initials, no
+photo", B-507).
 
 The evidence comes in tiers (B-484): the albums he OWNS decide first, those
 he completed a listen of next, and the phantom layer's tracklists only break
@@ -59,6 +61,7 @@ page and an artist with no MBID (backend/artist_photo.py decides which).
 
 import logging
 import re
+import unicodedata
 from typing import Optional, Sequence, Tuple
 
 import httpx
@@ -97,12 +100,18 @@ _NO_DATA = 800
 _SILHOUETTE = re.compile(r"/images/artist/(?:d41d8cd98f00b204e9800998ecf8427e)?/")
 
 
+# What parts a name into words: anything not a letter or a digit of any script
+_WORD_BREAK = re.compile(r"\W+|_")
+
+
 def _name_key(name: str) -> str:
-    """A name as namesakes are compared: its key (norm_key), or — where that
-    is empty, a name of marks alone ("!!!", "†††") — its own text, case
-    folded and its whitespace collapsed. Never empty for a name: "" would be
-    a namesake of every other such name."""
-    return norm_key(name) or " ".join((name or "").casefold().split())
+    """A name as namesakes are compared: each of its words by norm_key, its
+    word boundaries kept ("R.E.M." is no namesake of "Rem", nor "M.I.A." of
+    "Mia"); where that is empty, a name of marks alone ("!!!", "†††"), its
+    own text, case folded and its whitespace collapsed. Never empty for a
+    name: "" would be a namesake of every other such name."""
+    words = (norm_key(w) for w in _WORD_BREAK.split(unicodedata.normalize("NFC", name or "")))
+    return " ".join(w for w in words if w) or " ".join((name or "").casefold().split())
 
 
 def _base(title: str) -> str:
@@ -191,19 +200,28 @@ def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
     most listened, then the rest — the most-followed exact namesake
     otherwise; and whether the albums chose him. A lone exact namesake is
     weighed only when `weigh_lone`: otherwise the name alone chooses him.
-    With no exact namesake only the albums choose, among the first the
-    search answered, in its order: None where no album matches or there is
-    none to weigh."""
+    With no exact namesake only the albums he owns or heard choose, among
+    the first the search answered, in its order — never the phantom layer's
+    alone, and never for a caller that weighs a lone namesake (a row of
+    namesakes, where a stranger is two steps from right): None where none
+    matches or there is none to weigh."""
     key = _name_key(name)
     exact = [a for a in candidates if _name_key(a.get("name", "")) == key]
     if len(exact) == 1 and not weigh_lone:
         return exact[0], False
+    if exact:
+        weighed, evidence = sorted(exact, key=lambda a: a.get("nb_fan") or 0, reverse=True), tiers
+    elif weigh_lone:
+        logger.info("deezer search for %r: no namesake among %d, and a row of namesakes "
+                    "wears no stranger — none", name, len(candidates))
+        return None
+    else:
+        weighed, evidence = candidates, list(tiers[:2])
 
-    weighed = sorted(exact, key=lambda a: a.get("nb_fan") or 0, reverse=True) or candidates
-    if any(tiers):
+    if any(evidence):
         best, best_overlap = None, ()
         for cand in weighed[:_DISAMBIGUATE_MAX]:
-            overlap = _catalogue_overlap(cand["id"], tiers)
+            overlap = _catalogue_overlap(cand["id"], evidence)
             # Lexicographic: a tier decides only where the tiers above it tie
             if any(overlap) and overlap > best_overlap:
                 best, best_overlap = cand, overlap
@@ -211,11 +229,11 @@ def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
             logger.info("deezer search for %r: %d exact namesake(s) of %d — picked id=%s, "
                         "albums matching its catalogue (owned, listened, other) %s of %s",
                         name, len(exact), len(candidates), best["id"], best_overlap,
-                        tuple(len(t) for t in tiers))
+                        tuple(len(t) for t in evidence))
             return best, True
     if not exact:
-        logger.info("deezer search for %r: no namesake among %d, and no album of his "
-                    "in the catalogue of any — none", name, len(candidates))
+        logger.info("deezer search for %r: no namesake among %d, and no album he owns "
+                    "or heard chose one — none", name, len(candidates))
         return None
     logger.info("deezer namesakes for %r: %d exact — no catalogue evidence, "
                 "picked id=%s on %s followers", name, len(exact),
