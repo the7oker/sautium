@@ -54,11 +54,13 @@ def _function(head: str) -> str:
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
+ANALYSE = re.search(r'<button class="btn btn-secondary" data-action="enrich"[^>]*>Analyse library</button>', SHELL).group(0)
+
 DRIVER = r"""
 'use strict';
 const vm = require('node:vm');
 const { Window } = require(process.argv[process.argv.length - 1]);
-const { code } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const { code, analyse } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 
 const GB = 1024 ** 3;
 const stage = (phase, more = {}) => ({ phase, tier: 'full', download_bytes: 8 * GB, ...more });
@@ -68,6 +70,8 @@ const HW = {
              models_stage: stage('downloading', { done: 1 * GB, total: 3 * GB }) },
   begun: { nano: true, models: 'absent', models_switch: true, models_coming: true,
            restart_required: false, detected: { ml_available: false }, models_stage: { phase: 'idle', tier: null } },
+  taking: { nano: true, models: 'off', models_switch: true, models_coming: true, restart_required: true,
+            detected: { ml_available: false }, models_stage: stage('idle') },
   nextStart: { nano: true, models: 'absent', models_switch: true, models_coming: true,
                restart_required: true, detected: { ml_available: false },
                models_stage: stage('done', { attached: false }) },
@@ -85,7 +89,7 @@ function page(first) {
   const win = new Window({ innerWidth: 360, innerHeight: 800 });
   const document = win.document;
   document.body.innerHTML = '<nav class="bottom-nav"><button class="nav-tab" data-route="more"></button></nav><div id="app"></div>';
-  const node = { state: first, databases: { offered: true, obstacle: null }, asked: 0, late: null };
+  const node = { state: first, databases: { offered: true, obstacle: null }, asked: 0, late: null, down: false };
   const navigated = [], toasts = [];
   const ctx = {
     window: win, document, console, setTimeout, clearTimeout, URLSearchParams,
@@ -108,6 +112,7 @@ function page(first) {
         node.asked++;
         const answer = JSON.parse(JSON.stringify(HW[node.state]));
         if (node.late) await node.late;
+        if (node.down) return { ok: false, status: 503, json: async () => ({}) };
         return { ok: true, json: async () => answer };
       }
       if (url === '/api/settings/databases') return { ok: true, json: async () => node.databases };
@@ -205,6 +210,52 @@ const chip = (p, v) => p.document.querySelector(`#discoveryScopeRow .f-chip[data
     p.hear('models_stage', HW.failed.models_stage); await settled();
     out.scopes.failed = chips(p);
   }
+  // -- it fails, the node starts again under the open page, and fails again before another phase's word
+  {
+    const p = page('running');
+    await p.discovery(p.root); await settled();
+    const again = out.scopes.again = [];
+    for (let run = 0; run < 2; run++) {
+      p.node.state = 'begun';
+      p.hear('stream', { id: 'c' + run }); await settled(); again.push(chips(p).sound);
+      p.node.state = 'failed';
+      p.hear('models_stage', HW.failed.models_stage); await settled(); again.push(chips(p).sound);
+    }
+  }
+  // -- the switch turned on over a stack the process holds: taken now, not at the next start
+  {
+    const p = page('taking');
+    await p.discovery(p.root); await settled();
+    chip(p, 'bio').click();
+    out.scopes['says taking'] = p.toasts[0].text;
+  }
+  // -- Library's Analyse, as its screen writes it: the tap waits, the landing gives it back
+  {
+    const p = page('running');
+    p.root.innerHTML = analyse;
+    const button = p.document.querySelector('[data-action="enrich"]'), ran = [];
+    button.addEventListener('click', () => ran.push(1));
+    await p.ask(); await settled();
+    const look = () => [button.hidden, button.classList.contains('is-pending'), button.getAttribute('aria-disabled')];
+    out.analyse = { running: look() };
+    button.click();
+    out.analyse.tap = [ran.length, p.toasts.length];
+    p.node.state = 'landed';
+    p.hear('models_stage', stage('done', { attached: true })); await settled();
+    out.analyse.landed = look();
+    button.click();
+    out.analyse.ran = [ran.length, p.toasts.filter(t => t.kind === 'info').length];
+  }
+  // -- the first ask of all fails: the connection's asks again
+  {
+    const p = page('running');
+    p.node.down = true;
+    await p.discovery(p.root); await settled();
+    const s = [chips(p).sound];
+    p.node.down = false;
+    p.hear('stream', { id: 'c1' }); await settled(); s.push(chips(p).sound);
+    out.scopes.down = s;
+  }
   for (const state of ['nano', 'landed', 'begun', 'nextStart']) {
     const p = page(state);
     await p.discovery(p.root); await settled();
@@ -255,7 +306,7 @@ def run():
         "  const _freshSeq = new Map();", _function("claimFresh"),
         _function("_fetchDumps"),
         _between("  // Why this machine is not offered the databases", "  async function renderDatabases(root)"),
-        _between("  // The profile will be another once the stack", '  // The "AI models" row: the owner'),
+        _between("  // The stack on its way in is taken by this run once it lands", '  // The "AI models" row: the owner'),
         _object("moreDrawer"),
         _between("  const SVG_SEARCH = ", "  // Placeholder + badge follow the search scope"),
         "  let _discoveryScreen = null;",
@@ -264,7 +315,7 @@ def run():
         _function("wireDiscoveryFilters"),
     ])
     result = subprocess.run([NODE, "-e", DRIVER, str(REPO_ROOT / "tests" / "dom_page.js")],
-                            input=json.dumps({"code": code}), capture_output=True, text=True, timeout=60)
+                            input=json.dumps({"code": code, "analyse": ANALYSE}), capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
@@ -316,6 +367,7 @@ def test_a_tap_on_a_pending_scope_says_why_and_picks_nothing(run):
     assert s["bytes"]["first"] == s["bytes"]["next"] == 1
     assert s["says begun"] == "Installing."
     assert s["says nextStart"] == "On from the next start of Sautium."
+    assert s["says taking"] == "Installing."
 
 
 def test_a_landing_turns_the_scopes_ordinary_where_they_stand_and_a_failure_ends_the_look(run):
@@ -325,6 +377,20 @@ def test_a_landing_turns_the_scopes_ordinary_where_they_stand_and_a_failure_ends
                            # the landing's own news takes the place of a "why" still on screen; the pick says nothing
                            "toasts": [["info", "models.stage"], ["info", "models.stage"], ["success", "models.stage"]]}
     assert s["failed"] == s["opened nano"]
+
+
+def test_a_failure_after_a_restart_ends_the_look_as_the_first_did(run):
+    """The page outlives the node's runs: the second run's failure is the same
+    word as the last one heard, and is news all the same."""
+    assert run["scopes"]["again"] == [PENDING, "hidden"] * 2
+    # and a page whose first ask failed learns what the node is at its connection
+    assert run["scopes"]["down"] == [ORDINARY, PENDING]
+
+
+def test_librarys_analyse_waits_and_works_where_it_stands(run):
+    a = run["analyse"]
+    assert a["running"] == [False, True, "true"] and a["tap"] == [0, 1]
+    assert a["landed"] == [False, False, None] and a["ran"] == [1, 1]
 
 
 def test_the_musicbrainz_probe_wears_the_same_look(run):

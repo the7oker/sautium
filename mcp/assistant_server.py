@@ -757,7 +757,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                 "status": "no_dump",
                 "dump_running": False,
                 **{k: disk.get(k) for k in
-                   ("download_gb", "required_gb", "free_gb", "can_fit", "obstacle")},
+                   ("download_gb", "required_gb", "free_gb", "kept_gb", "can_fit", "obstacle")},
             })
         artists = data.get("artists") or []
         remote = bool(data.get("remote"))
@@ -848,7 +848,8 @@ def mb_dump_status() -> str:
     """MusicBrainz dump state: loaded/version, live download+load progress
     (phase, pct), and — only while NO operation is running — the disk budget
     (download_gb/required_gb/free_gb/can_fit) for offering mb_dump_download,
-    with `obstacle`: what makes this machine too small for it (its memory, a
+    with `kept_gb`: what the AI models being installed still write, already
+    taken off free_gb; and `obstacle`: what makes this machine too small for it (its memory, a
     memory card under its database), null where nothing does.
     Use for "how is the download going?" follow-ups. Duration discipline:
     the database-load phase after the download takes tens of minutes; NEVER
@@ -910,7 +911,7 @@ def lb_dump_status() -> str:
     """ListenBrainz listening-statistics dump state: loaded/version, live
     download+load progress (phase, pct), and — only while NO operation is
     running — the disk budget (download_gb/required_gb/free_gb/can_fit, and
-    `obstacle` as in mb_dump_status) for offering lb_dump_download. Separate from the MusicBrainz dump: a node
+    `kept_gb` and `obstacle` as in mb_dump_status) for offering lb_dump_download. Separate from the MusicBrainz dump: a node
     without it still gets per-artist statistics from the network, so its
     absence is never a reason to offer the download unprompted. Duration
     discipline: the aggregation after the download takes tens of minutes;

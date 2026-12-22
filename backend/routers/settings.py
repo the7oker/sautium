@@ -1562,6 +1562,9 @@ async def _library_state() -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"Library stats query failed: {e}")
         stats = {}
+    # Asked before the flags: an attach between the two says both, never neither
+    import ml_stack
+    models_coming = await asyncio.to_thread(ml_stack.coming)
     stats = {**stats, **analysis_flags()}
 
     scan = {
@@ -1603,9 +1606,7 @@ async def _library_state() -> Dict[str, Any]:
         FROM album_variants av WHERE av.absent_since IS NOT NULL""")
 
     import library_root
-    import ml_stack
     from playback import substitute
-    models_coming = await asyncio.to_thread(ml_stack.coming)
     return {
         # The library's folders (library_root.given), each with its state
         # and what it holds (_folders_state); `elsewhere` — the copies under
@@ -1648,7 +1649,7 @@ async def _library_state() -> Dict[str, Any]:
         "lastfm_total":       stats.get("library_artists", 0),
         "analysis_available": bool(stats.get("analysis_available")),
         "local_analysis":     bool(stats.get("local_analysis")),
-        # ...not yet, and it will: the model stack is on its way in
+        # ...or not yet, and it will: the model stack is on its way in
         "models_coming":      models_coming,
         # Enrichment's "Re-analyze synced audio", where sharing brings
         # analysis in and this machine makes its own (MORE-IA-2 F13)
@@ -2003,10 +2004,11 @@ def _sync_state() -> Dict[str, Any]:
 
 
 def _stays_nano() -> bool:
-    """A Nano node, and not one only until its model stack lands."""
+    """A Nano node, and not one only until its model stack lands (coming()
+    asked first: an attach between the two answers for a node that has them)."""
     import hardware_profile
     import ml_stack
-    return hardware_profile.resolve().nano and not ml_stack.coming()
+    return not ml_stack.coming() and hardware_profile.resolve().nano
 
 
 def _support_state() -> Dict[str, Any]:
@@ -4005,6 +4007,9 @@ def _hardware_state() -> Dict[str, Any]:
     site-packages, ml_stack.foreign), until the start that takes it."""
     import hardware_profile
     import ml_stack
+    # Before the profile: an attach between the two would otherwise answer "no
+    # models here, and none to come"
+    coming = ml_stack.coming()
     profile = hardware_profile.resolve()
     state = profile.describe()
     wanted = hardware_profile.models_switch()
@@ -4012,7 +4017,7 @@ def _hardware_state() -> Dict[str, Any]:
     state["models_switch"] = wanted
     # The models are not here and on their way: what needs them is shown in
     # its place, unavailable for now
-    state["models_coming"] = ml_stack.coming()
+    state["models_coming"] = coming
     state["restart_required"] = (profile.models != "absent" and wanted != profile.ml_available) or bool(
         wanted and stage and profile.models == "absent" and stage["phase"] == "done"
         and stage.get("attached") is False)

@@ -573,6 +573,13 @@ def _laid(st: dict, name: str) -> set:
     return set(st.get("laid", ())) if st.get("building") == name else set()
 
 
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def _rest_bytes(entries: list, wheels: Path, laid: set) -> int:
     """What the stage has still to write: each wheel not laid in yet as it
     unpacks, with what its download lacks (a `.part` holds the rest), and the
@@ -581,23 +588,25 @@ def _rest_bytes(entries: list, wheels: Path, laid: set) -> int:
     for e in entries:
         if e.filename in laid:
             continue
-        rest += e.unpacked + e.size
-        for held in (wheels / e.filename, wheels / f"{e.filename}.part"):
-            if held.exists():
-                rest -= min(held.stat().st_size, e.size)
-                break
+        # The `.part` first: a fetch that ends between the two reads renames
+        # it to the wheel, never the other way
+        held = _size(wheels / f"{e.filename}.part") or _size(wheels / e.filename)
+        rest += e.unpacked + e.size - min(held, e.size)
     return rest + (0 if _has_stack() else _prewarm_bytes())
 
 
 def to_write() -> int:
     """What this stage has still to write on the disk, for whoever else would
-    fill it (dump_common.free_gb): the first minutes of a launcher start its
-    database's download beside it. 0 once the stage ended or failed, and where
-    none is owed. A machine that does not answer (nvidia-smi) fails the
+    fill it (dump_common.disk_room): the first minutes of a launcher start its
+    database's download beside it. Once the stack is attached, the models its
+    pre-warm still fetches; 0 once those are in, once the stage failed, and
+    where none is owed. A machine that does not answer (nvidia-smi) fails the
     stage's own start the same way: nothing will be written."""
     with _lock:
-        if _state.get("phase") == "done":
-            return 0
+        done = _state.get("phase") == "done"
+    if done:
+        prewarm = _prewarm_thread
+        return _prewarm_bytes() if prewarm is not None and prewarm.is_alive() else 0
     if not coming():
         return 0
     from desktop.python_env import ml_dir

@@ -22190,7 +22190,7 @@
 
   function modelsComingLine() {
     return hwModelsStageLine(_hardware.models_stage)
-      || (_hardware.restart_required ? 'On from the next start of Sautium.' : 'Installing.');
+      || (hwInstalling(_hardware) ? 'Installing.' : 'On from the next start of Sautium.');
   }
 
   // Heard before the control's own handler, which waits for the models too
@@ -22206,7 +22206,7 @@
   // place, and at a new phase the node's answer whole — what the models'
   // coming or failing changes is the node's to say. A connection made anew
   // may have missed one, or be to a node started again.
-  let _stagePhase = null;
+  let _stagePhase = null;                 // the last phase heard on this connection
   libraryWake.onEvent('models_stage', said => {
     if (!said) return;
     if (_hardware) _hardware = { ..._hardware, models_stage: said };
@@ -22214,7 +22214,10 @@
     _stagePhase = said.phase;
     nodeHardware(true);
   });
-  libraryWake.onEvent('stream', () => { if (_hardware) nodeHardware(true); });
+  libraryWake.onEvent('stream', () => {
+    _stagePhase = null;                   // another run may fail as the last one did
+    nodeHardware(true);
+  });
 
   async function renderDatabases(root) {
     const body = sectionFrame(root, 'Offline databases');
@@ -22321,16 +22324,15 @@
   // launcher installs its models, the tier they will make it (FIRST-RUN-1).
   function hwProfileName(hw) {
     const stage = hw.models_stage;
-    if (hwInstalling(hw)) {
+    if (hwInstalling(hw) && stage.tier) {
       return `Nano — until the AI models are installed (then ${PROFILE_DISPLAY_NAMES[stage.tier] || stage.tier})`;
     }
     return hw.nano ? 'Nano' : (PROFILE_DISPLAY_NAMES[hw.profile] || hw.profile || '?');
   }
 
-  // The profile will be another once the stack on its way in lands: its tier
-  // as the start asked it (none in the first moments), not one that waits for
-  // the next start
-  const hwInstalling = hw => !!(hw.models_coming && !hw.restart_required && hw.models_stage.tier);
+  // The stack on its way in is taken by this run once it lands — not one that
+  // is ready and waits for the next start
+  const hwInstalling = hw => !!hw.models_coming && hw.models_stage.phase !== 'done';
 
   // A launcher's model stack on its way in (backend/ml_stack.py), its sizes
   // in the units the OS file manager shows (fmtBytes's).
@@ -22395,7 +22397,7 @@
         <div class="row-stack-sub">${escapeProfileHtml(line)}</div></div>`;
     }
     // Before the stage's first word: the start clears and asks the machine
-    if (hw.models_coming && !hw.restart_required) {
+    if (hwInstalling(hw)) {
       return `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
             <span class="row-stack-label">AI models</span>
             <span class="row-stack-value">Installing</span></div></div></div>`;

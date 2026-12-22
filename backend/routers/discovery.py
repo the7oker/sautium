@@ -533,12 +533,13 @@ def run_search(
     # input language inferred — English passes as identity) only when it
     # needs it: ASCII goes to CLAP directly.
     needed, limited = search_models(active, str(active.get("sound", "")).isascii())
+    # (asked before the profile: an attach between the two is no "none runs")
+    import ml_stack
+    coming = bool(needed) and ml_stack.coming()
     unavailable = bool(needed) and not _hw().ml_available
     if unavailable:
         limited = False
         needed = set()
-    import ml_stack
-    coming = unavailable and ml_stack.coming()
     # The query holds its models from before build() to its last row: none
     # is given back between the SQL's assembly and its binds
     # (discovery_engine._clap_servable). A query during an assistant turn
@@ -552,7 +553,7 @@ def run_search(
         failed = wait and not _load_now(needed)
         cold = [] if failed else sorted(k for k in needed if not model_cache.is_loaded(k))
         state = {"warming": bool(cold), "warming_for": cold, "failed": failed,
-                 "limited": limited, "unavailable": unavailable, "coming": coming}
+                 "limited": limited, "unavailable": unavailable, "coming": coming and unavailable}
         return _answer(target, active, corpus, limit, offset, state)
 
 

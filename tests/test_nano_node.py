@@ -651,6 +651,34 @@ def test_the_library_answers_for_the_analysis_to_come(coming):
         asyncio.run(coming.router.set_instruments(coming.router.InstrumentsReq(enabled=True)))
 
 
+def test_an_attach_between_two_reads_never_answers_none_and_none_to_come(coming, monkeypatch):
+    """Each answer asks whether the models come before it asks whether they
+    are here: a stack that attaches between the two is said to be both for a
+    moment — pending, and the attach's word follows — never neither, which
+    would take the controls away and bring them back."""
+    import asyncio
+    import ml_stack
+    from routers.discovery import run_search
+    real = ml_stack.coming
+
+    def attached_meanwhile() -> bool:
+        said = real()
+        coming.say("done", models="on")
+        return said
+
+    def meanwhile(answer) -> dict:
+        coming.say("checking")
+        monkeypatch.setattr(ml_stack, "coming", attached_meanwhile)
+        return answer()
+    hw = meanwhile(coming.router.get_hardware_profile)
+    assert (hw["models_coming"], hw["detected"]["ml_available"]) == (True, True)
+    lib = meanwhile(lambda: asyncio.run(coming.router.get_library_state()))
+    assert (lib["models_coming"], lib["local_analysis"]) == (True, True)
+    assert meanwhile(coming.router._sync_state)["nano"] is False
+    answer = meanwhile(lambda: run_search("track", sound="calm piano at night"))
+    assert (answer["unavailable"], answer["coming"]) == (False, False)
+
+
 def test_what_needs_the_models_says_they_are_on_their_way(coming):
     """The engine's answer, the assistant's note and the text half's state: not
     "none runs on this node" while the models are being installed."""
@@ -785,7 +813,7 @@ def test_the_radio_does_not_promise_an_analysis_this_node_never_makes():
     assert "This node analyses nothing itself" in source[at:at + 800]
     # nor on one whose models are on their way in (B-556)
     assert "still being installed on this machine" in source[at:source.index("This node analyses nothing itself")]
-    assert "if ml_stack.coming() else" in source[at:source.index("This node analyses nothing itself")]
+    assert "if coming else" in source[at:source.index("This node analyses nothing itself")]
 
 
 # -- streaming follows the streaming library ---------------------------------------------------

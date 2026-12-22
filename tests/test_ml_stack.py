@@ -709,6 +709,21 @@ def test_what_the_stage_still_writes_shrinks_to_nothing_as_it_goes(stand, monkey
     (wheels / alpha.filename).write_bytes(b"a" * alpha.size)
     (wheels / f"{beta.filename}.part").write_bytes(b"b" * 100)
     assert ml_stack.to_write() == whole - alpha.size - 100
+    # the fetch renames the `.part` to the wheel between the two reads: still held once
+    size = ml_stack._size
+
+    def renamed(path):
+        held = size(path)
+        if path.name == f"{beta.filename}.part" and held:
+            (wheels / beta.filename).write_bytes(b"b" * beta.size)
+            path.unlink()
+        return held
+    with monkeypatch.context() as m:
+        m.setattr(ml_stack, "_size", renamed)
+        assert ml_stack.to_write() == whole - alpha.size - 100
+    assert ml_stack.to_write() == whole - alpha.size - beta.size
+    (wheels / beta.filename).rename(wheels / f"{beta.filename}.part")
+    (wheels / f"{beta.filename}.part").write_bytes(b"b" * 100)
     ml_stack._write_state({"building": locks.stack_name([alpha, beta]), "laid": [alpha.filename]})
     assert ml_stack.to_write() == beta.size - 100 + beta.unpacked + 1_000_000
     ml_stack._write_state({"ready": locks.stack_name([alpha, beta])})
@@ -717,8 +732,17 @@ def test_what_the_stage_still_writes_shrinks_to_nothing_as_it_goes(stand, monkey
     for state in ({"phase": "failed"}, {"phase": "done", "attached": False}):
         monkeypatch.setattr(ml_stack, "_state", state)
         assert ml_stack.to_write() == 0
-    monkeypatch.setattr(ml_stack, "_state", {"phase": "idle"})
+    # attached, its pre-warm still waits for a pause or fetches: the models yet to come
+    fetching = threading.Event()
+    monkeypatch.setattr(ml_stack, "_prewarm_thread", threading.Thread(target=fetching.wait, daemon=True))
+    ml_stack._prewarm_thread.start()
+    monkeypatch.setattr(ml_stack, "_state", {"phase": "done", "attached": True})
     stand.models = "on"
+    assert ml_stack.to_write() == 1_000_000
+    fetching.set()
+    ml_stack._prewarm_thread.join()
+    assert ml_stack.to_write() == 0
+    monkeypatch.setattr(ml_stack, "_state", {"phase": "idle"})
     assert ml_stack.to_write() == 0
     stand.models, stand.switch = "absent", False
     assert ml_stack.to_write() == 0
