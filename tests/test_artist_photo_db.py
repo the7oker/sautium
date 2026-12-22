@@ -13,12 +13,18 @@ Deezer's image store files it under — and the route answers with a redirect
 to Deezer's CDN; the photos stored before go once (db_migrate's
 `artist_photo_live_v1`), a kept pick asking its address alone.
 
+PHOTO-MB-1 (B-554): an empty list of Deezer's is asked for twice before it is
+believed, a settled none is picked again a week on, and no pick waits for
+MusicBrainz: its link, when it comes, is compared with the page worn.
+
 Deezer and MusicBrainz are fakes at the node's doors to them (deezer_photos
 ._get, artist_photo._picture_bytes, tests/mb_fakes.FakeMusicBrainz), built on
 Deezer's recorded answers; the database is real (conftest.scratch_dsn)."""
 
 import asyncio
 import io
+import json
+import logging
 import random
 import re
 import sys
@@ -35,6 +41,7 @@ for _p in (REPO, REPO / "backend"):
 import artist_photo  # noqa: E402
 import deezer_photos  # noqa: E402
 import mb_answers  # noqa: E402
+from deezer_photos import Found  # noqa: E402
 from tests.mb_fakes import FakeMusicBrainz, Library, Slice, drain, mbid, slice_fed  # noqa: E402
 
 FR = "c2cd5413-40cd-4840-b1ad-5b762acfb085"     # Space, the French disco group
@@ -72,6 +79,7 @@ class FakeDeezer:
     def __init__(self):
         self.artists, self.search, self.albums = {}, {}, {}
         self.gone: set = set()          # artists Deezer answers "no data" for, catalogue too
+        self.empties: dict = {}         # a request -> how many times it is answered with an empty list
         self.asked: list = []
         self.pictures: list = []
 
@@ -87,13 +95,22 @@ class FakeDeezer:
     def get(self, url, params):
         if url == deezer_photos._SEARCH_URL:
             self.asked.append(f"search:{params['q']}")
+            if self._empty(f"search:{params['q']}"):
+                return {"data": [], "total": 0}
             return {"data": [dict(self.artists[i]) for i in self.search.get(params["q"], [])]}
         m = re.fullmatch(r"https://api\.deezer\.com/artist/(\d+)(/albums)?", url)
         self.asked.append(f"artist/{m.group(1)}{m.group(2) or ''}")
         i = int(m.group(1))
         if i not in self.artists or i in self.gone:
             raise deezer_photos.NoData(url)
+        if m.group(2) and self._empty(self.asked[-1]):
+            return {"data": [], "total": 0}
         return {"data": self.albums[i]} if m.group(2) else dict(self.artists[i])
+
+    def _empty(self, request) -> bool:
+        left = self.empties.get(request, 0)
+        self.empties[request] = max(0, left - 1)
+        return left > 0
 
     def picture_bytes(self, url):
         """An image of its own per URL — noise, so no two share a
@@ -354,11 +371,12 @@ def test_deezer_artist_pages_are_read_with_or_without_a_locale():
 
 # ── the tiers ────────────────────────────────────────────────────────────────
 
-def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_marked_when_a_link_comes(node):
+def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_a_link_that_comes_is_compared(node):
     """No link: the search, its namesakes weighed by his albums — the French
     MBID's own (the canon gave the Liverpool band's to the other MBID, so
     they are no evidence here). The overlap names its matcher and keeps the
-    owned albums it read; a link MusicBrainz gives later marks it."""
+    owned albums it read. A link MusicBrainz gives later to the page he wears
+    is adopted, Deezer asked nothing; one to another page marks the pick."""
     lib = _space(node, links=False)
     _dump(node)
     assert _sent_to(_view(lib.id), FR_PAGE)
@@ -369,12 +387,16 @@ def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_marked_when_a_li
 
     assert artist_photo.recheck() == 0
     _link(node, node.fr_mb, f"https://www.deezer.com/artist/{FR_PAGE}")
+    assert artist_photo.recheck() == 0
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    assert _pick(node, lib.id) == (FR, FR_PAGE, [FR], None, False)      # as a pick by the link is kept
+    assert _sent_to(_view(lib.id), FR_PAGE) and node.deezer.calls() == []
+
+    node.execute("UPDATE artist_photo_picks SET provider_artist_id = %s, linked_ids = '{}'", (LV_PAGE,))
     assert artist_photo.recheck() == 1
     assert _pick(node, lib.id)[4] is True
     assert _sent_to(_view(lib.id), FR_PAGE)
     assert node.deezer.calls() == [f"artist/{FR_PAGE}"]          # the same picture: not read again
-    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
-    assert _pick(node, lib.id) == (FR, FR_PAGE, [FR], None, False)
 
 
 def test_a_row_with_no_mbid_is_bound_to_its_row_by_owned_albums_before_the_phantom_layer(node):
@@ -562,54 +584,388 @@ def test_while_the_source_cools_down_a_pick_waits_and_the_worn_photo_is_served(n
 
 # ── a node of slices: the web service's answer ───────────────────────────────
 
-def test_a_node_of_slices_asks_musicbrainz_for_the_link_and_waits_for_it(node, monkeypatch):
-    """No dump: the MBID's answer is asked through the one queue — the page's
-    own photo first in it, a tile's at the background's priority — and
-    nothing is searched meanwhile. The answer keeps the Deezer pages beside
-    the Bandcamp one (the Buy link still reads Bandcamp's alone)."""
+def _alone(cur, name="Unique Name", page=5, worn=True, sort_name=None):
+    """A row of one MBID on his shelf, whose name Deezer's search answers with
+    `page` (a picture, unless not `worn`); returns its library and MBID."""
+    m = mbid()
+    cur.slice.artist(m, name, sort_name=sort_name)
+    lib = Library(cur, name)
+    lib.album("Only Album", [("Only Song", 300)])
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')", (m, lib.id))
+    cur.deezer.add(page, name, 40, picture=worn)
+    return lib, m
+
+
+def _linked_ids(cur, artist_id):
+    return _one(cur, "SELECT linked_ids FROM artist_photo_picks WHERE artist_id = %s", artist_id)[0]
+
+
+def _asked_at(cur, mbid_):
+    """The priority MusicBrainz is asked for the MBID at, None: not asked."""
+    row = _one(cur, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", mbid_)
+    return row and row[0]
+
+
+@pytest.fixture
+def words(monkeypatch):
+    import routers.settings as settings_router
+    said = []
+    monkeypatch.setattr(settings_router, "tell_photos", said.append)
+    return said
+
+
+def _shown_then_answered(artist_id, shown="tile", between=lambda: None):
+    """A tile shown once, its pick made; then what MusicBrainz is asked is
+    answered, and what that has the worker do is done."""
+    from routers import covers as covers_route
+
+    async def run():
+        await covers_route.get_artist_photo(artist_id, shown=shown)
+        await _picked()
+        between()
+        await asyncio.to_thread(drain)
+        await asyncio.sleep(0)
+        await _picked()
+    asyncio.run(run())
+
+
+def test_while_musicbrainz_does_not_answer_the_name_brings_the_photo(node, monkeypatch, words):
+    """The owner's hour of initials: MusicBrainz answers "busy". The photo is
+    picked by the name at its first showing; the pick keeps that the links
+    were unknown, the MBID stays queued behind the canon's own asks, and a
+    re-check marks nothing."""
+    lib, m = _alone(node)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.down = True
+    _shown_then_answered(lib.id)
+    assert words == [{lib.id: md5(5)}]
+    assert node.deezer.calls() == ["search:Unique Name", node.deezer.artists[5]["picture_xl"]]
+    assert _linked_ids(node, lib.id) is None and _pick(node, lib.id)[:2] == (m, 5)
+    assert _asked_at(node, m) == mb_answers.PRIORITY_DISCOVERY
+    assert artist_photo.recheck() == 0
+    assert _sent_to(_view(lib.id), 5) and node.deezer.calls() == []
+
+
+@pytest.mark.parametrize("urls", [[5], [77, 5], []], ids=["his page", "two, his among them", "none"])
+def test_a_link_that_agrees_is_adopted_and_deezer_is_asked_nothing(node, monkeypatch, words, urls):
+    """... and the pick stands as one made by the link stands (bound by it,
+    no more moved by the albums he owns), or, where MusicBrainz links no
+    page, as the search's it was."""
+    lib, m = _alone(node)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=[f"https://www.deezer.com/artist/{p}" for p in urls])
+    _shown_then_answered(lib.id, between=node.deezer.calls)
+    assert mb.asked == [("artist", m)]
+    assert node.deezer.calls() == [] and words == [{lib.id: md5(5)}]
+    assert _linked_ids(node, lib.id) == sorted(urls)
+    assert _bindings(node) == ([(m, 5, "mb_link")] if urls else [])
+    assert (_pick(node, lib.id)[3] is None) == bool(urls) and _pick(node, lib.id)[4] is False
+    assert artist_photo.recheck() == 0
+
+
+def test_a_link_that_disagrees_replaces_the_photo_at_once_where_the_artist_was_shown(node, monkeypatch, words):
+    """The name's one namesake on Deezer is another artist: MusicBrainz's link
+    names his own page, and the tile, shown once, wears it at the answer."""
+    lib, m = _alone(node)
+    node.deezer.add(9, "Unique Name (US)", 3)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=["https://www.deezer.com/artist/9"])
+    _shown_then_answered(lib.id, between=node.deezer.calls)
+    assert words == [{lib.id: md5(5)}, {lib.id: md5(9)}]
+    assert node.deezer.calls() == ["artist/9", node.deezer.artists[9]["picture_xl"]]
+    assert _bindings(node) == [(m, 9, "mb_link")] and _linked_ids(node, lib.id) == [9]
+
+
+def test_a_link_brings_the_photo_of_an_artist_the_name_does_not_find(node, monkeypatch, words):
+    lib, m = _alone(node, "Songs: Ohia")
+    node.deezer.search["Songs: Ohia"] = []
+    node.deezer.add(9, "Jason Molina", 3)
+    node.deezer.search["Songs: Ohia"] = [9]             # an answer, and no namesake in it
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Songs: Ohia", urls=["https://www.deezer.com/artist/9"])
+    _shown_then_answered(lib.id)
+    assert words == [{lib.id: md5(9)}] and _bindings(node) == [(m, 9, "mb_link")]
+
+
+def test_an_answer_no_page_waits_for_marks_the_pick_alone(node, monkeypatch, words):
+    """After a restart nobody is remembered as shown: the contradicted pick is
+    marked, Deezer asked nothing, and its next showing picks it again."""
+    from routers import covers as covers_route
+    lib, m = _alone(node)
+    node.deezer.add(9, "Unique Name (US)", 3)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=["https://www.deezer.com/artist/9"])
+    _view(lib.id)
+    monkeypatch.setattr(covers_route, "_photo_loop", None)
+    monkeypatch.setattr(covers_route, "_photo_asks", covers_route._PhotoAsks())
+    node.deezer.calls()
+    drain()
+    assert _pick(node, lib.id)[1::3] == (5, True) and node.deezer.calls() == []
+    assert _sent_to(_view(lib.id), 9)
+
+
+def test_an_answer_that_comes_while_he_is_picked_is_compared_too(node, monkeypatch, words):
+    """MusicBrainz answers between the pick's reads and its store: its word
+    finds no pick to compare, the pick's end finds the answer."""
+    lib, m = _alone(node)
+    node.deezer.add(9, "Unique Name (US)", 3)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=["https://www.deezer.com/artist/9"])
+    real = node.deezer.get
+
+    def answered_meanwhile(url, params):
+        drain()
+        return real(url, params)
+    monkeypatch.setattr(deezer_photos, "_get", answered_meanwhile)
+    assert _sent_to(_view(lib.id), 9)
+    assert mb.asked == [("artist", m)] and words[-1] == {lib.id: md5(9)}
+
+
+def test_a_face_the_link_contradicts_gives_way_though_his_own_page_has_no_picture(node, monkeypatch, words):
+    """The name chose a namesake's face before the link was known; the page
+    MusicBrainz links wears the silhouette. The face worn is not his: the
+    initials — while a photo of the linked page itself, lost since, stays."""
+    lib, m = _alone(node)
+    node.deezer.add(9, "Unique Name (US)", 3, picture=False)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=["https://www.deezer.com/artist/9"])
+    _shown_then_answered(lib.id)
+    assert words == [{lib.id: md5(5)}, {lib.id: None}]
+    assert _none(_view(lib.id)) and _bindings(node) == [(m, 9, "mb_link")]
+
+    node.execute("UPDATE artist_photo_picks SET moved = TRUE, provider_artist_id = 9, picture = decode(%s, 'hex')",
+                 (md5(9),))
+    assert _sent_to(_view(lib.id), 9)
+
+
+def test_a_row_of_namesakes_does_not_wait_either_its_albums_choose(node, monkeypatch, words):
+    """The French album on his shelf chooses the French group's page before
+    MusicBrainz answers (B-507: evidence, never the name alone); its link
+    agrees. A row with no evidence wears the initials until the link comes."""
     lib = _space(node, links=False)
     mb = FakeMusicBrainz().install(monkeypatch)
     mb.artist(FR, "Space", urls=[f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
                                  f"https://www.deezer.com/fr/artist/{FR_PAGE}",
                                  "https://officialspaceband.bandcamp.com/"])
-    assert _none(_view(lib.id), NONE_YET)
-    assert _one(node, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", FR) \
-        == (mb_answers.PRIORITY_DISCOVERY,)
-    assert _view(lib.id, shown="page").status_code == 404
-    assert _one(node, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", FR) \
-        == (mb_answers.PRIORITY_PERSON,)
-    assert node.deezer.calls() == [] and _pick(node, lib.id) is None
 
-    drain()
-    node.execute("SELECT url FROM mbws_artist_urls ORDER BY url")
-    assert [r[0] for r in node.fetchall()] == ["https://officialspaceband.bandcamp.com/",
-                                               f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
-                                               f"https://www.deezer.com/fr/artist/{FR_PAGE}"]
-    assert mb_answers.artist(FR)["urls"] == ["https://officialspaceband.bandcamp.com/"]
-    assert _sent_to(_view(lib.id, shown="page"), FR_PAGE)
+    def picked_by_evidence():
+        assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
+        node.deezer.calls()
+    _shown_then_answered(lib.id, between=picked_by_evidence)
+    assert words == [{lib.id: md5(FR_PAGE)}] and node.deezer.calls() == []
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    # the answer keeps the Deezer pages beside the shop's; the Buy link reads the shop's alone
+    assert _linked_ids(node, lib.id) == [FR_SILHOUETTE_PAGE, FR_PAGE]
+    assert mb_answers.artist(FR)["urls"] == ["https://officialspaceband.bandcamp.com/"]
+
+    words.clear()
+    node.execute("TRUNCATE artist_photo_picks, artist_photo_bindings, mbws_answers, mbws_artists CASCADE")
+    node.deezer.search["Space"] = [LV_PAGE]
+    _shown_then_answered(lib.id, between=lambda: words.append("answered"))
+    assert words == ["answered", {lib.id: md5(FR_PAGE)}]
 
 
-def test_on_a_node_of_slices_musicbrainz_s_answer_brings_the_photo(node, monkeypatch):
-    """The tile is shown once: its pick waits for the MBID's answer, and the
-    answer's end in MusicBrainz's queue has the worker pick and say it."""
+def test_an_opened_artist_with_no_photo_yet_is_asked_of_musicbrainz_first(node, monkeypatch):
+    """A tile's ask stands behind the canon's: nothing shown waits for it.
+    The person opens the artist: asked first; and so where his tile, shown
+    before, left the initials and the link may still bring him a photo."""
+    FakeMusicBrainz().install(monkeypatch)
+    lib, m = _alone(node)
+    node.deezer.search["Unique Name"] = [node.deezer.add(9, "Someone", 3) or 9]
+    _view(lib.id)
+    assert _asked_at(node, m) == mb_answers.PRIORITY_DISCOVERY
+    node.deezer.calls()
+    assert _none(_view(lib.id, shown="page"))
+    assert _asked_at(node, m) == mb_answers.PRIORITY_PERSON and node.deezer.calls() == []
+
+    other, n = _alone(node, "Another Name", 6)
+    _view(other.id, shown="page")
+    assert _asked_at(node, n) == mb_answers.PRIORITY_PERSON
+
+
+# ── an empty list, and none ──────────────────────────────────────────────────
+
+def _said(caplog, name):
+    return [r.getMessage() for r in caplog.records if r.name in ("artist_photo", "deezer_photos") and repr(name) in
+            r.getMessage()]
+
+
+def test_a_fresh_nodes_first_home_outlives_deezers_empty_lists(node, monkeypatch, caplog, words):
+    """B-554's page: the seed's 15 artists, Deezer's recorded answers, and an
+    empty list for the first search of three of them. On the owner's node
+    Hidden Orchestra and Nala Sinephro wore initials for good, with no line
+    in the log. Each is asked once more, behind the rest: they get their
+    photos, Mulatu Astatke by his Latin name, and the two Deezer's search does
+    not find say why, once."""
     from routers import covers as covers_route
-    import routers.settings as settings_router
-    lib = _space(node, links=False)
-    mb = FakeMusicBrainz().install(monkeypatch)
-    mb.artist(FR, "Space", urls=[f"https://www.deezer.com/artist/{FR_PAGE}"])
-    words = []
-    monkeypatch.setattr(settings_router, "tell_photos", words.append)
+    from uuid_utils import artist_uuid
+    import mb_backend
+    rec = json.loads((REPO / "tests/fixtures/deezer_first_home.json").read_text(encoding="utf-8"))
+    d = node.deezer
+    for name, found in rec["search"].items():
+        for id_, who, fans, albums in found:
+            d.add(id_, who, fans, albums=rec["albums"].get(str(id_), ()))
+            d.artists[id_]["nb_album"] = albums
+    d.search = {name: [r[0] for r in found] for name, found in rec["search"].items()}
+    hiccups = ("Hidden Orchestra", "Nala Sinephro", "Emahoy Tsegué-Maryam Guèbrou")
+    d.empties = {f"search:{n}": 1 for n in hiccups}
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", False)   # no catalogue yet: MusicBrainz is not asked
+    page = {}
+    for name, m, album, latin in rec["home"]:
+        page[name] = Library(node, name).id
+        node.execute("UPDATE artists SET name_latin = %s WHERE id = %s", (latin, page[name]))
+        node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user')",
+                     (m, page[name]))
+        _phantom_album(node, page[name], album, m)
+        assert page[name] == str(artist_uuid(name))
+    caplog.set_level(logging.INFO)
 
-    async def shown_once():
-        resp = await covers_route.get_artist_photo(lib.id, shown="tile")
+    async def home():
+        for artist_id in page.values():
+            await covers_route.get_artist_photo(artist_id, shown="tile")
         await _picked()
-        assert node.deezer.calls() == [] and words == []
-        await asyncio.to_thread(drain)
-        await _picked()
-        return resp
-    assert _none(asyncio.run(shown_once()), NONE_COMING)
-    assert _photo(node, lib.id) == md5(FR_PAGE) and words == [{lib.id: md5(FR_PAGE)}]
+    asyncio.run(home())
+    wears = {name: _photo(node, i) for name, i in page.items()}
+    none = {"Emahoy Tsegué-Maryam Guèbrou", "Godspeed You! Black Emperor"}
+    assert {n for n, p in wears.items() if p is None} == none
+    assert (wears["Hidden Orchestra"], wears["Nala Sinephro"], wears["ሙላቱ አስታጥቄ"]) == (
+        md5(995886), md5(130469482), md5(88560))
+    assert _bindings(node) == [("67f0c7ca-14e8-47a3-be0e-bd2f2ffe25bb", 88560, "catalogue_overlap")]
+    searches = [c.removeprefix("search:") for c in d.asked if c.startswith("search:")]
+    names = list(page)
+    names.insert(names.index("ሙላቱ አስታጥቄ") + 1, "mulatu astatke")
+    assert searches == names + list(hiccups)
+    assert [c for c in d.asked if not c.startswith("search:")] == ["artist/88560/albums"]
+    for name in none:
+        assert len([line for line in _said(caplog, name) if "none — no namesake among the 2" in line]) == 1
+    assert "empty list" in _said(caplog, "Hidden Orchestra")[0]
+    assert len(words) == 13
+
+
+def test_an_empty_list_with_nothing_else_asked_for_settles_nothing_and_is_not_asked_again_at_once(
+        node, monkeypatch, caplog):
+    """Right behind the first a second search would meet the same hiccup. The
+    row is left as it was, "not yet" for a minute; a showing within it asks
+    nothing, one after it asks once more — and that empty list is believed:
+    settled, its reason said."""
+    from types import SimpleNamespace
+    from routers import covers as covers_route
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(covers_route, "_photo_last_call", 0.0)
+    monkeypatch.setattr(covers_route, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    caplog.set_level(logging.INFO)
+    lib = Library(node, "Nobody There")
+    assert _none(_view(lib.id), NONE_YET)
+    assert node.deezer.calls() == ["search:Nobody There"] and _pick(node, lib.id) is None
+    clock.now += 59
+    assert _none(_view(lib.id), NONE_YET) and node.deezer.calls() == []
+    clock.now += 2
+    assert _none(_view(lib.id))
+    assert node.deezer.calls() == ["search:Nobody There"] and _pick(node, lib.id)[1::3] == (None, False)
+    assert [line for line in _said(caplog, "Nobody There") if "none — " in line] == [
+        "artist photo of 'Nobody There': none — Deezer's search answered nobody"]
+    assert _none(_view(lib.id)) and node.deezer.calls() == []
+
+
+def test_an_empty_catalogue_deezer_counts_albums_in_decides_nothing_the_first_time(node):
+    """A row of namesakes, his album in the one namesake's catalogue, which
+    comes back empty once: no initials are settled on it, and a second look
+    binds the page."""
+    lib = _era(node, ERA_JP, ERA_FR)
+    node.deezer.search["Era"] = []
+    node.deezer.add(ERA_JP_PAGE, "Era", 900, albums=("Kasumi",))
+    node.deezer.artists[ERA_JP_PAGE]["nb_album"] = 1
+    node.deezer.empties[f"artist/{ERA_JP_PAGE}/albums"] = 1
+    assert _none(_view(lib.id), NONE_YET) and _pick(node, lib.id) is None
+    from routers import covers as covers_route
+    covers_route._photo_asks._empties[lib.id] -= covers_route._EMPTY_APART
+    assert _sent_to(_view(lib.id), ERA_JP_PAGE)
+
+
+@pytest.mark.parametrize("answer", [{}, {"data": None}, {"total": 0}])
+def test_an_answer_with_no_list_in_it_is_a_failure_not_nobody(node, monkeypatch, answer):
+    lib = Library(node, "Unique Name")
+    monkeypatch.setattr(deezer_photos, "_get", lambda url, params: answer)
+    assert _none(_view(lib.id), NONE_YET) and _pick(node, lib.id) is None
+
+
+def test_a_settled_none_is_picked_again_a_week_on_when_shown(node):
+    """How a none an empty list settled before 2026-12-22 comes back, no step
+    run: it cannot be told from a true one, so each is made again at its
+    first showing a week later — a photo worn is not."""
+    lib = Library(node, "Hidden Orchestra")
+    wears = Library(node, "Unique Name")
+    node.deezer.add(995886, "Hidden Orchestra", 12520)
+    node.execute("INSERT INTO artist_photo_picks (artist_id, provider_artist_id, picture, owned_mbids, picked_at) "
+                 "VALUES (%s, NULL, NULL, '{}', now() - INTERVAL '6 days 23 hours'), "
+                 "       (%s, 5, decode(%s, 'hex'), '{}', now() - INTERVAL '1 year')", (lib.id, wears.id, md5(5)))
+    assert _none(_view(lib.id)) and _sent_to(_view(wears.id), 5) and node.deezer.calls() == []
+    node.execute("UPDATE artist_photo_picks SET picked_at = now() - INTERVAL '7 days 1 hour' WHERE artist_id = %s",
+                 (lib.id,))
+    assert _sent_to(_view(lib.id), 995886)
+
+
+@pytest.mark.parametrize("worn, silhouette, why", [
+    (False, False, "Deezer artist 5 has no picture"),
+    (True, True, "Deezer artist 5's picture is the silhouette")])
+def test_a_pick_that_settles_on_none_says_why(node, monkeypatch, caplog, worn, silhouette, why):
+    lib, m = _alone(node, worn=worn)
+    _dump(node)
+    if silhouette:
+        import covers
+        monkeypatch.setattr(artist_photo, "SILHOUETTE_PHASH", covers.perceptual_hash(
+            node.deezer.picture_bytes(node.deezer.artists[5]["picture_xl"])))
+    caplog.set_level(logging.INFO)
+    assert _none(_view(lib.id))
+    assert _said(caplog, "Unique Name") == [f"artist photo of 'Unique Name' for MBID {m}: none — {why}"]
+
+
+# ── a name in another script: his Latin name ─────────────────────────────────
+
+def _yamashita(cur, **kw):
+    lib, m = _alone(cur, "山下達郎", 1, worn=False, **kw)
+    cur.deezer.search["山下達郎"] = []
+    cur.execute("UPDATE artists SET name_latin = 'shan xia da lang' WHERE id = %s", (lib.id,))
+    _dump(cur)
+    return lib, m
+
+
+@pytest.mark.parametrize("known, asked", [
+    ({"alias": ("Tatsuro Yamashita", "en", True), "sort_name": "Yamashita, Tatsurō"}, "Tatsuro Yamashita"),
+    ({"alias": ("Tats", None, None), "sort_name": "Yamashita, Tatsurō"}, "Tatsurō Yamashita"),
+    ({"sort_name": "山下達郎"}, "shan xia da lang")], ids=["alias", "sort name", "transliterated"])
+def test_a_name_deezer_does_not_find_is_searched_by_its_latin_form(node, known, asked):
+    """MusicBrainz's English alias, else its sort name turned round, else our
+    transliteration; the namesake it finds is worn, bound by the album of his
+    its catalogue holds."""
+    lib, m = _yamashita(node, sort_name=known["sort_name"])
+    if "alias" in known:
+        node.execute("INSERT INTO mb_artist_alias (id, artist, name, locale, primary_for_locale) "
+                     "SELECT 1, id, %s, %s, %s FROM mb_artist WHERE gid = %s", (*known["alias"], m))
+    node.deezer.add(9, asked, 500, albums=("Only Album",))
+    assert _sent_to(_view(lib.id), 9)
+    assert node.deezer.calls() == ["search:山下達郎", f"search:{asked}", "artist/9/albums",
+                                   node.deezer.artists[9]["picture_xl"]]
+    assert _bindings(node) == [(m, 9, "catalogue_overlap")]
+
+
+def test_the_latin_name_never_brings_a_face_no_album_names(node, caplog):
+    """The one namesake of the Latin name holds no album of his: a stranger's
+    face is worse than none. A row of namesakes is not searched by it at all."""
+    lib, m = _yamashita(node, sort_name="Yamashita, Tatsuro")
+    node.deezer.add(2, "Tats Yamashita", 9)
+    node.deezer.search["山下達郎"] = [2]
+    node.deezer.add(9, "Tatsuro Yamashita", 500, albums=("Elsewhere",))
+    caplog.set_level(logging.INFO)
+    assert _none(_view(lib.id)) and _bindings(node) == []
+    assert "as 'Tatsuro Yamashita', no namesake whose catalogue holds an album of his" in _said(caplog, "山下達郎")[-1]
+
+    node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                 (mbid(), lib.id))
+    node.deezer.albums[9] = [{"title": "Only Album"}]
+    node.execute("DELETE FROM artist_photo_picks")
+    node.deezer.calls()
+    assert _none(_view(lib.id)) and "search:Tatsuro Yamashita" not in node.deezer.calls()
 
 
 def test_the_delta_ages_the_kept_artist_answers_once_and_runs_again_as_a_no_op(node):
@@ -652,9 +1008,11 @@ def test_an_older_url_filter_falls_back_to_the_tiers_until_the_url_tables_are_re
     assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
     assert _one(node, "SELECT linked_ids FROM artist_photo_picks") == (None,)   # unknown
     assert artist_photo.recheck() == 0
-    _dump(node, rev=2)                                          # the re-read's end
-    assert artist_photo.recheck() == 1
+    node.deezer.calls()
+    _dump(node, rev=2)                                          # the re-read's end: they name the page worn
+    assert artist_photo.recheck() == 0
     _view(lib.id)
+    assert node.deezer.calls() == []
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
     assert _one(node, "SELECT linked_ids FROM artist_photo_picks") == ([FR_SILHOUETTE_PAGE, FR_PAGE],)
 
@@ -905,9 +1263,9 @@ def test_wu_na_is_her_own_namesake_and_chen_yue_is_none_of_hers(deezer):
     the name alone chooses her, unweighed; weighed (a row of namesakes),
     only her catalogue is read."""
     found = _wu_na_on(deezer)
-    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) == (found[0], False)
+    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) == Found(found[0])
     assert deezer.calls() == []
-    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True) == (found[0], False)
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True) == Found(found[0])
     assert deezer.calls() == [f"artist/{WU_NA}/albums"]
 
 
@@ -922,28 +1280,28 @@ def test_a_search_with_no_namesake_wears_only_what_his_owned_or_heard_albums_cho
     does for a spelling of ours Deezer does not share. A row of namesakes
     wears no stranger: none, nothing read."""
     found = _wu_na_on(deezer, absent=True)
-    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False) is None
+    assert deezer_photos._pick(found, "巫娜", [[], [], []], weigh_lone=False).artist is None
     assert deezer.calls() == []
-    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) is None
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False).artist is None
     assert deezer.calls() == [f"artist/{i}/albums" for i, _, _ in WU_NA_SEARCH[1:4]]
     deezer.albums[63298] = [{"title": "Meditation"}]
-    assert deezer_photos._pick(found, "巫娜", [[], [], ["Meditation"]], weigh_lone=False) is None
+    assert deezer_photos._pick(found, "巫娜", [[], [], ["Meditation"]], weigh_lone=False).artist is None
     assert deezer.calls() == []
-    assert deezer_photos._pick(found, "巫娜", [[], ["Meditation"], []], weigh_lone=False) == (found[0], True)
+    assert deezer_photos._pick(found, "巫娜", [[], ["Meditation"], []], weigh_lone=False) == Found(found[0], by_albums=True)
     deezer.calls()
 
     deezer.add(555, "Wu Na", 40, albums=("琴心",))
     found = [dict(deezer.artists[i]) for i in (63298, 555, CHEN_YUE)]
-    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) == (found[1], True)
-    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True) is None
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=False) == Found(found[1], by_albums=True)
+    assert deezer_photos._pick(found, "巫娜", [["琴心"], [], []], weigh_lone=True).artist is None
     deezer.calls()
 
     deezer.add(77, "Simon & Garfunkel", 900_000, albums=("Bridge Over Troubled Water",))
     deezer.add(78, "Paul Simon", 600_000, albums=("Graceland",))
     deezer.search["Simon and Garfunkel"] = [77, 78]
-    assert deezer_photos.search_pick("Simon and Garfunkel", [["Bridge Over Troubled Water"]]) == (
-        deezer.artists[77], True)
-    assert deezer_photos.search_pick("Simon and Garfunkel") is None
+    assert deezer_photos.search_pick("Simon and Garfunkel", [["Bridge Over Troubled Water"]]) == Found(
+        deezer.artists[77], by_albums=True)
+    assert deezer_photos.search_pick("Simon and Garfunkel").artist is None
 
 
 def test_vangelis_namesakes_are_weighed_as_before(deezer):
@@ -954,10 +1312,10 @@ def test_vangelis_namesakes_are_weighed_as_before(deezer):
     deezer.add(4002, "Vangelis", 209_000, albums=("Blade Runner", "Chariots of Fire"))
     deezer.add(4003, "VANGELIS", 50, albums=("Elsewhere",))
     deezer.search["Vangelis"] = [4001, 4002, 4003]
-    assert deezer_photos.search_pick("Vangelis", [["Blade Runner (Esper Edition MK2)"], [], []]) == (
-        deezer.artists[4002], True)
+    assert deezer_photos.search_pick("Vangelis", [["Blade Runner (Esper Edition MK2)"], [], []]) == Found(
+        deezer.artists[4002], by_albums=True)
     assert deezer.calls()[1:] == ["artist/4002/albums", "artist/4003/albums", "artist/4001/albums"]
-    assert deezer_photos.search_pick("Vangelis") == (deezer.artists[4002], False)
+    assert deezer_photos.search_pick("Vangelis") == Found(deezer.artists[4002])
 
 
 def test_a_name_of_marks_alone_is_a_namesake_of_its_own_text_only(deezer):
@@ -965,7 +1323,7 @@ def test_a_name_of_marks_alone_is_a_namesake_of_its_own_text_only(deezer):
     deezer.add(2, "†††", 9000)
     deezer.add(3, "陈悦", 103)
     deezer.search["!!!"] = [2, 3, 1]
-    assert deezer_photos.search_pick("!!!") == (deezer.artists[1], False)
+    assert deezer_photos.search_pick("!!!") == Found(deezer.artists[1])
 
 
 def test_wu_na_wears_the_initials_never_chen_yues_face(node):

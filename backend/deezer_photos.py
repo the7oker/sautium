@@ -45,6 +45,13 @@ with none matching, by no one: a stranger's face is worse than a
 namesake's, and a namesake's worse than none (the owner's "Initials, no
 photo", B-507).
 
+An EMPTY LIST is no word that Deezer has nobody (B-554, 2026-12-22): on a
+fresh node's first page of 15 artists the search answered some with one —
+HTTP 200, no error — whom it finds at any other time, and they wore initials
+for good. A choice that rests on one is `unsure` (`Found`): the caller asks
+once more before it believes it. An answer that holds no list at all is a
+failure, asked again like any other.
+
 The evidence comes in tiers (B-484): the albums he OWNS decide first, those
 he completed a listen of next, and the phantom layer's tracklists only break
 a tie the first two leave or decide where nothing is his. A single count
@@ -68,7 +75,7 @@ of it.
 import logging
 import re
 import unicodedata
-from typing import Optional, Sequence, Tuple
+from typing import List, NamedTuple, Optional, Sequence
 
 import httpx
 
@@ -130,6 +137,12 @@ def _name_key(name: str) -> str:
     return " ".join(w for w in words if w) or " ".join((name or "").casefold().split())
 
 
+def latin(name: str) -> bool:
+    """The name reads in Latin letters as names are compared: accents folded,
+    no letter of another script (marks alone, "!!!", are of none)."""
+    return norm_key(name).isascii()
+
+
 def _base(title: str) -> str:
     """The title without its edition baggage: both sides carry their own and
     it rarely agrees — ours says "Blade Runner (Esper Edition MK2)" where
@@ -188,6 +201,15 @@ def _get(url: str, params: dict) -> dict:
     return payload
 
 
+def _list(url: str, params: dict) -> List[dict]:
+    """The list an answer holds, empty or not. An answer with none is no
+    answer: read as an empty one it would say Deezer has nobody."""
+    data = _get(url, params).get("data")
+    if not isinstance(data, list):
+        raise TransientFetchError(f"no list in the answer of {url}")
+    return data
+
+
 def picture(artist: dict) -> Optional[str]:
     """The MD5 of the artist's picture (its address's part a node keeps), or
     None for none, the silhouette, or an address of no shape Deezer's CDN
@@ -207,24 +229,33 @@ def picture_url(md5: str) -> str:
     return _PICTURE_URL.format(md5)
 
 
-def _catalogue_overlap(artist_id, tiers: Sequence[Sequence[str]]) -> tuple:
-    """How many of the albums we know this artist by are in their Deezer
+class Found(NamedTuple):
+    """Whom a search chose (`search_pick`)."""
+    artist: Optional[dict]      # None: no one
+    by_albums: bool = False     # our albums chose him, not the name alone or his followers
+    why: str = ""               # no one: the reason, for the log
+    unsure: bool = False        # it rests on an empty list, to be asked for once more
+
+
+def _catalogue(artist_id) -> List[str]:
+    """The titles of a candidate's Deezer catalogue."""
+    try:
+        return [a.get("title", "") for a in _list(_ALBUMS_URL.format(artist_id), {"limit": _CATALOGUE_LIMIT})]
+    except NoData:
+        return []                   # the search's own candidate, gone from its catalogue
+
+
+def _overlap(theirs: Sequence[str], tiers: Sequence[Sequence[str]]) -> tuple:
+    """How many of the albums we know this artist by are in a Deezer
     catalogue, per tier of evidence (owned, listened, the rest). A COUNT, not
     a flag: generic titles ("Greatest Hits", "Live") collide across artists,
     so one hit is weak evidence and several is strong — and the namesake that
-    matches most is the one we mean. The catalogue is fetched once for all
-    tiers."""
-    try:
-        data = _get(_ALBUMS_URL.format(artist_id), {"limit": _CATALOGUE_LIMIT}).get("data") or []
-    except NoData:
-        data = []                   # the search's own candidate, gone from its catalogue
-    theirs = [a.get("title", "") for a in data]
+    matches most is the one we mean."""
     return tuple(sum(1 for ours in titles if any(_titles_match(ours, t) for t in theirs))
                  for titles in tiers)
 
 
-def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
-          weigh_lone: bool) -> Optional[Tuple[dict, bool]]:
+def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]], weigh_lone: bool) -> Found:
     """The candidate our albums point at — the most owned matches, then the
     most listened, then the rest — the most-followed exact namesake
     otherwise; and whether the albums chose him. A lone exact namesake is
@@ -232,25 +263,28 @@ def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
     With no exact namesake only the albums he owns or heard choose, among
     the first the search answered, in its order — never the phantom layer's
     alone, and never for a caller that weighs a lone namesake (a row of
-    namesakes, where a stranger is two steps from right): None where none
-    matches or there is none to weigh."""
+    namesakes, where a stranger is two steps from right): no one where none
+    matches or there is none to weigh. A catalogue is fetched once for all
+    tiers; one that comes back empty where the search counts albums of his
+    leaves a choice the albums did not make unsure."""
     key = _name_key(name)
     exact = [a for a in candidates if _name_key(a.get("name", "")) == key]
     if len(exact) == 1 and not weigh_lone:
-        return exact[0], False
+        return Found(exact[0])
     if exact:
         weighed, evidence = sorted(exact, key=lambda a: a.get("nb_fan") or 0, reverse=True), tiers
     elif weigh_lone:
-        logger.info("deezer search for %r: no namesake among %d, and a row of namesakes "
-                    "wears no stranger — none", name, len(candidates))
-        return None
+        return Found(None, why=f"no namesake among the {len(candidates)} Deezer's search answered")
     else:
         weighed, evidence = candidates, list(tiers[:2])
 
+    unsure = False
     if any(evidence):
         best, best_overlap = None, ()
         for cand in weighed[:_DISAMBIGUATE_MAX]:
-            overlap = _catalogue_overlap(cand["id"], evidence)
+            theirs = _catalogue(cand["id"])
+            unsure = unsure or (not theirs and bool(cand.get("nb_album")))
+            overlap = _overlap(theirs, evidence)
             # Lexicographic: a tier decides only where the tiers above it tie
             if any(overlap) and overlap > best_overlap:
                 best, best_overlap = cand, overlap
@@ -259,23 +293,21 @@ def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
                         "albums matching its catalogue (owned, listened, other) %s of %s",
                         name, len(exact), len(candidates), best["id"], best_overlap,
                         tuple(len(t) for t in evidence))
-            return best, True
+            return Found(best, by_albums=True)
     if not exact:
-        logger.info("deezer search for %r: no namesake among %d, and no album he owns "
-                    "or heard chose one — none", name, len(candidates))
-        return None
+        return Found(None, why=f"no namesake among the {len(candidates)} Deezer's search answered, "
+                               "and no album he owns or heard chose one", unsure=unsure)
     logger.info("deezer namesakes for %r: %d exact — no catalogue evidence, "
-                "picked id=%s on %s followers", name, len(exact),
+                "id=%s has the most followers (%s)", name, len(exact),
                 weighed[0]["id"], weighed[0].get("nb_fan"))
-    return weighed[0], False
+    return Found(weighed[0], unsure=unsure)
 
 
-def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (),
-                weigh_lone: bool = False) -> Optional[Tuple[dict, bool]]:
+def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (), weigh_lone: bool = False) -> Found:
     """The Deezer artist the name and our albums point at, and whether his
     catalogue's overlap with them chose him (not the name alone or his
-    followers) — or None when the search finds no one, or no namesake and
-    no candidate the albums choose.
+    followers) — or no one, and why: the search finds nobody, or no namesake
+    and no candidate the albums choose.
 
     `tiers` are albums WE credit to this artist, in tiers of evidence — owned,
     listened, the rest (see the module docstring). Passing none is safe; it
@@ -289,14 +321,14 @@ def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (),
     permanently photo-less.
     """
     if not artist_name or not artist_name.strip():
-        return None
+        return Found(None, why="no name to search by")
     name = artist_name.strip()
     try:
-        data = _get(_SEARCH_URL, {"q": name, "limit": _CANDIDATES}).get("data") or []
+        data = _list(_SEARCH_URL, {"q": name, "limit": _CANDIDATES})
     except NoData:
-        return None
+        return Found(None, why="Deezer's search has no data for the name")
     if not data:
-        return None
+        return Found(None, why="Deezer's search answered nobody", unsure=True)
     return _pick(data, name, [list(t) for t in tiers], weigh_lone)
 
 

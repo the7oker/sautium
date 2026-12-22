@@ -1643,7 +1643,11 @@ bound — on a row of several, decided or not, since 2026-12-20 none is worn
 and the row shows initials, PHOTO-NAMESAKE-1, B-507; a search that finds no
 namesake, since 2026-12-21, wears only a candidate whose catalogue holds an
 album he owns or heard, bound as such — never on a row of several — and
-else none, PHOTO-SCRIPT-1, B-543). Names and titles compare by
+else none, PHOTO-SCRIPT-1, B-543; where that finds no one for a name in
+another script, his Latin name is searched since 2026-12-22 — MusicBrainz's
+English alias, its sort name turned round, `artists.name_latin` — and a
+namesake is worn only if his catalogue holds an album of the row's, on a row
+of one MBID alone, B-554). Names and titles compare by
 `streaming.base.norm_key`, every script's letters kept — a name word by
 word, "R.E.M." no "Rem" (a name it leaves empty, "!!!", by its own text);
 the key before it kept a-z0-9
@@ -1668,9 +1672,21 @@ showed; while the source cools down it lets what is left go, and a pick that
 fails is asked for again at the artist's next showing. A photo that came is
 said to every page as the Library's word `photos`, and the page loads it into
 its places (`fillPhoto`); so is a namesake's face withdrawn (B-507), which
-the page lets go of; on a node of slices a pick that waits
-for MusicBrainz's answer goes on at the answer (`mb_answers.on_item_end`),
-and an owed address Deezer has no more is picked whole at once. A page asks
+the page lets go of; an owed address Deezer has no more is picked whole at
+once. Since 2026-12-22 (PHOTO-MB-1, B-554) no pick waits for MusicBrainz: on a
+node of slices it is made without the links not known yet, by the name or, on
+a row of namesakes, by the albums alone, and keeps that (`linked_ids` NULL).
+The answer's end in the queue (`mb_answers.on_item_end`,
+`artist_photo.answered`) compares ids and asks Deezer nothing: a link to the
+page worn becomes the pick's binding (`mb_link`), another marks the pick,
+picked again at once for an artist a page showed since the start; a face the
+link contradicts goes though the linked page has no picture. The re-check
+compares the same way. An empty list of Deezer's settles nothing the first
+time (`Outcome.UNSURE`): he is asked once more behind the rest, or, where
+nothing else is asked for, at a showing at least a minute later
+(`_EMPTY_APART`), and the second is believed. A pick settled on none says its
+reason in the log and is made again at a showing a week later (`NONE_KEPT`).
+A page asks
 again for what it misses at each connect of its stream, which is all a
 restart, or a phone that was away, needs. Since 2026-12-21 (PHOTO-LIVE-1, B-328, the owner's decision:
 Deezer's terms forbid any local copy of its content, photographs among it) a
@@ -1678,7 +1694,8 @@ photo is kept as its address alone — the pick's Deezer artist and the MD5
 its image store files the picture under (`artist_photo_picks.picture`) —
 and the route answers with a redirect to Deezer's CDN (`private,
 max-age=86400`; a minute while its pick is due; a 404 for none: kept five
-minutes once settled, a minute while the cooldown holds the source, by no
+minutes once settled, a minute while the cooldown holds the source or after
+Deezer's first empty list, by no
 browser — `no-store` — while its pick is asked for), which the browser loads it from (`img-src` names that one host, `csp.py`; no
 referrer), initials where it cannot. A new picture is read once, in memory,
 for the silhouette's test (`artist_photo._no_face`), and dropped. The photos
@@ -1701,7 +1718,7 @@ tables as missing until the next Update or night reads them again from the
 same version's archive) — and from the web service's answer on a node of
 slices (`mbws_artist_urls`, asked through the one queue for an MBID whose
 photo is shown: the artist page's at the person's priority, a tile's at the
-background's). Slices carry Bandcamp's pages alone, as v4 signed them.
+background's, behind the canon's own: nothing shown waits for it). Slices carry Bandcamp's pages alone, as v4 signed them.
 Query translation: ASCII queries bypass MT entirely.
 
 ---
