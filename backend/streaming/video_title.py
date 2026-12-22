@@ -15,8 +15,8 @@ How a title names the track, best first (`Reading.how`):
 SAID    our title, whole and in order, and nothing else;
 RETOLD  a work's long title in another catalog's words: the numbers, the key
         and the movement's name are ours;
-NEARLY  ours but for a slip in one word, or for a subtitle or the album's name
-        left out;
+NEARLY  ours but for a slip in one word, or with a part left out that names
+        nothing: the album before it, "(Single Version)";
 SILENT  no word to read against ours: "#3", or a title in another script.
 
 What the last two say is not enough by itself, so the caller holds their
@@ -55,10 +55,10 @@ _ONE_WORD = {**{r: n for r, n in _ROMAN.items() if len(r) > 1},
              "parts": "part", "pt": "part", "pts": "part", "vol": "volume", "nr": "no", "moll": "minor", "dur": "major",
              "n": "and",
              "remixes": "remix", "remixed": "remix", "instrumentals": "instrumental", "demos": "demo",
-             "sessions": "session"}
+             "sessions": "session", "covers": "cover"}
 # ... and for a performance, in the languages artists title their own uploads
 # in: an album is known for a concert by them
-_PHRASES = {"original mix": "original", "audio only": "audio",
+_PHRASES = {"original mix": "version", "audio only": "audio",
             **dict.fromkeys(("en vivo", "ao vivo", "dal vivo", "en public", "en concert", "наживо", "вживую", "концерт"),
                             "live")}
 _PHRASES_RE = re.compile(rf"\b(?:{'|'.join(_PHRASES)})\b")
@@ -68,13 +68,22 @@ _PHRASES_RE = re.compile(rf"\b(?:{'|'.join(_PHRASES)})\b")
 EVENING = frozenset(("live", "concert", "unplugged", "acoustic", "session"))
 MADE_OVER = frozenset(("remix", "instrumental", "demo"))
 TAKES = EVENING | MADE_OVER | {"cover", "tribute", "karaoke"}
-_VERSIONS = TAKES | {"version", "mix", "edit", "extended"}
+
+_SHARP_RE = re.compile(r"(?<!\w)([a-g])[#♯](?!\w)")
+
+
+def _an_accent(ch: str) -> bool:
+    """A mark a catalog may drop: "é", a Hebrew or an Arabic point, a mark of
+    writing direction — not one that makes another letter ("ガ" and "カ") or is
+    the word's vowel ("दिल")."""
+    return unicodedata.combining(ch) >= 200 or 10 <= unicodedata.combining(ch) <= 35 or unicodedata.category(ch) == "Cf"
 
 
 @lru_cache(maxsize=16384)
 def folded(s: str) -> str:
-    bare = "".join(ch for ch in unicodedata.normalize("NFD", s or "") if not unicodedata.combining(ch))
+    bare = "".join(ch for ch in unicodedata.normalize("NFD", s or "") if not _an_accent(ch))
     text = unicodedata.normalize("NFKC", bare).casefold().translate(_PLAIN_LETTERS).replace("&", " and ")
+    text = _SHARP_RE.sub(r"\1 sharp", text)
     return _PHRASES_RE.sub(lambda m: _PHRASES[m.group(0)], text)
 
 
@@ -88,9 +97,10 @@ def _number(m: re.Match) -> str:
 def words(s: str) -> tuple:
     """The words of a title or a name, as every catalog's spelling of it gives
     them: "&" and "'n'" are "and", "Pt. II" and "Part Two" are "part 2"."""
-    found = (norm_key(w) for w in re.findall(r"[\w'’]+", _NUMBERED_RE.sub(_number, folded(s))))
+    text = _NUMBERED_RE.sub(_number, folded(s)).replace("'", "").replace("’", "")
+    text = "".join(ch if ch.isalnum() or unicodedata.category(ch)[0] == "M" else " " for ch in text)
     return tuple(_ROMAN[half.group(1)] + half.group(2) if (half := _HALF_RE.fullmatch(w)) else _ONE_WORD.get(w, w)
-                 for w in found if w)
+                 for w in text.split())
 
 
 def key(s: str) -> str:
@@ -121,14 +131,17 @@ def _scripts(text: str) -> frozenset:
 # ---- a title, and the words of it that say something --------------------------
 
 _SMALL_WORDS = frozenset(("a", "and", "at", "by", "for", "from", "in", "of", "on", "the", "to", "with"))
-_UPLOADERS = frozenset("official audio video clip music lyric lyrics visualizer visualiser hd hq studio vinyl".split())
-_ANY_RELEASES = _SMALL_WORDS | _UPLOADERS | {w for safe in _SAFE_VERSION_WORDS for w in words(safe)}
-_YEAR_OR_PICTURE_RE = re.compile(r"(?:19|20)\d\d|\d+(?:k|p|fps|bit|khz)")       # "1973", "4k", "1080p"
+_UPLOADERS = frozenset("official oficial officiel audio video clip music lyric lyrics visualizer visualiser hd hq "
+                       "studio vinyl rip".split())
+# A catalog's safe words, but for two that in a video's title are the language
+# sung and an earlier recording
+_ANY_RELEASES = _SMALL_WORDS | _UPLOADERS | (
+    {w for safe in _SAFE_VERSION_WORDS for w in words(safe)} - {"japanese", "original"})
+_YEAR_OR_PICTURE_RE = re.compile(r"(?:19|20)\d\d|[248]k|\d{3,4}p|\d\d(?:fps|bit)|\d+khz")
 _CREDIT_WORDS = frozenset(("feat", "ft", "featuring", "prod", "produced"))
-_DASH_RE = re.compile(r"\s[-–—/]+\s")
-# Brackets, dashes and colons part a title
-_PARTS_RE = re.compile(rf"[()\[\]{{}}【】|]|{_DASH_RE.pattern}|:\s")
-_BRACKETED_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+_DASH_RE = re.compile(r"\s*[-–—]+\s+|\s+[-–—]+|\s/+\s")
+# Brackets, quotes, dashes and colons part a title
+_PARTS_RE = re.compile(rf"[()\[\]{{}}【】「」『』\"“”«»*|]|{_DASH_RE.pattern}|:\s")
 
 
 class _Title(NamedTuple):
@@ -137,23 +150,36 @@ class _Title(NamedTuple):
     odd: tuple              # the places of the words that are not on any release
     scripts: frozenset      # what each of these is written in; no script for a number
     key: str
+    credits: bool
 
 
 @lru_cache(maxsize=16384)
 def _read(title: str) -> _Title:
-    ws, parts, odd = [], [], []
+    ws, parts, odd, credits = [], [], [], False
     for part in _PARTS_RE.split(folded(title)):
         start, credit = len(ws), False
         for w in words(part):
-            credit = (credit or w in _CREDIT_WORDS) and w not in TAKES
+            credit = (credit or w in _CREDIT_WORDS) and w not in TAKES and not w.isdigit()
             if credit:
+                credits = True
                 continue
             if w not in _ANY_RELEASES and not _YEAR_OR_PICTURE_RE.fullmatch(w):
                 odd.append(len(ws))
             ws.append(w)
         if len(ws) > start:
             parts.append((start, len(ws)))
-    return _Title(tuple(ws), tuple(parts), tuple(odd), frozenset(_scripts(ws[i]) for i in odd), "".join(ws))
+    return _Title(tuple(ws), tuple(parts), tuple(odd), frozenset(_scripts(ws[i]) for i in odd), "".join(ws),
+                  credits)
+
+
+def title_key(title: str) -> str:
+    """A title as a key, a guest it brings left out."""
+    return _read(title).key
+
+
+def credits(title: str) -> bool:
+    """Whether a title brings a guest: "Harbour (feat. Guest)"."""
+    return _read(title).credits
 
 
 # ---- two tellings of one title -------------------------------------------------
@@ -177,7 +203,7 @@ class _Work(NamedTuple):
     words: frozenset
     numbered: dict          # {the word before: its numbers}, "" for a number that stands by itself
     tonality: frozenset     # {"c", "sharp", "minor"}
-    movement: tuple         # what follows the last colon: "I. Adagio"
+    movement: tuple         # the words after the last colon: "I. Adagio"
 
 
 @lru_cache(maxsize=16384)
@@ -196,7 +222,7 @@ def _work(title: str) -> _Work:
             elif w in ("major", "minor") and not tonality:
                 tonality = {x for x in t.words[max(start, i - 2):i + 1] if len(x) == 1 or x in ("sharp", "flat", w)}
     _, colon, movement = folded(title).rpartition(": ")
-    return _Work(frozenset(t.words) - _SMALL_WORDS, numbered, frozenset(tonality),
+    return _Work(frozenset(t.words[i] for i in t.odd), numbered, frozenset(tonality),
                  tuple(w for w in words(movement) if colon and w.isalpha() and w not in _ANY_RELEASES))
 
 
@@ -217,7 +243,8 @@ def _one_work(ours: str, theirs: str) -> bool:
         elif len(w) > 1 and w not in b.words and any(
                 len(x) > 1 and x not in a.words and ns & ms for x, ms in b.numbered.items()):
             return False
-    return all(any(x.startswith(w) or _a_slip(w, x) for x in b.words) for w in a.movement)
+    there = b.movement or b.words
+    return all(any(x.startswith(w) or _a_slip(w, x) for x in there) for w in a.movement)
 
 
 # ---- whose it is, and what it is from -------------------------------------------
@@ -227,7 +254,10 @@ _PAGE_RE = re.compile(r"(?:topic|vevo|official|channel|music|tv)+$")
 _TOPIC_RE = re.compile(r"(.*?)\s*-\s*topic\s*")
 _HUMP_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _JOINT_RE = re.compile(r"[,;(]|\band\b")
+_SIGN_RE = re.compile(r"\[([^\[\]]*)\]|\|([^|\[(]*)")
 PAGE, CARRIES, NOBODYS = 2, 1, 0
+# Credits that name nobody, as keys
+_NOBODY = frozenset(("variousartists", "various", "unknown", "unknownartist"))
 
 
 def _naming(t: _Title, names: tuple, their_words: frozenset) -> list:
@@ -247,9 +277,13 @@ class _Heard:
     def __init__(self, context: "Context", title: str, channel: str):
         self.context, self.text, self.channel = context, title, channel
         self.title = t = _read(title)
-        # Our artist's name, and the channel's: "Harbour [Label One]"
-        whose = _naming(t, context.names, context.words)
-        whose += [(a, b) for a, b in _naming(t, (key(channel),), frozenset()) if "".join(t.words[a:b]).isalpha()]
+        # A name of one word may be a word of any title ("Love Forever" is no
+        # "Forever" of Love's): it is a name in a part of its own
+        whose = _naming(t, tuple(n for n in context.names if n not in context.words), context.words)
+        # A label signs its uploads in square brackets or after a bar: "Harbour [Label One]"
+        label = key(channel)
+        if label.isalpha() and any(key(m.group(1) or m.group(2)) == label for m in _SIGN_RE.finditer(folded(title))):
+            whose += runs(t.words, label)
         # The places of the odd words that neither explains
         self.spare = tuple(i for i in t.odd if t.words[i] in TAKES or not any(a <= i < b for a, b in whose))
         self.says_a_take = any(t.words[i] in TAKES for i in self.spare)
@@ -289,7 +323,7 @@ class Context:
     listing that say so. One for all the tracks of one credit and album."""
 
     def __init__(self, query: TrackQuery):
-        names = [n for n in (query.artist, *query.artist_alts, *query.performers, *query.album_artists) if n]
+        names = [n for n in (query.artist, *query.artist_alts, *query.performers) if n and key(n) not in _NOBODY]
         self.names = tuple(dict.fromkeys(k for n in names for k in (key(n), norm_key(n)) if k))
         self.players = tuple(k for p in query.performers if (k := key(p)))
         self.words = frozenset(w for n in names for w in words(n))
@@ -301,12 +335,10 @@ class Context:
 
     def owner(self, channel: str, names: Optional[tuple] = None) -> int:
         """Whose channel it is: PAGE, the artist's own, his name and nothing
-        else; CARRIES, one with the name in it in whole words; NOBODYS. The
-        channel is the artist gate, not the title: a cover names the original
-        artist in its title."""
+        else; CARRIES, one with the name in it in whole words, and no word that
+        it plays him over ("Band Karaoke"); NOBODYS. The channel is the artist
+        gate, not the title: a cover names the original artist in its title."""
         names = self.names if names is None else names
-        if not names:
-            return PAGE
         if (channel, names) not in self._owners:
             ws = words(_HUMP_RE.sub(" ", channel))
             topic = _topic(channel)
@@ -315,18 +347,29 @@ class Context:
             elif topic is not None:             # a page of YouTube's own is one credit's
                 owner = CARRIES if any(key(n) in names for n in _JOINT_RE.split(topic)) else NOBODYS
             else:
-                owner = CARRIES if any(any(runs(ws, n)) for n in names) else NOBODYS
+                owner = CARRIES if any(any(runs(ws, n)) for n in names) and not self.plays_over(channel) else NOBODYS
             self._owners[channel, names] = owner
         return self._owners[channel, names]
 
-    def of_another(self, channel: str) -> bool:
-        """Whether a channel is YouTube's page of somebody the credit does not
-        name: his reading of the album, title for title (Erik Hall's Music for
-        18 Musicians), never a rip of it. A name in another script than ours
-        says nothing: 大貫妙子 is "Taeko Ohnuki - Topic"."""
-        name = key(_topic(channel) or "")
-        return bool(name) and name.isascii() and self.names[0].isascii() and not any(
-            n in name or name in n for n in self.names)
+    def plays_over(self, channel: str) -> bool:
+        """Whether a channel is by its name for takes: "Karaoke Nights"."""
+        return not TAKES.isdisjoint(set(words(_HUMP_RE.sub(" ", channel))) - self.words)
+
+    def of_another(self, title: str, channel: str) -> bool:
+        """Whether a listing is somebody else's playing: on YouTube's page of
+        an artist the credit does not name — his reading of the album, title
+        for title (Erik Hall's Music for 18 Musicians) — or a title that names
+        nobody on a channel that shares no word with our artist. A name in
+        another script than ours says nothing: 大貫妙子 is "Taeko Ohnuki -
+        Topic"."""
+        topic = _topic(channel)
+        name = words(channel if topic is None else topic)
+        if not name or not "".join(name).isascii() or not self.names or not self.names[0].isascii():
+            return False
+        if topic is None:
+            said = _read(title)
+            return self.words.isdisjoint(name) and not any(any(runs(said.words, n)) for n in self.names)
+        return not any(any(runs(name, n)) for n in self.names) and not self.words.issuperset(name)
 
     def hear(self, title: str, channel: str) -> _Heard:
         at = (title, channel)
@@ -336,9 +379,10 @@ class Context:
 
 
 def _topic(channel: str) -> Optional[str]:
-    """The artist YouTube made the page for ("<Artist> - Topic"), or None."""
+    """The artist YouTube made the page for ("<Artist> - Topic"), "" where it
+    names none ("Release - Topic"), or None on any other channel."""
     m = _TOPIC_RE.fullmatch(folded(channel))
-    return m.group(1) if m and m.group(1) != "release" else None
+    return m and m.group(1).removeprefix("release")
 
 
 # ---- a track, and a listing read against it --------------------------------------
@@ -361,27 +405,21 @@ class Track:
         album's tracks of this very title it is, 0 for the only one."""
         self.query, self.context, self.number = query, context, number
         t = _read(query.title)
-        self.key, self.siblings = t.key, titles - {t.key}
+        self.key, self.siblings = t.key, titles - {t.key, ""}
         # A part with no odd word names nothing: "(Mono Master)"
         kept = [i for n, (a, b) in enumerate(t.parts) if not n or any(a <= i < b for i in t.odd) for i in range(a, b)]
-        self.tellings = tuple(dict.fromkeys(k for k in (t.key, "".join(t.words[i] for i in kept)) if k))
         self.words = Counter(t.words[i] for i in kept if t.words[i] not in _SMALL_WORDS)
         self.takes = Counter(w for w in t.words if w in TAKES)
-        # What a listing may leave out: the album's name before ours ("Promises:
-        # Movement 1"), and a subtitle — but not one that says which part or
-        # which version this is
+        # The album's name before ours, which a listing may leave out: "Promises: Movement 1"
         parts = [{t.words[i] for i in range(a, b)} for a, b in t.parts]
         of_album = [part for part in parts if part <= context.album_words]
-        beside = set((self.words - Counter(words(_BRACKETED_RE.sub(" ", query.title)))).keys())
-        if any(w[0].isdigit() or w in _VERSIONS for w in beside):
-            beside = set()
-        self.may_go = beside.union(*of_album) if len(of_album) < len(parts) else beside
+        self.may_go = set().union(*of_album) if len(of_album) < len(parts) else set()
         self.script = _scripts(self.key)
 
     def against(self, title: str, channel: str) -> Reading:
         """How a listing's title names this track, and what else it says."""
         t = _read(title)
-        ours = [at for telling in self.tellings if telling in t.key for at in runs(t.words, telling)]
+        ours = list(runs(t.words, self.key)) if self.key and self.key in t.key else []
         foreign = not ours and self.words.keys().isdisjoint(t.words)
         if foreign and self.key and not (self.script and any(map(self.script.isdisjoint, t.scripts))):
             return NO                           # every word of it is one we could read, and none is ours
@@ -394,25 +432,44 @@ class Track:
         found = Reading(SILENT if foreign else SAID, said, said - h.takes(self.takes, h.album) if said else said)
         for start, end in ours:
             aside = {i for a, b in (*h.album, h.players) if b <= start or end <= a for i in range(a, b)}
+            numbered = self._numbered(t, start)
             more = [i for i in h.spare if not start <= i < end and i not in aside and t.words[i] not in TAKES
-                    # "03 Song": the uploader's count; "Pulses II": the album's second track of the title
-                    and not (i == start - 1 and t.words[i].isdigit())
+                    and not (numbered is False and i == start - 1)
                     and not (i == end and t.words[i] == str(self.number))]
-            if not more:
-                return found
-            if not EVENING.isdisjoint(said):
-                return found._replace(elsewhere=self.context.album_words.isdisjoint(
-                    w for i, w in enumerate(t.words) if not start <= i < end))
+            if numbered or more and EVENING.isdisjoint(said):
+                continue
+            if self._a_siblings(t, [*range(start, end), *more]):
+                return NO
+            return found._replace(elsewhere=bool(more) and self.context.album_words.isdisjoint(
+                w for i, w in enumerate(t.words) if not start <= i < end))
         if foreign:
-            return found
-        album = [(a, b) for a, b in h.album if self.words.keys().isdisjoint(t.words[a:b])]
-        more = [i for i in h.spare if t.words[i] not in TAKES and not any(a <= i < b for a, b in album)]
-        how = RETOLD if _one_work(self.query.title, title) else \
-            NEARLY if self._nearly(t, [t.words[i] for i in more]) else ANOTHER
-        # What says another track of this album, and nothing else, is that one
-        if not how or any(all(a <= i < b for i in more) for k in self.siblings if k in t.key for a, b in runs(t.words, k)):
-            return NO
-        return found._replace(how=how)
+            return NO if self._a_siblings(t, h.spare) else found
+        more = [i for i in h.spare if t.words[i] not in TAKES and not any(a <= i < b for a, b in h.album)]
+        how = RETOLD if _one_work(self.query.title, title) and not self._adds_a_part(t, more) else \
+            NEARLY if not ours and self._nearly(t, [t.words[i] for i in more]) else ANOTHER
+        return found._replace(how=how) if how and not self._a_siblings(t, more) else NO
+
+    def _a_siblings(self, t: _Title, said: list) -> bool:
+        """Whether what a title says is another track of this album: "Harbour
+        (Night Mix)" is that track and not "Harbour", where the album has both."""
+        return any(all(a <= i < b for i in said) for k in self.siblings if k in t.key for a, b in runs(t.words, k))
+
+    @staticmethod
+    def _numbered(t: _Title, start: int) -> Optional[bool]:
+        """What a number just before our title is: the uploader's count (False,
+        "03 Harbour", "3 - Harbour"), or a word of another title (True, "7
+        Seconds", "2000 Years"); None where there is none."""
+        i = start - 1
+        if i < 0 or not t.words[i].isdigit():
+            return None
+        return t.words[i][0] != "0" and any(a <= i and start < b for a, b in t.parts)
+
+    def _adds_a_part(self, t: _Title, more: list) -> bool:
+        """Whether a work's title goes on past our last word in a part of its
+        own: "… I. Prélude (Arr. for Guitar)"."""
+        last = max(i for i, w in enumerate(t.words) if w in self.words)
+        end = next(b for a, b in t.parts if a <= last < b)
+        return any(i >= end for i in more)
 
     def _nearly(self, t: _Title, more: list) -> bool:
         gone = [w for w in self.words if w not in t.words and w not in self.may_go]

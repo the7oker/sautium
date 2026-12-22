@@ -108,13 +108,16 @@ def test_a_recorded_album_resolves_to_its_own_recordings(album):
     ("Harbour", "Harbour (feat. Guest) [Prod. by Somebody]"),
     ("Harbour (feat. Guest)", "Band - Harbour"),
     ("Harbour", "Band, Guest & Orchestra - Harbour"),
+    ("Harbour", "Band- Harbour"),
+    ("Harbour", "Band \"Harbour\" (Official Video)"),
     ("Harbour", "Band Trio - Harbour"),
     # the album's name, whole or in a part of its own, and the uploader's count
     ("Harbour", "Band - Lanterns - 03 Harbour"),
     ("Harbour", "Harbour (from Lanterns)"),
-    ("Harbour", "Band Lanterns 3 Harbour"),
+    ("Harbour", "Band - Lanterns 03 Harbour"),
+    ("Harbour", "Band \"Lanterns\" 1973 *3* Harbour (Vinyl Rip)"),
     ("Lanterns: Movement 1", "Movement I"),
-    ("Harbour (Domingo no Mar)", "Harbour"),
+    ("Harbour", "Harbour (Video Oficial)"),
     # one word, however a catalog writes it
     ("Dream (Part 1)", "Dream (Part One)"),
     ("Dream, Part 2", "Dream pt2"),
@@ -132,6 +135,8 @@ def test_a_recorded_album_resolves_to_its_own_recordings(album):
     ("Symphony no. 5 in C minor, op. 67: I. Allegro con brio",
      "Band: Symphony No.5 In C Minor, Op.67 - 1. Allegro con brio"),
     ("Symphonie Nr. 5 c-Moll, op. 67: II. Andante con moto", "Symphony No. 5 in C Minor, Op. 67: II. Andante con moto"),
+    ("Symphonie Nr. 3 Es-Dur, op. 55: IV. Finale", "Symphony No. 3 in Es Major, Op. 55: IV. Finale"),
+    ("Nocturne in C-sharp minor", "Nocturne in C# Minor"),
     ("Partita no. 2 in D minor, BWV 1004: V. Ciaccona",
      "Partita for Violin Solo No. 2 in D Minor, BWV 1004: V. Ciaccona"),
     ("Suite for Solo Cello no. 1 in G major, BWV 1007: I. Prélude",
@@ -153,6 +158,8 @@ def test_a_title_stands_for_the_track(title, listing):
     ("Harbour", "Harbour (Alternate Take)"), ("Harbour", "Harbour (Somebody's Version)"), ("Harbour", "How to play Harbour"),
     ("Harbour", "Harbour (Hill Town 1998)"), ("Harbour", "Harbour 1998-05-04"), ("Harbour", "Harbour (From the Basement)"),
     ("Harbour", "Harbour performed by Somebody Else"), ("Harbour", "Harbour (Музика)"),
+    ("Harbour", "Harbour (Japanese Version)"), ("Harbour", "Harbour (Original Version)"),
+    ("Harbour", "Dream feat. Harbour"), ("Dream", "Dream feat. Guest Part 2"),
     ("Квітка", "Квітка (New Version)"),
     ("?", "Where Are You?"), ("雨", "雨上がり"), ("Harbour", "Harbour, Lanterns Outtake"),
     # who stands before the dash is no licence for what he plays
@@ -162,11 +169,14 @@ def test_a_title_stands_for_the_track(title, listing):
     ("Harbour", "Harbour (en vivo)"), ("Live Forever", "Live Forever (Live at the Park)"),
     # a word of ours not said
     ("Dream (Part 1)", "Dream"), ("Dream II", "Dream"), ("Sour Sour Times", "Sour Times"), ("Lanterns at Sea", "Sea"),
-    ("Harbour (live)", "Harbour"), ("Harbour (piano version)", "Harbour"), ("Harbour (extended)", "Harbour"),
+    ("Harbour (live)", "Harbour"), ("Harbour (piano version)", "Harbour"), ("Harbour (dub)", "Harbour"),
+    ("Harbour (Night Owl rework)", "Harbour"),
     # a number
     ("Movement 1", "Movement 10"), ("Dream (Part 1)", "Dream (Part 2)"), ("Harbour (take 1)", "Harbour (Take 2)"),
     ("Harbour (Version 1)", "Harbour (Version 2)"), ("Dream", "Dream Pt. 2"), ("Dream", "Dream II"), ("22", "33"),
-    ("Dream, Part A", "Dream, Part B"),
+    ("Dream, Part A", "Dream, Part B"), ("Seconds", "7 Seconds"), ("Years", "2000 Years"), ("Magic", "24K Magic"),
+    # letters that a mark makes others
+    ("ガラス", "カラス"), ("दिल", "दाल"), ("Nocturne in C minor", "Nocturne in C# minor"),
     # a slip changes neither a word's first letter nor its ending, and only beside a word that is right
     ("Angel", "Angels"), ("Night Train", "Night Rain"), ("I Can Wait", "I Can't Wait"), ("She's Gone", "He's Gone"),
     ("Hold On", "Hold One"), ("Stone", "Store"), ("Cold Stone Harbour", "Code Store Harbour"),
@@ -174,21 +184,27 @@ def test_a_title_stands_for_the_track(title, listing):
     ("Sonata no. 1 in G minor, BWV 1001: I. Adagio", "Sonata No. 1 in G minor, BWV 1001: Presto"),
     ("Suite no. 1 in G major, BWV 1007: V. Menuet I", "Suite No. 1 in G Major, BWV 1007: VI. Menuet II"),
     ("Prelude no. 1 in C major, BWV 846", "Fugue No. 1 in C major, BWV 846"),
+    ("Prelude and Fugue no. 1 in C major, BWV 846: Prelude", "Prelude and Fugue No. 1 in C Major, BWV 846: Fugue"),
+    ("Suite no. 1 in G major, BWV 1007: I. Prélude", "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude (Arr. for Guitar)"),
     ("Goldberg Variations, BWV 988: II. Variation 1", "Goldberg Variations, BWV 988: Variation 2 a 1 Clav."),
     ("Violin Sonata in G minor, op. 9: Allegro molto", "Violin Sonata in G major, op. 9: Allegro molto"),
     ("Music for 9 Players: Section II", "Music for 9 Players: Section IIIA"),
     ("Messe in h-Moll, BWV 232: Kyrie eleison", "Mass in B Minor, BWV 232: Kyrie II, Cum Sancto Spiritu"),
     ("The Long Way Down to the Old Harbour Wall", "The Long Way Down to the New Harbour Wall"),
     ("Harbour Suite, op. 9: I. Dawn", "Anchor Songs for Strings and Horn, op. 9: I. Dawn"),
+    ("Blue Harbour (2009 digital remaster version)", "Blue Anchor (2009 Digital Remaster Version)"),
 ])
 def test_a_word_left_over_or_left_out_is_another_recording(title, listing):
     assert not _taken(title, listing) and not _taken(title, listing, off=6)
 
 
-@pytest.mark.parametrize("title, listing", [("Lacker Boo", "Laker Boo"), ("Harbour (Domingo no Mar)", "Harbour")])
-def test_a_title_that_only_nearly_names_the_track_is_held_closer(title, listing):
+@pytest.mark.parametrize("title, listing", [("Lacker Boo", "Laker Boo"), ("Lanterns: Movement 1", "Movement 1"),
+                                            ("Harbour (Single Version)", "Harbour")])
+def test_a_title_that_says_less_than_ours_is_held_closer(title, listing):
     assert _taken(title, listing, off=2) and not _taken(title, listing, off=4)
-    assert _taken("Harbour (Mono Master)", "Harbour", off=6)                # this one says it whole
+    assert _taken(title, title, off=6)
+    work = "Suite no. 1 in G major, BWV 1007: I. Prélude"
+    assert _taken(work, "Cello Suite No. 1 in G Major, BWV 1007: I. Prélude", off=6)       # a work's name is told in full
 
 
 def test_the_albums_name_explains_a_part_of_its_own_and_never_our_title():
@@ -217,8 +233,24 @@ def test_a_like_title_never_beats_the_tracks_own():
     assert _picks([("Lacker Boo", 200)], ("near", "Laker Boo", 200, "Band"), ("own", "Lacker Boo", 206, "Band")) == ["own"]
 
 
-def test_a_listing_that_names_another_track_of_the_album_is_that_track():
-    assert _picks([("Harbour Lane", 200), ("Harbour Lone", 260)], ("x", "Harbour Lone", 200, "Band")) == [None, None]
+@pytest.mark.parametrize("row, sibling, listing", [
+    ("Harbour Lane", "Harbour Lone", "Harbour Lone"), ("Harbour", "Harbour (Japanese Version)", "Harbour (Japanese Version)"),
+    ("Summer", "Summer 2003", "Summer 2003"), ("Harbour", "Harbour (Mono)", "Band - Harbour (Mono) [Official Audio]"),
+    ("Дощ", "Winter Sun", "Winter Sun (Official Video)"),
+])
+def test_a_listing_that_names_another_track_of_the_album_is_that_track(row, sibling, listing):
+    others = [("Місто", 300, "City"), ("Ранок", 330, "Morning"), ("Зима", 360, "Frost")]
+    rows = [(row, 200), (sibling, 260), *((t, s) for t, s, _n in others)]
+    assert _picks(rows, ("x", listing, 200, "Band"), *[(n, n, s, "Band") for _t, s, n in others])[:2] == [None, None]
+
+
+def test_the_rows_of_one_song_each_take_what_says_the_same():
+    """Mono and stereo, with a guest and without, a second apart the wrong way round."""
+    for one, two in ((" (mono)", " (stereo)"), ("", " (feat. Guest)")):
+        rows = [(f"Harbour{one}", 200), (f"Harbour{two}", 201)]
+        listed = [("two", f"Harbour{two}", 200, "Band"), ("one", f"Harbour{one}", 201, "Band")]
+        assert _picks(rows, *listed) == ["one", "two"]
+        assert _picks(rows, *listed[:1]) == [None, "two"]
 
 
 # ---- whose channel -----------------------------------------------------------------
@@ -229,6 +261,8 @@ def test_a_listing_that_names_another_track_of_the_album_is_that_track():
     ("The Cure", "ArchiveOfTheCure", vt.CARRIES), ("Air", "Air & Somebody - Topic", vt.CARRIES),
     ("Air", "Fairground Songs", vt.NOBODYS), ("Low", "Slow Motion", vt.NOBODYS), ("Blu", "Chicago Blues", vt.NOBODYS),
     ("Air", "Air Supply - Topic", vt.NOBODYS), ("Musica Nuda", "Duo Diamanti", vt.NOBODYS),
+    ("The Cure", "The Cure Covers", vt.NOBODYS), ("The Cure", "Karaoke The Cure", vt.NOBODYS),
+    ("Live", "Live Archive", vt.CARRIES), ("!!!", "Somebody Else", vt.NOBODYS), ("Various Artists", "Various Artists - Topic", vt.NOBODYS),
 ])
 def test_a_channel_is_the_artists_by_whole_words(artist, channel, owner):
     assert vt.Context(TrackQuery(artist=artist, title="One")).owner(channel) == owner
@@ -242,7 +276,7 @@ def test_the_channel_not_the_title_says_whose_recording_it_is():
 
 def test_a_channel_with_two_of_the_albums_titles_in_two_videos_holds_the_album():
     rows = [("Harbour", 200), ("Anchor", 300), ("Tide", 400)]
-    a, b, c = ("a", "Band - Harbour", 201, "Archive"), ("b", "Band - Anchor", 302, "Archive"), ("c", "Tide", 409, "Archive")
+    a, b, c = ("a", "Band - Harbour", 209, "Archive"), ("b", "Band - Anchor", 309, "Archive"), ("c", "Tide", 409, "Archive")
     assert _picks(rows, a, b, c) == ["a", "b", "c"]
     assert _picks(rows, a) == _picks(rows, a, ("b", "Band - Anchor (8D Audio)", 302, "Archive")) == [None] * 3
     assert _picks(rows, a, ("b", "Band - Anchor", None, "Archive")) == [None] * 3       # no length to say so
@@ -253,16 +287,33 @@ def test_one_video_or_one_title_vouches_for_nothing():
     twice = [("Harbour", 200), ("Harbour", 201)]
     assert _picks(twice, ("a", "Band - Harbour", 200, "Stranger")) == [None, None]
     assert _picks(twice, ("a", "Band - Harbour", 200, "Stranger"), ("b", "Band - Harbour", 201, "Stranger")) == [None, None]
-    assert _picks([("Harbour", 200), ("Harbour (Mono)", 201)], ("a", "Band - Harbour", 200, "Stranger")) == [None, None]
+    aria = "Goldberg Variations, BWV 988: Aria"             # one listing that may be either of two rows
+    assert _picks([(aria, 200), (f"{aria} da capo", 201)], ("a", f"Band - {aria} da Capo e fine", 200, "Stranger")) == [None, None]
 
 
-@pytest.mark.parametrize("listing", ["Band - {} [Label One]", "{} (Official Audio) | Label One"])
+def test_an_artist_of_signs_alone_has_no_channel_of_his_own_but_an_album():
+    rows = [("Harbour", 200), ("Anchor", 300)]
+    listed = [(t, t, s, "Somebody - Topic") for t, s in rows]
+    assert _picks(rows, *listed[:1], artist="!!!") == [None, None]
+    assert _picks(rows, *listed, artist="!!!") == ["Harbour", "Anchor"]
+
+
+def test_a_strangers_own_songs_are_no_album_of_ours():
+    rows = [("Home", 200), ("Intro", 60)]
+    for title in ("Other Act - {}", "{}"):
+        assert _picks(rows, *[(t, title.format(t), s + 6, "Other Act") for t, s in rows]) == [None, None]
+    assert _picks(rows, *[(t, f"Band - {t}", s + 6, "Other Act") for t, s in rows]) == ["Home", "Intro"]
+    assert _picks(rows, *[(t, f"Band - {t}", s, "Karaoke Nights") for t, s in rows]) == [None, None]
+
+
+@pytest.mark.parametrize("listing", ["Band - {} [Label One]", "Band - {} (Official Audio) | Label One"])
 def test_a_label_signs_its_uploads(listing):
     rows = [("Harbour", 200), ("Anchor", 300)]
     listed = [(t, listing.format(t), s, "Label One") for t, s in rows]
     assert _picks(rows, *listed) == ["Harbour", "Anchor"]
     assert _picks(rows, *[(i, t, s, "Somebody") for i, t, s, _c in listed]) == [None, None]
-    assert _picks(rows, *[(t, f"{t} (8D Audio)", s, "8D Audio") for t, s in rows]) == [None, None]
+    assert _picks(rows, *[(t, f"Band - {t} [8D Audio]", s, "8D Audio") for t, s in rows]) == [None, None]
+    assert _picks(rows, *[(t, f"Band - {t} (Isolated Vocals)", s, "Isolated Vocals") for t, s in rows]) == [None, None]
 
 
 def test_an_artist_named_channel_with_another_piece_leaves_the_albums_evidence_standing():
@@ -285,6 +336,9 @@ def test_the_players_page_carries_their_album_and_a_strangers_never_vouches():
     assert _picks(rows, *page("Release - Topic")) == ["Harbour", "Anchor"]
     assert _picks(rows, *page("Somebody Else - Topic")) == [None, None]
     assert _picks(rows, *page("Kana - Topic"), artist="大貫妙子") == ["Harbour", "Anchor"]
+    assert _picks(rows, *page("大貫妙子 - Topic"), artist="Kana") == ["Harbour", "Anchor"]
+    assert _picks(rows, *page("Bob Archive"), artist="Bob Ray & Exile") == ["Harbour", "Anchor"]
+    assert _picks(rows, *page("Bob Archive"), artist="Ann Lee") == [None, None]
 
 
 def test_a_performed_work_takes_its_performers_channel_alone():
@@ -337,6 +391,13 @@ def test_a_title_that_says_nothing_is_borne_out_by_the_album():
     assert _picks(rows[:1], *listed[:1]) == [None]                          # nothing bears a lone row out
     assert _picks([(t, 200 + n) for n, (t, _s) in enumerate(rows)], *[(n, n, 202, "Band") for n in names[:2]]) == [None] * 5
     assert _picks(rows, *[(n, n, s, "Somebody") for n, _t, s, _c in listed]) == [None] * 5
+    # the rows that say something bear out no other
+    said = [(t, t, s, "Band") for t, s in rows[1:]]
+    assert _picks(rows, listed[0], *said) == [None, *(t for t, _s in rows[1:])]
+    # a word we can read is no silence
+    latin = [(t, s) for t, (_u, s) in zip(("Harbour", "Anchor", "Tide", "Gull", "Quay"), rows)]
+    assert _picks(latin, *[(n, f"Winter {n}", s, "Band") for n, (_t, s) in enumerate(rows, 3)]) == [None] * 5
+    assert _picks(latin, *[(n, f"#{n}", s, "Band") for n, (_t, s) in enumerate(rows, 3)]) == [3, 4, 5, 6, 7]
     # the search that found it is the row's own
     queries = [_q(t, s) for t, s in rows]
     assert _resolve({"Band Квітка": listed}, *queries)[0] == [None] * 5

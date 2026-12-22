@@ -516,14 +516,23 @@ def _streaming_items():
     return {n["key"]: n for n in settings_router._notice_items() if n["key"].startswith("streaming.")}
 
 
-def test_youtubes_pause_is_told_by_its_silence_alone(cur):
+def test_a_provider_paused_by_its_refusal_is_one_notice(cur, monkeypatch):
     """The cooldown a refused search arms (streaming/youtube.py) and the
-    provider that answers nothing meanwhile are one condition."""
+    provider that answers nothing meanwhile are one condition, told by the one
+    that knows its end."""
+    from streaming import service
+    monkeypatch.setattr(service, "provider_health", {
+        pid: {"silent_since": ONSET, "reason": "x"} for pid in ("youtube", "wikimedia")})
+
+    def told():
+        return {n["key"]: n["domain"] for n in settings_router._notice_items()
+                if n["key"].startswith(("cooldown.", "streaming."))}
+    assert told() == {"streaming.silent.youtube": "streaming", "streaming.silent.wikimedia": "streaming"}
     cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) "
-                "VALUES ('youtube', now() + interval '30 minutes', 'x', 1), "
-                "       ('deezer', now() + interval '30 minutes', 'x', 1)")
+                "SELECT s, now() + interval '30 minutes', 'x', 1 FROM unnest(ARRAY['youtube', 'wikimedia']) AS s")
     try:
-        assert [n["key"] for n in settings_router._notice_items() if n["key"].startswith("cooldown.")] == ["cooldown.deezer"]
+        assert told() == {"cooldown.youtube": "streaming", "cooldown.wikimedia": "enrichment",
+                          "streaming.silent.wikimedia": "streaming"}
     finally:
         cur.execute("DELETE FROM external_api_cooldown")
 

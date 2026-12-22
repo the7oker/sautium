@@ -130,7 +130,7 @@ class _Album:
 
     def __init__(self, queries: dict):
         """`queries` = {row: TrackQuery}, in the tracklist's order."""
-        keys, contexts, seen = {i: vt.key(q.title) for i, q in queries.items()}, {}, Counter()
+        keys, contexts, seen = {i: vt.title_key(q.title) for i, q in queries.items()}, {}, Counter()
         count, titles = Counter(keys.values()), frozenset(keys.values())
         self.tracks = {}
         for i, q in queries.items():
@@ -195,7 +195,9 @@ class _Album:
         said, track = x.said, self.tracks[i]
         if not said.takes - said.named <= takes:
             return None
-        if said.how < vt.RETOLD and x.off > NEAR or said.how == vt.SILENT and x.video not in self.found.get(i, ()):
+        if x.off > NEAR and said.how < vt.RETOLD:
+            return None
+        if said.how == vt.SILENT and x.video not in self.found.get(i, ()):
             return None
         # The whole album is listed under its name, and only a length tells it
         # from its title track
@@ -222,7 +224,7 @@ class _Album:
         its catalog sits on a listener's archive or on its label's page
         (Godspeed You! Black Emperor: ten albums). The evidence that replaces
         the name is STRUCTURAL: a channel that holds two of one tracklist's
-        titles, in two videos, each at its catalog length, holds that album. It
+        titles, in two videos, as long as the catalog's, holds that album. It
         is refused for a performed work, whose titles and lengths are every
         ensemble's (Colin Currie's Music for 18 Musicians against Ensemble
         Contrechamps')."""
@@ -234,7 +236,7 @@ class _Album:
                 if x.off <= NEAR:
                     rows.setdefault(x.channel, set()).add(i)
                 if (x.said.how >= vt.RETOLD and x.off <= 1 and not track.context.players
-                        and not track.context.of_another(x.channel)):
+                        and not track.context.of_another(x.title, x.channel) and not track.context.plays_over(x.channel)):
                     titles.setdefault(x.channel, set()).add(track.key)
                     videos.setdefault(x.channel, set()).add(x.video)
         return ({ch for ch in titles if min(len(titles[ch]), len(videos[ch])) >= ALBUM_CONSENSUS},
@@ -255,7 +257,7 @@ class _Album:
         # A title that says nothing is borne out by the album or not at all:
         # its channel holds most of it, each row in a video of its own
         for channel in {x.channel for _place, _score, _i, x in claims if x.said.how == vt.SILENT}:
-            held = self._give([claim for claim in claims if claim[3].channel == channel])
+            held = self._give([claim for claim in claims if claim[3].channel == channel and claim[3].said.how == vt.SILENT])
             if len(held) <= max(ALBUM_CONSENSUS, len(self.tracks) / 2):
                 claims = [claim for claim in claims if claim[3].channel != channel or claim[3].said.how > vt.SILENT]
         return self._give(claims)
@@ -271,14 +273,25 @@ class _Album:
         return given
 
     def _whose(self, i: int, x: _Listing, given: dict) -> bool:
-        """Of two rows of one title (Fratres, twice on Tabula Rasa) a listing is
-        the one's whose length it is nearer. Where that does not tell, two
-        uploads of one channel are two tracks, and two channels' may be one."""
+        """Between rows of one title (Fratres, twice on Tabula Rasa) a listing is
+        the one's that has a guest as it has, and whose length it is nearer.
+        Where neither tells, two uploads of one channel are two tracks, and two
+        channels' may be one."""
         def far(j: int) -> float:
             lengths = attested_lengths(self.tracks[j].query) if x.seconds else ()
             return min((abs(x.seconds - w) for w in lengths), default=0.0)
-        return all(far(i) <= far(j) + A_SECOND_OR_TWO and (
-            far(j) > far(i) + A_SECOND_OR_TWO or j not in given or given[j].channel == x.channel) for j in self.twins[i])
+
+        def guest(j: int) -> bool:
+            return vt.credits(self.tracks[j].query.title)
+        for j in self.twins[i]:
+            if guest(i) != guest(j):
+                if guest(i) != vt.credits(x.title):
+                    return False
+            elif far(j) + A_SECOND_OR_TWO < far(i):
+                return False
+            elif far(j) <= far(i) + A_SECOND_OR_TWO and j in given and given[j].channel != x.channel:
+                return False
+        return True
 
     @staticmethod
     def _score(track: vt.Track, x: _Listing, share: float) -> float:
@@ -543,8 +556,9 @@ class YouTubeProvider(StreamProvider):
                 if not api_cooldown.cooling_down(source):
                     api_cooldown.arm(source, f"youtube refused a search: {refused.group(0)}")
             raise ProviderUnavailable("youtube refused a search") from e
-        if not api_cooldown.cooling_down(source):       # else begun before the refusal, and no word against it
-            api_cooldown.clear(source)
+        with self._search_lock:                 # an answer begun before a refusal is no word against it
+            if not api_cooldown.cooling_down(source):
+                api_cooldown.clear(source)
         return out
 
     def _download_run(self, args: list, video_id: str):

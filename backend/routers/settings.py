@@ -2526,11 +2526,8 @@ def _change_notice(key: str) -> Optional[Dict[str, Any]]:
             "until": None, "data": record}
 # MusicBrainz's web service is asked to confirm what other nodes' slices
 # propose (mb_answers): its pause is the network's line. Last.fm's and
-# Wikimedia's are the background enrichment's state.
-_COOLDOWN_DOMAIN = {"musicbrainz": "network"}
-# YouTube's pause (streaming/youtube.py) is told by the provider that does not
-# answer while it lasts, streaming.silent: one condition, one notice
-_TOLD_BY_SILENCE = ["youtube"]
+# Wikimedia's are the background enrichment's state, YouTube's the streaming's.
+_COOLDOWN_DOMAIN = {"musicbrainz": "network", "youtube": "streaming"}
 
 
 def _failures_notice(key: str) -> Optional[Dict[str, Any]]:
@@ -2570,9 +2567,9 @@ def _notice_items() -> List[Dict[str, Any]]:
     for row in db_query("""
         SELECT source, strikes, updated_at, cooldown_until, reason
         FROM external_api_cooldown
-        WHERE cooldown_until > now() AND source <> ALL(%(silent)s)
+        WHERE cooldown_until > now()
         ORDER BY source
-    """, {"silent": _TOLD_BY_SILENCE}):
+    """):
         items.append({
             "key": f"cooldown.{row['source']}",
             "kind": "warning",
@@ -2668,7 +2665,11 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "data": {"state": verdict.state, "detail": verdict.detail,
                                "path": verdict.path}})
     from streaming import service as streaming_service
+    # A provider paused by its own refusal is silent for that: one condition, told with its end
+    paused = {n["data"]["source"] for n in items if n["key"].startswith("cooldown.") and n["domain"] == "streaming"}
     for pid, health in sorted(streaming_service.provider_health.items()):
+        if pid in paused:
+            continue
         items.append({"key": f"streaming.silent.{pid}", "kind": "warning", "domain": "streaming",
                       "since": health["silent_since"], "until": None,
                       "data": {"provider": pid,
