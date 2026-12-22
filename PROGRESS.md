@@ -1610,7 +1610,10 @@ The short version of the hard-learned lessons:
   start (a tree in place that cannot have them runs on the machine's own
   while its server loads that, said; otherwise the start stops with the
   download's line), beside `python312/` and the installer's runtime
-  (without them the backend and the DHT start, said in the log). The
+  (without them the backend and the DHT start, said in the log). Over
+  python.org's own vcruntime140 pair too since 2026-12-22 (14.42, where the
+  wheels are linked by up to 14.52); the launcher keeps the pair it runs on
+  (`vc_runtime`'s own words). The
   lists of DLLs are one reading of the import tables: a moved pin or lock
   is read again (`docs/RELEASING.md` § The package locks).
   The launcher sets `SEM_FAILCRITICALERRORS` before its first child
@@ -3570,6 +3573,47 @@ node › "Models in memory"; MODELS-ON-DEMAND-1).
   accelerator's lane.
 - **The default is the profile's**: kept on full and standard, when needed
   on lite. The choice applies at once and removes nothing stored.
+
+### A weights map Windows refused ended the backend (2026-12-22)
+
+A fresh Windows node of 4 GB died 14 minutes in, at BGE-M3's second load:
+0xC0000005 in VCRUNTIME140.dll, inside torch's `embedding` (B-553,
+CRASH-BGE-1). Every Windows node since v0.1.0 could.
+
+- **Windows promises memory, and counts the promise** (the commit limit: the
+  memory and the page file together). A copy-on-write view of a file is
+  charged whole when it is mapped, written or not, and torch maps a
+  checkpoint so: 2.2 GB for BGE-M3, though not a page is ever written. Free
+  memory and a page file nobody uses say nothing of it.
+- **torch does not look whether the map was made** (its MapAllocator's
+  Windows branch, 2.12 to today's main; pytorch issue #209362, PR #210245):
+  the tensors stand at the file's offsets from address 0, the load says it
+  is done, the first forward reads address 0xC240. safetensors maps through
+  the same function, so AST crashed the same way. Since then a load's
+  weights on Windows are a read-only view, charged nothing, whose refusal is
+  Python's error (`model_cache._weights_read_only`, written against the
+  pinned torch). The outputs are the same to the bit, on a processor and on
+  a card.
+- **After torch's allocator was refused once, the process is not safe**: the
+  refusal is a clean error, and a later allocation writes where there is
+  nothing (0xC0000005 in c10.dll) — the next load, or the ladder that takes a
+  batch's texts one at a time after it did not fit. So a load, and each
+  forward on a processor, asks Windows first for what it takes
+  (`model_cache.LOAD_COMMIT_MB`, `FORWARD_COMMIT_MB`,
+  `machine_tier.take_commit`), and the ladders run on the asking's refusal.
+  Asked, not read: `GlobalMemoryStatusEx`'s figure knows neither that the
+  page file may grow nor a job's limit. The asking reserves nothing: it
+  narrows the window, and what another program takes in between is still
+  torch's to be refused.
+- **OpenBLAS promises 32 MB a thread at its import**, numpy's and scipy's
+  each, a thread a core up to 24. The launcher gives the backend four on
+  Windows (`service_manager.backend_env`), 1.3 GB less on a 32-core machine
+  before any work; on Linux the same pages cost nothing until they are
+  touched.
+- **Reproducing it needs no small machine**: a job object with a commit
+  limit (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) around the process. A sampling
+  thread misses a load's peaks, since a load holds the GIL: the process's own
+  counter (`PeakPagefileUsage`) has them.
 
 ### The Output scan says itself (2026-12-01)
 

@@ -7,7 +7,8 @@ pinned commit is not loaded. PaSST's checkpoint, fetched by URL outside the
 Hub, is checked by its SHA-256 before anything reads it, where hear21passt
 reads it; MADLAD's local conversion is taken only when the prebuilt model is
 gone, never on a network that failed, and reads the pinned source's own
-folder."""
+folder. On Windows a load's weights are a read-only view of their file
+(CRASH-BGE-1)."""
 
 import hashlib
 import sys
@@ -410,3 +411,273 @@ def test_the_translators_tokenizer_comes_from_the_model_it_runs(madlad, monkeypa
     t.QueryTranslator().load_model()
     assert loaded == ([("fetched", t.MODEL_ID), t.MODEL_ID] if which == "converted"
                       else [(str(model_dir), {"local_files_only": True})])
+
+
+# -- the weights' view on Windows (CRASH-BGE-1, B-553) --------------------------------------------
+
+@pytest.fixture
+def windows(monkeypatch):
+    """model_cache as on Windows; torch's own function, put back whatever the
+    test did."""
+    torch = pytest.importorskip("torch")
+    assert "from_file" not in vars(torch.UntypedStorage)      # what the put-back leans on
+    monkeypatch.setattr(model_cache, "sys", types.SimpleNamespace(platform="win32", modules=sys.modules))
+    yield torch
+    ours = "from_file" in vars(torch.UntypedStorage)
+    if ours:
+        del torch.UntypedStorage.from_file
+    assert not ours, "torch's from_file was left replaced"
+
+
+def _checkpoint(torch, folder: Path) -> dict:
+    """The same weights as a .bin and as safetensors."""
+    from safetensors.torch import save_file
+    weights = {"embeddings.weight": torch.arange(4096, dtype=torch.float32).reshape(64, 64),
+               "norm.bias": torch.ones(7)}
+    torch.save(weights, folder / "pytorch_model.bin")
+    save_file(weights, folder / "model.safetensors")
+    return weights
+
+
+def _protection(address: int) -> str:
+    """What the kernel lets this process do with the page at `address`."""
+    for line in open("/proc/self/maps"):
+        span, may = line.split()[:2]
+        low, high = (int(x, 16) for x in span.split("-"))
+        if low <= address < high:
+            return may
+    raise AssertionError(f"{address:#x} is not mapped")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/maps")
+@pytest.mark.parametrize("kind", ["bin", "safetensors"])
+def test_on_windows_the_weights_are_a_read_only_view_of_their_file(hub, windows, kind):
+    """Copy-on-write, Windows charges the whole view to its commit limit, and
+    torch reads on from a view it was refused: an access violation. The names
+    and the words of the loaders are the pinned torch's and safetensors'."""
+    torch = windows
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    weights = _checkpoint(torch, hub.snapshot(BGE))
+
+    def load(folder, **kw):
+        if kind == "safetensors":
+            from safetensors import safe_open
+            with safe_open(f"{folder}/model.safetensors", framework="pt") as f:
+                return {k: f.get_slice(k)[...] for k in f.keys()}
+        return torch.load(f"{folder}/pytorch_model.bin", map_location="cpu", weights_only=True, mmap=True)
+
+    loaded = model_cache.from_hub(load, BGE)
+    import gc
+    gc.collect()                                    # the view lives by its tensors alone
+    assert {k: v.tolist() for k, v in loaded.items()} == {k: v.tolist() for k, v in weights.items()}
+    assert {_protection(t.data_ptr())[:2] for t in loaded.values()} == {"r-"}
+
+
+def test_torchs_own_function_is_back_after_a_load_that_ended_and_one_that_failed(hub, windows):
+    torch = windows
+    torchs_own = torch.UntypedStorage.from_file
+    hub.cache(CLAP, model_cache.HUB_FILES[CLAP])
+    seen = []
+    model_cache.from_hub(lambda folder, **kw: seen.append(torch.UntypedStorage.from_file), CLAP)
+    assert seen[0] is not torchs_own and torch.UntypedStorage.from_file == torchs_own
+
+    def fails(folder, **kw):
+        raise RuntimeError("a load cut half way")
+
+    with pytest.raises(RuntimeError, match="half way"):
+        model_cache.from_hub(fails, CLAP)
+    assert torch.UntypedStorage.from_file == torchs_own
+
+
+def test_a_view_that_is_refused_is_an_error_of_the_load(hub, windows, monkeypatch, tmp_path):
+    """Not a tensor at an address of its own making: what the callers of a
+    load report as a load that failed, and as memory where it was that."""
+    import device
+    torch = windows
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    _checkpoint(torch, hub.snapshot(BGE))
+
+    def refused(*a, **kw):
+        e = OSError(22, "The paging file is too small for this operation to complete")
+        e.winerror = 1455
+        raise e
+
+    monkeypatch.setattr(model_cache.mmap, "mmap", refused)
+    from transformers.modeling_utils import load_state_dict
+    with pytest.raises(OSError) as raised:
+        model_cache.from_hub(lambda folder, **kw: load_state_dict(f"{folder}/pytorch_model.bin"), BGE)
+    assert "paging file is too small" in device.out_of_memory(raised.value)
+
+
+def test_elsewhere_a_load_runs_on_torchs_own_function(hub):
+    torch = pytest.importorskip("torch")
+    if sys.platform == "win32":
+        pytest.skip("Windows has the view")
+    hub.cache(CLAP, model_cache.HUB_FILES[CLAP])
+    seen = []
+    model_cache.from_hub(lambda folder, **kw: seen.append("from_file" in vars(torch.UntypedStorage)), CLAP)
+    assert seen == [False]
+
+
+def test_the_view_is_written_against_the_pinned_torch():
+    """A new pin: read MapAllocator.cpp's Windows branch and the callers of
+    UntypedStorage.from_file in it first, then either the constant moves with
+    the pin or the view goes (model_cache._weights_read_only says when)."""
+    pins = [line for line in (REPO / "backend" / "requirements-ml.txt").read_text(encoding="utf-8").splitlines()
+            if line.startswith("torch==")]
+    assert [p.split(";")[0].strip() for p in pins] == [f"torch=={model_cache.READ_ONLY_VIEW_TORCH}"]
+
+
+@pytest.fixture
+def commit(monkeypatch):
+    """Windows' commit limit, `left` MB of it free; every asking noted."""
+    from desktop import machine_tier
+    ns = types.SimpleNamespace(left=0, asked=[])
+
+    def take(size):
+        ns.asked.append(size // 1024 ** 2)
+        if size > ns.left * 1024 ** 2:
+            e = OSError(22, "The paging file is too small for this operation to complete")
+            e.winerror = 1455
+            raise e
+
+    monkeypatch.setattr(machine_tier, "take_commit", take)
+    return ns
+
+
+def test_a_load_there_is_no_commit_for_fails_before_it_starts(hub, commit):
+    """Asked before torch asks: after a refusal of its own, torch's allocator
+    writes where it has nothing, and the process ends (B-553)."""
+    import device
+    hub.cache(CLAP, model_cache.HUB_FILES[CLAP])
+    loads = []
+    needed = commit.left = model_cache.LOAD_COMMIT_MB["clap"]
+    assert model_cache.from_hub(lambda folder, **kw: loads.append(folder) or "model", CLAP) == "model"
+    commit.left -= 1
+    with pytest.raises(MemoryError, match=CLAP) as raised:
+        model_cache.from_hub(lambda folder, **kw: loads.append(folder), CLAP)
+    assert len(loads) == 1 and commit.asked == [needed, needed]
+    assert device.out_of_memory(raised.value) == str(raised.value)
+
+
+def test_every_checkpoint_torch_loads_has_its_figures_and_the_translator_none(hub, commit):
+    """The translator's weights are CTranslate2's, whose refusal is an error
+    of its own; what comes through from_hub is its tokenizer."""
+    weights = {name for name, files in model_cache.HUB_FILES.items()
+               if {"pytorch_model.bin", "model.safetensors"} & set(files)}
+    assert weights == set(model_cache._CHECKPOINTS)
+    assert set(model_cache._CHECKPOINTS.values()) == set(model_cache.LOAD_COMMIT_MB) == set(
+        model_cache.FORWARD_COMMIT_MB)
+    madlad = "google/madlad400-3b-mt"
+    hub.cache(madlad, model_cache.HUB_FILES[madlad])
+    assert model_cache.from_hub(lambda folder, **kw: "tokenizer", madlad) == "tokenizer"
+    assert commit.asked == []
+
+
+def test_a_forward_on_a_processor_is_asked_for_and_one_on_a_card_is_not(commit):
+    commit.left = 1022
+    model_cache.commit_for_forward("clap", "cpu", 12)
+    with pytest.raises(MemoryError, match="a forward of CLAP"):
+        model_cache.commit_for_forward("clap", "cpu", 13)
+    assert commit.asked == [1022, 1078]
+    commit.left = 0
+    for device in ("cuda", "mps"):
+        model_cache.commit_for_forward("clap", device, 24)
+    assert len(commit.asked) == 2
+
+
+def test_the_texts_windows_will_not_commit_for_go_one_at_a_time_and_a_full_machine_ends_the_pass(
+        commit, monkeypatch):
+    """The ladder of a full device (text_embedder._encode_on) runs on the
+    asking's refusal: the encoder is never run where its forward was refused
+    — that ladder, run after a refusal of torch's own, ended the process."""
+    text_embedder = pytest.importorskip("text_embedder")
+    np = pytest.importorskip("numpy")
+    import torch
+    monkeypatch.setattr(text_embedder, "_one_at_a_time", set())
+    runs = []
+
+    def preprocess(texts):
+        mask = torch.zeros(len(texts), 2000, dtype=torch.long)
+        for row, text in enumerate(texts):
+            mask[row, :len(text.split()) + 2] = 1
+        return {"attention_mask": mask}
+
+    def encode(texts, batch_size, **kw):
+        runs.append(len(texts))
+        return np.zeros((len(texts), 1024), dtype=np.float32)
+
+    model = types.SimpleNamespace(preprocess=preprocess, encode=encode)
+    texts = [" ".join(["word"] * 998)] * 8
+    commit.left = 250 + 560                          # a batch of 8 x 1 000 tokens, to the MB
+    vectors, left_out = text_embedder.encode(model, texts, batch_size=16, device="cpu")
+    assert runs == [8] and not left_out and commit.asked == [810]
+
+    commit.asked.clear()                            # a run is padded to its longest text
+    text_embedder.encode(model, [" ".join(["word"] * n) for n in (798, 998)], batch_size=16, device="cpu")
+    assert commit.asked == [250 + 140]
+
+    commit.left = 400
+    runs.clear()
+    vectors, left_out = text_embedder.encode(model, texts, batch_size=16, device="cpu")
+    assert runs == [1] * 8 and not left_out and all(v is not None for v in vectors)
+
+    commit.left = 300                               # no such text alone, a text of a few tokens
+    runs.clear()
+    vectors, left_out = text_embedder.encode(model, texts[:2], batch_size=16, device="cpu")
+    assert runs == [1, 1] and left_out == {0, 1}     # the canary's, after each
+
+    commit.left = 100
+    runs.clear()
+    with pytest.raises(text_embedder.OutOfMemory, match="on cpu: Windows has no 250 MB"):
+        text_embedder.encode(model, texts, batch_size=16, device="cpu")
+    assert runs == []
+
+
+def test_a_track_windows_will_not_commit_for_goes_one_window_at_a_time(commit, monkeypatch):
+    """CLAP's ladder and the tagger's, on the asking's refusal: no forward
+    runs that was refused."""
+    np = pytest.importorskip("numpy")
+    embeddings = pytest.importorskip("embeddings")
+    import torch
+    from ensemble_instruments import InstrumentEnsembleTagger
+    runs = []
+
+    class Clap:
+        dtype = torch.float32
+
+        def __call__(self, audio, **kw):
+            return {"input_features": torch.zeros(len(audio), 1)}
+
+        def get_audio_features(self, input_features):
+            runs.append(len(input_features))
+            return torch.ones(len(input_features), 512)
+
+    generator = embeddings.AudioEmbeddingGenerator(model_name="clap", device="cpu")
+    monkeypatch.setattr(generator, "clap", lambda: (Clap(), Clap()))
+    windows = [np.zeros(480000, dtype=np.float32)] * 12
+    commit.left = 500
+    assert generator._generate_batch_embeddings(windows).shape == (12, 512) and runs == [1] * 12
+    commit.left, runs[:] = 100, []
+    with pytest.raises(embeddings.DeviceFull, match="Windows has no 406 MB"):
+        generator._generate_batch_embeddings(windows)
+    with pytest.raises(MemoryError, match="Windows has no 350 MB"):
+        generator.text_to_embedding("slow piano")
+    assert runs == []
+
+    tagger = InstrumentEnsembleTagger(device="cpu")
+    tagger.ast = tagger.passt = object()
+    monkeypatch.setattr(tagger, "_ast_probs", lambda wins: runs.append(len(wins)) or np.zeros((len(wins), 1)))
+    monkeypatch.setattr(tagger, "_passt_probs", lambda wins: np.zeros((len(wins), 1)))
+    audio = np.zeros(48000 * 120, dtype=np.float32)
+    commit.left = 700
+    with pytest.raises(MemoryError, match=r"a forward of AST\+PaSST"):
+        tagger.tag_full_track(audio)
+    assert runs == []
+    assert tagger.tag_full_track(audio, batch_size=1) == {} and set(runs) == {1}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps a commit limit")
+def test_a_system_that_promises_more_than_it_has_is_asked_nothing():
+    from desktop import machine_tier
+    machine_tier.take_commit(1 << 50)

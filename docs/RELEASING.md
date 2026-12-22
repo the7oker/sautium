@@ -850,15 +850,19 @@ tree that carries them.
 Microsoft's C++ runtime that a Windows node places beside its programs
 (`desktop/vc_runtime.py`, since 2026-12-21) is named by a reading of the
 import tables, not derived: `POSTGRESQL` for EDB's zip, `INTERPRETER` for the
-two interpreters' wheels. A new EDB pin, or a Windows lock that moves a
-package with native code (torch, torchvision, torchaudio, ctranslate2,
+backend's wheels, `LAUNCHER` for the launcher's. A new EDB pin, or a Windows
+lock that moves a package with native code (torch, torchvision, torchaudio, ctranslate2,
 numba, mojimoji, libtorrent in `desktop/requirements.txt`), is read again:
 each binary's imported runtime DLLs must be in its folder's list, and its
 linker version (the optional header's) at most the pinned redistributable's
 (14.52): an app-local runtime older than the toolset a binary was built
-with is unsupported, and it is the copy every node loads first. A new name
-or a newer toolset moves the list or the `vc-redist` pin in the same
-commit.
+with is unsupported, and it is the copy every node loads first. That holds
+for the interpreter's own `vcruntime140` pair too, which the backend's gets
+from the package since 2026-12-22; the launcher's runtime keeps the pair its
+build carries (14.44, under the 14.51 of 19 of its packages' files: the
+module says why), so a new `PBS_RELEASE` in `desktop/build_common.py` is read
+for a newer one. A new name or a newer toolset moves the list or the
+`vc-redist` pin in the same commit.
 
 ## The macOS PostgreSQL asset
 

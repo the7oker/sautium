@@ -168,14 +168,17 @@ def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wiz
     w = wizard
     monkeypatch.setattr(locks, "stage2_disk_bytes", lambda variant, tier: 13_200_000_000)
 
-    def ticked(free, ram=16):
+    def ticked(free, fitted=16, usable=16):
         monkeypatch.setattr(w, "_free_gb", lambda: free)
-        monkeypatch.setattr(w, "_hw", types.SimpleNamespace(**{**vars(HW), "ram_gb": ram}))
+        monkeypatch.setattr(w, "_hw", types.SimpleNamespace(**{**vars(HW), "ram_gb": usable}))
+        monkeypatch.setattr(w, "_fitted_gib", fitted)
         _goto(w, "_step_catalog")
         return bool(w._mb_dump_var.get()), bool(w._lb_dump_var.get())
     assert [ticked(free) for free in (20, 38, 46.9, 47.1, 78, 80)] == [
         (False, False), (False, False), (False, False), (True, False), (True, False), (True, True)]
-    assert ticked(500, ram=5.9) == (False, False)
+    assert ticked(500, fitted=6, usable=5.9) == (False, False)
+    # An 8 GB laptop is one, whatever Windows has of it
+    assert ticked(500, fitted=8, usable=5.9) == ticked(500, fitted=None) == (True, True)
 
 
 def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):
@@ -306,3 +309,47 @@ def _all(widget) -> list:
     for child in widget.winfo_children():
         out += [child] + _all(child)
     return out
+
+
+def _welcome(wizard, monkeypatch, fitted, **hw) -> list:
+    """The first step's texts on a machine of `hw` with `fitted` GiB in it,
+    every ⓘ open."""
+    from desktop import machine_tier
+    from desktop import wizard as wz
+    monkeypatch.setattr(machine_tier, "installed_memory_gib", lambda: fitted)
+    monkeypatch.setattr(wz, "detect_hardware_profile",
+                        lambda: types.SimpleNamespace(**{**vars(HW), "name": "lite", **hw}))
+    w = wz.SetupWizard(wizard.master)
+    w.geometry("640x680+0+0")
+    try:
+        _settle(w)
+        assert _open_every_info(w.content_frame)
+        _nav_in_window(w, "welcome, every ⓘ open")
+        monkeypatch.setattr(wz, "save_config", lambda config: None)
+        monkeypatch.setattr(wz.threading, "Thread", lambda **kw: types.SimpleNamespace(start=lambda: None))
+        said = _texts(w.content_frame)
+        w._finish()
+        return said + [w.config["birth_preset"]]
+    finally:
+        w.destroy()
+
+
+def test_a_machine_with_too_little_memory_is_told_its_models_are_off(wizard, monkeypatch):
+    """The owner's words (2026-12-22), a row of the first step on such a
+    machine alone; the disk's and the first run's figures are without the
+    models, and the node is born with the switch off. A Mac no model exists
+    for has its own row."""
+    said = _welcome(wizard, monkeypatch, fitted=4.0, ram_gb=4.0)
+    at = said.index("AI models:")
+    assert said[at + 1] == "Off: this computer has under 8 GB of memory"
+    assert ("The models need 8 GB of memory or more. Your library, playback and streaming work without them, "
+            "and sound analysis comes from other Sautium nodes. You can turn them on later in "
+            "More › This machine.") in said
+    assert any(t.startswith("~1 GB to install") for t in said)
+    everything = " ".join(t for t in said if "The models need" not in t)
+    assert "Audio analysis runs locally" not in everything and "The AI models (about" not in everything
+    assert said[-1] == "models_off"
+
+    for hw in ({"fitted": 8.0, "ram_gb": 5.9}, {"fitted": 4.0, "ram_gb": 4.0, "ml_available": False}):
+        said = _welcome(wizard, monkeypatch, **hw)
+        assert "AI models:" not in said and said[-1] == ""

@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -264,6 +265,35 @@ def test_the_offline_databases_follow_the_machine_and_never_its_models(db, monke
         db.execute("DELETE FROM mb_artist")
         db.execute("ANALYZE mb_artist")
     assert offered() is False
+
+
+@pytest.mark.parametrize("fitted,usable,offered,reads", [
+    (8.0, 7.4, True, 8.0), (8.0, 5.9, True, 8.0),       # a graphics chip keeps a part
+    (4.0, 3.9, False, 4.0),
+    (None, 7.9, True, 7.9), (None, 3.9, False, 3.9),    # a virtual machine that cannot tell
+])
+def test_a_machines_size_is_the_memory_fitted_not_what_windows_may_use(machine, monkeypatch, fitted, usable,
+                                                                       offered, reads):
+    """An 8 GB laptop is one, whatever Windows has of it: it is offered the
+    databases, as its figures promise."""
+    import ctypes
+
+    import dump_common
+    from desktop import machine_tier
+
+    def installed(reference):
+        if fitted is None:
+            return 0
+        reference._obj.value = int(fitted * 1024 ** 2)
+        return 1
+
+    machine["kib"] = int(usable * 1024 ** 2)
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=types.SimpleNamespace(
+        GetPhysicallyInstalledSystemMemory=installed)), raising=False)
+    assert machine_tier.installed_memory_gib() == pytest.approx(reads, abs=0.01)
+    assert dump_common.obstacle() == (None if offered else {"kind": "memory", "ram_gb": reads})
+    monkeypatch.delattr(ctypes, "windll")               # Linux, a Mac: the machine's own total
+    assert machine_tier.installed_memory_gib() == pytest.approx(usable, abs=0.01)
 
 
 def test_a_fact_the_machine_cannot_read_is_no_obstacle(machine, monkeypatch):

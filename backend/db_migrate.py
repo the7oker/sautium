@@ -175,7 +175,7 @@ Right after the schema deltas, once per database, the birth preset
 (`birth_preset_v1`, _apply_birth_preset): the switches a node's setup chose
 for the machine it read (SAUTIUM_BIRTH_PRESET=nano — no models, no streaming
 library, no relaying; since 2026-11-22 a node born Nano passes on what it
-holds, like every node), written only where the owner's row does not
+holds, like every node; =models_off — a launcher's, that one switch), written only where the owner's row does not
 exist, before the seed step reads the streaming library's switch.
 
 Then, once per database, the HQPlayer an install older than the Output
@@ -434,9 +434,14 @@ def _mark(conn, name: str) -> None:
 # 2026-11-22 (the owner's decision: serving measured under 5 % of a core on a
 # 2 GB board, and a sync pull has no stranger's proof to check); a node born
 # before that keeps the `sync.pass_on` row its birth wrote.
+# "models_off": a launcher's on a machine with too little memory for the models
+# (machine_tier.launcher_preset, since 2026-12-22): that one switch, which the
+# wizard said, so the Web UI marks nothing.
 BIRTH_PRESETS = {
     "nano": {"compute.models": False, "discovery.phantom_layer": False, "p2p.relay_enabled": False},
+    "models_off": {"compute.models": False},
 }
+_MARKED_PRESETS = ("nano",)
 
 
 def _apply_birth_preset(conn) -> dict:
@@ -458,9 +463,10 @@ def _apply_birth_preset(conn) -> dict:
                         "ON CONFLICT (key) DO NOTHING RETURNING key", (key, json.dumps(value)))
             if cur.fetchone():
                 written.append(key)
-        # The fact itself, for the Web UI's one-time "this node" mark
-        cur.execute("INSERT INTO user_settings (key, value) VALUES ('node.birth_preset', %s::jsonb) "
-                    "ON CONFLICT (key) DO NOTHING", (json.dumps(name),))
+        if name in _MARKED_PRESETS:
+            # The fact itself, for the Web UI's one-time "this node" mark
+            cur.execute("INSERT INTO user_settings (key, value) VALUES ('node.birth_preset', %s::jsonb) "
+                        "ON CONFLICT (key) DO NOTHING", (json.dumps(name),))
     conn.commit()
     return {"preset": name, "written": written}
 

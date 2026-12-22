@@ -31,9 +31,11 @@ import contextlib
 import ctypes
 import importlib
 import logging
+import mmap
 import platform
 import sys
 import threading
+import warnings
 import weakref
 from typing import Callable, Iterable, Optional, Union
 
@@ -165,15 +167,123 @@ def _snapshot(name: str, revision: str) -> str:
     return snapshot_download(name, revision=revision, local_files_only=True)
 
 
+# What a model's load commits on Windows at its peak, in MB, by its name in
+# MODELS, its weights a read-only view (_weights_read_only) that commits
+# nothing — for the tagger, AST and PaSST together. Measured 2026-12-22 by the
+# process's own peak counter through each model's own path (960, 985 and
+# 1 604, a second load in the process the same): transformers builds each
+# layer in memory before the file's weights take its place, BGE-M3's 1 GB of
+# words in one piece.
+LOAD_COMMIT_MB = {"clap": 1000, "text": 1050, "tagger": 1700}
+# And a forward's on a processor: its own, and for each token (padding
+# included) of a text, each window of a track. Measured the same day over the
+# loaded model, on 32 cores (part of it is the threads', so this is the high
+# side): 742 MB for 16 texts of 510 tokens, 2 355 for 16 of 1 998; CLAP's 374
+# for one window, 1 555 for 24; the tagger's 599 for one, 2 969 for 12.
+FORWARD_COMMIT_MB = {"text": (250, 0.07), "clap": (350, 56), "tagger": (400, 230)}
+# The Hub's name of each one's checkpoint, as its loader asks from_hub
+_CHECKPOINTS = {
+    "laion/clap-htsat-unfused": "clap",
+    "BAAI/bge-m3": "text",
+    "MIT/ast-finetuned-audioset-10-10-0.4593": "tagger",
+}
+
+
+def _ask_commit(megabytes: float, what: str) -> None:
+    """MemoryError where Windows will not commit that much for `what`, asked
+    before torch asks. A refusal inside torch's allocator is an error the
+    first time, and at a later allocation a write to memory it never had,
+    which ends the process (0xC0000005 in c10.dll; B-553): asked here, the
+    load or the forward fails as one that ran out of memory, and what its
+    caller does then — the texts or the windows one at a time, the pass's
+    end — runs in a sound process. No reservation: what another program or a
+    decode beside takes in the meantime can still be missing. Nothing where
+    memory is not promised ahead (machine_tier.take_commit)."""
+    from desktop.machine_tier import take_commit
+    try:
+        take_commit(int(megabytes * 1024 ** 2))
+    except OSError as e:
+        raise MemoryError(f"Windows has no {megabytes:.0f} MB of memory left to commit for {what}: {e}") from e
+
+
+def commit_for_forward(model: str, device: str, units: int) -> None:
+    """Before a forward of `model` over `units` (FORWARD_COMMIT_MB) on a
+    processor. On a card nothing is asked: a refusal there came as an error
+    at every limit tried."""
+    if device == "cpu":
+        own, each = FORWARD_COMMIT_MB[model]
+        _ask_commit(own + each * units, f"a forward of {_NAMES[model]}")
+
+
+# The torch whose UntypedStorage.from_file _weights_read_only stands in for,
+# read by torch.load and by safetensors: another pin is read against this one
+# first (tests/test_model_pins.py holds the two alike)
+READ_ONLY_VIEW_TORCH = "2.12.0"
+
+
+@contextlib.contextmanager
+def _weights_read_only():
+    """On Windows, for the block: a checkpoint's weights are a read-only view
+    of their file (the caller holds _factory_lock: torch's function is the
+    process's).
+
+    torch maps them copy-on-write there, and Windows charges such a view to
+    the commit limit whole, written or not: 2.2 GB for BGE-M3, on top of what
+    a load needs. Where that much is not left the map is refused, and torch
+    does not look: the tensors stand at the file's offsets from address 0,
+    the load ends well and the first forward is an access violation (B-553,
+    2026-12-22: a node of 4 GB, on its second load). A read-only view is
+    charged nothing, its pages are the file's own as they were, and a refusal
+    of it is Python's OSError. Nothing writes to loaded weights: a half dtype
+    and a card's copy are new tensors, and every model runs in eval mode.
+
+    There is no supported way to it: transformers asks torch.load for the map
+    itself and takes no state_dict beside a folder, torch's mmap options are
+    refused on Windows, safetensors maps through the same function, and a load
+    without a map holds the 2.2 GB as memory of the process.
+
+    To go once the pinned torch checks the map (pytorch issue #209362, PR
+    #210245) and maps what it only reads read-only: the check alone makes the
+    crash an error and leaves the charge."""
+    torch = sys.modules.get("torch")
+    if sys.platform != "win32" or torch is None:
+        yield
+        return
+    storage = torch.UntypedStorage
+    torchs_own = storage.from_file
+
+    def from_file(filename, shared=False, nbytes=0):
+        if shared:
+            return torchs_own(filename, shared, nbytes)
+        with open(filename, "rb") as f:
+            view = mmap.mmap(f.fileno(), nbytes, access=mmap.ACCESS_READ)
+        with warnings.catch_warnings():
+            # torch says of any read-only buffer that a write to it is undefined
+            warnings.simplefilter("ignore", UserWarning)
+            return torch.frombuffer(view, dtype=torch.uint8).untyped_storage()
+
+    storage.from_file = staticmethod(from_file)
+    try:
+        yield
+    finally:
+        # The class had none of its own: torch's is its base's
+        del storage.from_file
+
+
 def from_hub(load, name: str, **kwargs):
     """`load(folder, …)` — a from_pretrained, or a constructor that takes
     `local_files_only` — on the folder of the model's pinned snapshot, whole
-    in the cache (_snapshot; fetch brings it). A folder, not the name:
+    in the cache (_snapshot; fetch brings it), its weights a read-only view
+    of their file on Windows (_weights_read_only). A folder, not the name:
     sentence-transformers' processor lookups drop the revision and the
     cache-only flag they are given, and would ask the Hub for the files at
     `main` on every load. A model with no pinned commit or no file list is
-    refused (KeyError)."""
-    return load(_snapshot(name, HUB_REVISIONS[name]), local_files_only=True, **kwargs)
+    refused (KeyError), one there is no memory to commit for a MemoryError."""
+    folder = _snapshot(name, HUB_REVISIONS[name])
+    if name in _CHECKPOINTS:
+        _ask_commit(LOAD_COMMIT_MB[_CHECKPOINTS[name]], f"the load of {name}")
+    with _weights_read_only():
+        return load(folder, local_files_only=True, **kwargs)
 
 
 # -- the models and their wrappers -------------------------------------------------------

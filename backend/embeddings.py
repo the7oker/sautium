@@ -227,8 +227,10 @@ class AudioEmbeddingGenerator:
         Returns:
             L2-normalized numpy array of shape (512,).
         """
+        import model_cache
         from device import autocast, cast_inputs
         processor, model = self.clap()
+        model_cache.commit_for_forward("clap", self.device, 0)
 
         inputs = processor(text=[text], return_tensors="pt", padding=True)
         if self.device == "mps":
@@ -307,9 +309,11 @@ class AudioEmbeddingGenerator:
         here); (None, why) when the device ran out of memory. The words only:
         the exception's traceback holds the tensors the try allocated, which
         a retry needs freed."""
+        import model_cache
         from device import autocast, cast_inputs, out_of_memory
         try:
             processor, model = self.clap()
+            model_cache.commit_for_forward("clap", self.device, len(audio_arrays))
             inputs = processor(
                 audio=audio_arrays,
                 sampling_rate=self.sample_rate,

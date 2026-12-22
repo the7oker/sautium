@@ -195,6 +195,12 @@ class SetupWizard(ctk.CTkToplevel):
 
         # Detection results
         self._hw = detect_hardware_profile()
+        # The machine's size: what an 8 GB laptop's graphics keep is no part
+        # of the profile's figure. Too little for the AI models, the node is
+        # born with its owner's switch for them off, said on the first step
+        from desktop.machine_tier import installed_memory_gib, launcher_preset
+        self._fitted_gib = installed_memory_gib()
+        self._birth_preset = launcher_preset(self._fitted_gib) if self._hw.ml_available else None
         # The name/password this node gets when the human types none — see
         # _minted_credentials.
         self._minted: Optional[dict] = None
@@ -526,6 +532,12 @@ class SetupWizard(ctk.CTkToplevel):
     _NO_ML = "Audio analysis and sound search stay off on this Mac."
     _NO_ML_DETAIL = "PyTorch has no build for this Mac. Library, player, streaming and text search work."
 
+    # The row of a machine under machine_tier.NANO_BELOW_RAM_GIB
+    _MODELS_OFF = ("AI models", "Off: this computer has under 8 GB of memory", None, None,
+                   "The models need 8 GB of memory or more. Your library, playback and streaming work "
+                   "without them, and sound analysis comes from other Sautium nodes. You can turn them on "
+                   "later in More › This machine.")
+
     # Fresh-install footprint, measured (FIRST-RUN-1 § 1.1): the runtime, the
     # core's packages, PostgreSQL's server and the media tools ~0.8 GB; the
     # model stack as this platform's lock unpacks it (CUDA 4.6 GB, the
@@ -535,7 +547,9 @@ class SetupWizard(ctk.CTkToplevel):
     # switches the instruments on, and never translates).
     def _stack_variant(self):
         from desktop import locks
-        return locks.ml_variant(cuda=self._hw.device == "cuda") if self._hw.ml_available else None
+        if not self._hw.ml_available or self._birth_preset == "models_off":
+            return None
+        return locks.ml_variant(cuda=self._hw.device == "cuda")
 
     def _install_gb(self) -> int:
         from desktop import locks
@@ -589,16 +603,19 @@ class SetupWizard(ctk.CTkToplevel):
         accel = (f"{hw.accel_name} · {hw.accel_gb:.0f} GB VRAM"
                  if hw.device == "cuda" else hw.accel_name or "CPU only")
 
+        models_off = self._birth_preset == "models_off"
+        profile_detail = (self._NO_ML_DETAIL if not hw.ml_available else "" if models_off
+                          else self._PROFILE_DETAIL[hw.name])
         # (label, value, its colour, a warning in sight, what ⓘ unfolds)
         items = [
             ("Hardware profile", PROFILE_DISPLAY_NAMES[hw.name], None,
              None if hw.ml_available else self._NO_ML,
-             f"Chosen from this machine: {accel} · {hw.ram_gb:.0f} GB RAM · {hw.cores} cores. "
-             + (self._PROFILE_DETAIL[hw.name] if hw.ml_available else self._NO_ML_DETAIL)),
+             f"Chosen from this machine: {accel} · {hw.ram_gb:.0f} GB RAM · {hw.cores} cores. {profile_detail}".strip()),
+            *([self._MODELS_OFF] if models_off else []),
             ("Disk space", f"~{install} GB to install · {free:.0f} GB free",
              None if room else "#C86450",
              None if room else f"This drive is tight: ~{install + 10} GB is comfortable.",
-             "The runtime, the AI models and the database. Your own library adds about 2 GB per "
+             f"The runtime{'' if models_off else ', the AI models'} and the database. Your own library adds about 2 GB per "
              "10,000 tracks; the music catalogue is priced at its own step."),
             ("First run", "A few minutes", None, None, self._first_run_detail()),
             ("Music folder", "Optional — add it in the launcher", None, None,
@@ -1716,7 +1733,7 @@ class SetupWizard(ctk.CTkToplevel):
         carry such a database (dump_common.obstacle; a launcher reads no
         medium)."""
         from desktop import locks, machine_tier
-        if self._hw.ram_gb < machine_tier.NANO_BELOW_RAM_GIB:
+        if self._fitted_gib is not None and self._fitted_gib < machine_tier.NANO_BELOW_RAM_GIB:
             return False, False
         left = free - 0.8 - locks.stage2_disk_bytes(self._stack_variant(), self._hw.name) / 1e9
         return left >= self._MB_NEEDED_GB, left >= self._MB_NEEDED_GB + self._LB_NEEDED_GB
@@ -1858,6 +1875,7 @@ class SetupWizard(ctk.CTkToplevel):
             self.config.setdefault("lb_slice", {})["download_dump"] = \
                 bool(self._lb_dump_var.get())
 
+        self.config["birth_preset"] = self._birth_preset or ""
         self.config["first_run_complete"] = True
         save_config(self.config)
 

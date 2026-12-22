@@ -31,6 +31,9 @@ CONFIG_VERSION = 1
 DEFAULT_CONFIG = {
     "version": CONFIG_VERSION,
     "music_path": "",
+    # What the wizard read of the machine for the node's birth
+    # (machine_tier.launcher_preset): "models_off", or "" for none
+    "birth_preset": "",
     "provider": "none",
     "api_keys": {
         "anthropic": None,
@@ -302,6 +305,10 @@ def generate_env_file(config: dict, env_path: Path) -> None:
         f"DEFAULT_PROVIDER={config['provider']}",
         f"ANTHROPIC_API_KEY={api_keys.get('anthropic') or ''}",
         f"OPENAI_API_KEY={api_keys.get('openai') or ''}",
+        "",
+        "# The switches the node is born with, read once, at the database's first",
+        "# migration (db_migrate): a node that lives keeps its owner's",
+        f"SAUTIUM_BIRTH_PRESET={config['birth_preset']}",
         "",
         "# OpenAI-compatible endpoint",
         f"OPENAI_COMPAT_BASE_URL={compat.get('base_url') or ''}",

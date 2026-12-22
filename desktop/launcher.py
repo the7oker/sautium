@@ -46,7 +46,8 @@ def models_stage_line(answer: dict) -> str:
         return f"GPU: {answer['accel_name']}"
     if answer["models"] == "on":
         return "GPU: not available (CPU mode)"
-    if answer["models"] == "off":
+    if answer["models"] == "off" or not answer["switch"]:
+        # Off, or never installed because they were off
         return "AI models: off (see More › This machine in the app)"
     return "GPU: torch not available"
 
@@ -1082,7 +1083,7 @@ class LauncherApp(ctk.CTk):
                 runtime = vc_runtime.launcher_runtime()
                 if runtime is not None:
                     try:
-                        vc_runtime.place(runtime, vc_runtime.INTERPRETER, progress)
+                        vc_runtime.place(runtime, vc_runtime.LAUNCHER, progress)
                     except (vc_runtime.Unavailable, OSError) as e:
                         logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
                 from desktop.p2p.p2p_manager import P2PManager

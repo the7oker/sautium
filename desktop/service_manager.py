@@ -275,7 +275,8 @@ class ServiceManager:
     def _ensure_backend_python(self, progress_cb: Optional[Callable] = None) -> bool:
         """Ensure embedded Python 3.12 is available (Windows only), with the
         Microsoft C++ runtime its packages import beside it (vc_runtime:
-        python.org's zip carries vcruntime140 alone). Without the runtime
+        python.org's zip carries the vcruntime140 pair alone, older than the
+        packages' toolsets). Without the runtime
         the backend still starts, said in the log: what imports it (the
         model stack's check, Japanese romanisation) fails on its own path,
         and the next start places it."""
@@ -1200,4 +1201,15 @@ class ServiceManager:
         # long-lived backend (measured −71% frag gap). setdefault so an
         # explicit .env / shell override still wins.
         env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        if sys.platform == "win32":
+            # numpy's OpenBLAS and scipy's each commit 32 MB a thread at their
+            # import, touched or not, a thread a core up to 24: on 32 cores
+            # the backend's imports commit 1.7 GB, 0.45 with four
+            # (CRASH-BGE-1, measured 2026-12-22). What uses them loses
+            # little: librosa's features take as long on one thread, artist
+            # kin's votes over 35 000 tracks 12.7 s for 7.5, in the
+            # background. Linux promises nothing ahead (57 MB resident either
+            # way), a Mac's wheels use Accelerate
+            from desktop.machine_tier import usable_cores
+            env.setdefault("OPENBLAS_NUM_THREADS", str(min(4, usable_cores())))
         return env

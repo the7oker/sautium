@@ -20,6 +20,23 @@ machine holds. Read from the PE import tables of every binary (2026-12-21):
 - the launcher's runtime (python-build-standalone, which carries
   vcruntime140 and vcruntime140_1): libtorrent imports msvcp140.
 
+The backend's interpreter gets the whole set, over python.org's own two
+(CRASH-BGE-1, 2026-12-22). Microsoft's rule for binaries of several toolsets
+is that the runtime be "at least as new as the latest build tools used by any
+app component", and python.org's 3.12.9 carries 14.42 where over a hundred
+of the wheels' files that import vcruntime140 were linked by 14.44 to 14.52
+(read off their PE headers: pandas, scikit-learn, cryptography,
+pydantic_core). No failure is known from it.
+
+The launcher's runtime has the same gap and keeps it (2026-12-22): its
+vcruntime140 is 14.44, and 19 files of its packages (aiohttp, cryptography,
+multidict) were linked by 14.51. Only the launcher places files there, and it
+runs on that very DLL: Windows lets a loaded one be renamed, never replaced,
+and between two renames there is none — a power cut there would leave a
+launcher that cannot start, and the launcher repairs everything else. A newer
+runtime at the installer's build would close it (desktop/build_common.py;
+python-build-standalone's 20261215 still carries 14.44).
+
 ffmpeg, fpcalc, deno, Node and MinGit import none of it (the UCRT, a part of
 Windows 10, or the system's msvcrt). Windows looks for a DLL in the folder of
 the program that loads it before anywhere else, and Python's extension
@@ -55,10 +72,12 @@ logger = logging.getLogger(__name__)
 
 ARTIFACT = "vc-redist"
 
-# What each folder's programs import of the runtime and do not carry
+# What each folder's programs import of the runtime and do not carry, or
+# carry older than its packages need (the interpreter's vcruntime140 pair)
 POSTGRESQL = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
-INTERPRETER = ("msvcp140.dll", "msvcp140_atomic_wait.dll")
-_ALL = tuple(sorted(set(POSTGRESQL + INTERPRETER)))
+INTERPRETER = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_atomic_wait.dll")
+LAUNCHER = ("msvcp140.dll", "msvcp140_atomic_wait.dll")     # never what it runs on
+_ALL = tuple(sorted(set(POSTGRESQL + INTERPRETER + LAUNCHER)))
 
 DOWNLOADING = "Downloading Microsoft's C++ runtime…"
 

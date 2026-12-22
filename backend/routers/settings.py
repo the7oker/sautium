@@ -4180,13 +4180,13 @@ def post_models_install() -> Dict[str, Any]:
 
 @router.get("/hardware/models/stage")
 def get_models_stage() -> Dict[str, Any]:
-    """The launcher's window line: the model stack on its way in, and the
-    accelerator the profile runs on."""
+    """The launcher's window line: the model stack on its way in, the owner's
+    switch, and the accelerator the profile runs on."""
     import hardware_profile
     import ml_stack
     profile = hardware_profile.resolve()
     return {"stage": ml_stack.state() if ml_stack.applies() else None, "models": profile.models,
-            "device": profile.device, "accel_name": profile.accel_name}
+            "switch": hardware_profile.models_switch(), "device": profile.device, "accel_name": profile.accel_name}
 
 
 class ModelsKeptPrefs(BaseModel):

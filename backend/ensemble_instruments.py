@@ -390,6 +390,7 @@ class InstrumentEnsembleTagger:
         import librosa
         import numpy as np
 
+        import model_cache
         a16 = librosa.resample(audio_48k, orig_sr=48000, target_sr=self.AST_SR)
         a32 = librosa.resample(audio_48k, orig_sr=48000, target_sr=self.PASST_SR)
         starts = self._window_starts(len(audio_48k) / 48000.0)
@@ -397,6 +398,7 @@ class InstrumentEnsembleTagger:
         ast_all, passt_all = [], []
         for i in range(0, len(starts), batch_size):
             chunk = starts[i:i + batch_size]
+            model_cache.commit_for_forward("tagger", self.device, len(chunk))
             wins16 = [a16[s * self.AST_SR:(s + self.WINDOW_SECONDS) * self.AST_SR] for s in chunk]
             wins32 = [a32[s * self.PASST_SR:(s + self.WINDOW_SECONDS) * self.PASST_SR] for s in chunk]
             ast_all.append(self._ast_probs(wins16))
