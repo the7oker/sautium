@@ -4884,11 +4884,11 @@ merged between devices.
   "Ascent" folds onto "Âscent" as well — the fold is asked only where nothing
   is spelt so. A node fed by slices holds a nomination to a premise and is
   woken by the slice's name, so all three change together, or one compound is
-  cut on a dump node and whole on a slice node. And a wider comparison finds parts in a whole it did not before:
-  "Lil' Jon & The East Side Boyz" is MB's band by an alias, and would have
-  become "Lil Jon": an alias of an artist who is none of the parts names the
-  whole (`match.respelt_whole`), one of a part's artist is a credit's
-  redirect.
+  cut on a dump node and whole on a slice node. And a wider comparison finds
+  parts in a whole it did not before: "Lil' Jon & The East Side Boyz" is MB's
+  band by an alias, and would have become "Lil Jon": an alias of an artist who
+  is none of the parts names the whole (`match.respelt_whole`), one of a
+  part's artist is a credit's redirect.
 - **An album title is compared by letters of every script, and a title that
   names no album is nobody's** (2026-12-22, KEY-SCRIPT-2, B-547; the owner's
   yes the same day). `release_match_key` is `compare_key` over the title with
