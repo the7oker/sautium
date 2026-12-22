@@ -302,9 +302,11 @@ class YouTubeProvider(StreamProvider):
         never a relaxation: a channel vouched for by nothing but its own search
         ranking is exactly what this refuses to trust.
         """
-        titles = frozenset(vt.key(q.title) for q in queries)
+        keys = [vt.key(q.title) for q in queries]
+        titles = frozenset(keys)
         takes = self._borne_out([vt.Asked.of(q, siblings=titles) for q in queries], cands)
-        asked = [vt.Asked.of(q, takes, titles) for q in queries]
+        asked = [vt.Asked.of(q, takes, titles, [w for j, k in enumerate(keys) if j != n and k == keys[n]
+                                               for w in attested_lengths(queries[j])]) for n, q in enumerate(queries)]
         votes: dict = {}                            # channel -> {row: how far its listing's length is}
         for n, a in enumerate(asked):
             for c in cands:
@@ -326,7 +328,8 @@ class YouTubeProvider(StreamProvider):
             nearest: dict = {}                      # take ("" = none) -> the offset of its closest listing
             for c in cands:
                 off = length_offset(a.query, c["duration"])
-                if off is None or off > 1 or not self._named(a, c) or a.names(c["title"], c["channel"], True, off) < vt.AMONG:
+                if off is None or off > 1 or not self._named(a, c) \
+                        or a.names(c["title"], c["channel"], True, off) < vt.AMONG:
                     continue
                 own = {t for t, n in a.read(c["title"]).takes.items() if n > a.own_takes[t]}
                 for take in own or {""}:
@@ -393,6 +396,13 @@ class YouTubeProvider(StreamProvider):
         before one that names another evening (1) or none (2), and those only
         where the length is ours."""
         if not (own or c["duration"]) or not fits_length(asked.query, c["duration"]):
+            return 0, 0
+        # Two tracks of one title on one album (Fratres, twice on Tabula Rasa):
+        # a listing is the one's whose length it is nearer, a second or two
+        # of rounding aside
+        lens = attested_lengths(asked.query)
+        if c["duration"] and lens and any(abs(c["duration"] - t) + 2 < min(abs(c["duration"] - w) for w in lens)
+                                          for t in asked.twins):
             return 0, 0
         off = length_offset(asked.query, c["duration"])
         how = asked.names(c["title"], c["channel"], own, off, not c.get("neighbour"))

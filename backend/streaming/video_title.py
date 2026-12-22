@@ -53,6 +53,13 @@ _TAKE_RE = re.compile(
     r"slowed|sped|reverb|nightcore|tuning|\d{3} ?hz)"
     r"|(concert|session|cover|tribute|remake|remix|instrumental|demo|outtake|backing track|transcription|tab)"
     r"(?:s|es|ed)?)\b")
+# ... and in the languages a catalog's artists title their own uploads in
+_ELSEWHERE_SAID = {"en vivo": "live", "en directo": "live", "ao vivo": "live", "dal vivo": "live", "en public": "live",
+                   "acustico": "acoustic", "acustica": "acoustic", "acoustique": "acoustic", "akustik": "acoustic",
+                   "en concierto": "concert", "en concert": "concert", "konzert": "concert",
+                   "наживо": "live", "живьем": "live", "вживую": "live", "концерт": "concert", "акустика": "acoustic",
+                   "ремикс": "remix", "ремікс": "remix", "кавер": "cover", "караоке": "karaoke", "минус": "karaoke"}
+_ELSEWHERE_RE = re.compile(rf"\b({'|'.join(_ELSEWHERE_SAID)})\b")
 _MONTH = (r"(?:jan|feb|mar|apr|abr|avr|may|mai|mag|jun|jui|giu|jul|lug|aug|ago|aou|sep|set|oct|okt|out|ott|nov|"
           r"dec|dez|dic)[^\W\d]*")
 # ... as a day does, or a place: "Battery (Uncasville, CT - November 19, 2026)"
@@ -126,6 +133,7 @@ def _without(ws: tuple, k: str) -> tuple:
 def takes(text: str) -> Counter:
     """How often `text` (folded) says each word for another take."""
     said = Counter(m.group(1) or m.group(2) for m in _TAKE_RE.finditer(text))
+    said.update(_ELSEWHERE_SAID[m.group(1)] for m in _ELSEWHERE_RE.finditer(text))
     if _ONE_NIGHT_RE.search(text):
         said[A_NIGHT] = 1
     return said
@@ -244,9 +252,10 @@ class Asked:
     album_takes: frozenset          # and what its album is
     album_words: frozenset          # its title's, "'72" as "1972" too
     siblings: frozenset             # the other titles of its album, as keys
+    twins: tuple                    # the lengths of its other tracks of this very title
 
     @classmethod
-    def of(cls, query: TrackQuery, album_takes=None, siblings=frozenset()) -> "Asked":
+    def of(cls, query: TrackQuery, album_takes=None, siblings=frozenset(), twins=()) -> "Asked":
         names = (query.artist, *query.artist_alts, *query.performers)
         own = takes(folded(query.title))
         own.update(set().union(*(takes(folded(n)) for n in names)))
@@ -259,7 +268,7 @@ class Asked:
         return cls(query, ws, "".join(ws), tuple(dict.fromkeys(g for g in map(key, names) if g)),
                    spelt(query.title, query.album, *names), spelt(query.album, *names), own,
                    frozenset(takes(folded(query.album)) if album_takes is None else album_takes),
-                   of_album, siblings - {"".join(ws)})
+                   of_album, siblings - {"".join(ws)}, tuple(twins))
 
     @property
     def evening(self) -> bool:
@@ -289,11 +298,11 @@ class Asked:
         """What a bracket after the work's name claims that nothing explains:
         "unexplained" — "(Scotch Mist)", "(by EarpJohn)" —, "elsewhere" for an
         evening that is not the album's ("(Live at Reading '92)" on MTV
-        Unplugged), or None. A bracket in another script is the title said
-        again."""
-        verdict = None
+        Unplugged), or None. A bracket in another script than the track's
+        title is the title said again."""
+        verdict, ours = None, _scripts("".join(ch for ch in self.key if ch.isalpha()) or "a")
         for b in self.read(title).brackets:
-            odd = [w for w in b.odd if w.isascii() and w not in self.known]
+            odd = [w for w in b.odd if w not in self.known and w.isalpha() and not ours.isdisjoint(_scripts(w))]
             if not odd or not self.words or self.words[0] not in b.before:
                 continue
             if not b.takes:
@@ -305,8 +314,9 @@ class Asked:
 
     def names(self, title: str, channel: str, own: bool, off: Optional[float], asked_for: bool = True) -> int:
         """How a video's title names this track (ALONE … MUTE), or 0 for
-        another piece. `channel` = its channel's name, which a label puts in its
-        titles; `own` = that names the artist, so the title need not; `off` = how far its length is (base.length_offset); `asked_for` =
+        another piece. `channel` = its channel's name, which a label puts in
+        its titles; `own` = the channel names the artist, so the title need
+        not; `off` = how far its length is (base.length_offset); `asked_for` =
         the video answered this track's own search."""
         t = self.read(title)
         if not self.key:                    # "…": nothing to read, so the same signs
@@ -351,6 +361,10 @@ class Asked:
             # says nothing against ours. The length alone speaks, so it must
             # be close, and the video one that this track's own search returned.
             return MUTE if own and asked_for and near else 0
+        # A composer's surname before his work ("Pärt: Fratres")
+        surnames = frozenset(w for n in (self.query.artist, *self.query.artist_alts, *self.query.performers)
+                             for w in words(n)) - frozenset(self.words)
+        work = tuple(w for w in work if w not in surnames)
         head = words(_BRACKETS_RE.sub(" ", folded(self.query.title)))
         if work == head and not takes(folded(self.query.title)):
             return SPELT                    # "Karina" for "Karina (Domingo no Grajaú)"

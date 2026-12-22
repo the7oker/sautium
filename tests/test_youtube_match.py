@@ -90,6 +90,7 @@ def test_a_recorded_album_resolves_to_its_own_recordings(album):
     ("Suite no. 1, S. 1007: I. Prélude", "Unaccompanied Cello Suite No. 1 in G Major, BWV 1007: I. Prélude"),
     ("Suite no. 2, S. 1008: V. Menuett", "Cello Suite No. 2 in D Minor, BWV 1008: V. Menuets I & II"),
     ("Goldberg Variations, BWV 988: V. Variation 4", "Bach's Goldberg Variations BWV 988: Variation No 4"),
+    ("Cantus in Memory of Benjamin Britten", "Band: Cantus in memoriam Benjamin Britten"),
     # a year beside a number is no day
     ("7 Seconds", "Band - 7 Seconds 1994"),
     ("Symphony no. 5", "Symphony No. 5 Remastered 2009"),
@@ -125,6 +126,9 @@ def test_a_title_stands_for_the_track(title, listing):
     ("Goldberg Variations, BWV 988: II. Variation 1", "Goldberg Variations, BWV 988: Variation 2 a 1 Clav."),
     ("Goldberg Variations, BWV 988: XXVII. Variation 26", "Goldberg Variations, BWV 988: Variation No. 27"),
     ("Music for 18 Musicians: Section VI", "Band: Music for 18 Musicians: Section IIIA"),
+    ("Квітка", "Квітка (акустика)"),
+    ("Квітка", "Квітка (нова версія)"),
+    ("Canción", "Canción (en vivo)"),
     # letters no decomposition folds are Latin all the same; two numbers are two titles
     ("Hoppípolla", "Sæglópur"),
     ("Obok", "Miłość"),
@@ -152,6 +156,14 @@ def test_a_listing_that_names_another_track_of_the_album_is_that_track():
     got, _ = _resolve({"Band Sunrise": [("x", "Sunrises", 200, "Band")], "Band Sunrises": [],
                        "Band Album Sunrise": [], "Band Album Sunrises": []}, _q("Sunrise", 200), _q("Sunrises", 260))
     assert got[0] is None
+
+
+def test_two_tracks_of_one_title_take_a_listing_each():
+    listed = [("piano", "Fratres", 689, "Band"), ("cellos", "Fratres", 712, "Band")]
+    twins = [TrackQuery(artist="Band", title="Fratres", album="Tabula Rasa", duration=s, album_id="album", track_id=str(s))
+             for s in (692, 719)]
+    assert _resolve({"Band Fratres": listed}, *twins)[0] == ["piano", "cellos"]
+    assert _resolve({"Band Fratres": listed[:1], "Band Tabula Rasa Fratres": []}, *twins)[0] == ["piano", None]
 
 
 def test_the_channel_not_the_title_says_whose_recording_it_is():
