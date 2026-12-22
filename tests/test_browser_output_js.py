@@ -236,6 +236,19 @@ const scenarios = {
     out.paused = audio.paused; out.asked = since(t, '/api/player/pause').length;
     out.toasts = toasts;
   },
+  // The track that plays out under it: its end goes to the node, nothing of the tab's list follows
+  async plays_out() {
+    tell({ cmd: 'queue', queue: [entry(2), entry(3)], waits: true }); await sleep(10);
+    const t = now();
+    audio.finish(); await sleep(20);
+    out.posted = posted(t).map(p => p[0]); out.src = audio.src;
+    tell({ cmd: 'load', url: '/m/9', play: true, position: 0, queue_index: 3, media: 'f3', epoch: 8,
+           meta: {}, queue: [entry(3), entry(4)] });
+    await sleep(20);
+    out.next = [audio.src, audio.paused];
+    audio.finish(); await sleep(20);
+    out.after = audio.src;                   // the start came: its list runs as ever
+  },
   // A new frontend with the restart: the page reloads once the node holds the tab's second, not before
   async update() {
     crash(); await sleep(20);
@@ -371,6 +384,14 @@ def test_a_pause_under_a_start_that_waits_is_the_nodes_word_as_well():
     out = _run("waiting")
     assert out["shown"] == ["loading", 3, "Three", 0]
     assert out["paused"] is True and out["asked"] == 1 and out["toasts"] == []
+
+
+def test_nothing_of_the_tabs_list_follows_while_a_start_waits():
+    """The tab went on to its own next track at the old one's end: a wait
+    whose stream came a moment later cut it, one that came late lost to it."""
+    out = _run("plays_out")
+    assert out["posted"] == ["ended"] and out["src"] == "/m/2"
+    assert out["next"] == ["/m/9", False] and out["after"] == "/m/4"
 
 
 def test_a_new_frontend_waits_for_the_node_to_hold_the_tabs_second():

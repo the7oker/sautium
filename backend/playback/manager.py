@@ -1146,7 +1146,8 @@ class PlaybackManager:
 
     def subscribe_status(self, fn: Callable) -> None:
         """Register `fn(status_dict, item)` — called on every successful
-        status tick before the SSE fan-out (radio refill rides on this)."""
+        status tick before the SSE fan-out (radio refill rides on this), with
+        the track that sounds: under a start that waits, the one before it."""
         self._observers.append(fn)
 
     def _push_status(self, new_data: dict) -> None:
@@ -1291,7 +1292,8 @@ class PlaybackManager:
         it the budget dropped (playback.substitute.Lane.pick) — and so is
         `start`, the slot a start under way goes to while the status still
         names the one it leaves: its bytes, just in, stay until the output
-        reads them; beyond it enforce_budget evicts most-distant-first
+        reads them — or the slot that plays out while the status names a start
+        that waits; beyond it enforce_budget evicts most-distant-first
         (behind the playhead before far-ahead), and an evicted track
         refetches transparently on demand. Runs on the status thread; the
         (slot, queue-version, start) guard keeps it off the 1 Hz tick. Never
@@ -1524,8 +1526,15 @@ class PlaybackManager:
         # streamed phantom items both carry the track UUID). Separate from the
         # session/Home-shelf archival below — that snapshots the whole queue,
         # this records each play.
+        # What sounds: the track the status names — or, while a start waits
+        # for its stream, the one that plays out before it, whose listen goes
+        # on to where it is really heard (PlaybackStatus.sounding)
+        out = s.sounding
+        heard, sounds = ((item, new_data) if out is None else
+                         (out.item, {**new_data, "state": out.state, "position": out.position,
+                                     "length": out.length}))
         settled = tracker.track_play_event(
-            new_data["state"], s.position, s.length, item,
+            sounds["state"], sounds["position"], sounds["length"], heard,
             external=(s.extra.get("source") == "external" or bool(s.extra.get("unslotted"))),
             # ...or starts it: the play press that took the spot, HQPlayer
             # read before it took the start
@@ -1564,7 +1573,8 @@ class PlaybackManager:
         moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
-        self._maintain_preview_window(idx, s.extra.get("start_slot"))
+        self._maintain_preview_window(idx, s.extra.get("start_slot") if out is None
+                                      else self.queue.index_of(out.item))
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
             if new_data["state"] == "playing":
@@ -1605,7 +1615,7 @@ class PlaybackManager:
 
         for fn in self._observers:
             try:
-                fn(new_data, item)
+                fn(sounds, heard)
             except Exception:
                 logger.exception("status observer failed")
 

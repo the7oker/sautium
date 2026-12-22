@@ -569,6 +569,9 @@
     // the screen is off — so the NEXT track must start locally inside the
     // `ended` handler, from this list, and the backend is only notified.
     playlist: [],
+    // A start waits at the node: the track here plays out and nothing of the
+    // list follows it — its end goes to the node, which starts that one next
+    waits: false,
     queueIndex: null,
     currentMediaId: null,
     epoch: null,
@@ -675,6 +678,7 @@
       this.pendingPlay = false;
       this.playingNow = false;
       this.playlist = [];
+      this.waits = false;
       this.queueIndex = null;
       this.currentMediaId = null;
       this.epoch = null;
@@ -756,6 +760,7 @@
           // returns the next load directive.
           if (resp.queue) {
             this.playlist = resp.queue;
+            this.waits = !!resp.waits;
             this._relocate();
           }
           if (resp.directive) this._onDirective(resp.directive);
@@ -1022,6 +1027,7 @@
         case 'load':
           if (d.epoch !== undefined) this.epoch = d.epoch;
           this.playlist = d.queue || [];
+          this.waits = false;
           if (!d.play && d.queue_index !== undefined
               && d.queue_index === this.queueIndex
               && d.media === this.currentMediaId && a.src) {
@@ -1040,6 +1046,7 @@
           break;
         case 'queue':
           this.playlist = d.queue || [];
+          this.waits = !!d.waits;
           this._relocate();
           this._prefetchNext();
           break;
@@ -1051,6 +1058,7 @@
           a.pause();
           a.removeAttribute('src');
           a.load();
+          this.waits = false;
           this.queueIndex = null;
           this.currentMediaId = null;
           this.playingNow = false;
@@ -1069,10 +1077,10 @@
       // inside the `ended` handler (media playback may continue in a
       // frozen tab; an SSE round-trip may not). The next track normally
       // plays from its prefetched blob — no network at the boundary.
-      // Returns false at the true end of the local tail — the plain
-      // `ended` POST lets the backend decide (it may know more of the
-      // queue than the shipped tail).
-      const next = this._nextEntry();
+      // Returns false at the true end of the local tail, or while a start
+      // waits — the plain `ended` POST lets the backend decide (it may know
+      // more of the queue than the shipped tail).
+      const next = this.waits ? null : this._nextEntry();
       if (!next) return false;
       this.queueIndex = next.queue_index;
       this.currentMediaId = (next.media !== undefined) ? next.media : null;

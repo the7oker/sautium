@@ -59,6 +59,14 @@ def new_id() -> int:
         return _last_id
 
 
+class Sounding(NamedTuple):
+    """What an output sounds while its status names a start that waits."""
+    item: "QueueItem"
+    state: str                          # playing|paused
+    position: float
+    length: float
+
+
 @dataclass
 class PlaybackStatus:
     """One status tick from the active backend. `extra` carries
@@ -79,8 +87,12 @@ class PlaybackStatus:
     item: Optional["QueueItem"] = None
     # A slot the queue let go that plays out (`item`, at no slot — HQPlayer's
     # own removal record): it stands behind this many of the queue's slots,
-    # where a "play next" goes; its listen goes on all the same.
     out_after: Optional[int] = None
+    # A start waits for its stream (`loading`, the slot that will start) while
+    # the track before it plays out: that track, as it sounds now — the
+    # listen, its scrobble and the one-listen ledger are of it, the page is
+    # of the start.
+    sounding: Optional[Sounding] = None
 
 
 class Spot(NamedTuple):

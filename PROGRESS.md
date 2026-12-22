@@ -4615,6 +4615,21 @@ merged between devices.
   one that did not get through is an event of its own (`sautium:reached`,
   auth.js) and ends every stream's wait — once per outage, for two streams the
   node turns away would otherwise end each other's without a pause.
+- **A start that waits and what sounds are two facts (2026-12-22, B-552).** On
+  the browser output a tap on a slot whose stream had not landed said
+  `loading` for a second: the tab's next `timeupdate`, of the track that still
+  sounded, moved the node back to it, and the landing started nothing — a new
+  streamed album over music likewise, the old slot number naming a track of the
+  new queue. Now the node's slot is the start's, and what the tab sounds
+  meanwhile is said beside it (`PlaybackStatus.sounding`): the page shows the
+  start, the listen, its scrobble and the demo ledger follow the track that is
+  heard. The tab's list is held back while the start waits (`waits`), as a DLNA
+  renderer's armed next is; a phone whose channel is dead may go on by its own
+  list before it hears so — that track is counted and the start stays next, for
+  a phone silenced in a pocket closes its network and may never hear the start.
+  A Pause, or a last slot whose stream fails, ends the wait on the track that
+  sounds, or on nothing: the spinner no longer stays, and the reason is the
+  stream's.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called
