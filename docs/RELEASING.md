@@ -737,7 +737,14 @@ report is green before the build, as step 1 says.
    `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. Both
    exit 1 while a pick is excluded, and only a bundle whose export ended 0 is
    published. An unsealed track binding of the master's own means its
-   notary is behind: wait for it and run them again.
+   notary is behind: wait for it and run them again. The report reads a
+   pick's analysis off the envelopes the bundle is made of (since 2026-12-23,
+   WRONG-REC-1), so the two say one thing: a record the owner withheld
+   (`withheld_records`) is in neither, and the line names it ("1/12 tracks
+   without sealed segments, 1 of them withheld from serving"). Until then the
+   report counted the row, sealed here, and said green of a bundle without it.
+   A withheld record excludes its pick as a missing one does, unless the pick
+   is waived.
 2. Copy those two files off the master. Then publish from the checkout that
    will commit, on `main`:
 
