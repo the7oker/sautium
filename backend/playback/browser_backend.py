@@ -444,7 +444,9 @@ class BrowserBackend(PlayerBackend):
         if index != first:
             position = 0.0      # the second asked for was the first slot's
         self._unplayable = None
-        self._waiting_on = None
+        # A start parked before this one goes with its wait: kept, it began
+        # over what plays at the tab's next reconnect (attach_tab)
+        self._waiting_on = self._pending_play_index = None
         self._index = index
         self._current_ident = self._item_ident(item)
         self._position = position
