@@ -4717,7 +4717,31 @@ merged between devices.
   a phone silenced in a pocket closes its network and may never hear the start.
   A Pause, or a last slot whose stream fails, ends the wait on the track that
   sounds, or on nothing: the spinner no longer stays, and the reason is the
-  stream's.
+  stream's. That is a wait over something that sounds; over silence the wait is
+  the tab's own (the next entry).
+- **Over silence, the tab waits for the stream itself (2026-12-22, B-557).** A
+  track that ended by itself before the next slot's stream had landed ended the
+  album on the browser output: the node answered with a load that had no
+  address, the element errored — and where a later slot was there already, the
+  tab's list left the late one out and it was walked past. A start waiting at
+  the node could not have helped a phone in a pocket: its landing is told on the
+  channel, which is dead there. So a slot whose stream is still to come has an
+  address too, `/api/player/media/queued/{track}`, signed as every media URL:
+  the tab's list and the node's answers carry it (`coming`), the element opens
+  it as any other, and the node holds that request — on no thread, by the lane's
+  word (`BrowserBackend.stream_of`) — until the stream lands, then sends it on
+  to the bytes. The slot is `loading` until the element plays, so nothing is
+  counted meanwhile; a Pause is the element's own; one whose request came to
+  nothing (a stream that failed, a browser that gave the request up) says
+  `failed`, and the answer starts the slot again or the next that opens. A start
+  over silence goes the same way, and one that waits over a track that sounds
+  goes to the tab in the answer to that track's end. Measured in Chrome: a page
+  frozen while it waits loses the element's request with no event at all, so the
+  page's return (`sautium:wake`, and the document's own `resume`) asks again. A
+  load told on a channel that had died unnoticed is told again in the answer to
+  the end, or the advance, of the epoch before; the tab knows one it has by its
+  epoch. DLNA and HQPlayer waited rightly there (a park, the horizon); the
+  built-in player walked past such a slot at a natural end, and now waits.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

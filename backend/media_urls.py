@@ -36,7 +36,8 @@ def _sign(kind: str, ident: str, exp: int) -> str:
 def signed_media_url(kind: str, ident: str, quality: Optional[str] = None) -> str:
     """Relative URL (same HTTPS origin as the app — no mixed content) for
     one media object. kind ∈ file (owned media_file_id) | preview (proxy
-    token). `quality` is an Opus tier the route transcodes to — an UNSIGNED
+    token) | queued (a queued track's uuid, while its stream is still to come:
+    the request waits for it). `quality` is an Opus tier the route transcodes to — an UNSIGNED
     serving hint (tampering it only changes the caller's own audio quality,
     never access), snapshotting the global setting at dispatch time."""
     exp = int(time.time()) + _TTL_SECONDS

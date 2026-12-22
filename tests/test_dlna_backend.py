@@ -2222,8 +2222,8 @@ def test_a_switch_to_the_browser_carries_the_listen(tmp_path, proxy, renderers, 
 def test_the_browser_keeps_a_carried_second_on_a_slot_whose_stream_is_coming(tmp_path, manager,
                                                                             monkeypatch):
     """A switch to "This device" at 0:21 of a track only a stream serves
-    there: the tab that claims the output starts it at 0:21 once its stream
-    lands."""
+    there: the tab that claims the output has it at 0:21, and its element
+    waits there for the stream to land."""
     import media_urls
     monkeypatch.setattr(media_urls, "signed_media_url", lambda kind, ident, q=None: f"/m/{kind}/{ident}")
     manager.activate("browser")
@@ -2238,11 +2238,12 @@ def test_the_browser_keeps_a_carried_second_on_a_slot_whose_stream_is_coming(tmp
     tab = Tab(browser)
     try:
         assert manager.latest_status["state"] == "loading"
-        tab.directives()
+        load = [d for d in tab.directives() if d["cmd"] == "load"][-1]
+        assert load["play"] is True and load["position"] == 21.0 and load["coming"]
         waiting.play = {"kind": "proxy", "token": "tok-1"}
         browser.slot_ready(1)
-        load = [d for d in tab.directives() if d["cmd"] == "load"][-1]
-        assert load["play"] is True and load["position"] == 21.0
+        assert not [d for d in tab.directives() if d["cmd"] == "load"]
+        assert (manager.latest_status["state"], manager.latest_status["position"]) == ("loading", 21.0)
     finally:
         tab.close()
 
@@ -2412,6 +2413,25 @@ def test_a_play_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path, proxy, rend
     nothing.play = {"kind": "unplayable", "reason": "no provider has it"}
     n.backend.slot_ready(1)
     wait_for(lambda: n.last.queue_index == 2 and r.state == "PLAYING", what="slot 2 instead")
+
+
+def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(tmp_path, proxy, renderers,
+                                                                              nodes, quality):
+    """The natural end of a track into such a slot is the same wait: the slot,
+    `loading`, and the start as its stream lands."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    waiting, after = track(tmp_path, 2, seconds=40.0), track(tmp_path, 3, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q.replace([track(tmp_path, 1, seconds=2.0), waiting, after])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "loading" and n.last.queue_index == 2, what="waiting on slot 2")
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
+             what="slot 2, its stream landed")
+    assert r.uri.endswith("/preview/stream2")
 
 
 def test_a_wait_follows_its_track_and_ends_at_a_pause(tmp_path, proxy, renderers, nodes, quality):

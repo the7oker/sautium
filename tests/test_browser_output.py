@@ -3,7 +3,9 @@ side: the tab's <audio> plays, the node follows it by its events and tells it
 by its channel. The page's side is tests/test_browser_output_js.py. No browser
 and no database here."""
 
+import asyncio
 import sys
+import threading
 
 import pytest
 
@@ -19,6 +21,7 @@ from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
 
 LENGTH = 200.0
+_SIGNED = media_urls.signed_media_url
 
 
 def _file(n: int) -> QueueItem:
@@ -68,6 +71,10 @@ class Tab:
         """What it was told since the last look, in short."""
         told, self.told = self.told, []
         return [(d["cmd"], *(d[k] for k in ("queue_index", "play", "position") if k in d)) for d in told]
+
+    def words(self) -> list:
+        """The same, but for the queue's list, which says nothing of what plays."""
+        return [d for d in self.take() if d[0] != "queue"]
 
 
 class Output:
@@ -156,7 +163,7 @@ def test_a_node_back_under_a_paused_tab_takes_its_slot_and_second_and_starts_not
     tab, holds = _restarted(output)
     assert output.said()[0] == "stopped"
     tab.attach(event="paused", **holds)
-    assert output.said() == ("paused", 2, 42.0) and tab.take() == []
+    assert output.said() == ("paused", 2, 42.0) and tab.words() == []
     assert output.b.play()
     assert tab.take() == [("play",)]
 
@@ -164,7 +171,7 @@ def test_a_node_back_under_a_paused_tab_takes_its_slot_and_second_and_starts_not
 def test_a_tab_whose_stream_broke_with_the_node_plays_on_from_its_second(output):
     tab, holds = _restarted(output)
     tab.attach(event="error", **holds)
-    assert output.said() == ("stopped", 2, 42.0) and tab.take() == []
+    assert output.said() == ("stopped", 2, 42.0) and tab.words() == []
     assert output.b.play()
     assert tab.take() == [("load", 2, True, 42.0)]
 
@@ -188,9 +195,9 @@ def test_a_word_said_while_no_tab_is_attached_reaches_the_tab_that_comes_back(ou
     tab, holds = _restarted(output)
     assert word(output.b)
     tab.attach(event="timeupdate", **holds)
-    assert tab.take() == told and output.said() == said
+    assert tab.words() == told and output.said() == said
     tab.drop()
-    tab.attach(event="paused", **holds)
+    tab.attach(event="paused", **{**holds, "epoch": output.b._epoch})
     assert not {cmd for cmd, *_ in tab.take()} & {"pause", "stop", "seek", "play", "volume"}     # once
 
 
@@ -399,19 +406,21 @@ def test_nothing_starts_between_the_old_tracks_end_and_the_start_that_waits(outp
     assert told["cmd"] == "waits" and told["id"]                    # the tab's own list is held back
     tab.take()
     tab.post("timeupdate", 2, 199.0)
-    assert tab.post("ended", 2, 200.0) is None
+    answer = tab.post("ended", 2, 200.0)["directive"]               # the wait is the tab's own from here
+    assert (answer["queue_index"], answer["url"], answer["coming"]) == (3, "/m/queued/t3", True)
     assert output.said() == ("loading", 3, 0.0) and heard() == [("listen", "t2", 199)]
     assert tab.take() == []
     _lands(output, item)
-    assert tab.take() == [("load", 3, True, 0.0)] and output.said() == ("playing", 3, 0.0)
+    assert tab.words() == [] and output.said() == ("loading", 3, 0.0)
+    tab.post("playing", 3, 0.0, media="qt3")
+    assert output.said() == ("playing", 3, 0.0)
 
 
 def test_the_old_tracks_error_ends_it_and_not_the_start(output, heard):
     tab, item = _waiting(output)
-    tab.post("error", 2, 50.0)
+    answer = tab.post("error", 2, 50.0)["directive"]
+    assert (answer["queue_index"], answer["coming"]) == (3, True)
     assert output.said() == ("loading", 3, 0.0) and heard() == [("listen", "t2", 40)]
-    _lands(output, item)
-    assert tab.take() == [("load", 3, True, 0.0)]
 
 
 def test_a_demo_listen_heard_to_its_line_under_a_wait_is_spent(output, heard):
@@ -437,7 +446,7 @@ def test_a_pause_while_a_start_waits_drops_it_and_stands_on_what_played(output, 
     assert [(d["cmd"], d.get("id")) for d in tab.told] == [("pause", None), ("waits", 0)]
     tab.take()
     _lands(output, item)
-    assert tab.take() == [] and output.said() == ("paused", 2, 48.0)
+    assert tab.words() == [] and output.said() == ("paused", 2, 48.0)
     assert output.b.play() and tab.take() == [("play",)]
     assert heard() == []
 
@@ -450,15 +459,18 @@ def test_a_stop_while_a_start_waits_drops_it(output, heard):
 
 
 def test_a_pause_of_a_wait_with_nothing_playing_leaves_play_to_start_it(output):
-    """Play then sent "play" to an element that held nothing."""
+    """Play then sent "play" to an element that held nothing: the tab holds
+    the slot's address from the tap."""
     item = _coming(output, 3)
     tab = Tab(output).attach()
+    tab.take()
     assert output.b.select(3) and output.b.pause()
     assert output.said() == ("paused", 3, 0.0)
-    tab.take()
-    assert output.b.play() and output.said() == ("loading", 3, 0.0)
+    assert tab.take() == [("load", 3, True, 0.0), ("pause",)]
     _lands(output, item)
-    assert tab.take() == [("load", 3, True, 0.0)]
+    assert tab.words() == [] and output.said() == ("paused", 3, 0.0)
+    assert output.b.play() and output.said() == ("loading", 3, 0.0)
+    assert tab.take() == [("play",)]
 
 
 @pytest.mark.parametrize("code, words", [
@@ -478,9 +490,10 @@ def test_a_last_slot_whose_stream_fails_leaves_what_played(output, heard, code, 
 
 def test_a_last_slot_whose_stream_fails_over_silence_is_stopped(output):
     item = _coming(output, 6)
-    Tab(output).attach()
+    tab = Tab(output).attach()
     assert output.b.select(6)
     _fails(output, item)
+    assert tab.post("failed", 6, 0.0, media="qt6") is None          # its request came to nothing
     assert output.said()[0] == "stopped"
     assert output.mgr.latest_status["error"] == "Doesn't stream here — no streaming source has it"
 
@@ -636,7 +649,7 @@ def test_a_play_kept_for_the_tab_survives_its_streams_landing(output):
     assert output.b.play()
     _lands(output, first)
     tab.attach(event="paused", **holds)
-    assert tab.take() == [("play",)] and output.b._index == 2
+    assert tab.words() == [("play",)] and output.b._index == 2
 
 
 def test_the_tabs_own_newer_word_ends_the_one_kept_for_it(output):
@@ -704,7 +717,7 @@ def test_a_pause_in_the_tab_drops_the_start_that_waits(output, heard):
     tab.post("paused", 2, 48.0, said="pause")
     assert output.said() == ("paused", 2, 48.0)
     _lands(output, item)
-    assert [d["cmd"] for d in tab.told] == ["waits"] and tab.told[0]["id"] == 0
+    assert tab.told[0] == {"cmd": "waits", "id": 0} and tab.words() == [("waits",)]
 
 
 @pytest.mark.parametrize("newer", [False, True])
@@ -731,11 +744,11 @@ def test_a_paused_wait_whose_old_track_is_over_lets_the_tab_go_of_it(output):
     """The old track had ended and stayed in the element: Play, under the slot
     the page showed, played it again."""
     tab, item = _waiting(output)
-    tab.post("ended", 2, 200.0)
+    assert tab.post("ended", 2, 200.0)["directive"]["queue_index"] == 3
     assert output.b.pause() and output.said() == ("paused", 3, 0.0)
-    assert ("stop",) in tab.take()
     _lands(output, item)
-    assert output.b.play() and tab.take() == [("load", 3, True, 0.0)]
+    assert tab.words() == [("pause",)]
+    assert output.b.play() and tab.take() == [("play",)]
 
 
 def test_a_track_of_the_list_before_is_not_counted_as_the_queues(output, heard):
@@ -842,4 +855,307 @@ def test_a_stream_of_the_queue_before_is_not_taken_by_its_number(output):
     output.b.queue_changed("replace", play=False)
     tab.attach(event="timeupdate", slot=2, at=60.0, epoch=output.b._epoch, media="ptok-2")
     assert [d["media"] for d in tab.told if d["cmd"] == "load"] == ["f22"]
+    assert tab.words()[0] == ("stop",)                  # it lets go of what it held: the load is of another epoch
     assert output.said()[0] == "stopped"
+
+
+# -- a slot whose stream is still to come, reached with nothing sounding (B-557) ---
+
+def _ends_into(output, slot=3, at=199.0):
+    """Slot 2 plays to its end and the tab goes on by its own list, to `slot`,
+    whose stream is on its way."""
+    item = _coming(output, slot)
+    tab = Tab(output).attach()
+    assert output.b.select(2)
+    (load,) = [d for d in tab.told if d["cmd"] == "load"]
+    tab.post("playing", 2, 1.0)
+    tab.post("timeupdate", 2, at)
+    after = load["queue"][1]
+    assert (after["queue_index"], after["url"], after.get("coming")) == (slot, f"/m/queued/t{slot}", True)
+    tab.take()
+    return tab, item, after["media"]
+
+
+def test_an_album_goes_on_when_the_next_stream_is_late(output, heard):
+    """The tab was sent a load with no address and the album ended there; in
+    a mixed queue its list left the slot out and the track was walked past.
+    The slot is in the list by an address that waits for its stream: the page
+    shows the wait, the music goes on as it lands with no word on the channel,
+    and the listen begins with the sound."""
+    tab, item, media = _ends_into(output)
+    answer = tab.post("advanced", 3, 0.0, media=media)
+    assert output.said() == ("loading", 3, 0.0) and heard() == [("listen", "t2", 199)]
+    assert [e["queue_index"] for e in answer["queue"]] == [3, 4, 5, 6] and not answer["waits"]
+    _lands(output, item)
+    assert tab.words() == [] and output.said() == ("loading", 3, 0.0) and heard() == []
+    tab.post("playing", 3, 0.0, media=media)
+    tab.post("timeupdate", 3, 5.0, media=media)
+    assert output.said() == ("playing", 3, 5.0) and heard() == []
+    tab.post("advanced", 4, 0.0)
+    assert output.said() == ("playing", 4, 0.0) and heard() == [("listen", "t3", 5)]
+
+
+def test_the_answer_to_a_list_run_dry_is_the_address_of_the_stream_to_come(output, heard):
+    """A slot the tab's list did not have — a refill added since, its channel
+    dead: `ended` is answered with it, landed or not."""
+    tab = _playing(output, slot=6)
+    late = _file(7)
+    late.play, late.provider = {"kind": "pending"}, "demo"
+    tab.drop()
+    output.mgr.queue.append([late])
+    load = tab.post("ended", 6, 200.0)["directive"]
+    assert (load["cmd"], load["queue_index"], load["url"], load["play"]) == ("load", 7, "/m/queued/t7", True)
+    assert output.said() == ("loading", 7, 0.0) and heard() == [("listen", "t6", 40)]
+    tab.post("playing", 7, 0.0, media=load["media"])
+    assert output.said() == ("playing", 7, 0.0)
+
+
+def test_a_stream_that_fails_under_the_wait_walks_on_in_the_answer(output, heard):
+    tab, item, media = _ends_into(output)
+    _coming(output, 4)
+    output.items[4].play = {"kind": "hqp", "path": "/x.flac"}
+    tab.post("advanced", 3, 0.0, media=media)
+    _fails(output, item)
+    assert tab.words() == []
+    load = tab.post("failed", 3, 0.0, media=media)["directive"]
+    assert (load["queue_index"], load["coming"]) == (4, True) and output.said() == ("loading", 4, 0.0)
+    _fails(output, output.items[3])
+    load = tab.post("failed", 4, 0.0, media=load["media"])["directive"]
+    assert (load["queue_index"], load["media"]) == (6, "f6")         # past the gap after it, too
+    assert output.said() == ("playing", 6, 0.0) and heard() == [("listen", "t2", 199)]
+
+
+@pytest.mark.parametrize("code, words", [
+    ("not_found", "Doesn't stream here — no streaming source has it"),
+    ("heard", "Heard in full — it streams once")])
+def test_a_last_stream_that_fails_under_the_wait_ends_the_queue_with_its_reason(output, heard, code, words):
+    tab = _playing(output, slot=5)
+    item = _coming(output, 6)
+    load = tab.post("ended", 5, 200.0)["directive"]
+    _fails(output, item, code)
+    assert tab.post("failed", 6, 0.0, media=load["media"]) is None
+    assert output.said()[0] == "stopped" and output.mgr.latest_status["error"] == words
+    assert heard() == [("listen", "t5", 40)]
+
+
+def test_an_end_before_slots_that_do_not_open_passes_them(output):
+    """The tab was sent a load with no address for a slot that never plays
+    here."""
+    tab = _playing(output, slot=2)
+    for n in (3, 4):
+        output.items[n - 1].play = {"kind": "unplayable", "reason": "off", "code": "off", "lane": True}
+    assert tab.post("ended", 2, 200.0)["directive"]["queue_index"] == 5
+
+
+def test_a_request_that_broke_off_is_made_again_while_the_stream_is_still_to_come(output):
+    """A browser that gives an unanswered request up, or a network gone for a
+    moment: the wait goes on at the same address, from the second asked."""
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    assert output.b.seek(30) and output.said() == ("loading", 3, 30.0) and tab.take() == [("seek", 30)]
+    load = tab.post("failed", 3, 30.0, media=media)["directive"]
+    assert (load["queue_index"], load["url"], load["position"]) == (3, "/m/queued/t3", 30.0)
+    assert output.said() == ("loading", 3, 30.0)
+    _lands(output, item)
+    load = tab.post("failed", 3, 30.0, media=media)["directive"]
+    assert (load["url"], load["position"]) == ("/m/preview/tok-t3", 30.0)
+
+
+@pytest.mark.parametrize("by", ["tab", "page"])
+def test_a_pause_under_the_wait_drops_it(output, heard, by):
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.take()
+    if by == "page":
+        assert output.b.pause() and tab.take() == [("pause",)]
+    tab.post("paused", 3, 0.0, media=media, said="pause" if by == "tab" else None)
+    assert output.said() == ("paused", 3, 0.0)
+    _lands(output, item)
+    assert tab.words() == [] and output.said() == ("paused", 3, 0.0)
+    assert output.b.play() and tab.take() == [("play",)] and output.said() == ("loading", 3, 0.0)
+    assert heard() == [("listen", "t2", 199)]
+
+
+def test_a_stop_under_the_wait_drops_it(output, heard):
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.take()
+    assert output.b.stop() and output.said()[0] == "stopped"
+    _lands(output, item)
+    assert tab.words() == [("stop",)] and output.said()[0] == "stopped"
+    assert heard() == [("listen", "t2", 199)]
+
+
+def test_an_edit_under_the_wait_moves_it_or_starts_what_took_its_place(output):
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    assert output.mgr.remove(1)
+    assert output.said()[:2] == ("loading", 2)
+    assert (tab.told[-1]["at"], tab.told[-1]["holds"]) == (2, media)
+    tab.take()
+    assert output.mgr.remove(2)
+    assert tab.words() == [("load", 2, True, 0.0)] and output.said() == ("playing", 2, 0.0)
+
+
+def test_the_tab_that_waits_is_gone_and_the_next_one_waits_in_its_place(output):
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    page = Tab(output, "tab-2").attach()
+    (load,) = [d for d in page.told if d["cmd"] == "load"]
+    assert (load["queue_index"], load["url"], load["play"]) == (3, "/m/queued/t3", True)
+    assert output.said() == ("loading", 3, 0.0)
+
+
+def test_a_phone_whose_channel_is_gone_waits_and_goes_on(output, heard):
+    """Nothing reaches it but the answers to its own requests; the grace over,
+    the node said `stopped` — and the failure is walked past all the same."""
+    tab, item, media = _ends_into(output)
+    tab.drop()
+    tab.post("advanced", 3, 0.0, media=media)
+    output.b._grace_expired()
+    _fails(output, item)
+    load = tab.post("failed", 3, 0.0, media=media)["directive"]
+    assert (load["queue_index"], load["media"]) == (4, "f4")
+    tab.post("playing", 4, 0.0)
+    assert output.said() == ("playing", 4, 0.0) and heard() == [("listen", "t2", 199)]
+
+
+def test_a_tab_back_under_the_wait_says_so_and_nothing_restarts(output):
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.drop()
+    output.b._grace_expired()
+    tab.attach(event="loading", slot=3, at=0.0, epoch=output.b._epoch, media=media)
+    assert output.said() == ("loading", 3, 0.0) and tab.words() == []
+    tab.drop()                                                      # and one whose request broke meanwhile
+    _lands(output, item)
+    tab.attach(event="failed", slot=3, at=0.0, epoch=output.b._epoch, media=media)
+    assert tab.words() == [("load", 3, True, 0.0)] and output.said() == ("playing", 3, 0.0)
+
+
+def test_a_load_the_tab_never_heard_is_told_again_where_its_own_list_ends(output):
+    """A phone's channel dies with no word to the node: the start another page
+    asked for went into it, and the phone's own end, of the epoch before, was
+    answered with nothing — silence, the page showing it play."""
+    tab = _playing(output)
+    before = output.b._epoch
+    assert output.b.select(5)
+    tab.take()                                                      # it never arrived
+    assert tab.post("timeupdate", 2, 60.0, epoch=before) is None
+    load = tab.post("ended", 2, 200.0, epoch=before)["directive"]
+    assert (load["queue_index"], load["play"], load["epoch"]) == (5, True, output.b._epoch)
+    assert output.b.pause()
+    assert tab.post("ended", 2, 200.0, epoch=before) is None
+
+
+def test_a_landing_further_on_is_told_in_the_tabs_list(output):
+    """The tab fetches ahead what its list names: it was told of a stream that
+    landed only as the slot before it began."""
+    item = _coming(output, 4)
+    tab = _playing(output)
+    _lands(output, item)
+    (told,) = tab.told
+    assert [(e["media"], e.get("coming")) for e in told["queue"]][2] == ("ptok-t4", None)
+
+
+# -- the request held at such an address --------------------------------------
+
+def _asks(output, track_id, then=lambda: None):
+    """The address the held request comes to; `then` runs while it waits."""
+    async def go():
+        task = asyncio.create_task(output.b.stream_of(track_id))
+        await asyncio.sleep(0.01)
+        early = task.done()
+        await asyncio.to_thread(then)
+        return early, await asyncio.wait_for(task, 5)
+    return asyncio.run(go())
+
+
+def test_the_request_waits_for_the_stream_and_comes_to_it(output):
+    item = _coming(output, 3)
+    assert _asks(output, "t3", lambda: _lands(output, item)) == (False, "/m/preview/tok-t3")
+    assert _asks(output, "t3") == (True, "/m/preview/tok-t3")        # it has landed already
+    assert not output.b._held_requests
+
+
+@pytest.mark.parametrize("ends", [
+    lambda output, item: _fails(output, item),
+    lambda output, item: output.mgr.remove(3),
+    lambda output, item: output.b.queue_changed("replace") if output.mgr.queue.replace([_file(9)]) else None,
+    lambda output, item: output.b.shutdown(),
+], ids=["fails", "removed", "replaced", "output let go"])
+def test_the_request_ends_where_nothing_comes(output, ends):
+    item = _coming(output, 3)
+    assert _asks(output, "t3", lambda: ends(output, item)) == (False, None)
+
+
+def test_the_request_follows_its_track_through_an_edit_and_a_file_come_back(output):
+    item = _coming(output, 3)
+
+    def moves():
+        output.mgr.remove(1)
+        item.play = None                        # its folder answers again
+        output.b.queue_changed("rebind")
+    assert _asks(output, "t3", moves) == (False, "/m/file/3")
+
+
+def test_the_media_route_holds_the_request_and_sends_it_on(output, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import playback.manager as manager_module
+    import routers.media as media
+    monkeypatch.setattr(media_urls, "signed_media_url", _SIGNED)
+    monkeypatch.setattr(media_urls, "secret", lambda: b"k")
+    monkeypatch.setattr(manager_module, "manager", output.mgr)
+    app = FastAPI()
+    app.include_router(media.router)
+    client = TestClient(app, follow_redirects=False)
+    item = _coming(output, 3)
+    address = output.b._address(item)["url"]
+    assert address.startswith("/api/player/media/queued/t3?")
+    threading.Timer(0.05, _lands, (output, item)).start()
+    answer = client.get(address)
+    assert answer.status_code == 307 and answer.headers["location"].startswith("/api/player/media/preview/tok-t3?")
+    assert client.get(address.replace("sig=", "sig=0")).status_code == 401
+    _fails(output, item)
+    assert client.get(address).status_code == 404
+
+
+def test_a_held_request_ends_with_its_client_and_with_the_server():
+    import serving
+
+    class Request:
+        def __init__(self):
+            self.leaves = asyncio.Event()
+            self.messages = [{"type": "http.request"}]
+
+        async def receive(self):
+            if self.messages:
+                return self.messages.pop()
+            await self.leaves.wait()
+            return {"type": "http.disconnect"}
+
+    async def go(end):
+        request, cancelled = Request(), []
+
+        async def answer():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(1)
+                raise
+        task = asyncio.create_task(serving.while_asked(request, answer()))
+        await asyncio.sleep(0.01)
+        end(request)
+        return await asyncio.wait_for(task, 5), cancelled
+
+    assert asyncio.run(go(lambda request: request.leaves.set())) == (None, [1])
+    assert asyncio.run(go(lambda request: serving._end_streams())) == (None, [1])
+    assert not serving._streams
+
+    async def answered():
+        async def answer():
+            return "it"
+        return await serving.while_asked(Request(), answer())
+    assert asyncio.run(answered()) == "it"

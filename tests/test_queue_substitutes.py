@@ -388,9 +388,10 @@ def test_a_streamed_slot_survives_a_restart_as_its_identity(monkeypatch):
 
 
 def test_a_browser_start_waiting_on_its_stream_follows_its_slot_through_queue_edits(monkeypatch):
-    """Play of a streamed album on the browser output parks on slot 1 until
-    its stream lands; an append, or a removal before it, meanwhile keeps the
-    wait on that slot — and the landing still starts it."""
+    """A tap on a streamed slot over a track that plays parks on it until its
+    stream lands; an append, or a removal before it, meanwhile keeps the wait
+    on that slot — and the landing still starts it. (Over silence the tab waits
+    for the stream itself: tests/test_browser_output.py.)"""
     import routers.settings as settings_router
     from playback.browser_backend import BrowserBackend
     from playback.manager import PlaybackManager
@@ -406,7 +407,7 @@ def test_a_browser_start_waiting_on_its_stream_follows_its_slot_through_queue_ed
     first = _track(1)
     first.play = {"kind": "pending"}
     mgr.queue.replace([_file(9), first])
-    assert b._start_at(2, play=True)
+    assert b._start_at(1, play=True) and b._start_at(2, play=True)
     assert (b._state, b._pending_play_index) == ("loading", 2)
     mgr.append([_file(10)])                   # "Add to end" while it waits
     assert (b._state, b._pending_play_index) == ("loading", 2)
@@ -506,7 +507,7 @@ def test_a_browser_wait_whose_slot_landed_as_an_edit_went_starts_and_holds_no_wa
     first = _track(1)
     first.play = {"kind": "pending"}
     mgr.queue.replace([_file(9), first])
-    assert b._start_at(2, play=True)
+    assert b._start_at(1, play=True) and b._start_at(2, play=True)
     mgr.queue.swap_play(first, first.play, {"kind": "proxy", "token": "t", "lane": True})
     assert mgr.remove(1)                  # the edit goes before the lane's word
     assert (b._index, b._pending_play_index, b._state) == (1, None, "playing")

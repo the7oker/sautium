@@ -4,6 +4,7 @@ outputs — and ffprobe takes its input as an input."""
 
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -47,3 +48,34 @@ def test_ffprobe_takes_the_source_as_its_input(monkeypatch):
     monkeypatch.setattr(engine_mod.subprocess, "run", run)
     assert engine_mod._probe("-a-name.flac") == (44100, 2, 180.5)
     assert seen[0][-2:] == ["-i", "-a-name.flac"]
+
+
+def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(monkeypatch):
+    """The slot was walked past as unplayable while its stream was on its way,
+    and three of them ended the album (B-557)."""
+    queue = CanonicalQueue()
+    slots = [_slot({"kind": "file", "path": f"/music/{n}.flac"}) for n in (1, 2, 3)]
+    slots[1].play = {"kind": "pending"}
+    queue.replace(slots)
+    said, opened = [], []
+    engine = engine_mod.Engine(queue, said.append, None, False)
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: (44100, 2, 100.0))
+    monkeypatch.setattr(engine, "_spawn_ffmpeg", lambda src, *a, **k: opened.append(src))
+    monkeypatch.setattr(engine, "_open_stream", lambda rate, channels: True)
+    monkeypatch.setattr(engine, "_prefill_and_start", lambda: True)
+    engine._stream_rate, engine._stream_channels = 44100, 2
+    engine._ring = types.SimpleNamespace(available_read=lambda: left[0], frames_read=99, closed=False)
+    engine._index, engine._current, engine._state = 1, slots[0], "playing"
+    engine._boundaries = [(1, 0, 100.0, slots[0])]
+    engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)      # its decode is over
+    left = [512]
+    engine._advance()
+    engine._advance()
+    assert not said and not opened                  # what is in the ring plays out
+    left[0] = 0
+    engine._advance()
+    assert (said[-1].state, said[-1].queue_index) == ("loading", 2) and not opened
+    slots[1].play = {"kind": "file", "path": "/music/2.flac"}
+    engine._handle(engine_mod.Command("slot_ready", index=2))
+    assert opened == [settings.translate_to_local_path("/music/2.flac")]
+    assert (said[-1].state, said[-1].queue_index) == ("playing", 2)

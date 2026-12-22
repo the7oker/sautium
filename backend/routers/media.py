@@ -13,9 +13,10 @@ import os
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 import media_urls
+import serving
 from config import settings
 from db_pool import db_query_one
 from streaming import transcode
@@ -139,6 +140,27 @@ def media_file(media_file_id: int, request: Request,
 
     # the original itself, unless a CUE slice's cached cut stands in for it
     return _serve_disk(path, mime, request, library=row["cue_start_seconds"] is None)
+
+
+@router.get("/queued/{track_id}")
+async def media_queued(track_id: str, request: Request,
+                       exp: Optional[str] = None, sig: Optional[str] = None):
+    """The queued track `track_id`, whose stream was still to come as the tab
+    was given this address (playback.browser_backend): the request waits, by
+    the lane's word, and is sent on to what the slot plays once it is there —
+    404 where nothing comes. The element that asked is all that need be alive
+    of the tab: a phone in a pocket hears no channel. It waits as long as the
+    stream does, on no thread, until its client leaves or the server stops."""
+    if not media_urls.verify("queued", track_id, exp, sig):
+        raise HTTPException(status_code=401, detail="invalid or expired media signature")
+    from playback.manager import manager
+    backend = manager.active
+    if backend is None or backend.id != "browser":
+        raise HTTPException(status_code=409, detail="browser output is not active")
+    url = await serving.while_asked(request, backend.stream_of(track_id))
+    if url is None:
+        raise HTTPException(status_code=404, detail="no stream came for this track")
+    return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/preview/{token}")
