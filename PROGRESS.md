@@ -2640,6 +2640,13 @@ human. A click ten seconds after the tab opened met `Unauthorized Token`.
   is an event that ends the flow with words.
 - **Scrobbling follows `settings`**, rebuilding its network when the
   session changes; the credential stays in the database.
+- **Profile's sheet is the one way in (2026-12-22, B-550).** The launcher's
+  setup had a Last.fm step that connected nothing: it left a request in
+  config.json, and the page opened by itself once the node's birth
+  certificate was held, with a dialog of its own — for one of the two
+  services. The step, the request and the dialog are gone (a request an
+  older setup left is dropped at the next start), and the guidance trail
+  points once at the block both accounts share.
 
 (Corrected 2026-12-05: an "Open (2026-10-18)" line here said that with the
 Scrobbling switch off a play still sent `update_now_playing`. Fixed

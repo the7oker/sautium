@@ -1033,6 +1033,114 @@ def test_a_node_born_with_a_preset_is_shown_its_block_once(trail):
     assert trail.tasks() == []                         # the visit retires it, for good
 
 
+@pytest.fixture
+def accounts(trail, monkeypatch):
+    """The trail over a library its scans fill, the two listening accounts as
+    this process holds them: `own(where)` gives the owner one more track,
+    `scan` is main's own state."""
+    import uuid
+    import lastfm_auth
+    import listenbrainz_auth
+    import listenbrainz_history
+    import main
+    cur = trail.db
+    cur.execute("TRUNCATE media_files, hqp_library_files, album_variants, tracks CASCADE")
+    cur.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
+    monkeypatch.setattr(lastfm_auth, "_account", {"username": None, "sk": None, "ticket": None})
+    monkeypatch.setattr(lastfm_auth, "_last_error", None)
+    monkeypatch.setattr(lastfm_auth, "_notify", lambda: None)
+    monkeypatch.setattr(listenbrainz_auth, "_held", False)
+    monkeypatch.setattr(listenbrainz_history, "stop", lambda close=False: None)
+    monkeypatch.setitem(main._scan_state, "running", False)
+    monkeypatch.setitem(main._enrich_state, "running", False)
+
+    def own(where="here"):
+        track, album = str(uuid.uuid4()), str(uuid.uuid4())
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Pearls')", (track,))
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Love Deluxe')", (album,))
+        cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s) RETURNING id",
+                    (album, f"/music/{album}"))
+        variant = cur.fetchone()[0]
+        table, path = (("media_files", "file_path") if where == "here" else ("hqp_library_files", "hqp_path"))
+        cur.execute(f"INSERT INTO {table} (track_id, album_variant_id, {path}, duration_seconds) "
+                    "VALUES (%s, %s, %s, 200)", (track, variant, f"/music/{album}/01.flac"))
+
+    def scanned():
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('library.last_scan_at', "
+                    "'\"2026-12-22T10:00:00+00:00\"') ON CONFLICT (key) DO NOTHING")
+    trail.own, trail.scanned, trail.scan = own, scanned, main._scan_state
+    trail.lastfm, trail.listenbrainz = lastfm_auth, listenbrainz_auth
+    yield trail
+    cur.execute("TRUNCATE media_files, hqp_library_files, album_variants, tracks CASCADE")
+
+
+def _seen(trail):
+    trail.db.execute("SELECT value FROM user_settings WHERE key = 'guidance.listening_accounts_seen'")
+    row = trail.db.fetchone()
+    return row and row[0]
+
+
+def test_the_listening_accounts_are_said_once_the_first_scan_brought_music(accounts):
+    """B-550: Last.fm and ListenBrainz left the launcher's setup, and the
+    trail says where they connect — to an owner with music, once his first
+    scan is over; a rescan takes nothing away."""
+    assert accounts.tasks() == []                      # nothing owned
+    accounts.scanned()
+    assert accounts.tasks() == []                      # a scan that found nothing
+    accounts.db.execute("DELETE FROM user_settings WHERE key = 'library.last_scan_at'")
+    accounts.scan["running"] = True
+    accounts.own()
+    assert accounts.tasks() == []                      # the first scan is still bringing it
+    accounts.scan["running"] = False                   # it ended (or was cancelled past its first files)
+    assert accounts.tasks() == ["listening_accounts"]
+    accounts.scanned()
+    accounts.scan["running"] = True
+    assert accounts.tasks() == ["listening_accounts"]  # a rescan
+    # the setup's own steps stand before it, the email's late place after it
+    accounts.db.execute("INSERT INTO user_settings (key, value) VALUES ('node.birth_preset', '\"nano\"')")
+    accounts.db.execute("DELETE FROM user_settings WHERE key = 'output.type'")
+    accounts.db.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
+    assert accounts.tasks() == ["this_node", "audio_output", "listening_accounts", "verify_email"]
+
+
+def test_the_listening_accounts_are_said_to_the_owner_of_an_imported_hqplayer_library(accounts):
+    accounts.own("in HQPlayer's library")
+    assert accounts.tasks() == ["listening_accounts"]
+
+
+def test_the_block_shown_retires_the_listening_accounts_for_good(accounts):
+    accounts.own()
+    assert accounts.tasks() == ["listening_accounts"]
+    accounts.router.post_guidance_seen("listening_accounts")
+    assert accounts.tasks() == [] and _seen(accounts) is True
+    # nor does an account connected later and disconnected light it again
+    accounts.listenbrainz.connect("a-token", "Listener", False)
+    pytest.importorskip("routers.profile")._disconnect_listenbrainz()
+    assert accounts.listenbrainz.held() is False and accounts.tasks() == []
+
+
+def test_either_listening_account_ends_the_trail_and_its_end_never_lights_it(accounts, monkeypatch):
+    """An owner who connected before the trail existed was never shown it:
+    his disconnection, made at the block itself, is no reason to lead him
+    there; nor is a Last.fm session that ended, whose row says so."""
+    profile = pytest.importorskip("routers.profile")
+    accounts.own()
+    accounts.lastfm.persist("listener", "sk", "v1.ticket")
+    assert accounts.tasks() == []
+    accounts.lastfm.session_rejected()
+    assert accounts.lastfm.held() is None and accounts.tasks() == []
+    accounts.lastfm._account.update(username=None)     # a node Last.fm was never connected on
+    assert accounts.tasks() == ["listening_accounts"] and _seen(accounts) is None
+    accounts.listenbrainz.connect("a-token", "Listener", False)
+    assert accounts.tasks() == [] and _seen(accounts) is None
+    # retired before the account goes: no reading between the two finds neither
+    order, forget = [], accounts.listenbrainz.disconnect
+    monkeypatch.setattr(accounts.listenbrainz, "disconnect", lambda: (order.append(_seen(accounts)), forget()))
+    profile._disconnect_listenbrainz()
+    assert order == [True] and accounts.listenbrainz.held() is False
+    assert accounts.tasks() == [] and _seen(accounts) is True
+
+
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_a_row_several_tasks_pass_through_is_marked_for_any_of_them():
     driver = r"""
@@ -1067,9 +1175,11 @@ process.stdout.write(JSON.stringify(out));
         "music_folder": [True, False, True, False],
         "support_request": [True, False, False, False],
         "detached": ["gone"]}
-    # The drawer's tiles and the controls carry the marks: Profile the email,
-    # This machine the preset's block and the update, Library its folder
-    assert re.search(r"\['profile',\s*'more/profile',\s*ICON_PROFILE,\s*'Profile',\s*'verify_email'\]", SOURCE)
+    # The drawer's tiles and the controls carry the marks: Profile the email
+    # and the listening accounts (test_listening_accounts_trail_js.py), This
+    # machine the preset's block and the update, Library its folder
+    assert re.search(r"\['profile',\s*'more/profile',\s*ICON_PROFILE,\s*'Profile',\s*"
+                     r"'verify_email listening_accounts'\]", SOURCE)
     assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*"
                      r"'this_node update listen_stopped'\]", SOURCE)
     assert re.search(r"\['library',\s*'more/library',\s*ICON_LIBRARY,\s*'Library',\s*'music_folder analyse_library'\]",

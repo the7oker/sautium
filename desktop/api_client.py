@@ -708,17 +708,6 @@ class BackendAPIClient:
         guardrails run server-side; slow-ish — network + ~2k upserts."""
         return self._post_json("/api/gear-models/registry/refresh", timeout=300)
 
-    def lastfm_auth_start(self) -> Optional[dict]:
-        """Start the Last.fm authorization flow: {"auth_url": ...} to open in
-        the browser. Last.fm sends the browser back to the origin named here
-        — this client's own, the one the machine's browser reaches too."""
-        return self._post_json("/lastfm/auth/start",
-                               body={"origin": self.base_url}, timeout=15)
-
-    def lastfm_auth_status(self) -> Optional[dict]:
-        """The flow's outcome, read after a wake on /lastfm/auth/stream."""
-        return self._get_json("/lastfm/auth/status", timeout=5)
-
     def canonicalize(self) -> Optional[dict]:
         """Trigger backend canonicalization in the background (returns immediately)."""
         return self._post_json("/canonicalize", timeout=10)
@@ -793,12 +782,8 @@ class BackendAPIClient:
         return self._get_json("/api/auth/pin", timeout=15)
 
     def stream(self, path: str,
-               stop: Optional[threading.Event] = None,
                wake: Optional[Callable[[dict], bool]] = None) -> Iterator[None]:
-        """Yield once per wake on `path`, forever — or until `stop` is set:
-        checked on every frame, keepalives included, so a subscriber scoped
-        to a dialog is gone within one keepalive period of the dialog
-        closing.
+        """Yield once per wake on `path`, forever.
 
         No payload reaches the caller: every channel we consume says a wake
         whose whole meaning is "re-read state over the signed API", so
@@ -813,8 +798,7 @@ class BackendAPIClient:
         would spin through the whole restart."""
         delay = 1.0
         generation = self._stream_generation
-        stopped = lambda: (self._stream_generation != generation
-                           or (stop is not None and stop.is_set()))
+        stopped = lambda: self._stream_generation != generation
         while not stopped():
             try:
                 url = f"{self.base_url}{path}"

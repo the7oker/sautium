@@ -128,7 +128,6 @@ class P2PManager:
         self._running = False
         self._on_message_cb: Optional[Callable] = None
         self._on_identity_rotated_cb: Optional[Callable] = None
-        self._on_certified_cb: Optional[Callable] = None
         # The certificate the start did not reach (_await_certificate): the
         # waiter's task and wake; its state — "waiting", "asking" (an ask
         # out), "arriving" (_certificate_arrived), None (not waited for);
@@ -168,14 +167,6 @@ class P2PManager:
         manager holds is built on the old key, so the launcher answers by
         bringing it down and up again."""
         self._on_identity_rotated_cb = cb
-
-    def set_certified_callback(self, cb: Callable):
-        """Set the callback for this node's birth certificate held: at the
-        start that found it, or when it arrives later in the session
-        (_certificate_arrived) — what the owner asked for and waits on it
-        (the wizard's Last.fm page) goes then. Called from the starting
-        thread or the P2P thread."""
-        self._on_certified_cb = cb
 
     @property
     def _reachability_status(self) -> str:
@@ -282,8 +273,6 @@ class P2PManager:
                 asked = birth_cert.Asked(None, True)
             if asked.cert is not None:
                 self._start_identity_proof_worker(asked.cert)
-                if self._on_certified_cb:
-                    self._on_certified_cb()
             else:
                 # Asked again at the authority's return (_await_certificate),
                 # from what this ask said
@@ -979,10 +968,9 @@ class P2PManager:
         """The certificate this start did not reach is held: what waited on
         it goes, each by its own wake — the identity worker on it (its
         publish says the state to the pages; its `ready` wakes the
-        handshakes parked on our identity), what the owner asked for
-        (on_certified), and the start's pickup of acceptances and adds,
-        which had no certificate to sign with. Nothing goes once a stop has
-        begun: the next start finds the certificate."""
+        handshakes parked on our identity) and the start's pickup of
+        acceptances and adds, which had no certificate to sign with. Nothing
+        goes once a stop has begun: the next start finds the certificate."""
         if self._proof_stopping:
             self._cert_state = None
             return
@@ -998,8 +986,6 @@ class P2PManager:
             self._cert_state = None             # a later word restarts the worker itself
         if self._proof_stopping:
             return
-        if self._on_certified_cb:
-            self._on_certified_cb()
         try:
             if await self._pick_up():
                 self._resolve_soon()

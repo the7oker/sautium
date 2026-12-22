@@ -202,6 +202,8 @@ PERSON_SETTINGS = frozenset({
     # The quiet hours themselves: when the person sleeps (QUIET-PI-1)
     "quiet.window_start", "quiet.window_hours", "quiet.window_zone",
     "lastfm.scrobbling_enabled", "lastfm.now_playing", "listenbrainz.submit",
+    # shown where those accounts connect: the person was, on whichever machine
+    "guidance.listening_accounts_seen",
 })
 # The migration step that applies this machine's birth preset (db_migrate):
 # it follows the machine like the settings it writes

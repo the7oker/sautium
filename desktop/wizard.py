@@ -5,9 +5,8 @@ A multi-step customtkinter wizard that collects:
 1. Welcome — the detected hardware profile, disk and first-run expectations
 2. Identity — account name and password (or a restore from a backup)
 3. AI provider — Claude Code / Codex sign-in, an API key, or none
-4. Last.fm — scrobbling and enrichment (optional)
-5. Music catalogue — the MusicBrainz and ListenBrainz dumps (optional)
-6. Summary + initialization
+4. Music catalogue — the MusicBrainz and ListenBrainz dumps (optional)
+5. Summary + initialization
 """
 
 import logging
@@ -190,7 +189,6 @@ class SetupWizard(ctk.CTkToplevel):
             self._step_welcome,
             self._step_account,
             self._step_provider,
-            self._step_lastfm,
             self._step_catalog,
             self._step_summary,
         ]
@@ -269,7 +267,7 @@ class SetupWizard(ctk.CTkToplevel):
                                    wraplength=560, justify="left")
         self._progress_label = ctk.CTkLabel(self.status_frame, text="", text_color="gray", height=0,
                                             wraplength=560, justify="left")
-        self._progress_bar = ctk.CTkProgressBar(self.status_frame, width=400)
+        self._progress_bar = ctk.CTkProgressBar(self.status_frame)
         self._progress_bar.set(0)
         self._report_row = ctk.CTkFrame(self.status_frame, fg_color="transparent")
         self._report_button = ctk.CTkButton(
@@ -504,14 +502,6 @@ class SetupWizard(ctk.CTkToplevel):
                     return False
                 self.config["codex_available"] = True
 
-            return True
-
-        if self._step_name() == "_step_lastfm":
-            self.config.setdefault("lastfm", {})
-            if self._lastfm_enabled_var.get():
-                self.config["lastfm"]["pending_auth"] = True
-            else:
-                self.config["lastfm"]["pending_auth"] = False
             return True
 
         return True
@@ -1699,34 +1689,6 @@ class SetupWizard(ctk.CTkToplevel):
         from desktop.p2p import diag_events
         diag_events.spool(get_data_dir(), kind, {**detail, "source": "wizard"})
 
-    def _step_lastfm(self):
-        ctk.CTkLabel(
-            self.content_frame,
-            text="Last.fm",
-            font=ctk.CTkFont(size=22, weight="bold"),
-        ).pack(pady=(20, 5))
-
-        head = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        head.pack(fill="x", padx=40)
-        self._sentence(head, "Send what you play to Last.fm, and bring your history in so Home knows your "
-                             "taste from day one.",
-                       "After setup Last.fm opens in your browser to authorize. Your imported history stays "
-                       "on this computer. You can also connect later in Profile › Last.fm.",
-                       color=("gray10", "gray90"), size=13)
-
-        lastfm = self.config.get("lastfm", {})
-        # `pending_auth` is the wizard's own marker — `username` is filled
-        # in only after the OAuth callback returns from Last.fm.
-        self._lastfm_enabled_var = ctk.BooleanVar(
-            value=bool(lastfm.get("pending_auth") or lastfm.get("username"))
-        )
-
-        ctk.CTkCheckBox(
-            self.content_frame,
-            text="Connect Last.fm",
-            variable=self._lastfm_enabled_var,
-        ).pack(pady=14)
-
     # MIRRORS backend/mb_dump_load (ARCHIVE_GB 7.5 + TABLES_GB 21.5 +
     # SPOOL_GB 1.5 + MARGIN_GB 2): what disk_budget() gates a fresh load on,
     # measured 2026-08, the voice tables and their spool 2026-12. The launcher cannot import backend — keep the two in step.
@@ -1823,7 +1785,6 @@ class SetupWizard(ctk.CTkToplevel):
             account_text = account["username"] + (
                 " — this computer and its identity file" if account["anonymous"]
                 else " — any device with the password")
-        lastfm_cfg = self.config.get("lastfm", {})
         provider = self.config.get("provider", "none")
         # (label, value, what is said under it, in sight)
         items = [("Identity", account_text, None)]
@@ -1836,15 +1797,6 @@ class SetupWizard(ctk.CTkToplevel):
             # No HQPlayer line: setup no longer asks about it. Output is chosen
             # in Settings → Audio output, where the alternatives are visible.
             ("Audio output", "This device (change in Settings)", None),
-            (
-                "Last.fm",
-                f"{lastfm_cfg['username']} (connected)"
-                if lastfm_cfg.get("username")
-                else "Will authorize after start"
-                if lastfm_cfg.get("pending_auth")
-                else "Disabled",
-                None,
-            ),
             ("Accelerator", self._hw.accel_name or "CPU mode", None),
             ("Music catalogue",
              f"Download after start (~{self._MB_ARCHIVE_GB:g} GB)"
@@ -1856,17 +1808,21 @@ class SetupWizard(ctk.CTkToplevel):
              and self._lb_dump_var.get() else "Skip for now", None),
         ]
 
+        # One grid: the labels' column takes its widest label, so every value,
+        # and what is said under one, starts on one line
+        summary_frame.grid_columnconfigure(1, weight=1)
+        row = 0
         for label, value, said in items:
-            row = ctk.CTkFrame(summary_frame, fg_color="transparent")
-            row.pack(fill="x", padx=10, pady=3)
-            ctk.CTkLabel(row, text=f"{label}:", width=130, anchor="w",
-                         font=ctk.CTkFont(weight="bold")).pack(side="left")
-            ctk.CTkLabel(row, text=str(value), anchor="w", justify="left", wraplength=350).pack(
-                side="left", padx=5
-            )
+            ctk.CTkLabel(summary_frame, text=f"{label}:", anchor="w", font=ctk.CTkFont(weight="bold")).grid(
+                row=row, column=0, sticky="w", padx=(10, 8), pady=3)
+            ctk.CTkLabel(summary_frame, text=str(value), anchor="w", justify="left", wraplength=350).grid(
+                row=row, column=1, sticky="w", padx=(0, 10), pady=3)
             if said:
+                row += 1
                 ctk.CTkLabel(summary_frame, text=said, text_color=DIM, anchor="w", justify="left", height=0,
-                             wraplength=370, font=ctk.CTkFont(size=12)).pack(fill="x", padx=(155, 10))
+                             wraplength=370, font=ctk.CTkFont(size=12)).grid(
+                    row=row, column=1, sticky="w", padx=(0, 10))
+            row += 1
 
         foot = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         foot.pack(fill="x", padx=24, pady=(12, 0))
@@ -1895,7 +1851,7 @@ class SetupWizard(ctk.CTkToplevel):
         # Show progress, in the status row: never scrolled out of sight
         self._say_error("")
         self._status(self._progress_label, True, anchor="w")
-        self._status(self._progress_bar, True, pady=5)
+        self._status(self._progress_bar, True, fill="x", pady=5)     # the buttons' whole row, whatever its width
         self._progress_bar.configure(mode="indeterminate")
         self._progress_bar.start()
         self.btn_next.configure(state="disabled")

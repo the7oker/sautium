@@ -74,9 +74,6 @@ DEFAULT_CONFIG = {
     "claude_code_available": False,
     "first_run_complete": False,
     "postgres_password": None,  # auto-generated on first run
-    "lastfm": {
-        "username": None,
-    },
     "p2p": {
         "node_name": None,
         "listen_port": None,  # auto-generated on first run (random port)
@@ -180,6 +177,13 @@ def load_config() -> dict:
         config["p2p"] = p2p
         changed = True
         logger.info("Dropped 8800 from p2p.docker_ports (Web UI port)")
+
+    # The setup's Last.fm request and the name its dialog kept, until
+    # 2026-12-22: the account is connected in Profile alone and kept in the
+    # database, and nothing reads these.
+    if config.pop("lastfm", None) is not None:
+        changed = True
+        logger.info("Dropped the lastfm section (Last.fm is connected in Profile)")
 
     if changed:
         save_config(config)

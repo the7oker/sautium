@@ -125,7 +125,7 @@ def test_every_step_keeps_its_buttons_in_the_window_with_every_info_open(wizard)
     # The first step, built before the window was ever on screen, fits: no bar
     _settle(w)
     assert not w.content_frame._scrollbar.winfo_ismapped()
-    for name in ("_step_welcome", "_step_account", "_step_provider", "_step_lastfm", "_step_catalog"):
+    for name in ("_step_welcome", "_step_account", "_step_provider", "_step_catalog"):
         _goto(w, name)
         _nav_in_window(w, name)
         assert _open_every_info(w.content_frame), name
@@ -153,7 +153,7 @@ def test_the_account_page_typed_scrolls_and_keeps_its_buttons(wizard):
     assert w.content_frame._scrollbar.winfo_ismapped()
     _nav_in_window(w, "account typed, every ⓘ open")
     # the next step starts at its top, its bar gone while it fits
-    _goto(w, "_step_lastfm")
+    _goto(w, "_step_catalog")
     _settle(w)
     assert canvas.yview()[0] == 0.0
     assert not w.content_frame._scrollbar.winfo_ismapped()
@@ -167,7 +167,7 @@ def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):
     assert _inside(w, w._error) and "One GPU would find this password" in w._error.cget("text")
     assert w._error.winfo_rooty() < w.btn_next.winfo_rooty()
     _nav_in_window(w, "account refused")
-    _goto(w, "_step_lastfm")
+    _goto(w, "_step_catalog")
     _settle(w)
     assert not w.status_frame.winfo_ismapped()
 
@@ -231,6 +231,27 @@ def test_a_failed_installation_keeps_its_report_in_sight(wizard):
     w._offer_report("boom")
     assert _inside(w, w._report_button) and _inside(w, w._progress_label)
     _nav_in_window(w, "summary failed")
+
+
+def test_the_installations_bar_spans_the_buttons_row(wizard, monkeypatch):
+    """The owner's word of 2026-12-22: a bar of its own fixed width stood in
+    the middle under a text that starts at the left edge. It runs from Back's
+    left edge to Start's right one, whatever the window's width."""
+    from desktop import wizard as wz
+    w = wizard
+    _summary(w)
+    monkeypatch.setattr(wz, "save_config", lambda config: None)
+    monkeypatch.setattr(wz, "threading", types.SimpleNamespace(
+        Thread=lambda **kw: types.SimpleNamespace(start=lambda: None)))        # the installation itself
+    w._finish()
+    w._progress_label.configure(text="Downloading deno…")
+    for width in (640, 800):
+        w.geometry(f"{width}x680")
+        _settle(w)
+        bar, back, start = w._progress_bar, w.btn_back, w.btn_next
+        assert _inside(w, bar)
+        assert bar.winfo_rootx() == back.winfo_rootx() == w._progress_label.winfo_rootx()
+        assert bar.winfo_rootx() + bar.winfo_width() == start.winfo_rootx() + start.winfo_width()
 
 
 def test_the_summary_says_where_to_verify_an_email_and_names_the_provider(wizard):

@@ -148,9 +148,11 @@ events the page already hears — the notices' snapshot (`update.available`,
 the drawer hears without asking HQPlayer itself — and the hardware answer
 read at the drawer's build and each open; never a poll. The guidance
 trail's dot marks a tile as it marks a row: This machine for `this_node`
-and `update`, Support for `support_request`, Profile for `verify_email`,
-Library for `music_folder` and `analyse_library`, AI assistant for
-`ai_signin`. The sections:
+and `update`, Support for `support_request`, Profile for `verify_email`
+and `listening_accounts` (since 2026-12-22, B-550: where Last.fm and
+ListenBrainz connect, once the first scan brought music), Library for
+`music_folder` and `analyse_library`, AI assistant for `ai_signin`. The
+sections:
 
 - HQPlayer (status of the selected HQPlayer, quick-access to DSP, and —
   last, for an HQPlayer on another machine — its library: import/sync,

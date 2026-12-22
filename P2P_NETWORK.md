@@ -1142,8 +1142,9 @@ catalogue (§ "Carry", the carry filters).
   nodes that answered, the master's wake stream connected, the verdict
   turned reachable — when its last ask did not reach the authority, never
   sooner than a minute after it (an ask the authority refused waits out its
-  deadline); at the certificate's arrival its identity worker starts, the
-  wizard's Last.fm request opens its page and the start's pickup runs.
+  deadline); at the certificate's arrival its identity worker starts and
+  the start's pickup runs (the setup wizard's Last.fm request opened its
+  page then too, until the step left the wizard, 2026-12-22).
 
 ### Witness records — SHIPPED 2026-11-02 (BIRTH-SYNC slice 1)
 - Every node keeps a local record of the identities it meets: for each
@@ -2361,7 +2362,9 @@ sessions, config.json `api_keys`/`postgres_password`, keys, `.api_secret`,
 the agents' auth files, and never `p2p_messages`: friends' E2E chat is not
 the master's to read). Since 2026-11-03 the structural scopes carry no path,
 address, email, host name or owner's name (`diag_protocol.scrub_detail`;
-the config allow-list drops the node's name and the Last.fm username), and
+the config allow-list drops the node's name, and of Last.fm the settings say
+whether a session is held, never whose — read from the node's database on
+both runtimes since 2026-12-22, from config.json before), and
 log tails go through `diag_protocol.scrub_personal` — credentials, emails,
 addresses (each to its kind), a home network's host names, absolute paths
 (a file to its name; a library's file — audio, cue sheet, playlist, cover —

@@ -477,54 +477,63 @@ def test_a_rejected_session_is_forgotten_and_its_account_kept(flow, monkeypatch)
     assert not lastfm_auth.rejects_session(lastfm.LastFmError(14, "Unauthorized Token"))
 
 
-# -- the wizard's request, in the launcher -----------------------------------------------
+# -- the launcher asks for no Last.fm (B-550) ---------------------------------------------
 
-def test_the_wizards_request_waits_for_the_certificate_and_ends_once_the_page_opens():
-    """The launcher asks for the page once the P2P manager says the node's
-    birth certificate is held — at the start, or at its arrival later in the
-    session (the manager's certified callback, which _start_p2p sets before
-    the start): a page the backend does not hand back keeps the wizard's
-    request, and the request ends the moment the backend hands the page
-    back. The methods are read out of desktop/launcher.py's source, as
-    tests/test_identity_missing_db.py reads them: tkinter is not in the
-    suite's image."""
+def test_a_connection_has_the_guidance_trail_computed_again(monkeypatch):
+    """The trail that led to Profile's block reads the account: the callback
+    says it once the account is kept, whatever the history walk says."""
+    from routers import settings as settings_router
+    held = []
+    monkeypatch.setattr(settings_router, "notify_library_subscribers",
+                        lambda: held.append(lastfm_auth.username()))
+    lastfm_auth.start(ORIGIN)
+    assert held == []
+    lastfm_auth.callback(_nonce(), "granted")
+    assert held == ["listener"]
+
+
+def _launcher_source(name: str) -> str:
+    return (Path(__file__).resolve().parent.parent / "desktop" / name).read_text(encoding="utf-8")
+
+
+def test_the_setup_has_five_steps_and_none_is_last_fm():
+    """Read out of desktop/wizard.py's source: tkinter is not in the suite's
+    image (tests/test_wizard_layout.py builds the steps where it is)."""
     import ast
-    import logging
-    import textwrap
-    import types
-    from pathlib import Path
-    source = (Path(__file__).resolve().parent.parent / "desktop" / "launcher.py").read_text(
-        encoding="utf-8")
-    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "LauncherApp"]
+    source = _launcher_source("wizard.py")
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "SetupWizard"]
     methods = {f.name: f for f in cls.body if isinstance(f, ast.FunctionDef)}
+    [steps] = [n.value for n in ast.walk(methods["__init__"]) if isinstance(n, ast.Assign)
+               and ast.unparse(n.targets[0]) == "self.steps"]
+    assert [ast.unparse(e) for e in steps.elts] == [
+        "self._step_welcome", "self._step_account", "self._step_provider", "self._step_catalog",
+        "self._step_summary"]
+    assert {name for name in methods if name.startswith("_step_")} == {
+        ast.unparse(e).removeprefix("self.") for e in steps.elts} | {"_step_name"}
+    # the save names no step that is gone, and nothing of the setup asks for the account
+    named = {n.value for n in ast.walk(methods["_validate_step"]) if isinstance(n, ast.Constant)
+             and isinstance(n.value, str) and n.value.startswith("_step_")}
+    assert named <= set(methods)
+    for name in ("wizard.py", "launcher.py", "api_client.py"):
+        assert not any(word in _launcher_source(name) for word in ("pending_auth", "/lastfm/auth", '"lastfm"')), name
 
-    saved, opened, dialogs = [], [], []
-    pages = [None, {"auth_url": "https://www.last.fm/api/auth/?cb=x"}]
-    ns = {"logger": logging.getLogger("launcher"),
-          "save_config": lambda config: saved.append(dict(config["lastfm"])),
-          "webbrowser": types.SimpleNamespace(open=opened.append),
-          "threading": types.SimpleNamespace(
-              Thread=lambda target, daemon: types.SimpleNamespace(start=target))}
-    app = types.SimpleNamespace(config={"lastfm": {"pending_auth": True}},
-                                api_client=types.SimpleNamespace(lastfm_auth_start=lambda: pages.pop(0)),
-                                ui_call=lambda fn: fn(), _show_lastfm_auth_dialog=lambda: dialogs.append(1))
-    for name in ("_check_lastfm_pending_auth", "_clear_lastfm_pending_auth"):
-        exec(textwrap.dedent(ast.get_source_segment(source, methods[name])), ns)
-        setattr(app, name, types.MethodType(ns[name], app))
 
-    app._check_lastfm_pending_auth()           # a page the backend did not hand back
-    assert app.config["lastfm"]["pending_auth"] is True and saved == [] and opened == []
-    app._check_lastfm_pending_auth()           # the certificate's next word
-    assert saved == [{"pending_auth": False}] and opened == ["https://www.last.fm/api/auth/?cb=x"]
-    assert dialogs == [1] and pages == []
-    app._check_lastfm_pending_auth()           # one-shot
-    assert opened == ["https://www.last.fm/api/auth/?cb=x"]
-
-    callers = [f.name for f in methods.values()
-               if f.name != "_check_lastfm_pending_auth" and "_check_lastfm_pending_auth" in ast.unparse(f)]
-    assert callers == ["_start_p2p"]
-    start_p2p = ast.unparse(methods["_start_p2p"])
-    # only as the certified callback, set before the start that may call it
-    assert start_p2p.count("_check_lastfm_pending_auth") == 1
-    wired = start_p2p.index("self.p2p_manager.set_certified_callback(")
-    assert wired < start_p2p.index("_check_lastfm_pending_auth") < start_p2p.index("self.p2p_manager.start(")
+def test_a_request_the_old_setup_left_goes_from_config_json(tmp_path, monkeypatch):
+    """An install whose setup asked for Last.fm before 2026-12-22 and never
+    got its page: the request, and the name the old dialog kept, are read by
+    nothing now — they leave the file at the next load, everything else as it
+    was, and the guidance trail is what reaches the person."""
+    import json
+    from desktop import config_manager
+    path = tmp_path / "config.json"
+    kept = {"postgres_password": "pw", "provider": "none", "first_run_complete": True,
+            "p2p": {"listen_port": 20123, "docker_ports": [8801]}}
+    path.write_text(json.dumps({**kept, "lastfm": {"username": None, "pending_auth": True}}), encoding="utf-8")
+    monkeypatch.setattr(config_manager, "get_config_path", lambda: path)
+    config = config_manager.load_config()
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    for said in (config, on_disk):
+        assert "lastfm" not in said and said["first_run_complete"] is True
+        assert said["postgres_password"] == "pw" and said["p2p"]["listen_port"] == 20123
+    written = path.stat().st_mtime_ns
+    assert config_manager.load_config() == config and path.stat().st_mtime_ns == written       # once

@@ -154,7 +154,7 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
         cur.execute("TRUNCATE invite_tokens CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%' OR key LIKE 'change.%%' "
-                    "OR key LIKE 'listenbrainz.%%' OR key IN (%s, 'notice.seen')",
+                    "OR key LIKE 'listenbrainz.%%' OR key LIKE 'guidance.%%' OR key IN (%s, 'notice.seen')",
                     (device_auth.LOGIN_FAILURES_KEY,))
         cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
         cur.execute("""INSERT INTO user_settings (key, value) VALUES ('ai.provider', '"anthropic"')""")
@@ -341,6 +341,30 @@ def listenbrainz(monkeypatch):
         said.wakes += 1
     monkeypatch.setattr(listenbrainz_submit, "wake", wake)
     return said
+
+
+def test_a_listenbrainz_connection_and_its_end_wake_the_guidance_trail(node, listenbrainz):
+    """The trail to the listening accounts (routers.settings._guidance_state)
+    reads the account: both changes are said on sautium_notices, one of the
+    words it is computed again at, and the end leaves the trail retired — it
+    was made at the block the trail leads to."""
+    conn = psycopg2.connect(node.dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("LISTEN sautium_notices")
+
+            def said() -> bool:
+                cur.execute("SELECT 1")
+                heard = bool(conn.notifies)
+                conn.notifies.clear()
+                return heard
+            _send(node.client, "PUT", "/api/profile/listenbrainz", {"token": LB_TOKEN})
+            assert said() and _setting(node.dsn, "guidance.listening_accounts_seen") is None
+            node.client.delete("/api/profile/listenbrainz")
+            assert said() and _setting(node.dsn, "guidance.listening_accounts_seen") is True
+    finally:
+        conn.close()
 
 
 def test_the_listenbrainz_token_lands_on_the_box_alone_is_said_and_never_served(node, listenbrainz):
@@ -1756,9 +1780,9 @@ def test_a_lastfm_link_whose_token_is_signed_out_during_its_exchange_is_refused_
 @pytest.mark.parametrize("node", ["password"], indirect=True)
 def test_a_lastfm_link_the_hosts_key_started_outlasts_a_sign_out_and_no_reader_is_told_its_nonce(node, lastfm_flow,
                                                                                                 link_node):
-    """The launcher's dialog starts the flow with the host's key, which no
-    change of the grant ends: it outlasts Sign out › "All other devices" and
-    links. Its nonce is the dialog's alone. /status, which every paired
+    """A flow the host's own key started is one no change of the grant
+    ends: it outlasts Sign out › "All other devices" and links. Its nonce is
+    the starter's alone. /status, which every paired
     browser reads, named the flow's page and with it the nonce: a device
     that read it while paired could finish, after its sign-out, a flow that
     no sign-out ends, and link the node to a Last.fm account of its choosing."""

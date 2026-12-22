@@ -25,12 +25,11 @@ def test_config_allowlist_drops_every_credential():
     out = diag_bundle.config_allowlisted(config)
     flat = json.dumps(out)
     for secret in ("sk-ant-secret", "sk-openai-secret", "compat-secret", "pg-secret",
-                   "lastfm-secret", "api_keys", "postgres_password", "session_key",
+                   "lastfm-secret", "lastfm", "api_keys", "postgres_password", "session_key",
                    "manual_peers", "vale", "node_name"):
         assert secret not in flat
     assert out["p2p"] == {"listen_port": 20123, "docker_ports": [8801], "chat_enabled": True}
     assert out["openai_compat"] == {"base_url": "http://x", "model": "m", "name": "n"}
-    assert out["lastfm"] == {"authorized": True}
     assert out["ports"]["web"] == 18000 and out["hqplayer"] == {
         "enabled": True, "host": "another machine", "port": 4321}
 

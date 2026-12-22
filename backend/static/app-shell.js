@@ -1235,7 +1235,10 @@
      mark it shares with guidance: one dot, red.
 
      A guided control that also carries `data-guide-scroll` gets the puck
-     below: the mark is useless on a control that sits past the fold. */
+     below: the mark is useless on a control that sits past the fold. Where
+     being shown is the whole of the task and the screen is taller than the
+     window, the value `shown` retires it as that element comes on screen
+     (`_shown`), never at the screen's opening. */
   const guide = {
     tasks: new Set(),
     faults: new Set(),
@@ -1294,6 +1297,18 @@
         if (!r.ok) return;             // the stream's first word paints it
         this._take(await r.json());
       } catch (_) { /* offline: the stream's first word paints it */ }
+    },
+
+    /* The end of a trail (`data-guide-scroll="shown"`: the last row of what
+       it leads to) came on screen: its task is retired, and the marks of this
+       screen stand as they are until it is drawn again — a dot that went out
+       as the person arrived would point at nothing. The puck has arrived. */
+    _shown(end) {
+      const id = end.dataset.guide;
+      detachGuidePuck(end);
+      end.closest('.screen').querySelectorAll(`[data-guide="${id}"]`)
+        .forEach(el => el.removeAttribute('data-guide'));
+      this.seen(id);
     },
 
     /* Retire a task whose completion is a judgement, not a state we can
@@ -1357,11 +1372,31 @@
     screen.classList.add('has-guide-rail');
     screen.appendChild(rail);
 
+    // A trail's end that is done by being shown: on screen is above the line
+    // the puck rests on — what the tab bar and the mini-player cover was not
+    // shown — and its middle, which a tap on the puck brings to that line.
+    // Made again with the rail's measure where the scroller or the line
+    // moved: a phone turned, a window narrowed past the frame's breakpoint,
+    // leaves the old scroller a box as tall as its content, all of it "seen"
+    let io = null, root = null, covered = null;
+    const watch = () => {
+      const scroller = scrollParentOf(target);
+      const line = Math.ceil(parseFloat(getComputedStyle(puck).bottom));
+      if (io && scroller === root && line === covered) return;
+      if (io) io.disconnect();
+      [root, covered] = [scroller, line];
+      io = new IntersectionObserver(entries => {
+        if (entries.some(e => e.intersectionRatio >= 0.5)) guide._shown(target);
+      }, { root, rootMargin: `0px 0px -${covered}px 0px`, threshold: 0.5 });
+      io.observe(target);
+    };
+
     const measure = () => {
       const t = target.getBoundingClientRect();
       const s = screen.getBoundingClientRect();
       rail.style.height =
         (t.top - s.top + t.height / 2 + puck.offsetHeight / 2) + 'px';
+      if (target.dataset.guideScroll === 'shown') watch();
     };
     measure();
 
@@ -1379,13 +1414,14 @@
     const ro = new ResizeObserver(measure);
     ro.observe(screen);
     ro.observe(target);
-    _guidePucks.set(target, { rail, ro, measure });
+    _guidePucks.set(target, { rail, ro, measure, unwatch: () => { if (io) io.disconnect(); } });
   }
 
   function detachGuidePuck(target) {
     const state = _guidePucks.get(target);
     if (!state) return;
     state.ro.disconnect();
+    state.unwatch();
     const screen = state.rail.parentElement;
     state.rail.remove();
     if (screen && !screen.querySelector('.guide-rail')) {
@@ -10965,7 +11001,7 @@
                 ['library',  'more/library',   ICON_LIBRARY, 'Library',           'music_folder analyse_library'],
                 ['phantoms', 'more/phantoms',  ICON_PHANTOM, 'Beyond your library', ''],
                 ['db',       'more/databases', ICON_DB,      'Offline databases', ''],
-                ['profile',  'more/profile',   ICON_PROFILE, 'Profile',           'verify_email'],
+                ['profile',  'more/profile',   ICON_PROFILE, 'Profile',           'verify_email listening_accounts'],
                 ['gear',     'more/gear',      ICON_GEAR,    'My gear',           ''],
                 ['ai',       'more/ai',        ICON_AI,      'AI assistant',      'ai_signin'],
                 ['network',  'more/network',   ICON_SYNC,    'Network',           ''],
@@ -15526,7 +15562,7 @@
         </section>
 
         <section class="settings-group">
-        <div class="profile-group-label">Listening services</div>
+        <div class="profile-group-label" data-guide="listening_accounts">Listening services</div>
         <div class="form-group">
           ${(() => {
             const lfmUser = (config && config.lastfm_username) || '';
@@ -15607,7 +15643,7 @@
                 <span class="form-label">ListenBrainz</span>
                 <span class="form-actions">${value}<span class="link-chev">${PROFILE_ICONS.chev}</span></span>
               </div>
-              <div class="form-row">
+              <div class="form-row" data-guide="listening_accounts" data-guide-scroll="shown">
                 <span class="form-label">Submit listens</span>
                 <button class="toggle ${submitOk && lb.submit ? 'on' : ''}${submitOk ? '' : ' disabled'}"
                         ${submitOk ? 'data-action="lb-submit-toggle"' : 'disabled'}><span class="knob"></span></button>
@@ -15626,6 +15662,7 @@
 
     _loadHistoryBlocks(root);
     wireIdentityCopy(root);
+    guide.paint();
     // The header is the frame's, kept across redraws: its one handler is
     // this read's profile
     const edit = root.querySelector('[data-edit-toggle]');
