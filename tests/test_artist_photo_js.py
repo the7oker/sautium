@@ -136,6 +136,35 @@ const out = {};
   p.probes[1].onload();
   out.again = { before, after: shows(tile) };
 }
+{ // two pictures close together: the one said last stands, whichever loads last
+  const p = page();
+  const tile = p.draw('a-1');
+  p.handlers.photos({ 'a-1': PIC });
+  p.handlers.photos({ 'a-1': PIC2 });
+  p.probes[1].onload();
+  p.probes[0].onload();
+  out.overtaken = shows(tile);
+}
+{ // a face withdrawn: its places let go of it, one that shows none is as it was
+  const p = page();
+  const tile = p.draw('a-1'), cover = p.draw('a-1', '/api/covers/by-media/7'), away = p.draw('a-1', '/c'),
+        other = p.draw('b-2');
+  fail(away);
+  p.handlers.stream({ id: 'x' });               // the old face's answer still on its way
+  p.handlers.photos({ 'a-1': null });
+  p.probes[0].onload();
+  out.withdrawn = { shows: [tile, cover, away, other].map(shows), probes: p.probes.length,
+                    drawn_later: shows(p.draw('a-1')) };
+}
+{ // the artist page's own photo asks as itself at a connect too
+  const p = page();
+  const d = p.document.createElement('div');
+  d.innerHTML = p.api.photoImg('a-1', { page: true });
+  p.document.body.appendChild(d);
+  fail(d);
+  p.handlers.stream({ id: 'x' });
+  out.hero = { first: shows(p.draw('a-1')), again: p.probes[0].src };
+}
 { // a picture that does not load changes nothing
   const p = page();
   const tile = p.draw('a-1', '/api/covers/by-media/7');
@@ -223,6 +252,21 @@ def test_a_photo_picked_again_replaces_the_one_worn_once_it_is_loaded(drawn):
     assert drawn["again"] == {"before": f"{A1}?picture={PIC}", "after": f"{A1}?picture={PIC2}"}
 
 
+def test_of_two_pictures_close_together_the_one_said_last_stands(drawn):
+    assert drawn["overtaken"] == f"{A1}?picture={PIC2}"
+
+
+def test_a_face_withdrawn_leaves_every_place_that_showed_it(drawn):
+    """The initials, or the cover; a tile drawn later asks past the redirect
+    the browser kept to the face that went."""
+    assert drawn["withdrawn"] == {"shows": ["hidden", COVER, "/c", "/api/covers/photo/b-2"], "probes": 1,
+                                  "drawn_later": f"{A1}?picture=none"}
+
+
+def test_the_artist_page_s_own_photo_asks_as_itself_at_a_connect(drawn):
+    assert drawn["hero"] == {"first": A1, "again": f"{A1}?shown=page"}
+
+
 def test_a_picture_that_does_not_load_changes_nothing(drawn):
     assert drawn["unloaded"] == COVER
 
@@ -243,7 +287,7 @@ def test_every_photo_the_page_shows_is_built_one_way():
     assert SHELL.count("/api/covers/photo/") == 1
     assert SHELL.count("referrerpolicy=") == 1
     callers = re.findall(r"photoSrc\(", SHELL)
-    assert len(callers) == 3                # its definition, photoImg and fillPhoto
+    assert len(callers) == 4                # its definition, photoImg, and fillPhoto as it asks and as it is answered
     built = [m.start() for m in re.finditer(r"photoImg\(", SHELL)]
     assert len(built) == 5                  # its definition and the four places
     for place in ("artistAvatarInner", "albumCoverImg"):

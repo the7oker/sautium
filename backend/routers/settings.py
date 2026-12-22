@@ -121,13 +121,14 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
 #     after a reload).
-#   `photos` — artist photos a page showed came (routers/covers: its one
-#     worker's picks), {<artist id>: <the picture's name>}, what settled since
-#     the connection's last such word together. A page with an <img> of one of
-#     them loads it again (app-shell.js fillPhoto) — the name in its address,
-#     so no answer the browser kept from before stands for it. Never a miss,
-#     and nothing at connect: a page asks for what it lacks as it connects
-#     (PHOTO-FILL-1, 2026-12-22).
+#   `photos` — artists wear another photo than a page was shown (routers/covers:
+#     its one worker's picks), {<artist id>: <the picture's name>, or null where
+#     the one worn was withdrawn}, what settled since the connection's last such
+#     word together. A page with an <img> of one of them loads it again
+#     (app-shell.js fillPhoto) — the name in its address, so no answer the
+#     browser kept from before stands for it. Never a miss of an artist who
+#     wore none, and nothing at connect: a page asks for what it lacks as it
+#     connects (PHOTO-FILL-1, 2026-12-22).
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -158,7 +159,7 @@ class _LibraryStream:
         self.models_seq = 0
         self.guidance_sent = None       # the tasks of the last `guidance` said to it (the loop's alone)
         self.albums_owed: set = set()   # the albums and artists `albums` is owed for (the loop's alone)
-        self.photos_owed: Dict[str, str] = {}   # the photos `photos` is owed for (the loop's alone)
+        self.photos_owed: Dict[str, Optional[str]] = {}   # the photos `photos` is owed for (the loop's alone)
 
     def owe(self, kind: str) -> None:
         self.loop.call_soon_threadsafe(self._owe, kind)
@@ -174,10 +175,10 @@ class _LibraryStream:
         self.albums_owed |= ids
         self._owe("albums")
 
-    def owe_photos(self, photos: Dict[str, str]) -> None:
+    def owe_photos(self, photos: Dict[str, Optional[str]]) -> None:
         self.loop.call_soon_threadsafe(self._owe_photos, photos)
 
-    def _owe_photos(self, photos: Dict[str, str]) -> None:
+    def _owe_photos(self, photos: Dict[str, Optional[str]]) -> None:
         self.photos_owed.update(photos)
         self._owe("photos")
 
@@ -299,9 +300,10 @@ def tell_albums(ids: set) -> None:
             continue
 
 
-def tell_photos(photos: Dict[str, str]) -> None:
-    """Artist photos that came (artist id -> the picture's name,
-    artist_photo_picks.picture): every page's connection is sent `photos`."""
+def tell_photos(photos: Dict[str, Optional[str]]) -> None:
+    """Artists' photos that are others now (artist id -> the picture's name,
+    artist_photo_picks.picture; None: withdrawn): every page's connection is
+    sent `photos`."""
     with _library_sse_lock:
         streams = list(_library_streams)
     for stream in streams:

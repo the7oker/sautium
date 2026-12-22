@@ -1664,9 +1664,11 @@ and leaves the artist to the worker — in memory, each once, at most 200
 (`_PHOTO_ASKS_MAX`; past it the tile asked longest ago falls out, to be asked
 at its next showing): the artist page's own photo first, then what was shown
 last, tiles shown together in their page's order. It picks nothing no page
-showed; while the source cools down it lets what is left go. A photo that
-came is said to every page as the Library's word `photos`, and the page
-loads it into its places (`fillPhoto`); on a node of slices a pick that waits
+showed; while the source cools down it lets what is left go, and a pick that
+fails is asked for again at the artist's next showing. A photo that came is
+said to every page as the Library's word `photos`, and the page loads it into
+its places (`fillPhoto`); so is a namesake's face withdrawn (B-507), which
+the page lets go of; on a node of slices a pick that waits
 for MusicBrainz's answer goes on at the answer (`mb_answers.on_item_end`),
 and an owed address Deezer has no more is picked whole at once. A page asks
 again for what it misses at each connect of its stream, which is all a

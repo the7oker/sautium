@@ -529,9 +529,10 @@ def _photo_answered(mbid: str) -> None:
 
 def _on_mb_item_end(kind: str, mbid: str) -> None:
     """MusicBrainz's queue is done with an item (its consumer's thread)."""
-    if kind == "artist" and _photo_loop is not None:
+    loop = _photo_loop          # read once: the node's stop unsets it on another thread
+    if kind == "artist" and loop is not None:
         try:
-            _photo_loop.call_soon_threadsafe(_photo_answered, mbid)
+            loop.call_soon_threadsafe(_photo_answered, mbid)
         except RuntimeError:
             pass        # the loop is closed: the node is stopping
 
@@ -578,7 +579,9 @@ async def _plan_photo(artist_id: str, ask: _Ask) -> Optional[artist_photo.Plan]:
 
 async def _pick_photo(artist_id: str, ask: _Ask) -> None:
     """One artist's turn: his photo picked, or a kept pick's owed address
-    asked, where that is still due; a photo that came is said to the pages."""
+    asked, where that is still due; what he wears now is said to the pages
+    where it is another than before: a photo that came, or none where the one
+    he wore was a namesake's (artist_photo.pick, B-507). A miss is no news."""
     global _photo_last_call
     row = await run_in_threadpool(_photo_state, artist_id)
     if row is None or not _due(row):
@@ -600,7 +603,7 @@ async def _pick_photo(artist_id: str, ask: _Ask) -> None:
     now = await run_in_threadpool(_photo_state, artist_id)
     if now is None:
         return
-    if now.picture is not None and now.picture != row.picture:
+    if now.picture != row.picture:
         from routers.settings import tell_photos
         tell_photos({artist_id: now.picture})
     elif owes and artist_photo.needs_pick(now.picked, now.moved):
@@ -612,7 +615,8 @@ async def _fill_photos() -> None:
     at a time at the pace, until nothing is left. While the source cools down
     nothing is asked of it: what is left goes, each asked for again at its
     next showing — and so it goes as the node stops (stop_photos). One
-    artist's failure never stops the rest."""
+    artist's failure never stops the rest: he too is asked for again at his
+    next showing."""
     while _photo_asks:
         pause = _photo_last_call + _PHOTO_MIN_INTERVAL - time.monotonic()
         if pause > 0:

@@ -375,11 +375,12 @@
      (B-328: the node keeps no copy) — or a 404 for none. One the node has
      still to pick is a 404 at once too, and comes by itself: the node picks
      for what the pages show and says each photo that came among the
-     Library's words (`photos`: the artist and the picture's name;
-     PHOTO-FILL-1). `page`: the person opened this artist. */
-  // artist id -> the picture the node last said is his. It goes into the
-  // address: an answer the browser kept from before the word (a "not yet",
-  // the photo worn before) is another address's.
+     Library's words (`photos`: the artist and the picture's name, null where
+     the photo he wore was withdrawn; PHOTO-FILL-1). `page`: the person opened
+     this artist. */
+  // artist id -> the picture the node last said is his, 'none' for none. It
+  // goes into the address: an answer the browser kept from before the word (a
+  // "not yet", the photo worn before) is another address's.
   const _photoSaid = new Map();
   function photoSrc(artistId, page = false) {
     const said = _photoSaid.get(artistId);
@@ -392,32 +393,38 @@
   // not there.
   function photoImg(artistId, { page = false, cover = '', attrs = '' } = {}) {
     return `<img src="${photoSrc(artistId, page)}" alt="" referrerpolicy="no-referrer"
-      data-photo="${escapeHtml(artistId)}"${cover ? ` data-cover="${escapeHtml(cover)}"` : ''} ${attrs}>`;
+      data-photo="${escapeHtml(artistId)}"${page ? ' data-page' : ''}${cover ? ` data-cover="${escapeHtml(cover)}"` : ''} ${attrs}>`;
   }
   // The photo is not there — none, not yet, the CDN out of reach: its <img>
   // wears the cover, else hides, and keeps the photo's place (`data-away`).
-  // An image's error does not bubble: heard on its way down.
-  document.addEventListener('error', e => {
-    const img = e.target;
-    if (!img || !img.dataset || !img.dataset.photo) return;
+  function photoAway(img) {
     if (img.dataset.cover && !img.hasAttribute('data-away')) img.src = img.dataset.cover;
     else img.hidden = true;
     img.dataset.away = '';
+  }
+  // An image's error does not bubble: heard on its way down.
+  document.addEventListener('error', e => {
+    if (e.target.dataset && e.target.dataset.photo) photoAway(e.target);
   }, true);
+  const photoPlaces = artistId => [...document.querySelectorAll(`img[data-photo="${artistId}"]`)];
   // The artist's photo asked again for every <img> of it on the page. It is
   // loaded out of sight first and then put in its places, so what shows there
   // stays until the picture is here — and stays where it does not come.
   function fillPhoto(artistId) {
-    const places = () => document.querySelectorAll(`img[data-photo="${artistId}"]`);
-    if (!places().length) return;
-    const src = photoSrc(artistId);
+    const places = photoPlaces(artistId);
+    if (!places.length) return;
+    const page = places.some(img => img.hasAttribute('data-page'));
+    const src = photoSrc(artistId, page);
     const probe = new Image();
     probe.referrerPolicy = 'no-referrer';
-    probe.onload = () => places().forEach(img => {
-      delete img.dataset.away;
-      img.src = src;
-      img.hidden = false;
-    });
+    probe.onload = () => {
+      if (photoSrc(artistId, page) !== src) return;     // the node has said another since
+      photoPlaces(artistId).forEach(img => {
+        delete img.dataset.away;
+        img.src = src;
+        img.hidden = false;
+      });
+    };
     probe.src = src;
   }
 
@@ -1188,10 +1195,12 @@
     },
   };
   window.addEventListener('sautium:library', e => libraryWake._heard(e.detail));
-  // A photo a page showed was picked: every place of it on this page loads it
+  // A photo a page showed was picked: every place of it on this page loads it,
+  // or lets go of the one it shows where that was withdrawn (a namesake's)
   libraryWake.onEvent('photos', said => Object.entries(said).forEach(([artistId, picture]) => {
-    _photoSaid.set(artistId, picture);
-    fillPhoto(artistId);
+    _photoSaid.set(artistId, picture || 'none');
+    if (picture) fillPhoto(artistId);
+    else photoPlaces(artistId).filter(img => !img.hasAttribute('data-away')).forEach(photoAway);
   }));
   // A photo that was not there before this connection may have come while
   // there was none to say so (the phone away, a node started again, which

@@ -287,6 +287,26 @@ def test_a_miss_says_nothing_and_is_not_asked_for_again(node):
     assert node.picked == [artist] and node.words == []
 
 
+def test_a_face_the_pick_withdraws_is_said_too(node, monkeypatch):
+    """A row of namesakes wore a face the evidence no longer names (B-507):
+    the page that shows it is told, as it is of a photo that came."""
+    artist, = ids(1)
+    node.add(artist, face=False, picked=True, moved=True, picture=md5(artist), provider_artist_id=1)
+
+    def pick(artist_id, plan):
+        node.pick(artist_id, plan)
+        node.rows[artist_id].picture = node.rows[artist_id].provider_artist_id = None
+    monkeypatch.setattr(covers_route, "_pick_sync", pick)
+
+    async def run():
+        await ask(artist)
+        await worked()
+        return await ask(artist)
+    resp = asyncio.run(run())
+    assert (resp.status_code, resp.headers["cache-control"]) == (404, "public, max-age=300")
+    assert node.words == [{artist: None}]
+
+
 def test_a_photo_picked_again_the_same_says_nothing(node):
     artist, = ids(1)
     node.add(artist, picked=True, moved=True, picture=md5(artist), provider_artist_id=1)
@@ -406,6 +426,12 @@ def test_a_stop_begins_no_pick_and_waits_for_the_one_in_flight(node):
         assert covers_route._photo_worker.done()
     asyncio.run(run())
     assert node.picked == page[:1]
+
+
+def test_the_node_s_stop_ends_the_worker_beside_the_stops_that_wait():
+    main = (REPO_ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    stop = main[main.index("    # Shutdown\n"):main.index("    close_pool()\n")]
+    assert stop.index("waits.append(asyncio.create_task(stop_photos()))") < stop.index("await asyncio.gather(*waits)")
 
 
 # ── an address owed, and MusicBrainz's answer ────────────────────────────────
