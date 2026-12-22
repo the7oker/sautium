@@ -324,6 +324,29 @@ def machine_memory_kib() -> Optional[int]:
     return None
 
 
+def take_commit(size: int) -> None:
+    """`size` bytes of Windows' commit limit had and given back at once, not
+    one of them touched; OSError (1455) where they are not to be had. The
+    limit is the memory and the page file together, less what every program
+    was promised, used or not: it can be gone with memory free. Asked, not
+    read (GlobalMemoryStatusEx has a figure): a page file Windows manages may
+    grow for an asking, and a job's own limit is not in the figure. Nothing
+    elsewhere: Linux and macOS promise more than they have."""
+    import ctypes
+    if not hasattr(ctypes, "windll"):
+        return
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+    kernel32.VirtualAlloc.restype = ctypes.c_void_p
+    kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+    # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE; MEM_RELEASE
+    taken = kernel32.VirtualAlloc(None, size, 0x3000, 0x04)
+    if not taken:
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel32.VirtualFree(taken, 0, 0x8000)
+
+
 def memory_limit_kib(root: Optional[str] = None, membership: Optional[str] = None) -> Optional[int]:
     """The most memory this process may ever have: the smallest limit of its
     control groups where one is set (a capped container is a machine of that

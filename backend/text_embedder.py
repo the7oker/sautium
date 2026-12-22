@@ -149,6 +149,7 @@ class OutOfMemory(RuntimeError):
 # never a text of the batch, whose fit depends on the batch (a pass whose
 # first batch held only long texts stopped there on every pass)
 _CANARY = "a"
+_CANARY_TOKENS = 3      # with its two ends
 
 # MPS builds a forward's B x H x L x L attention scores in device memory,
 # whichever attention it runs (SDPA's graph, eager's tensors: the device's, not
@@ -221,7 +222,8 @@ def encode(model, texts: List[str], *, batch_size: int,
     a text of a few tokens either is OutOfMemory."""
     from device import empty_cache
     if device in _RUNS_OF_ONE_LENGTH:
-        return _in_forwards(model, texts, _runs(_counts(model, texts), batch_size), device)
+        lengths = _counts(model, texts)
+        return _in_forwards(model, texts, _runs(lengths, batch_size), lengths, device)
     if device not in _MATERIALIZES_ATTENTION:
         return _encode_on(model, texts, batch_size, device)
     out: List[Optional[np.ndarray]] = [None] * len(texts)
@@ -466,14 +468,15 @@ def _runs(lengths: List[int], batch_size: int) -> List[List[int]]:
     return forwards
 
 
-def _in_forwards(model, texts: List[str], forwards: List[List[int]],
+def _in_forwards(model, texts: List[str], forwards: List[List[int]], lengths: List[int],
                  device: str) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
-    """`texts` on `model`, a forward each of `forwards` (indices), each vector
-    in its text's place (_encode_on)."""
+    """`texts` of `lengths` tokens on `model`, a forward each of `forwards`
+    (indices), each vector in its text's place (_encode_on)."""
     out: List[Optional[np.ndarray]] = [None] * len(texts)
     left_out: Set[int] = set()
     for group in forwards:
-        vectors, left = _encode_on(model, [texts[i] for i in group], len(group), device)
+        vectors, left = _encode_on(model, [texts[i] for i in group], len(group), device,
+                                   lengths=[lengths[i] for i in group])
         for j, i in enumerate(group):
             out[i] = vectors[j]
         left_out.update(group[j] for j in left)
@@ -481,18 +484,21 @@ def _in_forwards(model, texts: List[str], forwards: List[List[int]],
 
 
 def _encode_on(model, texts: List[str], batch_size: int, device: str,
-               rung: Optional[int] = None) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
+               rung: Optional[int] = None,
+               lengths: Optional[List[int]] = None) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
     """`texts` on `model`, which runs on `device`, padded to `rung` tokens when
     it is given (the closed set of MPS: every try below, the text of a few
-    tokens too, is a shape of it). Out of device memory, the device's cache is
-    freed and the texts go one at a time: one that does not fit alone is left
+    tokens too, is a shape of it); their `lengths` are given on a processor,
+    where every try is asked for first (_encoded). Out of device memory, the
+    device's cache is freed and the texts go one at a time: one that does not fit alone is left
     out — too long for what the device has free; its row fails, the rest are
     written — unless a text of a few tokens does not fit either: a full
     device, OutOfMemory, which every later batch would meet the same (one
     error line each, 314 in one pass on 2026-10-18, which then said it was
     done)."""
     from device import empty_cache
-    vectors, full = _encoded(model, texts, batch_size, rung)
+    tokens = None if lengths is None else len(texts) * max(lengths)
+    vectors, full = _encoded(model, texts, batch_size, rung, tokens)
     if full is None:
         return list(vectors), set()
     empty_cache(device)
@@ -507,12 +513,12 @@ def _encode_on(model, texts: List[str], batch_size: int, device: str,
     canary_rung = None if rung is None else min(_FIRST_RUNGS[0], rung)      # the smallest rung
     for i, text in enumerate(texts):
         if len(texts) > 1:          # a batch of one was its text alone
-            one, _ = _encoded(model, [text], 1, rung)
+            one, _ = _encoded(model, [text], 1, rung, None if lengths is None else lengths[i])
             if one is not None:
                 out[i] = one[0]
                 continue
             empty_cache(device)
-        _, full = _encoded(model, [_CANARY], 1, canary_rung)
+        _, full = _encoded(model, [_CANARY], 1, canary_rung, None if lengths is None else _CANARY_TOKENS)
         if full is not None:
             empty_cache(device)
             raise OutOfMemory(f"out of memory on {device}: {full}")
@@ -521,13 +527,18 @@ def _encode_on(model, texts: List[str], batch_size: int, device: str,
     return out, left_out
 
 
-def _encoded(model, texts: List[str], batch_size: int,
-             rung: Optional[int] = None) -> Tuple[Optional[np.ndarray], Optional[str]]:
-    """(the vectors, None), or (None, why) when the device ran out of memory.
+def _encoded(model, texts: List[str], batch_size: int, rung: Optional[int] = None,
+             tokens: Optional[int] = None) -> Tuple[Optional[np.ndarray], Optional[str]]:
+    """(the vectors, None), or (None, why) when the device ran out of memory —
+    on a processor, or has not what a forward of `tokens` takes
+    (model_cache.commit_for_forward).
     Only the message is kept: the exception's traceback holds the tensors the
     try allocated, which the retry needs freed."""
     from device import out_of_memory
     try:
+        if tokens is not None:
+            import model_cache
+            model_cache.commit_for_forward("text", "cpu", tokens)
         if rung is not None:
             return _padded(model, texts, rung), None
         return model.encode(texts, batch_size=batch_size, show_progress_bar=False,

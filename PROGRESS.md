@@ -3591,6 +3591,17 @@ CRASH-BGE-1). Every Windows node since v0.1.0 could.
   Python's error (`model_cache._weights_read_only`, written against the
   pinned torch). The outputs are the same to the bit, on a processor and on
   a card.
+- **After torch's allocator was refused once, the process is not safe**: the
+  refusal is a clean error, and a later allocation writes where there is
+  nothing (0xC0000005 in c10.dll) — the next load, or the ladder that takes a
+  batch's texts one at a time after it did not fit. So a load, and each
+  forward on a processor, asks Windows first for what it takes
+  (`model_cache.LOAD_COMMIT_MB`, `FORWARD_COMMIT_MB`,
+  `machine_tier.take_commit`), and the ladders run on the asking's refusal.
+  Asked, not read: `GlobalMemoryStatusEx`'s figure knows neither that the
+  page file may grow nor a job's limit. The asking reserves nothing: it
+  narrows the window, and what another program takes in between is still
+  torch's to be refused.
 - **Reproducing it needs no small machine**: a job object with a commit
   limit (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) around the process. A sampling
   thread misses a load's peaks, since a load holds the GIL: the process's own

@@ -167,6 +167,54 @@ def _snapshot(name: str, revision: str) -> str:
     return snapshot_download(name, revision=revision, local_files_only=True)
 
 
+# What a model's load commits on Windows at its peak, in MB, by its name in
+# MODELS, its weights a read-only view (_weights_read_only) that commits
+# nothing — for the tagger, AST and PaSST together. Measured 2026-12-22 by the
+# process's own peak counter through each model's own path (960, 985 and
+# 1 604, a second load in the process the same): transformers builds each
+# layer in memory before the file's weights take its place, BGE-M3's 1 GB of
+# words in one piece.
+LOAD_COMMIT_MB = {"clap": 1000, "text": 1050, "tagger": 1700}
+# And a forward's on a processor: its own, and for each token (padding
+# included) of a text, each window of a track. Measured the same day over the
+# loaded model, on 32 cores (part of it is the threads', so this is the high
+# side): 742 MB for 16 texts of 510 tokens, 2 355 for 16 of 1 998; CLAP's 374
+# for one window, 1 555 for 24; the tagger's 599 for one, 2 969 for 12.
+FORWARD_COMMIT_MB = {"text": (250, 0.07), "clap": (350, 56), "tagger": (400, 230)}
+# The Hub's name of each one's checkpoint, as its loader asks from_hub
+_CHECKPOINTS = {
+    "laion/clap-htsat-unfused": "clap",
+    "BAAI/bge-m3": "text",
+    "MIT/ast-finetuned-audioset-10-10-0.4593": "tagger",
+}
+
+
+def _ask_commit(megabytes: float, what: str) -> None:
+    """MemoryError where Windows will not commit that much for `what`, asked
+    before torch asks. A refusal inside torch's allocator is an error the
+    first time, and at a later allocation a write to memory it never had,
+    which ends the process (0xC0000005 in c10.dll; B-553): asked here, the
+    load or the forward fails as one that ran out of memory, and what its
+    caller does then — the texts or the windows one at a time, the pass's
+    end — runs in a sound process. No reservation: what another program or a
+    decode beside takes in the meantime can still be missing. Nothing where
+    memory is not promised ahead (machine_tier.take_commit)."""
+    from desktop.machine_tier import take_commit
+    try:
+        take_commit(int(megabytes * 1024 ** 2))
+    except OSError as e:
+        raise MemoryError(f"Windows has no {megabytes:.0f} MB of memory left to commit for {what}: {e}") from e
+
+
+def commit_for_forward(model: str, device: str, units: int) -> None:
+    """Before a forward of `model` over `units` (FORWARD_COMMIT_MB) on a
+    processor. On a card nothing is asked: a refusal there came as an error
+    at every limit tried."""
+    if device == "cpu":
+        own, each = FORWARD_COMMIT_MB[model]
+        _ask_commit(own + each * units, f"a forward of {_NAMES[model]}")
+
+
 # The torch whose UntypedStorage.from_file _weights_read_only stands in for,
 # read by torch.load and by safetensors: another pin is read against this one
 # first (tests/test_model_pins.py holds the two alike)
@@ -230,8 +278,10 @@ def from_hub(load, name: str, **kwargs):
     sentence-transformers' processor lookups drop the revision and the
     cache-only flag they are given, and would ask the Hub for the files at
     `main` on every load. A model with no pinned commit or no file list is
-    refused (KeyError)."""
+    refused (KeyError), one there is no memory to commit for a MemoryError."""
     folder = _snapshot(name, HUB_REVISIONS[name])
+    if name in _CHECKPOINTS:
+        _ask_commit(LOAD_COMMIT_MB[_CHECKPOINTS[name]], f"the load of {name}")
     with _weights_read_only():
         return load(folder, local_files_only=True, **kwargs)
 

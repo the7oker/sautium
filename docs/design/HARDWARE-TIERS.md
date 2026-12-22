@@ -424,6 +424,15 @@ is decoded whole at its native rate and channels before its resample
 41 MiB a minute for 44.1 kHz/16-bit stereo and 77 for 96/24 in the model,
 where a decode held 33-34 and 66.
 
+On Windows a load, and each forward on a processor, first asks the system to
+commit what it takes since 2026-12-22 (CRASH-BGE-1;
+`model_cache.LOAD_COMMIT_MB`, `FORWARD_COMMIT_MB`): Windows counts a promise
+of memory whether it is used or not and refuses past its limit with memory
+free, and torch's allocator does not outlive a refusal. A forward refused so
+goes as on a full device — the texts or the windows one at a time, then the
+pass's end at that track —, a load refused ends the pass. The asking is given
+back at once and reserves nothing.
+
 Worked from that formula, not measured on a Pi:
 an 8 GB Pi 5 with ~3 GB available and CLAP and the text encoder resident
 holds a track of about 1 h 19 min in its sonic pass, and 19 min in its
