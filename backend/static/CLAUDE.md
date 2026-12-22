@@ -361,7 +361,10 @@ own request, which holds a connection only while the turn runs
 the node's status in one place (`asRendered` in `player.js`), and its Pause and
 Seek are the element's own, inside `playerCmd` / `playerSeek`: a screen calls
 those and never posts a Pause or a Seek itself. The node hears of them by the
-element's event.
+element's event. A stream still to come is the element's to wait for as well
+(since 2026-12-22, B-557): an entry marked `coming` is the slot's address, whose
+request the node holds until the stream lands (`browserRenderer.coming`), and
+nothing fetches it ahead.
 
 Keep transport primitives in `player.js` and screen logic in
 `app-shell.js` — don't reintroduce a third catch-all module. The view

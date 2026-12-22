@@ -2222,8 +2222,8 @@ def test_a_switch_to_the_browser_carries_the_listen(tmp_path, proxy, renderers, 
 def test_the_browser_keeps_a_carried_second_on_a_slot_whose_stream_is_coming(tmp_path, manager,
                                                                             monkeypatch):
     """A switch to "This device" at 0:21 of a track only a stream serves
-    there: the tab that claims the output starts it at 0:21 once its stream
-    lands."""
+    there: the tab that claims the output has it at 0:21, and its element
+    waits there for the stream to land."""
     import media_urls
     monkeypatch.setattr(media_urls, "signed_media_url", lambda kind, ident, q=None: f"/m/{kind}/{ident}")
     manager.activate("browser")
@@ -2238,11 +2238,12 @@ def test_the_browser_keeps_a_carried_second_on_a_slot_whose_stream_is_coming(tmp
     tab = Tab(browser)
     try:
         assert manager.latest_status["state"] == "loading"
-        tab.directives()
+        load = [d for d in tab.directives() if d["cmd"] == "load"][-1]
+        assert load["play"] is True and load["position"] == 21.0 and load["coming"]
         waiting.play = {"kind": "proxy", "token": "tok-1"}
         browser.slot_ready(1)
-        load = [d for d in tab.directives() if d["cmd"] == "load"][-1]
-        assert load["play"] is True and load["position"] == 21.0
+        assert not [d for d in tab.directives() if d["cmd"] == "load"]
+        assert (manager.latest_status["state"], manager.latest_status["position"]) == ("loading", 21.0)
     finally:
         tab.close()
 
@@ -2412,6 +2413,172 @@ def test_a_play_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path, proxy, rend
     nothing.play = {"kind": "unplayable", "reason": "no provider has it"}
     n.backend.slot_ready(1)
     wait_for(lambda: n.last.queue_index == 2 and r.state == "PLAYING", what="slot 2 instead")
+
+
+def _listens(monkeypatch, n) -> list:
+    """The listens the manager makes of this node's statuses, as they end."""
+    from playback import tracker
+    ended = []
+    monkeypatch.setattr(tracker, "_save_play_session",
+                        lambda s: ended.append((s.track_id, round(s.max_position))))
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda *a, **k: True)
+    monkeypatch.setattr(tracker, "_first_play_said", True)
+    monkeypatch.setattr(tracker, "_play_session", None)
+    monkeypatch.setattr(tracker, "_last_heard", None)
+    for st in n.statuses:
+        out = st.sounding
+        item = out.item if out else n.queue.item_at(st.queue_index)
+        now = out or st
+        tracker.track_play_event(now.state, now.position, now.length, item)
+    assert tracker.written(10)
+    return ended
+
+
+def _tapped_away(tmp_path, renderers, nodes):
+    """Slot 1 plays at 10 s and the person taps slot 2, whose stream is on its
+    way; the renderer plays slot 1 on."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    first, waiting = track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q.replace([first, waiting])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 10, what="slot 1 at 10 s")
+    assert n.backend.select(2)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 2, what="waiting on slot 2")
+    assert n.last.sounding and n.last.sounding.item is first and n.last.sounding.state == "playing"
+    return r, n, first, waiting
+
+
+def test_a_listen_goes_on_under_a_tap_that_waits_for_its_stream(tmp_path, proxy, renderers, nodes, quality,
+                                                               monkeypatch):
+    """The renderer played on, and its listen was closed at the tap: a track
+    heard to its half in all was no scrobble (B-557)."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(14)
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
+             what="slot 2, its stream landed")
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 23 <= second <= 26
+
+
+@pytest.mark.parametrize("word", ["pause", "stop", "ends", "paused there", "removed"])
+def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy, renderers, nodes, quality,
+                                                                monkeypatch, word):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    if word == "ends":
+        plays_until(r, lambda: r.state == "STOPPED", seconds=40, what="slot 1's end")
+        wait_for(lambda: n.last.sounding is None, what="its end heard")
+        assert (n.last.state, n.last.queue_index) == ("loading", 2)
+        assert _listens(monkeypatch, n) == [(first.track_id, 40)]
+        return
+    r.stage.reads(5)
+    if word == "paused there":
+        r.taken_by_another("paused")
+        wait_for(lambda: n.last.sounding and n.last.sounding.state == "paused", what="the pause heard")
+        r.stage.reads(10)
+        assert n.backend.stop()
+    elif word == "removed":
+        n.queue.remove(2)
+        n.backend.queue_changed("remove")
+    else:
+        assert getattr(n.backend, word)()
+    wait_for(lambda: n.last.state in ("paused", "stopped"), what="the wait over")
+    assert n.last.sounding is None
+    if n.last.state == "paused":
+        assert n.backend.stop()
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 14 <= second <= 17
+
+
+def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(4)
+    third = track(tmp_path, 3, seconds=40.0)
+    third.play = {"kind": "pending"}
+    n.queue.append([third])
+    assert n.backend.select(3)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 3, what="waiting on slot 3")
+    assert n.last.sounding and n.last.sounding.item is first
+    r.stage.reads(4)
+    assert n.backend.stop()
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 17 <= second <= 20
+
+
+def test_a_renderer_that_stopped_unheard_is_not_counted_on(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
+    """Its event never came: where it says it is, read as the stream lands, is
+    the most its listen has."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r._base, r._t0 = r.position(), None         # it stands still, and says nothing of it
+    r.stage.reads(14)
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: n.last.state == "playing" and n.last.queue_index == 2, what="slot 2, its stream landed")
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 9 <= second <= 12
+
+
+def test_another_app_under_such_a_wait_ends_the_listen_where_it_took_over(tmp_path, proxy, renderers, nodes,
+                                                                         quality, monkeypatch):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(5)
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("source") == "external", what="the takeover heard")
+    assert n.last.sounding is None
+    last = [st.sounding for st in n.statuses if st.sounding][-1]
+    assert last.item is first and 14 <= last.position <= 17
+
+
+def test_a_renderer_lost_under_such_a_wait_sounds_nothing(tmp_path, proxy, renderers, nodes, quality):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    b = n.backend
+
+    async def lost():
+        b._lose()
+        b._emit_now("loading")
+    asyncio.run_coroutine_threadsafe(lost(), b._loop).result(5)
+    assert n.last.sounding is None
+
+
+def test_what_plays_out_under_such_a_wait_is_read_by_its_own_stream(tmp_path, renderers, nodes, quality):
+    """An Opus stream begun at a second counts from there, and a URI of ours
+    that is neither it nor the next it had armed is a stale word."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    b = n.backend
+
+    async def reads():
+        b._plays_out = b._plays_out._replace(offset=100.0, at=130.0, length=300.0, after="next")
+        b._out_read(b._plays_out.url, 5.0)
+        at = b._out_at()
+        b._out_follows("an earlier one of ours", "playing")
+        stale = b._plays_out is not None
+        b._out_follows("next", "playing")
+        return at, stale, b._plays_out
+    at, stale, out = asyncio.run_coroutine_threadsafe(reads(), b._loop).result(5)
+    assert 104 <= at <= 106 and stale and out is None
+
+
+def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(tmp_path, proxy, renderers,
+                                                                              nodes, quality):
+    """The natural end of a track into such a slot is the same wait: the slot,
+    `loading`, and the start as its stream lands."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    waiting, after = track(tmp_path, 2, seconds=40.0), track(tmp_path, 3, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q.replace([track(tmp_path, 1, seconds=2.0), waiting, after])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "loading" and n.last.queue_index == 2, what="waiting on slot 2")
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
+             what="slot 2, its stream landed")
+    assert r.uri.endswith("/preview/stream2")
 
 
 def test_a_wait_follows_its_track_and_ends_at_a_pause(tmp_path, proxy, renderers, nodes, quality):

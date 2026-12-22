@@ -1611,7 +1611,7 @@ class RendererRecord(BaseModel):
 
 class BrowserEventRequest(BaseModel):
     tab: str
-    event: str                        # playing|paused|ended|advanced|timeupdate|error
+    event: str                        # playing|paused|ended|advanced|loading|timeupdate|error|failed
     position: Optional[float] = None
     duration: Optional[float] = None
     queue_index: Optional[int] = None  # the slot the tab currently renders
@@ -1629,24 +1629,29 @@ def _browser_backend():
 
 
 class BrowserChannelQuery(BrowserEventRequest):
-    """What a tab says as it opens its channel: its id and, while it holds a
-    track, how that track stands — an event of its own (paused|timeupdate|
-    error) — and the start it was told to wait for."""
+    """What a tab says as it opens its channel: its id, whether a person just
+    picked it for the output (`claims`; else it comes back) and, while it holds
+    a track, how that track stands — an event of its own (paused|timeupdate|
+    loading|error|failed) — and the start it was told to wait for."""
     event: Optional[str] = None
     waits: Optional[int] = None
+    claims: bool = False
+    volume: Optional[float] = Field(default=None, ge=0, le=100)      # what its element plays at
 
 
 @router.get("/browser/channel")
 async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     """SSE command channel for the renderer tab. Directives (load/play/
-    pause/seek/volume/stop/queue/released) flow down; the newest subscriber
+    pause/seek/volume/stop/queue/released) flow down; the tab a person picked
     displaces the previous one (takeover)."""
     backend = _browser_backend()
     loop = asyncio.get_event_loop()
     channel: asyncio.Queue = asyncio.Queue()
     tab = query.tab
     backend.attach_tab(tab, channel, loop,
-                       holds=query.model_dump(exclude={"tab"}) if query.event is not None else None)
+                       holds=(query.model_dump(exclude={"tab", "claims", "volume"})
+                              if query.event is not None else None),
+                       claims=query.claims, volume=query.volume)
 
     async def event_generator():
         try:

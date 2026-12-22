@@ -30,13 +30,13 @@ from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from functools import partial
 from http import HTTPStatus
-from typing import Callable, ContextManager, Optional
+from typing import Callable, ContextManager, NamedTuple, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from config import settings
 from hqplayer_client import format_time
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, new_id, not_opened
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, Sounding, new_id, not_opened
 from playback.queue import CanonicalQueue, QueueItem
 from streaming import transcode
 from streaming.media_host import media_host, through_tunnel
@@ -623,6 +623,18 @@ def renderer_online(renderer: dict, timeout: float = _PROBE_TIMEOUT) -> bool:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+class _Out(NamedTuple):
+    """The track of ours a renderer plays out while a start waits for its
+    slot's stream: the listen is still of it (PlaybackStatus.sounding)."""
+    item: QueueItem
+    url: str
+    offset: float               # the second its stream begins at (an Opus seek's ?ss=)
+    at: float                   # where it was
+    since: Optional[float]      # by the clock then; None while it is paused
+    length: float
+    after: Optional[str]        # the next it had armed: one that takes no disarm rolls into it
+
+
 class DlnaBackend(PlayerBackend):
     id = "dlna"
 
@@ -757,6 +769,8 @@ class DlnaBackend(PlayerBackend):
         # (a URI none of ours, playing or paused): the person's take-back — the
         # newer word, which that controller's own next track never ends
         self._park_under_another = False
+        # What of ours the renderer plays on under that wait (_Out), or None
+        self._plays_out: Optional[_Out] = None
         # The state this instance last told the manager, or a Stop it has
         # decided: what a renderer that stops answering was doing, as far as
         # the node knows it — its own transport state is stale by then
@@ -971,7 +985,8 @@ class DlnaBackend(PlayerBackend):
             if not self._external:
                 # The decision point: a renderer whose events do not reach
                 # the node may have been taken during the wait — read once
-                cur = await self._renderer_uri()
+                cur, real = await self._renderer_at()
+                self._out_read(cur, real)
                 if self._parked is not None and self._parked[0] is item and self._moved_on(cur):
                     self._taken_by_another()
             # The wait as it stands after the read: a Seek meanwhile moved its
@@ -1255,6 +1270,7 @@ class DlnaBackend(PlayerBackend):
         vol = None
         if self._dmr is not None and self._dmr.volume_level is not None:
             vol = round(self._dmr.volume_level * 100.0, 1)
+        out = self._plays_out if state == "loading" else None
         self._emit(PlaybackStatus(
             state=state,
             position=position,
@@ -1262,6 +1278,8 @@ class DlnaBackend(PlayerBackend):
             queue_index=index,
             volume=vol,
             extra=extra,
+            sounding=None if out is None else Sounding(
+                out.item, "paused" if out.since is None else "playing", self._out_at(), out.length),
         ))
 
     def gap(self, item: QueueItem) -> Optional[str]:
@@ -1369,8 +1387,13 @@ class DlnaBackend(PlayerBackend):
             # what the renderer held as the wait began moves nothing — its
             # load sequence's own events neither — and another controller
             # taking it meanwhile is the newer word (_taken_by_another)
-            if not self._loading and self._moved_on(getattr(self._dmr, "current_track_uri", None)):
+            if self._loading:
+                return
+            cur = getattr(self._dmr, "current_track_uri", None)
+            if self._moved_on(cur):
                 self._taken_by_another()
+            else:
+                self._out_follows(cur, self._state_name())
             return
         if self._current_url is None:
             return
@@ -1647,17 +1670,75 @@ class DlnaBackend(PlayerBackend):
         return (not self._park_under_another and bool(cur) and cur not in self._park_uris
                 and cur not in self._handed)
 
-    async def _renderer_uri(self) -> Optional[str]:
-        """The URI the renderer names now, asked (GetPositionInfo): its
-        evented state may be unset or stale while it is stopped — what it
-        last said when it does not answer the question."""
+    async def _renderer_at(self) -> tuple:
+        """The URI the renderer names now and its RelTime there, asked
+        (GetPositionInfo): its evented state may be unset or stale while it is
+        stopped — the URI it last said, and no second, when it does not answer
+        the question."""
         action = self._dmr._action("AVT", "GetPositionInfo")
         if action is not None:
             try:
-                return (await action.async_call(InstanceID=0)).get("TrackURI") or None
+                res = await action.async_call(InstanceID=0)
+                return res.get("TrackURI") or None, _parse_reltime(res.get("RelTime"))
             except Exception as e:
                 logger.debug("the renderer's URI not read (%s) — taken as last said", e)
-        return getattr(self._dmr, "current_track_uri", None)
+        return getattr(self._dmr, "current_track_uri", None), None
+
+    # -- what plays out under a wait (_parked) -------------------------------
+
+    def _out_now(self) -> Optional["_Out"]:
+        """What of ours the renderer plays, or holds paused, as a wait begins
+        — or what it did as the wait before this one began. None for what the
+        renderer was not seen starting, for what is at no slot, and for
+        another controller's."""
+        if self._current_url is None:
+            return self._plays_out
+        state = self._state_name()
+        if (self._external or self._awaiting_play or state == "stopped"
+                or self._index not in self._slots_of(self._current_url)):
+            return None
+        plays = state == "playing"
+        return _Out(self._queue.item_at(self._index), self._current_url, self._pos_offset,
+                    self._wall_estimate() if plays else self._position,
+                    self._clock() if plays else None, self._length, self._next_url)
+
+    def _out_at(self) -> float:
+        out = self._plays_out
+        at = out.at if out.since is None else out.at + self._clock() - out.since
+        return min(at, out.length) if out.length else at
+
+    def _out_follows(self, uri: Optional[str], state: str) -> None:
+        """The renderer's own word on it: paused there, playing on, or over —
+        its end, a stop on the device, the next it had armed. Any other URI of
+        ours is a stale one, and says nothing of it."""
+        out = self._plays_out
+        if out is None:
+            return
+        if state == "stopped" or (uri and uri == out.after):
+            self._out_over()
+        elif (state == "paused") == (out.since is None):
+            return
+        else:
+            if state == "paused":
+                self._emit_now()        # a paused listen is told no second (the play tracker)
+            self._plays_out = out._replace(at=self._out_at(), since=self._clock() if state == "playing" else None)
+        self._emit_now()
+
+    def _out_read(self, uri: Optional[str], real: Optional[float]) -> None:
+        """A reading of where it is. No seconds the renderer did not play are
+        its listen's: one whose events do not come may have stopped unheard."""
+        out = self._plays_out
+        if out is not None and uri == out.url and real is not None and real > 0.5:
+            self._plays_out = out._replace(at=min(self._out_at(), out.offset + real),
+                                           since=out.since and self._clock())
+
+    def _out_over(self) -> None:
+        """It sounds no more, or its wait ends: its listen is told the second
+        it was heard to (the poll is still under a wait), and is over with the
+        next status."""
+        if self._plays_out is not None:
+            self._emit_now("loading")
+            self._plays_out = None
 
     def _taken_by_another(self) -> None:
         """Another controller took the renderer: it names a URI that is
@@ -1688,6 +1769,7 @@ class DlnaBackend(PlayerBackend):
         the position poll. Runs on the dlna-loop."""
         logger.info("another controller took %s — slot %d let go at %.0f s",
                     self.label, self._index, self._position)
+        self._out_over()
         parked, self._parked = self._parked, None
         slot = self._queue.index_of(parked[0]) if parked is not None else None
         if slot is not None:
@@ -2507,6 +2589,7 @@ class DlnaBackend(PlayerBackend):
                 # playlist holds entries this library has no media_files row
                 # for, so no token can be minted and no renderer but
                 # HQPlayer itself can be handed them.
+                self._out_over()
                 if index > first:
                     self._error = self._unplayable_reason(first, index - first)
                 if self._taking_back:
@@ -2531,6 +2614,7 @@ class DlnaBackend(PlayerBackend):
                 self._stop_poll()
                 if self._preload_task is not None:
                     self._preload_task.cancel()   # its "next" is not this wait's
+                self._plays_out = self._out_now()
                 self._index = index
                 self._load_gen += 1
                 self._current_url = self._next_url = self._unslotted = None
@@ -2586,6 +2670,7 @@ class DlnaBackend(PlayerBackend):
             # the new slot and report `loading` FIRST, so the UI shows the
             # tapped track with a transition spinner instead of either lying
             # ("playing") or looking dead while the old audio rides on.
+            self._out_over()
             self._index, self._load_item = index, item
             self._load_gen += 1     # in-flight poll evidence is now about a dead world
             self._pos_offset = ss   # 0 for a fresh track; the seek offset otherwise
@@ -2972,6 +3057,7 @@ class DlnaBackend(PlayerBackend):
                 # A wait for a slot's stream ends: paused at its second, the
                 # play press starts it there — and only what the renderer
                 # still plays (the track tapped away from) is paused
+                self._out_over()
                 self._parked = None
                 if self._state_name() == "playing":
                     self._paused_by_node, self._pause_seen = True, False
@@ -3011,6 +3097,7 @@ class DlnaBackend(PlayerBackend):
             if self._external:
                 self._halt_take_back()
                 return
+            self._out_over()
             self._seek_on_start = self._parked = self._seek_due = None
             self._resume = None
             self._said = "stopped"
@@ -3156,6 +3243,7 @@ class DlnaBackend(PlayerBackend):
                 # the track tapped away from, and would roll into that
                 slot = self._queue.index_of(self._parked[0])
                 if slot is None:
+                    self._out_over()
                     self._parked = self._resume = None   # its track left the queue
                     self._emit_now("stopped")
                     return

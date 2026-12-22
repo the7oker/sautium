@@ -33,7 +33,7 @@ const TRACK = { state: 'playing', track_index: 2, song: 'Two', artist: 'A', albu
                 output: { type: 'browser', attached: true, renderer_attached: true } };
 const NEWBORN = { state: 'stopped', track_index: 0, song: '', artist: '', position: 0, length: 0, playlist_version: 1,
                   output: { type: 'browser', attached: true, renderer_attached: false } };
-const node = { up: true, status: TRACK, turnsAway: false, hangs: false, event: null };
+const node = { up: true, status: TRACK, turnsAway: false, hangs: false, slow: 2, event: null };
 const log = [];
 const live = new Set(), enc = new TextEncoder();
 function stream(kind, signal) {
@@ -56,7 +56,7 @@ async function network(input, init = {}) {
   const entry = { t: now(), path: url.pathname, query: url.search, up: node.up,
                   body: init.body ? JSON.parse(init.body) : null };
   log.push(entry);
-  await sleep(2);
+  await sleep(node.slow);
   if (init.signal && init.signal.aborted) throw new DOMException('aborted', 'AbortError');
   if (!node.up) throw new TypeError('Failed to fetch');
   if (node.hangs) return new Promise(() => {});         // no answer, no error: a phone out of its Wi-Fi
@@ -75,16 +75,26 @@ async function network(input, init = {}) {
 }
 
 // -- the element: what the page relies on of a real one ----------------------
+// A stream still to come: the element's request for it is held until `arrives`, or answered with nothing by `fails`
+const held = new Map(), asked = [];
+const arrives = url => { const go = held.get(url); held.delete(url); go(true); };
+const fails = url => { const go = held.get(url); held.delete(url); go(false); };
 class Audio extends EventTarget {
   constructor() { super(); this._src = ''; this.paused = true; this.ended = false; this.error = null;
-                  this.duration = NaN; this.currentTime = 0; this.readyState = 0; }
+                  this.duration = NaN; this.currentTime = 0; this.readyState = 0; this.volume = 1; }
   get src() { return this._src; }
   set src(v) {                         // the load algorithm: silent, `paused` set, a pending play() aborted
     this._src = String(v); this.paused = true; this.ended = false; this.error = null;
-    this.currentTime = 0; this.duration = NaN; this._gen = (this._gen || 0) + 1;
+    this.currentTime = 0; this.duration = NaN; this.readyState = 0; this._gen = (this._gen || 0) + 1;
     const gen = this._gen;
-    setTimeout(() => { if (gen !== this._gen) return; this.duration = 200; this.readyState = 4;
-                       this.dispatchEvent(new Event('loadedmetadata')); }, 1);
+    setTimeout(() => { if (gen === this._gen) this.dispatchEvent(new Event('timeupdate')); }, 0);     // the reset
+    asked.push(this._src);
+    this._data = this._src.includes('/queued/') ? new Promise(r => held.set(this._src, r)) : sleep(1).then(() => true);
+    this._data.then(came => {
+      if (gen !== this._gen) return;
+      if (came) { this.duration = 200; this.readyState = 4; this.dispatchEvent(new Event('loadedmetadata')); }
+      else { this.error = { code: 4 }; this.dispatchEvent(new Event('error')); }
+    });
   }
   removeAttribute() { this._src = ''; }
   load() { this.paused = true; this._gen += 1; }
@@ -92,10 +102,11 @@ class Audio extends EventTarget {
     if (this.error) return Promise.reject(new DOMException('no source', 'NotSupportedError'));
     this.paused = false; this.ended = false;
     const gen = this._gen;
-    return new Promise((res) => setTimeout(() => {
+    return new Promise((res, rej) => this._data.then(came => setTimeout(() => {
+      if (!came) return rej(new DOMException('no source', 'NotSupportedError'));
       if (gen === this._gen && !this.paused) this.dispatchEvent(new Event('playing'));
       res();
-    }, 3));
+    }, 3)));
   }
   pause() { if (this.paused) return; this.paused = true; setTimeout(() => this.dispatchEvent(new Event('pause')), 0); }
   runTo(s) { this.currentTime = s; if (!this.paused) this.dispatchEvent(new Event('timeupdate')); }
@@ -146,6 +157,8 @@ const posted = t => since(t, '/api/player/browser/event').map(r => [r.body.event
 const words = t => since(t, '/api/player/browser/event').map(r => [r.body.event, r.body.said]);
 const shown = () => (painted[painted.length - 1] || [null]).slice(0, 4);
 const entry = n => ({ queue_index: n, url: '/m/' + n, media: 'f' + n, meta: { title: 'T' + n } });
+const toCome = n => ({ queue_index: n, url: '/m/queued/t' + n, media: 'qt' + n, coming: true, meta: { title: 'T' + n } });
+const LOADING = { ...TRACK, state: 'loading', track_index: 3, song: 'Three', position: 0 };
 
 const out = {};
 const scenarios = {
@@ -275,10 +288,10 @@ const scenarios = {
   // The stream has landed and sounds; the status that says so is held up behind a slow playlist read: the page
   // still says "loading" (its button spins and takes no tap), or "stopped"
   async first_pause() {
-    for (const state of ['loading', 'stopped']) {
+    for (const [i, state] of ['loading', 'stopped'].entries()) {
       push({ ...TRACK, state, position: 0 }); await sleep(20);
       audio.pause(); await sleep(10);
-      tell({ cmd: 'load', url: '/m/2', play: true, position: 0, queue_index: 2, media: 'f2', epoch: 9,
+      tell({ cmd: 'load', url: '/m/2', play: true, position: 0, queue_index: 2, media: 'f2', epoch: 9 + i,
              meta: {}, queue: [entry(2), entry(3)] });
       await sleep(20);
       const t = now();
@@ -299,6 +312,73 @@ const scenarios = {
     g.togglePlayPause(); await sleep(20);
     out.again = [audio.paused, shown()[0]];
     out.toasts = toasts; out.asked = log.filter(r => /\/(pause|play)$/.test(r.path)).length;
+  },
+  // The next slot's stream is still to come: the tab goes on to its address, the page says so, and the music begins
+  // as the request is answered, with no word on the channel
+  async comes() {
+    tell({ cmd: 'queue', queue: [entry(2), toCome(3), entry(4)] }); await sleep(20);
+    out.ahead = since(0, '/m/queued/t3').length + since(0, '/m/4').length * 10;
+    node.event = b => b.event === 'advanced' ? { queue: [toCome(3), entry(4)], waits: 0 } : null;
+    const t = now();
+    audio.finish(); push(LOADING); await sleep(1100);
+    audio.dispatchEvent(new Event('timeupdate')); await sleep(10);
+    out.waits = [audio.src, audio.paused, shown()]; out.posted = posted(t);
+    const claim = g.browserRenderer._claim();
+    out.claim = [claim.get('event'), claim.get('media'), claim.get('queue_index')];
+    arrives('/m/queued/t3'); await sleep(20);
+    out.plays = [shown(), posted(t).slice(-1)[0], asked.filter(u => u === '/m/queued/t3').length];
+    out.insured = since(0, '/m/queued/t3').length;
+  },
+  // What came of the wait is nothing: said once, with no pause beside it, and the answer starts what follows
+  async comes_not() {
+    node.event = b => b.event === 'ended' ? { directive: { cmd: 'load', ...toCome(3), play: true, position: 30, epoch: 8,
+                                                           queue: [toCome(3), entry(4)] } }
+      : b.event === 'failed' ? { directive: { cmd: 'load', ...entry(4), play: true, position: 0, epoch: 9, queue: [entry(4)] } } : null;
+    tell({ cmd: 'queue', queue: [entry(2)] }); await sleep(10);
+    const t = now();
+    audio.finish(); await sleep(20);
+    push({ ...LOADING, position: 30 }); await sleep(20);
+    const p = painted.length;
+    fails('/m/queued/t3'); await sleep(30);
+    push({ ...TRACK, track_index: 4, song: 'Four', position: 0 }); await sleep(20);
+    out.posted = posted(t); out.shown = painted.slice(p).map(x => x[0]); out.src = audio.src;
+    // the same load told on the channel too, late, and one before it: the tab knows them by their epochs
+    audio.runTo(9);
+    for (const epoch of [8, 9]) tell({ cmd: 'load', ...entry(4), play: true, position: 0, epoch, queue: [entry(4)] });
+    await sleep(20);
+    out.twice = [audio.currentTime, asked.filter(u => u === '/m/4').length];
+  },
+  // The lock screen's Pause under the wait, a Seek, then Play: the wait goes on, from the second sought
+  async comes_paused() {
+    tell({ cmd: 'queue', queue: [entry(2), toCome(3)] }); await sleep(10);
+    audio.finish(); push(LOADING); await sleep(20);
+    let t = now();
+    keys.pause(); await sleep(20);
+    out.paused = [audio.paused, shown()[0], words(t), since(t, '/api/player/pause').length];
+    push({ ...LOADING, state: 'paused' }); await sleep(10);
+    g.playerSeek(90); await sleep(10);
+    t = now();
+    g.togglePlayPause(); await sleep(20);
+    out.again = [audio.paused, shown()[0], words(t), since(t, '/api/player/play').length];
+    arrives('/m/queued/t3'); await sleep(20);
+    out.from = [audio.currentTime, posted(t).slice(-1)[0]];
+  },
+  // A freeze takes the element's request away with no word: the page's return asks again. One that had failed with
+  // the network away is said again
+  async comes_frozen() {
+    tell({ cmd: 'queue', queue: [entry(2), toCome(3)] }); await sleep(10);
+    audio.finish(); push(LOADING); await sleep(20);
+    held.clear();
+    winEvents.dispatchEvent(new CustomEvent('sautium:wake')); await sleep(10);
+    out.asked = asked.filter(u => u === '/m/queued/t3').length;
+    crash(); fails('/m/queued/t3'); await sleep(20);
+    out.stands = [shown()[0], g.browserRenderer._claim().get('event')];
+    node.up = true;
+    const t = now();
+    docEvents.dispatchEvent(new Event('resume')); await sleep(20);
+    out.said = posted(t);
+    push({ ...LOADING, state: 'loading', ui_build: 2 }); await sleep(20);
+    out.reloads = reloads;                      // a new frontend waits for the music to begin
   },
   // Its stream has broken off and the element errors: Pause holds it, Play is the node's
   async broken() {
@@ -345,6 +425,77 @@ const scenarios = {
     push({ ...TRACK, state: 'paused', ui_build: 2 }); await sleep(20);
     out.after = reloads;
   },
+  // The node restarted: its list names every stream anew, and some are still to come to it. The track here is
+  // where it says, and what this tab holds of the ones ahead plays with no wait; a new queue's stream is another
+  async renamed() {
+    const s = (n, name, more) => ({ queue_index: n, url: '/m/' + n, media: name + '.t' + n, meta: {}, ...more });
+    tell({ cmd: 'load', ...s(2, 'pold'), play: true, position: 0, epoch: 8, queue: [s(2, 'pold'), s(3, 'pold'), s(4, 'pold')] });
+    await sleep(60);
+    tell({ cmd: 'queue', holds: 'pold.t2', at: 2, queue: [s(2, 'pnew'), toCome(3), s(4, 'pnew')] }); await sleep(20);
+    const t = now();
+    audio.finish(); await sleep(20);
+    out.held = [audio.src.startsWith('blob:'), g.browserRenderer.coming, posted(t).map(p => p[0]), held.size];
+    tell({ cmd: 'queue', holds: 'qt3', at: 3, queue: [toCome(3), toCome(4)] }); await sleep(10);
+    tell({ cmd: 'load', ...toCome(4), play: true, position: 0, epoch: 9, queue: [toCome(4)] }); await sleep(20);
+    out.another = [audio.src, !!g.browserRenderer.coming];
+    tell({ cmd: 'queue', holds: 'qt4', at: 1, queue: [{ ...s(1, 'pnew'), media: 'pnew.t4' }] }); await sleep(10);
+    out.moved = g.browserRenderer.queueIndex;
+  },
+  // An answer on its way when a newer word takes hold here: a Stop, then a Pause of the person's in this tab
+  async late_answers() {
+    let answer;
+    node.slow = 20;
+    node.event = b => ['ended', 'failed'].includes(b.event) ? answer : null;
+    tell({ cmd: 'queue', queue: [entry(2)] }); await sleep(10);
+    answer = { directive: { cmd: 'load', ...entry(3), play: true, position: 0, epoch: 8, queue: [entry(3)] } };
+    audio.finish(); tell({ cmd: 'stop' }); await sleep(60);
+    out.stopped = [audio.src, audio.paused];
+    tell({ cmd: 'load', ...toCome(3), play: true, position: 0, epoch: 9, queue: [toCome(3)] }); await sleep(20);
+    answer = { directive: { cmd: 'load', ...entry(4), play: true, position: 0, epoch: 10, queue: [entry(4)] } };
+    const t = now();
+    fails('/m/queued/t3'); await sleep(5);
+    out.said = posted(t).map(p => p[0]);
+    keys.pause(); await sleep(80);
+    out.paused = [audio.src, audio.paused, since(t, '/api/player/browser/event').map(r => [r.body.event, r.body.epoch, r.body.said])];
+    push({ ...TRACK, state: 'paused', track_index: 4, song: 'Four' }); await sleep(60);
+    g.togglePlayPause(); await sleep(20);
+    out.plays = !audio.paused;
+  },
+  // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
+  async claims() {
+    const said = t => since(t, '/api/player/browser/channel').map(r => new URLSearchParams(r.query).get('claims'));
+    out.volume = [new URLSearchParams(since(0, '/api/player/browser/channel')[0].query).get('volume')];
+    tell({ cmd: 'volume', level: 30 }); await sleep(10);
+    out.reload = said(0);                       // attached at a status, by the claim the session keeps
+    let t = now();
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.back = said(t);
+    out.volume.push(new URLSearchParams(since(t, '/api/player/browser/channel').pop().query).get('volume'));
+    t = now();
+    g.browserRenderer.attach({ claims: true }); await sleep(20);
+    out.picked = [...said(t), audio.paused]; out.channels = [...live].filter(c => c.kind === 'channel').length;
+    tell({ cmd: 'released' }); await sleep(20);
+    out.released = [g.browserRenderer.active, session.get('sautiumBrowserRenderer') || null, audio.src];
+    // the orphaned output, taken by a Play; its first try does not get through
+    push({ ...TRACK, state: 'stopped', output: { ...TRACK.output, renderer_attached: false } }); await sleep(20);
+    t = now(); node.up = false;
+    g.playerCmd('play'); await sleep(20); node.up = true; await sleep(1100);
+    out.play = said(t);
+    // a Play in a tab whose channel is away is that tab's pick; one with its channel there needs none
+    tell({ cmd: 'load', url: '/m/2', play: false, position: 0, queue_index: 2, media: 'f2', epoch: 8, meta: {},
+           queue: [entry(2)] });
+    push({ ...TRACK, state: 'paused' }); await sleep(20);
+    crash(); await sleep(20);
+    t = now();
+    g.togglePlayPause(); await sleep(20); node.up = true; await sleep(1100);
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.played = said(t);
+    push({ ...TRACK, state: 'paused' }); tell({ cmd: 'pause' }); await sleep(20);
+    t = now();
+    g.togglePlayPause(); await sleep(20);
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.there = said(t);
+  },
   // A page that renders nothing: its Pause needs the node, and is said when the node is away
   async another_page() {
     crash(); await sleep(400);
@@ -385,7 +536,7 @@ def _run(scenario: str) -> dict:
 def _says(query: str) -> dict:
     said = {k: v[0] for k, v in parse_qs(urlparse(query).query).items()}
     assert int(said.pop("seq")) > 10 ** 12         # from the clock: a page loaded again counts on
-    said.pop("tab")
+    said.pop("tab"), said.pop("volume")
     return said
 
 
@@ -525,11 +676,74 @@ def test_nothing_of_the_tabs_list_follows_while_a_start_waits():
     assert out["next"] == ["/m/9", False] and out["after"] == "/m/4"
 
 
+def test_a_stream_still_to_come_is_waited_for_by_the_element():
+    """The next slot's stream had not landed: the tab was given no address, the
+    element errored and the album ended there (B-557). It waits at the address
+    in its list, asked for by the element alone — nothing is fetched ahead of a
+    stream that is not there — and says it plays only when it does."""
+    out = _run("comes")
+    assert out["ahead"] == 10
+    assert out["waits"] == ["/m/queued/t3", False, ["loading", 3, "Three", 0]]
+    assert out["posted"] == [["advanced", 3, 0]]
+    assert out["claim"] == ["loading", "qt3", "3"]
+    assert out["plays"] == [["playing", 3, "Three", 0], ["playing", 3, 0], 1] and out["insured"] == 1
+
+
+def test_a_wait_that_comes_to_nothing_says_so_once_and_what_follows_starts():
+    out = _run("comes_not")
+    assert out["posted"] == [["ended", 2, 200], ["failed", 3, 30], ["playing", 4, 0]]
+    assert "paused" not in out["shown"] and out["src"] == "/m/4"
+    assert out["twice"] == [9, 1]
+
+
+def test_a_pause_under_a_wait_for_the_stream_is_the_elements_and_play_waits_on():
+    out = _run("comes_paused")
+    assert out["paused"] == [True, "paused", [["paused", "pause"]], 0]
+    assert out["again"] == [False, "loading", [["loading", "play"]], 0]
+    assert out["from"] == [90, ["playing", 3, 90]]
+
+
+def test_a_wait_outlives_a_freeze_of_the_page_and_an_outage():
+    out = _run("comes_frozen")
+    assert out["asked"] == 2
+    assert out["stands"] == ["loading", "failed"] and out["said"] == [["failed", 3, 0]]
+    assert out["reloads"] == 0
+
+
 def test_a_new_frontend_waits_for_the_node_to_hold_the_tabs_second():
     """A restart that brings a new page: reloaded before the channel was open,
     the page lost the slot and the second with its element, and Play began the
     queue from its first track."""
     assert _run("update") == {"before": 0, "after": 1}
+
+
+def test_what_the_tab_holds_ahead_outlives_a_restart_of_the_node():
+    """Its list names each stream anew: the tracks fetched ahead, the one
+    insurance of a phone whose network is parked, were waited for again."""
+    out = _run("renamed")
+    assert out["moved"] == 1
+    assert out["held"] == [True, None, ["advanced", "playing"], 0]
+    assert out["another"] == ["/m/queued/t4", True]
+
+
+def test_an_answer_starts_nothing_over_a_newer_stop_or_pause():
+    out = _run("late_answers")
+    assert out["stopped"] == ["", True]
+    assert out["said"] == ["failed"]
+    src, paused, events = out["paused"]
+    assert (src, paused) == ("/m/4", True)
+    assert events[-1] == ["paused", 10, "pause"]            # the node hears of it, in the load's own epoch
+    assert out["plays"] is True
+
+
+def test_only_a_persons_pick_claims_the_output():
+    out = _run("claims")
+    assert out["reload"] == [None] and out["back"] == [None]
+    assert out["picked"] == ["1", False] and out["channels"] == 1
+    assert out["released"] == [False, None, ""]
+    assert out["play"] == ["1", None]
+    assert out["played"] == ["1", None] and out["there"] == [None]
+    assert out["volume"] == ["100", "30"]           # what its element plays at, at each opening
 
 
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():

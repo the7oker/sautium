@@ -542,12 +542,18 @@ class Engine:
     def _line_up_next(self) -> None:
         """After the current ffmpeg finished: find the next playable queue
         item; same format → gapless append into the live ring, different
-        format → park a pending switch; end of queue → close the ring."""
+        format, or a stream still to come → park a pending switch; end of
+        queue → close the ring."""
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
             if item is None:
                 self._ring.closed = True
+                return
+            if (item.opener() or {}).get("kind") == "pending":
+                # Its stream is still on its way: what is in the ring plays
+                # out, and the slot is started there, or waited on (_start_at)
+                self._pending_switch = index
                 return
             src = self._source_url(item)
             probed = _probe(src) if src else None

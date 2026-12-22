@@ -41,10 +41,10 @@ from starlette.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
 
-# Every open event stream as (its cancel scope, its loop, its token — None,
-# or the digest of the device token that opened it with the door's check of
-# it: EventStream), and the loops whose server began to stop: a stream that
-# starts on one of them ends at once
+# Every open event stream, and every request held open (while_asked), as (its
+# cancel scope, its loop, its token — None, or the digest of the device token
+# that opened it with the door's check of it: EventStream), and the loops whose
+# server began to stop: a stream that starts on one of them ends at once
 _streams: set = set()
 _stopping = weakref.WeakSet()
 _streams_lock = threading.Lock()
@@ -166,6 +166,49 @@ async def refuse(send, status: int, detail: str, headers: tuple = ()) -> None:
     await send({"type": "http.response.body", "body": payload})
 
 
+async def while_asked(request, answer):
+    """What `answer` (a coroutine) comes to, for a request held until then —
+    or None once its client has left or this server begins to stop, `answer`
+    cancelled: held on, it would keep the stop waiting as an event stream did."""
+    result = None
+
+    async def left():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        scope.cancel()
+
+    with _ends_with_the_server() as scope:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(left)
+            result = await answer
+            tasks.cancel_scope.cancel()
+    return result
+
+
+@contextlib.contextmanager
+def _ends_with_the_server(token: Optional[tuple] = None):
+    """A cancel scope that ends as this loop's server begins to stop, and —
+    opened with a device token — once that token is no longer the token of
+    now (streams_follow_grant)."""
+    loop = asyncio.get_running_loop()
+    with anyio.CancelScope() as scope:
+        entry = (scope, loop, token)
+        with _streams_lock:
+            _streams.add(entry)
+            stopping = loop in _stopping
+        # Asked once it is in the record: a change of the grant made
+        # before this line is met here, one after it finds the stream
+        # in the record (streams_follow_grant) — none slips between the
+        # door's check and the stream's start
+        if stopping or (token is not None and not _lives(token)):
+            scope.cancel()
+        try:
+            yield scope
+        finally:
+            with _streams_lock:
+                _streams.discard(entry)
+
+
 class EventStream(StreamingResponse):
     """A text/event-stream response from an async generator, ended — as a
     completed response, one the client reconnects to — when the server's
@@ -204,26 +247,11 @@ class EventStream(StreamingResponse):
     async def stream_response(self, send) -> None:
         await send({"type": "http.response.start", "status": self.status_code,
                     "headers": self.raw_headers})
-        loop = asyncio.get_running_loop()
-        with anyio.CancelScope() as scope:
-            entry = (scope, loop, self._token)
-            with _streams_lock:
-                _streams.add(entry)
-                stopping = loop in _stopping
-            # Asked once it is in the record: a change of the grant made
-            # before this line is met here, one after it finds the stream
-            # in the record (streams_follow_grant) — none slips between the
-            # door's check and the stream's start
-            if stopping or (self._token is not None and not _lives(self._token)):
-                scope.cancel()
-            try:
-                async for chunk in self.body_iterator:
-                    if not isinstance(chunk, bytes | memoryview):
-                        chunk = chunk.encode(self.charset)
-                    await send({"type": "http.response.body", "body": chunk, "more_body": True})
-            finally:
-                with _streams_lock:
-                    _streams.discard(entry)
+        with _ends_with_the_server(self._token) as scope:
+            async for chunk in self.body_iterator:
+                if not isinstance(chunk, bytes | memoryview):
+                    chunk = chunk.encode(self.charset)
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
         if scope.cancel_called:
             await self.body_iterator.aclose()
         await send({"type": "http.response.body", "body": b"", "more_body": False})
