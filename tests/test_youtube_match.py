@@ -662,7 +662,9 @@ def test_the_searches_under_way_are_the_processs_not_an_albums(monkeypatch):
 
 def test_a_hundred_rows_that_match_nothing_are_read_in_seconds():
     """The dearest albums: every listing as long as every row, on the artist's
-    own page, and none the track — words apart, or a number apart."""
+    own page, and none the track — words apart, or a number apart. Two seconds
+    of this thread each where nothing traces it, three times that under the
+    suite's coverage; 26 where every pair of titles was read to the end."""
     rnd = random.Random(5)
     words = ["".join(rnd.choice("bdfglmnprst") + rnd.choice("aeiou") for _ in range(rnd.randint(1, 3))) for _ in range(600)]
 
@@ -674,6 +676,6 @@ def test_a_hundred_rows_that_match_nothing_are_read_in_seconds():
                              lambda: "Violin " + sonata.format(rnd.randrange(200, 300), rnd.randrange(20, 120), 1))):
         searches = {f"Band {t}": [(f"{n}-{k}", listing(), 198 + k % 6, "Band - Topic") for k in range(20)]
                     for n, t in enumerate(titles)}
-        start = time.process_time()
+        start = time.thread_time()
         got, _ = _resolve(searches, *(_q(t, 200) for t in titles))
-        assert not any(got) and time.process_time() - start < 5
+        assert not any(got) and time.thread_time() - start < 15
