@@ -632,6 +632,7 @@ class _Out(NamedTuple):
     at: float                   # where it was
     since: Optional[float]      # by the clock then; None while it is paused
     length: float
+    after: Optional[str]        # the next it had armed: one that takes no disarm rolls into it
 
 
 class DlnaBackend(PlayerBackend):
@@ -1641,7 +1642,7 @@ class DlnaBackend(PlayerBackend):
         its listener played on through its armed NextURI and its events
         moved this instance on; the play press then started the slot it was
         left at from 0:00, after the phone had played the next one."""
-        self._gone, self._plays_out = True, None
+        self._gone = True
         if self._resume is not None or self._external or self._unslotted is not None:
             # A spot already: carried over, or lost before; or another
             # controller held it — what was said is none of our listen; or
@@ -1699,7 +1700,7 @@ class DlnaBackend(PlayerBackend):
         plays = state == "playing"
         return _Out(self._queue.item_at(self._index), self._current_url, self._pos_offset,
                     self._wall_estimate() if plays else self._position,
-                    self._clock() if plays else None, self._length)
+                    self._clock() if plays else None, self._length, self._next_url)
 
     def _out_at(self) -> float:
         out = self._plays_out
@@ -1708,11 +1709,12 @@ class DlnaBackend(PlayerBackend):
 
     def _out_follows(self, uri: Optional[str], state: str) -> None:
         """The renderer's own word on it: paused there, playing on, or over —
-        its end, a stop on the device, the next it had armed."""
+        its end, a stop on the device, the next it had armed. Any other URI of
+        ours is a stale one, and says nothing of it."""
         out = self._plays_out
         if out is None:
             return
-        if state == "stopped" or (uri and uri != out.url):
+        if state == "stopped" or (uri and uri == out.after):
             self._out_over()
         elif (state == "paused") == (out.since is None):
             return

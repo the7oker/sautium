@@ -2494,6 +2494,74 @@ def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy
     assert track_id == first.track_id and 14 <= second <= 17
 
 
+def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(4)
+    third = track(tmp_path, 3, seconds=40.0)
+    third.play = {"kind": "pending"}
+    n.queue.append([third])
+    assert n.backend.select(3)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 3, what="waiting on slot 3")
+    assert n.last.sounding and n.last.sounding.item is first
+    r.stage.reads(4)
+    assert n.backend.stop()
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 17 <= second <= 20
+
+
+def test_a_renderer_that_stopped_unheard_is_not_counted_on(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
+    """Its event never came: where it says it is, read as the stream lands, is
+    the most its listen has."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r._base, r._t0 = r.position(), None         # it stands still, and says nothing of it
+    r.stage.reads(14)
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: n.last.state == "playing" and n.last.queue_index == 2, what="slot 2, its stream landed")
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 9 <= second <= 12
+
+
+def test_another_app_under_such_a_wait_ends_the_listen_where_it_took_over(tmp_path, proxy, renderers, nodes,
+                                                                         quality, monkeypatch):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(5)
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("source") == "external", what="the takeover heard")
+    assert n.last.sounding is None
+    last = [st.sounding for st in n.statuses if st.sounding][-1]
+    assert last.item is first and 14 <= last.position <= 17
+
+
+def test_a_renderer_lost_under_such_a_wait_sounds_nothing(tmp_path, proxy, renderers, nodes, quality):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    b = n.backend
+
+    async def lost():
+        b._lose()
+        b._emit_now("loading")
+    asyncio.run_coroutine_threadsafe(lost(), b._loop).result(5)
+    assert n.last.sounding is None
+
+
+def test_what_plays_out_under_such_a_wait_is_read_by_its_own_stream(tmp_path, renderers, nodes, quality):
+    """An Opus stream begun at a second counts from there, and a URI of ours
+    that is neither it nor the next it had armed is a stale word."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    b = n.backend
+
+    async def reads():
+        b._plays_out = b._plays_out._replace(offset=100.0, at=130.0, length=300.0, after="next")
+        b._out_read(b._plays_out.url, 5.0)
+        at = b._out_at()
+        b._out_follows("an earlier one of ours", "playing")
+        stale = b._plays_out is not None
+        b._out_follows("next", "playing")
+        return at, stale, b._plays_out
+    at, stale, out = asyncio.run_coroutine_threadsafe(reads(), b._loop).result(5)
+    assert 104 <= at <= 106 and stale and out is None
+
+
 def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(tmp_path, proxy, renderers,
                                                                               nodes, quality):
     """The natural end of a track into such a slot is the same wait: the slot,

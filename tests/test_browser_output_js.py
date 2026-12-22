@@ -33,7 +33,7 @@ const TRACK = { state: 'playing', track_index: 2, song: 'Two', artist: 'A', albu
                 output: { type: 'browser', attached: true, renderer_attached: true } };
 const NEWBORN = { state: 'stopped', track_index: 0, song: '', artist: '', position: 0, length: 0, playlist_version: 1,
                   output: { type: 'browser', attached: true, renderer_attached: false } };
-const node = { up: true, status: TRACK, turnsAway: false, hangs: false, event: null };
+const node = { up: true, status: TRACK, turnsAway: false, hangs: false, slow: 2, event: null };
 const log = [];
 const live = new Set(), enc = new TextEncoder();
 function stream(kind, signal) {
@@ -56,7 +56,7 @@ async function network(input, init = {}) {
   const entry = { t: now(), path: url.pathname, query: url.search, up: node.up,
                   body: init.body ? JSON.parse(init.body) : null };
   log.push(entry);
-  await sleep(2);
+  await sleep(node.slow);
   if (init.signal && init.signal.aborted) throw new DOMException('aborted', 'AbortError');
   if (!node.up) throw new TypeError('Failed to fetch');
   if (node.hangs) return new Promise(() => {});         // no answer, no error: a phone out of its Wi-Fi
@@ -425,6 +425,42 @@ const scenarios = {
     push({ ...TRACK, state: 'paused', ui_build: 2 }); await sleep(20);
     out.after = reloads;
   },
+  // The node restarted: its list names every stream anew, and some are still to come to it. The track here is
+  // where it says, and what this tab holds of the ones ahead plays with no wait; a new queue's stream is another
+  async renamed() {
+    const s = (n, name, more) => ({ queue_index: n, url: '/m/' + n, media: name + '.t' + n, meta: {}, ...more });
+    tell({ cmd: 'load', ...s(2, 'pold'), play: true, position: 0, epoch: 8, queue: [s(2, 'pold'), s(3, 'pold'), s(4, 'pold')] });
+    await sleep(60);
+    tell({ cmd: 'queue', holds: 'pold.t2', at: 2, queue: [s(2, 'pnew'), toCome(3), s(4, 'pnew')] }); await sleep(20);
+    const t = now();
+    audio.finish(); await sleep(20);
+    out.held = [audio.src.startsWith('blob:'), g.browserRenderer.coming, posted(t).map(p => p[0]), held.size];
+    tell({ cmd: 'queue', holds: 'qt3', at: 3, queue: [toCome(3), toCome(4)] }); await sleep(10);
+    tell({ cmd: 'load', ...toCome(4), play: true, position: 0, epoch: 9, queue: [toCome(4)] }); await sleep(20);
+    out.another = [audio.src, !!g.browserRenderer.coming];
+    tell({ cmd: 'queue', holds: 'qt4', at: 1, queue: [{ ...s(1, 'pnew'), media: 'pnew.t4' }] }); await sleep(10);
+    out.moved = g.browserRenderer.queueIndex;
+  },
+  // An answer on its way when a newer word takes hold here: a Stop, then a Pause of the person's in this tab
+  async late_answers() {
+    let answer;
+    node.slow = 20;
+    node.event = b => ['ended', 'failed'].includes(b.event) ? answer : null;
+    tell({ cmd: 'queue', queue: [entry(2)] }); await sleep(10);
+    answer = { directive: { cmd: 'load', ...entry(3), play: true, position: 0, epoch: 8, queue: [entry(3)] } };
+    audio.finish(); tell({ cmd: 'stop' }); await sleep(60);
+    out.stopped = [audio.src, audio.paused];
+    tell({ cmd: 'load', ...toCome(3), play: true, position: 0, epoch: 9, queue: [toCome(3)] }); await sleep(20);
+    answer = { directive: { cmd: 'load', ...entry(4), play: true, position: 0, epoch: 10, queue: [entry(4)] } };
+    const t = now();
+    fails('/m/queued/t3'); await sleep(5);
+    out.said = posted(t).map(p => p[0]);
+    keys.pause(); await sleep(80);
+    out.paused = [audio.src, audio.paused, since(t, '/api/player/browser/event').map(r => [r.body.event, r.body.epoch, r.body.said])];
+    push({ ...TRACK, state: 'paused', track_index: 4, song: 'Four' }); await sleep(60);
+    g.togglePlayPause(); await sleep(20);
+    out.plays = !audio.paused;
+  },
   // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
   async claims() {
     const said = t => since(t, '/api/player/browser/channel').map(r => new URLSearchParams(r.query).get('claims'));
@@ -445,6 +481,20 @@ const scenarios = {
     t = now(); node.up = false;
     g.playerCmd('play'); await sleep(20); node.up = true; await sleep(1100);
     out.play = said(t);
+    // a Play in a tab whose channel is away is that tab's pick; one with its channel there needs none
+    tell({ cmd: 'load', url: '/m/2', play: false, position: 0, queue_index: 2, media: 'f2', epoch: 8, meta: {},
+           queue: [entry(2)] });
+    push({ ...TRACK, state: 'paused' }); await sleep(20);
+    crash(); await sleep(20);
+    t = now();
+    g.togglePlayPause(); await sleep(20); node.up = true; await sleep(1100);
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.played = said(t);
+    push({ ...TRACK, state: 'paused' }); tell({ cmd: 'pause' }); await sleep(20);
+    t = now();
+    g.togglePlayPause(); await sleep(20);
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.there = said(t);
   },
   // A page that renders nothing: its Pause needs the node, and is said when the node is away
   async another_page() {
@@ -667,12 +717,32 @@ def test_a_new_frontend_waits_for_the_node_to_hold_the_tabs_second():
     assert _run("update") == {"before": 0, "after": 1}
 
 
+def test_what_the_tab_holds_ahead_outlives_a_restart_of_the_node():
+    """Its list names each stream anew: the tracks fetched ahead, the one
+    insurance of a phone whose network is parked, were waited for again."""
+    out = _run("renamed")
+    assert out["moved"] == 1
+    assert out["held"] == [True, None, ["advanced", "playing"], 0]
+    assert out["another"] == ["/m/queued/t4", True]
+
+
+def test_an_answer_starts_nothing_over_a_newer_stop_or_pause():
+    out = _run("late_answers")
+    assert out["stopped"] == ["", True]
+    assert out["said"] == ["failed"]
+    src, paused, events = out["paused"]
+    assert (src, paused) == ("/m/4", True)
+    assert events[-1] == ["paused", 10, "pause"]            # the node hears of it, in the load's own epoch
+    assert out["plays"] is True
+
+
 def test_only_a_persons_pick_claims_the_output():
     out = _run("claims")
     assert out["reload"] == [None] and out["back"] == [None]
     assert out["picked"] == ["1", False] and out["channels"] == 1
     assert out["released"] == [False, None, ""]
     assert out["play"] == ["1", None]
+    assert out["played"] == ["1", None] and out["there"] == [None]
     assert out["volume"] == ["100", "30"]           # what its element plays at, at each opening
 
 

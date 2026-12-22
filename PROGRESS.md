@@ -4731,7 +4731,9 @@ merged between devices.
   it as any other, and the node holds that request — on no thread, by the lane's
   word (`BrowserBackend.stream_of`) — until the stream lands, then sends it on
   to the bytes. The slot is `loading` until the element plays, so nothing is
-  counted meanwhile; a Pause is the element's own; one whose request came to
+  counted meanwhile; a Pause in the tab is the element's own, and another page's
+  holds the request, as its Stop, a start elsewhere or another tab ends it, for
+  a dead channel tells the tab none of them; one whose request came to
   nothing (a stream that failed, a browser that gave the request up) says
   `failed`, and the answer starts the slot again or the next that opens. A start
   over silence goes the same way, and one that waits over a track that sounds
@@ -4748,14 +4750,18 @@ merged between devices.
   process before. The slot is now found by its item, a stream's name says its
   track beside its token, an edit tells the tab where the track it holds stands
   (`at`), and the tab gets this node's list as its channel opens: its own was of
-  addresses that open nothing here, and the album ended at the next track.
+  addresses that open nothing here, and the album ended at the next track. What
+  it had fetched ahead goes on under the new names, with no wait.
 - **A tab that comes back takes no output (2026-12-22, B-557).** The newest
   channel won, so a paused tab in its reconnect's backoff — a restart of the
   node, up to 30 s — took the output back from the page whose Play had begun the
   music meanwhile, and stopped it; a reload of an old tab did too. A person's
   pick alone claims it now (a tap on This device, a Play where no tab held it;
   `claims`, said with the channel's first try and no other); a tab that returns
-  to an output another holds is released. It says its element's volume as well:
+  to an output given to another since is released, whether that one's channel is
+  up or down (a phone in a pocket plays with none). After a restart nobody was
+  given it: of the tabs that return, one that sounds goes before one that does
+  not. It says its element's volume as well:
   a node just restarted said 100 whatever the tab played at, and one step down
   from there was a jump up; a page loaded again is told the node's.
 - **The listen under a DLNA wait (2026-12-22, B-557).** A tap on a slot whose

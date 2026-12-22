@@ -274,7 +274,7 @@ def test_a_page_reloaded_before_its_stream_is_back_keeps_its_second(output):
     streamed.play = {"kind": "pending"}
     tab.attach(event="paused", **holds)
     tab.drop()
-    assert Tab(output).attach().take() == []
+    assert Tab(output).attach().words() == []
     assert output.said() == ("stopped", 2, 42.0)
     assert output.mgr.latest_status["resume"] == {"index": 2, "position": 42.0}
     assert output.b.play() and output.said() == ("loading", 2, 42.0)
@@ -1036,6 +1036,105 @@ def test_a_tab_back_under_the_wait_says_so_and_nothing_restarts(output):
     assert tab.words() == [("load", 3, True, 0.0)] and output.said() == ("playing", 3, 0.0)
 
 
+def _in_a_pocket(output):
+    """A phone waits for slot 3's stream and its channel is dead, with no word
+    of that to the node: what it is told there is lost."""
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.take()
+    return tab, item, media
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["", "the node knows"])
+def test_a_pause_a_phone_did_not_hear_holds_what_it_waits_for(output, heard, known):
+    """Another page's Pause: the phone's request, the one thing of it the node
+    holds, was answered as the stream landed all the same, and it played."""
+    tab, item, media = _in_a_pocket(output)
+    if known:
+        tab.drop()
+    held = []
+
+    def paused_and_played():
+        assert output.b.pause()
+        _lands(output, item)
+        held.append(len(output.b._held_requests))
+        assert output.said() == ("paused", 3, 0.0)
+        assert output.b.play()
+    assert _asks(output, "t3", paused_and_played) == (False, "/m/preview/tok-t3") and held == [1]
+
+
+@pytest.mark.parametrize("word", ["pause", "stop"])
+def test_a_word_a_waiting_phone_did_not_hear_is_said_again_as_its_channel_opens(output, word):
+    tab, item, media = _in_a_pocket(output)
+    assert getattr(output.b, word)()
+    tab.take()
+    _lands(output, item)
+
+    def back():
+        tab.attach(claims=False, event="loading", slot=3, at=0.0, epoch=output.b._epoch, media=media)
+        assert tab.words() == [(word,)]
+        if word == "pause":
+            assert output.said() == ("paused", 3, 0.0)
+            tab.post("paused", 3, 0.0, media=media)     # it has it now: the bytes may come
+    if word == "pause":
+        assert _asks(output, "t3", back) == (False, "/m/preview/tok-t3")
+        assert output.said() == ("paused", 3, 0.0)
+    else:
+        back()
+        assert output.said()[0] == "stopped"
+
+
+@pytest.mark.parametrize("word", ["pause", "stop"])
+@pytest.mark.parametrize("known", [False, True], ids=["", "the node knows"])
+def test_a_request_that_fails_under_a_pause_or_a_stop_starts_nothing(output, heard, word, known):
+    tab, item, media = _in_a_pocket(output)
+    if known:
+        tab.drop()
+    assert getattr(output.b, word)()
+    _fails(output, item)
+    assert tab.post("failed", 3, 0.0, media=media) is None
+    assert output.said()[0] in ("paused", "stopped") and heard() == [("listen", "t2", 199)]
+    assert output.b.play()
+    if known:
+        tab.attach(event="failed", slot=3, at=0.0, epoch=output.b._epoch, media=media)
+    assert ("load", 4, True, 0.0) in tab.words() and output.said() == ("playing", 4, 0.0)
+
+
+def test_a_stop_a_phone_did_not_hear_ends_its_request(output):
+    tab, item, media = _in_a_pocket(output)
+    assert _asks(output, "t3", output.b.stop) == (False, None)
+    assert tab.post("failed", 3, 0.0, media=media) is None and output.said()[0] == "stopped"
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["", "the node knows"])
+def test_a_start_a_waiting_phone_did_not_hear_reaches_it_by_its_request(output, known):
+    tab, item, media = _in_a_pocket(output)
+    epoch = output.b._epoch
+    if known:
+        tab.drop()
+    assert _asks(output, "t3", lambda: output.b.select(5)) == (False, None)
+    load = tab.post("failed", 3, 0.0, media=media, epoch=epoch)["directive"]
+    assert (load["queue_index"], load["play"], load["epoch"]) == (5, True, output.b._epoch)
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_request_of_a_tab_that_lost_the_output_ends(output, paused):
+    """Both would have played as the stream landed."""
+    tab, item, media = _in_a_pocket(output)
+    if paused:
+        tab.post("paused", 3, 0.0, media=media, said="pause")
+    page = Tab(output, "tab-2")
+    assert _asks(output, "t3", page.attach) == (False, None)
+    assert page.words() == ([] if paused else [("load", 3, True, 0.0)])
+
+
+def test_an_end_that_meets_a_pause_starts_nothing_over_it(output):
+    """Another page's Pause and the track's own end, in one round trip."""
+    tab = _playing(output)
+    assert output.b.pause()
+    assert tab.post("ended", 2, 200.0) is None and output.said()[0] == "stopped"
+
+
 def test_a_load_the_tab_never_heard_is_told_again_where_its_own_list_ends(output):
     """A phone's channel dies with no word to the node: the start another page
     asked for went into it, and the phone's own end, of the epoch before, was
@@ -1049,6 +1148,100 @@ def test_a_load_the_tab_never_heard_is_told_again_where_its_own_list_ends(output
     assert (load["queue_index"], load["play"], load["epoch"]) == (5, True, output.b._epoch)
     assert output.b.pause()
     assert tab.post("ended", 2, 200.0, epoch=before) is None
+
+
+# Two threads at one moment: `act` runs inside the start that `item`'s address is read for
+
+def _meanwhile(output, monkeypatch, item, act):
+    real, calls = BrowserBackend._address.__func__, []
+
+    def read(cls, it, q=None):
+        address = real(cls, it, q)
+        if it is item and not calls:
+            calls.append(1)
+            act()
+        return address
+    monkeypatch.setattr(BrowserBackend, "_address", classmethod(read))
+
+
+def test_a_stream_that_lands_as_its_start_is_made_is_not_missed(output, monkeypatch):
+    """The lane's word came between the look at the slot and the wait on it:
+    the page said `loading` until the old track ended."""
+    item = _coming(output, 3)
+    tab = _playing(output)
+    _meanwhile(output, monkeypatch, item, lambda: _lands(output, item))
+    assert output.b.select(3)
+    assert tab.words()[-1] == ("load", 3, True, 0.0) and output.said() == ("playing", 3, 0.0)
+
+
+def test_the_old_tracks_end_and_the_landing_make_one_start(output, monkeypatch):
+    tab, item = _waiting(output)
+    answers = []
+    _meanwhile(output, monkeypatch, item, lambda: answers.append(tab.post("ended", 2, 200.0)))
+    _lands(output, item)
+    (load,) = [a["directive"] for a in answers if a] + [d for d in tab.told if d["cmd"] == "load"]
+    assert load["queue_index"] == 3 and load["epoch"] == output.b._epoch
+
+
+def test_a_tap_that_meets_a_tracks_end_stands_and_is_told_to_the_tab(output, monkeypatch):
+    """The end's own start was decided before the tap: it goes no more."""
+    tab = _playing(output)
+    before = output.b._epoch
+    _meanwhile(output, monkeypatch, output.items[2], lambda: output.b.select(5))
+    load = tab.post("ended", 2, 200.0)["directive"]
+    assert (load["queue_index"], load["epoch"]) == (5, before + 1) and output.b._epoch == before + 1
+    assert output.said() == ("playing", 5, 0.0)
+
+
+def test_a_tap_right_after_a_tracks_end_is_heard_is_the_answer(output, monkeypatch):
+    tab = _playing(output)
+    real = BrowserBackend._hear
+
+    def then_tapped(self, *args, **kw):
+        heard = real(self, *args, **kw)
+        monkeypatch.setattr(BrowserBackend, "_hear", real)
+        return heard and self.select(5)
+    monkeypatch.setattr(BrowserBackend, "_hear", then_tapped)
+    before = output.b._epoch
+    load = tab.post("ended", 2, 200.0)["directive"]
+    assert (load["queue_index"], load["epoch"], output.b._epoch) == (5, before + 1, before + 1)
+    assert output.said() == ("playing", 5, 0.0)
+
+
+def test_a_last_stream_that_fails_as_another_slot_is_tapped_ends_nothing(output, monkeypatch):
+    tab, item = _waiting(output, slot=6)
+    real = BrowserBackend._unplayable_reason
+
+    def reason(self, first, skipped):
+        if self._index == 6:
+            self.select(4)
+        return real(self, first, skipped)
+    monkeypatch.setattr(BrowserBackend, "_unplayable_reason", reason)
+    _fails(output, item)
+    assert tab.words() == [("load", 4, True, 0.0)] and output.said() == ("playing", 4, 0.0)
+    assert "error" not in output.mgr.latest_status
+
+
+def test_a_tap_over_a_wait_for_another_stream_is_waited_for_by_the_tab(output, heard):
+    """Paused in its own wait, the tab sounds nothing: no start waits over it."""
+    tab, item, media = _ends_into(output)
+    _coming(output, 5)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.post("paused", 3, 0.0, media=media, said="pause")
+    tab.take()
+    assert output.b.select(5)
+    assert tab.take() == [("load", 5, True, 0.0)] and output.said() == ("loading", 5, 0.0)
+    assert heard() == [("listen", "t2", 199)]
+
+
+def test_a_spot_an_output_switch_carried_is_held_through_the_tabs_wait(output):
+    _coming(output, 3)
+    tab = Tab(output).attach()
+    output.b.resume_at(3, 21.0)
+    assert output.b.play_on() and output.said() == ("loading", 3, 21.0)
+    tab.drop()
+    output.b._grace_expired()
+    assert output.mgr.latest_status["resume"] == {"index": 3, "position": 21.0}
 
 
 def test_a_landing_further_on_is_told_in_the_tabs_list(output):
@@ -1115,8 +1308,9 @@ def test_the_tabs_list_after_a_restart_is_of_this_nodes_addresses(output):
 
 # -- a tab that comes back to an output another tab holds (B-557) --------------
 
+@pytest.mark.parametrize("pocket", [False, True], ids=["", "its channel dead"])
 @pytest.mark.parametrize("restart", [True, False], ids=["restart", "drop"])
-def test_a_tab_that_comes_back_stops_nothing_that_plays_on_another(output, heard, restart):
+def test_a_tab_that_comes_back_stops_nothing_that_plays_on_another(output, heard, restart, pocket):
     """A paused tab posts nothing, so it sat out up to 30 s of its channel's
     backoff; a Play on another page meanwhile made that page the renderer, and
     the tab's return took the output back: the music stopped."""
@@ -1129,11 +1323,19 @@ def test_a_tab_that_comes_back_stops_nothing_that_plays_on_another(output, heard
     assert output.b.select(3)
     page.post("playing", 3, 1.0)
     page.take(), tab.take(), heard()
+    if pocket:                                                  # only its own requests reach the node
+        page.drop()
+        output.b._grace_expired()
+        page.post("timeupdate", 3, 20.0)
+        heard()
     tab.attach(claims=False, event="paused", **holds)
     assert tab.take() == [("released",)]
     tab.drop()                                                  # its stream ends with that word
     page.post("timeupdate", 3, 30.0)
     assert page.take() == [] and output.said() == ("playing", 3, 30.0) and heard() == []
+    if pocket:
+        page.attach(claims=False, event="timeupdate", slot=3, at=31.0, epoch=output.b._epoch)
+        assert page.words() == [] and output.said() == ("playing", 3, 31.0)
     assert output.b.pause() and page.take() == [("pause",)] and output.b.renderer_attached
     tab.attach()                                                # a person picks it: it takes the output
     assert page.take() == [("released",)] and output.b._tab == "tab-1"
@@ -1145,6 +1347,29 @@ def test_a_tab_that_comes_back_to_an_output_nobody_holds_has_it(output):
     assert tab.words() == [] and output.said() == ("playing", 2, 42.0)
     tab.attach(claims=False, event="timeupdate", **{**holds, "at": 43.0})      # and its own reconnect
     assert tab.words() == [] and output.said() == ("playing", 2, 43.0)
+
+
+def test_of_two_tabs_back_after_a_restart_the_one_that_sounds_has_the_output(output):
+    """A laptop asleep as the output went elsewhere was never told so. Back
+    first, it held the output, and the phone that played was released."""
+    tab, holds = _restarted(output)
+    laptop = Tab(output, "laptop").attach(claims=False, event="paused", slot=5, at=9.0, epoch=3)
+    assert output.said() == ("paused", 5, 9.0)
+    laptop.take()
+    tab.attach(claims=False, event="timeupdate", **holds)
+    assert laptop.take() == [("released",)]
+    assert tab.words() == [] and output.said() == ("playing", 2, 42.0)
+    laptop.attach(claims=False, event="timeupdate", slot=5, at=9.0, epoch=3)     # and none from one that plays
+    assert laptop.take() == [("released",)] and output.said() == ("playing", 2, 42.0)
+
+
+def test_once_a_person_has_started_something_here_no_tab_that_comes_back_takes_it(output):
+    tab, holds = _restarted(output)
+    page = Tab(output, "tab-2").attach(claims=False)
+    assert output.b.select(4)
+    page.post("paused", 4, 3.0)
+    tab.attach(claims=False, event="timeupdate", **holds)
+    assert tab.take() == [("released",)] and output.said() == ("paused", 4, 3.0)
 
 
 # -- the volume after a restart (B-557) ----------------------------------------
