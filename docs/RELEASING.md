@@ -751,6 +751,31 @@ report is green before the build, as step 1 says.
    bundle at every node's next start, including nodes that hold an earlier
    one: the marker is new and the import is idempotent.
 
+## The Commons list
+
+Which artists have a picture on Wikimedia Commons, by whom and under what
+licence, every node reads from one file (`backend/commons.py`), the asset of a
+GitHub release `commons-<date>`, never in the tree. The tree carries its pin,
+`backend/commons_list.json` (address, SHA-256, size). A node takes the list at
+its first start and again when the pin moves; until a release's list is up a
+node says so in its log and tries again later. A photo whose file left the
+list goes from every node with the release that pins the new one, so the list
+is as fresh as the release: build one for each release that has the time.
+
+1. Build it, on any machine with this checkout. A whole build took 100 minutes
+   on 2026-12-22 (16 questions to Wikidata, 2 650 to Commons, one at a time, a
+   second apart; 131 116 artists, 6.9 MB); a run cut short goes on where it
+   stopped, and a later one asks only about new files and those last asked
+   about over 30 days ago (`--max-age 0`: all of them):
+
+       python3 scripts/commons-list.py --work <folder>
+
+   It ends with what it left out and why, and the licences it took.
+2. Copy `<folder>/commons_list.json` to `backend/commons_list.json` and commit.
+3. Publish from that checkout, before the release is tagged:
+
+       COMMONS_DIR=<folder> scripts/commons-publish.sh
+
 ## Rotation and recovery
 
 - **A new key** reaches launchers in a release that a key already on the list
