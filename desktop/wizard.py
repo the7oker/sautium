@@ -267,7 +267,7 @@ class SetupWizard(ctk.CTkToplevel):
                                    wraplength=560, justify="left")
         self._progress_label = ctk.CTkLabel(self.status_frame, text="", text_color="gray", height=0,
                                             wraplength=560, justify="left")
-        self._progress_bar = ctk.CTkProgressBar(self.status_frame, width=400)
+        self._progress_bar = ctk.CTkProgressBar(self.status_frame)
         self._progress_bar.set(0)
         self._report_row = ctk.CTkFrame(self.status_frame, fg_color="transparent")
         self._report_button = ctk.CTkButton(
@@ -1808,17 +1808,21 @@ class SetupWizard(ctk.CTkToplevel):
              and self._lb_dump_var.get() else "Skip for now", None),
         ]
 
+        # One grid: the labels' column takes its widest label, so every value,
+        # and what is said under one, starts on one line
+        summary_frame.grid_columnconfigure(1, weight=1)
+        row = 0
         for label, value, said in items:
-            row = ctk.CTkFrame(summary_frame, fg_color="transparent")
-            row.pack(fill="x", padx=10, pady=3)
-            ctk.CTkLabel(row, text=f"{label}:", width=130, anchor="w",
-                         font=ctk.CTkFont(weight="bold")).pack(side="left")
-            ctk.CTkLabel(row, text=str(value), anchor="w", justify="left", wraplength=350).pack(
-                side="left", padx=5
-            )
+            ctk.CTkLabel(summary_frame, text=f"{label}:", anchor="w", font=ctk.CTkFont(weight="bold")).grid(
+                row=row, column=0, sticky="w", padx=(10, 8), pady=3)
+            ctk.CTkLabel(summary_frame, text=str(value), anchor="w", justify="left", wraplength=350).grid(
+                row=row, column=1, sticky="w", padx=(0, 10), pady=3)
             if said:
+                row += 1
                 ctk.CTkLabel(summary_frame, text=said, text_color=DIM, anchor="w", justify="left", height=0,
-                             wraplength=370, font=ctk.CTkFont(size=12)).pack(fill="x", padx=(155, 10))
+                             wraplength=370, font=ctk.CTkFont(size=12)).grid(
+                    row=row, column=1, sticky="w", padx=(0, 10))
+            row += 1
 
         foot = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         foot.pack(fill="x", padx=24, pady=(12, 0))
@@ -1847,7 +1851,7 @@ class SetupWizard(ctk.CTkToplevel):
         # Show progress, in the status row: never scrolled out of sight
         self._say_error("")
         self._status(self._progress_label, True, anchor="w")
-        self._status(self._progress_bar, True, pady=5)
+        self._status(self._progress_bar, True, fill="x", pady=5)     # the buttons' whole row, whatever its width
         self._progress_bar.configure(mode="indeterminate")
         self._progress_bar.start()
         self.btn_next.configure(state="disabled")

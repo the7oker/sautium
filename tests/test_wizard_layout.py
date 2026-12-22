@@ -233,6 +233,27 @@ def test_a_failed_installation_keeps_its_report_in_sight(wizard):
     _nav_in_window(w, "summary failed")
 
 
+def test_the_installations_bar_spans_the_buttons_row(wizard, monkeypatch):
+    """The owner's word of 2026-12-22: a bar of its own fixed width stood in
+    the middle under a text that starts at the left edge. It runs from Back's
+    left edge to Start's right one, whatever the window's width."""
+    from desktop import wizard as wz
+    w = wizard
+    _summary(w)
+    monkeypatch.setattr(wz, "save_config", lambda config: None)
+    monkeypatch.setattr(wz, "threading", types.SimpleNamespace(
+        Thread=lambda **kw: types.SimpleNamespace(start=lambda: None)))        # the installation itself
+    w._finish()
+    w._progress_label.configure(text="Downloading deno…")
+    for width in (640, 800):
+        w.geometry(f"{width}x680")
+        _settle(w)
+        bar, back, start = w._progress_bar, w.btn_back, w.btn_next
+        assert _inside(w, bar)
+        assert bar.winfo_rootx() == back.winfo_rootx() == w._progress_label.winfo_rootx()
+        assert bar.winfo_rootx() + bar.winfo_width() == start.winfo_rootx() + start.winfo_width()
+
+
 def test_the_summary_says_where_to_verify_an_email_and_names_the_provider(wizard):
     """B-203: the wizard verifies no address, so an address typed is said as
     not verified yet, with where and why to verify it, in sight (not behind
