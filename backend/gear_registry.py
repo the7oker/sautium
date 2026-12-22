@@ -24,6 +24,7 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple
 
+from compare_key import fold
 from db_pool import db_execute, db_query, db_query_one
 from uuid_utils import NAMESPACE, normalize, normalize_key
 import uuid as _uuid
@@ -278,18 +279,13 @@ _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v2": "2", "v3": "3", "mk2": "2", "m
 
 
 def _name_keys(text: str) -> List[str]:
-    """Match keys for a free-form model name: diacritics stripped
-    (Vérité ↔ Verite), parenthesized variant suffixes dropped
+    """Match keys for a free-form model name: its words folded
+    (compare_key.fold: Vérité ↔ Verite), parenthesized variant suffixes dropped
     ('(alcantara earpads)'), brand filler words dropped ('Meze Audio
     Elite' ↔ 'Meze Elite'), roman/mark generation forms unified
     ('Liric II' ↔ 'Liric 2'). Registry names carry brand+model in one
     string; several registry variants may map to one catalog model."""
-    import unicodedata
-    text = unicodedata.normalize("NFKD", text)
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    text = re.sub(r"\([^)]*\)", " ", text)
-    base = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
-    words = [_ROMAN.get(w, w) for w in base.split()]
+    words = [_ROMAN.get(w, w) for w in fold(re.sub(r"\([^)]*\)", " ", text)).split()]
     keys = {" ".join(words)}
     keys.add(" ".join(w for w in words if w not in _FILLER_WORDS))
     return [k for k in keys if k]

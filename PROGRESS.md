@@ -4823,11 +4823,22 @@ merged between devices.
   catalogs keeps the letters and digits of every script
   (`streaming.base.norm_key`, the one such key; a name word by word, as
   "R.E.M." is not "Rem"), and a name it leaves empty ("!!!") compares by
-  its own text, never as "". The album match
-  key (`discography.release_match_key`), the genre/tag `name_key` columns,
-  `hqp_library.label` and `gear_registry._name_keys` still keep a-z0-9
-  alone (PHOTO-SCRIPT-1's audit); the transliterating keys (`transliterate`,
-  `ai_canon`) read the name into Latin first, on purpose.
+  its own text, never as "". The genre and tag `name_key` columns,
+  `hqp_library.label` and `gear_registry._name_keys` took a key of every
+  script on 2026-12-22 (KEY-SCRIPT-2, `compare_key.py`); the album match key
+  (`discography.release_match_key`) still keeps a-z0-9 alone. The
+  transliterating keys (`transliterate`, `ai_canon`) read the name into Latin
+  first, on purpose.
+- **A comparison key is one fold in two engines, over explicit code points**
+  (2026-12-22, KEY-SCRIPT-2, B-546). Python and PostgreSQL each know letters
+  by their own Unicode version (14 and 16 at the time), and PostgreSQL's
+  `[[:alnum:]]` follows the database's character type besides: on a
+  launcher's database it knows no letter outside ASCII. So `compare_key.py`
+  writes the classes out, and its `sql()` is the text the migrations hold;
+  138 code points whose folding is younger than Unicode 14 are read as a
+  space on both sides. The test asks every code point of both engines on both
+  kinds of database. Accents go from Latin and Greek letters alone: й, ї and ガ
+  decompose too, and are letters, not и, і and カ with an ornament.
 - **Content hashing dedups files, not refetches.** `covers` keys on a BLAKE2
   of the bytes, which is exact for a file on disk and useless for anything
   pulled over a CDN: Deezer re-encodes on the fly, so the same artist photo

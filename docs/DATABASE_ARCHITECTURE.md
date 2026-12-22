@@ -1930,7 +1930,7 @@ for an artist it has no ranked row for (§ "Our own similar artists are computed
 ```sql
 tags:
   id, name (UNIQUE)
-  name_key (STORED: regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), indexed)
+  name_key (STORED: replace(public.compare_key(name), ' ', ''), indexed)
 
 artist_tags:
   artist_id → artists
@@ -1945,6 +1945,15 @@ artist_tags:
 indexed — "Hip Hop", "hip-hop" and "Hip-Hop" are one genre. Computed per row
 in the query, the key made the genre page read every tag (11 s cold on the
 master's copy, QUERY-AUDIT-1).
+The key reads every script since 2026-12-22 (KEY-SCRIPT-2, B-546,
+`132_compare_key.sql`): `public.compare_key` gives the answer of
+`backend/compare_key.py` for every code point, whatever the database's
+character type — "Équinoxe" is "Equinoxe", "Ёлка" is "Елка", while й, ї and ґ
+stay letters of their own. The key of before kept a-z0-9 alone, so every
+Cyrillic or Japanese genre had one empty key: an artist wore them all, and
+each one's page listed the same artists. A stored key does not follow a change
+of the function's body: the delta that states the function anew also rewrites
+both columns (`ALTER COLUMN … SET EXPRESSION`).
 **Tag types**: genres, moods, eras, styles, demographics
 **Sources**: Last.fm (285,188 rows over 23,548 tags on 2026-09-18); the `source` column
 leaves room for user tags

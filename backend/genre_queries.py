@@ -11,8 +11,8 @@ from typing import Optional
 from db_pool import db_query
 
 # Identical rule to the artist + genre detail pages (keep them in sync). A tag
-# names a genre by name_key, the name with case and everything but a-z0-9
-# dropped: "nu-jazz" resolves to "Nu Jazz".
+# names a genre by name_key, the name's words in any script run together
+# (compare_key): "nu-jazz" resolves to "Nu Jazz".
 _ARTIST_GENRES_SQL = """
     WITH via_tag AS (
         SELECT g.id::text AS genre_id, g.name,
