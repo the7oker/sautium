@@ -6,7 +6,8 @@ the label over the block the two accounts share, never one of their rows.
 The block stands past the fold on every screen, so Profile's opening is not
 the visit: the task is retired when the block's last row is on screen above
 what the tab bar covers (the IntersectionObserver the puck's target brings),
-once, and the marks of that screen stand until it is drawn again. Skipped
+once, and the marks of that screen stand until it is drawn again. A phone
+turned moves the scroller under the row, and the observer with it. Skipped
 where Node is not.
 """
 
@@ -52,7 +53,7 @@ function page({ tasks, lastfm = false }) {
   Object.defineProperty(Object.getPrototypeOf(document.createElement('div')), 'isConnected',
                         { get() { return document.contains(this); }, configurable: true });
   document.body.innerHTML = '<nav><button class="nav-tab" data-route="more" data-guide="*"></button></nav><main></main>';
-  const posts = [], observers = [];
+  const posts = [], observers = [], sized = [], layout = { scroller: null, bottom: '71.5px' };
   const node = { tasks, seq: 0 };
   const answer = () => ({ tasks: [...node.tasks], faults: [], seq: ++node.seq, run: 'r1' });
   class IntersectionObserver {
@@ -69,8 +70,9 @@ function page({ tasks, lastfm = false }) {
   win.Sautium = { auth: { status: async () => ({}) } };
   const ctx = {
     window: win, document, console, Map, Set, Promise, JSON, Math, Object, String, parseFloat, encodeURIComponent,
-    IntersectionObserver, ResizeObserver: class { observe() {} disconnect() {} },
-    getComputedStyle: el => ({ overflowY: 'visible', bottom: el.className === 'guide-puck' ? '71.5px' : 'auto' }),
+    IntersectionObserver, ResizeObserver: class { constructor(cb) { sized.push(cb); } observe() {} disconnect() {} },
+    getComputedStyle: el => ({ overflowY: layout.scroller && el.matches(layout.scroller) ? 'auto' : 'visible',
+                               bottom: el.className === 'guide-puck' ? layout.bottom : 'auto' }),
     libraryWake: { onEvent() {} }, siteLink: p => 'https://sautium.net' + p, SITE_PATHS: { home: '/' },
     escapeHtml: s => String(s ?? ''), escapeProfileHtml: s => String(s ?? ''), countryName: () => '',
     PROFILE_ICONS: new Proxy({}, { get: () => '' }), identityCodeHTML: () => '',
@@ -102,7 +104,7 @@ function page({ tasks, lastfm = false }) {
   const marked = () => [...document.querySelectorAll('.is-guided')].map(el =>
     el.dataset.route ? `tab ${el.dataset.route}` : el.dataset.go ? `tile ${el.dataset.go}`
       : el.classList.contains('form-row') ? 'row ' + el.querySelector('.form-label').textContent : el.textContent);
-  return { document, guide, node, answer, posts, observers, marked, puck: () => !!document.querySelector('.guide-puck'),
+  return { document, guide, node, answer, posts, observers, marked, layout, resize: () => sized.forEach(cb => cb()), puck: () => !!document.querySelector('.guide-puck'),
            live: () => observers.filter(o => o.live).length, profile: async () => { await renderProfile(main); await settle(); } };
 }
 
@@ -139,6 +141,21 @@ function page({ tasks, lastfm = false }) {
   l.observers[0].see(1);
   await settle();
   out.lit_here.after = [...l.posts, ...l.marked()];
+
+  // a phone opened Profile on its side, in the frame's window, and is turned: the window's body scrolls no more
+  const t = page({ tasks: ['listening_accounts'] });
+  Object.assign(t.layout, { scroller: '.body', bottom: '16px' });
+  await t.guide._read();
+  await t.profile();
+  const where = o => [o.opts.root ? o.opts.root.className : null, o.opts.rootMargin, o.live];
+  t.resize();
+  out.turned = { before: t.observers.map(where) };
+  Object.assign(t.layout, { scroller: null, bottom: '71.5px' });
+  t.resize();
+  out.turned.after = t.observers.map(where);
+  t.observers[1].see(0.96);
+  await settle();
+  out.turned.shown = { posts: t.posts, watched: t.live() };
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -187,3 +204,13 @@ def test_a_task_lit_while_profile_is_open_marks_the_screen_as_it_stands(ran):
     lit = ran["lit_here"]
     assert sorted(lit["marked"]) == sorted(PATH + BLOCK) and lit["puck"] is True and lit["watched"] == 1
     assert lit["after"] == [SEEN] + BLOCK
+
+
+def test_a_phone_turned_is_watched_on_the_scroller_it_has_now(ran):
+    """The observer kept from the frame's window reads a body that scrolls no
+    more, as tall as its content: every row of it counted as on screen, and
+    the trail was retired with the block far below the fold."""
+    turned = ran["turned"]
+    assert turned["before"] == [["body", "0px 0px -16px 0px", True]]       # a resize that moves neither keeps it
+    assert turned["after"] == [["body", "0px 0px -16px 0px", False], [None, "0px 0px -72px 0px", True]]
+    assert turned["shown"] == {"posts": [SEEN], "watched": 0}

@@ -2204,8 +2204,9 @@ def _synced_since_scan() -> bool:
 
 def _listening_accounts_open() -> bool:
     """The owner has music here, no Last.fm or ListenBrainz account
-    connected, and has not been shown where they connect. Asked once the
-    first scan is over (a rescan changes nothing). A Last.fm account whose
+    connected, and has not been shown where they connect. Not while a scan
+    runs and none has completed yet: the first is still bringing his music;
+    past it a scan changes nothing here. A Last.fm account whose
     session ended counts as connected: its row says "Connect again", to a
     person who knows the place. The two accounts are facts of this process."""
     from main import _scan_state

@@ -154,7 +154,7 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
         cur.execute("TRUNCATE invite_tokens CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%' OR key LIKE 'change.%%' "
-                    "OR key LIKE 'listenbrainz.%%' OR key IN (%s, 'notice.seen')",
+                    "OR key LIKE 'listenbrainz.%%' OR key LIKE 'guidance.%%' OR key IN (%s, 'notice.seen')",
                     (device_auth.LOGIN_FAILURES_KEY,))
         cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
         cur.execute("""INSERT INTO user_settings (key, value) VALUES ('ai.provider', '"anthropic"')""")

@@ -1372,11 +1372,31 @@
     screen.classList.add('has-guide-rail');
     screen.appendChild(rail);
 
+    // A trail's end that is done by being shown: on screen is above the line
+    // the puck rests on — what the tab bar and the mini-player cover was not
+    // shown — and its middle, which a tap on the puck brings to that line.
+    // Made again with the rail's measure where the scroller or the line
+    // moved: a phone turned, a window narrowed past the frame's breakpoint,
+    // leaves the old scroller a box as tall as its content, all of it "seen"
+    let io = null, root = null, covered = null;
+    const watch = () => {
+      const scroller = scrollParentOf(target);
+      const line = Math.ceil(parseFloat(getComputedStyle(puck).bottom));
+      if (io && scroller === root && line === covered) return;
+      if (io) io.disconnect();
+      [root, covered] = [scroller, line];
+      io = new IntersectionObserver(entries => {
+        if (entries.some(e => e.intersectionRatio >= 0.5)) guide._shown(target);
+      }, { root, rootMargin: `0px 0px -${covered}px 0px`, threshold: 0.5 });
+      io.observe(target);
+    };
+
     const measure = () => {
       const t = target.getBoundingClientRect();
       const s = screen.getBoundingClientRect();
       rail.style.height =
         (t.top - s.top + t.height / 2 + puck.offsetHeight / 2) + 'px';
+      if (target.dataset.guideScroll === 'shown') watch();
     };
     measure();
 
@@ -1394,26 +1414,14 @@
     const ro = new ResizeObserver(measure);
     ro.observe(screen);
     ro.observe(target);
-
-    // On screen is above the line the puck rests on: what the tab bar and
-    // the mini-player cover was not shown. Its middle, which a tap on the
-    // puck brings to that line
-    let io = null;
-    if (target.dataset.guideScroll === 'shown') {
-      const covered = Math.ceil(parseFloat(getComputedStyle(puck).bottom));
-      io = new IntersectionObserver(entries => {
-        if (entries.some(e => e.intersectionRatio >= 0.5)) guide._shown(target);
-      }, { root: scrollParentOf(target), rootMargin: `0px 0px -${covered}px 0px`, threshold: 0.5 });
-      io.observe(target);
-    }
-    _guidePucks.set(target, { rail, ro, io, measure });
+    _guidePucks.set(target, { rail, ro, measure, unwatch: () => { if (io) io.disconnect(); } });
   }
 
   function detachGuidePuck(target) {
     const state = _guidePucks.get(target);
     if (!state) return;
     state.ro.disconnect();
-    if (state.io) state.io.disconnect();
+    state.unwatch();
     const screen = state.rail.parentElement;
     state.rail.remove();
     if (screen && !screen.querySelector('.guide-rail')) {

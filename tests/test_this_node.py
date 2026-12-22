@@ -1119,7 +1119,7 @@ def test_the_block_shown_retires_the_listening_accounts_for_good(accounts):
     assert accounts.listenbrainz.held() is False and accounts.tasks() == []
 
 
-def test_either_listening_account_ends_the_trail_and_its_end_never_lights_it(accounts):
+def test_either_listening_account_ends_the_trail_and_its_end_never_lights_it(accounts, monkeypatch):
     """An owner who connected before the trail existed was never shown it:
     his disconnection, made at the block itself, is no reason to lead him
     there; nor is a Last.fm session that ended, whose row says so."""
@@ -1133,8 +1133,11 @@ def test_either_listening_account_ends_the_trail_and_its_end_never_lights_it(acc
     assert accounts.tasks() == ["listening_accounts"] and _seen(accounts) is None
     accounts.listenbrainz.connect("a-token", "Listener", False)
     assert accounts.tasks() == [] and _seen(accounts) is None
+    # retired before the account goes: no reading between the two finds neither
+    order, forget = [], accounts.listenbrainz.disconnect
+    monkeypatch.setattr(accounts.listenbrainz, "disconnect", lambda: (order.append(_seen(accounts)), forget()))
     profile._disconnect_listenbrainz()
-    assert accounts.listenbrainz.held() is False
+    assert order == [True] and accounts.listenbrainz.held() is False
     assert accounts.tasks() == [] and _seen(accounts) is True
 
 
