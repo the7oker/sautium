@@ -21,11 +21,16 @@ TITLE_CAP = 100  # YouTube's hard limit on a video title
 
 # Letters no decomposition folds, as catalogs without them write the name
 _PLAIN_LETTERS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "ı": "i"})
-_NUMERALS = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9",
-             "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "parts": "part"}
+_ROMAN = {f"{'x' * tens}{ones}": str(10 * tens + n) for tens in range(4)
+          for n, ones in enumerate(("", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"))}
+# One word for the ways catalogs write it ("Symphonie Nr. 5 c-Moll"); a letter
+# alone is no numeral here
+_ONE_WORD = {**{r: n for r, n in _ROMAN.items() if len(r) > 1},
+             "parts": "part", "nr": "no", "moll": "minor", "dur": "major"}
 # Alone, a letter is a numeral only after the word that numbers it, or before
 # the stop of a movement's number: "Part I", "I. Allegro" — not "I Am"
 _NUMBERED_RE = re.compile(r"\b((?:parts?|section|movement|mvt|vol|volume)\b\.?\s*)([ivx])\b|\b([ivx])(?=\.\s)")
+_HALF_RE = re.compile(r"(ii|iii|vii|viii)([a-d])")          # "Section IIIA"
 _PT_RE = re.compile(r"\bpts?\.?\s*(?=\d|[ivx]+\b)")
 # A bracket inside a word is the word's own: "Wind(terlude)"
 _BRACKETS_RE = re.compile(r"(?<!\S)(?:\((?:[^()]|\([^()]*\))*\)|\[[^\[\]]*\]|\{[^{}]*\}|【[^【】]*】)")
@@ -64,12 +69,12 @@ EVENING = frozenset(("live", "concert", "unplugged", "acoustic", "session", A_NI
 _TELLING = frozenset("""
     one two three four five six seven eight nine ten eleven twelve
     first second third fourth fifth sixth seventh eighth ninth tenth
-    major minor dur moll sharp flat""".split())
+    major minor sharp flat""".split())
 # How alike two spellings of one word, and of one title, are ("Lacker Boo" /
 # "Laker Boo", "Cler Achel" / "Cher Achel")
 _SAME_WORD, _SAME_TITLE = 0.7, 0.85
-# From how many words a title is a work's, told in many ways, and how many of
-# them two tellings share
+# From how many words a title is a work's, told in many ways, and how much of
+# the shorter telling the longer one holds
 _LONG_TITLE, _SHARED = 5, 0.7
 
 # How a title names the work, best first; 0 = it names another
@@ -89,7 +94,8 @@ def words(s: str) -> tuple:
     text = _NUMBERED_RE.sub(lambda m: (m.group(1) or "") + {"i": "1", "v": "5", "x": "10"}[m.group(2) or m.group(3)],
                             _PT_RE.sub("part ", folded(s)))
     found = (norm_key(w) for w in re.findall(r"[\w'’]+", text))
-    return tuple(_NUMERALS.get(w, w) for w in found if w)
+    return tuple(_ROMAN[half.group(1)] + half.group(2) if (half := _HALF_RE.fullmatch(w)) else _ONE_WORD.get(w, w)
+                 for w in found if w)
 
 
 def key(s: str) -> str:
@@ -134,6 +140,7 @@ def _scripts(letters: str) -> frozenset:
 class _Bracket(NamedTuple):
     before: frozenset       # the words the title has said when it opens
     words: tuple
+    place: frozenset        # the uploader's own words and the years included
     odd: tuple              # of these, what a catalog does not spend on the release recording itself
     takes: frozenset
 
@@ -168,7 +175,8 @@ def _read(title: str, ours: frozenset) -> _Title:
                 break
             if w not in _SAFE_WORDS and not w.isdigit():
                 odd.append(w)
-        b = _Bracket(frozenset(words(text[:m.start()])), words(inner), tuple(odd), frozenset(takes(inner)))
+        b = _Bracket(frozenset(words(text[:m.start()])), words(inner), frozenset(words(m.group(0))), tuple(odd),
+                     frozenset(takes(inner)))
         brackets.append(b)
         listed += [(words(spent(text[at:m.start()])), None), (b.words, b)]
         at = m.end()
@@ -176,21 +184,51 @@ def _read(title: str, ours: frozenset) -> _Title:
     return _Title(text, key(title), words(title), tuple(listed), tuple(brackets), takes(text))
 
 
+def _numbered(ws: tuple) -> dict:
+    """What a title numbers: {the word before: its numbers}, "" for a number
+    that stands by itself — "Suite no. 1, BWV 1007: I." is {suite: 1, bwv:
+    1007, "": 1}."""
+    out: dict = {}
+    for i, w in enumerate(ws):
+        if w[0].isdigit():
+            named = [x for x in ws[max(0, i - 2):i] if not x[0].isdigit() and x not in _SMALL_WORDS]
+            before = ws[i - 1] if i else ""
+            what = "" if not named or before[0].isdigit() or before in _SMALL_WORDS else \
+                named[0] if before == "no" else before
+            out.setdefault(what, set()).add(w)
+    return out
+
+
+def _tonality(ws: tuple) -> Optional[tuple]:
+    """("c", "sharp", "minor"), or None where a title states no key."""
+    for i, w in enumerate(ws):
+        if w in ("major", "minor"):
+            return tuple(x for x in ws[max(0, i - 2):i + 1] if len(x) == 1 or x in _TELLING)
+    return None
+
+
 def _alike(a: tuple, b: tuple) -> bool:
     """Whether two titles are one, told differently: near spellings of each
-    other word for word, or a work's long title with the same numbers. Never
-    where they differ in a word that tells two pieces of one work apart."""
+    other word for word, or two tellings of a work's long title. Never where
+    they differ in what tells two pieces of one work apart."""
     left, right = Counter(a) - Counter(b), Counter(b) - Counter(a)
-    if any(w.isdigit() or w in _TELLING or len(w) == 1 and w not in _SMALL_WORDS for w in (*left, *right)):
-        return False
-    ours, theirs = ([w for w in ws if w in only and w not in _SMALL_WORDS] for ws, only in ((a, left), (b, right)))
-    if (len(ours) == len(theirs) and SequenceMatcher(None, "".join(a), "".join(b)).ratio() >= _SAME_TITLE
-            and all(SequenceMatcher(None, x, y).ratio() >= _SAME_WORD for x, y in zip(ours, theirs))):
-        return True
-    # "Suite for Solo Cello no. 1 in G major" is "Cello Suite No. 1 in G Major"
+    if not any(w.isdigit() or w in _TELLING or len(w) == 1 and w not in _SMALL_WORDS for w in (*left, *right)):
+        ours, theirs = ([w for w in ws if w in only and w not in _SMALL_WORDS]
+                        for ws, only in ((a, left), (b, right)))
+        if (len(ours) == len(theirs) and SequenceMatcher(None, "".join(a), "".join(b)).ratio() >= _SAME_TITLE
+                and all(SequenceMatcher(None, x, y).ratio() >= _SAME_WORD for x, y in zip(ours, theirs))):
+            return True
+    # "Suite no. 1, S. 1007: I. Prélude" is "Cello Suite No. 1 in G Major, BWV
+    # 1007: I. Prélude": what each numbers agrees, and so does the key where
+    # both state one
     mine, other = set(a) - _SMALL_WORDS, set(b) - _SMALL_WORDS
-    return (min(len(mine), len(other)) >= _LONG_TITLE and any(w.isdigit() for w in mine)
-            and len(mine & other) >= _SHARED * len(mine | other))
+    if min(len(mine), len(other)) < _LONG_TITLE or len(mine & other) < _SHARED * min(len(mine), len(other)):
+        return False
+    said, told = _numbered(a), _numbered(b)
+    shared = said.keys() & told.keys()
+    keys = {k for k in (_tonality(a), _tonality(b)) if k}
+    return (bool(shared) and all(said[w] <= told[w] or told[w] <= said[w] for w in shared) and len(keys) < 2
+            and not ((left.keys() & _TELLING) - {"major", "minor"} and (right.keys() & _TELLING) - {"major", "minor"}))
 
 
 @dataclass(frozen=True, eq=False)
@@ -204,7 +242,7 @@ class Asked:
     context: frozenset              # ... beside the title's own
     own_takes: Counter              # what its title and its artist's name say of a take,
     album_takes: frozenset          # and what its album is
-    album_words: frozenset
+    album_words: frozenset          # its title's, "'72" as "1972" too
     siblings: frozenset             # the other titles of its album, as keys
 
     @classmethod
@@ -216,11 +254,12 @@ class Asked:
         def spelt(*of) -> frozenset:
             return frozenset(w for s in of for w in words(s))
         ws = words(query.title)
+        of_album = frozenset(words(_TAKE_RE.sub(" ", folded(query.album)))) - _SMALL_WORDS
+        of_album |= {century + w for w in of_album if len(w) == 2 and w.isdigit() for century in ("19", "20")}
         return cls(query, ws, "".join(ws), tuple(dict.fromkeys(g for g in map(key, names) if g)),
                    spelt(query.title, query.album, *names), spelt(query.album, *names), own,
                    frozenset(takes(folded(query.album)) if album_takes is None else album_takes),
-                   frozenset(words(_TAKE_RE.sub(" ", folded(query.album)))) - _SMALL_WORDS,
-                   siblings - {"".join(ws)})
+                   of_album, siblings - {"".join(ws)})
 
     @property
     def evening(self) -> bool:
@@ -260,14 +299,14 @@ class Asked:
             if not b.takes:
                 return "unexplained"
             place = [w for w in odd if w not in _SMALL_WORDS and not takes(w)]
-            if place and self.album_words.isdisjoint(b.words):
+            if place and self.album_words.isdisjoint(b.place):
                 verdict = "elsewhere"
         return verdict
 
-    def names(self, title: str, own: bool, off: Optional[float], asked_for: bool = True) -> int:
+    def names(self, title: str, channel: str, own: bool, off: Optional[float], asked_for: bool = True) -> int:
         """How a video's title names this track (ALONE … MUTE), or 0 for
-        another piece. `own` = its channel names the artist, so the title need
-        not; `off` = how far its length is (base.length_offset); `asked_for` =
+        another piece. `channel` = its channel's name, which a label puts in its
+        titles; `own` = that names the artist, so the title need not; `off` = how far its length is (base.length_offset); `asked_for` =
         the video answered this track's own search."""
         t = self.read(title)
         if not self.key:                    # "…": nothing to read, so the same signs
@@ -297,7 +336,8 @@ class Asked:
             # another piece: the length must then be close
             told = self._unnamed(tuple(w for ws, b in t.listed if b is None for w in ws))
             more = _without(told, self.key) if run(told, self.key) else ()
-            if not any(w.isalpha() and w not in self.context and w not in _SMALL_WORDS for w in more):
+            said_of_us = self.context | _SMALL_WORDS | _SAFE_WORDS | frozenset(words(channel))
+            if not any(w.isalpha() and w not in said_of_us for w in more):
                 return ALONE
             return AMONG if near and "".join(work) not in self.siblings else 0
         if "".join(work) in self.siblings:

@@ -152,9 +152,10 @@ class YouTubeProvider(StreamProvider):
     # a generic title ("Sleep") can produce; two on the same tracklist is a
     # rip. Raising it costs whole 2-track albums, lowering it buys guesses.
     ALBUM_CONSENSUS = 2
-    # How near, in seconds, a listing that does not say so must be to be a
-    # concert's: the studio's version of the same song is as near by chance
-    SAME_EVENING_S = 3.0
+    # How near, in seconds, a listing must be that could as well be another
+    # performance: one of a concert's songs that does not say so, a performed
+    # work's on the page of its composer
+    SAME_PERFORMANCE_S = 3.0
 
     def fetch(self, query: TrackQuery) -> FetchedAudio:
         return self._download(self._resolve(query).source_id)
@@ -184,13 +185,15 @@ class YouTubeProvider(StreamProvider):
         YouTube returns an album's uploads to whichever of its tracks is asked.
 
         Lazy on purpose, in rounds, each only for what the one before left
-        without a source: the wanted rows' own searches; the artist's first
-        alternate name; the other rows of their albums, so that a lone click
-        still reaches the consensus tier; and once more with the album's name,
-        for a title that names nothing on its own ("Peace", "Section I")."""
+        without a source, or with one in doubt: the wanted rows' own searches;
+        the artist's first alternate name; the other rows of their albums, so
+        that a lone click still reaches the consensus tier; and once more with
+        the album's name, for a title that names nothing on its own ("Peace",
+        "Section I")."""
         found: dict = {}                # index -> {video id: candidate} its searches returned
         silent: dict = {}               # index -> the ProviderUnavailable a search of its raised
         results: dict = dict.fromkeys(wanted)
+        in_doubt: set = set()           # rows whose pick waits for the album's other rows
         rows: dict = {}                 # album -> its rows; a row with no album is an album of its own
 
         def shelf(i: int):
@@ -220,17 +223,18 @@ class YouTubeProvider(StreamProvider):
                     picked = self._pick(asked[i], cands, trusted)
                 except Refused:
                     continue
-                # Rows still to be asked may say whether this album is a
-                # concert; a pick that a listing of the other kind runs close
-                # waits for them
-                if all(j in found or j in silent for j in rows[on]) or not self._torn(asked[i], cands, picked):
+                # Rows still to be asked may hold a nearer listing, or say
+                # whether this album is a concert: a pick in doubt waits
+                if all(j in found or j in silent for j in rows[on]) or not self._in_doubt(asked[i], cands, picked):
                     results[i] = picked
+                else:
+                    in_doubt.add(i)
             return [i for i in left if results[i] is None]
 
         ask({i: self._search(queries[i]) for i in results})
         left = settle()
         # A search that gets no answer now would get none under another name
-        alternates = {i: self._alternate(queries[i]) for i in left if i not in silent}
+        alternates = {i: self._alternate(queries[i]) for i in left if i not in silent and i not in in_doubt}
         alternates = {i: search for i, search in alternates.items() if search}
         if alternates:
             ask(alternates)
@@ -283,7 +287,7 @@ class YouTubeProvider(StreamProvider):
         """One album read whole, off its rows and every candidate their
         searches found: the rows as listings are read against them, and the
         channels that carry it — `{channel key: the share of the rows it
-        carries}`.
+        carries at their length}`.
 
         A band outside the distributor layer has no channel to gate on: no
         "- Topic" Art Tracks, no VEVO, no channel of its own, so every copy of
@@ -301,12 +305,14 @@ class YouTubeProvider(StreamProvider):
         titles = frozenset(vt.key(q.title) for q in queries)
         takes = self._borne_out([vt.Asked.of(q, siblings=titles) for q in queries], cands)
         asked = [vt.Asked.of(q, takes, titles) for q in queries]
-        votes: dict = {}
+        votes: dict = {}                            # channel -> {row: how far its listing's length is}
         for n, a in enumerate(asked):
             for c in cands:
                 if self._stands(a, c, own=False)[0] and not self._of_another(a, c["channel"]):
-                    votes.setdefault(norm_key(c["channel"]), set()).add(n)
-        return asked, {ch: len(ns) / len(queries) for ch, ns in votes.items() if len(ns) >= self.ALBUM_CONSENSUS}
+                    rows = votes.setdefault(norm_key(c["channel"]), {})
+                    rows[n] = min(rows.get(n, 1.0), length_offset(a.query, c["duration"]) or 0.0)
+        return asked, {ch: sum(off <= 0.3 for off in rows.values()) / len(queries)
+                       for ch, rows in votes.items() if len(rows) >= self.ALBUM_CONSENSUS}
 
     def _borne_out(self, asked: list, cands: list) -> frozenset:
         """The words for another take that are the album's own: those of its
@@ -320,7 +326,7 @@ class YouTubeProvider(StreamProvider):
             nearest: dict = {}                      # take ("" = none) -> the offset of its closest listing
             for c in cands:
                 off = length_offset(a.query, c["duration"])
-                if off is None or off > 1 or not self._named(a, c) or a.names(c["title"], True, off) < vt.AMONG:
+                if off is None or off > 1 or not self._named(a, c) or a.names(c["title"], c["channel"], True, off) < vt.AMONG:
                     continue
                 own = {t for t, n in a.read(c["title"]).takes.items() if n > a.own_takes[t]}
                 for take in own or {""}:
@@ -378,8 +384,7 @@ class YouTubeProvider(StreamProvider):
         name = vt.key(c["channel"])
         return name in asked.gates or re.sub(r"(topic|vevo|official|channel|music|tv)+$", "", name) in asked.gates
 
-    @staticmethod
-    def _stands(asked: vt.Asked, c: dict, own: bool) -> tuple:
+    def _stands(self, asked: vt.Asked, c: dict, own: bool) -> tuple:
         """(how its title names the track, its place in line): whether a
         candidate is the track's recording as far as its listing says — it
         names the work and no other take of it, at a length the catalog
@@ -390,33 +395,40 @@ class YouTubeProvider(StreamProvider):
         if not (own or c["duration"]) or not fits_length(asked.query, c["duration"]):
             return 0, 0
         off = length_offset(asked.query, c["duration"])
-        how = asked.names(c["title"], own, off, not c.get("neighbour"))
+        how = asked.names(c["title"], c["channel"], own, off, not c.get("neighbour"))
         if not how or asked.foreign_takes(c["title"]):
             return 0, 0
         claim = asked.bracket(c["title"])
         if claim == "unexplained" or claim and not asked.evening:
             return 0, 0
         if not asked.evening:
-            return how, 0
+            # A composer's page holds every ensemble's reading of the work
+            by_another = asked.query.performers and not any(
+                norm_key(p) in norm_key(c["channel"]) for p in asked.query.performers)
+            return (0, 0) if by_another and not self._to_the_second(asked, c) else (how, 0)
         line = 1 if claim else 2 if vt.EVENING.isdisjoint(asked.read(c["title"]).takes) else 0
-        if line and not (c["duration"] and any(abs(c["duration"] - w) <= YouTubeProvider.SAME_EVENING_S
-                                               for w in attested_lengths(asked.query))):
-            return 0, 0
-        return how, line
+        return (0, 0) if line and not self._to_the_second(asked, c) else (how, line)
 
-    def _torn(self, asked: vt.Asked, cands: list, picked: ResolvedSource) -> bool:
-        """Whether a listing of the other kind — a concert's against a
-        studio's — is as close to the track as the picked one."""
+    def _to_the_second(self, asked: vt.Asked, c: dict) -> bool:
+        return bool(c["duration"]) and any(abs(c["duration"] - w) <= self.SAME_PERFORMANCE_S
+                                           for w in attested_lengths(asked.query))
+
+    def _in_doubt(self, asked: vt.Asked, cands: list, picked: ResolvedSource) -> bool:
+        """Whether the album's other rows may yet better a pick: its length is
+        only roughly ours, the album's title says it is a concert and the
+        listing does not, or a listing of the other kind — a concert's against
+        a studio's — is as close."""
         def evening(c: dict) -> bool:
             return not vt.EVENING.isdisjoint(asked.read(c["title"]).takes)
         off = length_offset(asked.query, picked.duration)
         if off is None:
             return False
         kind = next(evening(c) for c in cands if c["id"] == picked.source_id)
-        return any(evening(c) != kind and self._named(asked, c)
-                   and (other := length_offset(asked.query, c["duration"])) is not None
-                   and other <= min(1.0, off + 0.15) and asked.names(c["title"], True, other) >= vt.AMONG
-                   and asked.foreign_takes(c["title"]) <= vt.EVENING for c in cands)
+        return (off > 0.3 or not kind and not vt.EVENING.isdisjoint(vt.takes(vt.folded(asked.query.album)))
+                or any(evening(c) != kind and self._named(asked, c)
+                       and (other := length_offset(asked.query, c["duration"])) is not None
+                       and other <= off + 0.15 and asked.names(c["title"], c["channel"], True, other) >= vt.AMONG
+                       and asked.foreign_takes(c["title"]) <= vt.EVENING for c in cands))
 
     def _pick(self, asked: vt.Asked, cands: list, trusted: dict) -> ResolvedSource:
         """Choose the source among one track's candidates. `trusted` = channels

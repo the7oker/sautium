@@ -87,6 +87,9 @@ def test_a_recorded_album_resolves_to_its_own_recordings(album):
      "(Unaccompanied) Cello Suite No. 1 in G Major, BWV 1007: I. Prélude"),
     ("Piano Sonata no. 14 in C-sharp minor, op. 27 no. 2: I. Adagio sostenuto",
      "Sonata No. 14 \"Moonlight\" in C-Sharp Minor, Op. 27 No. 2: I. Adagio sostenuto"),
+    ("Suite no. 1, S. 1007: I. Prélude", "Unaccompanied Cello Suite No. 1 in G Major, BWV 1007: I. Prélude"),
+    ("Suite no. 2, S. 1008: V. Menuett", "Cello Suite No. 2 in D Minor, BWV 1008: V. Menuets I & II"),
+    ("Goldberg Variations, BWV 988: V. Variation 4", "Bach's Goldberg Variations BWV 988: Variation No 4"),
     # a year beside a number is no day
     ("7 Seconds", "Band - 7 Seconds 1994"),
     ("Symphony no. 5", "Symphony No. 5 Remastered 2009"),
@@ -118,6 +121,10 @@ def test_a_title_stands_for_the_track(title, listing):
     ("Journey Into Sound, Part A", "Journey Into Sound, Part B"),
     ("Prelude in C major", "Prelude in C minor"),
     ("Suite no. 2: I. Allegro", "Suite no. 2: V. Allegro"),
+    ("Suite no. 1, S. 1007: I. Prélude", "Cello Suite No. 1 in G Major, BWV 1007: II. Allemande"),
+    ("Goldberg Variations, BWV 988: II. Variation 1", "Goldberg Variations, BWV 988: Variation 2 a 1 Clav."),
+    ("Goldberg Variations, BWV 988: XXVII. Variation 26", "Goldberg Variations, BWV 988: Variation No. 27"),
+    ("Music for 18 Musicians: Section VI", "Band: Music for 18 Musicians: Section IIIA"),
     # letters no decomposition folds are Latin all the same; two numbers are two titles
     ("Hoppípolla", "Sæglópur"),
     ("Obok", "Miłość"),
@@ -243,6 +250,10 @@ def test_a_performed_work_takes_its_performers_channel_alone():
     queries = [_q(f"Section {n}", 200 + n, artist="Composer", performers=("The Ensemble",)) for n in (1, 2)]
     searches = {f"Composer Section {n}": listed(n) for n in (1, 2)}
     assert _resolve(searches, *queries)[0] == ["own1", "own2"]
+    # his composer's page holds every ensemble's reading: to the second, or not at all
+    page = {f"Composer Section {n}": [(f"page{n}", f"Section {n}", 200 + n + off, "Composer - Topic")]
+            for n, off in ((1, 1), (2, 6))} | {"Composer Album Section 2": []}
+    assert _resolve(page, *queries)[0] == ["page1", None]
     only_others = {s: c[:1] for s, c in searches.items()} | {f"Composer Album Section {n}": [] for n in (1, 2)}
     assert _resolve(only_others, *queries)[0] == [None, None]
 
@@ -262,6 +273,8 @@ def _concert(album, listed, titles=("One", "Two", "Three", "Four"), wanted=None)
     ("At the Hall", lambda n, t: [("live", f"{t} (Live at the Hall)", 3), ("plain", t, 6)], "live"),
     # ... by a day each
     ("Europe '72", lambda n, t: [("live", f"{t} (Live at the Lyceum, London, May {20 + n}, 1972)", 1)], "live"),
+    # ... each from another city of the tour, which the year alone ties to the album
+    ("Europe '72", lambda n, t: [("live", f"{t} (Live in City {'ABCD'[n]}, 1972) [2001 Remaster]", 4)], "live"),
     # a concert by its title, its studio versions no nearer than a song's always are
     ("Live in Tokyo", lambda n, t: [("live", f"{t} (Live in Tokyo)", 0), ("plain", t, 6)], "live"),
     # the word in a studio album's title is only a word of its title
