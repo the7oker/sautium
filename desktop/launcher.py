@@ -1082,7 +1082,7 @@ class LauncherApp(ctk.CTk):
                 runtime = vc_runtime.launcher_runtime()
                 if runtime is not None:
                     try:
-                        vc_runtime.place(runtime, vc_runtime.INTERPRETER, progress)
+                        vc_runtime.place(runtime, vc_runtime.LAUNCHER, progress)
                     except (vc_runtime.Unavailable, OSError) as e:
                         logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
                 from desktop.p2p.p2p_manager import P2PManager

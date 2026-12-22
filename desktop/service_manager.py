@@ -275,7 +275,8 @@ class ServiceManager:
     def _ensure_backend_python(self, progress_cb: Optional[Callable] = None) -> bool:
         """Ensure embedded Python 3.12 is available (Windows only), with the
         Microsoft C++ runtime its packages import beside it (vc_runtime:
-        python.org's zip carries vcruntime140 alone). Without the runtime
+        python.org's zip carries the vcruntime140 pair alone, older than the
+        packages' toolsets). Without the runtime
         the backend still starts, said in the log: what imports it (the
         model stack's check, Japanese romanisation) fails on its own path,
         and the next start places it."""

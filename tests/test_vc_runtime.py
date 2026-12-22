@@ -98,9 +98,8 @@ def test_a_folder_gets_its_names_once_and_the_package_is_fetched_once(root, tmp_
     vc_runtime.place(python, vc_runtime.INTERPRETER, said.append)
     vc_runtime.place(bin_dir, vc_runtime.POSTGRESQL, said.append)
     assert said == [vc_runtime.DOWNLOADING] and fetched == [vc_runtime.ARTIFACT]
-    assert sorted(p.name for p in python.iterdir()) == ["msvcp140.dll", "msvcp140_atomic_wait.dll",
-                                                        "vcruntime140.dll"]
-    assert (python / "vcruntime140.dll").read_bytes() == b"MZ python.org's own"
+    # python.org's own is older than the wheels' toolsets: the whole set is the package's
+    assert {p.name: p.read_bytes() for p in python.iterdir()} == fakes.dlls()
 
 
 def test_a_copy_of_another_pin_is_replaced_and_one_of_the_pin_is_left_as_it_is(root, tmp_path, monkeypatch,
@@ -174,31 +173,71 @@ def test_a_dll_a_running_program_holds_is_kept_until_a_later_start(root, tmp_pat
         vc_runtime.place(bin_dir, vc_runtime.POSTGRESQL)
 
 
-def test_the_backends_python_gets_what_its_packages_import_and_starts_without_it(root, tmp_path, monkeypatch,
-                                                                                caplog):
-    """python.org's zip carries vcruntime140 alone; torch, mojimoji and the
-    rest import msvcp140. Without it the backend still starts, said in the
-    log: what imports it fails on its own path, and the next start places
-    it."""
+@pytest.fixture
+def backend_python(root, monkeypatch):
+    """python312 as python.org's zip and pip leave it, on Windows, and the
+    manager that starts the backend on it; a download of Python fails."""
     from desktop import python_env
     from desktop.service_manager import ServiceManager
     python = root / "python312"
-    python.mkdir()
-    (python / "vcruntime140.dll").write_bytes(b"MZ python.org's own")
+    (python / "Lib" / "site-packages" / "pip").mkdir(parents=True)
+    (python / "python.exe").write_bytes(b"MZ python")
+    for name in ("vcruntime140.dll", "vcruntime140_1.dll"):
+        (python / name).write_bytes(b"MZ python.org's own")
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(python_env, "is_python_ready", lambda: True)
-    manager = ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
+    monkeypatch.setattr(python_env, "fetch", lambda *a, **k: pytest.fail("Python fetched again"))
+    return types.SimpleNamespace(folder=python, manager=ServiceManager(
+        {"ports": {"web": 18999, "postgres": 15999}}))
 
+
+def _dlls_in(folder: Path) -> dict:
+    return {p.name: p.read_bytes() for p in folder.glob("*.dll")}
+
+
+def test_the_backends_python_gets_the_whole_runtime_and_starts_without_it(backend_python, tmp_path, monkeypatch,
+                                                                          caplog):
+    """python.org's zip carries the vcruntime140 pair alone, older than the
+    wheels' toolsets; torch, mojimoji and the rest import msvcp140. Without
+    the package the backend still starts on what is there, said in the log:
+    what imports the rest fails on its own path, and the next start places
+    it."""
+    theirs = _dlls_in(backend_python.folder)
     fakes.unreachable(monkeypatch, tmp_path)
-    assert manager._ensure_backend_python() is True
+    assert backend_python.manager._ensure_backend_python() is True
     assert "The backend's C++ runtime is not in" in caplog.text
-    assert sorted(p.name for p in python.iterdir()) == ["vcruntime140.dll"]
+    assert _dlls_in(backend_python.folder) == theirs
 
     fakes.pin(monkeypatch, tmp_path)
-    assert manager._ensure_backend_python() is True
-    assert sorted(p.name for p in python.iterdir()) == ["msvcp140.dll", "msvcp140_atomic_wait.dll",
-                                                        "vcruntime140.dll"]
-    assert (python / "vcruntime140.dll").read_bytes() == b"MZ python.org's own"
+    assert backend_python.manager._ensure_backend_python() is True
+    assert _dlls_in(backend_python.folder) == fakes.dlls()
+
+
+def test_an_installed_node_gets_the_pair_at_its_next_start_and_keeps_it(backend_python, root, tmp_path,
+                                                                        monkeypatch, fetched):
+    """A node of 0.3.16 or 0.3.17: the package unpacked beside the tree, the
+    two msvcp DLLs in place, python.org's pair still there. The update's
+    first start places the pair with no download, and nothing that asks
+    whether the interpreter is whole puts the old one back."""
+    fakes.pin(monkeypatch, tmp_path)
+    vc_runtime.place(backend_python.folder, vc_runtime.LAUNCHER)        # what those releases placed
+    assert (backend_python.folder / "vcruntime140.dll").read_bytes() == b"MZ python.org's own"
+    assert fetched == [vc_runtime.ARTIFACT]
+    for _ in range(2):
+        assert backend_python.manager._ensure_backend_python() is True
+        assert _dlls_in(backend_python.folder) == fakes.dlls()
+    assert fetched == [vc_runtime.ARTIFACT]
+
+
+def test_the_launchers_runtime_keeps_the_dlls_it_runs_on():
+    """The launcher is the one that places them, on that very DLL: a rename
+    aside leaves a moment with none, and nothing repairs a launcher that
+    cannot start."""
+    import ast
+    assert not [name for name in vc_runtime.LAUNCHER if name.startswith("vcruntime")]
+    source = (Path(__file__).parent.parent / "desktop" / "launcher.py").read_text(encoding="utf-8")
+    placed = [ast.unparse(node.args[1]) for node in ast.walk(ast.parse(source))
+              if isinstance(node, ast.Call) and ast.unparse(node.func) == "vc_runtime.place"]
+    assert placed == ["vc_runtime.LAUNCHER"]
 
 
 def test_the_launchers_runtime_is_its_own_interpreters_folder_only_where_the_installer_stamped_it(

@@ -1610,7 +1610,10 @@ The short version of the hard-learned lessons:
   start (a tree in place that cannot have them runs on the machine's own
   while its server loads that, said; otherwise the start stops with the
   download's line), beside `python312/` and the installer's runtime
-  (without them the backend and the DHT start, said in the log). The
+  (without them the backend and the DHT start, said in the log). Over
+  python.org's own vcruntime140 pair too since 2026-12-22 (14.42, where the
+  wheels are linked by up to 14.52); the launcher keeps the pair it runs on
+  (`vc_runtime`'s own words). The
   lists of DLLs are one reading of the import tables: a moved pin or lock
   is read again (`docs/RELEASING.md` § The package locks).
   The launcher sets `SEM_FAILCRITICALERRORS` before its first child
