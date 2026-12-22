@@ -2665,8 +2665,11 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "data": {"state": verdict.state, "detail": verdict.detail,
                                "path": verdict.path}})
     from streaming import service as streaming_service
-    # A provider paused by its own refusal is silent for that: one condition, told with its end
-    paused = {n["data"]["source"] for n in items if n["key"].startswith("cooldown.") and n["domain"] == "streaming"}
+    # A provider paused by its own refusal is silent for that: one condition,
+    # told with its end, under the provider's name as its silence is
+    paused = {n["data"]["source"]: n["data"] for n in items if n["domain"] == "streaming"}
+    for source, data in paused.items():
+        data["name"] = streaming_service.provider_name(source)
     for pid, health in sorted(streaming_service.provider_health.items()):
         if pid in paused:
             continue

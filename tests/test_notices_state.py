@@ -521,6 +521,7 @@ def test_a_provider_paused_by_its_refusal_is_one_notice(cur, monkeypatch):
     provider that answers nothing meanwhile are one condition, told by the one
     that knows its end."""
     from streaming import service
+    monkeypatch.setattr(service, "provider_name", {"youtube": "YouTube", "wikimedia": "Wikimedia"}.get)
     monkeypatch.setattr(service, "provider_health", {
         pid: {"silent_since": ONSET, "reason": "x"} for pid in ("youtube", "wikimedia")})
 
@@ -533,6 +534,8 @@ def test_a_provider_paused_by_its_refusal_is_one_notice(cur, monkeypatch):
     try:
         assert told() == {"cooldown.youtube": "streaming", "cooldown.wikimedia": "enrichment",
                           "streaming.silent.wikimedia": "streaming"}
+        # the provider's row on the streaming's screen is named by it (app-shell.js)
+        assert [n["data"]["name"] for n in settings_router._notice_items() if n["key"] == "cooldown.youtube"] == ["YouTube"]
     finally:
         cur.execute("DELETE FROM external_api_cooldown")
 
