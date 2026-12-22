@@ -188,9 +188,10 @@ class ProviderManifest:
     cooldown_source: Optional[str] = None
     # The revision of the rule the provider picks an item by, for one that
     # picks it out of a search (contract 5): kept beside the item's id on what
-    # is analysed from it, so a later rule knows what an earlier one chose. A
-    # whole number the provider raises with every change of what it accepts;
-    # None = it has none to say.
+    # is analysed from it, so a later rule knows what an earlier one chose, and
+    # what it chose is not analysed where its audio is another title's held here
+    # (provenance.create_stream_source). A whole number the provider raises with
+    # every change of what it accepts; None = it has none to say.
     matcher_rev: Optional[int] = None
 
 

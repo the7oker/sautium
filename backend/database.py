@@ -23,8 +23,13 @@ def make_engine(dsn: str, **kwargs) -> Engine:
     pg_dump take as it is. The driver is named because the default moved
     under us: SQLAlchemy 2.1 maps a bare postgresql:// to psycopg 3, which no
     node installs (requirements carry psycopg2, and every raw connection here
-    is psycopg2), so a fresh install died importing it (2026-10-05)."""
-    return create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"), **kwargs)
+    is psycopg2), so a fresh install died importing it (2026-10-05).
+
+    An error never prints a statement's parameters: it lands in the log, the
+    log in a support bundle, and what is stored stays on this node (the video a
+    track was heard from, WRONG-REC-1)."""
+    return create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
+                         hide_parameters=True, **kwargs)
 
 
 engine = make_engine(

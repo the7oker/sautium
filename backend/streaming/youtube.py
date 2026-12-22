@@ -86,7 +86,8 @@ def _progress_of(line: str):
 
 
 # The revision of what this matcher takes (ProviderManifest.matcher_rev): this
-# module's and video_title's rules of which listing is the recording. RAISED
+# module's and video_title's rules of which listing is the recording, and what
+# they read of .base (the lengths' tolerance, fits_length, norm_key). RAISED
 # with every change of what they accept or refuse — an analysis keeps the video
 # it was made from beside the revision that chose it, and only a raised number
 # tells the videos an earlier rule took from this one's. 1: SEED-COVER-2
@@ -571,7 +572,7 @@ class YouTubeProvider(StreamProvider):
                 api_cooldown.clear(source)
         return out
 
-    def _download_run(self, args: list, video_id: str):
+    def _download_run(self, args: list):
         """Run the download: its progress lines reported to the fetch's
         context, the child killed on its cancel (FetchCancelled) or past the
         timeout. Returns None when it exited cleanly, else what it wrote on
@@ -601,15 +602,18 @@ class YouTubeProvider(StreamProvider):
             except subprocess.TimeoutExpired as e:
                 proc.kill()
                 proc.wait()
-                raise ProviderError(f"youtube download timeout: {video_id}") from e
+                raise ProviderError("youtube download timeout") from e
         finally:
             unhook()
             for t in readers:
                 t.join()
         if ctx.cancelled.is_set():
-            raise FetchCancelled(f"youtube download of {video_id} cancelled")
+            raise FetchCancelled("youtube download cancelled")
         return None if code == 0 else "".join(errors)
 
+    # No line and no error here names the video, yt-dlp's own words included: a
+    # log goes into a support bundle, and which upload a track was heard from
+    # stays on this node (analysis_sources.provider_ref).
     def _download(self, video_id: str) -> FetchedAudio:
         # Download bestaudio -> ffmpeg -> FLAC (HQPlayer can't decode AAC). Temp
         # dir is a transient buffer, deleted at once — no persisted rip.
@@ -631,10 +635,10 @@ class YouTubeProvider(StreamProvider):
                     "-o", os.path.join(tmp, "t.%(ext)s")]
             if self._ffmpeg_location:
                 args += ["--ffmpeg-location", self._ffmpeg_location]
-            err = self._download_run(args, video_id)
+            err = self._download_run(args)
             if err is not None:
                 lines = [ln for ln in err.splitlines() if ln.strip()]
-                detail = lines[-1][-300:] if lines else ""
+                detail = lines[-1].replace(video_id, "the video")[-300:] if lines else ""
                 if "No supported JavaScript runtime" in err:
                     detail += " (yt-dlp found no JS runtime — install deno)"
                 if _STALE_BUILD_RE.search(err):
@@ -644,12 +648,12 @@ class YouTubeProvider(StreamProvider):
                     # failed — and the refresh is rate-limited upstream.
                     from . import service
                     service.request_ytdlp_refresh()
-                raise ProviderError(f"youtube download failed for {video_id}: {detail}")
+                raise ProviderError(f"youtube download failed: {detail}")
             flacs = glob.glob(os.path.join(tmp, "*.flac"))
             if not flacs:
-                raise ProviderError(f"youtube: no audio for {video_id}")
+                raise ProviderError("youtube: the download holds no audio")
             with open(flacs[0], "rb") as f:
                 data = f.read()
-        logger.info("youtube fetch ok: %s (%d KiB FLAC)", video_id, len(data) // 1024)
+        logger.info("youtube fetch ok: %d KiB FLAC", len(data) // 1024)
         # FLAC container, but a lossy source — lossless=False for provenance.
         return FetchedAudio(data=data, mime="audio/flac", lossless=False)

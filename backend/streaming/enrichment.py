@@ -27,9 +27,9 @@ isn't length-verified, so the audio may be the wrong recording and its features
 would poison similarity search. The test is base.same_recording — the one the
 host's resolve() already applied to the provider's listing, now applied to the
 audio that actually arrived. A length does not tell two songs of one length
-apart, so the audio's print is held to the artist's other titles held here too
-(provenance.create_stream_source): one that is another title's is not analysed,
-and is remembered by the item the provider served.
+apart, so where a search chose the stream its print is held to the artist's
+other titles held here too (provenance.create_stream_source): one that is another
+title's is not analysed, and is remembered by the item the provider served.
 
 Full-track methodology, same as owned scans (balanced-grid segments, whole-track
 amplitude block), so vectors land in the same embedding space.

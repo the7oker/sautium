@@ -279,3 +279,22 @@ def test_a_spooled_stream_is_never_a_way_in_of_playback():
     for served in (transcode._CACHE_DIR.resolve(), (BACKEND / "static").resolve()):
         assert served not in spool.parents and spool != served
     assert spool.parent == transcode._CACHE_DIR.resolve().parent       # beside it
+
+
+def test_a_landed_stream_is_handed_over_with_its_item_and_its_matcher(monkeypatch):
+    """The proxy's hook is where a stream's origin is said or lost: the item
+    off the bytes, the revision off the manifest of the provider that served."""
+    from streaming import service
+    from streaming.base import FetchedAudio, ProviderManifest, TrackQuery
+    seen = []
+    monkeypatch.setattr(service, "_lyrics_enricher", None)
+    monkeypatch.setattr(service, "_enricher", types.SimpleNamespace(
+        submit=lambda *a, **kw: seen.append((a, kw))))
+    query = TrackQuery(artist="A", title="T", album="LP", duration=181.0, track_id="t")
+    manifest = ProviderManifest(id="searches", name="S", kind="direct_url", lossless=False, matcher_rev=7)
+    service._on_track_ready(types.SimpleNamespace(
+        query=query, provider=types.SimpleNamespace(manifest=manifest),
+        audio=FetchedAudio(data=b"x", mime="audio/flac", lossless=False, source_id="an-item")))
+    [(args, named)] = seen
+    assert args == ("t", b"x", (181.0,), False, "searches")
+    assert named == {"mime": "audio/flac", "source_ref": "an-item", "matcher_rev": 7}

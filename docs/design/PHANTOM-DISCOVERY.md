@@ -394,6 +394,9 @@ before 2026-12-22 more did. Since 2026-12-23 (WRONG-REC-1) the audio itself is
 asked, before anything is computed from it (`provenance.create_stream_source`).
 A stream is refused when all of this holds:
 
+- a search chose it: its provider states a matcher's revision. An item of a
+  catalogue is that catalogue's word for the title, and one recording goes by
+  several names (a translation, the venue in place of "live");
 - its print and that of a source held under another track of the same primary
   artist are one material (`desktop/p2p/material.py`), and that source was made
   here: a peer's word of what a title sounds like stops nothing;
@@ -411,8 +414,10 @@ same video is not decoded for that track again; a refusal goes with the source
 it was found to be. It writes nothing of the listener's: the play counts as any
 play does. The wrong title that came first is not found this way, nor a stream
 whose true title is not held here. On a copy of the master of 2026-11-30 the
-rule meets 16 of 3 969 analysed streams, and in 6 of them the other title was
-here first: those it would have stopped.
+rule meets 12 of the 806 streams from YouTube, and in 4 of them the other title
+was here first: those it would have stopped (read by titles and lengths, none
+listened to). Asked of the catalogue providers' streams too, it would have
+stopped two more, both right.
 
 A stream's source row names its item and the matcher's revision
 (`analysis_sources.provider_ref`, `matcher_rev`; provider contract 5:

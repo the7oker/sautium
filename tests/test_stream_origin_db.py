@@ -15,6 +15,7 @@ import gzip
 import io
 import json
 import logging
+import subprocess
 import sys
 import tarfile
 import uuid
@@ -28,6 +29,7 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 psycopg2 = pytest.importorskip("psycopg2")
+import sqlalchemy.exc  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
@@ -107,15 +109,28 @@ def _source(cur, track, fp=FP, duration=236, provider="lossy-test", imported=Fal
     return cur.fetchone()[0]
 
 
+def _record(cur, table, track, source) -> None:
+    """A record of `table`'s kind made from `source`."""
+    if table == "embeddings":
+        cur.execute("INSERT INTO embeddings (track_id, model_id, vector, analysis_source_id) "
+                    "VALUES (%s, %s, %s::vector, %s)",
+                    (track, MODEL, "[" + ",".join(["0.1"] * 512) + "]", source))
+    elif table == "audio_features":
+        cur.execute("INSERT INTO audio_features (track_id, analysis_source_id) VALUES (%s, %s)", (track, source))
+    else:
+        cur.execute("INSERT INTO track_instruments (track_id, instruments, analysis_version, analysis_source_id) "
+                    "VALUES (%s, '{}', 1, %s)", (track, source))
+
+
 @pytest.fixture
 def stream(session, monkeypatch):
     """A stream of `track` registered as the enricher does, its print and its
     length the call's: the row's id, or None."""
-    def register(track, lengths, fp=NEAR, duration=236, ref=ITEM):
+    def register(track, lengths, fp=NEAR, duration=236, ref=ITEM, rev=REV):
         monkeypatch.setattr(provenance, "chromaprint_stream", lambda path: fp)
         monkeypatch.setattr(provenance, "_probe_audio", lambda path: (44100, None, duration))
         sid = provenance.create_stream_source(session, track, "/spool/stream.audio", "lossy-test", False,
-                                              KINDS, lengths, ref, REV)
+                                              KINDS, lengths, ref, rev)
         session.commit()
         return sid
     return register
@@ -187,6 +202,17 @@ def test_a_stream_is_analysed_where_a_sign_is_missing(cur, session, stream, why,
     assert not _refused(session, track)
 
 
+def test_a_catalogues_own_item_is_never_held_to_the_other_titles(cur, session, stream):
+    """A provider that states no matcher picked nothing by a search: its item is
+    the title's, though the owner's file calls the recording otherwise."""
+    artist = _artist(cur)
+    _source(cur, _track(cur, artist, "Evening Bells"), provider=None)
+    track = _track(cur, artist, "Abendglocken", 241.0)
+    sid = stream(track, (241.0,), rev=None)
+    cur.execute("SELECT id, provider_ref, matcher_rev FROM analysis_sources WHERE track_id = %s", (track,))
+    assert cur.fetchall() == [(sid, ITEM, None)] and not _refused(session, track)
+
+
 def test_the_nearest_of_the_tracks_lengths_is_the_one_it_is_held_to(cur, stream):
     artist = _artist(cur)
     _source(cur, _track(cur, artist, "Taller", 236.0))
@@ -229,8 +255,12 @@ def test_a_refusal_goes_with_the_source_it_was_found_to_be_or_with_the_other_tra
     identity._update_track_uuid(session, track, renamed)                     # the refusal follows its track
     session.commit()
     assert _refused(session, renamed)
-    cur.execute("INSERT INTO embeddings (track_id, model_id, vector, analysis_source_id) "
-                "VALUES (%s, %s, %s::vector, %s)", (other, MODEL, "[" + ",".join(["0.1"] * 512) + "]", held))
+    survivor = _track(cur, artist, "Paper Streets!", 241.0)                  # a merge takes it along
+    identity._update_track_uuid(session, renamed, survivor)
+    session.commit()
+    assert _refused(session, survivor)
+    renamed = survivor
+    _record(cur, "embeddings", other, held)
     identity._update_track_uuid(session, other, renamed)                     # the canon makes them one track
     session.commit()
     cur.execute("SELECT count(*) FROM analysis_sources WHERE track_id = %s", (renamed,))
@@ -243,9 +273,31 @@ def test_a_refusal_goes_with_the_source_it_was_found_to_be_or_with_the_other_tra
 def test_a_stream_registered_again_keeps_the_item_its_records_were_made_from(cur, stream):
     track = _track(cur, _artist(cur), "Low Fires", 236.0)
     sid = stream(track, (236.0,))
+    _record(cur, "embeddings", track, sid)
     assert stream(track, (236.0,), ref="another-upload-of-the-same-audio") == sid
     cur.execute("SELECT provider_ref, matcher_rev FROM analysis_sources")
     assert cur.fetchall() == [(ITEM, REV)]
+
+
+def test_a_row_no_record_was_made_from_takes_the_item_it_is_served_as(cur, stream):
+    """A stream from before the columns, or one whose analysis failed: its row
+    waits with nothing linked to it, and names the item its records will be
+    made from, another provider's of the same print among them."""
+    cur.execute("INSERT INTO stream_providers (id, name, lossless) VALUES ('before-test', 'Before', false)")
+    track = _track(cur, _artist(cur), "Low Fires", 236.0)
+    old = _source(cur, track, NEAR, provider="before-test")
+    named = "SELECT provider_id, provider_ref, matcher_rev FROM analysis_sources WHERE track_id = %s"
+    assert stream(track, (236.0,)) == old
+    cur.execute(named, (track,))
+    assert cur.fetchall() == [("lossy-test", ITEM, REV)]
+    for table in ("embeddings", "audio_features", "track_instruments"):
+        cur.execute("UPDATE analysis_sources SET provider_ref = NULL, matcher_rev = NULL WHERE id = %s", (old,))
+        for made in ("embeddings", "audio_features", "track_instruments"):
+            cur.execute(f"DELETE FROM {made} WHERE track_id = %s", (track,))
+        _record(cur, table, track, old)
+        assert stream(track, (236.0,)) == old
+        cur.execute(named, (track,))
+        assert cur.fetchall() == [("lossy-test", None, None)], table
 
 
 @pytest.mark.parametrize("imported", [True, False])
@@ -311,7 +363,7 @@ def _names_no_origin(text: str) -> bool:
     return not any(word in text for word in (ITEM, str(REV), "provider_ref", "matcher_rev", "lossy-test"))
 
 
-def test_no_wire_carries_where_a_record_came_from(conn, cur):
+def test_no_wire_carries_where_a_record_came_from(conn, cur, monkeypatch):
     """Every answer a peer can read of the track: the pulls (the walk's and
     the carry's push), the inventory, the holdings and the carry's offer."""
     _, track = _streamed(cur)
@@ -323,7 +375,10 @@ def test_no_wire_carries_where_a_record_came_from(conn, cur):
     assert [row["track_uuid"] for row in offered] == [track]
     inventory = sync_queries.get_inventory(conn, [track])
     assert inventory["embeddings"]
-    assert _names_no_origin(json.dumps([pulled, inventory, [dict(r) for r in offered]], default=str))
+    monkeypatch.setattr(sync_queries, "_holdings", dict.fromkeys(sync_queries._holdings) | {"checked_at": 0.0})
+    holdings = sync_queries.get_holdings(conn)
+    assert holdings["tracks"]
+    assert _names_no_origin(json.dumps([pulled, inventory, holdings, [dict(r) for r in offered]], default=str))
 
 
 def test_no_share_file_carries_it(conn, cur, tmp_path):
@@ -345,12 +400,51 @@ def test_no_seed_carries_it(conn, cur):
     assert _names_no_origin(json.dumps(bundle))
 
 
-def test_no_support_bundle_carries_it(conn, cur, session, stream, scratch_dsn, tmp_path, caplog):
+def _heard(proxy, provider, title):
+    from streaming.base import TrackQuery
+    token = proxy.mint(TrackQuery(artist="Band", title=title, album="LP", duration=236.0, track_id=title),
+                       [(provider, ITEM)])
+    return proxy.wait_ready(token, timeout=10)
+
+
+def test_no_support_bundle_carries_it(conn, cur, session, stream, scratch_dsn, tmp_path, caplog, monkeypatch):
     """Every scope, the person's consent to all of them given, and the log at
-    its fullest: what the check says of a stream names titles, never the item."""
+    its fullest: the demo channel's downloads, one that came and each way one
+    fails, the check's own line, which names titles, and an error of the
+    statement that writes the item."""
     from desktop import diag_bundle
     from desktop.p2p import diag_protocol
+    from streaming.proxy import MediaProxy
+    from streaming.youtube import YouTubeProvider
     _streamed(cur)
+    youtube = YouTubeProvider()
+    proxy = MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"test-key")
+
+    def ytdlp(code):
+        """yt-dlp stood in for by a script that has its arguments, the video's
+        address first, and the file it is to write in `out`."""
+        code = "import sys, time; out = sys.argv[sys.argv.index('-o') + 1].replace('%(ext)s', 'flac'); " + code
+        return lambda args: subprocess.Popen([sys.executable, "-c", code, *args], stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE, encoding="utf-8")
+
+    with caplog.at_level(logging.DEBUG):
+        for title, timeout, code in (
+                ("came", 30, "open(out, 'wb').write(b'flac')"), ("silent", 30, "pass"),
+                ("refused", 30, "sys.exit('ERROR: [youtube] ' + sys.argv[1][-14:] + ': Video unavailable')"),
+                ("late", 0.2, "time.sleep(30)")):
+            youtube._timeout = timeout
+            monkeypatch.setattr(youtube, "_spawn", ytdlp(code))
+            audio = _heard(proxy, youtube, title).audio
+            assert (audio and audio.source_id) == (ITEM if title == "came" else None), title
+        try:
+            session.execute(provenance._REFUSE_SQL,
+                            {"tid": str(uuid.uuid4()), "pid": "lossy-test", "ref": ITEM, "sid": -1})
+        except sqlalchemy.exc.IntegrityError:
+            logging.getLogger("streaming").exception("preview enrichment failed")
+        session.rollback()
+    for said in ("youtube fetch ok", "holds no audio", "[youtube] the video: Video unavailable",
+                 "download timeout", "INSERT INTO stream_refusals"):
+        assert said in caplog.text, said
     artist = _artist(cur, "The Harbour Trio")
     _source(cur, _track(cur, artist, "Harbour Nine ii", 236.0))
     with caplog.at_level(logging.DEBUG):
@@ -368,4 +462,7 @@ def test_no_support_bundle_carries_it(conn, cur, session, stream, scratch_dsn, t
     # `playback` is the backend process's own memory: none runs here
     assert set(json.loads(members["manifest.json"])["errors"]) <= {"playback"}
     for name, text in members.items():
-        assert ITEM not in text and str(REV) not in text and "provider_ref" not in text, name
+        assert ITEM not in text, name
+        assert str(REV) not in text, name
+        # the log quotes the failed statement, its columns' names and no value
+        assert "provider_ref" not in text or name == "logs/backend.log", name

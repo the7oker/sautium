@@ -36,10 +36,10 @@ returned file is re-linked to its analysis by the rule rather than by the
 equal digest.
 
 The same rule across tracks tells a stream that is another song (since
-2026-12-23, WRONG-REC-1): a print that is another title's by the same artist,
-where that title fits its own length better, is not registered under this one
-(_anothers_audio), and the item the provider served is remembered for the track
-(stream_refusals). A stream's row names that item and the revision of the
+2026-12-23, WRONG-REC-1), for a provider that picks its item by a search: a
+print that is another title's by the same artist, where that title fits its own
+length better, is not registered under this one (_anothers_audio), and the item
+the provider served is remembered for the track (stream_refusals). A stream's row names that item and the revision of the
 matcher that chose it (provider_ref, matcher_rev), so a later matcher can judge
 it: this node's own knowledge, which no wire, file or report carries.
 """
@@ -296,6 +296,13 @@ _INSERT_SQL = sa_text("""
 
 _FILE_SQL = sa_text("UPDATE analysis_sources SET media_file_id = :mfid WHERE id = :sid")
 
+_ITEM_SQL = sa_text("""
+    UPDATE analysis_sources s SET provider_id = :pid, provider_ref = :ref, matcher_rev = :rev
+     WHERE s.id = :sid
+       AND NOT EXISTS (SELECT 1 FROM embeddings r WHERE r.analysis_source_id = s.id)
+       AND NOT EXISTS (SELECT 1 FROM audio_features r WHERE r.analysis_source_id = s.id)
+       AND NOT EXISTS (SELECT 1 FROM track_instruments r WHERE r.analysis_source_id = s.id)""")
+
 
 def _held_root(db: Session, root: Optional[int]) -> Optional[int]:
     """The root a new row is born under, held while the row is inserted: a
@@ -333,8 +340,10 @@ def _register(db: Session, track_id, fp: str, *, provider_id, media_file_id,
     passes then replace their own kind at their saves by the rank
     (outranked), and until they do the group's ranks keep them pending
     (file_in_group_sql) and their skip off (held_in_group). An equal copy
-    registered again only takes the row's file: the item its records were made
-    from is the one the row was born with."""
+    registered again only takes the row's file, and a stream's the item it was
+    served as while no record is made from the row (an analysis that failed, a
+    row from before items were kept): the item a row names is the one its
+    first records were made from."""
     tid, mine = str(track_id), copy_rank(provider_id, is_lossless, bit_depth)
     for _attempt in range(2):
         rows = db.execute(_TRACK_ROWS_SQL, {"tid": tid}).fetchall()
@@ -343,6 +352,9 @@ def _register(db: Session, track_id, fp: str, *, provider_id, media_file_id,
         if own is not None:
             if media_file_id is not None and own.media_file_id != media_file_id:
                 db.execute(_FILE_SQL, {"mfid": media_file_id, "sid": own.id})
+            if provider_id is not None:
+                db.execute(_ITEM_SQL, {"pid": provider_id, "ref": provider_ref,
+                                       "rev": matcher_rev, "sid": own.id})
             return own.id
         group = material.root_among(
             fp, duration, [(r.id, r.material_of, r.chromaprint, r.duration_seconds) for r in rows])
@@ -922,7 +934,10 @@ def _anothers_audio(db: Session, track_id: str, fp: str, duration: Optional[int]
     another title's by the same artist (_ANOTHERS_SQL's row), or None. Both
     signs are asked for: the print says the two are one audio, never whose, and
     the lengths say whose. A title that can be read as the other (a part left
-    out, another script) is no other title."""
+    out, another script) is no other title. Asked only of a stream a search
+    chose (create_stream_source): a catalogue's own item is that catalogue's
+    word for the title, and one recording goes by several (a translation, a
+    venue in place of "live")."""
     from streaming.video_title import one_title
     if duration is None or not lengths:
         return None
@@ -970,14 +985,15 @@ def create_stream_source(db: Session, track_id, audio_path,
     track_instruments) is already held here at a higher rank (the node's
     own file, or a lossless stream over a lossy one) — under the stream's
     address or a similar one of its material group — so the stream has
-    nothing to add and the caller skips the analysis — or when its audio is
-    another title's by the same artist held here, which fits its own length
-    better than this one fits `lengths`, the catalogue's of this track
+    nothing to add and the caller skips the analysis — or when a search chose it
+    and its audio is another title's by the same artist held here, which fits its
+    own length better than this one fits `lengths`, the catalogue's of this track
     (_anothers_audio): then the item is remembered as refused, in the caller's
     transaction. provider_id is the serving provider's manifest id — registered
     in stream_providers at start, which is what the row's FK holds it to;
     `provider_ref` the provider's own id of the item it served and `matcher_rev`
-    the revision that chose it, kept on the row, on this node alone."""
+    the revision of the search that chose it (None: no search did, or none is
+    said), kept on the row, on this node alone."""
     path = str(audio_path)
     fp = chromaprint_stream(path)
     if fp is None:
@@ -989,7 +1005,8 @@ def create_stream_source(db: Session, track_id, audio_path,
                        track_id, provider_id, e)
         return None
 
-    another = _anothers_audio(db, str(track_id), fp, duration, lengths)
+    another = (_anothers_audio(db, str(track_id), fp, duration, lengths)
+               if matcher_rev is not None else None)
     if another is not None:
         logger.info("stream of “%s” by %s not analysed: its audio is that of “%s”, held here "
                     "(%d s; the catalogue lists %s)", another.mine, another.artist, another.title,
