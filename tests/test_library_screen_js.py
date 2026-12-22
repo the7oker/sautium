@@ -1,6 +1,7 @@
 """backend/static/app-shell.js's Library screen under Node: when a wake of
 the Library stream asks for the screen to be drawn again. A scan the screen
-did not start — the folder's choice, the folder watcher — must show, and an
+did not start — the folder's choice, the folder watcher — must show, an
+Analyse the node will not have after all must go (B-556), and an
 empty library's first scan must end in the library, not in "Run first scan"
 (PI-NODE-2B item 8, U1). The line under the analysis rows promises an
 analysis on this machine only on a node that makes one (B-488).
@@ -27,8 +28,11 @@ def _function(head: str) -> str:
     return SOURCE[start:SOURCE.index("\n  }\n", start) + len("\n  }")]
 
 
+ANALYSES = re.search(r"\n(  const _libraryAnalyses = .*?;)\n", SOURCE).group(1)
+
 DRIVER = r"""
 'use strict';
+%(analyses)s
 %(drawn)s
 %(stale)s
 const SCAN = '[data-cancel-scan]', ENRICH = '[data-cancel-enrich]', EMPTY = '.empty-library';
@@ -41,14 +45,14 @@ const drawn = (shown, was) => ({ querySelector: sel =>
 const cases = %(cases)s;
 console.log(JSON.stringify(cases.map(c => {
   const now = lib(c.tracks, c.analysis !== false, c.now || {});
-  const was = c.was === undefined ? now : lib(c.was, true, {});
+  const was = c.was === undefined ? now : lib(c.was, c.wasAnalysis !== false, c.wasMore || {});
   return _libraryStructureStale(drawn(c.shown.map(s => ({ SCAN, ENRICH, EMPTY })[s]), was), now, !!c.scan, !!c.enrich);
 })));
 """
 
 
 def _run(cases):
-    script = DRIVER % {"drawn": _function("_libraryDrawn(lib)"),
+    script = DRIVER % {"analyses": ANALYSES, "drawn": _function("_libraryDrawn(lib)"),
                        "stale": _function("_libraryStructureStale(root, lib, scanRunning, enrichRunning)"),
                        "cases": json.dumps(cases)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
@@ -105,6 +109,33 @@ def test_a_redraw_follows_structure_and_never_the_numbers():
         {"shown": [], "tracks": 93, "was": 93},
         {"shown": ["SCAN"], "tracks": 2093, "scan": True, "now": {"away": {"albums": 1, "copies": 1}}, "was": 93},
     ]) == [True, True, True, False, False, False, False, False]
+
+
+def test_an_analyse_that_waits_for_the_models_is_drawn_again_only_where_they_do_not_come():
+    """B-556: while the model stack is on its way in the block is drawn as the
+    node will have it, its button pending. The landing moves nothing (the look
+    turns ordinary where it stands); an install that failed draws the node it
+    then is, and Try again the first again."""
+    coming, none = {"models_coming": True}, {"models_coming": False}
+    at_rest = {"shown": [], "tracks": 93, "was": 93}
+    assert _run([
+        {**at_rest, "analysis": False, "now": coming, "wasAnalysis": False, "wasMore": coming},
+        {**at_rest, "analysis": True, "now": none, "wasAnalysis": False, "wasMore": coming},
+        {**at_rest, "analysis": False, "now": none, "wasAnalysis": False, "wasMore": coming},
+        {**at_rest, "analysis": False, "now": coming, "wasAnalysis": False, "wasMore": none},
+    ]) == [False, False, True, True]
+
+
+def test_the_analyse_button_and_the_switches_have_their_places_while_the_models_come():
+    """The button carries the one mark the look is painted by, and the page
+    paints it after the draw; the instruments' switch and "Re-analyze synced
+    audio" need no model to be set, so they are ordinary."""
+    block = SOURCE[SOURCE.index("\n  async function renderLibrary(root) {"):]
+    block = block[:block.index("\n  }\n")]
+    button = re.search(r'<button class="btn btn-secondary" data-action="enrich"[^>]*>', block).group(0)
+    assert "data-needs-models" in button
+    assert "const analysisAvailable = _libraryAnalyses(lib);" in block
+    assert "paintNeedsModels();" in block[block.index("paintLibraryFolders(lib);"):]
 
 
 NUMBERS = r"""
@@ -638,7 +669,8 @@ def test_the_again_line_promises_an_analysis_here_only_on_a_node_that_makes_one(
 def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
     """The screen drawn and the line written again at a wake both name what
     the node is, from the answer they were given."""
-    assert re.search(r"const localAnalysis\s*=\s*!!lib\.local_analysis;", SOURCE)
-    calls = sorted(re.sub(r"\s+", " ", call) for call in re.findall(r"_analyseAgainLine\(([^)]*)\)", SOURCE))
-    assert calls == ["lib.analyse_again, !!lib.local_analysis", "lib.analyse_again, localAnalysis",
-                     "n, localAnalysis"]
+    kind = "!!(lib.local_analysis || lib.models_coming)"        # it analyses, or will once its models are in
+    assert re.search(r"const localAnalysis\s*=\s*" + re.escape(kind) + ";", SOURCE)
+    assert f"_analyseAgainLine(lib.analyse_again, {kind})" in SOURCE
+    assert "_analyseAgainLine(lib.analyse_again, localAnalysis)" in SOURCE
+    assert SOURCE.count("_analyseAgainLine(") == 3

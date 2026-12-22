@@ -205,21 +205,50 @@ def test_the_power_supply_row_says_the_reads_the_share_runs_by_and_never_that_th
     }
 
 
-def test_the_block_says_whether_the_node_holds_an_offline_database(db, monkeypatch):
-    """PI-NODE-2E §5: `dumps_held` — either dump family loaded or loading —
-    on the hardware answer the More list reads, and on the Offline databases
-    screen's own answer, one rule for both."""
+CARRIES, SMALL = 16 * 1024 ** 2, 4 * 1024 ** 2 - 200_000      # KiB: a 16 GB board, a 4 GB one
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """What the machine reads of itself, in a container: its memory and the
+    medium under Docker's data root."""
+    import claude_code_runner
+    from desktop import machine_tier
+    facts = {"kib": CARRIES, "medium": "nvme", "docker": True}
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: facts["kib"])
+    monkeypatch.setattr(machine_tier, "medium_of", lambda path, sysfs="/sys": facts["medium"])
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    return facts
+
+
+def test_the_offline_databases_follow_the_machine_and_never_its_models(db, monkeypatch, machine):
+    """The owner's of 2026-12-22 (B-556): a Nano was not offered them for fear
+    that such a machine cannot carry them — its memory, its memory card —, so
+    the rule reads the machine. A strong one is offered them with its models
+    off, absent or on their way in; a 4 GB board or a card is not, whatever
+    models it runs; one that holds a dump is, whatever it is. One rule for
+    the screen's answer, More's tile and the window This machine names."""
     settings_router = pytest.importorskip("routers.settings")
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("off"))
 
-    def held() -> tuple:
-        return (settings_router.get_hardware_profile()["dumps_held"],
-                settings_router.get_databases()["dumps_held"])
+    def offered(models: str = "off") -> bool:
+        monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(models))
+        hw, answer = settings_router.get_hardware_profile(), settings_router.get_databases()
+        assert ("dumps_window" in hw) is answer["offered"]
+        assert not {"dumps_held", "dumps_offered"} & set(hw)
+        return answer["offered"]
 
-    assert held() == (False, False)
+    assert [offered(m) for m in ("off", "absent", "on")] == [True] * 3
+    machine["kib"] = SMALL
+    assert [offered(m) for m in ("off", "absent", "on")] == [False] * 3
+    assert settings_router.get_databases()["obstacle"] == {"kind": "memory", "ram_gb": 3.8}
+    machine.update(kib=CARRIES, medium="sd_card")
+    assert [offered(m) for m in ("off", "absent", "on")] == [False] * 3
+    assert settings_router.get_databases()["obstacle"] == {"kind": "medium", "medium": "a microSD card"}
+    # the assistant's status says it beside the disk's budget
+    assert settings_router.mb_status()["disk"]["obstacle"] == {"kind": "medium", "medium": "a microSD card"}
     # a load on its way is held: its screen shows the progress
     monkeypatch.setitem(settings_router.lb_job.state, "running", True)
-    assert held() == (True, True)
+    assert offered() is True
     monkeypatch.setitem(settings_router.lb_job.state, "running", False)
     db.execute("INSERT INTO mb_artist (id, gid, name, sort_name) "
                "VALUES (1, gen_random_uuid(), 'Sade', 'Sade')")
@@ -227,14 +256,78 @@ def test_the_block_says_whether_the_node_holds_an_offline_database(db, monkeypat
     try:
         # rows a slice brought are no dump: every node that asks for slices holds some (the box's
         # evening, 2026-11-26: a Nano node's More kept the row) — the full load's marker is the dump
-        assert held() == (False, False)
+        assert offered() is False
         db.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"20261122\"')")
-        assert held() == (True, True)
+        assert offered() is True
     finally:
         db.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
         db.execute("DELETE FROM mb_artist")
         db.execute("ANALYZE mb_artist")
-    assert held() == (False, False)
+    assert offered() is False
+
+
+def test_a_fact_the_machine_cannot_read_is_no_obstacle(machine, monkeypatch):
+    """A launcher's medium, a Docker Desktop's virtual disk, a memory no
+    reading gives: nothing stands against the databases by them."""
+    import dump_common
+    import claude_code_runner
+    for facts in ({"medium": "unknown"}, {"medium": "usb_disk"}, {"medium": "emmc"}, {"medium": "hard_disk"},
+                  {"kib": None}):
+        machine.update(kib=CARRIES, medium="nvme")
+        machine.update(facts)
+        assert dump_common.obstacle() is None, facts
+    machine.update(kib=CARRIES, medium="sd_card")
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)     # /etc/hostname is Docker's mount in a container alone
+    assert dump_common.obstacle() is None
+
+
+def test_a_container_reads_the_medium_under_dockers_data_from_the_kernels_tree(tmp_path, monkeypatch):
+    """medium_of: the device a file lies on, up to its disk — a partition's,
+    or the one under a mapped device —, and that disk's own words, as the
+    console setup reads them of lsblk."""
+    from desktop import machine_tier
+    sysfs = tmp_path / "sys"
+
+    def disk(where: str, name: str, partition: str = "", removable="0", rotational="0", kind=None) -> Path:
+        node = sysfs / "devices" / where / "block" / name
+        (node / "queue").mkdir(parents=True)
+        (node / "removable").write_text(removable + "\n")
+        (node / "queue" / "rotational").write_text(rotational + "\n")
+        (sysfs / "block").mkdir(exist_ok=True)
+        (sysfs / "block" / name).symlink_to(node)
+        if kind:
+            (node / "device").mkdir()
+            (node / "device" / "type").write_text(kind + "\n")
+        if not partition:
+            return node
+        (node / partition).mkdir()
+        (node / partition / "partition").write_text("2\n")
+        return node / partition
+
+    nodes = {
+        "sd_card": disk("platform/soc/mmc0/mmc0:0001", "mmcblk0", "mmcblk0p2", kind="SD"),
+        "emmc": disk("platform/soc/mmc1/mmc1:0001", "mmcblk1", "mmcblk1p2", kind="MMC"),
+        "usb_stick": disk("platform/xhci/usb1/1-1/host0", "sda", "sda1", removable="1"),
+        "usb_disk": disk("platform/xhci/usb2/2-1/host1", "sdb", "sdb1", rotational="1"),
+        "nvme": disk("pci0000:00/0000:01:00.0/nvme/nvme0", "nvme0n1", "nvme0n1p2"),
+        "ssd": disk("pci0000:00/0000:00:17.0/ata1/host2", "sdc", "sdc2"),
+        "unknown": disk("LNXSYSTM:00/MSFT1000:00/host3", "sdd", rotational="1"),       # a VM's virtual disk
+    }
+    mapped = sysfs / "devices" / "virtual" / "block" / "dm-0"
+    (mapped / "queue").mkdir(parents=True)
+    (mapped / "slaves").mkdir()
+    (mapped / "slaves" / "mmcblk0p2").symlink_to(nodes["sd_card"])
+    at = sysfs / "dev" / "block" / "179:2"
+    at.parent.mkdir(parents=True)
+    monkeypatch.setattr(machine_tier.os, "stat", lambda path, _real=os.stat, **k: (
+        type("Stat", (), {"st_dev": os.makedev(179, 2)}) if path == "/etc/hostname" else _real(path, **k)))
+    for medium, node in [*nodes.items(), ("sd_card", mapped)]:
+        at.unlink(missing_ok=True)
+        at.symlink_to(node)
+        assert machine_tier.medium_of("/etc/hostname", str(sysfs)) == medium, node
+    at.unlink()                                     # an overlay's or a btrfs volume's: no block device named
+    assert machine_tier.medium_of("/etc/hostname", str(sysfs)) == "unknown"
+    assert machine_tier.medium_of(str(tmp_path / "none"), str(sysfs)) == "unknown"
 
 
 # -- the restart ---------------------------------------------------------------------------------
@@ -663,22 +756,23 @@ CASES = {
 }
 
 
-FULL_NODE = ("Offline databases (the MusicBrainz catalogue, 7.5 GB) are offered on a full node: "
-             "turning the AI models on makes this one.")
-
-
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_blocks_rows_say_each_state_in_its_words():
-    fns = "\n".join([_block("const DUMPS_ON_A_FULL_NODE = ", ";\n"), "let _hardware = null;",
+    fns = "\n".join([_block("const hwInstalling = ", ";\n"),
                      *(_block(head) for head in (
-                         "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
-                         "function hwModelsRow(hw) {", "function siteLink(where) {",
+                         "function hwProfileName(hw) {",
+                         "function hwModelsStageLine(stage) {", "function hwModelsRow(hw) {", "function siteLink(where) {",
                          "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
                          "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {",
                          "function noticeState(name) {")),
                      _until("NOTICE_COPY['update.running'] = ", "/* ---------- end of the update under way")])
     profiles = [{"nano": True, "profile": "lite"}, {"nano": False, "profile": "lite"},
-                {"nano": False, "profile": "full"}]
+                {"nano": False, "profile": "full"},
+                # a launcher's models on their way in, then ready for the next start alone
+                {"nano": True, "profile": "lite", "models_coming": True, "restart_required": False,
+                 "models_stage": {"phase": "unpacking", "tier": "full"}},
+                {"nano": True, "profile": "lite", "models_coming": True, "restart_required": True,
+                 "models_stage": {"phase": "done", "attached": False, "tier": "full"}}]
     models = {
         "on": {"models": "on", "models_switch": True, "restart_required": False},
         "off": {"models": "off", "models_switch": False, "restart_required": False},
@@ -693,20 +787,20 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                                                  "place": {"kind": "by_hand", "folder": None}},
         "absent where the agent answered": {"models": "absent", "restartable": True,
                                             "place": {"kind": "agent", "folder": "/home/u/sautium"}},
-        # PI-NODE-2E §5: a Nano node holding no offline database is told where they are offered
-        "off on a Nano node": {"models": "off", "models_switch": False, "restart_required": False,
-                               "nano": True, "dumps_held": False},
-        "absent on a Nano node": {"models": "absent", "restartable": True, "birth_preset": "nano",
-                                  "nano": True, "dumps_held": False},
-        "a Nano node holding one": {"models": "off", "models_switch": False, "restart_required": False,
-                                    "nano": True, "dumps_held": True},
+        # the models' row speaks of the models alone, a Nano node's too (B-556)
+        "off on a Nano node": {"models": "off", "models_switch": False, "restart_required": False, "nano": True},
+        # B-556: a launcher's first moments, before the stage's first word
+        "on their way, nothing said yet": {"models": "absent", "restartable": False, "models_coming": True,
+                                           "restart_required": False,
+                                           "models_stage": {"phase": "idle", "download_bytes": None, "tier": None}},
     }
     driver = DRIVER % {"fns": fns, "profiles": json.dumps(profiles), "models": json.dumps(models),
                        "cases": json.dumps(CASES), "console": console_command_js()}
     proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert out["names"] == ["Nano", "Lite", "Curator"]
+    assert out["names"] == ["Nano", "Lite", "Curator",
+                            "Nano — until the AI models are installed (then Curator)", "Nano"]
     assert out["models"] == {
         "on": "AI models On Turn off",
         "off": "AI models Off on this machine Turn on",
@@ -728,14 +822,8 @@ def test_the_blocks_rows_say_each_state_in_its_words():
         "absent where the agent answered": ("AI models Off — this install was set up without the models. "
                                             "On the machine, run: cd /home/u/sautium &amp;&amp; ./sautium setup "
                                             "--preset full"),
-        "off on a Nano node": f"AI models Off on this machine Turn on {FULL_NODE}",
-        "absent on a Nano node": (
-            "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "
-            "from other Sautium nodes, and nothing is missing from your library. To analyse music on this "
-            "machine instead, run on it: ./sautium setup --preset full in the folder Sautium was installed in "
-            "(it downloads about 10 GB, and needs "
-            f"25 GB of free disk and 8 GB of memory to work well). {FULL_NODE}"),
-        "a Nano node holding one": "AI models Off on this machine Turn on",
+        "off on a Nano node": "AI models Off on this machine Turn on",
+        "on their way, nothing said yet": "AI models Installing",
     }
     said = {name: case["text"] for name, case in out["software"].items()}
     head = "Sautium 0.3.0"
@@ -795,11 +883,13 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     assert 'title="4f2a91c0e7b3"' in out["software"]["never checked"]["raw"]
 
 
-# -- Nano's More (PI-NODE-2E §5) ------------------------------------------------------------------
+# -- a small machine's More (PI-NODE-2E §5; the machine's since B-556) ----------------------------
 
-NANO = {"nano": True, "dumps_held": False}
-NANO_HOLDING = {"nano": True, "dumps_held": True}
-FULL = {"nano": False, "dumps_held": False}
+MEMORY = {"kind": "memory", "ram_gb": 3.8}
+CARD = {"kind": "medium", "medium": "a microSD card"}
+SMALL_ONE = {"offered": False, "obstacle": MEMORY}
+HOLDING = {"offered": True, "obstacle": MEMORY}
+STRONG = {"offered": True, "obstacle": None}
 
 
 def _method(head: str) -> str:
@@ -809,12 +899,13 @@ def _method(head: str) -> str:
 
 MORE_DRIVER = r"""
 'use strict';
-let _hardware = null, _hardwareAsk = null;
+let _databases = null, _databasesAsk = null;
+const claimFresh = () => () => true;
 %(fns)s
 const answers = %(answers)s;
 let asked = 0;
 const fetch = url => {
-  if (url !== '/api/settings/hardware') throw new Error(url);
+  if (url !== '/api/settings/databases') throw new Error(url);
   const a = answers[asked++];
   return a === 'fail' ? Promise.reject(new Error('down'))
                       : Promise.resolve({ ok: true, json: () => Promise.resolve(a) });
@@ -824,7 +915,6 @@ console.warn = () => {};
 const row = { hidden: false };
 const drawer = { el: { querySelector: sel => {
     if (sel !== '[data-go="more/databases"]') throw new Error(sel); return row; } },
-  _paintTiles() {},
   %(method)s };
 (async () => {
   const seen = [];
@@ -842,13 +932,14 @@ const drawer = { el: { querySelector: sel => {
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them():
-    """A Nano node holding no dump has no "Offline databases" tile; one that
-    holds one, and every other node, has it. Read from the hardware answer:
-    once at the drawer's build, shared, and again at each open — drawn at
-    once from the answer the page holds, so the row does not blink."""
-    fns = "\n".join([_block("function nodeHardware(fresh = false) {"),
-                     _block("function dumpsOffered(hw = _hardware) {")])
-    answers = [NANO, NANO_HOLDING, FULL, "fail", NANO]
+    """A machine too small for them and holding none has no "Offline
+    databases" tile; one that holds one, and every other machine, has it. Read
+    from the databases' own answer: once at the drawer's build, shared, and
+    again at each open — drawn at once from the answer the page holds, so the
+    tile does not blink."""
+    fns = "\n".join([_block("async function _fetchDumps() {"), _block("function nodeDatabases(fresh = false) {"),
+                     _block("const dumpsOffered = ", ";\n")])
+    answers = [SMALL_ONE, HOLDING, STRONG, "fail", SMALL_ONE]
     out = subprocess.run([NODE, "-e", MORE_DRIVER % {
         "fns": fns, "answers": json.dumps(answers),
         "method": _method("async _syncDatabasesTile(fresh) {")}],
@@ -857,7 +948,7 @@ def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them()
     assert json.loads(out.stdout) == [
         [True, 1], [True, 1],
         [True, False, 2],        # it came to hold a dump
-        [False, False, 3],       # a full node
+        [False, False, 3],       # a strong machine
         [False, False, 4],       # the ask failed: the answer held stands
         [False, True, 5],
     ]
@@ -895,8 +986,8 @@ console.log(JSON.stringify(out));
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_pointers_to_offline_databases_name_the_network_alone_where_none_is_offered():
     """Discovery's MusicBrainz chip (its three states), the rate-limit line
-    and the AI canonization's need: on a Nano node holding no dump none of
-    them sends the person to a screen that offers nothing."""
+    and the AI canonization's need: on a machine too small for the databases
+    none of them sends the person to a screen that offers nothing."""
     fns = "\n".join(_block(head) for head in (
         "function mbScopeWords(state, offered) {", "function mbCooldownWords(seconds, offered) {",
         "function _renderAiCanon(ai, offered) {"))
@@ -916,11 +1007,32 @@ def test_the_pointers_to_offline_databases_name_the_network_alone_where_none_is_
     # each place asks the one rule, from the answer the page holds
     assert "mbScopeWords(chip.dataset.mbState, dumpsOffered())" in SOURCE
     assert "mbCooldownWords(data.cooldown, dumpsOffered())" in SOURCE
-    assert "_renderAiCanon(ai, dumpsOffered(hw))" in SOURCE
+    assert "_renderAiCanon(ai, offered)" in SOURCE and "const offered = dumpsOffered(await databases);" in SOURCE
     assert "if (!dumpsOffered(data)) {" in SOURCE
-    # the route says why; the way to a full node is said on Profile
-    nano_words = _block("const DUMPS_NOT_ON_NANO = ", "';\n")
-    assert "Profile" not in nano_words and "AI models" not in nano_words
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_screen_says_what_in_the_machine_stands_against_the_databases():
+    """Reached by its address: the machine's memory or its card, in the words
+    of what it is, never a word of Nano, of a profile or of the AI models."""
+    fns = _block("function dumpsObstacleWords(o) {")
+    out = subprocess.run([NODE, "-e", fns + "console.log(JSON.stringify(%s.map(dumpsObstacleWords)));"
+                          % json.dumps([MEMORY, CARD])], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    memory, card = json.loads(out.stdout)
+    rest = (" This node settles artist and album names, and listening statistics, from other Sautium nodes' answers "
+            "instead.")
+    size = ("The MusicBrainz catalogue alone is a 7.5 GB download that takes about 21 GB in the database and hours to "
+            "load — more than ")
+    assert memory == ("Not offered on this machine: it has 3.8 GB of memory. " + size
+                      + "a machine with under 8 GB of memory can carry." + rest)
+    assert card == ("Not offered on this machine: its database is on a microSD card. " + size
+                    + "a microSD card can carry." + rest)
+    # nothing on the databases' side asks the profile, the models or their switch
+    screen = "".join(_block(head) for head in ("async function renderDatabases(root) {",
+                                               "function nodeDatabases(fresh = false) {",
+                                               "function _dumpBlockHTML(family, d, w) {"))
+    assert not re.search(r"\bnano\b|models|ml_available|\bprofile\b(?!-)|nodeHardware|_hardware", screen)
 
 
 # -- the trail's three new marks (§4.1) ---------------------------------------------------------

@@ -320,6 +320,28 @@ def wanted() -> bool:
     return _owed() is not None
 
 
+def coming() -> bool:
+    """Whether the models this node lacks are on their way in: what it WILL
+    have, judged here alone (TILE-PENDING-1, B-556) — the pages show what
+    needs the models in its place and unavailable for now where this is
+    true, and hide it where it is not. From the start's first moment, before
+    the stage's first word, to the attach, and for a stack that is ready and
+    taken at the next start; never once the stage failed (its Try again
+    makes it true again), with the owner's switch off, on a machine no stack
+    exists for, or in an image. It asks the owner's switch of the database:
+    a request's question, never the stage's own thread's — what that thread
+    says (_tell) must not fail the install with the database down."""
+    if not applies():
+        return False
+    with _lock:
+        if _state.get("phase") == "failed":
+            return False
+    import hardware_profile
+    from desktop import locks
+    return (not hardware_profile.resolve().ml_available and locks.ml_variant(cuda=False) is not None
+            and hardware_profile.models_switch())
+
+
 def startup() -> None:
     """The backend's start, on a thread of its own (a leftover folder takes
     seconds to remove, nvidia-smi a moment to answer): what earlier runs

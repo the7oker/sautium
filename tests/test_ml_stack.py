@@ -117,7 +117,8 @@ class Stand:
         monkeypatch.setattr(locks, "ml_variant", lambda cuda: "v-cuda" if cuda else "v-cpu")
         import hardware_profile
         monkeypatch.setattr(hardware_profile, "models_switch", lambda: self.switch)
-        monkeypatch.setattr(hardware_profile, "resolve", lambda: SimpleNamespace(models=self.models))
+        monkeypatch.setattr(hardware_profile, "resolve", lambda: SimpleNamespace(
+            models=self.models, ml_available=self.models == "on"))
         self.prewarmed = []
         import model_cache
         monkeypatch.setattr(model_cache, "kept", lambda: True)
@@ -654,6 +655,63 @@ def test_a_word_is_said_at_a_phase_change_and_progress_at_most_twice_a_second(mo
     threading.Event().wait(0.6)
     ml_stack._set(say=False, step=2)
     assert len(told) == 3
+
+
+def test_the_models_are_coming_from_the_first_moment_to_the_attach(stand, monkeypatch):
+    """B-556: what a node will have is one judgement — true before the
+    stage's first word, through every phase of it, false once it attached."""
+    said = []
+    monkeypatch.setattr(ml_stack, "_tell", lambda: said.append((ml_stack._state["phase"], ml_stack.coming())))
+    assert ml_stack.coming()
+    assert stand.run()["phase"] == "done"
+    assert {phase for phase, _ in said} == {"downloading", "unpacking", "checking", "done"}
+    assert all(coming is (phase != "done") for phase, coming in said)
+    assert not ml_stack.coming()
+
+
+def test_a_stage_that_failed_brings_no_models_until_it_is_tried_again(stand):
+    stand.free = 1_000
+    assert stand.run()["phase"] == "failed" and not ml_stack.coming()
+    stand.free = 10 ** 12
+    assert ml_stack.try_again()
+    ml_stack.join()
+    assert ml_stack.state()["phase"] == "done" and stand.models == "on"
+
+
+def test_no_models_come_with_the_switch_off_to_a_machine_with_no_stack_or_to_an_image(stand, monkeypatch):
+    stand.switch = False
+    assert not ml_stack.coming()
+    stand.switch = True
+    assert ml_stack.coming()
+    with monkeypatch.context() as m:
+        m.setattr(locks, "ml_variant", lambda cuda: None)             # an Intel Mac
+        assert not ml_stack.coming()
+    # a stack ready and taken at the next start is still what the node will have
+    monkeypatch.setattr(ml_stack, "_state", {"phase": "done", "attached": False})
+    assert ml_stack.coming()
+    import hardware_profile
+    monkeypatch.setattr(ml_stack, "applies", lambda: False)           # an image asks nothing
+    monkeypatch.setattr(hardware_profile, "models_switch", lambda: pytest.fail("asked of an image"))
+    assert not ml_stack.coming()
+
+
+def test_the_other_answers_are_asked_again_where_the_stage_begins_ends_or_fails(monkeypatch):
+    """The Library's wake beside the stage's word: what the other answers say
+    of the models to come moved — never at its bytes or its steps."""
+    settings_router = pytest.importorskip("routers.settings")
+    told, woken = [], []
+    monkeypatch.setattr(settings_router, "_models_stage_said", None)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", told.append)
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append(len(told)))
+    for phase in ("downloading", "downloading", "waiting", "unpacking", "unpacking", "checking", "failed",
+                  "failed", "downloading", "done", "idle"):
+        settings_router.tell_models_stage({"phase": phase})
+    assert told == ["models_stage"] * 11
+    assert woken == [1, 7, 9, 10]
+    # a start that fails before its first word is news too
+    monkeypatch.setattr(settings_router, "_models_stage_said", None)
+    settings_router.tell_models_stage({"phase": "failed"})
+    assert len(woken) == 5
 
 
 def _dist(folder: Path, name: str, version: str) -> None:

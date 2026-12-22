@@ -1095,7 +1095,8 @@ def is_running() -> bool:
 def status() -> Dict[str, Any]:
     """Snapshot of loop state for the UI."""
     import hardware_profile
-    text_model = hardware_profile.resolve().models
+    import ml_stack
+    text_model = "coming" if ml_stack.coming() else hardware_profile.resolve().models
     with _state_lock:
         return {
             "running":      _state["running"],
@@ -1108,7 +1109,8 @@ def status() -> Dict[str, Any]:
             "totals":       dict(_state["total"]),
             "interval_min": _BATCH_INTERVAL_MIN,
             # The text half: whether its model runs here (on, or the owner's
-            # switch off, or absent), and its coverage at the last pass
+            # switch off, or absent, or on its way in: ml_stack.coming), and
+            # its coverage at the last pass
             "text_model":   text_model,
             "coverage":     _state["coverage"],
         }

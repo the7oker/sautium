@@ -4741,12 +4741,17 @@ def _radio_start(req: RadioStartRequest):
     """, {"t": seed_uuid})
     if not seed_row:
         # "Play it a moment" is true only where a stream is analysed as it
-        # plays: a node with no model waits for another node's analysis
+        # plays: a node with no model waits for another node's analysis, one
+        # whose models are on their way in for them
         import hardware_profile
+        import ml_stack
         raise HTTPException(
             status_code=409,
             detail=("This track isn't analysed yet — play it a moment, then start radio."
                     if hardware_profile.resolve().ml_available else
+                    "This track isn't analysed yet. The AI models are still being installed on this machine: "
+                    "radio from it can start once they are in and have analysed it."
+                    if ml_stack.coming() else
                     "This track has no sound analysis yet. This node analyses nothing itself: "
                     "radio starts once another Sautium node has shared its analysis."))
 

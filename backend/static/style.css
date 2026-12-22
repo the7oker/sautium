@@ -3510,10 +3510,6 @@ a.am-kind { text-decoration: none; }
 
 /* MusicBrainz scope */
 .f-chip.is-disabled { opacity: 0.4; }
-/* MB source probe in flight — breathe between the disabled and enabled
-   looks so "still working" reads without a label. */
-.f-chip.is-searching { animation: mb-chip-pulse 1.4s var(--ease-inout, ease-in-out) infinite alternate; }
-@keyframes mb-chip-pulse { from { opacity: 0.4; } to { opacity: 1; } }
 /* Every filter below Search-in goes inert in MB scope — visibly, so a
    forgotten chip can't silently gut the results. The actions row stays
    live: Reset is the escape hatch back to library scopes. */
@@ -7540,6 +7536,18 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .toast { transition: none; transform: none; }
+}
+
+/* Unavailable for now, because something that makes it available runs (the AI
+   models installing, a probe for a MusicBrainz source): the control keeps its
+   place and breathes, dimmed — app-shell.js setPending, with aria-disabled,
+   and a tap says why (B-556). Opacity alone, and never under 0.55, where a
+   --color-text label still reads at 4.5:1 on the surface: muted text does not
+   take this look. A press's dip multiplies with it (a filter). */
+.is-pending { animation: pending-breath 1.8s ease-in-out infinite alternate; }
+@keyframes pending-breath { from { opacity: 0.85; } to { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) {
+  .is-pending { animation: none; opacity: 0.6; }
 }
 
 /* The strip: fixed to the top of the viewport, so it stays in view at any

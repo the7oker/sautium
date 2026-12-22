@@ -525,7 +525,8 @@ def run_search(
     # promise an improvement that never comes; those queries get the
     # distinct `limited` flag instead (HARDWARE-TIERS sound-scope policy).
     # And on a node where no model ever loads (its models off or absent),
-    # the three model-backed scopes are `unavailable`, never warming.
+    # the three model-backed scopes are `unavailable`, never warming —
+    # `coming` where a launcher's model stack is still on its way in.
     from discovery_engine import search_models
     from hardware_profile import resolve as _hw
     # enrichment serves genre_desc; a sound query is translated (MADLAD,
@@ -536,6 +537,8 @@ def run_search(
     if unavailable:
         limited = False
         needed = set()
+    import ml_stack
+    coming = unavailable and ml_stack.coming()
     # The query holds its models from before build() to its last row: none
     # is given back between the SQL's assembly and its binds
     # (discovery_engine._clap_servable). A query during an assistant turn
@@ -549,7 +552,7 @@ def run_search(
         failed = wait and not _load_now(needed)
         cold = [] if failed else sorted(k for k in needed if not model_cache.is_loaded(k))
         state = {"warming": bool(cold), "warming_for": cold, "failed": failed,
-                 "limited": limited, "unavailable": unavailable}
+                 "limited": limited, "unavailable": unavailable, "coming": coming}
         return _answer(target, active, corpus, limit, offset, state)
 
 

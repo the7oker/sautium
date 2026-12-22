@@ -15,6 +15,10 @@ longer a small board's birth.
   Discovery's `unavailable`, the assistant's three model-backed tools, the
   analysis routes, the radio, the Library's answer the line under its
   analysis rows reads (`local_analysis`).
+- A launcher whose model stack is on its way in (ml_stack.coming, B-556)
+  answers as the node it will be, and says "not yet" where a model is
+  needed; its Offline databases load a catalogue whole with no model stack
+  in the process.
 - Streaming follows the streaming library's switch, both ways, while the
   process runs.
 - Taking without passing on: the two sides of the sharing switch.
@@ -577,11 +581,211 @@ def test_the_librarys_answer_says_a_node_with_its_models_analyses(monkeypatch, n
     assert main.analysis_flags() == {"local_analysis": True, "analysis_available": True}
 
 
+# -- a launcher whose models are on their way in (B-556) --------------------------------
+
+@pytest.fixture
+def coming(db, monkeypatch):
+    """A launcher in its first minutes: no stack in the process, stage 2 under
+    way; `say(phase)` moves it, `profile(models)` sets what the process runs."""
+    monkeypatch.chdir(BACKEND)                 # main mounts static/ relative to its directory
+    pytest.importorskip("main")
+    settings_router = pytest.importorskip("routers.settings")
+    import ml_stack
+    from desktop import locks
+    now = {"models": "absent"}
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(
+        now["models"], name="full" if now["models"] == "on" else "lite"))
+    monkeypatch.setattr(ml_stack, "applies", lambda: True)
+    monkeypatch.setattr(locks, "ml_variant", lambda cuda: "win-amd64-cpu")
+    monkeypatch.setattr(ml_stack, "_ml_said", {})
+    monkeypatch.setattr(ml_stack, "_machine_cache", {"bytes": 8 * 1024 ** 3, "tier": "full"})
+    monkeypatch.setattr(ml_stack, "_state", {"phase": "downloading", "done": 1, "total": 3})
+
+    def say(phase: str, models: str = "absent") -> None:
+        now["models"] = models
+        monkeypatch.setattr(ml_stack, "_state", {"phase": phase})
+    return types.SimpleNamespace(db=db, say=say, router=settings_router)
+
+
+def test_a_launcher_answers_as_the_node_it_will_be_while_its_models_come(coming):
+    """One judgement, `models_coming`, beside what the node is now, and no
+    Nano's row on Network. Failed, it answers as the Nano node it is."""
+    def answer() -> tuple:
+        hw = coming.router.get_hardware_profile()
+        return hw["nano"], hw["models_coming"], coming.router._sync_state()["nano"]
+    first = (True, True, False)
+    for phase in ("idle", "downloading", "waiting", "unpacking", "checking"):
+        coming.say(phase)
+        assert answer() == first, phase
+    coming.say("failed")
+    assert answer() == (True, False, True)
+    coming.say("done", models="on")
+    assert answer() == (False, False, False)
+    coming.say("downloading")
+    coming.db.execute("INSERT INTO user_settings (key, value) VALUES ('compute.models', 'false')")
+    assert answer() == (True, False, True)              # the owner's switch: a Nano node
+
+
+def test_the_library_answers_for_the_analysis_to_come(coming):
+    """The Library's answer: no analysis here yet, and it will be; the
+    instruments' switch is the owner's to set already — by default the value
+    of the tier to come — and no pace is told before the device is known."""
+    import asyncio
+
+    def library() -> dict:
+        return asyncio.run(coming.router.get_library_state())
+    lib = library()
+    assert (lib["local_analysis"], lib["analysis_available"], lib["models_coming"]) == (False, False, True)
+    assert lib["instruments"]["enabled"] is True and lib["instruments"]["tracks"] == 0
+    assert (lib["instruments"]["pace"], lib["instruments"]["seconds"], lib["instruments"]["basis"]) == (
+        None, None, "measuring")
+    said = asyncio.run(coming.router.set_instruments(coming.router.InstrumentsReq(enabled=False)))
+    assert said == {"success": True, "enabled": False}
+    assert _settings(coming.db)["enrichment.instruments"] is False
+    assert library()["instruments"]["enabled"] is False
+    coming.say("failed")
+    lib = library()
+    assert lib["models_coming"] is False and lib["instruments"] is None
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        asyncio.run(coming.router.set_instruments(coming.router.InstrumentsReq(enabled=True)))
+
+
+def test_what_needs_the_models_says_they_are_on_their_way(coming):
+    """The engine's answer, the assistant's note and the text half's state: not
+    "none runs on this node" while the models are being installed."""
+    import assistant_queries as aq
+    import background_enrichment
+    from routers.discovery import run_search
+    answer = run_search("track", sound="calm piano at night")
+    assert (answer["unavailable"], answer["coming"], answer["warming"]) == (True, True, False)
+    note = aq.search_note(answer)
+    assert "still being installed on this node" in note and "none runs" not in note
+    assert "names, genres, instruments or tags" in note
+    assert background_enrichment.status()["text_model"] == "coming"
+    coming.say("failed")
+    answer = run_search("track", sound="calm piano at night")
+    assert (answer["unavailable"], answer["coming"]) == (True, False)
+    assert "none runs on this node" in aq.search_note(answer)
+    assert background_enrichment.status()["text_model"] == "absent"
+
+
+# A whole catalogue load through the screen's own route, in a process that
+# cannot import the model stack while stage 2 downloads: the mirror is the
+# test's, its archives a row or none a table.
+_DUMP_PROBE = r"""
+import hashlib, http.server, importlib.machinery, io, json, os, sys, tarfile, threading, time
+stack, role, data = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+class _Absent(importlib.machinery.PathFinder):
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name.partition(".")[0] in stack:
+            return None
+        return super().find_spec(name, path, target)
+sys.meta_path[:] = [_Absent if f is importlib.machinery.PathFinder else f for f in sys.meta_path]
+from desktop import db_init, locks
+db_init.ASSISTANT_ROLE = role
+import main, hardware_profile, ml_stack, mb_dump_load as mb
+from routers import settings as settings_router
+ml_stack.applies = lambda: True
+locks.ml_variant = lambda cuda: "win-amd64-cpu"
+ml_stack._machine_cache.update(bytes=1, tier="full", driver=None)
+ml_stack._state.update(phase="downloading", done=1, total=3)
+import mb_answers
+mb_answers.ask_genre_list = lambda: None                    # MusicBrainz's web service: not this test's
+settings_router.start_aicanon_job = lambda **k: False
+VERSION = "20261219-000000"
+files = {"/LATEST": VERSION.encode()}
+rows = {"artist": b"1\t7a0e6a7c-0000-4000-8000-000000000001\tSade\tSade" + b"\t\\N" * 15 + b"\n"}
+sums = ""
+for archive in mb._archives():
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:bz2") as tar:
+        for _table, member in mb._archive_tables(archive):
+            body = rows.get(member, b"")
+            info = tarfile.TarInfo(f"mbdump/{member}")
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    files[f"/{VERSION}/{archive}.tar.bz2"] = raw.getvalue()
+    sums += f"{hashlib.sha256(raw.getvalue()).hexdigest()} *{archive}.tar.bz2\n"
+files[f"/{VERSION}/SHA256SUMS"] = sums.encode()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = files.get(self.path)
+        if body is None:
+            return self.send_error(404)
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+mb._MIRROR = f"http://127.0.0.1:{server.server_port}"
+mb._DATA, mb.VERSION_PATH = data, os.path.join(data, "VERSION")
+mb.disk_budget = lambda: {"can_fit": True, "required_gb": 0, "free_gb": 1, "download_gb": 0}
+profile = hardware_profile.resolve()
+out = {"before": [profile.models, profile.nano, ml_stack.coming()]}
+out["asked"] = settings_router.mb_update()
+end = time.monotonic() + 240
+while settings_router.mb_job.state["running"] and time.monotonic() < end:
+    time.sleep(0.05)
+after = settings_router.get_databases()
+out["error"], out["phase"] = after["musicbrainz"]["update"]["error"], after["musicbrainz"]["update"]["phase"]
+out["version"], out["held"] = after["musicbrainz"]["version"], after["musicbrainz"]["loaded"]
+out["loaded"] = sorted(m for m in stack if sys.modules.get(m) is not None)
+from db_pool import db_query_one
+out["artist"] = db_query_one("SELECT name FROM mb_artist")["name"]
+print("LOADED " + json.dumps(out), flush=True)
+os._exit(0)
+"""
+
+
+def test_a_catalogue_loads_whole_while_the_models_are_on_their_way(tmp_path):
+    """Offline databases need no model: on a launcher's first minutes — the
+    stack absent, its install under way — the screen's own Update downloads,
+    verifies and loads the catalogue and canonizes after it, and imports none
+    of the stack. (The wizard's "Download the catalogue after setup" posts the
+    same route as soon as the services run.)"""
+    from tests.conftest import ASSISTANT_ROLE, PG, _recreate
+    name = "sautium_test_coming_dump"
+    if not _recreate(name, create=True):
+        pytest.skip("no PostgreSQL for a scratch database")
+    for folder in ("identity", "music", "dump"):
+        (tmp_path / folder).mkdir()
+    env = dict(os.environ, POSTGRES_HOST=PG["host"], POSTGRES_PORT=str(PG["port"]),
+               POSTGRES_USER=PG["user"], POSTGRES_PASSWORD=PG["password"], POSTGRES_DB=name,
+               PYTHONPATH=os.pathsep.join([str(BACKEND), str(REPO)]),
+               P2P_ENABLED="false", P2P_SYNC_PORT="0", P2P_IDENTITY_DIR=str(tmp_path / "identity"),
+               MUSIC_LIBRARY_PATH=str(tmp_path / "music"), STREAMING_PREVIEW_ENABLED="false",
+               HQPLAYER_ENABLED="false", SAUTIUM_MASTER="0", XDG_CACHE_HOME=str(tmp_path / "cache"))
+    for variable in ("SAUTIUM_BIRTH_PRESET", "SAUTIUM_PROFILE", "HQPLAYER_HOST", "DEFAULT_PROVIDER"):
+        env.pop(variable, None)
+    try:
+        from desktop import db_init
+        conn = psycopg2.connect(dbname=name, **PG)
+        db_init.apply_migrations(conn)
+        conn.commit()
+        conn.close()
+        out = subprocess.run([sys.executable, "-c", _DUMP_PROBE, json.dumps(MODEL_STACK), ASSISTANT_ROLE,
+                              str(tmp_path / "dump")],
+                             capture_output=True, text=True, env=env, cwd=BACKEND, timeout=400)
+    finally:
+        _recreate(name, create=False)
+    said = out.stdout + out.stderr
+    assert out.returncode == 0 and "LOADED " in out.stdout, said[-4000:]
+    got = json.loads(out.stdout.split("LOADED ", 1)[1].splitlines()[0])
+    assert got["before"] == ["absent", True, True] and got["asked"] == {"success": True}, got
+    assert (got["error"], got["phase"], got["held"]) == (None, "done", True), (got, said[-3000:])
+    assert got["artist"] == "Sade" and got["loaded"] == [], got
+
+
 def test_the_radio_does_not_promise_an_analysis_this_node_never_makes():
     source = (BACKEND / "routers" / "player.py").read_text(encoding="utf-8")
     at = source.index("This track isn't analysed yet — play it a moment")
     assert "hardware_profile.resolve().ml_available" in source[at:at + 300]
-    assert "This node analyses nothing itself" in source[at:at + 500]
+    assert "This node analyses nothing itself" in source[at:at + 800]
+    # nor on one whose models are on their way in (B-556)
+    assert "still being installed on this machine" in source[at:source.index("This node analyses nothing itself")]
+    assert "if ml_stack.coming() else" in source[at:source.index("This node analyses nothing itself")]
 
 
 # -- streaming follows the streaming library ---------------------------------------------------

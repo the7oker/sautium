@@ -618,6 +618,11 @@ def search_note(data: dict) -> str:
     """Why a model-backed search (sound, lyrics' meaning, biographies)
     answered what it did, for the agent to pass on — the engine's own state,
     which a bare "(0 results)" hid: '' when there is nothing to say."""
+    if data.get("coming"):
+        return ("This search needs AI models, and they are still being installed on this node: "
+                "nothing can be matched by sound, by the meaning of lyrics or by biography here "
+                "until they are in, which needs nothing from the person. Search by names, genres, "
+                "instruments or tags meanwhile, and say why.")
     if data.get("unavailable"):
         return ("This search needs AI models, and none runs on this node (they are switched "
                 "off or not installed): nothing can be matched by sound, by the meaning of "

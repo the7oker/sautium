@@ -136,8 +136,8 @@ where the section has something to say. A state appearing never moves the
 grid (the line keeps its height empty, the columns are equal and cannot
 widen, a line of tiles takes its tallest tile's height), and a capped list
 scrolls without shrinking its rows or tiles. The tiles: Library, Streaming
-library, Offline databases (not drawn on a Nano node holding none: eight
-tiles), Profile, My gear, AI assistant, Network, This machine, Support.
+library, Offline databases (not drawn on a machine too small for them that
+holds none: eight tiles), Profile, My gear, AI assistant, Network, This machine, Support.
 This machine says the most urgent of a weak supply, "HQP DAC gone"
 (only while the output is HQPlayer on this machine and it runs, since
 2026-12-12, B-415), HQPlayer on it stopped or stuck, an update offered
@@ -146,7 +146,9 @@ request waiting ("1 request"). The states follow
 events the page already hears — the notices' snapshot (`update.available`,
 `support.request.*`, `hqplayer.dac_gone`) and HQPlayer here's reads, which
 the drawer hears without asking HQPlayer itself — and the hardware answer
-read at the drawer's build and each open; never a poll. The guidance
+and the databases' own, read at the drawer's build and each open; never a poll.
+What becomes of the AI models moves no tile (since 2026-12-22, B-556: a
+launcher whose models still installed opened with eight). The guidance
 trail's dot marks a tile as it marks a row: This machine for `this_node`
 and `update`, Support for `support_request`, Profile for `verify_email`
 and `listening_accounts` (since 2026-12-22, B-550: where Last.fm and
@@ -249,10 +251,15 @@ sections:
   over `DUMP_FAMILIES`. Its own section rather than rows on Library or
   Beyond your library: the dumps are neither the user's files nor a catalog
   of music — they are reference data the whole node reads, and the set of
-  them grows. A Nano node holding none is not offered them (since
-  2026-11-25): the drawer has no tile there (`/api/settings/hardware`'s
-  `dumps_held`), the screen reached by its address says why, and More ›
-  This machine says under the models row that a full node is offered them
+  them grows. A machine that cannot carry them and holds none is not
+  offered them (a Nano node since 2026-11-25; the machine's own facts since
+  2026-12-22, B-556, the owner's: the reason was always the machine):
+  under 8 GB of memory, or its database on a memory card or a USB stick
+  (`dump_common.obstacle`, beside the job; `/api/settings/databases`'
+  `offered`). The drawer has no tile there and the screen reached by its
+  address says which. The hardware profile, the AI models and their switch
+  are not asked; the free disk hides nothing, because it changes — the job's
+  budget answers
 - AI assistant (`#more/ai`) — which agent answers the chat and its sign-in;
   also Claude Code's sign-in whenever gear research waits for it, since
   research runs on Claude Code whichever agent answers the chat
