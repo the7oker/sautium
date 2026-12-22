@@ -21638,7 +21638,7 @@
         // (the channel endpoint 409s until then), then open the channel;
         // the autoplay unlock happens on the user's play tap (resumeLocal).
         await putOutput({ type: 'browser' });
-        if (window.browserRenderer) window.browserRenderer.attach();
+        if (window.browserRenderer) window.browserRenderer.attach({ claims: true });
       });
     }
   }

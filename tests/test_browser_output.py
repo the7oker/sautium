@@ -50,9 +50,11 @@ class Tab:
     def put_nowait(self, directive):
         self.told.append(directive)
 
-    def attach(self, **holds):
-        """Its channel opens, and says what the tab holds."""
-        self.output.b.attach_tab(self.name, self, _Loop, **({"holds": self._state(**holds)} if holds else {}))
+    def attach(self, claims=True, **holds):
+        """Its channel opens, and says what the tab holds; `claims`: a person
+        picked the tab, else it only comes back."""
+        self.output.b.attach_tab(self.name, self, _Loop, claims=claims,
+                                 **({"holds": self._state(**holds)} if holds else {}))
         return self
 
     def drop(self):
@@ -290,8 +292,8 @@ def test_the_channels_address_says_what_the_tab_holds(output, monkeypatch):
     class Backend:
         id = "browser"
 
-        def attach_tab(self, tab, channel, loop, holds=None):
-            seen.append((tab, holds))
+        def attach_tab(self, tab, channel, loop, holds=None, *, claims):
+            seen.append((tab, claims, holds))
             channel.put_nowait({"cmd": "released"})      # ends the stream
 
         def detach_tab(self, tab, channel):
@@ -305,8 +307,8 @@ def test_the_channels_address_says_what_the_tab_holds(output, monkeypatch):
     assert client.get(path, params={"tab": "t"}).status_code == 200
     assert client.get(path, params={"tab": "t", "event": "paused", "media": "f2", "position": "42.5",
                                     "duration": "200", "queue_index": "2", "epoch": "7", "seq": "3",
-                                    "said": "pause", "waits": "11"}).status_code == 200
-    assert seen == [("t", None), ("t", {"event": "paused", "media": "f2", "position": 42.5, "duration": 200.0,
+                                    "said": "pause", "waits": "11", "claims": "1"}).status_code == 200
+    assert seen == [("t", False, None), ("t", True, {"event": "paused", "media": "f2", "position": 42.5, "duration": 200.0,
                                         "queue_index": 2, "epoch": 7, "seq": 3, "said": "pause", "waits": 11})]
 
 
@@ -1107,6 +1109,40 @@ def test_the_tabs_list_after_a_restart_is_of_this_nodes_addresses(output):
     assert (told["at"], told["holds"]) == (2, "pold-2.t2")
     tab.post("advanced", 3, 0.0, media="qt3", epoch=holds["epoch"])
     assert output.said() == ("loading", 3, 0.0)
+
+
+# -- a tab that comes back to an output another tab holds (B-557) --------------
+
+@pytest.mark.parametrize("restart", [True, False], ids=["restart", "drop"])
+def test_a_tab_that_comes_back_stops_nothing_that_plays_on_another(output, heard, restart):
+    """A paused tab posts nothing, so it sat out up to 30 s of its channel's
+    backoff; a Play on another page meanwhile made that page the renderer, and
+    the tab's return took the output back: the music stopped."""
+    tab, holds = _restarted(output) if restart else (_playing(output), None)
+    if not restart:
+        tab.post("paused", 2, 42.0)
+        tab.drop()
+        holds = {"slot": 2, "at": 42.0, "epoch": output.b._epoch, "media": "f2"}
+    page = Tab(output, "tab-2").attach()
+    assert output.b.select(3)
+    page.post("playing", 3, 1.0)
+    page.take(), tab.take(), heard()
+    tab.attach(claims=False, event="paused", **holds)
+    assert tab.take() == [("released",)]
+    tab.drop()                                                  # its stream ends with that word
+    page.post("timeupdate", 3, 30.0)
+    assert page.take() == [] and output.said() == ("playing", 3, 30.0) and heard() == []
+    assert output.b.pause() and page.take() == [("pause",)] and output.b.renderer_attached
+    tab.attach()                                                # a person picks it: it takes the output
+    assert page.take() == [("released",)] and output.b._tab == "tab-1"
+
+
+def test_a_tab_that_comes_back_to_an_output_nobody_holds_has_it(output):
+    tab, holds = _restarted(output)
+    tab.attach(claims=False, event="timeupdate", **holds)
+    assert tab.words() == [] and output.said() == ("playing", 2, 42.0)
+    tab.attach(claims=False, event="timeupdate", **{**holds, "at": 43.0})      # and its own reconnect
+    assert tab.words() == [] and output.said() == ("playing", 2, 43.0)
 
 
 # -- the request held at such an address --------------------------------------

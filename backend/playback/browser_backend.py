@@ -4,8 +4,9 @@ the renderer (HARDWARE-TIERS §2.6).
 
 Fully event-driven in both directions. Down: transport directives ride a
 per-tab SSE command channel (GET /api/player/browser/channel — opened by
-the renderer tab; a NEW subscriber displaces the old one, which receives
-a `released` directive). Up: the tab POSTs its <audio> element events
+the renderer tab; one a person picked displaces the one before, which receives
+a `released` directive, and so does one that only comes back to an output
+another tab holds). Up: the tab POSTs its <audio> element events
 (playing/paused/ended/timeupdate/error — element callbacks, not polling)
 to /api/player/browser/event, and those become the PlaybackStatus feed.
 
@@ -225,9 +226,15 @@ class BrowserBackend(PlayerBackend):
     # -- renderer-tab channel (called from the SSE endpoint) -----------------
 
     def attach_tab(self, tab: str, channel: asyncio.Queue,
-                   loop: asyncio.AbstractEventLoop, holds: Optional[dict] = None) -> None:
-        """A tab opened the command channel. Takeover rule: the newest tab
-        wins; the previous one is told to release its <audio>.
+                   loop: asyncio.AbstractEventLoop, holds: Optional[dict] = None, *,
+                   claims: bool = False) -> None:
+        """A tab opened the command channel. Takeover rule: the tab a person
+        picked last holds the output (`claims`: this channel is that pick — a
+        tap on This device, a Play where no tab held it), and the previous one
+        is told to release its <audio>. A tab that only comes back — its
+        channel dropped, the node restarted, its page loaded again — takes no
+        output another tab holds: it is the one told so, or a paused tab's
+        reconnect stopped the music a Play had started elsewhere meanwhile.
 
         `holds`: what the tab says it holds as it opens the channel — an
         event of its own (_hear's arguments), whether the person paused it
@@ -241,6 +248,10 @@ class BrowserBackend(PlayerBackend):
         waited in."""
         with self._lock:
             if self._channel is not None and self._tab != tab:
+                if not claims:
+                    logger.info("browser renderer %s came back: %s holds the output", tab[:8], self._tab[:8])
+                    loop.call_soon_threadsafe(channel.put_nowait, {"cmd": "released"})
+                    return
                 self._push_locked({"cmd": "released"})
                 logger.info("browser renderer takeover: %s → %s", self._tab, tab)
             self._tab = tab

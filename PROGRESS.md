@@ -4749,6 +4749,13 @@ merged between devices.
   track beside its token, an edit tells the tab where the track it holds stands
   (`at`), and the tab gets this node's list as its channel opens: its own was of
   addresses that open nothing here, and the album ended at the next track.
+- **A tab that comes back takes no output (2026-12-22, B-557).** The newest
+  channel won, so a paused tab in its reconnect's backoff — a restart of the
+  node, up to 30 s — took the output back from the page whose Play had begun the
+  music meanwhile, and stopped it; a reload of an old tab did too. A person's
+  pick alone claims it now (a tap on This device, a Play where no tab held it;
+  `claims`, said with the channel's first try and no other); a tab that returns
+  to an output another holds is released.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

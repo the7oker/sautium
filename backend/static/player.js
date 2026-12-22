@@ -461,7 +461,7 @@
     const out = window.currentStatus && window.currentStatus.output;
     if (out && out.type === 'browser' && out.renderer_attached === false
         && !browserRenderer.active) {
-      browserRenderer.attach();
+      browserRenderer.attach({ claims: true });
     }
     // We are inside a user gesture; the play that follows will not be.
     browserRenderer.unlock();
@@ -556,6 +556,7 @@
 
   const browserRenderer = {
     tab: null,
+    claims: false,
     unlocked: false,
     ctrl: null,
     audio: null,
@@ -608,8 +609,15 @@
 
     get active() { return !!this.ctrl; },
 
-    attach() {
-      if (this.ctrl) return;
+    // `claims`: a person's pick of this tab, said with the first try of its
+    // channel alone: any other comes back to an output it held, and takes it
+    // from no tab that holds it since (browser_backend.attach_tab)
+    attach({ claims = false } = {}) {
+      if (this.ctrl) {
+        if (!claims) return;
+        this.ctrl.abort();
+      }
+      this.claims = claims;
       this.tab = sessionStorage.getItem('sautiumBrowserTabId');
       if (!this.tab) {
         this.tab = (crypto.randomUUID && crypto.randomUUID())
@@ -629,10 +637,9 @@
           catch (e) { console.warn('browser renderer directive error:', e); }
         },
         () => {},
-        // The channel is a claim on the output, not a read: opening it takes
-        // the output from any other tab (browser_backend.attach_tab), so
-        // re-opening it at every return would take it back from a device that
-        // took it meanwhile. It reconnects on a drop, and at the node's return.
+        // The channel is a claim on the output, not a read: a page's return is
+        // no reason to say it again. It reconnects on a drop, and at the
+        // node's return.
         { reopenOnWake: false });
     },
 
@@ -656,6 +663,8 @@
         ? { event: this._stands(), said: this.halted ? 'pause' : null, waits: this.waits || null,
             ...this._where() } : {};
       const q = new URLSearchParams({ tab: this.tab });
+      if (this.claims) q.set('claims', '1');
+      this.claims = false;
       for (const [k, v] of Object.entries(said)) if (v !== null && v !== undefined) q.set(k, v);
       return q;
     },

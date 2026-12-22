@@ -425,6 +425,24 @@ const scenarios = {
     push({ ...TRACK, state: 'paused', ui_build: 2 }); await sleep(20);
     out.after = reloads;
   },
+  // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
+  async claims() {
+    const said = t => since(t, '/api/player/browser/channel').map(r => new URLSearchParams(r.query).get('claims'));
+    out.reload = said(0);                       // attached at a status, by the claim the session keeps
+    let t = now();
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.back = said(t);
+    t = now();
+    g.browserRenderer.attach({ claims: true }); await sleep(20);
+    out.picked = [...said(t), audio.paused]; out.channels = [...live].filter(c => c.kind === 'channel').length;
+    tell({ cmd: 'released' }); await sleep(20);
+    out.released = [g.browserRenderer.active, session.get('sautiumBrowserRenderer') || null, audio.src];
+    // the orphaned output, taken by a Play; its first try does not get through
+    push({ ...TRACK, state: 'stopped', output: { ...TRACK.output, renderer_attached: false } }); await sleep(20);
+    t = now(); node.up = false;
+    g.playerCmd('play'); await sleep(20); node.up = true; await sleep(1100);
+    out.play = said(t);
+  },
   // A page that renders nothing: its Pause needs the node, and is said when the node is away
   async another_page() {
     crash(); await sleep(400);
@@ -644,6 +662,14 @@ def test_a_new_frontend_waits_for_the_node_to_hold_the_tabs_second():
     the page lost the slot and the second with its element, and Play began the
     queue from its first track."""
     assert _run("update") == {"before": 0, "after": 1}
+
+
+def test_only_a_persons_pick_claims_the_output():
+    out = _run("claims")
+    assert out["reload"] == [None] and out["back"] == [None]
+    assert out["picked"] == ["1", False] and out["channels"] == 1
+    assert out["released"] == [False, None, ""]
+    assert out["play"] == ["1", None]
 
 
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():
