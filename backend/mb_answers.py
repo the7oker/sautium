@@ -592,6 +592,18 @@ def on_unknown(fn: Callable[[str, str], None]) -> None:
     _unknown_waker = fn
 
 
+_item_enders: List[Callable[[str, str], None]] = []
+
+
+def on_item_end(fn: Callable[[str, str], None]) -> None:
+    """`fn(kind, mbid)` runs on the consumer's thread as a queued item leaves
+    the queue, after its commit: answered, or dropped on a node that asks no
+    more. For what waits in this process's memory alone (an artist photo's
+    pick, routers/covers: a restart forgets it and the next showing asks);
+    what must outlive a restart waits as a subject (`on_ready`)."""
+    _item_enders.append(fn)
+
+
 _READY = "(q.not_before IS NULL OR q.not_before <= now())"
 _GENRE_LIST_QUEUED_SQL = "SELECT 1 AS x FROM mbws_queue WHERE kind = 'genre_list'"
 _NEXT_SQL = f"""
@@ -763,6 +775,12 @@ def _answered_item(kind: str, mbid: str, skip: Tuple[str, ...] = ()) -> bool:
                     ready[subject].append(key)
     with _answered:
         _answered.notify_all()
+    if queued:
+        for fn in _item_enders:
+            try:
+                fn(kind, mbid)
+            except Exception:
+                logger.exception("MusicBrainz answers: the word of %s %s's end failed", kind, mbid)
     for subject, keys in ready.items():
         fn = _wakers.get(subject)
         if fn is None:

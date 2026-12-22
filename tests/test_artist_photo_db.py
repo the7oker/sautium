@@ -5,8 +5,8 @@ that MBID's Deezer artist page names the picture (`mb_link`), the search's
 namesake whose catalogue holds his albums where there is none
 (`catalogue_overlap`, owned before listened before the phantom layer). What
 decided a pick is kept with it; the library's word marks a pick whose input
-moved, and the next showing picks it again — through the route's one
-throttle, never on a plain showing of a settled photo.
+moved, and the next showing has it picked again — by the route's one
+worker, never on a plain showing of a settled photo.
 
 PHOTO-LIVE-1 (B-328): the photo is kept as its address alone — the MD5
 Deezer's image store files it under — and the route answers with a redirect
@@ -43,10 +43,11 @@ FR_PAGE, FR_SILHOUETTE_PAGE, LV_PAGE = 159967712, 159967642, 7766
 # The silhouette's address, as the API answers for a page with no picture
 SILHOUETTE = "https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg"
 DUMP = "20261121-002203"
-# The route's four answers: a settled photo's redirect, one served while its
-# pick is due but cannot run, no photo once settled, none yet
+# The route's answers: a settled photo's redirect, one served while its pick
+# is due, no photo once settled, none yet (the cooldown holds the source, or
+# as a row left due reads), none yet with its pick asked for
 REDIRECT_KEPT, REDIRECT_DUE = "private, max-age=86400", "private, max-age=60"
-NONE_SETTLED, NONE_YET = "public, max-age=300", "public, max-age=60"
+NONE_SETTLED, NONE_YET, NONE_COMING = "public, max-age=300", "public, max-age=60", "no-store"
 
 # Deezer's answer to artist/27 (2026-12-21), its picture's fields as recorded
 RECORDED_ARTIST = {
@@ -113,7 +114,7 @@ class FakeDeezer:
 @pytest.fixture
 def node(scratch_dsn, monkeypatch):
     """A node of slices (mb_fakes.slice_fed); `dump()` makes it a dump node.
-    Deezer faked, the route's throttle unpaced and its state fresh."""
+    Deezer faked, the route's worker unpaced and its state fresh."""
     from routers import covers as covers_route
     import psycopg2.extensions
 
@@ -129,7 +130,9 @@ def node(scratch_dsn, monkeypatch):
     monkeypatch.setattr(deezer_photos, "_get", deezer.get)
     monkeypatch.setattr(artist_photo, "_picture_bytes", deezer.picture_bytes)
     monkeypatch.setattr(covers_route, "_PHOTO_MIN_INTERVAL", 0.0)
-    monkeypatch.setattr(covers_route, "_artist_locks", {})
+    monkeypatch.setattr(covers_route, "_photo_asks", covers_route._PhotoAsks())
+    monkeypatch.setattr(covers_route, "_photo_worker", None)
+    monkeypatch.setattr(covers_route, "_photo_loop", None)
     cur.deezer = deezer
     cur.slice = Slice(cur)
     yield cur
@@ -220,9 +223,23 @@ def _space(cur, links=True):
     return lib
 
 
+async def _picked():
+    """What the pages asked for is done."""
+    from routers import covers as covers_route
+    while covers_route._photo_worker is not None and not covers_route._photo_worker.done():
+        await covers_route._photo_worker
+
+
 def _view(artist_id, shown="tile"):
-    from routers.covers import get_artist_photo
-    return asyncio.run(get_artist_photo(artist_id, shown=shown))
+    """A page shows the photo: asked, picked where it is due, and what the
+    route answers then."""
+    from routers import covers as covers_route
+
+    async def shown_and_picked():
+        await covers_route.get_artist_photo(artist_id, shown=shown)
+        await _picked()
+        return covers_route._serve_photo(covers_route._photo_state(artist_id))
+    return asyncio.run(shown_and_picked())
 
 
 def _sent_to(resp, page, kept=REDIRECT_KEPT):
@@ -460,38 +477,56 @@ def test_a_link_deezer_lost_falls_back_to_the_search_and_is_not_marked_again(nod
     assert artist_photo.recheck() == 0 and artist_photo.recheck() == 0
 
 
-def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch):
-    """A grid of photos whose picks were marked: while one is picked, the
-    rest are served as they are, at once — no wait, no read of the pick's —
-    and the browser asks again within a minute, not a day; the artist page's
-    own photo waits its turn. A row that owes its address (B-328's step)
-    waits for nothing either: none yet, asked again within a minute."""
+def test_no_page_waits_for_the_source(node, monkeypatch):
+    """While Deezer answers slowly for one artist, every photo a page shows is
+    answered at once: a marked pick's by the photo it wears, kept a minute, a
+    row never picked and one that owes its address (B-328's step) by "not
+    yet", which no browser keeps — and each comes, said once on the stream,
+    with no other showing."""
+    import threading
     from routers import covers as covers_route
     from routers.covers import get_artist_photo
+    import routers.settings as settings_router
     lib = _space(node)
     _dump(node)
     _view(lib.id)
+    owed, fresh, slow = Library(node, "Owed"), Library(node, "Fresh"), Library(node, "Slow")
+    node.deezer.add(5, "Owed", 40)
+    node.deezer.add(6, "Fresh", 40)
+    node.deezer.add(7, "Slow", 40)
+    node.deezer.add(FR_PAGE, "Space", 2883, albums=("Magic Fly",))
+    node.deezer.artists[FR_PAGE]["picture_xl"] = node.deezer.artists[5]["picture_xl"].replace(md5(5), md5(8))
     node.execute("UPDATE artist_photo_picks SET moved = TRUE")
+    node.execute("INSERT INTO artist_photo_picks (artist_id, provider_artist_id, owned_mbids) "
+                 "VALUES (%s, 5, '{}')", (owed.id,))
     node.deezer.calls()
+    words = []
+    monkeypatch.setattr(settings_router, "tell_photos", words.append)
+    asked, go = threading.Event(), threading.Event()
+    real = node.deezer.get
 
-    monkeypatch.setattr(covers_route, "_PHOTO_WAIT_BUDGET", 30.0)
-    monkeypatch.setattr(artist_photo, "plan", lambda *a: pytest.fail("a pick's reads while the throttle is busy"))
+    def slowly(url, params):
+        asked.set()
+        assert go.wait(10)
+        return real(url, params)
+    monkeypatch.setattr(deezer_photos, "_get", slowly)
 
-    async def busy(shown):
-        await covers_route._photo_sem.acquire()
-        try:
-            return await asyncio.wait_for(get_artist_photo(lib.id, shown=shown), 1.0)
-        finally:
-            covers_route._photo_sem.release()
-    assert _sent_to(asyncio.run(busy("tile")), FR_PAGE, kept=REDIRECT_DUE)
-    assert node.deezer.calls() == [] and _pick(node, lib.id)[4] is True
-    with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(busy("page"))                               # the page's own waits its turn
-
-    node.execute("UPDATE artist_photo_picks SET moved = FALSE, picture = NULL")      # owed
-    monkeypatch.setattr(artist_photo, "readdress", lambda *a: pytest.fail("an address asked while busy"))
-    assert _none(asyncio.run(busy("tile")), NONE_YET)
-    assert node.deezer.calls() == []
+    async def page():
+        await get_artist_photo(slow.id, shown="tile")
+        await asyncio.to_thread(asked.wait, 10)
+        out = [await get_artist_photo(i, shown="tile") for i in (lib.id, fresh.id, owed.id)]
+        assert not go.is_set()
+        go.set()
+        await _picked()
+        return out, [covers_route._serve_photo(covers_route._photo_state(i))
+                     for i in (slow.id, lib.id, fresh.id, owed.id)]
+    (marked, never, owes), after = asyncio.run(page())
+    assert _sent_to(marked, FR_PAGE, kept=REDIRECT_DUE)
+    assert _none(never, NONE_COMING) and _none(owes, NONE_COMING)
+    assert [_sent_to(r, p) for r, p in zip(after, (7, 8, 6, 5))] == [True] * 4
+    assert words == [{slow.id: md5(7)}, {lib.id: md5(8)}, {fresh.id: md5(6)}, {owed.id: md5(5)}]
+    assert node.deezer.calls().count("artist/5") == 1           # the address alone, no search
+    assert not [c for c in node.deezer.asked if c == "search:Owed"]
 
 
 def test_a_silhouette_served_under_a_pictures_own_address_is_no_picture(node, monkeypatch):
@@ -553,6 +588,28 @@ def test_a_node_of_slices_asks_musicbrainz_for_the_link_and_waits_for_it(node, m
     assert mb_answers.artist(FR)["urls"] == ["https://officialspaceband.bandcamp.com/"]
     assert _sent_to(_view(lib.id, shown="page"), FR_PAGE)
     assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+
+
+def test_on_a_node_of_slices_musicbrainz_s_answer_brings_the_photo(node, monkeypatch):
+    """The tile is shown once: its pick waits for the MBID's answer, and the
+    answer's end in MusicBrainz's queue has the worker pick and say it."""
+    from routers import covers as covers_route
+    import routers.settings as settings_router
+    lib = _space(node, links=False)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(FR, "Space", urls=[f"https://www.deezer.com/artist/{FR_PAGE}"])
+    words = []
+    monkeypatch.setattr(settings_router, "tell_photos", words.append)
+
+    async def shown_once():
+        resp = await covers_route.get_artist_photo(lib.id, shown="tile")
+        await _picked()
+        assert node.deezer.calls() == [] and words == []
+        await asyncio.to_thread(drain)
+        await _picked()
+        return resp
+    assert _none(asyncio.run(shown_once()), NONE_COMING)
+    assert _photo(node, lib.id) == md5(FR_PAGE) and words == [{lib.id: md5(FR_PAGE)}]
 
 
 def test_the_delta_ages_the_kept_artist_answers_once_and_runs_again_as_a_no_op(node):
@@ -1038,11 +1095,13 @@ def test_the_steps_let_go_of_the_stored_faces_and_keep_the_pointers(node, scratc
 
     # The next showings: Океан Ельзи's address alone (one artist/{id}, the
     # picture read once); Björk's Deezer page is gone, so the pick is marked
-    # and the showing after picks him whole; 巫娜 her own page — the initials
+    # and she is picked whole in the same showing, by the search; 巫娜 her own page — the initials
     d = node.deezer
     d.add(1111, "Океан Ельзи", 300_000)
     d.add(2222, "Björk", 2_000_000)
     d.gone.add(2222)
+    d.add(3333, "Björk", 2_000_000)
+    d.search["Björk"].remove(2222)
     _wu_na_on(d)
     d.calls()
     assert _sent_to(_view(rows["Океан Ельзи"]), 1111)
@@ -1050,11 +1109,9 @@ def test_the_steps_let_go_of_the_stored_faces_and_keep_the_pointers(node, scratc
     assert _pick(node, rows["Океан Ельзи"])[1::3] == (1111, False) and _photo(node, rows["Океан Ельзи"]) == md5(1111)
     assert _sent_to(_view(rows["Океан Ельзи"]), 1111) and d.calls() == []
 
-    assert _none(_view(rows["Björk"]), NONE_YET)
-    assert d.calls() == ["artist/2222"] and _pick(node, rows["Björk"])[1::3] == (2222, True)
-    d.gone.discard(2222)
-    assert _sent_to(_view(rows["Björk"]), 2222)
-    assert d.calls()[0] == "search:Björk"
+    assert _sent_to(_view(rows["Björk"]), 3333)
+    assert d.calls() == ["artist/2222", "search:Björk", d.artists[3333]["picture_xl"]]
+    assert _pick(node, rows["Björk"])[1::3] == (3333, False)
 
     assert _none(_view(rows["巫娜"]))
     assert d.calls() == ["search:巫娜"]

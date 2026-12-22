@@ -43,9 +43,9 @@ for a search, his owned albums. The library's
 word that it changed — a scan's end, files removed, a canon run's end, a dump
 load — compares them for every settled pick and marks those whose input moved
 (`recheck`), and on what is a row of namesakes now a face no binding names;
-a marked pick, and a row with no pick, is picked again lazily at its next
-request (routers/covers, through the one throttle and cooldown). Nothing
-walks the photos. Once, the faces a search chose for a name the key before
+a marked pick, and a row with no pick, is picked again lazily once a page
+shows it (routers/covers: one worker, at the one pace and under the source's
+cooldown). Nothing walks the photos. Once, the faces a search chose for a name the key before
 B-543 misread (`drop_misread_faces`, db_migrate's `artist_photo_fold_v1`)
 gave way at a start, to be picked again; and once the photos the node kept
 before B-328 went (db_migrate's `artist_photo_live_v1`): a pick that names
@@ -60,7 +60,7 @@ pointers, never a picture.
 
 import logging
 import re
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Union
 
 import httpx
 from sqlalchemy import text
@@ -240,7 +240,7 @@ def photo_mbid(db: Session, artist_id: str) -> Optional[str]:
 
 class _Pending(Exception):
     """The MBID's answer is asked of MusicBrainz: nothing is picked until it
-    is kept — no evidence fetch meanwhile."""
+    is kept — no evidence fetch meanwhile (`Waits`)."""
 
 
 def _linked_ids(db: Session, mbid: str, priority: int) -> Optional[List[int]]:
@@ -342,14 +342,14 @@ def _no_face(md5: str) -> bool:
 
 
 def needs_pick(picked: bool, moved: bool) -> bool:
-    """A request picks: no pick yet, or a pick whose input moved."""
+    """A showing has it picked: no pick yet, or a pick whose input moved."""
     return not picked or moved
 
 
 def owes_address(picked: bool, moved: bool, provider_artist_id, picture) -> bool:
     """A settled pick that names its Deezer artist and not yet his picture's
-    address: one db_migrate's `artist_photo_live_v1` kept. Its next request
-    asks the address alone (`readdress`)."""
+    address: one db_migrate's `artist_photo_live_v1` kept. Its next showing
+    has the address alone asked (`readdress`)."""
     return picked and not moved and provider_artist_id is not None and picture is None
 
 
@@ -366,12 +366,18 @@ class Plan(NamedTuple):
     tiers: List[List[str]]
 
 
-def plan(db: Session, artist_id: str, priority: int) -> Optional[Plan]:
-    """The pick's premises (the module docstring's first two steps' reads), or
-    None where nothing is picked now: the row is gone, a dump load holds
-    MusicBrainz's tables, or the MBID's answer is asked of MusicBrainz (at
-    `priority`) — the row then wears what it wears, and no evidence is
-    fetched meanwhile."""
+class Waits(NamedTuple):
+    """The pick waits for MusicBrainz's answer about this MBID, queued
+    (mb_answers): its item's end says it came."""
+    mbid: str
+
+
+def plan(db: Session, artist_id: str, priority: int) -> Union[Plan, Waits, None]:
+    """The pick's premises (the module docstring's first two steps' reads);
+    `Waits` where the MBID's answer is asked of MusicBrainz (at `priority`) —
+    the row then wears what it wears, and no evidence is fetched meanwhile;
+    or None where nothing is picked now: the row is gone, or a dump load
+    holds MusicBrainz's tables."""
     from canon import _dump_lock_held
     with _dump_lock_held() as got:
         if not got:
@@ -388,7 +394,7 @@ def plan(db: Session, artist_id: str, priority: int) -> Optional[Plan]:
             linked = _linked_ids(db, d.mbid, priority) if d.mbid is not None else None
         except _Pending:
             logger.info("artist photo of %r waits for MusicBrainz's answer for %s", row[0], d.mbid)
-            return None
+            return Waits(d.mbid)
         return Plan(row[0], row[1], row[2], row[3], row[4], row[5], d, linked,
                     _evidence(db, artist_id, d.mbid))
 
@@ -397,8 +403,8 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
     """Pick the row's photo by its plan (the third step), store the binding
     and the pick. False where nothing was decided: a rate limit (which arms
     the cooldown) or a transient failure — the row is left as it was and a
-    later showing picks. Deezer is asked here: behind routers/covers'
-    throttle, never in a loop."""
+    later showing picks. Deezer is asked here: by routers/covers' worker, at
+    its pace, for an artist a page showed."""
     d = p.decision
     matcher = None
     try:
@@ -488,10 +494,10 @@ def readdress(db: Session, artist_id: str, provider_artist_id: int) -> bool:
     `owes_address`, as db_migrate's `artist_photo_live_v1` left it): one
     `artist/{id}`, no search, the picture read once for
     the silhouette's test. Where Deezer has no such artist now, or no picture
-    of him, the pick is marked, to be picked again whole at its next showing.
+    of him, the pick is marked, to be picked again whole.
     False on a rate limit (which arms the cooldown) or a transient failure:
-    the pick is left as it was and a later showing asks again. Behind
-    routers/covers' throttle, as `pick`."""
+    the pick is left as it was and a later showing asks again. Called by
+    routers/covers' worker, as `pick`."""
     try:
         try:
             artist = deezer_photos.artist(provider_artist_id)
@@ -517,7 +523,7 @@ def readdress(db: Session, artist_id: str, provider_artist_id: int) -> bool:
         {"pic": picture, "id": artist_id, "p": provider_artist_id}).rowcount
     if kept:
         logger.info("artist photo of %s: Deezer artist %s's %s", artist_id, provider_artist_id,
-                    "address kept" if picture else "picture gone, picked again at its next showing")
+                    "address kept" if picture else "picture gone, to be picked again")
     return True
 
 

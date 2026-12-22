@@ -2449,8 +2449,8 @@ services has the mechanism.
   (`/api/covers/photo/{id}`), which picks lazily as before and answers with a
   302 to the CDN — `private, max-age=86400` for a settled pick, so a grid
   shown again costs no request, and a re-pick shows within a day; a minute
-  for one served while its pick is due but the throttle or the cooldown
-  holds it, so a face the re-check marked is not kept a day. An address in
+  for one served while its pick is due, so a face the re-check marked is not
+  kept a day. An address in
   the payload would have split the pick into every list's query.
 - **The silhouette is caught in memory.** A new picture is read once, its
   perceptual hash taken and the bytes dropped; the MD5 a row already wears
@@ -2471,6 +2471,34 @@ services has the mechanism.
   bare `public`: the browser revalidates them, nothing to do.
 - **The stored photos went once** (`artist_photo_live_v1`), the column with
   them: a kept pick asks only its address, one `artist/{id}`.
+
+### A shown photo comes by itself (2026-12-22, PHOTO-FILL-1)
+
+The update that let the stored photos go left ~2 800 to pick again, each when
+shown. The request itself waited its turn, up to 2.5 s, and was forgotten
+after it: a page of 30 tiles held the browser's six connections and filled
+over five or six loads. DATABASE_ARCHITECTURE § External services has the
+mechanism.
+
+- **The request asks; one worker picks; the stream says.** The route answers
+  at once and leaves the artist to the worker. The calls to Deezer are the
+  same, one pick an artist shown; only the waiting left the browser.
+- **A round is what was asked between two picks' ends.** Newest first alone
+  fills a page from its bottom, below the fold: its tiles are asked top down
+  within a moment. Asked in one round, they keep their page's order, and a
+  later round goes before it.
+- **"Not yet" is `no-store`.** It was kept a minute while an ask cost a
+  connection. Now it is over in seconds, and a page reloaded within the
+  minute would show initials over a photo that had come, its word already
+  said — and the queue would not hear that the tile is on screen again. The
+  photo a marked pick still wears stays cached a minute: the word names the
+  new picture, and the page asks for it by that name (`picture=`).
+- **An `<img>` that failed keeps its place.** It used to remove itself,
+  and nothing was left to fill. Now it hides, and the picture is loaded out of
+  sight before it is put in.
+- **The connect is the catch-up.** The queue is in memory and a word is said
+  once, so a page whose stream (re)connects asks once more for the photos it
+  misses: a phone that slept, a node that restarted.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 

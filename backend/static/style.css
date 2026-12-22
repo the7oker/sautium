@@ -3690,7 +3690,7 @@ a.am-kind { text-decoration: none; }
   position: relative;
 }
 /* Layered avatar (artistAvatarInner): the photo overlays the initials and
-   removes itself / falls back to the album cover on error. */
+   falls back to the album cover, or hides, while it is not there. */
 .d-artist-avatar img {
   position: absolute; inset: 0;
   width: 100%;

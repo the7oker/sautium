@@ -34,9 +34,8 @@ def _line(head: str) -> str:
 
 CODE = "\n".join([
     _line("  const CAA_FRONT = "),
-    _line("  const PHOTO_IMG = "),
     _function("artSrc"),
-    _function("photoSrc"),
+    SHELL[SHELL.index("  const _photoSaid = new Map();"):SHELL.index("  // An album tile's <img>")],
     _function("coverUrl"),
     _function("albumCoverImg"),
     _function("renderAlbumTile"),
@@ -49,13 +48,13 @@ CODE = "\n".join([
 DRIVER = r"""
 'use strict';
 const vm = require('node:vm');
-const { Window } = require(process.argv[process.argv.length - 1]);
+const { Window, Ev } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 
 const win = new Window({ innerWidth: 360, innerHeight: 800 });
 const document = win.document;
 const ctx = {
-  window: win, document, console, JSON, Object, String, Number,
+  window: win, document, console, JSON, Object, String, Number, Map, encodeURIComponent,
   escapeHtml: s => String(s ?? ''),
   coverPlaceholderColors: () => ({ bg1: '#111', bg2: '#222' }),
   notHereWords: () => ({ mark: 'out' }),
@@ -66,19 +65,25 @@ vm.runInContext(input.code + `
   this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile, groupedAlbumsHtml };`, ctx);
 const api = ctx.__api;
 
-// what the browser does when an image fails: its onerror, the attribute
-// as written the first time, the handler it set after that
+// an <img>'s src reflects its attribute
+Object.defineProperty(Object.getPrototypeOf(document.createElement('div')), 'src', {
+  get() { return this.getAttribute('src'); }, set(v) { this.setAttribute('src', v); }, configurable: true });
+// what the browser does when an image does not load: its onerror attribute
+// as written, else an error the page hears on its way down
 function fail(img) {
-  if (typeof img.onerror === 'function') { img.onerror(); return; }
-  vm.runInContext('(function () {' + img.getAttribute('onerror') + '})', ctx).call(img);
+  if (img.getAttribute('onerror')) vm.runInContext('(function () {' + img.getAttribute('onerror') + '})', ctx).call(img);
+  else img.dispatchEvent(new Ev('error'));
 }
-function chain(img) {
-  const seen = [img.getAttribute('src')], referrer = img.getAttribute('referrerpolicy');
-  for (let i = 0; i < 3 && img.style.display !== 'none'; i++) {
+const gone = img => img.hidden || img.style.display === 'none';
+function chain(el) {
+  document.body.appendChild(el);
+  const img = el.querySelector('img');
+  const seen = [img.src], referrer = img.getAttribute('referrerpolicy');
+  for (let i = 0; i < 3 && !gone(img); i++) {
     fail(img);
-    if (img.style.display !== 'none') seen.push(img.src);
+    if (!gone(img)) seen.push(img.src);
   }
-  return { seen, hidden: img.style.display === 'none', referrer };
+  return { seen, hidden: gone(img), referrer };
 }
 const wrap = html => { const d = document.createElement('div'); d.innerHTML = html; return d; };
 
@@ -90,9 +95,9 @@ const release = { id: 'r1', album_id: 'r1', title: 'Surface', album: 'Surface', 
 const out = {};
 for (const [name, item] of Object.entries({ loose, bare, release })) {
   out[name] = {
-    mosaic: chain(api.renderMosaicTile(item).querySelector('img')),
-    tile: chain(api.renderAlbumTile(item).querySelector('img')),
-    row: chain(wrap(api.renderAlbumRow([item])).querySelector('img')),
+    mosaic: chain(api.renderMosaicTile(item)),
+    tile: chain(api.renderAlbumTile(item)),
+    row: chain(wrap(api.renderAlbumRow([item]))),
   };
 }
 // the scroll as the page reads it: each tile's title, a gap as '|'

@@ -1625,9 +1625,9 @@ lyrics step, which waits while HQPlayer plays as every self-initiated pass
 does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
 The Deezer public API's artist photos (`deezer_photos.py`, no key): one
-request at a time in the backend, a second apart, behind the photo route's
-throttle (`routers/covers._photo_sem`, `_PHOTO_MIN_INTERVAL`), a 429 or
-Deezer's in-band quota codes (4, 700) arming the persistent `deezer`
+pick at a time in the backend, a second after the last one's end, by the photo
+route's one worker (`routers/covers._fill_photos`, `_PHOTO_MIN_INTERVAL`), a
+429 or Deezer's in-band quota codes (4, 700) arming the persistent `deezer`
 cooldown. Since 2026-12-18 (PHOTO-ID-1, B-484) a photo is picked by
 identifier (`artist_photo.py`): the MBID his OWNED tracks' recordings credit
 wears the row's photo (then his completed listens'; the phantom layer never
@@ -1658,14 +1658,28 @@ pick whose input moved (`artist_photo.recheck`, skipped while a load holds
 `MB_LOAD_LOCK_KEY`); a
 marked pick, and a row with none, is picked again at its next showing
 (`GET /api/covers/photo/{artist_id}`, a settled photo's showing one indexed
-lookup and never Deezer's; a row that wears a photo or owes its address
-never waits for the throttle). Since 2026-12-21 (PHOTO-LIVE-1, B-328, the owner's decision:
+lookup and never Deezer's). Since 2026-12-22 (PHOTO-FILL-1) no showing waits
+for a pick: the route answers at once with what the row wears, or "not yet",
+and leaves the artist to the worker — in memory, each once, at most 200
+(`_PHOTO_ASKS_MAX`; past it the tile asked longest ago falls out, to be asked
+at its next showing): the artist page's own photo first, then what was shown
+last, tiles shown together in their page's order. It picks nothing no page
+showed; while the source cools down it lets what is left go, and a pick that
+fails is asked for again at the artist's next showing. A photo that came is
+said to every page as the Library's word `photos`, and the page loads it into
+its places (`fillPhoto`); so is a namesake's face withdrawn (B-507), which
+the page lets go of; on a node of slices a pick that waits
+for MusicBrainz's answer goes on at the answer (`mb_answers.on_item_end`),
+and an owed address Deezer has no more is picked whole at once. A page asks
+again for what it misses at each connect of its stream, which is all a
+restart, or a phone that was away, needs. Since 2026-12-21 (PHOTO-LIVE-1, B-328, the owner's decision:
 Deezer's terms forbid any local copy of its content, photographs among it) a
 photo is kept as its address alone — the pick's Deezer artist and the MD5
 its image store files the picture under (`artist_photo_picks.picture`) —
 and the route answers with a redirect to Deezer's CDN (`private,
-max-age=86400`; a minute while its pick is due and cannot run; a 404 for
-none, kept a minute, five once settled), which the browser loads it from (`img-src` names that one host, `csp.py`; no
+max-age=86400`; a minute while its pick is due; a 404 for none: kept five
+minutes once settled, a minute while the cooldown holds the source, by no
+browser — `no-store` — while its pick is asked for), which the browser loads it from (`img-src` names that one host, `csp.py`; no
 referrer), initials where it cannot. A new picture is read once, in memory,
 for the silhouette's test (`artist_photo._no_face`), and dropped. The photos
 stored before went once (`db_migrate`'s `artist_photo_live_v1`,

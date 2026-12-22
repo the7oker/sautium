@@ -8,12 +8,14 @@ Routes:
                                             disk, fall back to the Cover
                                             Art Archive, cache result, mark
                                             sentinel on permanent failure.
-  GET /api/covers/photo/{artist_id}      — an artist's photo, picked
-                                            lazily by artist_photo behind
-                                            one throttle: a redirect to
-                                            Deezer's CDN, which the browser
-                                            loads the picture from — the
-                                            node keeps its address alone.
+  GET /api/covers/photo/{artist_id}      — an artist's photo: a redirect
+                                            to Deezer's CDN, which the browser
+                                            loads the picture from — the node
+                                            keeps its address alone. One still
+                                            to be picked is answered at once
+                                            ("not yet") and picked by the one
+                                            worker (_fill_photos), whose word
+                                            has the page ask again.
   GET /api/covers/caa/{rg_mbid}          — a phantom album's Cover Art
                                             Archive front image, fronted
                                             with a cache policy the browser
@@ -36,7 +38,8 @@ import re
 import time
 import uuid
 from collections import OrderedDict
-from typing import Dict
+from itertools import count
+from typing import Dict, NamedTuple, Optional, Tuple
 
 import anyio
 from fastapi import APIRouter, HTTPException, Path as FPath, Query
@@ -69,25 +72,12 @@ router = APIRouter(prefix="/api/covers", tags=["covers"])
 _folder_locks: Dict[str, asyncio.Lock] = {}
 _folder_locks_master = asyncio.Lock()
 
-# Per-artist single-flight: two views of one artist at once (the page's hero
-# and its tile) pick it once; the lock collapses concurrent requests for one
-# artist into a single pick.
-_artist_locks: Dict[str, asyncio.Lock] = {}
-_artist_locks_master = asyncio.Lock()
-
-# Global throttle for external artist-photo lookups (Deezer). Per-artist
-# locks dedupe one artist, but 30 *different* chips still fire 30 concurrent
-# external requests — enough to get the whole IP rate-limited. So every pick,
-# regardless of artist, passes single-file through this semaphore, paced by a
-# minimum interval. A request that can't be served within the wait budget
-# answers with the photo the artist wears (or a short-cached 404 when it
-# wears none) instead of holding the browser connection open (and starving
-# the browser's ~6-connection pool); the next showing asks again. This is
-# rate-limiting, not polling — the work is event-driven off the request, the
-# interval only bounds the source's load.
-_photo_sem = asyncio.Semaphore(1)
+# The pace of the artist-photo picks (Deezer): one pick at a time, this long
+# after the last one's end — a page of 30 artists asked at once would get the
+# whole IP rate-limited. The one worker (_fill_photos) keeps it, so a pick is
+# made once however many pages show the artist. This is rate-limiting, not
+# polling: the worker runs on what the pages asked for and ends with it.
 _PHOTO_MIN_INTERVAL = 1.0
-_PHOTO_WAIT_BUDGET = 2.5
 _photo_last_call = 0.0
 
 
@@ -250,11 +240,11 @@ async def get_cover_art(url: str = Query(...)):
 
 
 def _defer_cover() -> Response:
-    """Cover/photo not resolved this time — cooldown active, throttle
-    queue busy, or a transient external failure. Short cache so the lazy
-    <img> retries on a later render rather than every frame. The frontend
-    overlays art on a placeholder and removes the <img> on 404, so the
-    user sees the placeholder meanwhile."""
+    """Cover not resolved this time — its source's breaker open, its share
+    of fetches taken, or a transient external failure. Short cache so the
+    lazy <img> retries on a later render rather than every frame. The
+    frontend overlays art on a placeholder and hides the <img> on 404, so
+    the user sees the placeholder meanwhile."""
     return Response(
         status_code=404,
         content=b"",
@@ -268,15 +258,6 @@ async def _get_folder_lock(folder_key: str) -> asyncio.Lock:
         if lock is None:
             lock = asyncio.Lock()
             _folder_locks[folder_key] = lock
-        return lock
-
-
-async def _get_artist_lock(artist_id: str) -> asyncio.Lock:
-    async with _artist_locks_master:
-        lock = _artist_locks.get(artist_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            _artist_locks[artist_id] = lock
         return lock
 
 
@@ -397,12 +378,15 @@ _PHOTO_SQL = text("""
 
 # How long a browser keeps the redirect to a settled photo: a day, so a grid
 # shown again costs the phone no request to the node, and a photo picked
-# again shows within a day. A photo served while its pick is due (marked,
-# or its address owed) but cannot run now — the cooldown, the throttle busy
-# — is asked again within a minute, as one not there yet; a pick that found
-# none, within five.
+# again shows within a day; a minute where its pick is due (marked) — the
+# word of the new one names its picture, so the page asks for it past this
+# answer. A pick that found none is asked again within five minutes, one the
+# source's cooldown holds within one. A photo that is on its way is kept by
+# no browser: it comes in seconds, and a page shown again asks again, which is
+# how the queue hears what is on screen now.
 _PHOTO_REDIRECT = "private, max-age=86400"
 _PHOTO_REDIRECT_DUE = "private, max-age=60"
+_PHOTO_COMING = "no-store"
 _NO_PHOTO_YET = "public, max-age=60"
 _NO_PHOTO = "public, max-age=300"
 
@@ -416,20 +400,144 @@ def _owes(row) -> bool:
     return artist_photo.owes_address(row.picked, row.moved, row.provider_artist_id, row.picture)
 
 
-def _serve_photo(row) -> Response:
+def _due(row) -> bool:
+    return artist_photo.needs_pick(row.picked, row.moved) or _owes(row)
+
+
+def _serve_photo(row, coming: bool = False) -> Response:
     """The photo the artist wears: a redirect to Deezer's CDN — the browser
     loads the picture from there and keeps it as long as the CDN says (150
     days); the node holds none of it (B-328). None: a 404, the initials'
-    cue. The redirect names no referrer for the CDN's request (the page
-    names none either: index.html)."""
-    settled = not (artist_photo.needs_pick(row.picked, row.moved) or _owes(row))
+    cue; `coming`: its pick is asked for. The redirect names no referrer for
+    the CDN's request (the page names none either: index.html)."""
+    due = _due(row)
     if row.picture is None:
-        return Response(status_code=404, content=b"",
-                        headers={"Cache-Control": _NO_PHOTO if settled else _NO_PHOTO_YET})
+        kept = _PHOTO_COMING if coming else _NO_PHOTO_YET if due else _NO_PHOTO
+        return Response(status_code=404, content=b"", headers={"Cache-Control": kept})
     return Response(status_code=302, headers={
         "Location": deezer_photos.picture_url(row.picture),
-        "Cache-Control": _PHOTO_REDIRECT if settled else _PHOTO_REDIRECT_DUE,
+        "Cache-Control": _PHOTO_REDIRECT_DUE if due else _PHOTO_REDIRECT,
         "Referrer-Policy": "no-referrer"})
+
+
+# The artists whose photo a page showed and the node has still to pick
+# (PHOTO-FILL-1, 2026-12-22). Until then the request itself waited its turn up
+# to 2.5 s and then forgot it: a page of 30 tiles held the browser's six
+# connections and filled over five or six loads. In memory alone: a restart
+# forgets it, and each page asks for what it still misses as its stream
+# reconnects. Everything here is the event loop's.
+_PHOTO_ASKS_MAX = 200      # a page's tiles and the ones before it; ~5 minutes of picks
+
+
+class _Ask(NamedTuple):
+    page: bool      # the artist page's own photo, the person's act
+    round: int      # how many picks had ended when it was asked
+    turn: int       # its place among all asks
+
+    @property
+    def order(self) -> tuple:
+        return (0, -self.turn, 0) if self.page else (1, -self.round, self.turn)
+
+
+class _PhotoAsks:
+    """What is asked, each artist once: the artist page's own photo first,
+    then what was shown last. Tiles shown together — asked between two picks'
+    ends — go in the order their page asked for them, top first. Past
+    _PHOTO_ASKS_MAX the tile asked longest ago falls out: its next showing
+    asks again."""
+
+    def __init__(self) -> None:
+        self._asked: Dict[str, _Ask] = {}
+        # an artist whose pick waits for MusicBrainz's answer about an MBID
+        # (artist_photo.Waits) -> that MBID, and the ask, which keeps its place
+        self._waiting: Dict[str, Tuple[str, _Ask]] = {}
+        self._round = 0
+        self._turns = count()
+
+    def __len__(self) -> int:
+        return len(self._asked)
+
+    def ask(self, artist_id: str, page: bool) -> None:
+        waited = self._waiting.pop(artist_id, None)
+        old = self._asked.get(artist_id) or (waited and waited[1])
+        turn = next(self._turns)
+        if old is not None:
+            page = page or old.page
+            if old.round == self._round:
+                turn = old.turn     # one page asking twice (its stream connected): its order stands
+        self._put(artist_id, _Ask(page, self._round, turn))
+
+    def ask_back(self, artist_id: str, ask: _Ask) -> None:
+        """Asked for again in his old place — or in the one he was shown in
+        since."""
+        self._put(artist_id, self._asked.get(artist_id, ask))
+
+    def _put(self, artist_id: str, ask: _Ask) -> None:
+        self._asked[artist_id] = ask
+        if len(self._asked) > _PHOTO_ASKS_MAX:
+            del self._asked[min(self._asked, key=lambda i: (self._asked[i].page, self._asked[i].turn))]
+
+    def take(self) -> Tuple[str, _Ask]:
+        artist_id = min(self._asked, key=lambda i: self._asked[i].order)
+        return artist_id, self._asked.pop(artist_id)
+
+    def pick_ended(self) -> None:
+        self._round += 1
+
+    def wait(self, artist_id: str, ask: _Ask, mbid: str) -> None:
+        if artist_id in self._asked:
+            return                          # shown again meanwhile: planned anew
+        self._waiting[artist_id] = (mbid, ask)
+        if len(self._waiting) > _PHOTO_ASKS_MAX:
+            del self._waiting[min(self._waiting, key=lambda i: self._waiting[i][1].turn)]
+
+    def answered(self, mbid: str) -> bool:
+        """MusicBrainz answered for `mbid`: who waited for it is asked for
+        again. Whether anyone did."""
+        back = [i for i, (m, _) in self._waiting.items() if m == mbid]
+        for artist_id in back:
+            self.ask_back(artist_id, self._waiting.pop(artist_id)[1])
+        return bool(back)
+
+    def clear(self) -> None:
+        self._asked.clear()
+
+
+_photo_asks = _PhotoAsks()
+_photo_worker: Optional[asyncio.Task] = None
+# The loop it runs on; None until its first run and once the node stops
+_photo_loop: Optional[asyncio.AbstractEventLoop] = None
+# The MBIDs answered while a pick's plan is read (_plan_photo), else None
+_photo_answers: Optional[set] = None
+
+
+def _work_photos() -> None:
+    """The worker runs while anything is asked for: started by the first ask,
+    it ends with the last."""
+    global _photo_worker, _photo_loop
+    if _photo_worker is None or _photo_worker.done():
+        _photo_loop = asyncio.get_running_loop()
+        _photo_worker = _photo_loop.create_task(_fill_photos())
+
+
+def _photo_answered(mbid: str) -> None:
+    if _photo_answers is not None:
+        _photo_answers.add(mbid)
+    if _photo_asks.answered(mbid):
+        _work_photos()
+
+
+def _on_mb_item_end(kind: str, mbid: str) -> None:
+    """MusicBrainz's queue is done with an item (its consumer's thread)."""
+    loop = _photo_loop          # read once: the node's stop unsets it on another thread
+    if kind == "artist" and loop is not None:
+        try:
+            loop.call_soon_threadsafe(_photo_answered, mbid)
+        except RuntimeError:
+            pass        # the loop is closed: the node is stopping
+
+
+mb_answers.on_item_end(_on_mb_item_end)
 
 
 def _plan_sync(artist_id: str, priority: int):
@@ -447,23 +555,109 @@ def _readdress_sync(artist_id: str, provider_artist_id: int) -> None:
         artist_photo.readdress(db, artist_id, provider_artist_id)
 
 
+async def _plan_photo(artist_id: str, ask: _Ask) -> Optional[artist_photo.Plan]:
+    """The pick's reads of the database, or None where nothing is picked now:
+    a dump load holds MusicBrainz's tables (the next showing asks again), or
+    the pick waits for MusicBrainz's answer, whose arrival asks for it again."""
+    global _photo_answers
+    priority = mb_answers.PRIORITY_PERSON if ask.page else mb_answers.PRIORITY_DISCOVERY
+    answers = _photo_answers = set()
+    try:
+        plan = await run_in_threadpool(_plan_sync, artist_id, priority)
+    finally:
+        _photo_answers = None
+    if not isinstance(plan, artist_photo.Waits):
+        return plan
+    # The answer's word comes through this loop: one that arrived while the
+    # plan was read is noted already, a later one finds the artist waiting
+    if plan.mbid in answers:
+        _photo_asks.ask_back(artist_id, ask)
+    else:
+        _photo_asks.wait(artist_id, ask, plan.mbid)
+    return None
+
+
+async def _pick_photo(artist_id: str, ask: _Ask) -> None:
+    """One artist's turn: his photo picked, or a kept pick's owed address
+    asked, where that is still due; what he wears now is said to the pages
+    where it is another than before: a photo that came, or none where the one
+    he wore was a namesake's (artist_photo.pick, B-507). A miss is no news."""
+    global _photo_last_call
+    row = await run_in_threadpool(_photo_state, artist_id)
+    if row is None or not _due(row):
+        return
+    owes = _owes(row)
+    plan = None
+    if not owes:
+        plan = await _plan_photo(artist_id, ask)
+        if plan is None:
+            return
+    try:
+        if owes:
+            await run_in_threadpool(_readdress_sync, artist_id, row.provider_artist_id)
+        else:
+            await run_in_threadpool(_pick_sync, artist_id, plan)
+    finally:
+        _photo_last_call = time.monotonic()
+        _photo_asks.pick_ended()
+    now = await run_in_threadpool(_photo_state, artist_id)
+    if now is None:
+        return
+    if now.picture != row.picture:
+        from routers.settings import tell_photos
+        tell_photos({artist_id: now.picture})
+    elif owes and artist_photo.needs_pick(now.picked, now.moved):
+        _photo_asks.ask_back(artist_id, ask)    # Deezer has him or his picture no more: picked whole
+
+
+async def _fill_photos() -> None:
+    """The one worker of the artist photos: what the pages asked for, one pick
+    at a time at the pace, until nothing is left. While the source cools down
+    nothing is asked of it: what is left goes, each asked for again at its
+    next showing — and so it goes as the node stops (stop_photos). One
+    artist's failure never stops the rest: he too is asked for again at his
+    next showing."""
+    while _photo_asks:
+        pause = _photo_last_call + _PHOTO_MIN_INTERVAL - time.monotonic()
+        if pause > 0:
+            await asyncio.sleep(pause)
+        if _photo_loop is None or cooling_down('deezer'):
+            _photo_asks.clear()
+            return
+        artist_id, ask = _photo_asks.take()
+        try:
+            await _pick_photo(artist_id, ask)
+        except Exception as e:
+            logger.error(f"artist photo resolution failed for {artist_id}: {e}", exc_info=True)
+
+
+async def stop_photos() -> None:
+    """The node is stopping (its lifespan's end): no pick begins, and the one
+    in flight ends — never cancelled: its thread would write to a database
+    that is gone."""
+    global _photo_loop
+    _photo_loop = None
+    if _photo_worker is not None:
+        await asyncio.gather(_photo_worker, return_exceptions=True)
+
+
 @router.get("/photo/{artist_id}")
 async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length=36),
                            shown: str = Query("tile", pattern="^(tile|page)$")):
-    """An artist's photo, picked lazily (artist_photo.plan, then .pick).
+    """An artist's photo, answered at once from one lookup.
 
-    A settled photo is served from one lookup and never reaches Deezer. A
-    row with no pick yet or a pick whose input moved is picked here, once,
-    and a kept pick that owes its picture's address (B-328's step) is asked
-    that address alone — behind the global photo throttle and the source's
-    cooldown; while either holds, the photo the artist wears is served and
-    the next showing asks again. A row that wears a photo, settled on none or
-    owes its address (but on the artist page itself) never waits for the
-    throttle: it is picked only when the throttle is free. A pick that waits for
-    MusicBrainz's answer asks Deezer nothing and takes no pace.
-    `shown=page`: the artist page's own photo, the person's act — a
-    MusicBrainz answer it waits for is asked first in the queue; a tile in a
-    grid or list asks at the background's priority."""
+    A settled photo never reaches Deezer. A row with no pick yet, a pick
+    whose input moved or a kept pick that owes its picture's address (B-328's
+    step) is served as it is — the photo it wears, or "not yet" — and asked
+    of the one worker (_fill_photos), which picks lazily, only for the
+    artists a page showed; the photo that comes is said to every page
+    (`photos`, routers/settings.py), whose <img> of the artist asks again.
+    While the source cools down nothing is asked for: the next showing asks.
+    `shown=page`: the artist page's own photo, the person's act — picked
+    first, and a MusicBrainz answer it waits for is asked first in the
+    queue; a tile's in a grid or list asks at the background's priority.
+    A page that heard the word asks with `picture=`, the picture it names:
+    a name for the browser's cache alone, read by nobody here."""
     try:
         artist_id = str(uuid.UUID(artist_id))
     except ValueError:
@@ -471,62 +665,11 @@ async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length
     row = _photo_state(artist_id)
     if not row:
         raise HTTPException(status_code=404, detail="artist not found")
-    if not (artist_photo.needs_pick(row.picked, row.moved) or _owes(row)) or cooling_down('deezer'):
+    if not _due(row) or cooling_down('deezer'):
         return _serve_photo(row)
-
-    priority = mb_answers.PRIORITY_PERSON if shown == "page" else mb_answers.PRIORITY_DISCOVERY
-    lock = await _get_artist_lock(artist_id)
-    async with lock:
-        row = _photo_state(artist_id)
-        owes = _owes(row)
-        if not (artist_photo.needs_pick(row.picked, row.moved) or owes):
-            return _serve_photo(row)
-        # A row that wears a photo, settled on none or owes its address never
-        # waits for the throttle (a grid of them would hold the browser's few
-        # connections 2.5 s each — after B-328's step every row that wore a
-        # photo owes one): it takes the semaphore only when it is free — the
-        # check and the take with no turn of the loop between. The artist
-        # page's own photo and a row never picked wait the budget, then are
-        # served as they are.
-        waits = not row.picked or shown == "page"
-        if waits:
-            try:
-                await asyncio.wait_for(_photo_sem.acquire(), timeout=_PHOTO_WAIT_BUDGET)
-            except asyncio.TimeoutError:
-                return _serve_photo(row)
-        elif _photo_sem.locked():
-            return _serve_photo(row)
-        else:
-            await _photo_sem.acquire()
-        try:
-            if cooling_down('deezer'):
-                # Cooldown was armed while we queued — don't fire.
-                return _serve_photo(row)
-            if not owes:
-                # The database's reads first: a pick that waits for
-                # MusicBrainz's answer (or for a dump load) asks Deezer
-                # nothing and takes no pace
-                plan = await run_in_threadpool(_plan_sync, artist_id, priority)
-                if plan is None:
-                    return _serve_photo(row)
-            global _photo_last_call
-            gap = time.monotonic() - _photo_last_call
-            if gap < _PHOTO_MIN_INTERVAL:
-                await asyncio.sleep(_PHOTO_MIN_INTERVAL - gap)
-            try:
-                if owes:
-                    await run_in_threadpool(_readdress_sync, artist_id, row.provider_artist_id)
-                else:
-                    await run_in_threadpool(_pick_sync, artist_id, plan)
-            finally:
-                _photo_last_call = time.monotonic()
-        except Exception as e:
-            logger.error(f"artist photo resolution failed for {artist_id}: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail="photo resolution failed")
-        finally:
-            _photo_sem.release()
-        row = _photo_state(artist_id)
-    return _serve_photo(row)
+    _photo_asks.ask(artist_id, shown == "page")
+    _work_photos()
+    return _serve_photo(row, coming=True)
 
 
 @router.get("/{cover_id}")
