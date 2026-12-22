@@ -197,8 +197,9 @@ class ServiceManager:
         except Exception as e:
             logger.error(f"create_database: {e}")
             return f"The database could not be set up: {str(e)[:200]}"
-        # Before the migrations and the backend: the index rebuild a new
-        # collation library asks, pgvector's catalog
+        # Before the migrations and the backend: the letters a database made
+        # under LC_CTYPE C lacks, the index rebuild they or a new collation
+        # library ask, pgvector's catalog
         # A backend an earlier launcher left running writes through the
         # indexes a rebuild remakes, and its pool reconnects to a session
         # ended under it: the rebuild sweeps it first (start_backend's own

@@ -257,6 +257,10 @@ def test_check_compatible_refuses_newer_schema_and_rule():
     with pytest.raises(nb.Refused):
         nb.check_compatible({"migrations": ["001_initial.sql", "identity_rule_v3"]},
                             migrations=known, identity_rule=2)
+    # a data step's mark is no file: an earlier release takes the backup of a
+    # node whose database was given its letters (db_init.LETTERS_GIVEN)
+    nb.check_compatible({"migrations": ["001_initial.sql", "letters_given", "trigram_letters_v1"]},
+                        migrations=known, identity_rule=2)
     # older data under newer code is the normal upgrade path
     nb.check_compatible({"migrations": ["001_initial.sql", "identity_rule_v1"]},
                         migrations=known, identity_rule=2)
