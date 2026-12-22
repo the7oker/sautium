@@ -186,7 +186,10 @@ sections:
   the renderer (its tap doubles as the autoplay-unlock gesture); a
   newer tab taking over displaces the old one via a `released`
   directive; a closed renderer tab reports the output stopped after a
-  short grace, and the queue survives for any output to pick up.
+  short grace, and the queue survives for any output to pick up. Since
+  2026-12-22 (B-552) the renderer tab's own Pause, Play and Seek act on its
+  `<audio>` at the tap, node or no node, and it keeps its mini-player while
+  the node is away; a Pause from any other page needs the node.
   Below the devices, "Output quality" for DLNA and This device: Lossless
   (FLAC, the default), Opus 192k, Opus 96k — for listening away from
   home; HQPlayer and local outputs are always lossless, and a change

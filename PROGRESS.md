@@ -4585,15 +4585,36 @@ merged between devices.
   once; a change is never sent again (a transport tap is said to have come
   too late). The browser renderer's command channel is a claim on the
   output, not a read, so it does not re-open on a return: its dead socket is
-  still found by the idle check (a channel that resumes instead of claiming
-  is a design still to make). (2) A
+  still found by the idle check. Since 2026-12-22 it says what the tab holds
+  as it opens, so a reconnect resumes the tab instead of priming it (the
+  next entry). (2) A
   transport error says nothing about playback — the music keeps playing on
   the renderer — so player.js holds the last known state for a 10s grace
   before dispatching `disconnected` (mp.update treats that state as
-  "nothing playing" and hides the bar). A successful reconnect always
+  "nothing playing" and hides the bar; since 2026-12-22 not in the tab that
+  is itself the renderer, which keeps its player). A successful reconnect always
   delivers a status message (the stream pushes current status on connect),
   which cancels the pending paint — so the paint fires only when the link
   has genuinely been down the whole window.
+- **In the tab that plays, the element is the truth (2026-12-22, B-552).**
+  The backend crashed under a playing tab and was back 13 s later. The tab
+  played on from what it had buffered, and its Pause went through the node:
+  "Playback unavailable" twice, then a 200 told to nobody, and the music went
+  on for 26 s. Now the renderer tab's Pause, Play and Seek (the lock screen's
+  too) act on its own `<audio>` at the tap and the node hears of them by the
+  element's event, one path whether the node is up or not; the page shows the
+  element's state, and a tab's events carry a count, so a tick that lands
+  after the Pause made after it says nothing. A node that restarted knew no
+  slot, and the next Play from any page began its queue from the first track:
+  the channel's address now says the tab's slot, second and state, and the
+  node takes them over (`browser_backend.attach_tab`). A Pause, a Stop, a Seek
+  or a volume said while no tab is attached is kept for the tab that comes
+  back, as a start is, a newer word voiding it. The 8 s from the node's return
+  to the tab's were the stream's own backoff (1, 2, 4, 8 s, each failed
+  connect about 2 s more on Windows): the first request the node answers after
+  one that did not get through is an event of its own (`sautium:reached`,
+  auth.js) and ends every stream's wait — once per outage, for two streams the
+  node turns away would otherwise end each other's without a pause.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

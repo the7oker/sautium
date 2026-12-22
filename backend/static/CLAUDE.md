@@ -356,6 +356,13 @@ channel (only while that tab is the output) and the Last.fm sign-in's
 own request, which holds a connection only while the turn runs
 (reattached by `/api/chat/sessions/{id}/stream`).
 
+**In the tab that renders the output, the `<audio>` is the truth** (since
+2026-12-22, B-552): whether its track plays is the element's word, laid over
+the node's status in one place (`asRendered` in `player.js`), and its Pause and
+Seek are the element's own, inside `playerCmd` / `playerSeek`: a screen calls
+those and never posts a Pause or a Seek itself. The node hears of them by the
+element's event.
+
 Keep transport primitives in `player.js` and screen logic in
 `app-shell.js` — don't reintroduce a third catch-all module. The view
 layer proper is `index.html` + `style.css` (+ `tokens.css`). Older

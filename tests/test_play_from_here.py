@@ -44,11 +44,11 @@ def mgr(monkeypatch):
     monkeypatch.setattr(m, "_schedule_persist", lambda: None)
     monkeypatch.setattr(m.lane, "maintain", lambda: None)
     b = BrowserBackend(emit=m._on_backend_status, queue=m.queue)
-    b._channel = object()                       # a tab holds the output
+    b._channel = b._loop = object()             # a tab holds the output
     m._active = b
     monkeypatch.setattr(m, "ensure_active", lambda: b)
     m.pushed = []
-    monkeypatch.setattr(b, "_push", m.pushed.append)
+    monkeypatch.setattr(b, "_push_locked", m.pushed.append)
     m.looked = []
     monkeypatch.setattr(m, "_first_opens",
                         lambda backend, items, held=False: m.looked.append(list(items)) or False)

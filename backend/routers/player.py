@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -1616,6 +1616,7 @@ class BrowserEventRequest(BaseModel):
     duration: Optional[float] = None
     queue_index: Optional[int] = None  # the slot the tab currently renders
     epoch: Optional[int] = None       # load-directive epoch the event belongs to
+    seq: Optional[int] = None         # the page's count of its events: the later one stands
 
 
 def _browser_backend():
@@ -1625,15 +1626,25 @@ def _browser_backend():
     return backend
 
 
+class BrowserChannelQuery(BrowserEventRequest):
+    """What a tab says as it opens its channel: its id and, while it holds a
+    track, how that track stands — an event of its own (paused|timeupdate|
+    error) — and the track's identity."""
+    event: Optional[str] = None
+    media: Optional[str] = None
+
+
 @router.get("/browser/channel")
-async def browser_channel(tab: str):
+async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     """SSE command channel for the renderer tab. Directives (load/play/
     pause/seek/volume/stop/queue/released) flow down; the newest subscriber
     displaces the previous one (takeover)."""
     backend = _browser_backend()
     loop = asyncio.get_event_loop()
     channel: asyncio.Queue = asyncio.Queue()
-    backend.attach_tab(tab, channel, loop)
+    tab = query.tab
+    backend.attach_tab(tab, channel, loop,
+                       holds=query.model_dump(exclude={"tab"}) if query.event is not None else None)
 
     async def event_generator():
         try:
@@ -1660,7 +1671,7 @@ def browser_event(req: BrowserEventRequest):
     timeupdate throttled to ~1/s client-side, not polling)."""
     backend = _browser_backend()
     payload = backend.on_client_event(req.tab, req.event, req.position,
-                                      req.duration, req.queue_index, req.epoch)
+                                      req.duration, req.queue_index, req.epoch, req.seq)
     return {"ok": True, **(payload or {})}
 
 

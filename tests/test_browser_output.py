@@ -62,8 +62,8 @@ class Tab:
 
     def post(self, event, slot, at, epoch=None, **more):
         state = self._state(event, slot, at, self.output.b._epoch if epoch is None else epoch, **more)
-        return self.output.b.on_client_event(
-            self.name, state["event"], state["position"], state["duration"], state["queue_index"], state["epoch"])
+        state.pop("media")
+        return self.output.b.on_client_event(self.name, **state)
 
     def take(self) -> list:
         """What it was told since the last look, in short."""
@@ -102,6 +102,7 @@ def output(monkeypatch):
     monkeypatch.setattr(browser_backend, "_DISCONNECT_GRACE_S", 60.0)
     monkeypatch.setattr(tracker, "_save_play_session", lambda s: None)
     monkeypatch.setattr(tracker, "_lastfm_report", lambda *a, **k: True)
+    monkeypatch.setattr(tracker, "_first_play_said", True)
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_last_heard", None)
     made = Output(monkeypatch, [_file(n) for n in range(1, 7)])
@@ -126,3 +127,176 @@ def test_a_later_start_ends_the_one_parked_before_it(output):
     tab.attach()
     assert not [d for d in tab.told if d["cmd"] == "load" and d["play"]], tab.told
     assert output.b._index == 3
+
+
+# -- a node restarted under a playing tab, and a channel that dropped (B-552) ---
+
+def _playing(output, slot=2, at=40.0) -> Tab:
+    """A tab that plays `slot` at `at`."""
+    tab = Tab(output).attach()
+    assert output.b.select(slot)
+    tab.post("playing", slot, at)
+    tab.take()
+    assert output.said() == ("playing", slot, at)
+    return tab
+
+
+def _restarted(output, **more):
+    """The node's restart under a tab that plays slot 2 at 0:40."""
+    tab = _playing(output)
+    epoch = output.b._epoch
+    output.restart()
+    return tab, {"slot": 2, "at": 42.0, "epoch": epoch, "media": "f2", **more}
+
+
+def test_a_node_back_under_a_paused_tab_takes_its_slot_and_second_and_starts_nothing(output):
+    """Paused in the tab while the node was down: the node stood on no slot,
+    and another page's Play started its queue from the first track. The tab
+    says what it holds as its channel opens; nothing starts by itself, and
+    Play goes on from the same second."""
+    tab, holds = _restarted(output)
+    assert output.said()[0] == "stopped"
+    tab.attach(event="paused", **holds)
+    assert output.said() == ("paused", 2, 42.0) and tab.take() == []
+    assert output.b.play()
+    assert tab.take() == [("play",)]
+
+
+def test_a_tab_whose_stream_broke_with_the_node_plays_on_from_its_second(output):
+    tab, holds = _restarted(output)
+    tab.attach(event="error", **holds)
+    assert output.said() == ("stopped", 2, 42.0) and tab.take() == []
+    assert output.b.play()
+    assert tab.take() == [("load", 2, True, 42.0)]
+
+
+@pytest.mark.parametrize("word, told, said", [
+    (lambda b: b.pause(), [("pause",)], ("paused", 2, 42.0)),
+    (lambda b: b.stop(), [("stop",)], ("stopped", 2, 0.0)),
+    (lambda b: b.seek(90), [("seek", 90)], ("playing", 2, 90.0)),
+    (lambda b: b.seek(90) and b.pause(), [("seek", 90), ("pause",)], ("paused", 2, 90.0)),
+    (lambda b: b.pause() and b.stop(), [("stop",)], ("stopped", 2, 0.0)),
+    (lambda b: b.pause() and b.play(), [("play",)], ("playing", 2, 42.0)),
+    (lambda b: b.seek(90) and b.play(), [("seek", 90), ("play",)], ("playing", 2, 90.0)),
+    (lambda b: b.play() and b.pause(), [("pause",)], ("paused", 2, 42.0)),
+    (lambda b: b.set_volume(30), [("volume",)], ("playing", 2, 42.0)),
+], ids=["pause", "stop", "seek", "seek-pause", "pause-stop", "pause-play", "seek-play", "play-pause", "volume"])
+def test_a_word_said_while_no_tab_is_attached_reaches_the_tab_that_comes_back(output, word, told, said):
+    """The node back from a restart answered another page's Pause with
+    success and told it to nobody: the music went on. It is kept for the tab
+    that plays, as a start is, the newest word standing."""
+    tab, holds = _restarted(output)
+    assert word(output.b)
+    tab.attach(event="timeupdate", **holds)
+    assert tab.take() == told and output.said() == said
+    tab.drop()
+    tab.attach(event="paused", **holds)
+    assert not {cmd for cmd, *_ in tab.take()} & {"pause", "stop", "seek", "play", "volume"}     # once
+
+
+def test_a_tap_on_another_track_before_the_tab_is_back_starts_it_from_its_start(output):
+    """A start of another slot is the newest word: the tab leaves its track,
+    and the start is at the second it was asked at, never the tab's."""
+    tab, holds = _restarted(output)
+    assert output.b.pause() and output.b.select(4)
+    tab.attach(event="timeupdate", **holds)
+    assert tab.take() == [("load", 4, True, 0.0)] and output.said() == ("playing", 4, 0.0)
+    assert tab.post("timeupdate", 2, 43.0, epoch=holds["epoch"] + 1) is None    # the old track's last tick
+    assert output.said() == ("playing", 4, 0.0)
+
+
+def test_a_page_loaded_afresh_is_primed_where_the_words_left_the_node(output):
+    """A tab that holds no track has nothing to pause: the node's own slot and
+    second say it all."""
+    tab = _playing(output)
+    tab.drop()
+    assert output.b.seek(90) and output.b.pause() and output.b.set_volume(30)
+    tab.attach()
+    assert tab.take() == [("volume",), ("load", 2, False, 90.0)] and output.said() == ("paused", 2, 90.0)
+
+
+def test_a_pause_while_the_channel_is_down_says_no_missing_device(output):
+    """The pages were told "no playback device" of a tab that played on."""
+    tab = _playing(output)
+    tab.drop()
+    assert output.b.pause()
+    assert output.said()[0] == "paused" and "error" not in output.mgr.latest_status
+    tab.post("timeupdate", 2, 41.0)
+    assert output.said() == ("playing", 2, 41.0) and "error" not in output.mgr.latest_status
+    tab.attach(event="timeupdate", slot=2, at=41.5, epoch=output.b._epoch, media="f2")
+    assert ("pause",) in tab.take()
+
+
+def test_a_tab_that_moved_on_while_its_channel_was_down_is_not_taken_back(output):
+    """The channel dropped, the tab advanced by its own list and the node
+    missed it: primed with the node's slot, the playing tab was cut and put
+    back on the track before, paused."""
+    tab = _playing(output)
+    tab.drop()
+    tab.attach(event="timeupdate", slot=3, at=5.0, epoch=output.b._epoch, media="f3")
+    assert [cmd for cmd, *_ in tab.take()] == ["queue"]
+    assert output.said() == ("playing", 3, 5.0)
+
+
+def test_a_tab_that_missed_an_edit_of_the_queue_stands_where_its_track_does(output):
+    tab = _playing(output, slot=3)
+    tab.drop()
+    assert output.mgr.remove(1)
+    tab.attach(event="paused", slot=3, at=50.0, epoch=output.b._epoch, media="f3")
+    assert output.said() == ("paused", 2, 50.0)
+    assert [cmd for cmd, *_ in tab.take()] == ["queue"]
+
+
+def test_a_tick_that_lands_after_the_pause_made_after_it_says_nothing(output):
+    """Two requests of one moment on two connections: the tab's Pause is its
+    event alone, and "playing" said over it stood until the next Play."""
+    tab = _playing(output)
+    tab.post("paused", 2, 41.2, seq=9)
+    tab.post("timeupdate", 2, 41.1, seq=8)
+    assert output.said() == ("paused", 2, 41.2)
+
+
+def test_a_page_reloaded_before_its_stream_is_back_keeps_its_second(output):
+    """A restart under a streamed album: its slots wait for their streams
+    again. A page loaded then was primed with no address at all, whose error
+    set the second to 0."""
+    tab, holds = _restarted(output, media="ptok")
+    streamed = output.items[1]
+    streamed.play = {"kind": "pending"}
+    tab.attach(event="paused", **holds)
+    tab.drop()
+    assert Tab(output).attach().take() == []
+    assert output.said() == ("stopped", 2, 42.0)
+    assert output.mgr.latest_status["resume"] == {"index": 2, "position": 42.0}
+    assert output.b.play() and output.said() == ("loading", 2, 42.0)
+
+
+def test_the_channels_address_says_what_the_tab_holds(output, monkeypatch):
+    """The route: the page's query is the tab's word, typed; without a track
+    it holds nothing."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routers.player as player
+    seen = []
+
+    class Backend:
+        id = "browser"
+
+        def attach_tab(self, tab, channel, loop, holds=None):
+            seen.append((tab, holds))
+            channel.put_nowait({"cmd": "released"})      # ends the stream
+
+        def detach_tab(self, tab, channel):
+            pass
+
+    monkeypatch.setattr(player, "_browser_backend", lambda: Backend())
+    app = FastAPI()
+    app.include_router(player.router)
+    path = next(r.path for r in player.router.routes if r.path.endswith("/browser/channel"))
+    client = TestClient(app)
+    assert client.get(path, params={"tab": "t"}).status_code == 200
+    assert client.get(path, params={"tab": "t", "event": "paused", "media": "f2", "position": "42.5",
+                                    "duration": "200", "queue_index": "2", "epoch": "7", "seq": "3"}).status_code == 200
+    assert seen == [("t", None), ("t", {"event": "paused", "media": "f2", "position": 42.5, "duration": 200.0,
+                                        "queue_index": 2, "epoch": 7, "seq": 3})]

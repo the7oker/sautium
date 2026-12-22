@@ -33,6 +33,8 @@
 //     replacement that uses fetch+ReadableStream so we can attach
 //     auth headers (EventSource API can't), and awaitReconnectWindow(ms),
 //     the backoff wait every stream reconnect sits out,
+//   • raises `sautium:reached` on window at the first answer the node gives
+//     after a request that did not get through to it,
 //   • raises `sautium:wake` on window when the page comes back from the
 //     background — the one signal everything that must re-read listens to,
 //   • exports Sautium.auth for the login screen (login / pair) and for
@@ -204,6 +206,27 @@
 
   const _origFetch = window.fetch.bind(window);
 
+  // The node's return is an event: the first request it answers after one that
+  // did not get through (`sautium:reached`, window) — whichever of the page's
+  // that is, a tab that plays posts one a second. Every stream sitting out a
+  // backoff reconnects at it. Once per outage: raised at every answer, two
+  // streams the node turns away would end each other's waits without a pause.
+  let unreached = false;
+  async function send(input, init) {
+    let resp;
+    try {
+      resp = await _origFetch(input, init);
+    } catch (e) {
+      if (!(init.signal && init.signal.aborted)) unreached = true;
+      throw e;
+    }
+    if (unreached) {
+      unreached = false;
+      window.dispatchEvent(new CustomEvent("sautium:reached"));
+    }
+    return resp;
+  }
+
   // App traffic waits until the boot below has settled what this browser can
   // sign with. The app starts fetching the instant it loads, so without this
   // the first screens raced the pairing round-trip: they went out unsigned,
@@ -241,7 +264,7 @@
     const body = init.body != null ? init.body : "";
     const signed = await signRequest(method, pathAndQuery, body);
 
-    let resp = await _origFetch(input, { ...init, headers: signedHeaders(init, signed) });
+    let resp = await send(input, { ...init, headers: signedHeaders(init, signed) });
 
     // Three 401s say nothing about the token itself, and each is repaired by
     // signing again, once (a second refusal is the caller's to read):
@@ -278,7 +301,7 @@
     if (again) {
       const fresh = await signRequest(method, pathAndQuery, body);
       if (fresh) {
-        resp = await _origFetch(input, { ...init, headers: signedHeaders(init, fresh) });
+        resp = await send(input, { ...init, headers: signedHeaders(init, fresh) });
       }
     }
     return resp;
@@ -1532,28 +1555,33 @@
     }
   }
 
-  // One reconnect wait. The timer is the schedule; the browser's own
-  // signals that the odds just changed end it early: `online`
-  // (connectivity is back) and the page coming back (`sautium:wake` — a
-  // phone woke: its retries ran on throttled timers while it slept, and the
-  // wait armed last may have most of its 30 s left, strip up, music playing).
+  // One reconnect wait. The timer is the schedule; the signals that the odds
+  // just changed end it early: `online` (connectivity is back), the page
+  // coming back (`sautium:wake` — a phone woke: its retries ran on throttled
+  // timers while it slept, and the wait armed last may have most of its 30 s
+  // left, strip up, music playing) and the node answering another request of
+  // the page's (`sautium:reached` — it restarted under a tab that plays on).
   // `navigator.onLine` stays true through most real drops (Wi-Fi/LTE
-  // handoff, NAT timeout, a router blip), so neither event can replace
-  // the schedule. Resolves with what ended the wait: "timer", "online"
-  // or "wake" — a cut-short wait means the schedule should restart.
+  // handoff, NAT timeout, a router blip), and a page may ask nothing of the
+  // node meanwhile, so no event can replace the schedule. Resolves with what
+  // ended the wait: "timer", "online", "wake" or "reached" — a cut-short
+  // wait means the schedule should restart.
   window.awaitReconnectWindow = function (ms) {
     return new Promise(resolve => {
       const done = (why) => {
         clearTimeout(timer);
         window.removeEventListener("online", onOnline);
         window.removeEventListener("sautium:wake", onWake);
+        window.removeEventListener("sautium:reached", onReached);
         resolve(why);
       };
       const onOnline = () => done("online");
       const onWake = () => done("wake");
+      const onReached = () => done("reached");
       const timer = setTimeout(() => done("timer"), ms);
       window.addEventListener("online", onOnline);
       window.addEventListener("sautium:wake", onWake);
+      window.addEventListener("sautium:reached", onReached);
     });
   };
 
@@ -1563,9 +1591,11 @@
   // can swap call sites with minimal change — but for a named event
   // (`event: x`), which onMessage gets too, as { data, type: "x" }: a
   // stream that carries any tells them apart by `type`. Reconnects with a doubling
-  // backoff (1 s … 30 s) that restarts from 1 s whenever a wake or
-  // `online` cut a wait short: the network that just came back needs a
-  // few quick tries, not one attempt and then the long tail.
+  // backoff (1 s … 30 s) that restarts from 1 s whenever an event cut a
+  // wait short (awaitReconnectWindow): the network that just came back needs
+  // a few quick tries, not one attempt and then the long tail. `path` may be
+  // a function: read anew at each connection, for a stream whose opening says
+  // what the page holds then (the browser renderer's channel, player.js).
   //
   // A page that comes back re-opens the stream at once (`sautium:wake`):
   // the connection it holds may be a dead socket the 45 s idle check would
@@ -1591,8 +1621,9 @@
       while (!ctrl.signal.aborted) {
         conn = new AbortController();
         const { signal } = conn;
+        const url = typeof path === "function" ? path() : path;
         try {
-          const resp = await fetch(path, {
+          const resp = await fetch(url, {
             method: "GET",
             headers: { Accept: "text/event-stream" },
             signal,
@@ -1605,7 +1636,7 @@
           }
           backoff = 1000;
           const reader = resp.body.getReader();
-          for await (const event of parseSSE(reader, path)) {
+          for await (const event of parseSSE(reader, url)) {
             try {
               onMessage(event);
             } catch (e) {
