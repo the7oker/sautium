@@ -4604,7 +4604,13 @@ merged between devices.
   too) act on its own `<audio>` at the tap and the node hears of them by the
   element's event, one path whether the node is up or not; the page shows the
   element's state, and a tab's events carry a count, so a tick that lands
-  after the Pause made after it says nothing. A node that restarted knew no
+  after the Pause made after it says nothing. They name the track by its
+  identity, never by the slot number alone — an edit renumbers the queue under
+  a tab — and the person's own word in the tab by name (`said`): `playing`
+  comes after every rebuffering too, and only a person's Play or Pause ends a
+  word kept for the tab or a start that waits. The page's `loading` ends with
+  the sound, not with the status after it: its button spun over music that had
+  begun and took no tap, or read as a Play. A node that restarted knew no
   slot, and the next Play from any page began its queue from the first track:
   the channel's address now says the tab's slot, second and state, and the
   node takes them over (`browser_backend.attach_tab`). A Pause, a Stop, a Seek
@@ -4623,8 +4629,9 @@ merged between devices.
   new queue. Now the node's slot is the start's, and what the tab sounds
   meanwhile is said beside it (`PlaybackStatus.sounding`): the page shows the
   start, the listen, its scrobble and the demo ledger follow the track that is
-  heard. The tab's list is held back while the start waits (`waits`), as a DLNA
-  renderer's armed next is; a phone whose channel is dead may go on by its own
+  heard. The tab's list is held back while the start waits (`waits`, the
+  start's id: a Pause made in the tab with the link down drops that very start,
+  never one tapped elsewhere since), as a DLNA renderer's armed next is; a phone whose channel is dead may go on by its own
   list before it hears so — that track is counted and the start stays next, for
   a phone silenced in a pocket closes its network and may never hear the start.
   A Pause, or a last slot whose stream fails, ends the wait on the track that

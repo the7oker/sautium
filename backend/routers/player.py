@@ -1617,6 +1617,8 @@ class BrowserEventRequest(BaseModel):
     queue_index: Optional[int] = None  # the slot the tab currently renders
     epoch: Optional[int] = None       # load-directive epoch the event belongs to
     seq: Optional[int] = None         # the page's count of its events: the later one stands
+    media: Optional[str] = None       # the track's identity: an edit renumbers the slots under a tab
+    said: Optional[str] = None        # the person's word in the tab it is of: pause|play|seek
 
 
 def _browser_backend():
@@ -1629,9 +1631,9 @@ def _browser_backend():
 class BrowserChannelQuery(BrowserEventRequest):
     """What a tab says as it opens its channel: its id and, while it holds a
     track, how that track stands — an event of its own (paused|timeupdate|
-    error) — and the track's identity."""
+    error) — and the start it was told to wait for."""
     event: Optional[str] = None
-    media: Optional[str] = None
+    waits: Optional[int] = None
 
 
 @router.get("/browser/channel")
@@ -1670,8 +1672,7 @@ def browser_event(req: BrowserEventRequest):
     """<audio> element events from the renderer tab (element callbacks —
     timeupdate throttled to ~1/s client-side, not polling)."""
     backend = _browser_backend()
-    payload = backend.on_client_event(req.tab, req.event, req.position,
-                                      req.duration, req.queue_index, req.epoch, req.seq)
+    payload = backend.on_client_event(**req.model_dump())
     return {"ok": True, **(payload or {})}
 
 

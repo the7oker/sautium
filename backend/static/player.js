@@ -42,8 +42,6 @@
   // Another app holds the output (`source` external): what plays is none
   // of the queue's, so the transport offers Play — it takes the output back
   let currentSource = null;
-  // The state the node said last, before this tab's own word on it (asRendered)
-  let nodeState = null;
   let lastPlaylistVersion = null;
   let _sseSource = null;
 
@@ -334,25 +332,31 @@
     return { ...data, ...rowTrack(first), length, length_formatted: mmss(length) };
   }
 
-  // Whether the node's word `data` reaches past this tab: it is away, or it
-  // is back from a restart and holds no renderer yet (`renderer_attached`)
-  const nodeKnowsNot = (data) => _linkDown || !!_disconnectPaint
-    || !!data.output && data.output.renderer_attached === false;
+  // Whether the node's word `data` is not of what this tab plays: it is away,
+  // it is back from a restart and holds no renderer yet (`renderer_attached`),
+  // or it names the slot this tab has left by its own list, unheard
+  const linkAway = () => _linkDown || !!_disconnectPaint;
+  const nodeKnowsNot = (data) => linkAway()
+    || !!data.output && data.output.renderer_attached === false
+    || browserRenderer.left !== null && data.track_index === browserRenderer.left;
 
   // In the tab that renders the output, whether its track plays is its own
   // element's word: the node only repeats it a moment later, and a node that
   // is away, or knows no tab yet, cannot. So a Pause or a Play made here shows
-  // at once, whatever the node says or does not. Another slot, a start that
-  // waits, a Stop are the node's word, on its way to this tab. While the node
-  // knows nothing of this tab, the track and its second are the element's too
-  // — it plays on, and past a track's end, by its own list.
+  // at once, whatever the node says or does not — and `loading` ends with the
+  // sound, not with the status after it: the button spun over music that had
+  // begun, and took no tap. Another slot, a start that waits (`waits`), a Stop
+  // are the node's word, on its way to this tab. While the node knows nothing
+  // of this tab, the track and its second are the element's too — it plays on,
+  // and past a track's end, by its own list.
   function asRendered(data) {
     const here = browserRenderer.standing();
     if (!here) return data;
     const state = here.sounds ? 'playing' : 'paused';
     if (!nodeKnowsNot(data)) {
-      const same = data.track_index === here.index && ['playing', 'paused'].includes(data.state);
-      return same ? { ...data, state } : data;
+      const its = data.track_index === here.index && (['playing', 'paused'].includes(data.state)
+        || data.state === 'loading' && here.sounds && !browserRenderer.waits);
+      return its ? { ...data, state } : data;
     }
     const last = window.currentStatus || data;
     const row = (window.currentPlaylist || [])[here.index - 1];
@@ -360,7 +364,8 @@
       : { ...last, ...rowTrack(row), track_index: here.index, album_id: null, preview: !!row.preview,
           provider: row.provider || null, preview_track_id: row.preview ? row.track_id : null };
     const length = here.length || track.length || 0;
-    return { ...track, output: data.output || track.output, state,
+    const floor = data.event_floor != null ? { event_floor: data.event_floor } : {};
+    return { ...track, ...floor, output: data.output || track.output, state,
              position: here.position, position_formatted: mmss(here.position),
              length, length_formatted: mmss(length),
              progress_percent: length > 0 ? here.position / length * 100 : 0 };
@@ -384,7 +389,6 @@
 
   async function processStatusEvent(data, seq) {
     if (seq !== _statusSeq) return;   // superseded while queued — the newest speaks
-    nodeState = data.state;
     currentState = asRendered(data).state;
     currentSource = data.source || null;
     if (data.ui_build) maybeReloadForUpdate(data.ui_build, data.output || {});
@@ -469,7 +473,7 @@
   // True once the output took it, false when it was refused (and said);
   // undefined for a tap while the same command is in flight
   async function playerCmd(cmd) {
-    if (cmd === 'pause' && pausedHere()) return true;
+    if (cmd === 'pause' && browserRenderer.pauseLocal()) return true;
     if (_cmdInFlight.has(cmd)) return;
     _cmdInFlight.add(cmd);
     if (cmd === 'play') maybeClaimRenderer();
@@ -492,20 +496,14 @@
   }
 
   // Whether the slot the page shows is the one this tab's element holds: its
-  // Pause and its Seek are then the element's own, made at the tap, and the
-  // node learns of them by the element's event — or, away meanwhile, as the
-  // tab's channel opens again (_claim). They took effect here: nothing of the
-  // node's silence is said. Under a start the node holds (another slot, one
-  // that waits for its stream) a Pause is the node's as well: it drops it.
+  // Play and its Seek are then the element's own, made at the tap, as a Pause
+  // of what sounds here always is. The node learns of them by the element's
+  // event — or, away meanwhile, as the tab's channel opens again (_claim) —
+  // and nothing of its silence is said: they took effect here.
   function shownHere() {
     const here = browserRenderer.standing();
-    return !!here && !!window.currentStatus && nodeState !== 'loading'
-      && window.currentStatus.track_index === here.index;
-  }
-
-  function pausedHere() {
-    const whole = shownHere();
-    return browserRenderer.pauseLocal() && whole;
+    return !!here && !browserRenderer.waits
+      && (!window.currentStatus || window.currentStatus.track_index === here.index);
   }
 
   // The route's answer to a word it handed the output, {ok, refusal}: read
@@ -540,9 +538,7 @@
     // still think it's stopped (post-error) and would answer with a load
     // directive that reloads the track from zero, discarding the position
     // the recovery just preserved. The `playing` event syncs the state.
-    if (browserRenderer.active && currentState !== 'playing') {
-      if (browserRenderer.resumeLocal()) return Promise.resolve();
-    }
+    if (currentState !== 'playing' && shownHere() && browserRenderer.resumeLocal()) return Promise.resolve();
     return playerCmd(currentState === 'playing' && currentSource !== 'external' ? 'pause' : 'play');
   }
 
@@ -569,15 +565,23 @@
     // the screen is off — so the NEXT track must start locally inside the
     // `ended` handler, from this list, and the backend is only notified.
     playlist: [],
-    // A start waits at the node: the track here plays out and nothing of the
-    // list follows it — its end goes to the node, which starts that one next
-    waits: false,
+    // The id of a start that waits at the node, or 0: the track here plays out
+    // and nothing of the list follows it — its end goes to the node, which
+    // starts that one next
+    waits: 0,
+    // The slot this tab left by its own list, until the node has heard so
+    left: null,
+    // The person's word in this tab (pause, play, seek) its next event tells;
+    // and whether they paused it here, with no newer word of the node's since
+    word: null,
+    halted: false,
     queueIndex: null,
     currentMediaId: null,
     epoch: null,
-    // This page's count of its events: two in flight apply in the order they
-    // were made, whichever lands first (as meterInterest's wishes)
-    seq: 0,
+    // The count of this tab's events: two in flight apply in the order they
+    // were made, whichever lands first (as meterInterest's wishes). From the
+    // clock, so a page loaded again counts on from the one before it
+    seq: Date.now(),
     // Blob insurance (queue_index → {u: objectURL, id: media identity};
     // current + lookahead). Entries are validated by media id — queue
     // indexes shift on replace/reorder, and a stale blob must never
@@ -642,7 +646,8 @@
     // that holds no track is primed (browser_backend.attach_tab).
     _claim() {
       const said = this.standing()
-        ? { event: this._stands(), media: this.currentMediaId, ...this._where() } : {};
+        ? { event: this._stands(), said: this.halted ? 'pause' : null, waits: this.waits || null,
+            ...this._where() } : {};
       const q = new URLSearchParams({ tab: this.tab });
       for (const [k, v] of Object.entries(said)) if (v !== null && v !== undefined) q.set(k, v);
       return q;
@@ -650,21 +655,32 @@
 
     _stands() { return this.audio.error ? 'error' : this.audio.paused ? 'paused' : 'timeupdate'; },
 
-    // The person's Pause where the sound is: true when this tab was sounding.
-    // The element's `pause` event tells the node.
+    // The person's Pause where the sound is: true when this tab was playing.
+    // The element's `pause` event tells the node, which drops a start that
+    // waits with it, as for a Pause it is sent.
     pauseLocal() {
-      const here = this.standing();
-      if (!here || !here.sounds) return false;
+      if (!this.standing() || this.audio.paused) return false;
+      this.word = 'pause';
+      this.halted = true;
       this.audio.pause();
       return true;
     },
 
     seekLocal(position) {
       if (!this.standing() || this.audio.error) return false;
+      this.word = 'seek';
       this.audio.currentTime = position;
       this._post(this._stands());
-      paintRendered();
+      if (window.currentStatus && nodeKnowsNot(window.currentStatus)) paintRendered();
       return true;
+    },
+
+    // What the element holds is let go of, or another track given to it
+    _anew() {
+      this.waits = 0;
+      this.left = null;
+      this.word = null;
+      this.halted = false;
     },
 
     detach() {
@@ -678,7 +694,7 @@
       this.pendingPlay = false;
       this.playingNow = false;
       this.playlist = [];
-      this.waits = false;
+      this._anew();
       this.queueIndex = null;
       this.currentMediaId = null;
       this.epoch = null;
@@ -724,13 +740,15 @@
       if (this.audio.error) {
         // Dead pipeline (network died mid-stream): a held blob revives it
         // at the same position; without one the server reload is the floor.
-        return this._swapToBlob({ resume: true });
-      }
-      if (this.pendingPlay || this.audio.paused) {
+        if (!this._swapToBlob({ resume: true })) return false;
+      } else if (this.pendingPlay || this.audio.paused) {
         this._tryPlay();
-        return true;
+      } else {
+        return false;
       }
-      return false;
+      this.word = 'play';
+      this.halted = false;
+      return true;
     },
 
     // Every event carries the rendered slot + directive epoch: the backend
@@ -740,15 +758,18 @@
       const a = this.audio;
       return { position: a ? a.currentTime : null,
                duration: (a && isFinite(a.duration)) ? a.duration : null,
-               queue_index: this.queueIndex, epoch: this.epoch, seq: ++this.seq };
+               queue_index: this.queueIndex, media: this.currentMediaId,
+               epoch: this.epoch, seq: ++this.seq };
     },
 
     _post(event) {
       if (!this.tab) return;
+      const said = this.word;
+      this.word = null;
       fetch('/api/player/browser/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tab: this.tab, event, ...this._where() }),
+        body: JSON.stringify({ tab: this.tab, event, said, ...this._where() }),
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((resp) => {
@@ -760,7 +781,8 @@
           // returns the next load directive.
           if (resp.queue) {
             this.playlist = resp.queue;
-            this.waits = !!resp.waits;
+            this.waits = resp.waits || 0;
+            this.left = null;
             this._relocate();
           }
           if (resp.directive) this._onDirective(resp.directive);
@@ -776,14 +798,17 @@
         this.pendingPlay = false;
         this.playingNow = true;
         this._post('playing');
-        paintRendered();
+        // An advance of its own is the node's to say, a moment later, with all
+        // it knows of the track; where it does not, the next tick paints it
+        const told = window.currentStatus && window.currentStatus.track_index === this.queueIndex;
+        if (told || linkAway()) paintRendered();
         this._prefetchNext();
       });
       a.addEventListener('pause', () => {
         if (isUnlockClip()) return;
         this.playingNow = false;
         if (a.ended) return;
-        this._post('paused');
+        this._post(this._stands());
         paintRendered();
       });
       a.addEventListener('ended', () => {
@@ -1027,7 +1052,7 @@
         case 'load':
           if (d.epoch !== undefined) this.epoch = d.epoch;
           this.playlist = d.queue || [];
-          this.waits = false;
+          this._anew();
           if (!d.play && d.queue_index !== undefined
               && d.queue_index === this.queueIndex
               && d.media === this.currentMediaId && a.src) {
@@ -1046,11 +1071,11 @@
           break;
         case 'queue':
           this.playlist = d.queue || [];
-          this.waits = !!d.waits;
           this._relocate();
           this._prefetchNext();
           break;
-        case 'play':   this._tryPlay(); break;
+        case 'waits':  this.waits = d.id; this.halted = false; break;
+        case 'play':   this.halted = false; this._tryPlay(); break;
         case 'pause':  a.pause(); break;
         case 'seek':   a.currentTime = d.position || 0; break;
         case 'volume': a.volume = Math.max(0, Math.min(1, (d.level || 0) / 100)); break;
@@ -1058,7 +1083,7 @@
           a.pause();
           a.removeAttribute('src');
           a.load();
-          this.waits = false;
+          this._anew();
           this.queueIndex = null;
           this.currentMediaId = null;
           this.playingNow = false;
@@ -1082,6 +1107,7 @@
       // more of the queue than the shipped tail).
       const next = this.waits ? null : this._nextEntry();
       if (!next) return false;
+      if (this.left === null) this.left = this.queueIndex;
       this.queueIndex = next.queue_index;
       this.currentMediaId = (next.media !== undefined) ? next.media : null;
       this._startCurrent(next.url, true, 0);
@@ -1140,7 +1166,7 @@
         // Same rule as togglePlayPause: a successful local resume must not
         // be followed by /play — a stopped backend answers that with a
         // from-zero reload.
-        if (!this.resumeLocal()) playerCmd('play');
+        if (!shownHere() || !this.resumeLocal()) playerCmd('play');
       });
       navigator.mediaSession.setActionHandler('pause', () => playerCmd('pause'));
       navigator.mediaSession.setActionHandler('previoustrack', () => playerCmd('previous'));
