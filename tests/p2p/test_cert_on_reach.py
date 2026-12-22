@@ -15,9 +15,8 @@ refusing (429 with its wait), then issuing.
 - a certificate the backend stored (NOTIFY sautium_identity_cert, a route
   that asked, or one stored before the listener connected) is taken with
   no ask; an ask that answers after the identity changed stores nothing;
-- when it is held, what waited on it goes: the identity worker, the
-  owner's callback (the wizard's Last.fm page), the start's pickup — and
-  nothing once a stop has begun."""
+- when it is held, what waited on it goes: the identity worker, then the
+  start's pickup — and nothing once a stop has begun."""
 
 import asyncio
 import json
@@ -158,18 +157,18 @@ def _manager(monkeypatch, *, first=3600.0, last=3600.0, floor=3600.0):
         monkeypatch.setattr(birth_cert, name, seconds, raising=False)
     manager = P2PManager("dbname=unused", {}, LoopsStopped(lambda: manager.db_dsn))
     manager._cert_unborn = True
-    went = types.SimpleNamespace(worker=0, certified=0, pickups=0, held=None)
+    went = types.SimpleNamespace(worker=0, pickups=0, held=None)
 
     def restart():
         went.worker += 1
 
-    async def pick_up():
+    async def pick_up():                      # the last of what waited on it
         went.pickups += 1
+        went.held.set()
         return []
 
     manager._restart_identity_proof_worker = restart
     manager._pick_up = pick_up
-    manager._on_certified_cb = lambda: (setattr(went, "certified", went.certified + 1), went.held.set())
     return manager, went
 
 
@@ -207,7 +206,7 @@ def test_an_event_that_says_the_internet_answers_asks_at_the_floors_end(unborn, 
     assert len(unborn.asks) == 1 and unborn.asks[0] - started >= floor - 0.05
     assert authority.issued == [unborn.pubkey]
     assert birth_cert.load_certificate()["pubkey"] == unborn.pubkey
-    assert (went.worker, went.certified, went.pickups) == (1, 1, 1)
+    assert (went.worker, went.pickups) == (1, 1)
     assert manager._cert_state is None
     manager._authority_may_answer()           # held: an event asks nothing more
     assert len(unborn.asks) == 1
@@ -223,7 +222,7 @@ def test_an_event_past_the_floor_asks_at_once(unborn, authority, monkeypatch):
         manager._master_reachable(("192.0.2.1", 8801))   # the master's stream connected
         await _held(manager, went)
     asyncio.run(scenario())
-    assert len(unborn.asks) == 1 and went.certified == 1
+    assert len(unborn.asks) == 1 and went.pickups == 1
 
 
 def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, authority, monkeypatch):
@@ -241,7 +240,7 @@ def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, aut
 
     assert len(unborn.asks) == 2
     assert unborn.asks[1] - unborn.asks[0] >= 2.0 - 0.3       # doubled, up to the last
-    assert went.certified == 1
+    assert went.pickups == 1
 
 
 def test_an_event_within_the_floor_of_a_failed_ask_costs_one_more_ask(unborn, authority, monkeypatch):
@@ -358,7 +357,7 @@ def test_an_ask_that_fails_is_said_and_asked_again_at_the_backoff(unborn, author
         await _held(manager, went)
     with caplog.at_level("ERROR", logger="desktop.p2p.p2p_manager"):
         asyncio.run(scenario())
-    assert len(calls) == 2 and calls[1] - calls[0] >= 1.0 - 0.3 and went.certified == 1
+    assert len(calls) == 2 and calls[1] - calls[0] >= 1.0 - 0.3 and went.pickups == 1
     assert "identity certificate ask failed" in caplog.text
 
 
@@ -441,7 +440,7 @@ def test_a_certificate_held_once_a_stop_began_moves_nothing(unborn, authority, m
         manager._authority_may_answer()
         await manager._cert_task
     asyncio.run(scenario())
-    assert len(unborn.asks) == 1 and (went.worker, went.certified, went.pickups) == (0, 0, 0)
+    assert len(unborn.asks) == 1 and (went.worker, went.pickups) == (0, 0)
     assert manager._cert_state is None
 
 
@@ -454,7 +453,7 @@ def test_a_stop_begun_while_it_arrives_opens_nothing(monkeypatch):
     manager._restart_identity_proof_worker = restart
     manager._cert_state = "arriving"
     asyncio.run(manager._certificate_arrived())
-    assert (went.worker, went.certified, went.pickups) == (1, 0, 0)
+    assert (went.worker, went.pickups) == (1, 0)
 
 
 def _listening(manager, scratch_dsn):
@@ -489,7 +488,7 @@ def test_a_certificate_a_route_stored_is_taken_with_no_ask(unborn, authority, mo
     asyncio.run(scenario())
 
     assert unborn.asks == [] and authority.issued == []
-    assert (went.worker, went.certified, went.pickups) == (1, 1, 1)
+    assert (went.worker, went.pickups) == (1, 1)
 
 
 def test_a_certificate_stored_before_the_listener_connected_is_taken_at_its_connect(
@@ -507,7 +506,7 @@ def test_a_certificate_stored_before_the_listener_connected_is_taken_at_its_conn
         manager._running = False
         listen.cancel()
     asyncio.run(scenario())
-    assert unborn.asks == [] and went.certified == 1
+    assert unborn.asks == [] and went.pickups == 1
 
 
 def test_a_certificate_stored_while_it_arrives_starts_the_worker_again(monkeypatch):
@@ -528,4 +527,4 @@ def test_a_certificate_stored_while_it_arrives_starts_the_worker_again(monkeypat
         manager._restart_identity_proof_worker = restart
         await manager._certificate_arrived()
     asyncio.run(scenario())
-    assert went.worker == 2 and went.certified == 1 and manager._cert_state is None
+    assert went.worker == 2 and went.pickups == 1 and manager._cert_state is None

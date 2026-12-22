@@ -390,7 +390,11 @@ def _connect_listenbrainz(token: str, name: str, submit: bool) -> None:
 def _disconnect_listenbrainz() -> None:
     import listenbrainz_auth
     import listenbrainz_history
+    from routers.settings import _write
     listenbrainz_history.stop()
+    # Disconnected at the block the guidance trail leads to: its owner has
+    # seen it. Written first, so no reading of the trail finds neither
+    _write("guidance.listening_accounts_seen", True)
     listenbrainz_auth.disconnect()
 
 

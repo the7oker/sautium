@@ -264,9 +264,19 @@ def settings_allowlisted(conn) -> dict:
                 for k, v, u in cur.fetchall()}
 
 
+def lastfm_fact(conn) -> dict:
+    """Whether this node holds a Last.fm session (backend/lastfm_auth.held: its
+    key and the Worker's ticket for it) — never a value of theirs, nor the
+    account's name."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) = 2 FROM user_settings WHERE key = ANY(%s)",
+                    (["lastfm.session_key", "lastfm.ticket"],))
+        return {"authorized": cur.fetchone()[0]}
+
+
 def config_allowlisted(config: dict) -> dict:
     """config.json's facts, names left out: a node's name is often its
-    owner's, a Last.fm username always is, an HQPlayer's host is a machine's."""
+    owner's, an HQPlayer's host is a machine's."""
     out = {k: config.get(k) for k in CONFIG_KEYS if k in config}
     if isinstance(out.get("hqplayer"), dict):
         out["hqplayer"] = {**out["hqplayer"], "host": _host_kind(out["hqplayer"].get("host"))}
@@ -275,8 +285,6 @@ def config_allowlisted(config: dict) -> dict:
     if "openai_compat" in config:
         compat = config["openai_compat"] or {}
         out["openai_compat"] = {k: compat.get(k) for k in ("base_url", "model", "name") if k in compat}
-    if "lastfm" in config:
-        out["lastfm"] = {"authorized": bool((config["lastfm"] or {}).get("username"))}
     return out
 
 
@@ -500,6 +508,7 @@ def collect(*, db_dsn: str, sources: Sources, warrant: dict, granted: Iterable[s
             scope("system", _system)
             scope("settings", lambda: add("settings.json", _json(scrub_detail({
                 "user_settings": settings_allowlisted(conn),
+                "lastfm": lastfm_fact(conn),
                 "config": config_allowlisted(sources.config)}))))
 
             def _p2p() -> None:

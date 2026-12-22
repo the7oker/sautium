@@ -394,7 +394,15 @@ To point at something new:
 
 A task whose completion is a judgement rather than a state we can
 read (visiting a screen IS the whole of it) is retired with
-`guide.seen(id)` and must be listed in `_GUIDANCE_DISMISSIBLE`.
+`guide.seen(id)` and must be listed in `_GUIDANCE_DISMISSIBLE`. **Where the
+block it leads to stands past the fold, the visit is the block on screen,
+never the screen's opening** (since 2026-12-22, `listening_accounts`): the
+block's last row carries `data-guide-scroll="shown"`, and the task is retired
+once that row is in sight above the line the puck rests on. A block of several
+controls none of which comes first — Profile's Listening services: Last.fm and
+ListenBrainz — carries its dot on its label; and the marks of a screen that
+was shown stand until it is drawn again, so the dot does not go out as the
+person arrives.
 
 **A task has a severity** (since 2026-12-11, the owner's word at B-379): a
 fault — something of the node broke and stays broken until its fix — is

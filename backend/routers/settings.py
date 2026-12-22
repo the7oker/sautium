@@ -1070,6 +1070,8 @@ _DEFAULTS: Dict[str, Any] = {
     # born with none
     "node.birth_preset":          None,
     "guidance.hqp_library_seen":  None,    # the HQPlayer address whose library block was shown
+    # The Last.fm and ListenBrainz block was shown, or an account of it disconnected
+    "guidance.listening_accounts_seen": False,
 }
 
 
@@ -2134,7 +2136,7 @@ def _audio_output_state() -> Dict[str, Any]:
 # control itself) and a trail whose steps disagree points nowhere.
 # The client owns only the route each id maps to.
 
-_GUIDANCE_DISMISSIBLE = {"audio_output", "update", "hqp_library", "this_node"}
+_GUIDANCE_DISMISSIBLE = {"audio_output", "update", "hqp_library", "this_node", "listening_accounts"}
 # A task's severity: a fault — something of the node broke and stays broken
 # until its fix — marks its trail red, and a mark it shares with guidance (a
 # step to take, amber) is red: the owner's word of 2026-12-11 (B-379).
@@ -2198,6 +2200,22 @@ def _synced_since_scan() -> bool:
     # sync.last_at is the run's START, last_scan_at its FINISH — a sync
     # that began before the scan ended never saw the new files.
     return datetime.fromisoformat(last_sync) >= datetime.fromisoformat(last_scan)
+
+
+def _listening_accounts_open() -> bool:
+    """The owner has music here, no Last.fm or ListenBrainz account
+    connected, and has not been shown where they connect. Asked once the
+    first scan is over (a rescan changes nothing). A Last.fm account whose
+    session ended counts as connected: its row says "Connect again", to a
+    person who knows the place. The two accounts are facts of this process."""
+    from main import _scan_state
+    import lastfm_auth
+    import listenbrainz_auth
+    if lastfm_auth.username() or listenbrainz_auth.held() or _read("guidance.listening_accounts_seen"):
+        return False
+    if _scan_state.get("running") and not _read("library.last_scan_at"):
+        return False
+    return db_query_one("SELECT EXISTS (SELECT 1 FROM owned_files) AS owned")["owned"]
 
 
 def _guidance_state() -> Dict[str, Any]:
@@ -2285,6 +2303,16 @@ def _guidance_state() -> Dict[str, Any]:
             if ((ep is None or not hqp_library.synced(ep))
                     and _read("guidance.hqp_library_seen") != f"{host}:{port}"):
                 tasks.append("hqp_library")
+
+    # The listening accounts: Last.fm and ListenBrainz bring the owner's
+    # history in and take what he plays here, both optional, so it is said
+    # once — More tab, the Profile row, their one block, neither before the
+    # other. Retired once the block was on his screen, not by Profile's
+    # opening (it stands past the fold), and by a disconnection, which is
+    # made there (routers.profile): an account connected ends it, and its
+    # end never lights it again.
+    if _listening_accounts_open():
+        tasks.append("listening_accounts")
 
     if unverified and "verify_email" not in tasks:
         tasks.append("verify_email")

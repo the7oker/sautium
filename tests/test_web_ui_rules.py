@@ -541,6 +541,8 @@ _RUNTIME_PX_KEPT = {
     "setProperty('--sheet-drag', `${y}px`)": "a sheet under the finger: the finger's own travel, or the screen's "
                                              "height it leaves by",
     "rootMargin: '0px 200px 0px 0px'": "the shelf observer's prefetch distance, never drawn",
+    "rootMargin: `0px 0px -${covered}px 0px`": "the line the guide's puck rests on, as measured: what lies under it "
+                                               "was not shown",
     "`${strip.offsetHeight}px`": "the status strip's measured height",
     "setProperty('--np-below-h'": "Now Playing's lines under the cover, measured: the card's floor on the tablet",
 }
@@ -683,10 +685,14 @@ def test_a_control_the_puck_points_at_hides_it():
         and '<div class="hqp-fav-strip">${libChips}</div>' in shell[m.start():m.start() + 900],
         "ai_signin": in_a_button_row,
         "analyse_library": in_a_button_row,
+        # the last row of Profile's Listening services, the card opened under its marked label
+        "listening_accounts": lambda m: "</section>" not in body(
+            '<div class="profile-group-label" data-guide="listening_accounts">Listening services</div>\n'
+            '        <div class="form-group">', m.group(0)),
     }
     assert 'const box = rows ? `<div class="form-group"' in body("  function settingsGroup(", "  const _sectionSubs")
     seen = []
-    for m in re.finditer(r"<button ([^>]*\bdata-guide-scroll\b[^>]*)>", shell):
+    for m in re.finditer(r"<(?:button|div) ([^>]*\bdata-guide-scroll\b[^>]*)>", shell):
         task = re.search(r'data-guide="([^"]+)"', m.group(1)).group(1)
         seen.append(task)
         assert task in blocks, f"{task}: a control that takes a puck in no block the rail goes under"

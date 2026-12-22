@@ -55,7 +55,9 @@ def test_the_structural_scopes_name_no_path_address_or_person(scratch_dsn, tmp_p
                                                      "name": "Someone's Phone"}),
                            ("output.dlna_pinned", [{"udn": "uuid:5f9ec1b3-ed3a-4f0d-8d84-1",
                                                     "name": "Someone's Phone"}]),
-                           ("output.local_device", "WASAPI::Someone's Headphones")):
+                           ("output.local_device", "WASAPI::Someone's Headphones"),
+                           ("lastfm.username", "someone"), ("lastfm.session_key", "someone's-session"),
+                           ("lastfm.ticket", "v1.someone's-ticket")):
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (key, json.dumps(value)))
@@ -63,7 +65,7 @@ def test_the_structural_scopes_name_no_path_address_or_person(scratch_dsn, tmp_p
         cur.execute("INSERT INTO diag_events (kind, detail) VALUES ('sync.failed', %s)",
                     (json.dumps({"error": "peer 192.0.2.4 for someone@example.com"}),))
     conn.close()
-    config = {"music_path": "/home/someone/Music", "lastfm": {"username": "someone"},
+    config = {"music_path": "/home/someone/Music",
               "p2p": {"node_name": "someone-pc", "listen_port": 24001},
               "hqplayer": {"host": "192.0.2.9", "port": 4321}, "ports": {"web": 18000}}
     warrant = {"id": str(uuid.uuid4()), "scopes": ["system", "settings", "p2p", "jobs", "events"],
@@ -83,7 +85,7 @@ def test_the_structural_scopes_name_no_path_address_or_person(scratch_dsn, tmp_p
         for personal in PERSONAL:
             assert personal not in text, (name, personal)
     settings = json.loads(members["settings.json"])
-    assert settings["config"]["lastfm"] == {"authorized": True}
+    assert settings["lastfm"] == {"authorized": True} and "lastfm" not in settings["config"]
     assert settings["user_settings"]["hqplayer.host"]["value"] == "another machine"
     assert settings["user_settings"]["output.local_device"]["value"] == "WASAPI"
     assert settings["user_settings"]["output.dlna_renderer"]["value"] == {

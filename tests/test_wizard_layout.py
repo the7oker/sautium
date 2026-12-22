@@ -125,7 +125,7 @@ def test_every_step_keeps_its_buttons_in_the_window_with_every_info_open(wizard)
     # The first step, built before the window was ever on screen, fits: no bar
     _settle(w)
     assert not w.content_frame._scrollbar.winfo_ismapped()
-    for name in ("_step_welcome", "_step_account", "_step_provider", "_step_lastfm", "_step_catalog"):
+    for name in ("_step_welcome", "_step_account", "_step_provider", "_step_catalog"):
         _goto(w, name)
         _nav_in_window(w, name)
         assert _open_every_info(w.content_frame), name
@@ -153,7 +153,7 @@ def test_the_account_page_typed_scrolls_and_keeps_its_buttons(wizard):
     assert w.content_frame._scrollbar.winfo_ismapped()
     _nav_in_window(w, "account typed, every ⓘ open")
     # the next step starts at its top, its bar gone while it fits
-    _goto(w, "_step_lastfm")
+    _goto(w, "_step_catalog")
     _settle(w)
     assert canvas.yview()[0] == 0.0
     assert not w.content_frame._scrollbar.winfo_ismapped()
@@ -167,7 +167,7 @@ def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):
     assert _inside(w, w._error) and "One GPU would find this password" in w._error.cget("text")
     assert w._error.winfo_rooty() < w.btn_next.winfo_rooty()
     _nav_in_window(w, "account refused")
-    _goto(w, "_step_lastfm")
+    _goto(w, "_step_catalog")
     _settle(w)
     assert not w.status_frame.winfo_ismapped()
 

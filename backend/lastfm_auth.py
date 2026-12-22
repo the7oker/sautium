@@ -1,5 +1,6 @@
 """Last.fm account authorization — the flow behind Profile › Last.fm in the
-Web UI and the launcher's first-run dialog.
+Web UI, its one way in (the launcher's setup opened one of its own until
+2026-12-22).
 
 Last.fm's web flow ends in a redirect. The authorization page is opened with
 the API key and a callback (`cb`) naming this node, and when the user grants
@@ -39,8 +40,7 @@ new account — on that word, _flow_follows_grant), and the session is kept
 only under it (device_auth.act_under, at the callback's write). Before, a
 device about to be signed out could start the flow, be signed out, and
 within the half hour link the node to a Last.fm account of its choosing.
-One the host's key started (the launcher's dialog) is ended by no change of
-the grant.
+One the host's own key started is ended by no change of the grant.
 """
 
 import asyncio
@@ -210,9 +210,10 @@ def load_from_db() -> None:
 
 def _callback_base(origin: str) -> str:
     """Where Last.fm sends the browser back: the origin the CLIENT reached
-    this node at (127.0.0.1 for the launcher, the LAN or tunnel address for
-    a phone, the front's name behind TLS), which only the client knows. The
-    Host guard decides whether that is one of this node's own addresses."""
+    this node at (127.0.0.1 on the node's own machine, the LAN or tunnel
+    address for a phone, the front's name behind TLS), which only the client
+    knows. The Host guard decides whether that is one of this node's own
+    addresses."""
     parts = urlsplit(origin or "")
     if (parts.scheme not in ("http", "https") or not parts.netloc
             or parts.path not in ("", "/") or parts.query or parts.fragment):
@@ -243,10 +244,10 @@ def start(origin: str, signed_by: Optional[bytes] = None) -> str:
     that started it: a double tap on the button must produce one page, not
     two, and a second page would replace the nonce the open tab comes back
     with. Another address gets a flow of its own, because the callback IS
-    the address — a phone handed the page the launcher started would be
-    sent back to 127.0.0.1 — and so does another token: a flow lives with
-    the token that started it, and one a sign-out ended is never handed on.
-    The newest flow wins; a page still open on the other address lands on
+    the address — a phone handed the page the node's own machine started
+    would be sent back to 127.0.0.1 — and so does another token: a flow
+    lives with the token that started it, and one a sign-out ended is never
+    handed on. The newest flow wins; a page still open on the other address lands on
     "expired". Both hold mid-exchange too: the exchange still reports its
     outcome, which leaves a newer flow's status alone (`_end`). The page is
     the Worker's answer for this callback, asked first; the flow is made
@@ -435,6 +436,10 @@ def callback(nonce: str, token: str) -> str:
     import lastfm_scrobbles
     lastfm_history.start("connected")
     lastfm_scrobbles.connected()
+    # The guidance trail that led to the block reads the account
+    # (routers.settings._guidance_state)
+    from routers.settings import notify_library_subscribers
+    notify_library_subscribers()
     return session["username"]
 
 
@@ -521,7 +526,7 @@ async def auth_status() -> Dict[str, Any]:
 
 @router.get("/stream")
 async def auth_stream() -> EventStream:
-    """SSE wake channel for the sheet or dialog that opened the browser: a
+    """SSE wake channel for the sheet that opened the browser: a
     frame whenever the callback landed, either way — the state itself is
     read back over /status, the pattern of every wake channel here."""
     entry = subscribe()
