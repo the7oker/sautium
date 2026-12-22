@@ -4533,6 +4533,10 @@ a.am-kind { text-decoration: none; }
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* the clamp cuts at the box: room for the last line's descenders (y, g),
+     given back so the tile keeps its height */
+  padding-bottom: 0.2em;
+  margin-bottom: -0.2em;
 }
 .more-tile-state {
   text-align: center;
