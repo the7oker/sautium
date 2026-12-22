@@ -57,9 +57,9 @@ def test_a_tab_holds_one_stream_and_no_screen_opens_its_own():
     opened = set()
     for name in ("app-shell.js", "player.js", "auth.js"):
         source = (STATIC / name).read_text(encoding="utf-8")
-        for call in re.finditer(r"sseStream\(\s*(['\"])(.*?)\1", source, re.S):
-            opened.add(call.group(2))
-    assert opened == {"/api/events?tab=", "/api/player/browser/channel?tab=", "/lastfm/auth/stream"}
+        calls = re.findall(r"window\.sseStream\(\s*(?:\(\) => )?(?:(['\"])(.*?)\1)?", source, re.S)
+        opened |= {path for _, path in calls}       # one whose path is not in the call reads ""
+    assert opened == {"/api/events?tab=", "/api/player/browser/channel?", "/lastfm/auth/stream"}
 
 
 _WORDS_DRIVER = r"""

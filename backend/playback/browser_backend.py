@@ -16,6 +16,17 @@ can't fetch the plain-http LAN proxy (mixed content).
 Tab lifetime: a closed tab drops its SSE stream; after a grace period
 with no reconnect the backend reports `stopped` — the queue survives, any
 tab (or output) can pick it up.
+
+The tab's own <audio> is the truth of what sounds: a Pause, a resume or a
+Seek made in that tab happens there at the tap and is told here by its
+event. A node restarted under a playing tab learns the rest as the channel
+opens again: the tab says what it holds (attach_tab), and is handed what
+other pages asked meanwhile (_say).
+
+A start may wait — for its slot's stream, or for the tab's channel — while
+the tab plays the track before it. The node holds both: what will start is
+its slot, second and state (`loading`), what sounds now is `_plays_out`, and
+the tab's events speak of that one alone (_hear). Nothing else follows it.
 """
 
 import asyncio
@@ -25,12 +36,22 @@ from typing import Optional
 
 import media_urls
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, not_opened
+from playback.base import (Capabilities, PlaybackStatus, PlayerBackend, Sounding, new_id,
+                           not_opened)
 from playback.queue import CanonicalQueue, QueueItem
 
 logger = logging.getLogger(__name__)
 
 _DISCONNECT_GRACE_S = 5.0
+
+# What a tab's event says of its element
+_STANDS = {"playing": "playing", "timeupdate": "playing", "paused": "paused", "error": "stopped"}
+
+# What each word to the tab makes void of the words kept for it (_say). A
+# start ("load") is of another slot, or of this one from a second of its own
+_VOIDS = {"pause": {"pause", "play"}, "play": {"pause", "play"}, "seek": {"seek"},
+          "volume": {"volume"}, "stop": {"pause", "play", "seek", "stop"},
+          "load": {"pause", "play", "seek", "stop"}}
 
 
 class BrowserBackend(PlayerBackend):
@@ -50,6 +71,14 @@ class BrowserBackend(PlayerBackend):
 
         self._index = 0                # 1-based canonical slot
         self._current_ident: Optional[str] = None   # media identity of that slot
+        # The track the tab holds — its item and the identity the tab names it
+        # by — or None: a new queue takes its slot away and leaves it sounding
+        # under the queue's own first start
+        self._given: Optional[QueueItem] = None
+        self._given_media: Optional[str] = None
+        # The tab's list is of the process before this one (a restart under
+        # it): its streams go by tokens this process never made
+        self._strange = False
         self._unplayable: Optional[str] = None   # why the last start found nothing to play
         self._state = "stopped"
         self._position = 0.0
@@ -63,6 +92,12 @@ class BrowserBackend(PlayerBackend):
         # on_client_event): the tab kept playing through the restart and is
         # the only one who knows the slot and the position.
         self._epoch = 0
+        # The newest of the tab's events heard, by its own count: two in
+        # flight apply in the order the tab made them (_hear)
+        self._seq = 0
+        # The person's words said while no tab held the channel, in order,
+        # for the tab that comes back still holding its track (attach_tab)
+        self._owed: list[dict] = []
         # A play intent that arrived while NO renderer tab was attached
         # (e.g. the previous renderer closed): honored the moment a tab
         # claims the output, instead of silently playing into the void.
@@ -70,6 +105,11 @@ class BrowserBackend(PlayerBackend):
         # The slot a start waits on for its stream (playback.substitute): a
         # queue edit meanwhile moves the wait with it, by identity
         self._waiting_on: Optional[QueueItem] = None
+        # What the tab sounds meanwhile: the track before that start
+        self._plays_out: Optional[Sounding] = None
+        # The start's id, which the tab is told: a Pause it made knowing of
+        # that very start drops it, however late the node hears
+        self._start_id = 0
         # That intent is an output switch's (play_on): the tab that chose
         # this output claims it a moment later — no "no playback device".
         self._handover = False
@@ -123,20 +163,25 @@ class BrowserBackend(PlayerBackend):
         if item is not None and item is self._waiting_on:
             index = self._queue.index_of(item) or index
         if self._pending_play_index == index and self._index == index:
-            self._pending_play_index = None
-            self._start_at(index, play=True, position=self._position)
+            self._go(index, self._position)
         elif self._index == index and self._state != "playing":
             self._emit_now()
 
     # -- renderer-tab channel (called from the SSE endpoint) -----------------
 
     def attach_tab(self, tab: str, channel: asyncio.Queue,
-                   loop: asyncio.AbstractEventLoop) -> None:
+                   loop: asyncio.AbstractEventLoop, holds: Optional[dict] = None) -> None:
         """A tab opened the command channel. Takeover rule: the newest tab
-        wins; the previous one is told to release its <audio>. Priming is
-        unconditional — the RENDERER is idempotent by queue_index, so a live
-        reconnect (screen woke, network blip) updates bookkeeping without
-        reloading the src it is already playing."""
+        wins; the previous one is told to release its <audio>.
+
+        `holds`: what the tab says it holds as it opens the channel — an
+        event of its own (_hear's arguments), whether the person paused it
+        there (`said`) and the start it knows to wait (`waits`); None for a
+        tab with no track, a page just loaded. A tab whose word stands goes on
+        as it is, playing or paused: the node takes its slot and second from
+        it — a node just restarted knew neither — and hands it the words said
+        while no tab was here. Any other tab is primed with the node's slot,
+        paused."""
         with self._lock:
             if self._channel is not None and self._tab != tab:
                 self._push_locked({"cmd": "released"})
@@ -144,37 +189,107 @@ class BrowserBackend(PlayerBackend):
             self._tab = tab
             self._channel = channel
             self._loop = loop
+            self._seq = 0           # a page counts its events from its load
+            owed, self._owed = self._owed, []
         self._cancel_grace()
-        logger.info("browser renderer attached: tab %s (pending play: %s)",
-                    tab[:8], self._pending_play_index)
-        if self._pending_play_index is not None:
+        words = [d["cmd"] for d in owed]
+        logger.info("browser renderer attached: tab %s (holds: %s, pending play: %s, said meanwhile: %s)",
+                    tab[:8], holds and holds["event"], self._pending_play_index, words)
+        parked, position = self._pending_play_index, self._position
+        if "play" in words and holds is not None:
+            # The start parked is a bare Play: the tab goes on from its own
+            # second. Any other is newer than what the tab holds, which plays
+            # out under it
+            self._pending_play_index = self._waiting_on = None
+            self._handover = False
+        restarted = self._epoch == 0
+        said, knows = (holds.pop("said", None), holds.pop("waits", None)) if holds else (None, None)
+        stands = holds is not None and self._hear(**holds)
+        if stands and said == "pause" and knows and knows == self._start_id and self._start_waits():
+            self._end_wait()            # paused there while the node was not heard, over this very start
+            knows = None
+        if not stands:
+            self._given = self._given_media = self._plays_out = None
+        elif self._pending_play_index is None:
+            if not restarted:
+                # The queue's edits the tab missed. A node just restarted has
+                # no better list than the tab's own, whose streams it holds
+                self._push({"cmd": "queue", "queue": self._tail()})
+            if knows:
+                self._push({"cmd": "waits", "id": 0})       # that start is over, or went with its node
+            self._hand_over(owed)
+            self._emit_now()
+            return
+        # The node's own slot and second hold the words already, the volume aside
+        volume = [d for d in owed if d["cmd"] == "volume"]
+        if parked is not None:
             # A play intent queued up while no renderer existed — honor it
             # now on the tab that just claimed the output, from the second
             # it was asked at.
-            index = self._pending_play_index
-            self._pending_play_index = None
             self._handover = False
-            self._start_at(index, play=True, position=self._position)
+            self._go(parked, position)
+            self._hand_over(volume)
             return
+        self._hand_over(volume)
         # (Re)prime the tab with the current slot, paused — the user
         # presses play (that tap is also the autoplay-unlock gesture).
         # The directive carries the last known position so a reloaded page
         # resumes where the music was, not from zero.
         item = self._queue.item_at(self._index)
-        if item is not None:
-            self._push(self._load_directive(self._index, item, play=False,
-                                            position=self._position))
-            if self._state == "playing" or (self._state == "stopped" and self._position > 0):
-                # A freshly primed element is paused by definition (a
-                # reloaded page cannot resume without a user gesture).
-                # Claiming "playing" here deadlocks the UI: the pause the
-                # play/pause button then sends is a no-op on an already
-                # paused element and no event ever corrects the state. If
-                # this was a live SSE blip instead (audio still running),
-                # the tab's next timeupdate flips the state right back. A
-                # spot an output switch carried over is primed paused too.
-                self._state = "paused"
+        if item is None:
+            return
+        if self._media_url(item) is None:
+            # Its stream is not here yet: nothing to prime the tab with. The
+            # slot and its second stand, and the play press starts them
+            if self._state != "stopped" or self._position > 0:
+                self._state, self._holds_spot = "stopped", True
                 self._emit_now()
+            return
+        self._given, self._given_media, self._strange = item, self._item_ident(item), False
+        self._push(self._load_directive(self._index, item, play=False,
+                                        position=self._position))
+        if self._state == "playing" or (self._state == "stopped" and self._position > 0):
+            # A freshly primed element is paused by definition (a
+            # reloaded page cannot resume without a user gesture).
+            # Claiming "playing" here deadlocks the UI: the pause the
+            # play/pause button then sends is a no-op on an already
+            # paused element and no event ever corrects the state. A
+            # spot an output switch carried over is primed paused too.
+            self._state = "paused"
+            self._emit_now()
+
+    def _held(self, media: Optional[str], number: Optional[int]) -> tuple:
+        """The slot and the item of the track a tab names by its identity
+        (`media`) and by the number it knew: an edit may have renumbered the
+        queue meanwhile, or a new queue taken its place. No slot for one the
+        queue holds no more; the item then is the one the tab was given, or
+        None. Streams of the process before go by their number alone."""
+        at = self._queue.item_at(number)
+        if media is None or (at is not None and self._item_ident(at) == media):
+            return number, at
+        if media == self._given_media:
+            return self._queue.index_of(self._given), self._given
+        slot = self._nearest(media, number or 0)
+        if slot is None and self._strange and media.startswith("p"):
+            slot = number
+        return slot, self._queue.item_at(slot)
+
+    def _nearest(self, ident: str, index: int) -> Optional[int]:
+        """The slot nearest `index` that holds the media `ident`."""
+        slots = [i for i, it in enumerate(self._queue.snapshot(), start=1)
+                 if self._item_ident(it) == ident]
+        return min(slots, key=lambda i: abs(i - index), default=None)
+
+    def _hand_over(self, owed: list[dict]) -> None:
+        """The words said while no tab held the channel, said now to the tab
+        that holds it."""
+        for d in owed:
+            if d["cmd"] == "seek":
+                self.seek(d["position"])
+            elif d["cmd"] == "volume":
+                self.set_volume(d["level"])
+            else:
+                {"pause": self.pause, "play": self.play, "stop": self.stop}[d["cmd"]]()
 
     def detach_tab(self, tab: str, channel: asyncio.Queue) -> None:
         """The tab's SSE stream ended (closed tab / navigation). After a
@@ -198,6 +313,7 @@ class BrowserBackend(PlayerBackend):
         with self._lock:
             if self._channel is not None:
                 return   # reconnected in time
+        self._plays_out = None
         if self._state != "stopped":
             self._state = "stopped"
             self._emit_now()
@@ -212,6 +328,21 @@ class BrowserBackend(PlayerBackend):
         with self._lock:
             self._push_locked(directive)
 
+    def _say(self, directive: dict) -> None:
+        """A person's word to the tab. With no tab on the channel — one that
+        reconnects, or plays on through a restart of the node — it is kept for
+        the tab that comes back (attach_tab), as a start is: it was taken, and
+        the music it was about does not go on past it."""
+        with self._lock:
+            self._void_locked(directive["cmd"])
+            if self._channel is None:
+                self._owed.append(directive)
+            else:
+                self._push_locked(directive)
+
+    def _void_locked(self, cmd: str) -> None:
+        self._owed = [d for d in self._owed if d["cmd"] not in _VOIDS[cmd]]
+
     def _push_locked(self, directive: dict) -> None:
         if self._channel is None or self._loop is None:
             return
@@ -222,13 +353,69 @@ class BrowserBackend(PlayerBackend):
     def on_client_event(self, tab: str, event: str, position: Optional[float],
                         duration: Optional[float],
                         queue_index: Optional[int] = None,
-                        epoch: Optional[int] = None) -> Optional[dict]:
+                        epoch: Optional[int] = None,
+                        seq: Optional[int] = None, media: Optional[str] = None,
+                        said: Optional[str] = None) -> Optional[dict]:
         """Returns an optional payload for the POST response — the only
         downlink that provably works from a frozen background tab (its SSE
-        channel is dead exactly when radio refills matter)."""
+        channel is dead exactly when radio refills matter). `said`: the
+        person's word in that tab the event is of (pause|play|seek) — newer
+        than any kept for it, and a Pause drops a start that waits, as the
+        route's does."""
         if tab != self._tab:
-            logger.info("renderer event ignored (displaced tab %s): %s", tab[:8], event)
-            return None   # a displaced tab still flushing events
+            # A displaced tab still flushing events — or, after a restart, the
+            # tab that plays on: its channel opens again at this very answer
+            # (auth.js `sautium:reached`) and says it all (attach_tab)
+            logger.info("renderer event ignored (%s %s): %s",
+                        "displaced tab" if self._tab else "not attached yet: tab", tab[:8], event)
+            return None
+        waits = self._start_waits()
+        if not self._hear(event, position, duration, queue_index, epoch, seq, media):
+            # An advance a later event overtook still wants its list
+            return self._goes_on() if event == "advanced" and epoch == self._epoch else None
+        if said in _VOIDS:
+            with self._lock:
+                self._void_locked(said)
+                if said in ("pause", "play") and not waits:
+                    self._pending_play_index = None     # a bare Play kept for the channel: answered, or withdrawn
+            if said == "pause" and waits:
+                self._end_wait()
+        if event == "error":
+            logger.warning("browser renderer error on slot %s", queue_index)
+        if event == "ended" and not waits:
+            return self._advance()
+        if waits and event in ("ended", "advanced") and self._channel is None:
+            # What sounded is over, and the start waits for a channel a phone
+            # in a pocket may not open for long: this answer reaches it
+            item = self._queue.item_at(self._index)
+            if item is not None and self._media_url(item) is not None:
+                return {"directive": self._load(self._index, item, play=True, position=self._position)}
+        self._emit_now()
+        return self._goes_on() if event == "advanced" else None
+
+    def _goes_on(self) -> dict:
+        """The answer to a tab that advanced by itself: a fresh list (new
+        signed URLs + anything appended since the last load — radio refills
+        land here one advance after they trigger), and whether anything of it
+        may follow."""
+        return {"queue": self._tail(), "waits": self._start_id if self._start_waits() else 0}
+
+    def _start_waits(self) -> bool:
+        """A start waits while the tab may play the track before it. Not a
+        bare Play kept for the tab's channel: that one is of the tab's own
+        track (play)."""
+        return (self._pending_play_index is not None
+                and all(d["cmd"] != "play" for d in self._owed))
+
+    def _hear(self, event: str, position: Optional[float], duration: Optional[float],
+              queue_index: Optional[int] = None, epoch: Optional[int] = None,
+              seq: Optional[int] = None, media: Optional[str] = None) -> bool:
+        """The tab's word on what it holds — its track's slot, second and
+        state — taken over the node's own; while a start waits it is of the
+        track that plays out, and moves nothing of the start. False for a word
+        that says nothing any more: it raced a newer load directive, a later
+        one of the tab's overtook it, or its track has left the queue."""
+        adopted = False
         if epoch is not None and epoch != self._epoch:
             if self._epoch == 0 and epoch > 0:
                 # No directive since this process started (a backend
@@ -239,10 +426,11 @@ class BrowserBackend(PlayerBackend):
                 logger.info("renderer resynced after restart: epoch %s, slot %s, %s",
                             epoch, queue_index, event)
                 self._epoch = int(epoch)
+                adopted = self._strange = True
             else:
                 logger.info("renderer event ignored (stale epoch %s != %s): %s",
                             epoch, self._epoch, event)
-                return None   # stale event raced a newer load directive
+                return False
         if event != "timeupdate":
             # The renderer is a black box on the other side of an SSE
             # channel: without this line a track that quietly refuses to
@@ -250,43 +438,53 @@ class BrowserBackend(PlayerBackend):
             # skipped. timeupdate is excluded — it fires every second.
             logger.info("renderer event: %s at %.1fs (slot %s, state %s)",
                         event, position or 0.0, queue_index, self._state)
-        if queue_index is not None and int(queue_index) != self._index:
-            # The renderer advanced locally (mobile background path — see
-            # _queue_tail). Within an epoch its slot is the truth; every
-            # event carries it, so a lost `advanced` POST self-heals here.
-            self._index = int(queue_index)
-            item = self._queue.item_at(self._index)
-            self._current_ident = self._item_ident(item) if item else None
-            self._length = (item.duration_seconds or 0.0) if item else 0.0
-            self._position = 0.0
-        if position is not None:
-            self._position = float(position)
-        if duration:
-            self._length = float(duration)
-        if event in ("advanced", "playing", "timeupdate"):
-            self._holds_spot = False        # it plays: a spot held is spent
-        if event == "advanced":
-            self._state = "playing"
-            self._emit_now()
-            # Fresh tail (new signed URLs + anything appended since the last
-            # load — radio refills land here one advance after they trigger).
-            return {"queue": self._queue_tail(self._index)}
-        if event == "playing":
-            self._state = "playing"
-        elif event == "timeupdate":
-            # The tab only posts timeupdate while its element is actually
-            # playing — the authoritative signal that un-flips the paused
-            # state a channel-reconnect prime assumed.
-            self._state = "playing"
-        elif event == "paused":
-            self._state = "paused"
-        elif event == "error":
-            logger.warning("browser renderer error on slot %d", self._index)
-            self._state = "stopped"
-        elif event == "ended":
-            return self._advance()
-        self._emit_now()
-        return None
+        slot, item = self._held(media, self._index if queue_index is None else int(queue_index))
+        state = "playing" if event == "advanced" else _STANDS.get(event)
+        with self._lock:
+            if epoch is not None and epoch != self._epoch:
+                return False        # a start went between (_load)
+            # A Pause made in the tab is this word alone: a tick posted just
+            # before it and landing after must not say "playing" for good
+            if seq is not None:
+                if seq < self._seq and state is not None:
+                    return False
+                self._seq = max(self._seq, seq)
+            if self._start_waits():
+                if item is None or state not in ("playing", "paused"):
+                    self._plays_out = None          # over: its end, its error
+                else:
+                    # A tab that advanced by its own list before it heard that
+                    # nothing follows is heard too: the start is still the next
+                    self._given, self._given_media = item, media or self._item_ident(item)
+                    self._plays_out = Sounding(
+                        item, state, float(position or 0.0),
+                        float(duration or 0.0) or item.duration_seconds or 0.0)
+                return True
+            if slot is None:
+                logger.info("renderer event ignored (its track left the queue): %s", event)
+                return False
+            if slot != self._index:
+                # The renderer advanced locally (mobile background path — see
+                # _queue_tail). Within an epoch its slot is the truth; every
+                # event carries it, so a lost `advanced` POST self-heals here.
+                self._index = slot
+                self._current_ident = self._item_ident(item) if item else None
+                self._length = (item.duration_seconds or 0.0) if item else 0.0
+                self._position = 0.0
+                if not adopted:
+                    self._owed = [d for d in self._owed if d["cmd"] != "seek"]   # of the track before
+            self._given, self._given_media = item, media or (self._item_ident(item) if item else None)
+            self._waiting_on = None         # the tab holds this slot's track
+            if position is not None:
+                self._position = float(position)
+            if duration:
+                self._length = float(duration)
+            if state == "playing":
+                self._holds_spot = False        # it plays: a spot held is spent
+            # A timeupdate is posted only while the element plays: as good a
+            # word of it as `playing`
+            self._state = state or self._state
+        return True
 
     def _advance(self) -> Optional[dict]:
         """Tab-driven advance past its local tail. The load directive rides
@@ -296,22 +494,20 @@ class BrowserBackend(PlayerBackend):
         nxt_index = self._index + 1
         item = self._queue.item_at(nxt_index)
         self._holds_spot = False
-        if item is None:
-            # The end of the queue: the play press starts the last track
-            # over, never at its last second
+        with self._lock:
+            words = [d["cmd"] for d in self._owed if d["cmd"] in ("pause", "stop", "play")]
+            halted = words[-1:] in (["pause"], ["stop"])
+            self._void_locked("load")
+            self._pending_play_index = None
+        if item is None or halted:
+            # The end of the queue — or a Pause or a Stop kept for the tab's
+            # channel, which its end has carried out: the play press starts
+            # the last track over, never at its last second
             self._state = "stopped"
             self._position = 0.0
             self._emit_now()
             return None
-        self._index = nxt_index
-        self._current_ident = self._item_ident(item)
-        self._position = 0.0
-        self._length = item.duration_seconds or 0.0
-        self._epoch += 1
-        directive = self._load_directive(nxt_index, item, play=True)
-        self._state = "playing"
-        self._emit_now()
-        return {"directive": directive}
+        return {"directive": self._load(nxt_index, item, play=True)}
 
     # -- directives ------------------------------------------------------------------
 
@@ -378,6 +574,12 @@ class BrowserBackend(PlayerBackend):
                          "meta": self._item_meta(item)})
         return tail
 
+    def _tail(self) -> list:
+        """The list the tab may go on by itself from: after the track it
+        holds, which a start that waits has not replaced yet."""
+        at = self._queue.index_of(self._given) if self._start_waits() and self._given is not None else None
+        return self._queue_tail(at or self._index)
+
     def _load_directive(self, index: int, item: QueueItem, *, play: bool,
                         position: float = 0.0) -> dict:
         return {
@@ -392,12 +594,37 @@ class BrowserBackend(PlayerBackend):
             "queue": self._queue_tail(index),
         }
 
+    def _load(self, index: int, item: QueueItem, *, play: bool, position: float = 0.0) -> dict:
+        """The directive that gives the tab `item`, the slot `index`: whatever
+        waited or played out before it is over."""
+        with self._lock:
+            self._epoch += 1            # with the rest: an event of the track before finds both (_hear)
+            self._index = index
+            self._void_locked("load")
+            self._unplayable = self._waiting_on = self._pending_play_index = self._plays_out = None
+            self._given, self._strange = item, False
+            self._given_media = self._current_ident = self._item_ident(item)
+            self._position, self._length = position, item.duration_seconds or 0.0
+            self._holds_spot = False
+            if play:
+                self._state = "playing"
+        directive = self._load_directive(index, item, play=play, position=position)
+        self._emit_now()
+        return directive
+
     def _unplayable_reason(self, first: int, skipped: int) -> str:
         """Why slots ``first`` .. ``first + skipped - 1`` had nothing this
         device could play. A file in an HQPlayer's own library
         (hqp_library.sync) is the one kind a queue can hold that no output
         but that HQPlayer opens; it stays in the queue across an output
-        switch, so the stop must say so instead of looking like the end."""
+        switch, so the stop must say so instead of looking like the end. A
+        stream that failed says why, in the words its row has (app-shell.js
+        streamLine)."""
+        failed = self._queue.item_at(first).opener()
+        if failed.get("kind") == "unplayable":
+            return {"heard": "Heard in full — it streams once",
+                    "not_here": "Its file is not here now"}.get(
+                        failed.get("code"), f"Doesn't stream here — {failed['reason']}")
         held = sum(1 for i in range(skipped)
                    if (self._queue.item_at(first + i).opener() or {}).get("kind")
                    in ("hqp", "unplayable"))
@@ -408,7 +635,17 @@ class BrowserBackend(PlayerBackend):
         return (f"None of the {skipped} queued item(s) can be played on this "
                 f"device ({held} live in the HQPlayer's own library).")
 
-    def _start_at(self, index: int, *, play: bool, position: float = 0.0) -> bool:
+    def _start_at(self, index: int, *, play: bool, position: float = 0.0, bare: bool = False) -> bool:
+        """`bare`: a Play with no tab on the channel, of whatever the tab that
+        comes back holds (play) — parked here for one that holds nothing."""
+        out = None
+        if not bare:
+            with self._lock:
+                self._void_locked("load")
+            out = self._plays_out
+            if (self._pending_play_index is None and self._given is not None
+                    and self._state in ("playing", "paused")):
+                out = Sounding(self._given, self._state, self._position, self._length)
         first = index
         held = (self._index, self._position) if self._holds_spot else None
         while True:
@@ -428,46 +665,77 @@ class BrowserBackend(PlayerBackend):
             if self._media_url(item) is None:
                 # Its stream is on its way (playback.substitute): stand
                 # on the slot and say so; slot_ready starts it.
-                self._unplayable = None
-                self._index = index
-                self._waiting_on = item
-                self._current_ident = None
-                self._position = position if index == first else 0.0
-                self._length = item.duration_seconds or 0.0
-                self._pending_play_index = index if play else None
-                self._holds_spot = held == (self._index, self._position)
-                self._state = "loading" if play else "stopped"
+                with self._lock:
+                    self._index = index
+                    self._waiting_on = item
+                    self._unplayable = self._current_ident = None
+                    self._position = position if index == first else 0.0
+                    self._length = item.duration_seconds or 0.0
+                    self._holds_spot = held == (index, self._position)
+                    self._pending_play_index = index if play else None
+                    self._plays_out, self._start_id = (out, new_id()) if play else (None, 0)
+                    self._state = "loading" if play else "stopped"
                 logger.info("browser output: slot %d waits for its stream", index)
+                if self._plays_out is not None:
+                    # It plays out, and nothing of the tab's list follows it
+                    self._push({"cmd": "waits", "id": self._start_id})
                 self._emit_now()
                 return True
             break
         if index != first:
             position = 0.0      # the second asked for was the first slot's
-        self._unplayable = None
-        self._waiting_on = None
-        self._index = index
-        self._current_ident = self._item_ident(item)
-        self._position = position
-        self._length = item.duration_seconds or 0.0
-        if self._channel is None:
-            # No renderer tab: don't pretend to play — park the intent (the
-            # next tab to claim the output starts here) and report honestly.
-            # A spot held stays held while the start waits on it.
-            self._holds_spot = held == (self._index, self._position)
-            if play:
-                logger.info("play intent parked — no renderer tab yet (slot %d)", index)
-                self._pending_play_index = index
-            self._state = "stopped"
-            self._emit_now()
+        # No renderer tab: don't pretend to play — park the intent (the
+        # next tab to claim the output starts here) and report honestly.
+        # A spot held stays held while the start waits on it. A tab whose
+        # channel dropped plays out what it has
+        with self._lock:
+            parks = self._channel is None
+            if parks:
+                self._index = index
+                self._unplayable = self._waiting_on = None
+                self._current_ident = self._item_ident(item)
+                self._position, self._length = position, item.duration_seconds or 0.0
+                self._holds_spot = held == (index, position)
+                self._pending_play_index = index if play else None
+                self._plays_out, self._start_id = (out, new_id()) if play else (None, 0)
+                self._state = "stopped"
+        if not parks:
+            logger.info("renderer directive: load slot %d play=%s", index, play)
+            # A start parked before this one goes with its wait (_load): kept,
+            # it began over what plays at the tab's next reconnect (attach_tab)
+            self._push(self._load(index, item, play=play, position=position))
             return True
-        self._epoch += 1
-        self._holds_spot = False
-        logger.info("renderer directive: load slot %d play=%s", index, play)
-        self._push(self._load_directive(index, item, play=play, position=position))
         if play:
-            self._state = "playing"
+            logger.info("play intent parked — no renderer tab yet (slot %d)", index)
         self._emit_now()
         return True
+
+    def _go(self, index: int, position: float) -> None:
+        """The start that waited goes, at `index` or past what does not open
+        from there — or comes to nothing, and what stands is said."""
+        bare = self._pending_play_index is not None and not self._start_waits()
+        if not self._start_at(index, play=True, position=position, bare=bare):
+            self._end_wait()
+            self._emit_now()
+
+    def _end_wait(self) -> None:
+        """No start waits any more, and none began. What stands is the track
+        that played out under it, in its slot — or, where nothing sounds, the
+        slot it waited on, stopped: the play press starts it there. The tab
+        lets go of a track that is over, or of the queue before: a Play in it
+        went back to that one."""
+        out, self._plays_out = self._plays_out, None
+        self._pending_play_index, self._handover = None, False
+        at = self._queue.index_of(out.item) if out is not None else None
+        if at is None:
+            self._push({"cmd": "stop"})
+            self._given = self._given_media = None
+            self._state = "stopped"
+            return
+        self._index, self._current_ident = at, self._item_ident(out.item)
+        self._state, self._position, self._length = out.state, out.position, out.length
+        self._waiting_on = None
+        self._push({"cmd": "waits", "id": 0})
 
     def gap(self, item: QueueItem) -> Optional[str]:
         """Why this device does not hold the slot — what its start walks past
@@ -493,7 +761,8 @@ class BrowserBackend(PlayerBackend):
 
     def play(self) -> bool:
         self._handover = False
-        if self._state in ("playing", "paused") and self._channel is not None:
+        if (self._state in ("playing", "paused") and self._channel is not None
+                and self._waiting_on is None):
             # Resume / ensure-playing — never reload the current slot. A jump
             # is select()+play(): reloading here would restart the track and
             # bump the epoch a second time, orphaning in-flight tab events.
@@ -502,31 +771,43 @@ class BrowserBackend(PlayerBackend):
         # Without a renderer this parks the intent (see _start_at) instead
         # of failing — the claiming tab will start right here, at the second
         # the slot holds (a spot carried over, a tab gone mid-track; a Stop
-        # sets it back to 0).
+        # sets it back to 0). One that comes back still holding its track
+        # goes on from its own second instead, or the Seek's said before
+        # (attach_tab) — unless a start of another slot waits for it: this
+        # Play is that one's
+        bare = self._channel is None and not self._start_waits()
+        if bare:
+            self._say({"cmd": "play"})
         return self._start_at(self._index if self._index >= 1 else 1, play=True,
-                              position=self._position)
+                              position=self._position, bare=bare)
 
     def pause(self) -> bool:
-        self._push({"cmd": "pause"})
-        if self._pending_play_index is not None:
+        waits, parked = self._start_waits(), self._pending_play_index is not None
+        loading = self._state == "loading"
+        self._say({"cmd": "pause"})
+        if waits:
             # A start waiting — for a tab, or for its slot's stream — ends:
-            # paused at its second, the play press starts it there
-            self._pending_play_index, self._handover = None, False
-            if self._state == "loading":
-                self._state = "paused"
-                self._emit_now()
+            # paused on the track that played out under it, or, with none, at
+            # its own second, where the play press starts it
+            self._end_wait()
+        self._pending_play_index, self._handover = None, False
+        if loading and self._state in ("loading", "stopped"):
+            self._state = "paused"
         if self._state == "playing":
             # Optimistic: pausing an already-paused element fires no event,
             # so waiting for one can leave a stale "playing" forever. The
             # tab's own events correct us if reality disagrees.
             self._state = "paused"
+            parked = True
+        if parked:
             self._emit_now()
         return True
 
     def stop(self) -> bool:
         self._pending_play_index, self._handover = None, False
         self._holds_spot = False
-        self._push({"cmd": "stop"})
+        self._plays_out = self._given = self._given_media = None
+        self._say({"cmd": "stop"})
         self._state = "stopped"
         self._position = 0.0
         self._emit_now()
@@ -550,14 +831,17 @@ class BrowserBackend(PlayerBackend):
         return self._start_at(index, play=True)
 
     def seek(self, seconds: int) -> bool:
-        self._push({"cmd": "seek", "position": int(seconds)})
+        # Under a start that waits for its stream it is that start's second,
+        # not one of the track that plays out
+        if self._pending_play_index is None or self._channel is None:
+            self._say({"cmd": "seek", "position": int(seconds)})
         self._position = float(seconds)
         self._emit_now()   # reflect the new position without waiting for a timeupdate
         return True
 
     def set_volume(self, level: float) -> bool:
         self._volume = max(0.0, min(100.0, float(level)))
-        self._push({"cmd": "volume", "level": self._volume})
+        self._say({"cmd": "volume", "level": self._volume})
         self._emit_now()
         return True
 
@@ -593,11 +877,10 @@ class BrowserBackend(PlayerBackend):
             # append, a removal before it, a new order — and still plays
             # when the stream lands; one whose slot left the queue goes on
             # from its place
-            at = self._queue.index_of(self._waiting_on) if self._waiting_on is not None else None
+            at = self._queue.index_of(self._waiting_on)
             if at is None:
-                self._pending_play_index = None
                 if snapshot:
-                    self._start_at(min(self._index, len(snapshot)), play=True)
+                    self._go(min(self._index, len(snapshot)), 0.0)
                 else:
                     self.stop()
                 return
@@ -606,17 +889,12 @@ class BrowserBackend(PlayerBackend):
                 self._emit_now()
             if self._waiting_on.opener().get("kind") != "pending":
                 # it landed as the edit went: the lane's word named its old slot
-                self._pending_play_index = None
-                self._start_at(at, play=True, position=self._position)
+                self._go(at, self._position)
                 return
-            self._push({"cmd": "queue", "queue": self._queue_tail(self._index)})
+            self._push({"cmd": "queue", "queue": self._tail()})
             return
-        best = None
-        if self._current_ident is not None:
-            for i, it in enumerate(snapshot, start=1):
-                if self._item_ident(it) == self._current_ident:
-                    if best is None or abs(i - self._index) < abs(best - self._index):
-                        best = i
+        best = (self._nearest(self._current_ident, self._index)
+                if self._current_ident is not None else None)
         if best is not None:
             if best != self._index:
                 if self._pending_play_index == self._index:
@@ -626,7 +904,7 @@ class BrowserBackend(PlayerBackend):
             # Keep the renderer's local tail in step with mutations (its
             # entries carry the new numbering; the tab re-locates itself
             # by media identity too).
-            self._push({"cmd": "queue", "queue": self._queue_tail(self._index)})
+            self._push({"cmd": "queue", "queue": self._tail()})
             return
         # The playing item itself is gone from the queue.
         if self._state != "stopped":
@@ -636,14 +914,16 @@ class BrowserBackend(PlayerBackend):
             else:
                 self.stop()
             return
-        self._push({"cmd": "queue", "queue": self._queue_tail(self._index)})
+        self._push({"cmd": "queue", "queue": self._tail()})
 
     # -- status --------------------------------------------------------------------------
 
     def _emit_now(self) -> None:
         extra = {}
-        if self._channel is None and not self._handover and (
-                self._state != "stopped" or self._pending_play_index is not None):
+        if (self._channel is None and not self._handover
+                and self._pending_play_index is not None
+                and self._state not in ("playing", "paused")):
+            # Said of a start alone: a tab whose channel dropped may play on
             extra["error"] = ("no playback device — open Sautium on the "
                               "device that should play and press play")
         elif self._unplayable:
@@ -660,4 +940,5 @@ class BrowserBackend(PlayerBackend):
             queue_index=self._index if self._index >= 1 else 0,
             volume=self._volume,
             extra=extra,
+            sounding=self._plays_out if self._start_waits() else None,
         ))
