@@ -138,8 +138,9 @@ def _name_key(name: str) -> str:
 
 
 def latin(name: str) -> bool:
-    """The name reads in Latin letters as names are compared: accents folded,
-    no letter of another script (marks alone, "!!!", are of none)."""
+    """The name is plain Latin as names are compared: with its accents folded
+    no letter is left outside ASCII — another script's, or one of those that
+    are no accented letter (ø, ł, đ)."""
     return norm_key(name).isascii()
 
 

@@ -316,9 +316,9 @@ def _keep_agreeing(db: Session, mbid: Optional[str] = None) -> int:
 
 def answered(mbid: str) -> List[str]:
     """MusicBrainz's answer about the MBID may be kept now: its links against
-    those the settled picks for it read. The page worn is among them — the
-    pick stands, bound by the link (_keep_agreeing); any other is marked, to
-    be picked again. Returns the artists marked. Called as the answer leaves
+    those the settled picks for it read. A pick made with none known, whose
+    page is among them, stands, bound by the link (_keep_agreeing); any other
+    whose links are others now is marked, to be picked again. Returns the artists marked. Called as the answer leaves
     MusicBrainz's queue and after a pick made while it was asked, so whichever
     of the two is written last finds the other. Nothing while a dump load
     holds MusicBrainz's tables: its end re-checks every pick."""
@@ -336,7 +336,7 @@ def answered(mbid: str) -> List[str]:
                    AND l.ids IS NOT NULL AND p.linked_ids IS DISTINCT FROM l.ids
                 RETURNING p.artist_id::text"""), {"mbid": mbid, **_link_params(db)})]
     if marked:
-        logger.info("artist photos: MusicBrainz links MBID %s to another Deezer page than the one worn "
+        logger.info("artist photos: MusicBrainz links MBID %s to other Deezer pages than its pick read "
                     "— to be picked again", mbid)
     return marked
 
@@ -396,8 +396,8 @@ def _evidence(db: Session, artist_id: str, mbid: Optional[str]) -> List[List[str
 
 
 def _latin_name(db: Session, artist_id: str, name: str, mbid: Optional[str]) -> Optional[str]:
-    """The name in Latin letters of a row whose own is in another script, for
-    a second search where Deezer finds no one by the first: MusicBrainz's
+    """The name in Latin letters of a row whose own is not in them
+    (deezer_photos.latin), for a second search where Deezer finds no one by the first: MusicBrainz's
     English alias of the MBID, else its sort name turned round ("Yamashita,
     Tatsuro") — the dump's, a slice's or the web service's answer —, else our
     transliteration (`artists.name_latin`: it reads a Japanese name in kanji
@@ -536,7 +536,9 @@ def _search(p: Plan) -> deezer_photos.Found:
         latin = deezer_photos.search_pick(p.latin, p.tiers, weigh_lone=True)
         if latin.by_albums:
             return latin
-        return found._replace(why=f"{found.why}; as {p.latin!r}, no namesake whose catalogue holds an album of his")
+        return found._replace(why=f"{found.why}; as {p.latin!r}, "
+                                  f"{latin.why or 'no namesake whose catalogue holds an album of his'}",
+                              unsure=found.unsure or latin.unsure)
     return found
 
 
@@ -544,8 +546,8 @@ def pick(db: Session, artist_id: str, p: Plan, again: bool = False) -> Outcome:
     """Pick the row's photo by its plan (the third step), store the binding
     and the pick (SETTLED). FAILED leaves the row as it was, and a later
     showing picks; so does UNSURE — no one chosen, or a namesake by his
-    followers, on an empty list — unless `again`: the second time an empty
-    list is believed. Deezer is asked here: by routers/covers' worker, at its
+    followers, on an empty list — unless `again`: the second empty list is
+    believed. Deezer is asked here: by routers/covers' worker, at its
     pace, for an artist a page showed."""
     d = p.decision
     matcher = None
@@ -679,10 +681,10 @@ def recheck() -> int:
     """Mark every settled pick whose input moved: the MBID decided now is
     another, the row's MBIDs his owned tracks credit are others, the Deezer
     pages MusicBrainz links its MBID to are others than it read (where this
-    node knows them now) and the page worn is none of them, or — a pick the search made — his owned albums are
+    node knows them now, and but for a first link to the page worn, which
+    _keep_agreeing adopts), or — a pick the search made — his owned albums are
     others, or on a row of namesakes it wears a face no binding names
-    (B-507). A link to the page worn is adopted first (_keep_agreeing). One
-    statement over the settled picks; a marked pick is
+    (B-507). One statement over the settled picks; a marked pick is
     picked again at its next showing. Called at the library's word (a scan's
     end, files removed, the listener's connect — library_counts), a canon
     run's end and a MusicBrainz load's; while a load holds MusicBrainz's

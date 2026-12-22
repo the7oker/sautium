@@ -1644,7 +1644,8 @@ and the row shows initials, PHOTO-NAMESAKE-1, B-507; a search that finds no
 namesake, since 2026-12-21, wears only a candidate whose catalogue holds an
 album he owns or heard, bound as such — never on a row of several — and
 else none, PHOTO-SCRIPT-1, B-543; where that finds no one for a name in
-another script, his Latin name is searched since 2026-12-22 — MusicBrainz's
+another script (or with a letter that is no accented one, ø or ł), his Latin
+name is searched since 2026-12-22 — MusicBrainz's
 English alias, its sort name turned round, `artists.name_latin` — and a
 namesake is worn only if his catalogue holds an album of the row's, on a row
 of one MBID alone, B-554). Names and titles compare by
@@ -1679,7 +1680,8 @@ a row of namesakes, by the albums alone, and keeps that (`linked_ids` NULL).
 The answer's end in the queue (`mb_answers.on_item_end`,
 `artist_photo.answered`) compares ids and asks Deezer nothing: a link to the
 page worn becomes the pick's binding (`mb_link`), another marks the pick,
-picked again at once for an artist a page showed since the start; a face the
+picked again at once for an artist a page showed since the start; an opened
+artist who wears no photo has his MBID asked first in the queue; a face the
 link contradicts goes though the linked page has no picture. The re-check
 compares the same way. An empty list of Deezer's settles nothing the first
 time (`Outcome.UNSURE`): he is asked once more behind the rest, or, where

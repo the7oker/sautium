@@ -61,7 +61,7 @@ class Node:
         for i in artist_ids:
             self.rows[i] = SimpleNamespace(**{"picture": None, "provider_artist_id": None,
                                               "picked": False, "moved": False,
-                                              "none_lapsed": False, **row})
+                                              "none_lapsed": False, "unlinked": None, **row})
             if face:
                 self.faces.add(i)
 
@@ -429,7 +429,7 @@ def test_a_stop_begins_no_pick_and_waits_for_the_one_in_flight(node):
         for i in page:
             await ask(i)
         await asyncio.to_thread(picking.wait, 10)
-        covers_route._photo_asks.linking(page[2], covers_route._Ask(False, 0, 9), mbid)
+        covers_route._photo_asks.linking(page[2], mbid)
         node.linked[mbid] = [page[2]]
         stop = asyncio.create_task(covers_route.stop_photos())
         await asyncio.sleep(0)
@@ -560,6 +560,26 @@ def test_one_answered_with_an_empty_list_is_asked_once_more_behind_the_rest(node
     assert node.picked == [*page, page[0], page[1]]
     assert [r.headers["cache-control"] for r in after] == [DAY, "public, max-age=300", DAY, DAY]
     assert not covers_route._photo_asks._empties
+
+
+def test_an_empty_list_of_long_ago_puts_an_opened_page_behind_nothing(monkeypatch):
+    """Within the minute he keeps his place behind the rest, shown again or
+    opened; after it his page goes first, as any does — and a second empty
+    list is believed still."""
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(covers_route, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    asks = covers_route._PhotoAsks()
+    hero, a, b = ids(3)
+    asks.ask(hero, False)
+    asks.ask(a, False)
+    asks.empty(*asks.take())
+    asks.ask(hero, True)
+    asks.ask(b, False)
+    assert [asks.take()[0] for _ in range(3)] == [a, b, hero]
+    clock.now += covers_route._EMPTY_APART
+    asks.ask(a, False)
+    asks.ask(hero, True)
+    assert [asks.take()[0] for _ in range(2)] == [hero, a] and asks.had_empty(hero)
 
 
 def test_an_empty_list_with_nothing_else_asked_for_is_left_to_a_showing_a_minute_on(node, monkeypatch):

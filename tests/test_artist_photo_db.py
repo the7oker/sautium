@@ -704,6 +704,27 @@ def test_an_answer_no_page_waits_for_marks_the_pick_alone(node, monkeypatch, wor
     assert _sent_to(_view(lib.id), 9)
 
 
+def test_an_answer_after_a_restart_brings_the_photo_to_a_page_that_showed_him_since(node, monkeypatch, words):
+    """The pick keeps that its links were unknown: his next showing, a
+    settled photo's, asks nothing of anyone — and has the answer replace the
+    photo at once."""
+    from routers import covers as covers_route
+    lib, m = _alone(node)
+    node.deezer.add(9, "Unique Name (US)", 3)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Unique Name", urls=["https://www.deezer.com/artist/9"])
+    _view(lib.id)
+    monkeypatch.setattr(covers_route, "_photo_loop", None)
+    monkeypatch.setattr(covers_route, "_photo_worker", None)
+    monkeypatch.setattr(covers_route, "_photo_asks", covers_route._PhotoAsks())
+    node.deezer.calls()
+
+    def settled():
+        assert node.deezer.calls() == [] and _asked_at(node, m) == mb_answers.PRIORITY_DISCOVERY
+    _shown_then_answered(lib.id, between=settled)
+    assert words == [{lib.id: md5(5)}, {lib.id: md5(9)}]
+
+
 def test_an_answer_that_comes_while_he_is_picked_is_compared_too(node, monkeypatch, words):
     """MusicBrainz answers between the pick's reads and its store: its word
     finds no pick to compare, the pick's end finds the answer."""
@@ -781,6 +802,50 @@ def test_an_opened_artist_with_no_photo_yet_is_asked_of_musicbrainz_first(node, 
     other, n = _alone(node, "Another Name", 6)
     _view(other.id, shown="page")
     assert _asked_at(node, n) == mb_answers.PRIORITY_PERSON
+
+
+def test_an_artist_opened_while_his_tile_is_picked_is_asked_of_musicbrainz_first(node, monkeypatch):
+    from routers import covers as covers_route
+    FakeMusicBrainz().install(monkeypatch)
+    lib, m = _alone(node)
+    node.deezer.add(9, "Someone", 3)
+    node.deezer.search["Unique Name"] = [9]
+    real = node.deezer.get
+    loop = {}
+
+    def opened_meanwhile(url, params):
+        asyncio.run_coroutine_threadsafe(covers_route.get_artist_photo(lib.id, shown="page"), loop["is"]).result(10)
+        assert _asked_at(node, m) == mb_answers.PRIORITY_DISCOVERY
+        return real(url, params)
+    monkeypatch.setattr(deezer_photos, "_get", opened_meanwhile)
+
+    async def run():
+        loop["is"] = asyncio.get_running_loop()
+        await covers_route.get_artist_photo(lib.id, shown="tile")
+        await _picked()
+    asyncio.run(run())
+    assert _asked_at(node, m) == mb_answers.PRIORITY_PERSON
+    assert node.deezer.calls() == ["search:Unique Name", "artist/9/albums"]     # picked once
+
+
+def test_an_opened_artist_whose_links_nobody_asked_for_is_asked_of_musicbrainz(node, monkeypatch, words):
+    """Picked before the node had its catalogue, as a fresh node's first Home
+    is: no search finds him, his page is opened, and the link brings the photo."""
+    import mb_backend
+    lib, m = _alone(node, "Godspeed You! Black Emperor")
+    node.deezer.add(9, "GY!BE", 300_000)
+    node.deezer.add(8, "Black Emperor", 1500)
+    node.deezer.search["Godspeed You! Black Emperor"] = [8]
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(m, "Godspeed You! Black Emperor", urls=["https://www.deezer.com/artist/9"])
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", False)
+    _view(lib.id, shown="page")
+    assert _asked_at(node, m) is None
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+    _view(lib.id)
+    assert _asked_at(node, m) is None                   # a tile of a settled pick asks nothing
+    _shown_then_answered(lib.id, shown="page")
+    assert words == [{lib.id: md5(9)}] and mb.asked == [("artist", m)]
 
 
 # ── an empty list, and none ──────────────────────────────────────────────────
@@ -947,6 +1012,20 @@ def test_a_name_deezer_does_not_find_is_searched_by_its_latin_form(node, known, 
     assert node.deezer.calls() == ["search:山下達郎", f"search:{asked}", "artist/9/albums",
                                    node.deezer.artists[9]["picture_xl"]]
     assert _bindings(node) == [(m, 9, "catalogue_overlap")]
+
+
+@pytest.mark.parametrize("empty", ["search:Tatsuro Yamashita", "artist/9/albums"])
+def test_an_empty_list_for_the_latin_name_is_not_believed_the_first_time_either(node, empty):
+    from routers import covers as covers_route
+    lib, _ = _yamashita(node, sort_name="Yamashita, Tatsuro")
+    node.deezer.add(2, "Tats Yamashita", 9)
+    node.deezer.search["山下達郎"] = [2]
+    node.deezer.add(9, "Tatsuro Yamashita", 500, albums=("Only Album",))
+    node.deezer.artists[9]["nb_album"] = 1
+    node.deezer.empties[empty] = 1
+    assert _none(_view(lib.id), NONE_YET) and _pick(node, lib.id) is None
+    covers_route._photo_asks._empties[lib.id] -= covers_route._EMPTY_APART
+    assert _sent_to(_view(lib.id), 9)
 
 
 def test_the_latin_name_never_brings_a_face_no_album_names(node, caplog):
