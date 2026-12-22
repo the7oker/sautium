@@ -3605,6 +3605,11 @@ CRASH-BGE-1). Every Windows node since v0.1.0 could.
   page file may grow nor a job's limit. The asking reserves nothing: it
   narrows the window, and what another program takes in between is still
   torch's to be refused.
+- **OpenBLAS promises 32 MB a thread at its import**, numpy's and scipy's
+  each, a thread a core up to 24. The launcher gives the backend four on
+  Windows (`service_manager.backend_env`), 1.3 GB less on a 32-core machine
+  before any work; on Linux the same pages cost nothing until they are
+  touched.
 - **Reproducing it needs no small machine**: a job object with a commit
   limit (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) around the process. A sampling
   thread misses a load's peaks, since a load holds the GIL: the process's own

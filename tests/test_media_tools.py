@@ -257,6 +257,24 @@ def test_backend_env_names_the_pinned_fingerprinter(mac, monkeypatch):
     assert config_manager.load_env_file(env)["FPCALC"] == ""
 
 
+@pytest.mark.parametrize("platform,cores,threads", [
+    ("win32", 32, "4"), ("win32", 2, "2"), ("darwin", 10, None)])
+def test_the_backends_blas_commits_for_four_threads_at_most_on_windows(mac, monkeypatch, platform, cores, threads):
+    """OpenBLAS commits a buffer per thread at its import, whatever it is
+    asked to do: 1.3 GB more on 32 cores than for four (B-553). A
+    value the person set stays."""
+    from desktop import machine_tier, service_manager
+    config_manager.get_data_dir().mkdir(parents=True, exist_ok=True)
+    config_manager.generate_env_file(config_manager.DEFAULT_CONFIG, config_manager.get_data_dir() / "backend.env")
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda: cores)
+    monkeypatch.setattr(service_manager.sys, "platform", platform)
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    manager = service_manager.ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
+    assert manager.backend_env().get("OPENBLAS_NUM_THREADS") == threads
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "7")
+    assert manager.backend_env()["OPENBLAS_NUM_THREADS"] == "7"
+
+
 def test_a_gui_launch_puts_sautiums_tools_first_then_homebrews(mac, monkeypatch):
     monkeypatch.setattr(utils.sys, "platform", "darwin")
     monkeypatch.setattr(utils, "_MACOS_TOOL_DIRS", (str(mac.tmp),))
