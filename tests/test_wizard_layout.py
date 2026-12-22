@@ -309,3 +309,47 @@ def _all(widget) -> list:
     for child in widget.winfo_children():
         out += [child] + _all(child)
     return out
+
+
+def _welcome(wizard, monkeypatch, fitted, **hw) -> list:
+    """The first step's texts on a machine of `hw` with `fitted` GiB in it,
+    every ⓘ open."""
+    from desktop import machine_tier
+    from desktop import wizard as wz
+    monkeypatch.setattr(machine_tier, "installed_memory_gib", lambda: fitted)
+    monkeypatch.setattr(wz, "detect_hardware_profile",
+                        lambda: types.SimpleNamespace(**{**vars(HW), "name": "lite", **hw}))
+    w = wz.SetupWizard(wizard.master)
+    w.geometry("640x680+0+0")
+    try:
+        _settle(w)
+        assert _open_every_info(w.content_frame)
+        _nav_in_window(w, "welcome, every ⓘ open")
+        monkeypatch.setattr(wz, "save_config", lambda config: None)
+        monkeypatch.setattr(wz.threading, "Thread", lambda **kw: types.SimpleNamespace(start=lambda: None))
+        said = _texts(w.content_frame)
+        w._finish()
+        return said + [w.config["birth_preset"]]
+    finally:
+        w.destroy()
+
+
+def test_a_machine_with_too_little_memory_is_told_its_models_are_off(wizard, monkeypatch):
+    """The owner's words (2026-12-22), a row of the first step on such a
+    machine alone; the disk's and the first run's figures are without the
+    models, and the node is born with the switch off. A Mac no model exists
+    for has its own row."""
+    said = _welcome(wizard, monkeypatch, fitted=4.0, ram_gb=4.0)
+    at = said.index("AI models:")
+    assert said[at + 1] == "Off: this computer has under 8 GB of memory"
+    assert ("The models need 8 GB of memory or more. Your library, playback and streaming work without them, "
+            "and sound analysis comes from other Sautium nodes. You can turn them on later in "
+            "More › This machine.") in said
+    assert any(t.startswith("~1 GB to install") for t in said)
+    everything = " ".join(t for t in said if "The models need" not in t)
+    assert "Audio analysis runs locally" not in everything and "The AI models (about" not in everything
+    assert said[-1] == "models_off"
+
+    for hw in ({"fitted": 8.0, "ram_gb": 5.9}, {"fitted": 4.0, "ram_gb": 4.0, "ml_available": False}):
+        said = _welcome(wizard, monkeypatch, **hw)
+        assert "AI models:" not in said and said[-1] == ""

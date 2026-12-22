@@ -134,6 +134,82 @@ def test_a_node_born_nano_gets_its_switches_before_the_seed_and_downloads_none(d
     assert _settings(db)["compute.models"] is True
 
 
+def test_a_launchers_node_is_born_with_its_models_off_and_nothing_else(db, tmp_path, monkeypatch):
+    """The wizard's reading of a machine with too little memory, through the
+    generated environment to the first migration (CRASH-BGE-1): the owner's
+    ordinary switch, off. Discover new, relaying and the trail's "this node"
+    mark stay as on any launcher, and no later start or update writes it
+    again."""
+    db_migrate = pytest.importorskip("db_migrate")
+    import seed_import
+    from desktop import config_manager, machine_tier
+    assert [machine_tier.launcher_preset(gib) for gib in (4.0, 7.49, 7.5, 8.0, 16.0, None)] == [
+        "models_off", "models_off", None, None, None, None]
+
+    def environment(preset):
+        config_manager.generate_env_file({**config_manager.DEFAULT_CONFIG, "birth_preset": preset}, tmp_path / "env")
+        monkeypatch.setenv("SAUTIUM_BIRTH_PRESET",
+                           config_manager.load_env_file(tmp_path / "env")["SAUTIUM_BIRTH_PRESET"])
+
+    _other_steps_done(monkeypatch, db_migrate)
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
+    environment(machine_tier.launcher_preset(4.0))
+    assert db_migrate.apply_pending()["birth_preset"] == {"preset": "models_off", "written": ["compute.models"]}
+    assert _settings(db) == {"compute.models": False}
+    assert hardware_profile.models_switch() is False
+    db.execute("UPDATE user_settings SET value = 'true' WHERE key = 'compute.models'")
+    assert "birth_preset" not in db_migrate.apply_pending()
+    assert hardware_profile.models_switch() is True
+
+
+@pytest.mark.parametrize("fitted,usable,preset", [
+    (8.0, 7.4, None), (8.0, 5.9, None), (4.0, 3.9, "models_off"), (None, 3.9, "models_off")])
+def test_an_8_gb_laptop_is_born_with_its_models_on_whatever_windows_has_of_it(monkeypatch, fitted, usable, preset):
+    """Its owner would be told it has under 8 GB, which is false."""
+    import ctypes
+    from desktop import machine_tier
+
+    def installed(reference):
+        reference._obj.value = int((fitted or 0) * 1024 ** 2)
+        return fitted is not None               # some virtual machines cannot tell
+
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=types.SimpleNamespace(
+        GetPhysicallyInstalledSystemMemory=installed)), raising=False)
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: int(usable * 1024 ** 2))
+    assert machine_tier.launcher_preset(machine_tier.installed_memory_gib()) == preset
+
+
+def test_a_launcher_older_than_the_rule_keeps_its_models_at_an_update(db, monkeypatch):
+    """Its config.json names no preset, whatever the machine's memory: a
+    database that never ran the step (older than it) is marked and left."""
+    db_migrate = pytest.importorskip("db_migrate")
+    import seed_import
+    from desktop import config_manager
+    _other_steps_done(monkeypatch, db_migrate)
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
+    monkeypatch.setenv("SAUTIUM_BIRTH_PRESET", config_manager.DEFAULT_CONFIG["birth_preset"])
+    assert db_migrate.apply_pending()["birth_preset"] == {"preset": None, "written": []}
+    assert _settings(db) == {} and hardware_profile.models_switch() is True
+
+
+@pytest.mark.parametrize("answer,line", [
+    ({"models": "absent", "switch": False}, "AI models: off (see More › This machine in the app)"),
+    ({"models": "off", "switch": False}, "AI models: off (see More › This machine in the app)"),
+    ({"models": "on", "switch": True}, "GPU: not available (CPU mode)"),
+    ({"models": "absent", "switch": False, "stage": {"phase": "waiting"}},
+     "Installing AI models in the background…"),
+])
+def test_the_launchers_line_says_off_where_the_models_were_never_installed(answer, line):
+    """The stack of a node born with its models off is absent, not a torch
+    that went missing."""
+    import ast
+    tree = ast.parse((REPO / "desktop" / "launcher.py").read_text(encoding="utf-8"))
+    function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "models_stage_line")
+    names: dict = {}
+    exec(compile(ast.Module([function], []), "launcher.py", "exec"), names)
+    assert names["models_stage_line"]({"stage": None, "device": "cpu", "accel_name": None, **answer}) == line
+
+
 def test_the_preset_keeps_a_row_the_owner_already_has(db, scratch_dsn, monkeypatch):
     db_migrate = pytest.importorskip("db_migrate")
     db.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', 'true')")

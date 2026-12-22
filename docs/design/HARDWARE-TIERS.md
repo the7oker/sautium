@@ -373,7 +373,8 @@ large library is an overnight-scale job; instruments optional.
 + DB ~13 GB per 40k tracks + optional 21 GB MB dump). Analysis of a 30k library
 in hours–a day; serves MB slices and analysis to peers.
 
-Unsupported: <8 GB RAM (the floor of 2026-07; Nano since 2026-11-19), HDD, 32-bit.
+Unsupported: <8 GB RAM (the floor of 2026-07; Nano since 2026-11-19; a
+launcher with its AI models off since 2026-12-22, § 7), HDD, 32-bit.
 
 Post-bf16 note (2026-07-11): 4 GB NVIDIA cards are now a fully functional
 **lite** (the whole resident model set is 2.68 GB, so warm semantic search
@@ -717,6 +718,19 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   not said. A stage that failed ends all of it. The offline databases are no
   part of it: their job imports none of the stack (`tests/test_nano_node.py`
   loads a catalogue whole without it).
+
+A launcher set up on a machine with under 7.5 GiB of memory fitted is born
+with its models off since 2026-12-22 (CRASH-BGE-1, the owner's word) — the
+fitted memory, not what Windows may use of it: an 8 GB laptop whose graphics
+keep a part reads 7.4 there, some 5.9 (`machine_tier.installed_memory_gib`).
+The wizard reads it once, its first step says so, and
+the node's first migration writes the owner's ordinary switch
+(`compute.models`, the preset `models_off` beside the console setup's `nano`:
+`machine_tier.launcher_preset`, `db_migrate.BIRTH_PRESETS`). Stage 2 then
+downloads nothing until he turns it on in More › This machine. Discover new,
+relaying and the rest stay as on any launcher, and a node installed before
+keeps its models — one restored on its own machine from its own backup too,
+whatever the wizard said before the backup was picked.
 
 ### Background work waits while HQPlayer plays on this machine
 

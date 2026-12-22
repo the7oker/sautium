@@ -7,7 +7,7 @@ accelerator and memory (full / standard / lite; docs/design/HARDWARE-TIERS.md).
 `birth_preset`: what a node should be BORN with on a machine too small to
 carry the full one — the console setup's choice, written once
 (SAUTIUM_BIRTH_PRESET, backend/db_migrate.py); every switch it presets is the
-owner's to change afterwards.
+owner's to change afterwards. `launcher_preset`: the same for a launcher.
 
 And what of the machine this PROCESS may use — `usable_cores`,
 `memory_limit_kib`: a container's quota, a slice's limit or a narrowed
@@ -145,6 +145,15 @@ def birth_preset(ram_gib: float, data_root_medium: str,
     if data_root_free_gb is not None and data_root_free_gb < NANO_BELOW_FREE_GB:
         return "nano", f"under {NANO_BELOW_FREE_GB} GB free for Docker's data"
     return None, "enough memory and disk for the full node"
+
+
+def launcher_preset(installed_gib: Optional[float]) -> Optional[str]:
+    """The preset a launcher's node is born with on a machine with that much
+    memory fitted (installed_memory_gib; the wizard asks once; CRASH-BGE-1,
+    the owner's word of 2026-12-22): its AI models off where they do not fit
+    — the memory's floor above, and nothing else of Nano, whose streaming
+    library is what a new launcher opens on. None for enough, or unread."""
+    return "models_off" if installed_gib is not None and installed_gib < NANO_BELOW_RAM_GIB else None
 
 
 CGROUP_ROOT = "/sys/fs/cgroup"

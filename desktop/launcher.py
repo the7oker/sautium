@@ -46,7 +46,8 @@ def models_stage_line(answer: dict) -> str:
         return f"GPU: {answer['accel_name']}"
     if answer["models"] == "on":
         return "GPU: not available (CPU mode)"
-    if answer["models"] == "off":
+    if answer["models"] == "off" or not answer["switch"]:
+        # Off, or never installed because they were off
         return "AI models: off (see More › This machine in the app)"
     return "GPU: torch not available"
 
