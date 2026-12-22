@@ -26,6 +26,7 @@ FLAC = pytest.importorskip("mutagen.flac").FLAC
 
 import scanner  # noqa: E402
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
+from tests.test_album_titles_db import old_node  # noqa: E402,F401
 from uuid_utils import album_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
@@ -643,3 +644,55 @@ def test_a_scan_hands_in_the_pictures_and_opens_no_music_again(cur, library, tem
     photo.unlink()
     _scan(scopes=[(settings.translate_to_host_path(str(library / "Sade")), False)])
     assert listed() == []
+
+
+def _shelf(cur):
+    """{album: (its rating, its files' track numbers)}"""
+    cur.execute("""SELECT al.title, al.user_rating::float, array_agg(mf.track_number ORDER BY mf.file_path)
+                     FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                     JOIN albums al ON al.id = av.album_id GROUP BY al.id ORDER BY 1""")
+    return {title: (rating, numbers) for title, rating, numbers in cur.fetchall()}
+
+
+def test_a_copy_that_leaves_for_two_albums_takes_its_album_along_with_the_larger(cur, library, template):
+    """Every file of a rated folder album re-tagged into two albums: the card
+    he rated becomes the larger one, and its history card still opens an album
+    (until KEY-SCRIPT-2 the album went, its rating with it)."""
+    _clean(cur)
+    names = ("Anna", "Boris", "Vera", "Gnat", "Dana")
+    files = [_flac(template, library / "Mix" / f"{n}.flac", f"T{n}", a, "Mix", albumartist="Various Artists", track=n)
+             for n, a in enumerate(names, 1)]
+    _scan()
+    cur.execute("UPDATE albums SET user_rating = 5")
+    cur.execute("""INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at)
+                   SELECT 'album', title, id, now() FROM albums""")
+    for n, f in enumerate(files, 1):
+        album, track = ("Winter", n) if n < 3 else ("Summer", n - 2)
+        _tag(f, album=album, tracknumber=track)
+    _scan()
+    assert _shelf(cur) == {"Summer": (5.0, [1, 2, 3]), "Winter": (None, [1, 2])}
+    cur.execute("SELECT al.title FROM listening_sessions s JOIN albums al ON al.id = s.origin_album_id")
+    assert cur.fetchall() == [("Summer",)]
+
+
+def test_two_samplers_the_key_of_before_made_one_are_read_again(cur, library, template, old_node):
+    """Two samplers in one folder were one album named after the folder, their
+    files numbered 1..5 (KEY-SCRIPT-2, B-547): the files' own numbers are in
+    their tags alone, so the step marks them and the next walk parts them."""
+    from canon import album_titles
+    _clean(cur)
+    for album, names in (("Зимова збірка", ("Анна", "Борис")), ("Літня збірка", ("Гнат", "Дана", "Ерік"))):
+        for n, a in enumerate(names, 1):
+            _flac(template, library / "Збірки" / f"{album} {n}.flac", f"Пісня {a}", a, album,
+                  albumartist="Various Artists", track=n)
+    with old_node():
+        _scan()
+    assert _shelf(cur) == {"Збірки": (None, [1, 2, 3, 4, 5])}
+    cur.execute("UPDATE albums SET user_rating = 5")
+    assert not scanner.reread_due()
+    st = album_titles.run()
+    assert (st["files"], st["reread"]) == (0, 5) and scanner.reread_due()
+    assert album_titles.run()["reread"] == 5            # until the walk, and it moves nothing
+    assert _scan()["reread"] == 5
+    assert _shelf(cur) == {"Зимова збірка": (None, [1, 2]), "Літня збірка": (5.0, [1, 2, 3])}
+    assert album_titles.run()["reread"] == 0 and not scanner.reread_due()

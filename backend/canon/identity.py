@@ -619,7 +619,7 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         # Merge: move album variants to target (folding same-directory
         # siblings), then everything else the target lacks — tracklist slots
         # (a slot the target already fills is the target's), artist links,
-        # genres, descriptions, streaming mints, session origins and slots;
+        # genres, descriptions, refused groups, session origins and slots;
         # fill blank canon fields from the old row — the group with its
         # confidence as one row's pair; none of a target another author gave
         # (AUTHORED_ELSEWHERE); an external cover only where no file of the
@@ -647,6 +647,11 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
             WHERE ad.album_id = :old
               AND NOT EXISTS (SELECT 1 FROM album_descriptions x
                                WHERE x.album_id = :new AND x.source = ad.source)"""), p)
+        # the owner's own "Not this one" to a group (ai_album.refuse_pick)
+        db.execute(text("""
+            INSERT INTO ai_album_refusals (album_id, mbid, refused_at, turned)
+            SELECT :new, mbid, refused_at, turned FROM ai_album_refusals WHERE album_id = :old
+            ON CONFLICT DO NOTHING"""), p)
         db.execute(text("""
             UPDATE seed_picks sp SET album_id = :new
             WHERE sp.album_id = :old

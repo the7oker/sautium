@@ -225,7 +225,33 @@ does. An artist whose albums are only loose copies no pass verifies or
 lifts is the track layer's (`canonicalize_trackonly`), as one with no album
 is. The bucket keeps no group, and no identity rule changes: a bound loose
 file is titled as any bound file is (`bound_title`, below). A share carries the kind; a row that arrived
-without it takes it from the files' scan. **A file's title and
+without it takes it from the files' scan. **Which files are one album is
+asked by a key of every script** (since 2026-12-22, KEY-SCRIPT-2 B-547):
+the folder rule, the sibling-disc join, the canon's group gate, the editions
+and the missing albums compare titles by `discography.release_match_key`
+(`compare_key` over the title with its edition, disc and article off;
+"Диск 1" is a disc as "Disc 1" is), and a title that names no album ("CD 1")
+has no key and matches nothing — two such copies are one album only in folders
+named as discs. The key is never an id: `album_uuid` takes the title itself,
+so a different key only changes which title a folder's files get. The key of
+before kept a-z0-9 alone, one empty key for every Cyrillic, Greek or Japanese
+title; `album_titles_v1` undoes once what it joined (`canon/album_titles.py`,
+the owner's yes 2026-12-22): copies of sibling folders and the albums of one
+folder part by today's rule, the card staying with the files of its release
+group; and an album that took another's release group by the empty key — its
+attach is `overlap_verified` or the confidence the editions step copied, no
+copy is bound by its positions, no person, author or seed pick stands behind
+it, and under half the files of the cards of its title are the group's
+recordings — drops the group with its genres, tracklist, cover address and
+year and takes its own title back. The step only takes apart: where today's
+rule would fold a folder's files away, a card two of them name stays. It reads
+the stored tags, moves rows through `scanner.move_albums` and
+`occurrence.settle_copies`, and wakes the canon (`artists.last_mb_sync`, the
+primary artists) and the missing albums (`last_album_sync`, every credited
+one) of the owners of an album whose tag's or card's title has another key
+than before (`album_titles._read_otherwise`: any title of another script, an
+accented one; not one whose only sign outside ASCII is an apostrophe or a
+dash). **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,

@@ -471,7 +471,7 @@ def _answered_candidates(name, gids, albums, titles, asks) -> object:
     from discography import _pick_order, release_match_key
     import mb_backend as mb
     nominated = _candidates(name, gids, albums, titles)[:_CONFIRM_CANDIDATES]
-    albums = {release_match_key(a): a for a in albums}
+    albums = {k: a for a in albums if (k := release_match_key(a))}
     keys = {}
     own = _title_keys(titles)
     for k, (_, secs) in zip(_folded(k for k, _ in own), own):

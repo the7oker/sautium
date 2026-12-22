@@ -305,7 +305,7 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
     a compilation always needs the title."""
     from canon.content import (_RG_DURTOL, _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN,
                                _RG_OWNED_STRONG, _RG_SIM, _norm)
-    from discography import release_match_key
+    from discography import base_title
     group = rel.get("group") or {}
     tracks = rel["tracks"]
     if rel.get("status") in ("Bootleg", "Pseudo-Release") or not tracks:
@@ -333,13 +333,13 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                     ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
                    AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)) AS cov,
                GREATEST(similarity({rgn}, {_norm('CAST(%(atitle)s AS text)')}),
-                        similarity({rgn}, CAST(%(abase)s AS text))) AS namesim""",
+                        similarity({rgn}, {_norm('CAST(%(abase)s AS text)')})) AS namesim""",
                        {"artist": str(artist_id), "album": str(album_id),
                         "titles": [t["title"] or "" for t in tracks],
                         "lengths": [t["length_ms"] for t in tracks],
                         "sim": _RG_SIM, "durtol": _RG_DURTOL, "gtitle": group.get("title") or "",
                         "atitle": album["title"] or "",
-                        "abase": release_match_key(album["title"]) or album["title"] or ""})
+                        "abase": base_title(album["title"])})
     total, cov = row["total"], row["cov"]
     if not total or cov < _RG_OWNED_MIN * total or cov < 0.5 * len(tracks):
         return False

@@ -47,13 +47,13 @@ the phantom's row into its own (fold_group_rows).
 import logging
 from collections import Counter, defaultdict
 import re
-import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 import mb_answers
 import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_DUMP
 from psycopg2.extras import execute_values
 
+from compare_key import compare_key, fold, own_text
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from desktop.p2p import master_node
 from mb_dump_load import MB_LOAD_LOCK_KEY
@@ -89,52 +89,65 @@ _EDITION_WORDS = (
     "super deluxe", "bonus", "reissue", "collector", "collectors",
     "edition", "mono", "stereo", "redux",
 )
+# The brackets a title's mark sits in: a Japanese title's are full-width
 _EDITION_BRACKET_RE = re.compile(
-    r"\s*[\(\[][^\)\]]*\b(?:" + "|".join(_EDITION_WORDS) + r")\b[^\)\]]*[\)\]]",
+    r"\s*[\(\[（［][^\)\]）］]*\b(?:" + "|".join(_EDITION_WORDS) + r")\b[^\)\]）］]*[\)\]）］]",
     re.IGNORECASE,
 )
 _EDITION_SUFFIX_RE = re.compile(
     r"\s*[-–—:]\s*[^-–—:]*\b(?:" + "|".join(_EDITION_WORDS) + r")\b.*$",
     re.IGNORECASE,
 )
-_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+")
-_NONALNUM_RE = re.compile(r"[^a-z0-9]+")
+# "à" with the article: without its accent it is one, and "À vous" would lose
+# its twin "A vous"
+_ARTICLE_RE = re.compile(r"^(?:the|[aà]|an)\s+")
 # Multi-disc rip suffixes — "disc 1", "(Disc 2)", "cd1", "CD 2", "(LP03)". A
 # per-disc directory split is the same album: without this, "Catch a Fire … disc
 # 1" never match-keys onto MB's "Catch a Fire" and overlap-verification silently
 # misses every multi-disc release. 'disc one' (word) is rarer; digits only. 'lp'
-# needs the digit too, so a title ending in "Help" never trips it.
+# needs the digit too, so a title ending in "Help" never trips it. «Диск 1»
+# is "Disc 1" (the owner's answer of 2026-12-22); «частина» and «часть» are
+# not: a part is often a release of its own.
 _DISC_RE = re.compile(
-    r"\s*[\(\[]?\s*\b(?:disc|disk|cd|lp)\s*\.?\s*\d+\s*[\)\]]?",
+    r"\s*[\(\[（［]?\s*\b(?:disc|disk|cd|lp|диск)\s*\.?\s*\d+\s*[\)\]）］]?",
     re.IGNORECASE,
 )
 
 
-def release_match_key(title: str) -> str:
-    """Canonical comparison key for collapsing reissues and for matching
-    an MB release-group against an owned album.
+def base_title(title: str) -> str:
+    """The title without what an edition, a disc or an article adds to it,
+    lowered, "&" spelt out: what release_match_key folds, and the canon's
+    name gates fold beside MusicBrainz's own spelling (canon.content._norm).
 
-    lowercase + NFC → drop bracketed/trailing edition markers → drop multi-disc
-    suffixes → strip a leading article → collapse punctuation to spaces.
-    'Live'/'remix'/etc. are not edition markers, so they survive and stay
-    distinct.
+    lowercase + NFKC → drop bracketed/trailing edition markers → drop multi-disc
+    suffixes → strip a leading article. 'Live'/'remix'/etc. are not edition
+    markers, so they survive and stay distinct.
     """
-    s = unicodedata.normalize("NFC", (title or "").strip().lower())
+    s = own_text(title).lower()
     s = _EDITION_BRACKET_RE.sub("", s)
     s = _EDITION_SUFFIX_RE.sub("", s)
     s = _DISC_RE.sub(" ", s)
     # "&" vs "and": dirty tags use "Hunting High & Low", MB stores "… and …".
     # Normalise to the spelled-out form on both sides so they overlap-match.
     s = s.replace("&", " and ")
-    s = _ARTICLE_RE.sub("", s)
-    s = _NONALNUM_RE.sub(" ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    return _ARTICLE_RE.sub("", s)
+
+
+def release_match_key(title: str) -> str:
+    """Canonical comparison key for collapsing reissues and for matching
+    an MB release-group against an owned album: the base title's words in any
+    script (compare_key.fold); of a title that holds no word ("÷"), the title
+    itself. "" for a blank title and for one that is an edition's or a disc's
+    mark alone ("CD 2"): it names no album, so no reader takes two of them,
+    or one of them and anything, for one album.
+    """
+    return fold(base_title(title)) or ("" if fold(title) else own_text(title))
 
 
 def _clean_edition(raw: str) -> str:
     """Edition name from a matched bracket/suffix chunk: drop the wrapping
     brackets / leading separator, keep the original case for display."""
-    return raw.strip().strip("()[]").lstrip("-–—: ").strip()
+    return raw.strip().strip("()[]（）［］").lstrip("-–—: ").strip()
 
 
 def split_edition(title: str) -> tuple[str, Optional[str]]:
@@ -168,15 +181,11 @@ def split_edition(title: str) -> tuple[str, Optional[str]]:
     return (s or title.strip()), edition
 
 
-def _plain_key(s: str) -> str:
-    return _NONALNUM_RE.sub(" ", unicodedata.normalize("NFC", (s or "").strip().lower())).strip()
-
-
 # Trailing pressing/edition markers split_edition's keyword list misses: a bracketed
 # group, then a separator-suffix (separator must be space-padded so "Candy-O" keeps its
 # "-O"). Used only with a known canonical name to validate the cut (see title_residual).
 _TRAIL_MARKER_RES = (
-    re.compile(r"\s*[\(\[]([^\)\]]+)[\)\]]\s*$"),
+    re.compile(r"\s*[\(\[（［]([^\)\]）］]+)[\)\]）］]\s*$"),
     re.compile(r"\s*[-–—:]\s+(.+?)\s*$"),
 )
 
@@ -188,12 +197,12 @@ def title_residual(dirty: str, canonical: str) -> Optional[str]:
     leaves exactly the canonical (so a regional retitle or pure typography yields None,
     never a spurious edition): "Animals (2011, 50999 028951 2 3)" vs "Animals" ->
     "2011, 50999 028951 2 3"; "It's a Heartache" vs "Natural Force" -> None."""
-    d = (dirty or "").strip()
-    if not d or _plain_key(d) == _plain_key(canonical):
+    d, name = (dirty or "").strip(), compare_key(canonical)
+    if not d or not name or compare_key(d) == name:
         return None
     for rx in _TRAIL_MARKER_RES:
         m = rx.search(d)
-        if m and _plain_key(rx.sub("", d)) == _plain_key(canonical):
+        if m and compare_key(rx.sub("", d)) == name:
             return m.group(1).strip()
     return None
 
@@ -1720,7 +1729,7 @@ def sync_artist_discography(artist_id, artist_name: str,
         WHERE ta.artist_id = %(id)s::uuid
     """, {"id": artist_id})
     owned_rg = {r["rg_mbid"] for r in owned if r["rg_mbid"]}
-    owned_keys = {release_match_key(r["title"]) for r in owned}
+    owned_keys = {release_match_key(r["title"]) for r in owned} - {""}
 
     def _is_owned(rg: dict) -> bool:
         if rg["rg_mbid"] in owned_rg:

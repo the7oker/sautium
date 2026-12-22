@@ -35,7 +35,7 @@ the scanner, for every folder it imports, and by the canon (``dir_disc``,
 import os
 import re
 from collections import Counter, defaultdict
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from discography import release_match_key
 from uuid_utils import normalize
@@ -66,20 +66,20 @@ _BRACKET_MARK_RE = re.compile(r"^\[[^\]]*\]$")
 # series (Ambient Highway), which must stay distinct.
 # No word boundary after the marker — "CD1" has none between "cd" and "1".
 _DISC_TAIL_RE = re.compile(
-    r"[\s\-–—/.,:]*[\(\[]?\s*\b(?:cd|disc|disk|lp|pt|part)\s*\.?\s*"
+    r"[\s\-–—/.,:]*[\(\[（［]?\s*\b(?:cd|disc|disk|lp|pt|part|диск)\s*\.?\s*"
     r"(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b.*$",
     re.IGNORECASE,
 )
 _DVD_TAIL_RE = re.compile(
-    r"[\s\-–—/.,:]*[\(\[]\s*(?:dvd|blu-?ray|bonus\s+dvd)\s*[\)\]]\s*$",
+    r"[\s\-–—/.,:]*[\(\[（［]\s*(?:dvd|blu-?ray|bonus\s+dvd)\s*[\)\]）］]\s*$",
     re.IGNORECASE,
 )
 
 
-# A folder named as one disc of an album (CD1, Disc 2, LP 3, Side A): a
+# A folder named as one disc of an album (CD1, Disc 2, Диск 2, LP 3, Side A): a
 # multi-disc album kept a folder a disc. The canon's edition folding and the
 # scanner's folder rule (a disc folder joins its siblings' album) both read it.
-_DIR_DISC_RE = re.compile(r"^(?:cd|disc|disk|lp|side)\s*[-_.]?\s*(\d+|[a-d])(?![\w])", re.IGNORECASE)
+_DIR_DISC_RE = re.compile(r"^(?:cd|disc|disk|lp|side|диск)\s*[-_.]?\s*(\d+|[a-d])(?![\w])", re.IGNORECASE)
 
 
 def dir_disc(directory_path: str):
@@ -166,7 +166,9 @@ def _album_key(title: Optional[str]) -> str:
     in one folder are the same album: also folds any disc/part marker (digit,
     roman, or spelled-out) and the subtitle trailing it, so a real multi-disc
     release groups as one album rather than splitting. Used only here; the canon
-    keeps the plain ``release_match_key``."""
+    keeps the plain ``release_match_key``. "" — no album tag, or one that is a
+    disc's or an edition's mark alone — groups a folder's files as every key
+    does: they name no album, and the folder does."""
     t = (title or "").strip()
     t = _DVD_TAIL_RE.sub("", t)
     t = _DISC_TAIL_RE.sub("", t)
@@ -187,14 +189,15 @@ def folder_album_artist(artist_keys: List[Optional[str]]) -> str:
     return next(iter(seen.values()), VARIOUS_ARTISTS)
 
 
-def folder_is_mix(tracks: List[Tuple[Optional[str], Optional[int], Optional[int]]]) -> bool:
+def folder_is_mix(tracks: List[Tuple[Optional[str], Optional[int], Optional[int]]],
+                  key: Callable[[Optional[str]], str] = _album_key) -> bool:
     """``tracks`` = ``(album_tag, disc_number, track_number)`` per file. A folder
     is a MIX when any album group's positions aren't a contiguous per-disc 1..N
     (empty track → 1) — fragments of different albums rather than whole albums.
     Every group clean → real album(s), not a mix."""
     groups: dict = defaultdict(lambda: defaultdict(list))
     for album, disc, track in tracks:
-        groups[_album_key(album)][disc or 1].append(track or 1)
+        groups[key(album)][disc or 1].append(track or 1)
     for per_disc in groups.values():
         for nums in per_disc.values():
             if sorted(nums) != list(range(1, len(nums) + 1)):
@@ -203,17 +206,18 @@ def folder_is_mix(tracks: List[Tuple[Optional[str], Optional[int], Optional[int]
 
 
 def is_reshapeable_mix(tracks: List[Tuple[Optional[str], Optional[int], Optional[int]]],
-                       artist_keys: List[Optional[str]]) -> bool:
+                       artist_keys: List[Optional[str]],
+                       key: Callable[[Optional[str]], str] = _album_key) -> bool:
     """A folder worth collapsing into a single folder album: it's a MIX
     (``folder_is_mix``) AND not merely one real album by one artist — those are
     left alone even when oddly numbered (vinyl with no track tags, a 2-disc set
     with continuous numbering). So: fragments AND (≥2 artists OR ≥2 album tags).
     A genuine single-artist "favourites" folder qualifies (≥2 album tags)."""
-    if not folder_is_mix(tracks):
+    if not folder_is_mix(tracks, key):
         return False
     if folder_album_artist(artist_keys) == VARIOUS_ARTISTS:
         return True
-    return len({_album_key(a) for a, _d, _t in tracks if (a or "").strip()}) >= 2
+    return len({key(a) for a, _d, _t in tracks if (a or "").strip()}) >= 2
 
 
 def has_duplicate_positions(positions: List[tuple]) -> bool:
@@ -264,7 +268,7 @@ def _rep_artist(group: List[dict]) -> str:
 
 def assign_dir_albums(
     directory_path: str, files: List[dict], bound: Optional[Dict[str, Tuple[str, str]]] = None,
-    nominate: bool = True,
+    nominate: bool = True, key: Callable[[Optional[str]], str] = _album_key,
 ) -> Optional[Dict[str, Tuple[str, str, Optional[int], Optional[int]]]]:
     """Map each file in a directory to ``(album_title, album_artist,
     track_override, disc_override)``, or ``None`` when the directory is a plain
@@ -285,7 +289,9 @@ def assign_dir_albums(
     lifted_title — and a group holding such a file keeps that copy's group,
     whatever credit an older scan stored for it. ``nominate`` False is the
     rule before SINGLES-1: what an older copy was minted under
-    (scanner.backfill_variant_groups).
+    (scanner.backfill_variant_groups). ``key`` is the album key the tags are
+    grouped by: another one than today's is album_titles_v1's alone
+    (canon.album_titles), which asks what the key of before made of a folder.
     """
     bound = bound or {}
     folder_name = os.path.basename((directory_path or "").replace("\\", "/").rstrip("/"))
@@ -303,12 +309,12 @@ def assign_dir_albums(
 
     groups: Dict[str, List[dict]] = defaultdict(list)
     for f in files:
-        groups[_album_key(f["album"])].append(f)
+        groups[key(f["album"])].append(f)
 
     tracks = [(f["album"], f["disc"], f["track"]) for f in files]
     akeys = [f["artist_key"] for f in files]
     all_singleton = len(groups) >= 2 and all(len(g) == 1 for g in groups.values())
-    fold = is_reshapeable_mix(tracks, akeys) or all_singleton
+    fold = is_reshapeable_mix(tracks, akeys, key) or all_singleton
 
     # A plain single album the scanner's per-file path already gets right — one
     # release key, one non-empty title, one credit — needs no override. Anything
