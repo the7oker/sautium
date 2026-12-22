@@ -87,6 +87,7 @@ class PlaybackStatus:
     item: Optional["QueueItem"] = None
     # A slot the queue let go that plays out (`item`, at no slot — HQPlayer's
     # own removal record): it stands behind this many of the queue's slots,
+    # where a "play next" goes; its listen goes on all the same.
     out_after: Optional[int] = None
     # A start waits for its stream (`loading`, the slot that will start) while
     # the track before it plays out: that track, as it sounds now — the
