@@ -2526,8 +2526,8 @@ def _change_notice(key: str) -> Optional[Dict[str, Any]]:
             "until": None, "data": record}
 # MusicBrainz's web service is asked to confirm what other nodes' slices
 # propose (mb_answers): its pause is the network's line. Last.fm's and
-# Wikimedia's are the background enrichment's state.
-_COOLDOWN_DOMAIN = {"musicbrainz": "network"}
+# Wikimedia's are the background enrichment's state, YouTube's the streaming's.
+_COOLDOWN_DOMAIN = {"musicbrainz": "network", "youtube": "streaming"}
 
 
 def _failures_notice(key: str) -> Optional[Dict[str, Any]]:
@@ -2665,7 +2665,14 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "data": {"state": verdict.state, "detail": verdict.detail,
                                "path": verdict.path}})
     from streaming import service as streaming_service
+    # A provider paused by its own refusal is silent for that: one condition,
+    # told with its end, under the provider's name as its silence is
+    paused = {n["data"]["source"]: n["data"] for n in items if n["domain"] == "streaming"}
+    for source, data in paused.items():
+        data["name"] = streaming_service.provider_name(source)
     for pid, health in sorted(streaming_service.provider_health.items()):
+        if pid in paused:
+            continue
         items.append({"key": f"streaming.silent.{pid}", "kind": "warning", "domain": "streaming",
                       "since": health["silent_since"], "until": None,
                       "data": {"provider": pid,

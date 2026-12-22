@@ -328,8 +328,69 @@ victim, 2 GiB, its files the node's own, opened by no route, token or way
 in of the queue — analysis's input and nothing else, fingerprinted where it
 lies — and gone at its job's end.
 
+### Which listing stands for a track
+
+**A wrong upload is worse than none** (since 2026-12-22, SEED-COVER-1 and -2):
+its audio plays as the album's, is analysed, and the analysis is signed and
+shared, while a miss is a row that says it does not stream. So a listing must
+stand for the track by its own words. Before, a channel carrying the artist's
+name passed any upload near the track's length: of the seed's 571 tracks 498
+resolved, 31 of them to a concert, an instrumental or another song.
+
+**Every word is accounted for** (`backend/streaming/video_title.py`). A word of
+the listing's title is the track's, or its artist's, its album's or its
+channel's name, or what is written on any release ("Official Audio", "2011
+Remaster"), or a credit's; one left over names another piece or another
+recording, foreseen or not ("(8D Audio)", "Coming Home" for "Home"). A word or a
+number of the track's title that the listing lacks refuses it too ("Dream" for
+"Dream (Part 1)"). A name explains the words that spell it whole, or a part of
+the title made of nothing else. A listing that says less than our title must be
+closer to its length: a slip in one word, the album's name before ours or a
+"(Single Version)" left out. A work's long title is held by its numbers, its key
+and its movement's name. A title with no word to read ("#3", another script) is
+taken where the artist's channel holds most of the album that way. What names
+another track of the album is that track.
+
+**An album is read as one** (`youtube._Album`), in this order:
+
+1. the title, as above;
+2. the take: "live", "remix" and their like are refused unless the track says
+   them or the album is one. It is a concert when most of its rows' uploads on
+   the artist's own channel say so: "At Folsom Prison" is, *Live Through This*
+   is not. (So a studio album the artist's own channel holds only live, near the
+   same lengths, is misread; each way tried to tell it cost more true concerts.)
+   An album of remixes or instrumentals, by its title, never takes the
+   original;
+3. the length;
+4. the channel: the artist's, his name read in whole words ("Air" is not in
+   "Fairground") and no word that it plays him over ("Karaoke"), or one the
+   album vouches for, which holds two of its titles in two videos — a label's or
+   an archive's, never a stranger's own songs of the same names;
+5. one video is one row's. Of two rows of one title the nearer in length takes
+   it; where that does not tell, two uploads of one channel are two tracks, and
+   a row without one goes without.
+
+A row without a source asks further, a round at a time: the artist's alternate
+name, the album's other rows, its own title with the album's name. A lone tap
+whose pick is in doubt asks the other rows first. A row whose search got no
+answer asks for nothing more, and **a refusal** (HTTP 403 or 429, a bot check)
+**pauses every search of the node** by the shared cooldown (`api_cooldown`,
+source `youtube`), told on the notices as any source's pause. At most eight searches are under way in the process, twenty listings to each, one
+page as ten were.
+
+Measured 2026-12-22 on recordings of YouTube's answers, a pick read by its
+listing and none listened to: the seed, 498 → 537 found of 571, wrong 31 → 1
+(the old bundle's own data); 55 albums outside it, 529 → 590 of 667, wrong 35 →
+0, doubtful 9 → 5. What is refused though right is mostly a title that says more
+or less than the catalog's. A whole album costs as many searches as before (600
+against 579 for the seed); a tap on one track of an album not yet seen costs
+more, 4.8 on the seed against 2.3. `tests/test_youtube_match.py` replays nine of
+the albums.
+
 ### Key modules
 
+- `backend/streaming/youtube.py` — The demo channel's provider: the resolve (above) and the download, by yt-dlp's own build (`ytdlp_release.py`)
+- `backend/streaming/video_title.py` — What a video's title and its channel's name say of the recording it holds, read against the track asked for: pure text, no search
 - `backend/streaming/demo.py` — The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer
 
 ## UI

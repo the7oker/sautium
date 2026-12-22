@@ -24,7 +24,7 @@ Design:
     sufficient cache (same assumption as the rest of the app).
 
 Sources are free-form: 'lastfm', 'wikimedia', 'musicbrainz', 'lrclib', and a
-streaming provider's own (its manifest's cooldown_source).
+streaming provider's own (its manifest's cooldown_source, or its id: 'youtube').
 """
 
 import logging

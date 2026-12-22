@@ -56,7 +56,8 @@ def test_every_notice_names_its_domain_where_it_is_derived():
 
 def test_musicbrainz_alone_of_the_cooldowns_is_the_networks():
     settings_router = pytest.importorskip("routers.settings")
-    assert settings_router._COOLDOWN_DOMAIN == {"musicbrainz": "network"}
+    # YouTube's, the demo channel's searches refused, is the streaming's
+    assert settings_router._COOLDOWN_DOMAIN == {"musicbrainz": "network", "youtube": "streaming"}
 
 
 def _functions(*names: str) -> str:

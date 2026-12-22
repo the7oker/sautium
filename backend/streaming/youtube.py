@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import glob
 import logging
+import math
 import os
 import re
 import shutil
@@ -33,7 +34,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
+from typing import NamedTuple, Optional
 
+import api_cooldown
+
+from . import video_title as vt
 from . import ytdlp_release
 from .base import (FetchCancelled, FetchedAudio, ProviderError, ProviderManifest,
                    ProviderUnavailable, Refused, ResolvedSource, StreamProvider, TrackQuery,
@@ -46,14 +52,10 @@ logger = logging.getLogger(__name__)
 # has fallen behind YouTube. Deliberately narrow: "video unavailable", geo
 # blocks and no-match errors say something about the TRACK, not about us.
 _STALE_BUILD_RE = re.compile(r"HTTP Error 403|nsig|signature", re.I)
-
-
-class _GateWipeout(Refused):
-    """The channel gate admitted nothing — the one miss an album can still
-    overturn (resolve_batch), so it is told apart from a length miss."""
-
-    def __init__(self, message: str):
-        super().__init__("no_match", message)
+# A search YouTube refuses to answer, as yt-dlp tells it: this address has asked
+# too much. Any other failure (a cut connection, a timeout) says nothing of the
+# next one.
+_REFUSED_RE = re.compile(r"HTTP Error (?:403|429)|not a bot|captcha|unusual traffic", re.I)
 
 
 # The line yt-dlp writes for each step of a download (--progress-template),
@@ -82,7 +84,232 @@ def _progress_of(line: str):
     return None
 
 
-_WIPEOUT = object()
+# One page of YouTube's answer: ten listings cost the same request. Deep enough
+# that a channel holding a whole album surfaces on several of its tracks.
+SEARCH_N = 20
+# How many of an album's titles a channel must hold before its uploads count as
+# that album's. One length-exact title is a coincidence a generic one ("Sleep")
+# can produce; two on one tracklist is a rip.
+ALBUM_CONSENSUS = 2
+# How near a listing must be that says less than our whole title: this share of
+# the tolerance (base.recording_tolerance), 2 s of a song's seven
+NEAR = 0.3
+# ... and one that could be another performance: on a concert, a listing that
+# does not say it is one; a performed work's on the page of its composer
+SAME_PERFORMANCE_S = 3.0
+# How far apart two tellings of one length are: a catalog's rounding
+A_SECOND_OR_TWO = 2.0
+
+
+class _Listing(NamedTuple):
+    """A listing as one row of the album hears it."""
+    video: str
+    seconds: Optional[float]
+    title: str
+    channel: str
+    said: vt.Reading
+    own: int                # whose channel (vt.Context.owner)
+    off: float              # its length from the row's, as a share of the tolerance; inf where nothing measures it
+    near: bool              # ... within SAME_PERFORMANCE_S
+
+
+class _Album:
+    """The rows of one album and every listing their searches found, read
+    together: what no listing says by itself — whether the album is a concert,
+    whose channel holds it — the tracklist does.
+
+    The evidence, in its order:
+
+    1. the title names the track and nothing else (video_title);
+    2. it says no take that neither the track nor the album as a whole is
+       (`takes`);
+    3. its length is the track's, the closer the less the title says;
+    4. the channel is the artist's, or one the album vouches for
+       (`channels`);
+    5. one video is one row's: the row's it fits best (`settle`)."""
+
+    def __init__(self, queries: dict):
+        """`queries` = {row: TrackQuery}, in the tracklist's order."""
+        keys, contexts, seen = {i: vt.title_key(q.title) for i, q in queries.items()}, {}, Counter()
+        count, titles = Counter(keys.values()), frozenset(keys.values())
+        self.tracks = {}
+        for i, q in queries.items():
+            whose = (q.artist, q.artist_alts, q.performers, q.album_artists, q.album)
+            if whose not in contexts:
+                contexts[whose] = vt.Context(q)
+            seen[keys[i]] += 1
+            self.tracks[i] = vt.Track(q, contexts[whose], titles, seen[keys[i]] if count[keys[i]] > 1 else 0)
+        self.twins = {i: [j for j in queries if j != i and keys[j] == keys[i]] for i in queries}
+        self.found: dict = {}                               # row -> the ids its own searches found
+        self.heard: dict = {}                               # video id -> candidate, whichever row's search it was
+        self.stands: dict = {i: [] for i in queries}        # row -> the listings that may be it
+
+    def hear(self, row: int, cands: list) -> None:
+        """What a search made for `row` found answers the album's other rows
+        too: YouTube returns an album's uploads to whichever of its tracks is
+        asked."""
+        self.found.setdefault(row, set()).update(c["id"] for c in cands)
+        for c in cands:
+            if c["id"] not in self.heard:
+                self.heard[c["id"]] = c
+                for i, track in self.tracks.items():
+                    if fits_length(track.query, c["duration"]) and (said := track.against(c["title"], c["channel"])).how:
+                        self.stands[i].append(self._listing(track, c, said))
+
+    @staticmethod
+    def _listing(track: vt.Track, c: dict, said: vt.Reading) -> _Listing:
+        off = length_offset(track.query, c["duration"])
+        near = off is not None and any(abs(c["duration"] - w) <= SAME_PERFORMANCE_S for w in attested_lengths(track.query))
+        return _Listing(c["id"], c["duration"], c["title"], c["channel"], said, track.context.owner(c["channel"]),
+                        math.inf if off is None else off, near)
+
+    def takes(self) -> frozenset:
+        """The takes the album as a whole is. Remixes or instrumentals by its
+        title alone: the originals stand beside them at the same lengths. A
+        concert by its uploads: "At Folsom Prison" is listed "(Live at …)" on
+        the artist's own channel, "Live Through This" is a studio album. Each
+        row counts for the listing nearest its length — a studio album's
+        concerts stand beside the album itself, seldom nearer."""
+        plain = live = 0
+        for i in self.tracks:
+            offs = {True: 1.0, False: 1.0}
+            for x in self.stands[i]:
+                if x.own and x.said.how >= vt.RETOLD and x.said.takes <= vt.EVENING:
+                    offs[bool(x.said.takes)] = min(x.off, offs[bool(x.said.takes)])
+            studio = offs[False] if offs[False] <= NEAR else 1.0
+            plain += studio < 1.0 and studio <= offs[True]
+            live += offs[True] < 1.0 and offs[True] <= studio
+        titled = next(iter(self.tracks.values())).context.album_takes
+        if titled & vt.EVENING:
+            concert = live >= plain
+        else:
+            concert = live > plain and live >= max(ALBUM_CONSENSUS, len(self.tracks) / 2)
+        # An evening is told in any of its words: "Unplugged" is "live"
+        return titled & vt.MADE_OVER | (vt.EVENING if concert else frozenset())
+
+    def _line(self, i: int, x: _Listing, takes: frozenset) -> Optional[int]:
+        """A listing's place in line for a row by the take it says and its
+        length, or None where it is not the row's. On a concert's album a
+        listing comes second that names another evening and third that names
+        none, and both only to the second."""
+        said, track = x.said, self.tracks[i]
+        if not said.takes - said.named <= takes:
+            return None
+        if x.off > NEAR and said.how < vt.RETOLD:
+            return None
+        if said.how == vt.SILENT and x.video not in self.found.get(i, ()):
+            return None
+        # The whole album is listed under its name, and only a length tells it
+        # from its title track
+        if x.off == math.inf and (track.key == track.context.album or "album" in vt.words(x.title)):
+            return None
+        says = said.takes | track.takes.keys()
+        if takes & vt.MADE_OVER and not takes & vt.MADE_OVER & says:
+            return None                         # the original beside the album of its remixes
+        line = 0
+        if takes & vt.EVENING:
+            line = 1 if said.elsewhere else 0 if says & vt.EVENING else 2
+        # A performed work's titles are every ensemble's: on its composer's
+        # page, to the second too
+        if line or track.context.players and not track.context.owner(x.channel, track.context.players):
+            return line if x.near else None
+        return line
+
+    def channels(self, takes: frozenset) -> tuple:
+        """(the channels the album vouches for; {channel: the share of the
+        album's rows it holds close to their lengths}).
+
+        A band outside the distributor layer has no channel to gate on: no
+        "- Topic" Art Tracks, no VEVO, no channel of its own, so every copy of
+        its catalog sits on a listener's archive or on its label's page
+        (Godspeed You! Black Emperor: ten albums). The evidence that replaces
+        the name is STRUCTURAL: a channel that holds two of one tracklist's
+        titles, in two videos, as long as the catalog's, holds that album. It
+        is refused for a performed work, whose titles and lengths are every
+        ensemble's (Colin Currie's Music for 18 Musicians against Ensemble
+        Contrechamps')."""
+        titles, videos, rows = {}, {}, {}
+        for i, track in self.tracks.items():
+            for x in self.stands[i]:
+                if self._line(i, x, takes) is None:
+                    continue
+                if x.off <= NEAR:
+                    rows.setdefault(x.channel, set()).add(i)
+                if (x.said.how >= vt.RETOLD and x.off <= 1 and not track.context.players
+                        and not track.context.of_another(x.title, x.channel) and not track.context.plays_over(x.channel)):
+                    titles.setdefault(x.channel, set()).add(track.key)
+                    videos.setdefault(x.channel, set()).add(x.video)
+        return ({ch for ch in titles if min(len(titles[ch]), len(videos[ch])) >= ALBUM_CONSENSUS},
+                {ch: len(held) / len(self.tracks) for ch, held in rows.items()})
+
+    def settle(self) -> dict:
+        """{row: its _Listing} for every row that has one."""
+        takes = self.takes()
+        vouched, share = self.channels(takes)
+        claims = []
+        for i, track in self.tracks.items():
+            for x in self.stands[i]:
+                line = self._line(i, x, takes)
+                if line is not None and (x.own or x.channel in vouched and x.seconds):
+                    place = (line, x.said.how == vt.SILENT, not x.own, x.said.how == vt.NEARLY)
+                    claims.append((place, -self._score(track, x, share.get(x.channel, 0.0)), i, x))
+        claims.sort(key=lambda claim: claim[:3])
+        # A title that says nothing is borne out by the album or not at all:
+        # its channel holds most of it, each row in a video of its own
+        for channel in {x.channel for _place, _score, _i, x in claims if x.said.how == vt.SILENT}:
+            held = self._give([claim for claim in claims if claim[3].channel == channel and claim[3].said.how == vt.SILENT])
+            if len(held) <= max(ALBUM_CONSENSUS, len(self.tracks) / 2):
+                claims = [claim for claim in claims if claim[3].channel != channel or claim[3].said.how > vt.SILENT]
+        return self._give(claims)
+
+    def _give(self, claims: list) -> dict:
+        """One video to one row, the best claim first."""
+        given: dict = {}
+        taken: set = set()
+        for _place, _score, i, x in claims:
+            if i not in given and x.video not in taken and self._whose(i, x, given):
+                given[i] = x
+                taken.add(x.video)
+        return given
+
+    def _whose(self, i: int, x: _Listing, given: dict) -> bool:
+        """Between rows of one title (Fratres, twice on Tabula Rasa) a listing is
+        the one's that has a guest as it has, and whose length it is nearer.
+        Where neither tells, two uploads of one channel are two tracks, and two
+        channels' may be one."""
+        def far(j: int) -> float:
+            lengths = attested_lengths(self.tracks[j].query) if x.seconds else ()
+            return min((abs(x.seconds - w) for w in lengths), default=0.0)
+
+        def guest(j: int) -> bool:
+            return vt.credits(self.tracks[j].query.title)
+        for j in self.twins[i]:
+            if guest(i) != guest(j):
+                if guest(i) != vt.credits(x.title):
+                    return False
+            elif far(j) + A_SECOND_OR_TWO < far(i):
+                return False
+            elif far(j) <= far(i) + A_SECOND_OR_TWO and j in given and given[j].channel != x.channel:
+                return False
+        return True
+
+    @staticmethod
+    def _score(track: vt.Track, x: _Listing, share: float) -> float:
+        """The length first; among near-equal ones the plainer title, the
+        artist's own page before a channel that only carries the name, and the
+        channel that holds most of the album, so that it comes from one
+        transfer. A censored edit is taken where nothing else is."""
+        clean = "clean" in vt.words(x.title) and "clean" not in vt.words(track.query.title)
+        return -40 * x.off + 10 * (x.said.how == vt.SAID) + 10 * (x.own == vt.PAGE) + 20 * share - 15 * clean
+
+    def in_doubt(self, i: int, x: _Listing) -> bool:
+        """Whether the album's other rows may yet better a pick: it says less
+        than our whole title or is only roughly as long, or the album may be a
+        concert and the pick not, or the other way round."""
+        live = bool(x.said.takes)
+        return (x.said.how < vt.RETOLD or x.off > NEAR or not live and bool(self.tracks[i].context.album_takes)
+                or any(y.own and y.said.how >= vt.RETOLD and y.said.takes <= vt.EVENING and bool(y.said.takes) != live
+                       and y.off <= x.off + 0.15 for y in self.stands[i]))
 
 
 class YouTubeProvider(StreamProvider):
@@ -93,6 +320,8 @@ class YouTubeProvider(StreamProvider):
         id="youtube", name="YouTube", kind="direct_url", lossless=False,
         demo_limited=True,
     )
+    # One pace for the process: the searches under way at once, whoever asks
+    _search_slots = threading.BoundedSemaphore(StreamProvider.resolve_workers)
 
     def __init__(self, ffmpeg_location: str | None = None, timeout: float = 120.0):
         # ffmpeg_location: directory containing ffmpeg, or None to use PATH.
@@ -148,260 +377,145 @@ class YouTubeProvider(StreamProvider):
             service.request_ytdlp_refresh()
             raise ProviderUnavailable(f"the yt-dlp build in place does not start: {e}") from e
 
-    # Candidates to score before downloading one. Deep enough that an archive
-    # channel holding a whole album surfaces on SEVERAL of its tracks — that
-    # recurrence is the evidence _album_consensus is built on, and at 5 the
-    # top hits of a track are crowded out by live takes and full-album rips.
-    SEARCH_N = 10
-    TITLE_CAP = 100  # YouTube's hard limit on a video title
-    # Distinct tracks of one album a channel must carry before its uploads
-    # count as that album's rip. One length-exact title match is a coincidence
-    # a generic title ("Sleep") can produce; two on the same tracklist is a
-    # rip. Raising it costs whole 2-track albums, lowering it buys guesses.
-    ALBUM_CONSENSUS = 2
-
     def fetch(self, query: TrackQuery) -> FetchedAudio:
         return self._download(self._resolve(query).source_id)
 
     def _resolve(self, query: TrackQuery) -> ResolvedSource:
-        """Pick the best video for ONE track, on the channel gate alone. A
-        single track carries no album to corroborate an unattested upload
-        against, so the consensus tier is out of reach here — resolve_batch is
-        where a tracklist earns it."""
-        return self._pick(query, self._flat_search(
-            f"{query.artist} {query.title}".strip()), frozenset())
+        """The best video for ONE track. It carries no album to corroborate an
+        unattested upload against: resolve_batch is where a tracklist does."""
+        album = _Album({0: query})
+        got = self._resolve_albums({0: query}, [0], {0: album})[0]
+        if isinstance(got, ProviderUnavailable):
+            raise got
+        if got is None:
+            raise self._refusal(query, album)
+        return got
 
     def resolve_batch(self, queries: list, wanted: list) -> list:
         """Resolve the `wanted` indices of `queries`; the rest of the list is
-        the albums those tracks sit on — evidence for the consensus tier, never
-        work of its own. Returns a list parallel to `wanted`: ResolvedSource,
-        None (no match) or a ProviderUnavailable (no answer — not a miss).
+        the albums those tracks sit on — evidence (_Album), never work of its
+        own. Returns a list parallel to `wanted`: ResolvedSource, None (no
+        match) or a ProviderUnavailable (no answer — not a miss)."""
+        rows: dict = {}                 # album -> its rows; a row with no album is an album of its own
+        for i, q in enumerate(queries):
+            rows.setdefault(q.album_id or i, {})[i] = q
+        needed = {queries[i].album_id or i for i in wanted}
+        albums = {i: album for on in needed for album in (_Album(rows[on]),) for i in rows[on]}
+        return self._resolve_albums(dict(enumerate(queries)), list(wanted), albums)
 
-        Lazy on purpose: a track the channel gate admits costs its album no
-        search; only a wipe-out on a track WITH an album searches that album's
-        other rows. So a lone click on such a band's track still reaches the
-        consensus tier, at the price of one album's searches — and an artist
-        with a channel of their own never pays it."""
-        searched: dict = {}                 # index -> candidates | ProviderUnavailable
+    def _resolve_albums(self, queries: dict, wanted: list, albums: dict) -> list:
+        """What one row's search found answers its album's other rows too:
+        YouTube returns an album's uploads to whichever of its tracks is asked.
 
-        def search(idxs):
-            need = [i for i in idxs if i not in searched]
-            for i, cs in zip(need, self._search_all([queries[i] for i in need])):
-                searched[i] = cs
+        Lazy on purpose, in rounds, each only for what the one before left
+        without a source, or with one in doubt: the wanted rows' own searches;
+        the artist's first alternate name; the other rows of their albums, so
+        that a lone click still reaches the album's evidence; and once more
+        with the album's name, for a title that names nothing on its own
+        ("Peace", "Section I"). A row whose own search got no answer asks for
+        nothing more."""
+        silent: dict = {}               # index -> the ProviderUnavailable its search raised
+        picks: dict = {}
 
-        search(wanted)
-        results = {i: self._try_pick(queries[i], searched[i], frozenset()) for i in wanted}
-        albums = {queries[i].album_id for i, r in results.items()
-                  if r is _WIPEOUT and queries[i].album_id}
-        if albums:
-            search([j for j, q in enumerate(queries) if q.album_id in albums])
-            trusted = self._album_consensus(queries, searched)
-            for i, r in results.items():
-                if r is _WIPEOUT:
-                    vouched = trusted.get(queries[i].album_id, frozenset())
-                    results[i] = (self._try_pick(queries[i], searched[i], vouched)
-                                  if vouched else None)
-        return [None if results[i] is _WIPEOUT else results[i] for i in wanted]
+        def ask(searches: dict) -> list:
+            """Search, and the wanted rows still to be answered."""
+            for i, cs in zip(searches, self._search_all(list(searches.values()))):
+                if isinstance(cs, ProviderUnavailable):
+                    silent[i] = cs
+                else:
+                    albums[i].hear(i, cs)
+            for album in {id(albums[i]): albums[i] for i in wanted}.values():
+                given = album.settle()
+                picks.update((i, given.get(i)) for i in album.tracks)
+            return [i for i in wanted if i not in silent and (
+                picks[i] is None or not all(j in albums[i].found or j in silent for j in albums[i].tracks)
+                and albums[i].in_doubt(i, picks[i]))]
 
-    def _try_pick(self, query: TrackQuery, cands, trusted: frozenset):
-        """_pick as a value: the source, None for no match, the
-        ProviderUnavailable a search raised, or _WIPEOUT — the channel gate
-        admitted nothing, and the album may yet vouch for a channel."""
-        if isinstance(cands, ProviderUnavailable):
-            return cands
-        try:
-            return self._pick(query, cands, trusted)
-        except _GateWipeout:
-            return _WIPEOUT
-        except ProviderUnavailable as e:
-            return e
-        except ProviderError:
-            return None
-
-    def _search_all(self, queries: list) -> list:
-        """One flat search per query, concurrently. An entry is the candidate
-        list, or the ProviderUnavailable that search raised."""
-        from concurrent.futures import ThreadPoolExecutor
-
-        def one(q):
-            try:
-                return self._flat_search(f"{q.artist} {q.title}".strip())
-            except ProviderUnavailable as e:
-                return e
-        if not queries:
-            return []
-        with ThreadPoolExecutor(max_workers=min(self.resolve_workers, len(queries)),
-                                thread_name_prefix="yt-search") as ex:
-            return list(ex.map(one, queries))
-
-    def _album_consensus(self, queries: list, searched: dict) -> dict:
-        """Per album_id, the channels that carry this album — `{album_id:
-        {channel_key, ...}}` — read off every search made so far.
-
-        A band outside the distributor layer has no channel to gate on: no
-        "- Topic" Art Tracks, no VEVO, no channel of its own, so every copy of
-        its catalog sits on a listener's archive channel and the name gate
-        wipes out the whole discography (Godspeed You! Black Emperor: ten
-        albums unavailable while a length-exact rip sat at the top of every
-        search). The evidence that replaces the name is STRUCTURAL: a channel
-        that answers ALBUM_CONSENSUS different tracks of one tracklist, each
-        under that track's own title and each at its catalog length, is
-        holding a rip of that album — a coincidence no cover, no live take and
-        no same-title stranger reproduces across a tracklist. It is corroboration,
-        never a relaxation: a channel vouched for by nothing but its own search
-        ranking is exactly what this refuses to trust.
-        """
-        votes: dict = {}
-        for i, cs in searched.items():
-            q = queries[i]
-            if isinstance(cs, ProviderUnavailable) or not q.album_id:
-                continue
-            gates = self._gates(q)
-            for c in self._title_attested(q, cs, gates):
-                if fits_length(q, c["duration"]):
-                    (votes.setdefault(q.album_id, {})
-                          .setdefault(norm_key(c["channel"]), set()).add(q.track_id or q.title))
-        return {aid: frozenset(ch for ch, tracks in by_ch.items()
-                               if len(tracks) >= self.ALBUM_CONSENSUS)
-                for aid, by_ch in votes.items()}
+        left = ask({i: self._search(queries[i]) for i in wanted})
+        alternates = {i: search for i in left if picks[i] is None and (search := self._alternate(queries[i]))}
+        if alternates:
+            left = ask(alternates)
+        rest = {j: self._search(queries[j]) for i in left for j in albums[i].tracks
+                if j not in albums[i].found and j not in silent}
+        if rest:
+            left = ask(rest)
+        again = {i: self._search(queries[i], album=True) for i in left if picks[i] is None and queries[i].album_id
+                 and not any(vt.runs(vt.words(queries[i].title), vt.key(queries[i].album)))}
+        if again:
+            ask(again)
+        # A row left without a source while a search of its album had no answer
+        # is not known to be nowhere
+        return [self._source(picks[i]) if picks[i] is not None else
+                next((silent[j] for j in (i, *albums[i].tracks) if j in silent), None) for i in wanted]
 
     @staticmethod
-    def _gates(query: TrackQuery) -> list:
-        """The names a source must carry to be this query's artist: the credit,
-        its MB alternates, and — where the catalog names them — the performers.
-        A release can be filed under either (a work is issued under its composer
-        as readily as under the ensemble playing it), so both are admitted."""
-        names = (query.artist, *query.artist_alts, *query.performers)
-        return [g for g in (norm_key(a) for a in names) if g]
+    def _source(x: _Listing) -> ResolvedSource:
+        logger.debug("youtube resolve -> %s (%ss, %s)", x.video, x.seconds, x.channel)
+        return ResolvedSource(source_id=x.video, duration=x.seconds,
+                              artwork_url=f"https://i.ytimg.com/vi/{x.video}/hqdefault.jpg")
 
-    def _title_attested(self, query: TrackQuery, cands: list, gates: list) -> list:
-        """Candidates whose TITLE stands for this track: it is the work and
-        nothing else (an album rip names the track alone), it names the artist
-        beside the work, or — for a work whose own title outruns YouTube's
-        100-character cap — it is our title cut off there. Length is not tested
-        here; the caller does that, because the two readers weigh it
-        differently (a vote must fit, a pick is ranked by how well it fits)."""
-        title_k = norm_key(query.title)
-        if not title_k:
-            return []
-        out = []
-        for c in cands:
-            if not c["duration"]:
-                continue
-            t = norm_key(c["title"])
-            if (t == title_k
-                    or (len(c["title"]) >= self.TITLE_CAP and title_k.startswith(t))
-                    or (title_k in t and any(g in t for g in gates))):
-                out.append(c)
-        return out
-
-    def _pick(self, query: TrackQuery, cands: list, trusted: frozenset) -> ResolvedSource:
-        """Choose the source among one track's candidates. `trusted` = channels
-        this track's album has vouched for (empty for a lone track)."""
-        search = f"{query.artist} {query.title}".strip()
-
-        # Artist gate on the CHANNEL: YouTube full-text search returns wrong-artist
-        # covers and same-title different songs for obscure artists; with duration-
-        # dominant scoring one of those would win and stream the WRONG recording
-        # (often not even downloadable — "video not available"). The reliable artist
-        # signal is the channel — official "<Artist> - Topic" Art Tracks, VEVO, or
-        # the artist's own channel — NOT the title (covers name the original artist
-        # in their title, e.g. a "Duo Diamanti" upload titled "Musica Nuda - Lunedì").
-        # Any MB-canonical alternate satisfies the gate — YouTube channels a band
-        # under its canonical name even when our credit is a lineup variant. A
-        # gate wipe-out retries the search ONCE under the canonical name. Where
-        # the credit names PERFORMERS they are the gate instead (see _gates):
-        # "Steve Reich and Musicians - Topic" carries the composer's name and so
-        # passed for an album played by Ensemble Contrechamps — another reading
-        # of the same work, two of whose sections happened to fit the length.
-        gates = self._gates(query)
-        matched = ([c for c in cands if any(g in norm_key(c["channel"]) for g in gates)]
-                   if gates else cands)
-        if not matched and query.artist_alts and not query.performers:
-            alt = self._flat_search(f"{query.artist_alts[0]} {query.title}".strip())
-            matched = [c for c in alt if any(g in norm_key(c["channel"]) for g in gates)]
-            seen = {c["id"] for c in cands}
-            cands = cands + [c for c in alt if c["id"] not in seen]
-        if not cands:
-            logger.debug("youtube: no results for %r", search)
-            raise Refused("not_found", "youtube: no results")
-        if not matched and trusted and not query.performers:
-            # No channel names the artist, but this track's ALBUM has vouched
-            # for one (_album_consensus): a channel holding the tracklist under
-            # its own titles at its own lengths. Its upload for this track is
-            # admissible — under the same title test, and the length gate below
-            # still decides. Corroborated, never merely plausible: with `trusted`
-            # empty (a lone track, or an album that vouched for nobody) this
-            # tier does not exist and the resolve fails instead of guessing.
-            #
-            # It is also refused outright for a performed work. The tier reads
-            # a channel answering several of one tracklist as holding a rip of
-            # it — true for a band whose titles are its own, false for a work
-            # every ensemble records under the SAME section names at nearly the
-            # same lengths: Colin Currie's Music for 18 Musicians matched four
-            # sections of Ensemble Contrechamps' reading (291 s against 289,
-            # 81 against 85) and that was enough to vouch for the whole
-            # channel. Where MB names the performers, only a channel that names
-            # them will do.
-            matched = [c for c in self._title_attested(query, cands, gates)
-                       if norm_key(c["channel"]) in trusted]
-            if matched:
-                logger.debug("youtube: no channel carries %s — %r admitted on the "
-                             "album's rip channel %r", query.artist, query.title,
-                             matched[0]["channel"])
+    @staticmethod
+    def _refusal(query: TrackQuery, album: _Album) -> Refused:
+        """Why a track has no source, for the log and the fetch's error."""
+        if not album.heard:
+            return Refused("not_found", "youtube: no results")
+        lens = attested_lengths(query)
+        matched = [c for c in album.heard.values() if album.tracks[0].context.owner(c["channel"])]
         if not matched:
-            logger.debug("youtube: no artist match for %r (top hit channel %r)",
-                         search, cands[0]["channel"])
-            raise _GateWipeout("youtube: no artist match")
+            return Refused("no_match", "youtube: no artist match")
+        timed = [c for c in matched if c["duration"]]
+        if any(fits_length(query, c["duration"]) for c in matched) or not (lens and timed):
+            return Refused("no_match", "youtube: no listing of this recording")
+        nearest = min(timed, key=lambda c: min(abs(c["duration"] - w) for w in lens))
+        return Refused("no_match", f"youtube: no length match (catalog {'/'.join(f'{w:.0f}s' for w in lens)}, "
+                                   f"nearest {nearest['duration']:.0f}s)")
 
-        # Length gates the pool before anything is ranked: a listing whose
-        # length is not the catalog's is a different recording (an edit, a live
-        # take, the wrong song under a shared title) however well its title and
-        # channel read, and it must not out-score a plain listing at the right
-        # length. A listing with no length cannot be checked here — the
-        # enrichment guard measures the audio — so it stays, ranked last.
-        fit = [c for c in matched if fits_length(query, c["duration"])]
-        if not fit:
-            # Every survivor carries a length here (one without would have fit),
-            # and so does the catalog — measure against the nearest attested one:
-            # `duration` alone is blank whenever the display edition left it out.
-            lens = attested_lengths(query)
-            nearest = min(matched, key=lambda c: min(abs(c["duration"] - w) for w in lens))
-            logger.debug("youtube: no length match for %r", search)
-            raise Refused(
-                "no_match", f"youtube: no length match (catalog "
-                f"{'/'.join(f'{w:.0f}s' for w in lens)}, "
-                f"nearest {nearest['duration']:.0f}s)")
-        best = max(fit, key=lambda c: self._score(c, query))
-        logger.debug("youtube resolve %r -> %s (%ss, %s)",
-                     search, best["id"], best["duration"], best["channel"])
-        return ResolvedSource(
-            source_id=best["id"], duration=best["duration"],
-            artwork_url=f"https://i.ytimg.com/vi/{best['id']}/hqdefault.jpg")
+    @staticmethod
+    def _search(query: TrackQuery, album: bool = False) -> str:
+        return " ".join(p for p in (query.artist, query.album if album else "", query.title) if p)
+
+    @staticmethod
+    def _alternate(query: TrackQuery) -> str:
+        """The search under the artist's canonical name — YouTube channels a
+        band under it even when our credit is a lineup variant. None for a
+        performed work: its performers are the gate, whatever else the
+        composer is called."""
+        if not query.artist_alts or query.performers:
+            return ""
+        return f"{query.artist_alts[0]} {query.title}".strip()
+
+    def _search_all(self, searches: list) -> list:
+        """The flat searches, concurrently, one that several rows share made
+        once. An entry is the candidate list, or the ProviderUnavailable that
+        search raised."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(search):
+            try:
+                return self._flat_search(search)
+            except ProviderUnavailable as e:
+                return e
+        if not searches:
+            return []
+        once = list(dict.fromkeys(searches))
+        with ThreadPoolExecutor(max_workers=min(self.resolve_workers, len(once)),
+                                thread_name_prefix="yt-search") as ex:
+            answers = dict(zip(once, ex.map(one, once)))
+        return [answers[search] for search in searches]
 
     _SEARCH_TTL_S = 3600.0
 
     def _flat_search(self, search: str) -> list[dict]:
-        # Remembered for the chain's lifetime: the consensus tier re-reads an
-        # album's searches on every row of it a listener clicks, and each
-        # search is a yt-dlp process.
+        # Remembered for the chain's lifetime: the album's evidence re-reads
+        # its searches on every row of it a listener clicks, and each search
+        # is a yt-dlp process.
         now = time.monotonic()
         with self._search_lock:
             hit = self._searches.get(search)
         if hit and now - hit[0] < self._SEARCH_TTL_S:
             return hit[1]
-        args = [f"ytsearch{self.SEARCH_N}:{search}", "--flat-playlist",
-                "--no-warnings", "--quiet",
-                "--print", "%(id)s\t%(title)s\t%(duration)s\t%(channel)s"]
-        try:
-            out = self._run(args, timeout=self._timeout, capture_output=True, text=True).stdout
-        except subprocess.TimeoutExpired as e:
-            raise ProviderUnavailable("youtube search timeout") from e
-        except subprocess.CalledProcessError as e:
-            # An empty search exits 0 with no lines; a non-zero exit is the
-            # search itself failing, which says nothing about the track.
-            raise ProviderUnavailable(f"youtube search failed (exit {e.returncode})") from e
-
+        with self._search_slots:
+            out = self._ask(search)
         cands = []
         for line in out.splitlines():
             p = line.split("\t")
@@ -419,25 +533,33 @@ class YouTubeProvider(StreamProvider):
             self._searches[search] = (now, cands)
         return cands
 
-    def _score(self, c: dict, query: TrackQuery) -> float:
-        # The pool already fits the catalog length (_resolve); length here only
-        # orders the survivors — the closest verified listing first, one with
-        # no length last. Title, artist and channel signals break the ties.
-        s = 0.0
-        off = length_offset(query, c["duration"])
-        if off is not None:
-            s += 100 - off * 15
-        title_k = norm_key(query.title)
-        names_k = [k for k in (norm_key(a) for a in (query.artist, *query.artist_alts)) if k]
-        ct = norm_key(c["title"])
-        if title_k and title_k in ct:
-            s += 20
-        if any(a in ct for a in names_k):
-            s += 12
-        ch = norm_key(c["channel"])
-        if ch.endswith("topic") or "vevo" in ch or any(a in ch for a in names_k):
-            s += 12                                 # official Art Track / channel
-        return s
+    def _ask(self, search: str) -> str:
+        """One search's answer, or ProviderUnavailable. A refusal pauses every
+        search of this process (api_cooldown), so an album's others, waiting
+        for their slot, are never made."""
+        source = self.manifest.id
+        if api_cooldown.cooling_down(source):
+            raise ProviderUnavailable("youtube refused a search")
+        try:
+            out = self._run([f"ytsearch{SEARCH_N}:{search}", "--flat-playlist", "--no-warnings", "--quiet",
+                             "--print", "%(id)s\t%(title)s\t%(duration)s\t%(channel)s"],
+                            timeout=self._timeout, capture_output=True, text=True).stdout
+        except subprocess.TimeoutExpired as e:
+            raise ProviderUnavailable("youtube search timeout") from e
+        except subprocess.CalledProcessError as e:
+            # An empty search exits 0 with no lines; a non-zero exit is the
+            # search itself failing, which says nothing about the track.
+            refused = _REFUSED_RE.search(e.stderr or "")
+            if not refused:
+                raise ProviderUnavailable(f"youtube search failed (exit {e.returncode})") from e
+            with self._search_lock:             # several under way are refused together: one strike
+                if not api_cooldown.cooling_down(source):
+                    api_cooldown.arm(source, f"youtube refused a search: {refused.group(0)}")
+            raise ProviderUnavailable("youtube refused a search") from e
+        with self._search_lock:                 # an answer begun before a refusal is no word against it
+            if not api_cooldown.cooling_down(source):
+                api_cooldown.clear(source)
+        return out
 
     def _download_run(self, args: list, video_id: str):
         """Run the download: its progress lines reported to the fetch's
