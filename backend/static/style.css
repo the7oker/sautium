@@ -4487,14 +4487,20 @@ a.am-kind { text-decoration: none; }
    owner's values, picked by eye in a copy of this drawer, 2026-12-15,
    B-449): a label that wraps ("Beyond your library") takes its second line
    from the room the others keep empty below — never centred, which would
-   drop the one-line tiles' icons below its icon. */
+   drop the one-line tiles' icons below its icon.
+   The hairlines are the tiles' own, each ringed over the grid's gap, and the
+   grid's ground is the tiles': a cell no tile fills (eight of them, on a
+   machine too small for the offline databases) is empty, where the lines'
+   colour as the ground made it a highlighted button (B-556). The grid cuts
+   the rings at its edges. */
 .more-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-auto-rows: 1fr;
   gap: 1px;
   flex-shrink: 0;
-  background: var(--color-divider);
+  overflow: hidden;
+  background: var(--color-surface);
   border-top: 1px solid var(--color-divider);
 }
 .more-tile {
@@ -4508,6 +4514,7 @@ a.am-kind { text-decoration: none; }
   min-height: calc(93 * var(--px));
   padding: var(--tile-top) calc(6 * var(--px)) 0;
   border: 0;
+  box-shadow: 0 0 0 1px var(--color-divider);
   background: var(--color-surface);
   color: var(--color-text);
   text-align: center;
