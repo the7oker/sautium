@@ -82,15 +82,13 @@ class BrowserBackend(PlayerBackend):
         self._grace_timer: Optional[threading.Timer] = None
 
         self._index = 0                # 1-based canonical slot
-        self._current_ident: Optional[str] = None   # media identity of that slot
+        # That slot's item: an edit renumbers the queue, never its items
+        self._current: Optional[QueueItem] = None
         # The track the tab holds — its item and the identity the tab names it
         # by — or None: a new queue takes its slot away and leaves it sounding
         # under the queue's own first start
         self._given: Optional[QueueItem] = None
         self._given_media: Optional[str] = None
-        # The tab's list is of the process before this one (a restart under
-        # it): its streams go by tokens this process never made
-        self._strange = False
         # The tab holds the address of its slot's stream and has not begun it
         self._coming = False
         # The requests held at such addresses (stream_of), each its loop and
@@ -167,8 +165,7 @@ class BrowserBackend(PlayerBackend):
         item = self._queue.item_at(index)
         if item is None:
             return
-        self._index = index
-        self._current_ident = self._item_ident(item)
+        self._index, self._current = index, item
         self._length = item.duration_seconds or 0.0
         # The tab that claims the output is primed there (attach_tab), and
         # the play press starts there
@@ -262,7 +259,6 @@ class BrowserBackend(PlayerBackend):
             # out under it
             self._pending_play_index = self._waiting_on = None
             self._handover = False
-        restarted = self._epoch == 0
         said, knows = (holds.pop("said", None), holds.pop("waits", None)) if holds else (None, None)
         stands = holds is not None and self._hear(**holds)
         if stands and said == "pause" and knows and knows == self._start_id and self._start_waits():
@@ -276,10 +272,9 @@ class BrowserBackend(PlayerBackend):
             if holds is not None:
                 self._push({"cmd": "stop"})     # what it holds is of no list here: what follows is none of its epoch
         elif self._pending_play_index is None:
-            if not restarted:
-                # The queue's edits the tab missed. A node just restarted has
-                # no better list than the tab's own, whose streams it holds
-                self._push(self._list())
+            # The queue's edits the tab missed; after a restart, the addresses
+            # of this process, for those of the one before open nothing here
+            self._push(self._list())
             if knows:
                 self._push({"cmd": "waits", "id": 0})       # that start is over, or went with its node
             if holds["event"] == "failed" and not {"pause", "stop"} & set(words):
@@ -315,7 +310,7 @@ class BrowserBackend(PlayerBackend):
                 self._state, self._holds_spot = "stopped", True
                 self._emit_now()
             return
-        self._given, self._given_media, self._strange = item, address["media"], False
+        self._given, self._given_media = item, address["media"]
         self._push(self._load_directive(self._index, item, address, play=False,
                                         position=self._position))
         if self._state in ("playing", "loading") or (self._state == "stopped" and self._position > 0):
@@ -333,15 +328,13 @@ class BrowserBackend(PlayerBackend):
         (`media`) and by the number it knew: an edit may have renumbered the
         queue meanwhile, or a new queue taken its place. No slot for one the
         queue holds no more; the item then is the one the tab was given, or
-        None. Streams of the process before go by their number alone."""
+        None."""
         at = self._queue.item_at(number)
         if media is None or (at is not None and self._goes_by(at, media)):
             return number, at
         if media == self._given_media:
             return self._queue.index_of(self._given), self._given
         slot = self._nearest(media, number or 0)
-        if slot is None and self._strange and media.startswith("p"):
-            slot = number
         return slot, self._queue.item_at(slot)
 
     def _nearest(self, media: str, index: int) -> Optional[int]:
@@ -487,8 +480,8 @@ class BrowserBackend(PlayerBackend):
     def _standing(self) -> Optional[dict]:
         """The answer to a tab that has not heard the load that stands: that
         load again. One it has heard meanwhile it knows by its epoch."""
-        item, address = self._given, self._address(self._given) if self._given is not None else None
-        if address is None or self._state not in ("playing", "loading"):
+        item, address = self._current, self._address(self._current) if self._current is not None else None
+        if address is None or self._given is not item or self._state not in ("playing", "loading"):
             return None
         return {"directive": self._load_directive(self._index, item, address, play=True,
                                                   position=self._position)}
@@ -519,7 +512,7 @@ class BrowserBackend(PlayerBackend):
                 logger.info("renderer resynced after restart: epoch %s, slot %s, %s",
                             epoch, queue_index, event)
                 self._epoch = int(epoch)
-                adopted = self._strange = True
+                adopted = True
             else:
                 logger.info("renderer event ignored (stale epoch %s != %s): %s",
                             epoch, self._epoch, event)
@@ -563,12 +556,12 @@ class BrowserBackend(PlayerBackend):
                 # _queue_tail). Within an epoch its slot is the truth; every
                 # event carries it, so a lost `advanced` POST self-heals here.
                 self._index = slot
-                self._current_ident = media or (self._item_ident(item) if item else None)
                 self._length = (item.duration_seconds or 0.0) if item else 0.0
                 self._position = 0.0
                 if not adopted:
                     self._owed = [d for d in self._owed if d["cmd"] != "seek"]   # of the track before
             self._given, self._given_media = item, media or (self._item_ident(item) if item else None)
+            self._current = item
             self._waiting_on = None         # the tab holds this slot's track
             if state in ("playing", "loading"):
                 self._coming = state == "loading"
@@ -668,12 +661,13 @@ class BrowserBackend(PlayerBackend):
     def _item_ident(item: QueueItem) -> Optional[str]:
         """Stable media identity for the renderer's blob cache — queue
         indexes shift on replace/reorder, so slot numbers alone would let a
-        stale blob impersonate a different track."""
+        stale blob impersonate a different track. A stream's names its track
+        too: its token is this process's own."""
         src = item.opener()
         if src.get("kind") == "file" and (src.get("media_file_id") or item.media_file_id):
             return f"f{src.get('media_file_id') or item.media_file_id}"
         if src.get("kind") == "proxy":
-            return f"p{src.get('token')}"
+            return f"p{src.get('token')}.{item.track_id}"
         return None
 
     @staticmethod
@@ -684,7 +678,10 @@ class BrowserBackend(PlayerBackend):
 
     @classmethod
     def _goes_by(cls, item: QueueItem, media: str) -> bool:
-        return media == (f"q{item.track_id}" if cls._to_wait(media) else cls._item_ident(item))
+        """Whether the slot holds the track `media` names: that very file, or
+        — of a stream — that track, whatever token it has here now."""
+        track = media[1:] if cls._to_wait(media) else media.partition(".")[2]
+        return media == cls._item_ident(item) or bool(track) and track == item.track_id
 
     # Mobile browsers freeze background tabs: the SSE channel is dead while
     # the screen is off, so track advancement must NOT round-trip through
@@ -750,8 +747,8 @@ class BrowserBackend(PlayerBackend):
             self._index = index
             self._void_locked("load")
             self._unplayable = self._waiting_on = self._pending_play_index = self._plays_out = None
-            self._given, self._strange = item, False
-            self._given_media = self._current_ident = address["media"]
+            self._given = self._current = item
+            self._given_media = address["media"]
             self._position, self._length = position, item.duration_seconds or 0.0
             if play:
                 self._state = "loading" if self._coming else "playing"
@@ -821,7 +818,7 @@ class BrowserBackend(PlayerBackend):
             if waits or not tab:
                 if since is not None and since != self._epoch:
                     return True
-                self._index, self._current_ident = index, None if waits else address["media"]
+                self._index, self._current = index, item
                 self._unplayable, self._waiting_on = None, item if waits else None
                 self._position, self._length = position, item.duration_seconds or 0.0
                 # A spot held stays held while the start waits on it
@@ -877,7 +874,7 @@ class BrowserBackend(PlayerBackend):
             self._coming = False
             self._state = "stopped"
             return
-        self._index, self._current_ident = at, self._item_ident(out.item)
+        self._index, self._current = at, out.item
         self._state, self._position, self._length = out.state, out.position, out.length
         self._waiting_on = None
         self._push({"cmd": "waits", "id": 0})
@@ -1016,11 +1013,11 @@ class BrowserBackend(PlayerBackend):
             else:
                 self.stop()
             return
-        # Re-locate the current slot by MEDIA IDENTITY, not by number —
+        # Re-locate the current slot by ITS ITEM, not by number —
         # removing/reordering a track before the playing one shifts every
-        # index (the DLNA backend does the same by URL). Closest match wins
-        # so a duplicate of the playing track elsewhere in the queue can't
-        # drag the slot to the wrong copy.
+        # index — and not by its media: a stream's token is a process's own,
+        # and a node restarted under the tab found the track it plays nowhere
+        # in the queue, and started it over.
         snapshot = self._queue.snapshot()
         if self._pending_play_index is not None and self._waiting_on is not None:
             # A start waiting on its slot's stream follows that slot — an
@@ -1043,8 +1040,7 @@ class BrowserBackend(PlayerBackend):
                 return
             self._push(self._list())
             return
-        at = (self._nearest(self._current_ident, self._index)
-              if self._current_ident is not None else None)
+        at = self._queue.index_of(self._current) if self._current is not None else None
         if at is not None:
             if at != self._index:
                 if self._pending_play_index == self._index:

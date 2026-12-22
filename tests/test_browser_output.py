@@ -267,7 +267,7 @@ def test_a_page_reloaded_before_its_stream_is_back_keeps_its_second(output):
     """A restart under a streamed album: its slots wait for their streams
     again. A page loaded then was primed with no address at all, whose error
     set the second to 0."""
-    tab, holds = _restarted(output, media="ptok")
+    tab, holds = _restarted(output, media="ptok.t2")
     streamed = output.items[1]
     streamed.play = {"kind": "pending"}
     tab.attach(event="paused", **holds)
@@ -428,10 +428,10 @@ def test_a_demo_listen_heard_to_its_line_under_a_wait_is_spent(output, heard):
     spent where it was really heard to the line, wait or not."""
     old = _coming(output, 2)
     old.play = {"kind": "proxy", "token": "tok-old", "lane": True}
-    tab, item = _waiting(output, media="ptok-old")
-    tab.post("timeupdate", 2, 120.0, media="ptok-old")
+    tab, item = _waiting(output, media="ptok-old.t2")
+    tab.post("timeupdate", 2, 120.0, media="ptok-old.t2")
     assert heard() == []
-    tab.post("timeupdate", 2, 185.0, media="ptok-old")
+    tab.post("timeupdate", 2, 185.0, media="ptok-old.t2")
     assert heard() == [("spent", "t2")]
     _lands(output, item)
     assert heard() == [("listen", "t2", 185)]
@@ -524,7 +524,7 @@ def test_a_phone_that_moved_on_by_its_own_list_is_heard_and_the_start_stays_next
     answer = tab.post("ended", 3, 200.0)["directive"]
     assert (answer["cmd"], answer["queue_index"], answer["play"], answer["epoch"]) == ("load", 5, True, output.b._epoch)
     assert output.said() == ("playing", 5, 0.0) and heard() == [("listen", "t3", 120)]
-    tab.attach(event="timeupdate", slot=5, at=1.0, epoch=output.b._epoch, media="ptok")
+    tab.attach(event="timeupdate", slot=5, at=1.0, epoch=output.b._epoch, media="ptok.t5")
     assert [cmd for cmd, *_ in tab.take()] == ["queue"]         # once
 
 
@@ -570,7 +570,7 @@ def test_a_tick_of_the_old_track_that_meets_the_start_moves_nothing(output, hear
     monkeypatch.setattr(queue, "item_at", landing)
     tab.post("timeupdate", 2, 61.0)
     assert output.said() == ("playing", 3, 0.0) and heard() == [("listen", "t2", 40)]
-    tab.post("timeupdate", 3, 1.0, media="ptok")
+    tab.post("timeupdate", 3, 1.0, media="ptok.t3")
     assert output.said() == ("playing", 3, 1.0) and heard() == []
 
 
@@ -603,7 +603,7 @@ def test_a_play_after_a_tap_that_waits_for_the_channel_is_of_that_start(output, 
     assert tab.take() == [("load", 1 if new_queue else 4, True, 0.0)]
 
 
-@pytest.mark.parametrize("media", ["f2", "ptok-2"])
+@pytest.mark.parametrize("media", ["f2", "ptok-2.t2"])
 def test_a_tab_whose_track_left_the_queue_is_not_taken_by_its_number(output, media):
     """Paused on slot 2, its channel down, and slot 2 removed: the number
     names the next track now, which the page then showed over the old one."""
@@ -618,13 +618,13 @@ def test_a_tab_whose_track_left_the_queue_is_not_taken_by_its_number(output, med
     assert (load["queue_index"], load["media"], load["play"]) == (2, "f3", False)
 
 
-def test_a_restarted_node_takes_its_streams_by_their_number(output):
-    """A stream goes by another token in each process: there the number is all
-    there is, for the claim and for what the tab goes on to by itself."""
-    tab, holds = _restarted(output, media="pold-2")
+def test_a_restarted_node_takes_its_streams_by_their_track(output):
+    """A stream goes by another token in each process, and names its track: for
+    the claim and for what the tab goes on to by itself."""
+    tab, holds = _restarted(output, media="pold-2.t2")
     tab.attach(event="timeupdate", **holds)
     assert output.said() == ("playing", 2, 42.0)
-    tab.post("advanced", 3, 0.0, media="pold-3")
+    tab.post("advanced", 3, 0.0, media="pold-3.t3")
     assert output.said() == ("playing", 3, 0.0)
 
 
@@ -644,7 +644,7 @@ def test_a_play_kept_for_the_tab_survives_its_streams_landing(output):
     node, restarted, stood on slot 1, and its stream's landing made of the
     Play a start of the queue from the top."""
     first = output.items[0]
-    tab, holds = _restarted(output, media="pold-2")
+    tab, holds = _restarted(output, media="pold-2.t2")
     first.play = {"kind": "pending"}
     assert output.b.play()
     _lands(output, first)
@@ -839,21 +839,20 @@ def test_play_of_a_slot_the_tab_holds_again_goes_on_in_it(output):
     _lands(output, item)
     page = Tab(output, "tab-2").attach()
     assert ("load", 2, False, 0.0) in page.take()
-    page.post("playing", 2, 0.0, media="ptok-t3")
-    page.post("paused", 2, 3.0, media="ptok-t3")
+    page.post("playing", 2, 0.0, media="ptok-t3.t3")
+    page.post("paused", 2, 3.0, media="ptok-t3.t3")
     assert output.b.play() and page.take() == [("play",)]
 
 
 def test_a_stream_of_the_queue_before_is_not_taken_by_its_number(output):
-    """A number stands for a stream only where a restart gave every stream
-    another token."""
+    """A number stands for no stream."""
     output.items[1].play = {"kind": "proxy", "token": "tok-2", "lane": True}
-    tab = _playing(output, media="ptok-2")
+    tab = _playing(output, media="ptok-2.t2")
     tab.drop()
     with output.mgr.queue.mutation():
         output.mgr.queue.replace([_file(n) for n in (21, 22, 23)])
     output.b.queue_changed("replace", play=False)
-    tab.attach(event="timeupdate", slot=2, at=60.0, epoch=output.b._epoch, media="ptok-2")
+    tab.attach(event="timeupdate", slot=2, at=60.0, epoch=output.b._epoch, media="ptok-2.t2")
     assert [d["media"] for d in tab.told if d["cmd"] == "load"] == ["f22"]
     assert tab.words()[0] == ("stop",)                  # it lets go of what it held: the load is of another epoch
     assert output.said()[0] == "stopped"
@@ -1055,7 +1054,59 @@ def test_a_landing_further_on_is_told_in_the_tabs_list(output):
     tab = _playing(output)
     _lands(output, item)
     (told,) = tab.told
-    assert [(e["media"], e.get("coming")) for e in told["queue"]][2] == ("ptok-t4", None)
+    assert [(e["media"], e.get("coming")) for e in told["queue"]][2] == ("ptok-t4.t4", None)
+
+
+# -- an edit of the queue after a restart under a streamed album (B-557) --------
+
+@pytest.mark.parametrize("landed", [False, True], ids=["still to come", "landed"])
+@pytest.mark.parametrize("event", ["timeupdate", "paused"])
+def test_an_edit_after_a_restart_leaves_the_track_that_sounds_alone(output, heard, landed, event):
+    """The node back from a restart knows its streams by other tokens, or none
+    yet: the track the tab plays was found nowhere in the queue, and any edit
+    started it over from 0:00."""
+    tab, holds = _restarted(output, media="pold-2.t2")
+    for n in range(1, 7):
+        _coming(output, n)
+    if landed:
+        output.items[1].play = {"kind": "proxy", "token": "new-2", "lane": True}
+    tab.attach(event=event, **holds)
+    state = "playing" if event == "timeupdate" else "paused"
+    assert output.said() == (state, 2, 42.0)
+    tab.take(), heard()
+    assert output.mgr.append([_file(7)])
+    assert output.mgr.remove(5)
+    assert tab.words() == [] and output.said() == (state, 2, 42.0)
+    assert output.mgr.remove(1)                                     # one before it: only its number moves
+    assert (tab.told[-1]["cmd"], tab.told[-1]["at"], tab.told[-1]["holds"]) == ("queue", 1, "pold-2.t2")
+    assert tab.words() == [] and output.said() == (state, 1, 42.0)
+    tab.post(event, 1, 50.0, media="pold-2.t2", epoch=holds["epoch"])
+    assert output.said() == (state, 1, 50.0) and heard() == []
+
+
+def test_an_edit_before_the_tab_is_back_from_the_restart_moves_its_track_too(output):
+    """The tab's number is of the queue before the edit; the track that stream
+    is of says where it stands now."""
+    tab, holds = _restarted(output, media="pold-2.t2")
+    for n in range(1, 7):
+        _coming(output, n)
+    assert output.mgr.remove(1)
+    tab.attach(event="paused", **holds)
+    assert output.said() == ("paused", 1, 42.0) and tab.words() == []
+
+
+def test_the_tabs_list_after_a_restart_is_of_this_nodes_addresses(output):
+    """The tab's own was of streams the process before had: past what it held
+    of them, the next track's address opened nothing and the album ended."""
+    tab, holds = _restarted(output, media="pold-2.t2")
+    for n in range(1, 7):
+        _coming(output, n)
+    tab.attach(event="timeupdate", **holds)
+    (told,) = [d for d in tab.told if d["cmd"] == "queue"]
+    assert [e["url"] for e in told["queue"]][:2] == ["/m/queued/t2", "/m/queued/t3"]
+    assert (told["at"], told["holds"]) == (2, "pold-2.t2")
+    tab.post("advanced", 3, 0.0, media="qt3", epoch=holds["epoch"])
+    assert output.said() == ("loading", 3, 0.0)
 
 
 # -- the request held at such an address --------------------------------------

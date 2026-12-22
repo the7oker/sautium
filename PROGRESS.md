@@ -4742,6 +4742,13 @@ merged between devices.
   the end, or the advance, of the epoch before; the tab knows one it has by its
   epoch. DLNA and HQPlayer waited rightly there (a park, the horizon); the
   built-in player walked past such a slot at a natural end, and now waits.
+- **A stream's token is one process's own (2026-12-22, B-557).** After a restart
+  under a streamed album any edit of the queue started the playing track over:
+  the node looked for it by the tab's name for it, which held the token of the
+  process before. The slot is now found by its item, a stream's name says its
+  track beside its token, an edit tells the tab where the track it holds stands
+  (`at`), and the tab gets this node's list as its channel opens: its own was of
+  addresses that open nothing here, and the album ended at the next track.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called
