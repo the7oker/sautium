@@ -195,6 +195,10 @@ class SetupWizard(ctk.CTkToplevel):
 
         # Detection results
         self._hw = detect_hardware_profile()
+        # The machine's size: what an 8 GB laptop's graphics keep is no part
+        # of the profile's figure
+        from desktop.machine_tier import installed_memory_gib
+        self._fitted_gib = installed_memory_gib()
         # The name/password this node gets when the human types none — see
         # _minted_credentials.
         self._minted: Optional[dict] = None
@@ -1716,7 +1720,7 @@ class SetupWizard(ctk.CTkToplevel):
         carry such a database (dump_common.obstacle; a launcher reads no
         medium)."""
         from desktop import locks, machine_tier
-        if self._hw.ram_gb < machine_tier.NANO_BELOW_RAM_GIB:
+        if self._fitted_gib is not None and self._fitted_gib < machine_tier.NANO_BELOW_RAM_GIB:
             return False, False
         left = free - 0.8 - locks.stage2_disk_bytes(self._stack_variant(), self._hw.name) / 1e9
         return left >= self._MB_NEEDED_GB, left >= self._MB_NEEDED_GB + self._LB_NEEDED_GB

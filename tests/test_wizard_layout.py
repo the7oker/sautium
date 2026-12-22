@@ -168,14 +168,17 @@ def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wiz
     w = wizard
     monkeypatch.setattr(locks, "stage2_disk_bytes", lambda variant, tier: 13_200_000_000)
 
-    def ticked(free, ram=16):
+    def ticked(free, fitted=16, usable=16):
         monkeypatch.setattr(w, "_free_gb", lambda: free)
-        monkeypatch.setattr(w, "_hw", types.SimpleNamespace(**{**vars(HW), "ram_gb": ram}))
+        monkeypatch.setattr(w, "_hw", types.SimpleNamespace(**{**vars(HW), "ram_gb": usable}))
+        monkeypatch.setattr(w, "_fitted_gib", fitted)
         _goto(w, "_step_catalog")
         return bool(w._mb_dump_var.get()), bool(w._lb_dump_var.get())
     assert [ticked(free) for free in (20, 38, 46.9, 47.1, 78, 80)] == [
         (False, False), (False, False), (False, False), (True, False), (True, False), (True, True)]
-    assert ticked(500, ram=5.9) == (False, False)
+    assert ticked(500, fitted=6, usable=5.9) == (False, False)
+    # An 8 GB laptop is one, whatever Windows has of it
+    assert ticked(500, fitted=8, usable=5.9) == ticked(500, fitted=None) == (True, True)
 
 
 def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):

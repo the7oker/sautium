@@ -324,6 +324,22 @@ def machine_memory_kib() -> Optional[int]:
     return None
 
 
+def installed_memory_gib() -> Optional[float]:
+    """The memory fitted in this machine — what a question of its size asks,
+    never whether something fits now. Windows' total is what it may use: an
+    8 GB laptop whose firmware and graphics keep a part reads 7.4 there, some
+    5.9. Where Windows cannot tell (some virtual machines), and elsewhere, it
+    is the machine's total, which on a Mac is the fitted memory; None where
+    neither can be read."""
+    import ctypes
+    if hasattr(ctypes, "windll"):
+        fitted = ctypes.c_ulonglong()
+        if ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(fitted)):
+            return fitted.value / 1024 ** 2
+    kib = machine_memory_kib()
+    return kib / 1024 ** 2 if kib is not None else None
+
+
 def take_commit(size: int) -> None:
     """`size` bytes of Windows' commit limit had and given back at once, not
     one of them touched; OSError (1455) where they are not to be had. The
