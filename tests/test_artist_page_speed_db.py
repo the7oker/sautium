@@ -42,36 +42,12 @@ from test_artist_kin_db import _page, lib  # noqa: E402,F401  (the planted libra
 VA_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 SENTINEL_COVER = "00000000-0000-0000-0000-000000000000"
 
-# The tile's per-row reads before B-410 (routers/artists._SIMILAR_TILE at
-# 141706ca): every tile asked its cover, its fallback cover and its file of
-# every track its artist has
-_PER_ROW_TILE = """
-    (SELECT mf.cover_id::text FROM media_files mf
-       JOIN tracks t ON t.id = mf.track_id
-       JOIN track_artists ta ON ta.track_id = t.id
-      WHERE ta.artist_id = a.id AND mf.cover_id IS NOT NULL LIMIT 1) AS cover_id,
-    CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mfc
-                            JOIN track_artists tac ON tac.track_id = mfc.track_id
-                           WHERE tac.artist_id = a.id AND mfc.cover_id IS NOT NULL)
-         THEN (SELECT al.cover_url FROM owned_files f
-                 JOIN album_variants av ON av.id = f.album_variant_id
-                 JOIN albums al ON al.id = av.album_id
-                 JOIN track_artists ta ON ta.track_id = f.track_id
-                WHERE ta.artist_id = a.id AND al.cover_url IS NOT NULL LIMIT 1) END AS cover_url,
-    (SELECT mf2.id FROM media_files mf2
-       JOIN tracks t2 ON t2.id = mf2.track_id
-       JOIN track_artists ta2 ON ta2.track_id = t2.id AND ta2.role = 'primary'
-      WHERE ta2.artist_id = a.id LIMIT 1) AS media_file_id"""
-
-
 def _per_row(lib, ids: list) -> dict:
-    """{id: (owned, performs, cover_id, cover_url, media_file_id)} by the
-    per-row rule and reads."""
+    """{id: (owned, performs)} by the per-row rule."""
     from sql_queries import ARTIST_OWNED
     lib.cur.execute(f"""SELECT a.id::text, {ARTIST_OWNED},
                                EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
-                                        WHERE ta.artist_id = a.id),
-                               {_PER_ROW_TILE}
+                                        WHERE ta.artist_id = a.id)
                           FROM artists a WHERE a.id = ANY(%s::uuid[])""", (ids,))
     return {r[0]: r[1:] for r in lib.cur.fetchall()}
 
@@ -94,14 +70,7 @@ def _neighbours(lib) -> dict:
     from uuid_utils import artist_uuid
     scenes = lib.scenes()
     host = scenes["dub"][0]
-    n = {"performer": scenes["dub"][1], "cover_url": scenes["dub"][2]}
-    # the performer's files carry a cover; the other's album an external one
-    lib.cur.execute("UPDATE media_files SET cover_id = %s WHERE track_id IN "
-                    "(SELECT track_id FROM track_artists WHERE artist_id = %s)", (SENTINEL_COVER, n["performer"]))
-    lib.cur.execute("UPDATE albums SET cover_url = 'https://example.invalid/c.jpg' WHERE id IN "
-                    "(SELECT av.album_id FROM track_artists ta JOIN media_files mf ON mf.track_id = ta.track_id "
-                    "JOIN album_variants av ON av.id = mf.album_variant_id WHERE ta.artist_id = %s)",
-                    (n["cover_url"],))
+    n = {"performer": scenes["dub"][1], "another": scenes["dub"][2]}
     # a guest on an owned file: owned, no file of his own as its primary
     n["guest"] = lib.artist("Guest Spot", "dub", owned=False)
     lib.track(host, "Dub A", "dub", 9, featured=n["guest"])
@@ -139,15 +108,11 @@ def test_the_tiles_of_ours_read_as_the_per_row_rule_did(lib):
     rule = _per_row(lib, list(n.values()))
     assert {t["id"] for t in tiles} == set(n.values()) - {n["bare"]}
     for t in tiles:
-        owned, _performs, cover_id, cover_url, media_file_id = rule[t["id"]]
-        assert (t["is_owned"], t["cover_id"], t["cover_url"], t["media_file_id"]) == (
-            owned, cover_id, cover_url, media_file_id), t["name"]
+        assert t["is_owned"] == rule[t["id"]][0], t["name"]
     # owned first (a credit is owning), each group in the table's order
-    assert [t["id"] for t in tiles] == [n[k] for k in ("performer", "cover_url", "guest", "composer",
+    assert [t["id"] for t in tiles] == [n[k] for k in ("performer", "another", "guest", "composer",
                                                        "credited", "phantom")]
     assert [t["is_owned"] for t in tiles] == [True] * 5 + [False]
-    assert tiles[0]["cover_id"] == SENTINEL_COVER and tiles[1]["cover_url"]
-    assert tiles[2]["media_file_id"] is None and tiles[0]["media_file_id"] is not None
 
 
 def test_last_fms_tiles_read_as_the_per_row_reads_did_owned_by_performing_alone(lib):
@@ -162,9 +127,7 @@ def test_last_fms_tiles_read_as_the_per_row_reads_did_owned_by_performing_alone(
     rule = _per_row(lib, list(n.values()))
     assert [t["id"] for t in tiles] == [v for v in n.values() if v != n["bare"]]
     for t in tiles:
-        _owned, performs, cover_id, cover_url, media_file_id = rule[t["id"]]
-        assert (t["source"], t["is_owned"], t["cover_id"], t["cover_url"], t["media_file_id"]) == (
-            "lastfm", performs, cover_id, cover_url, media_file_id), t["name"]
+        assert (t["source"], t["is_owned"]) == ("lastfm", rule[t["id"]][1]), t["name"]
     assert [t["is_owned"] for t in tiles] == [True, True, True, False, False, False]
 
 

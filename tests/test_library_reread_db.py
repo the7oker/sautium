@@ -609,3 +609,37 @@ def test_a_superseded_copy_leaves_an_album_its_tracklist_holds(cur, library, tem
     assert cur.fetchall() == ([("Open",), ("The Whole Set",), ("Two",)] if held_by == "mb"
                               else [("The Whole Set",)])
     assert _picked(cur) == (["Live"] if held_by == "pick" else [])
+
+
+def test_a_scan_hands_in_the_pictures_and_opens_no_music_again(cur, library, template, monkeypatch):
+    """PHOTO-FREE-2: the walk that looks for music meets the pictures too, by
+    their stored paths; a library already scanned gives them at its next scan
+    with no audio file read, and a folder scanned alone for a picture that
+    went (the folder watch's word) takes it off the list."""
+    import folder_pictures
+    from database import get_db_context
+    _clean(cur)
+    cur.execute("DELETE FROM library_pictures")
+    _flac(template, library / "Sade" / "Promise" / "01.flac", "Maureen", "Sade", "Promise")
+    assert _scan()["added"] == 1
+    assert not scanner.reread_due()                 # its pictures are handed in, though it has none
+    photo = library / "Sade" / "Sade.jpg"
+    photo.write_bytes(b"any bytes: no scan opens it")
+    (library / "Sade" / "Promise" / "cover.jpg").write_bytes(b"a sleeve by its name")
+    monkeypatch.setattr(scanner.LibraryScanner, "extract_metadata",
+                        lambda path: pytest.fail(f"{path} was read again"))
+    assert _scan()["skipped"] == 1
+
+    def listed():
+        cur.execute("SELECT path, bytes FROM library_pictures")
+        return cur.fetchall()
+    from config import settings
+    stored = settings.translate_to_host_path(str(photo))
+    assert listed() == [(stored, photo.stat().st_size)]
+    with get_db_context() as db:
+        folder_pictures.settle(db)
+    cur.execute("SELECT a.name, p.path FROM artist_photos p JOIN artists a ON a.id = p.artist_id")
+    assert cur.fetchall() == [("Sade", stored)]
+    photo.unlink()
+    _scan(scopes=[(settings.translate_to_host_path(str(library / "Sade")), False)])
+    assert listed() == []

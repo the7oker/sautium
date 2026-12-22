@@ -40,6 +40,7 @@ from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
 import file_stat
+import folder_pictures
 from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
@@ -1623,11 +1624,12 @@ TAGS_READ_KEY = "scanner.tags_read_rev"
 
 
 def reread_due() -> bool:
-    """No whole walk has read the library under this reader yet."""
+    """No whole walk has read the library under this reader, or handed in its
+    pictures (folder_pictures), yet."""
     with get_db_context() as db:
         walked = db.execute(text("SELECT value FROM user_settings WHERE key = :k"),
                             {"k": TAGS_READ_KEY}).scalar()
-    return (walked or 0) < TAGS_READ_REV
+        return (walked or 0) < TAGS_READ_REV or folder_pictures.walk_due(db)
 
 
 def tag_values(audio, vorbis_key: str, id3_key: str = None, mp4_key: str = None) -> List[str]:
@@ -1903,6 +1905,7 @@ class LibraryScanner:
         scopes: Optional[Sequence[Tuple[str, bool]]] = None,
         stats: Optional[Dict[str, "file_stat.FileStat"]] = None,
         gone: Optional[List[str]] = None,
+        pictures: Optional[Dict[str, "folder_pictures.Seen"]] = None,
     ) -> Tuple[List[Path], List[Path], List[str]]:
         """
         Recursively find all audio files (and cue sheets) in the scanner's
@@ -1925,6 +1928,9 @@ class LibraryScanner:
                    one handle Windows needs for the change time).
             gone: filled with the scopes whose folder no longer exists —
                   every file the catalogue holds under it is missing.
+            pictures: filled with the size and time of each picture that may
+                  be an artist's photo (folder_pictures.candidate), by its
+                  walk path. None is opened.
 
         Returns:
             (audio file Paths, .cue file Paths, folders that could not be
@@ -1977,6 +1983,7 @@ class LibraryScanner:
             folder, recursive = folders.pop()
             here_audio: List[Path] = []
             here_cues: List[Path] = []
+            here_pictures: Dict[str, folder_pictures.Seen] = {}
             subfolders: List[str] = []
             try:
                 with os.scandir(folder) as it:
@@ -1987,7 +1994,8 @@ class LibraryScanner:
                             subfolders.append(entry.path)
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
-                            if suffix not in AUDIO_EXTENSIONS and suffix != ".cue":
+                            picture = pictures is not None and folder_pictures.candidate(entry.name)
+                            if suffix not in AUDIO_EXTENSIONS and suffix != ".cue" and not picture:
                                 continue
                             if entry.is_symlink() and not link_admitted(entry.path):
                                 logger.warning(f"Not scanned: {entry.path} is a link that "
@@ -1999,6 +2007,12 @@ class LibraryScanner:
                             elif suffix == ".cue":
                                 if stat_entry(entry):
                                     here_cues.append(Path(entry.path))
+                            else:
+                                try:
+                                    st = entry.stat()
+                                except FileNotFoundError:
+                                    continue
+                                here_pictures[entry.path] = folder_pictures.Seen(st.st_size, st.st_mtime_ns)
             except OSError as err:
                 # A folder known in part is left out whole, with all beneath
                 # it: the cue it could not see would turn its image into one
@@ -2009,6 +2023,8 @@ class LibraryScanner:
                 continue
             audio_files.extend(here_audio)
             cue_files.extend(here_cues)
+            if pictures is not None:
+                pictures.update(here_pictures)
             if recursive:
                 folders.extend((f, True) for f in subfolders)
             if limit and len(audio_files) >= limit:
@@ -2018,6 +2034,23 @@ class LibraryScanner:
         logger.info(f"Found {len(audio_files)} audio files, {len(cue_files)} cue sheets"
                     + (f", {len(unread)} folders unread" if unread else ""))
         return audio_files, cue_files, unread
+
+    def _hand_in_pictures(self, pictures: Dict[str, "folder_pictures.Seen"], unread: List[str]) -> None:
+        """The walk's pictures, to be matched with the library as this round
+        leaves it (artist_photo.recheck, at the scan's end). A folder that
+        left during the walk handed in a part of its own: nothing of it is
+        read as gone."""
+        def stored(path: str) -> str:
+            return settings.translate_to_host_path(path)
+        judged = _still_answering(self.last_scopes)
+        with get_db_context() as db:
+            met = folder_pictures.saw(
+                db, {stored(path): seen for path, seen in pictures.items()}, judged,
+                [stored(u) for u in unread],
+                whole=not self.last_out and set(self.folders) <= {s for s, r in judged if r})
+            db.commit()
+        if met["changed"] or met["gone"]:
+            logger.info("Pictures in the library's folders that may be artists' photos: %s", met)
 
     @staticmethod
     def get_or_create_genre(db: Session, genre_name: str) -> Genre:
@@ -2146,9 +2179,10 @@ class LibraryScanner:
             progress_cb("Discovering files...", stats)
         disk_stats: Dict[str, file_stat.FileStat] = {}
         gone: List[str] = []
+        pictures: Dict[str, folder_pictures.Seen] = {}
         audio_files, cue_files, unread = self.find_audio_files(
             limit=limit, cancel_check=cancel_check, scopes=self.last_scopes,
-            stats=disk_stats, gone=gone)
+            stats=disk_stats, gone=gone, pictures=pictures)
         stats["unread"] = len(unread)
         self.last_unread = unread
         self.last_gone = gone
@@ -2161,6 +2195,8 @@ class LibraryScanner:
         if _cancelled():
             logger.info("Scan cancelled during discovery")
             return stats
+        if not limit:
+            self._hand_in_pictures(pictures, unread)
 
         # The prune that closes a scan run reconciles this very tree. Hand it
         # this walk, with the paths it could not read — the prune keeps what
@@ -2891,6 +2927,7 @@ def remove_folder(folder: Optional[Dict[str, Any]], counts: Dict[str, int],
     stats["checked"] = len(ids)
     def drop_row(db):
         db.execute(text("DELETE FROM library_folders WHERE id = :id"), {"id": folder["id"]})
+        folder_pictures.forget(db, folder["path"])
     import library_root
     out = _prune_files(ids, stats, dry_run=False, bound=counts,
                        then=drop_row if folder is not None and folder.get("id") is not None else None,

@@ -750,6 +750,20 @@ def repoint_credits(db: Session, source: str, target: str) -> None:
     db.execute(text("UPDATE album_credits SET artist_id = :t WHERE artist_id = :s"), p)
 
 
+def repoint_photo_choices(db: Session, source: str, target: str) -> None:
+    """An artist merging into another takes along what the owner said of his
+    photo: the one he set, unless the target has its own, and the pictures he
+    refused. What else he may wear is derived again (artist_photo.recheck)."""
+    p = {"s": source, "t": target}
+    db.execute(text("""
+        UPDATE artist_photos SET artist_id = :t WHERE artist_id = :s AND source = 'owner'
+           AND NOT EXISTS (SELECT 1 FROM artist_photos x WHERE x.artist_id = :t AND x.source = 'owner')"""), p)
+    db.execute(text("""
+        INSERT INTO artist_photo_refusals (artist_id, cover_id, file, refused_at)
+        SELECT CAST(:t AS uuid), cover_id, file, refused_at FROM artist_photo_refusals WHERE artist_id = :s
+        ON CONFLICT ON CONSTRAINT artist_photo_refusals_once DO NOTHING"""), p)
+
+
 def names_a_file(db: Session, artist_id) -> bool:
     """The artist a file's identity names — the primary artist of a track an
     owned file is on. Its name and its tracks are the file identity's
@@ -839,6 +853,7 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     """), {"t": canonical_id, "s": source_str})
     db.execute(text("DELETE FROM album_artists WHERE artist_id = :s"), {"s": source_str})
     repoint_credits(db, source_str, canonical_id)
+    repoint_photo_choices(db, source_str, canonical_id)
     db.execute(text("DELETE FROM artists WHERE id = :s"), {"s": source_str})
 
     _stamp()

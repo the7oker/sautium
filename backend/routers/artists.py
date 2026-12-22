@@ -3,17 +3,20 @@ Artist detail endpoint.
 
 Aggregates everything the Artist screen needs in a single roundtrip:
 identity, Last.fm bio + tags, the artist's albums in user's library,
-popular tracks (by local play count), and similar artists with one
-representative cover for each. Photo URL is reserved for future
-Last.fm artist-image enrichment — returned as null until Step 1.7.
+popular tracks (by local play count), and similar artists. The photo he
+wears is the covers router's to serve; what the page says and offers beside
+it — the credit, "Change photo", "Not this photo" — is here (artist_photo).
 """
 
 import logging
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
 
 import artist_photo
 import mb_answers
@@ -212,38 +215,6 @@ def _gone() -> list:
     from scanner import gone_prefixes
     return gone_prefixes()
 
-# A similar-artist tile's picture and its one playable file. A file here
-# names its artists as performers, so only an artist of `performs` has
-# either: asked per tile of an artist not owned, each walked every track he
-# has (a composer's page: kin neighbours of ~8 000 tracks, 5 M buffer hits;
-# ARTIST-PAGE-SPEED-1, B-410).
-_SIMILAR_TILE = """               CASE WHEN p.artist_id IS NOT NULL THEN
-               (SELECT mf.cover_id::text
-                FROM media_files mf
-                JOIN tracks t ON t.id = mf.track_id
-                JOIN track_artists ta ON ta.track_id = t.id
-                WHERE ta.artist_id = a.id AND mf.cover_id IS NOT NULL
-                LIMIT 1) END AS cover_id,
-               -- the external cover only where no file here carries one
-               CASE WHEN p.artist_id IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM media_files mfc
-                                     JOIN track_artists tac ON tac.track_id = mfc.track_id
-                                     WHERE tac.artist_id = a.id AND mfc.cover_id IS NOT NULL)
-                    THEN (SELECT al.cover_url
-                          FROM owned_files f
-                          JOIN album_variants av ON av.id = f.album_variant_id
-                          JOIN albums al ON al.id = av.album_id
-                          JOIN track_artists ta ON ta.track_id = f.track_id
-                          WHERE ta.artist_id = a.id AND al.cover_url IS NOT NULL
-                          LIMIT 1) END AS cover_url,
-               CASE WHEN p.artist_id IS NOT NULL THEN
-               (SELECT mf2.id
-                FROM media_files mf2
-                JOIN tracks t2 ON t2.id = mf2.track_id
-                JOIN track_artists ta2 ON ta2.track_id = t2.id AND ta2.role = 'primary'
-                WHERE ta2.artist_id = a.id
-                LIMIT 1) END AS media_file_id,"""
-
 # The tiles' artists an owned file names as a performer, read once for the
 # row: their track rows hashed against the owned files (`tiles`, the
 # query's candidates; artist_owned_given).
@@ -285,7 +256,6 @@ _KIN_TILES_SQL = f"""
     {_PERFORMS}
     SELECT a.id::text AS id,
            a.name,
-{_SIMILAR_TILE}
            o.owned AS is_owned,
            'ours' AS source,
            CASE WHEN o.owned THEN 'library' ELSE 'outward' END AS "group",
@@ -329,7 +299,6 @@ _LASTFM_TILES_SQL = f"""
         {_PERFORMS}
         SELECT a.id::text AS id,
                a.name,
-{_SIMILAR_TILE}
                p.artist_id IS NOT NULL AS is_owned,
                'lastfm' AS source, NULL::text AS "group", NULL::text AS reason,
                '{{}}'::text[] AS detail
@@ -343,6 +312,92 @@ _LASTFM_TILES_SQL = f"""
                OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id))
         ORDER BY e.match_score DESC NULLS LAST, a.name
 """
+
+
+@router.get("/picture-credits")
+def picture_credits() -> dict:
+    """Settings › Picture credits: every artist picture from Wikimedia Commons
+    this node shows, with its author, its licence and its page."""
+    with get_db_context() as db:
+        return {"pictures": artist_photo.credits(db)}
+
+
+# A phone's photo is 3–15 MB; what the signature check admits (auth_hmac)
+_PHOTO_MAX_BYTES = 20 * 2**20
+
+
+def _photo_said(artist_id: str) -> dict:
+    """The photo as it is after the owner's act, told to every page too."""
+    from routers.settings import tell_photos
+    with get_db_context() as db:
+        now = artist_photo.described(db, artist_id)
+    tell_photos({artist_id: now["picture"]})
+    return now
+
+
+def _known_artist(artist_id: str) -> str:
+    try:
+        artist_id = str(uuid.UUID(artist_id))
+    except ValueError:
+        artist_id = None
+    if artist_id is None or db_query_one("SELECT 1 AS x FROM artists WHERE id = %(id)s::uuid",
+                                         {"id": artist_id}) is None:
+        raise HTTPException(status_code=404, detail="artist not found")
+    return artist_id
+
+
+@router.get("/{artist_id}/photo")
+def get_photo(artist_id: str) -> dict:
+    """The photo he wears as the artist page says it (artist_photo.described):
+    asked again when a photo came for him while the page was open."""
+    with get_db_context() as db:
+        return artist_photo.described(db, _known_artist(artist_id))
+
+
+@router.post("/{artist_id}/photo")
+async def set_photo(artist_id: str, request: Request) -> dict:
+    """"Change photo": the picture the owner chose, the request's raw body (as
+    the profile's: the signer hashes the bytes it sends). Read no further than
+    _PHOTO_MAX_BYTES; decoded as a cover is — by its own bytes, whatever the
+    request calls it, its size judged before a pixel is — and kept as a WebP
+    that holds nothing the camera wrote beside it."""
+    artist_id = await run_in_threadpool(_known_artist, artist_id)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > _PHOTO_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="The picture is over 20 MB. Choose a smaller one.")
+
+    def keep() -> Optional[str]:
+        with get_db_context() as db:
+            return artist_photo.set_own(db, artist_id, bytes(data))
+    if not data or await run_in_threadpool(keep) is None:
+        raise HTTPException(status_code=422, detail="This file is not a picture Sautium can read. "
+                                                    "Choose a JPEG, PNG or WebP.")
+    return await run_in_threadpool(_photo_said, artist_id)
+
+
+class _Refused(BaseModel):
+    picture: str        # the picture the page shows, as /photo named it
+
+
+@router.post("/{artist_id}/photo/refuse")
+def refuse_photo(artist_id: str, body: _Refused) -> dict:
+    """"Not this photo". What he wears by now where the page showed another:
+    nothing is refused unseen."""
+    artist_id = _known_artist(artist_id)
+    with get_db_context() as db:
+        artist_photo.refuse(db, artist_id, body.picture)
+    return _photo_said(artist_id)
+
+
+@router.post("/{artist_id}/photo/automatic")
+def automatic_photo(artist_id: str) -> dict:
+    """"Back to automatic"."""
+    artist_id = _known_artist(artist_id)
+    with get_db_context() as db:
+        artist_photo.automatic(db, artist_id)
+    return _photo_said(artist_id)
 
 
 @router.get("/{artist_id}")
@@ -361,7 +416,6 @@ def get_artist(
     artist = db_query_one(f"""
         SELECT a.id::text AS id,
                a.name,
-               NULL::text AS photo_url,
                a.last_album_sync,
                {ARTIST_OWNED} AS page_owned,
                {ARTIST_VARIOUS} AS various
@@ -984,6 +1038,12 @@ def get_artist(
     else:
         artist["namesake"] = None
         artist["other_namesakes"] = []
+    # The photo's credit and controls stand where the photo shows
+    if not split or wears_photo:
+        with get_db_context() as db:
+            artist["photo"] = artist_photo.described(db, artist["id"])
+    else:
+        artist["photo"] = None
 
     return artist
 

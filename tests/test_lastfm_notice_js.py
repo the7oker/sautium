@@ -31,7 +31,7 @@ PAGE = "\n".join([
     _block("function trimLastFmTail(text) {"),
     _block("function lastFmNoticeHtml(notice, url) {"),
     _block("function proseBlockHtml(summary, full, notice = '') {"),
-    _block("function sourceCreditHtml({ lastfm, listenbrainz } = {}) {"),
+    _block("function sourceCreditHtml({ lastfm, listenbrainz, photo } = {}) {"),
 ])
 
 NOTICE = ("Read more on Last.fm. User-contributed text is available under the Creative "

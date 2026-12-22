@@ -1624,103 +1624,78 @@ library's ahead only under the owner's switch "Lyrics for the whole library"
 lyrics step, which waits while HQPlayer plays as every self-initiated pass
 does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
-The Deezer public API's artist photos (`deezer_photos.py`, no key): one
-pick at a time in the backend, a second after the last one's end, by the photo
-route's one worker (`routers/covers._fill_photos`, `_PHOTO_MIN_INTERVAL`), a
-429 or Deezer's in-band quota codes (4, 700) arming the persistent `deezer`
-cooldown. Since 2026-12-18 (PHOTO-ID-1, B-484) a photo is picked by
-identifier (`artist_photo.py`): the MBID his OWNED tracks' recordings credit
-wears the row's photo (then his completed listens'; the phantom layer never
-decides it), MusicBrainz's URL relationship to that MBID's Deezer artist page
-names the picture (`artist/{id}`; of two pages, a real picture, then the
-most fans, then the lower id), and the search's namesake whose catalogue
-holds his albums stands in where there is none (owned albums first, then
-listened, then the phantom layer's; a row's other MBIDs' albums are no
-evidence). The binding names its matcher (`artist_photo_bindings`: `mb_link`
-or `catalogue_overlap`, per MBID, per row where no MBID is decided; a pick
-the name alone or the followers made is worn on a row of one MBID, never
-bound — on a row of several, decided or not, since 2026-12-20 none is worn
-and the row shows initials, PHOTO-NAMESAKE-1, B-507; a search that finds no
-namesake, since 2026-12-21, wears only a candidate whose catalogue holds an
-album he owns or heard, bound as such — never on a row of several — and
-else none, PHOTO-SCRIPT-1, B-543; where that finds no one for a name in
-another script (or with a letter that is no accented one, ø or ł), his Latin
-name is searched since 2026-12-22 — MusicBrainz's
-English alias, its sort name turned round, `artists.name_latin` — and a
-namesake is worn only if his catalogue holds an album of the row's, on a row
-of one MBID alone, B-554). Names and titles compare by
-`streaming.base.norm_key`, every script's letters kept — a name word by
-word, "R.E.M." no "Rem" (a name it leaves empty, "!!!", by its own text);
-the key before it kept a-z0-9
-alone, and every CJK or Cyrillic name was a namesake of every other — the
-faces it chose for such names gave way once (`db_migrate`'s
-`artist_photo_fold_v1`). The pick keeps
-what decided it (`artist_photo_picks`: the row's MBIDs his owned tracks
-credit, the Deezer pages MusicBrainz linked its MBID to, for a search his
-owned albums). A scan's end, files removed, each start's connect sweep, a
-canon run's end and a dump load compare them in one statement and mark a
-pick whose input moved (`artist_photo.recheck`, skipped while a load holds
-`MB_LOAD_LOCK_KEY`); a
-marked pick, and a row with none, is picked again at its next showing
-(`GET /api/covers/photo/{artist_id}`, a settled photo's showing one indexed
-lookup and never Deezer's). Since 2026-12-22 (PHOTO-FILL-1) no showing waits
-for a pick: the route answers at once with what the row wears, or "not yet",
-and leaves the artist to the worker — in memory, each once, at most 200
-(`_PHOTO_ASKS_MAX`; past it the tile asked longest ago falls out, to be asked
-at its next showing): the artist page's own photo first, then what was shown
-last, tiles shown together in their page's order. It picks nothing no page
-showed; while the source cools down it lets what is left go, and a pick that
-fails is asked for again at the artist's next showing. A photo that came is
-said to every page as the Library's word `photos`, and the page loads it into
-its places (`fillPhoto`); so is a namesake's face withdrawn (B-507), which
-the page lets go of; an owed address Deezer has no more is picked whole at
-once. Since 2026-12-22 (PHOTO-MB-1, B-554) no pick waits for MusicBrainz: on a
-node of slices it is made without the links not known yet, by the name or, on
-a row of namesakes, by the albums alone, and keeps that (`linked_ids` NULL).
-The answer's end in the queue (`mb_answers.on_item_end`,
-`artist_photo.answered`) compares ids and asks Deezer nothing: a link to the
-page worn becomes the pick's binding (`mb_link`), another marks the pick,
-picked again at once for an artist a page showed since the start; an opened
-artist who wears no photo has his MBID asked first in the queue; a face the
-link contradicts goes though the linked page has no picture. The re-check
-compares the same way. An empty list of Deezer's settles nothing the first
-time (`Outcome.UNSURE`): he is asked once more behind the rest, or, where
-nothing else is asked for, at a showing at least a minute later
-(`_EMPTY_APART`), and the second is believed. A pick settled on none says its
-reason in the log and is made again at a showing a week later (`NONE_KEPT`).
-A page asks
-again for what it misses at each connect of its stream, which is all a
-restart, or a phone that was away, needs. Since 2026-12-21 (PHOTO-LIVE-1, B-328, the owner's decision:
-Deezer's terms forbid any local copy of its content, photographs among it) a
-photo is kept as its address alone — the pick's Deezer artist and the MD5
-its image store files the picture under (`artist_photo_picks.picture`) —
-and the route answers with a redirect to Deezer's CDN (`private,
-max-age=86400`; a minute while its pick is due; a 404 for none: kept five
-minutes once settled, a minute while the cooldown holds the source or after
-Deezer's first empty list, by no
-browser — `no-store` — while its pick is asked for), which the browser loads it from (`img-src` names that one host, `csp.py`; no
-referrer), initials where it cannot. A new picture is read once, in memory,
-for the silhouette's test (`artist_photo._no_face`), and dropped. The photos
-stored before went once (`db_migrate`'s `artist_photo_live_v1`,
-`_let_go_stored_photos`, with `artists.photo_cover_id`): a pick
-that named its Deezer artist kept him, his picture's address asked at its
-next showing (`readdress`, one `artist/{id}`), and a row that wore a photo
-with no artist named is picked again. A photo is replaced,
-never removed — but Deezer's silhouette, which is none, and a face not
-known to be that MBID's: on a row of namesakes, since 2026-12-20 (B-507),
-any but the picture of the artist the pick's evidence names now (another
-namesake's, one pinned before, one a search with no evidence chose, one an
-earlier match left where the evidence names another page now — the
-re-check marks a face no binding names).
-Both tables are node-local: no sync, seal, carry, share or seed. The links
-come from the dump's `mb_url` on a dump node — its url filter keeps Deezer's
-artist pages beside Bandcamp's since revision 2
-(`mb_dump_load.URL_FILTER_REV`; a dump loaded under revision 1 lists its url
-tables as missing until the next Update or night reads them again from the
-same version's archive) — and from the web service's answer on a node of
-slices (`mbws_artist_urls`, asked through the one queue for an MBID whose
-photo is shown: the artist page's at the person's priority, a tile's at the
-background's, behind the canon's own: nothing shown waits for it). Slices carry Bandcamp's pages alone, as v4 signed them.
+**Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
+What an artist wears in his round place is, in this order: a photo the owner
+set, a picture in the owner's own folders, one from Wikimedia Commons, the
+sleeve of his best-known own album, his initials. The first three are photos:
+`artist_photos` holds every one he may wear, and the view
+`artist_photo_choices` is the one order (the enum `artist_photo_source`, then
+`place`), the refused and the sleeves left out; the tiles, the artist page,
+its credit line and the list of credits read that view. "Not this photo" keeps
+the picture refused in `artist_photo_refusals`, one of his folders by its
+bytes (`covers.id` is their hash), one from Commons by its file, so the next
+one may show; "Back to automatic" takes back the owner's photo and every
+refusal. The bytes are `covers` rows, by the same bounded reader, turned as
+the camera says and with nothing else of its metadata kept.
+
+*From the folders* (`folder_pictures.py`): a file named as an artist (his
+name, an alias of MusicBrainz's or our Latin spelling; `name_key.py`) is his
+where files of his the owner has lie in that folder or below it, a composer's
+by his credits; `artist.*` is the one primary artist's of every file in and
+below its folder, nobody's where there are two; `cover.*`, `folder.*`,
+`front.*` never. Beside the tracks of one real album (its editions and discs
+are one) with no music below, a picture named as the artist is that album's
+sleeve; one whose image is a cover of his
+(the same bytes, or a perceptual hash within 10 bits of 64) is a sleeve
+wherever it lies. The walk hands in names, sizes and times
+(`library_pictures`), never a byte; whose they are is derived again
+(`artist_photo.recheck`) at a scan's end, files removed, each start's connect
+sweep, a canon run's end and a dump load, so an alias that comes later needs
+no walk. The first walk after the update is the one each start queues where
+the folder watch is armed; where no events come a start queues one, once
+(`folder_pictures.walk_due`), and no audio file is opened again for it. A
+picture is read when a page first shows its artist.
+
+*From Commons* (`commons.py`): which picture there is of an MBID, by whom and
+under what licence comes from one published file, Wikidata's whole list with
+Commons' credits (`scripts/commons-list.py`, format `desktop/commons_list.py`,
+pin `backend/commons_list.json`), read into `commons_pictures` at a start
+where the pin is another than `user_settings` `commons.list` says. Nobody is
+asked about an artist. The picture itself the node fetches once, when a page
+shows the artist, from `upload.wikimedia.org` at 960 px, one at a time half a
+second apart under the project's User-Agent; a 429, a 5xx or no answer arms
+the persistent `wikimedia` cooldown, no shorter than its `Retry-After`; a file
+it has not is marked `gone` until the next list. Such a photo hangs on its row
+of the list by a foreign key, so none is here without its credit, and one that
+leaves the list goes with its bytes. The artist page says the credit while it
+is worn, Library › Picture credits lists them all.
+
+On a row of several MBIDs (namesakes) Commons' picture is of the one his OWNED
+tracks' recordings credit, then his completed listens' (`artist_photo.decide`);
+the phantom layer never decides it, and with neither there is none.
+
+*The one worker* (PHOTO-FILL-1, 2026-12-22, `routers/covers._fill_photos`): no
+showing waits. The route answers with what he wears, or 404, and leaves the
+artist to the worker, in memory, each once, at most 200 (`_PHOTO_ASKS_MAX`):
+the artist page's own photo first, then what was shown last. What comes, or
+goes, is said to every page as the Library's word `photos`; an empty one says
+that more may be had than before (the list came). A page asks again for what
+it misses at each connect of its stream. A photo is served `private, no-cache`
+with an ETag: the browser asks each time and is answered 304.
+
+*The sleeve* (`GET /api/covers/own-album/{artist_id}`, `own_albums`): of the
+albums credited to him alone, no compilation and not his loose tracks, the ones
+with a file here before the rest, and of either the one ListenBrainz counts the
+most listens of; the next where that has no art. What the Cover Art Archive
+sends late is said on the stream (`photos`, "sleeve"). It is
+never stored as his photo, and the page draws it as a sleeve, square inside
+the circle.
+
+All of it is node-local: no sync, seal, carry, share or seed; the owner's
+backup holds it. Until 2026-12-22 the photos came from the Deezer public API;
+`db_migrate`'s `photo_free_v1` let go of what that left (its picks, bindings
+and addresses, and the "lastfm-artist:…" images of the source before it that
+nothing wears).
 Query translation: ASCII queries bypass MT entirely.
 
 ---

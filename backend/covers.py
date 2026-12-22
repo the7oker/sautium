@@ -55,9 +55,8 @@ SENTINEL_COVER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
 
 logger = logging.getLogger(__name__)
 
-# An artist's photo is no cover: the node keeps its address alone, never its
-# bytes (artist_photo.py, B-328), and reads a picture here only for its
-# perceptual hash (`perceptual_hash`), Deezer's silhouette's test.
+# An artist's photo is kept here as a cover is (artist_photo.py says whose):
+# the same bounded reader, the same WebP, its own reference.
 
 # What a cover is decoded as — the raster formats covers come in, nothing a
 # Pillow plugin reads beyond them (EPS through Ghostscript, WMF/EMF through
@@ -71,6 +70,9 @@ WEBP_QUALITY = 85
 
 # Filename priority (higher rank = earlier in tuple).
 _NAME_PRIORITY: Tuple[str, ...] = ("cover", "folder", "front", "albumart", "album")
+# A file named one of these is an album's sleeve, never an artist's photo
+# (folder_pictures)
+SLEEVE_NAMES = frozenset(_NAME_PRIORITY)
 
 # Extension priority — prefer lossless masters since we re-encode to WebP anyway.
 _EXT_PRIORITY = {
@@ -218,19 +220,29 @@ def _phash(img: Image.Image) -> Optional[int]:
         return None
 
 
-def perceptual_hash(data: bytes) -> Optional[int]:
-    """The picture's perceptual hash as `covers.perceptual_hash` keeps one,
-    or None where the bytes are no picture open_cover takes. Nothing is
-    kept."""
-    img = open_cover(data)
-    return None if img is None else _phash(img)
+# EXIF's orientation: how the camera says the picture is turned to be seen
+_TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+          5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+          8: Image.Transpose.ROTATE_90}
+
+
+def _turn(img: Image.Image) -> Optional[int]:
+    """The orientation to turn the picture by; None for one that stands as it
+    is, or whose EXIF is damaged and says nothing."""
+    try:
+        turn = img.getexif().get(0x0112)
+    except Exception as e:
+        logger.debug("no orientation read: %s: %s", type(e).__name__, e)
+        return None
+    return turn if turn in _TURNS else None
 
 
 def _encode_and_hash(data: bytes):
     """Decode source bytes → (webp_bytes, w, h, orig_w, orig_h, orig_format, phash).
 
-    phash is computed from the original (resize-invariant anyway).
-    Returns None if the bytes are no cover open_cover takes.
+    phash is computed from the original (resize-invariant anyway). What the
+    file says of itself — the place, the camera — is not kept: the WebP holds
+    the pixels alone. Returns None if the bytes are no cover open_cover takes.
     """
     img = open_cover(data)
     if img is None:
@@ -238,6 +250,14 @@ def _encode_and_hash(data: bytes):
 
     orig_w, orig_h = img.size
     orig_format = (img.format or "").lower()
+    turn = _turn(img)
+    if turn is not None:
+        # once it is small: a second copy of a picture of 89 MP is what a
+        # small board has no memory for
+        img.thumbnail((TARGET_MAX_DIM, TARGET_MAX_DIM), Image.LANCZOS)
+        img = img.transpose(_TURNS[turn])
+        if turn >= 5:
+            orig_w, orig_h = orig_h, orig_w
 
     phash_int = _phash(img)
 
@@ -247,6 +267,7 @@ def _encode_and_hash(data: bytes):
     if max(orig_w, orig_h) > TARGET_MAX_DIM:
         img.thumbnail((TARGET_MAX_DIM, TARGET_MAX_DIM), Image.LANCZOS)
 
+    img.info = {}
     buf = BytesIO()
     img.save(buf, "WEBP", quality=WEBP_QUALITY, method=6)
     webp_bytes = buf.getvalue()
@@ -278,12 +299,12 @@ def ingest_cover(
     webp_bytes, w, h, orig_w, orig_h, orig_format, phash_int = encoded
 
     if phash_int is not None:
-        # Byte-identical dedup does not survive a round trip through a CDN:
-        # Deezer re-encodes on the fly, so the SAME artist photo came back
-        # 194,650 bytes one minute and 196,274 the next — a fresh row every
-        # refetch, orphaning the last (1,560 of them, 153 MB, after a single
-        # pass over the library). The perceptual hash is identical across
-        # that re-encode, which is what makes it the right key here.
+        # Byte-identical dedup does not survive a round trip through a CDN
+        # that re-encodes on the fly: the same picture came back 194,650
+        # bytes one minute and 196,274 the next — a fresh row every refetch,
+        # orphaning the last (1,560 of them, 153 MB, in 2026-06). The
+        # perceptual hash is identical across that re-encode, which is what
+        # makes it the right key here.
         #
         # Scoped to the same source_path on purpose: this dedups REFETCHES of
         # one asset, and never merges two different images that happen to
@@ -340,6 +361,31 @@ def ingest_cover(
         },
     )
     return cover_id
+
+
+# What wears a cover: every column that refers to covers(id)
+# (tests/test_artist_photo_db.py holds this to the schema)
+_WORN_BY = (("media_files", "cover_id"), ("listening_sessions", "cover_id"), ("user_profile", "avatar_cover_id"),
+            ("friends", "avatar_cover_id"), ("library_pictures", "cover_id"), ("artist_photos", "cover_id"))
+UNWORN_SQL = " AND ".join(f"NOT EXISTS (SELECT 1 FROM {t} WHERE {c} = covers.id)" for t, c in _WORN_BY)
+
+
+# The photos kept for an artist who is no more (merged, swept, gone with his
+# files) or whose list no longer names them: nothing else refers to these
+DROP_ORPHAN_PHOTOS_SQL = f"""
+    DELETE FROM covers
+     WHERE (starts_with(source_path, 'commons:') OR starts_with(source_path, 'artist-own:'))
+       AND {UNWORN_SQL}"""
+
+
+def let_go(db: Session, cover_ids) -> int:
+    """These pictures, where nothing wears them any more: an artist's photo
+    replaced, refused or gone from the folder it lay in. Returns how many."""
+    ids = [str(c) for c in cover_ids if str(c) != str(SENTINEL_COVER_ID)]
+    if not ids:
+        return 0
+    return db.execute(text(f"DELETE FROM covers WHERE id = ANY(CAST(:ids AS uuid[])) AND {UNWORN_SQL}"),
+                      {"ids": ids}).rowcount
 
 
 def resolve_cover_for_media_file(db: Session, media_file_id: int) -> Optional[uuid.UUID]:
@@ -451,11 +497,8 @@ def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
 # fetched, whoever asks: no open proxy. A provider plugin whose art lives
 # elsewhere shows no cover until its host is added here.
 #
-# Deezer's catalog art is not among them (B-328, 2026-12-21): Deezer's terms
-# forbid any local copy of its content, and since PREVIEW-OUT-1 (the same
-# day) the core names none of it — the phantoms minted with it before
-# 2026-06-12 wear their release group's CAA front (db_migrate's
-# preview_out_v1). A plugin that hands its art from there shows none.
+# An artist's picture from Wikimedia Commons is no hotlink of anybody's: the
+# node fetches it once for itself (commons.py).
 _caa_prefix, _caa_suffix = CAA_FRONT_URL.split("{rg}")
 ART_SOURCES = {
     # The URL the node mints for a phantom (caa.CAA_FRONT_URL). Cover Art

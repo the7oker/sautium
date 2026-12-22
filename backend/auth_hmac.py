@@ -116,14 +116,15 @@ _EMPTY_DIGEST = hashlib.sha256(b"").hexdigest()
 
 # The bodies a request may carry (serving.BodyBudget): a signer's, its
 # signature verified over the digest it declares, from the large budget — the
-# largest body the Web UI sends is an avatar (routers/profile.py, 10 MiB), and
-# the deadline leaves one that size two minutes on a slow uplink; every other
+# largest body the Web UI sends is an artist's photo (routers/artists.py,
+# 20 MiB: a phone's picture is 3–15), and the deadline leaves one that size two
+# minutes on a slow uplink; every other
 # body from the small one — a credential exchange is a few kilobytes, a policy
 # report 16 KiB, a request of a page from before declared digests a JSON
 # document (such a tab's avatar upload is refused until it reloads). The small
 # budget is any sender's: it can be held, and with it the sign-in doors — which
 # their derivation bound already lets a crowd hold — never the owner's changes.
-SIGNED_BODIES = {"cap": 12 * 1024 * 1024, "budget": 48 * 1024 * 1024, "deadline": 120.0}
+SIGNED_BODIES = {"cap": 20 * 1024 * 1024, "budget": 48 * 1024 * 1024, "deadline": 120.0}
 OPEN_BODIES = {"cap": 64 * 1024, "budget": 1024 * 1024, "deadline": 20.0}
 
 # Signatures taken — each once it verifies, from its headers, and given back

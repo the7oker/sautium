@@ -757,14 +757,14 @@ def test_a_condition_that_ends_at_its_time_wakes_the_channel_then(monkeypatch):
     later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     monkeypatch.setattr(settings_router, "_notice_items", lambda: [
         {"key": "mb_slice.deferred", "until": soon, "seen": False},
-        {"key": "cooldown.deezer", "until": later, "seen": False},
+        {"key": "cooldown.wikimedia", "until": later, "seen": False},
         {"key": "support.request.9", "until": later, "seen": False}])
     settings_router._notices_state()
     assert settings_router._end_timer["at"] == datetime.fromisoformat(later)
     assert not woke.wait(1.5)                       # the retry woke nothing
     soon = (datetime.now(timezone.utc) + timedelta(seconds=0.2)).isoformat()
     monkeypatch.setattr(settings_router, "_notice_items", lambda: [
-        {"key": "cooldown.deezer", "until": soon, "seen": False}])
+        {"key": "cooldown.wikimedia", "until": soon, "seen": False}])
     settings_router._notices_state()
     assert woke.wait(5) and sent == ["NOTIFY sautium_notices"]
     monkeypatch.setattr(settings_router, "_notice_items", lambda: [])

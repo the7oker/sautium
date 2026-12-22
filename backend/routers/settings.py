@@ -121,14 +121,16 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
 #     after a reload).
-#   `photos` — artists wear another photo than a page was shown (routers/covers:
-#     its one worker's picks), {<artist id>: <the picture's name>, or null where
-#     the one worn was withdrawn}, what settled since the connection's last such
-#     word together. A page with an <img> of one of them loads it again
-#     (app-shell.js fillPhoto) — the name in its address, so no answer the
-#     browser kept from before stands for it. Never a miss of an artist who
-#     wore none, and nothing at connect: a page asks for what it lacks as it
-#     connects (PHOTO-FILL-1, 2026-12-22).
+#   `photos` — artists wear another photo than a page was shown (routers/covers'
+#     worker brought one, the owner chose, the library changed),
+#     {<artist id>: <the picture's name>, or null where he wears none now}, what
+#     came since the connection's last such word together. A page with an <img>
+#     of one of them loads it again (app-shell.js fillPhoto) — the name in its
+#     address — or, for "sleeve", what stands in for his photo.
+#     Never a miss of an artist who wore none; an empty {} says that
+#     more may be had than before (Commons' list came), and nothing is said at
+#     connect: a page asks for what it lacks as it connects (PHOTO-FILL-1,
+#     2026-12-22).
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -179,7 +181,11 @@ class _LibraryStream:
         self.loop.call_soon_threadsafe(self._owe_photos, photos)
 
     def _owe_photos(self, photos: Dict[str, Optional[str]]) -> None:
-        self.photos_owed.update(photos)
+        for artist_id, picture in photos.items():
+            if picture == SLEEVE:
+                self.photos_owed.setdefault(artist_id, picture)     # a photo not told of yet is more
+            else:
+                self.photos_owed[artist_id] = picture
         self._owe("photos")
 
     def take(self) -> set:
@@ -310,10 +316,15 @@ def tell_albums(ids: set) -> None:
             continue
 
 
+# In a photo's name's place among `photos`: no photo came, but the sleeve that
+# stands in for one (routers/covers' own-album), which was not here when asked
+SLEEVE = "sleeve"
+
+
 def tell_photos(photos: Dict[str, Optional[str]]) -> None:
     """Artists' photos that are others now (artist id -> the picture's name,
-    artist_photo_picks.picture; None: withdrawn): every page's connection is
-    sent `photos`."""
+    artist_photo.name_of; None: he wears none): every page's connection is sent
+    `photos`. {}: the pages ask again for the ones they miss."""
     with _library_sse_lock:
         streams = list(_library_streams)
     for stream in streams:
@@ -2515,7 +2526,7 @@ def _change_notice(key: str) -> Optional[Dict[str, Any]]:
             "until": None, "data": record}
 # MusicBrainz's web service is asked to confirm what other nodes' slices
 # propose (mb_answers): its pause is the network's line. Last.fm's and
-# Deezer's are the background enrichment's state.
+# Wikimedia's are the background enrichment's state.
 _COOLDOWN_DOMAIN = {"musicbrainz": "network"}
 
 

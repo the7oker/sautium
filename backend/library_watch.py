@@ -46,8 +46,12 @@ _WATCHED_SUFFIXES = None     # the scanner's audio extensions and ".cue", read a
 
 
 def _watched(name: str) -> bool:
+    """A file a scan reads: music, a cue sheet, a picture that may be an
+    artist's photo."""
+    from folder_pictures import candidate
     from scanner import hidden_name
-    return os.path.splitext(name)[1].lower() in _WATCHED_SUFFIXES and not hidden_name(name)
+    return ((os.path.splitext(name)[1].lower() in _WATCHED_SUFFIXES or candidate(name))
+            and not hidden_name(name))
 
 
 # ── The mount's kind ─────────────────────────────────────────────────────
@@ -507,11 +511,13 @@ def _start_folder(path: str) -> None:
             logger.info(f"Library watch: not armed on {path} — its mount is {why}, which "
                         "delivers no events for other programs' writes; 'Scan for new' finds new music")
             # Files read under an older reader (scanner.TAGS_READ_REV) are read
-            # again by any scan that meets them; with no events nothing queues
-            # one, so the start (and the folder's return) queues the folder
-            # until a whole walk has read the library under this reader — a
-            # file that walk could not read or did not meet is read when a
-            # scan meets it.
+            # again by any scan that meets them, and the pictures of the
+            # library's folders (folder_pictures) are met by one too; with no
+            # events nothing queues one, so the start (and the folder's
+            # return) queues the folder until a whole walk has read the
+            # library under this reader and handed in its pictures — a file
+            # that walk could not read or did not meet is read when a scan
+            # meets it. A file read before is not opened again.
             from scanner import reread_due
             if reread_due():
                 _request({path: True}, explicit=True)

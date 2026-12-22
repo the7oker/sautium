@@ -57,8 +57,10 @@ def test_the_mount_says_whether_events_come():
 
 def test_a_bind_of_docker_desktop_is_not_watched(library, monkeypatch, cur):
     """Nothing is watched there, and nothing is queued — but the library's
-    re-read under a newer reader (scanner.TAGS_READ_REV), until a whole walk
-    has done it, which no event would ever start (CANON-CLASSICAL)."""
+    re-read under a newer reader (scanner.TAGS_READ_REV) and the first look
+    at its pictures (folder_pictures), until a whole walk has done them, which
+    no event would ever start (CANON-CLASSICAL, PHOTO-FREE-2)."""
+    import folder_pictures
     asked = []
     monkeypatch.setattr(library_watch, "mount_kind", lambda root: "9p")
     library_watch.start(lambda scopes, **kw: asked.append(scopes))
@@ -69,6 +71,12 @@ def test_a_bind_of_docker_desktop_is_not_watched(library, monkeypatch, cur):
         library_watch.stop()
     cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)",
                 (scanner.TAGS_READ_KEY, str(scanner.TAGS_READ_REV)))
+    asked.clear()
+    library_watch.start(lambda scopes, **kw: asked.append(scopes))
+    library_watch.stop()
+    assert asked == [{_folder(): True}]              # its pictures are owed still: once, at the update
+    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)",
+                (folder_pictures.SEEN_KEY, str(folder_pictures.SEEN_REV)))
     asked.clear()
     library_watch.start(lambda scopes, **kw: asked.append(scopes))
     try:

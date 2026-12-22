@@ -1,7 +1,7 @@
 """Persistent, cross-source cooldown for external APIs.
 
 When a source refuses us — Last.fm's rate limit (error 29) or dead key,
-Deezer's HTTP 429 or quota, MusicBrainz's 503 storm — or cannot be reached
+Wikimedia's HTTP 429, MusicBrainz's 503 storm — or cannot be reached
 at all, we stop asking it until a deadline, and we PERSIST the deadline so a
 backend restart doesn't resume hammering an API that is still banning us.
 Replaces the old in-memory-only 120s photo cooldown.
@@ -23,7 +23,7 @@ Design:
     survives restarts. Single-process backend → a module dict is a
     sufficient cache (same assumption as the rest of the app).
 
-Sources are free-form: 'lastfm', 'deezer', 'musicbrainz', 'lrclib', and a
+Sources are free-form: 'lastfm', 'wikimedia', 'musicbrainz', 'lrclib', and a
 streaming provider's own (its manifest's cooldown_source).
 """
 
@@ -112,8 +112,10 @@ def status(source: str) -> Optional[CooldownState]:
     )
 
 
-def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
-    """Record a hit and return the cooldown's deadline.
+def arm(source: str, reason: str = "", escalate: bool = True, at_least: int = 0) -> datetime:
+    """Record a hit and return the cooldown's deadline. `at_least`: the
+    seconds the source itself asked for (its Retry-After), waited out where
+    they are more than the window here, a day of them at most.
 
     A refusal (`escalate`) backs off exponentially in consecutive strikes:
     30m, 1h, 2h, … capped at 24h. The strike count persists in the row;
@@ -137,7 +139,7 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
                 {"s": source},
             )
             strikes = (prev["strikes"] + 1) if prev else 1
-            dur = min(_BASE_SEC * (2 ** (strikes - 1)), _CAP_SEC)
+            dur = max(min(_BASE_SEC * (2 ** (strikes - 1)), _CAP_SEC), min(at_least, _CAP_SEC))
             deadline = _now() + timedelta(seconds=dur)
             db_execute(
                 """
@@ -157,6 +159,7 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
                 source, _fmt_dur(dur), strikes, deadline.strftime("%Y-%m-%d %H:%M"), reason,
             )
         else:
+            dur = max(_BASE_SEC, min(at_least, _CAP_SEC))
             row = db_execute(
                 """
                 WITH armed AS (
@@ -172,7 +175,7 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
                 SELECT cooldown_until, FALSE, FALSE FROM external_api_cooldown
                  WHERE source = %(s)s AND NOT EXISTS (SELECT 1 FROM armed)
                 """,
-                {"s": source, "until": _now() + timedelta(seconds=_BASE_SEC),
+                {"s": source, "until": _now() + timedelta(seconds=dur),
                  "r": (reason or "")[:300]},
             )
             deadline = row["cooldown_until"]
@@ -181,7 +184,7 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
                 return deadline
             (logger.warning if row["onset"] else logger.info)(
                 "%s unreachable — cooling down %s, until %s UTC: %s",
-                source, _fmt_dur(_BASE_SEC), deadline.strftime("%Y-%m-%d %H:%M"), reason,
+                source, _fmt_dur(dur), deadline.strftime("%Y-%m-%d %H:%M"), reason,
             )
         _cache[source] = deadline
         # A cooldown is a user-visible condition (bios, photos, similars stop
