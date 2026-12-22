@@ -62,7 +62,8 @@ _NUMERALS = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8
 _NUMBERED_RE = re.compile(r"\b(parts?|pts?|section|movement|mvt|vol|volume)\b\.?\s*([ivx])\b")
 _PT_RE = re.compile(r"\bpts?\.?\s*(?=\d|[ivx]+\b)")
 # A bracket inside a word is the word's own: "Wind(terlude)"
-_BRACKETS_RE = re.compile(r"(?<!\S)[(\[{【]([^()\[\]{}【】]*)[)\]}】]")
+_BRACKETS_RE = re.compile(r"(?<!\S)(?:\((?:[^()]|\([^()]*\))*\)|\[[^\[\]]*\]|\{[^{}]*\}|【[^【】]*】)")
+_SMALL_WORDS = frozenset(("a", "and", "at", "by", "from", "in", "of", "on", "the", "with"))
 # Scripts written without spaces have no word to align on
 _UNSPACED_RE = re.compile("[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]")
 
@@ -76,7 +77,7 @@ _VIDEO_WORDS_RE = re.compile(
 # albums, at nearly the albums' lengths. Read against what the query itself
 # says (a live album's track is "live" on both sides).
 _OTHER_TAKE_RE = re.compile(
-    r"\b(live|concert|sessions?|bbc|kexp|from the basement|tiny desk|performing|performs|rehearsal|unplugged|acoustic|"
+    r"\b(live|concert|sessions?|bbc|kexp|from the basement|tiny desk|perform(?:ing|s|ed)|rehearsal|unplugged|acoustic|"
     r"covers?|karaoke|tribute|remake|remix(?:es|ed)?|(?<!original )mix|dub|re-?edit(?:ed)?|rework|instrumentals?|acapella|a cappella|solo|"
     r"demos?|backing tracks?|reaction|tutorial|lesson|transcription|tabs?|"
     r"slowed|sped|reverb|nightcore|\d{3} ?hz)\b")
@@ -84,6 +85,9 @@ _OTHER_TAKE_RE = re.compile(
 _ONE_NIGHT_RE = re.compile(
     r"\b(19|20)\d\d-\d\d-\d\d\b|\b\d{1,2}[./ ]\d{1,2}[./ ](19|20)?\d\d\b|"
     r"\b\d{1,2} [^\W\d]{3,10} (19|20)\d\d\b|\b[^\W\d]{3,10}\.? \d{1,2}(st|nd|rd|th)?, (19|20)\d\d\b|\s@\s")
+
+# Of these, what names an evening: an album may be one
+_EVENING = frozenset(("live", "concert", "unplugged", "acoustic", "session", "sessions", "a day"))
 
 # How alike two spellings of one title are ("Lacker Boo" / "Laker Boo",
 # "Cler Achel" / "Cher Achel"). Their numbers must agree whatever the rest
@@ -148,14 +152,21 @@ def _unexplained(query: TrackQuery, title: str) -> bool:
     "(Scotch Mist)", "(St. Goarshausen 1989)", "(by EarpJohn)". Read as
     version_claims_same reads a catalog's suffix, by its safe words: the
     direction that fails closed. A bracket in another script is the title
-    said again."""
+    said again; one naming the take the album itself is must name no other
+    evening of it: "(Live at Reading '92)" is not MTV Unplugged's."""
     text = _folded(title)
+    text += ")" * (text.count("(") - text.count(")"))       # cut at YouTube's cap
     known = _words(_said(query.title, query.album, query.artist, *query.artist_alts, *query.performers))
-    head = _words(query.title)[:1]
+    head, album = _words(query.title)[:1], set(_words(_OTHER_TAKE_RE.sub(" ", _folded(query.album)))) - _SMALL_WORDS
     for m in _BRACKETS_RE.finditer(text):
-        claim = _VIDEO_WORDS_RE.sub(" ", m.group(1))
+        if not set(head) & set(_words(text[:m.start()])):
+            continue
+        claim = _VIDEO_WORDS_RE.sub(" ", m.group(0)[1:-1])
+        if _takes(claim):                                   # none but the album's own: _another_take
+            if album & set(_words(claim)):
+                continue
+            claim, known = _OTHER_TAKE_RE.sub(" ", claim), []
         if (re.search("[a-z]", "".join(w for w in _words(claim) if w not in known))
-                and set(head) & set(_words(text[:m.start()]))
                 and not version_claims_same(claim, " ".join(known))):
             return True
     return False
@@ -168,7 +179,7 @@ def _listed_words(query: TrackQuery, title: str) -> list:
     text = _VIDEO_WORDS_RE.sub(
         lambda m: m.group(0) if ours.intersection(_words(m.group(0))) else " ", _folded(title))
     text = _BRACKETS_RE.sub(
-        lambda m: " " if version_claims_same(m.group(1), query.title) else m.group(0), text)
+        lambda m: " " if version_claims_same(m.group(0)[1:-1], query.title) else m.group(0), text)
     return _words(re.split(r"\b(?:feat|ft|featuring)\b", text)[0])
 
 
@@ -332,8 +343,8 @@ class YouTubeProvider(StreamProvider):
                 if aid and aid not in albums:
                     rows = [j for j, q in enumerate(queries) if q.album_id == aid]
                     pool = {v: {**c, "neighbour": True} for j in rows for v, c in found.get(j, {}).items()}
-                    takes = self._album_takes([queries[j] for j in rows], list(pool.values()))
-                    said = {j: replace(queries[j], album=" ".join([queries[j].album, *takes])) for j in rows}
+                    name = self._borne_out([queries[j] for j in rows], list(pool.values()))
+                    said = {j: replace(queries[j], album=name) for j in rows}
                     albums[aid] = pool, said, self._album_consensus(list(said.values()), list(pool.values()))
                 pool, said, trusted = albums.get(aid) or ({}, {i: queries[i]}, {})
                 results[i] = self._try_pick(said[i], list({**pool, **found.get(i, {})}.values()), trusted)
@@ -382,22 +393,30 @@ class YouTubeProvider(StreamProvider):
                                 thread_name_prefix="yt-search") as ex:
             return list(ex.map(one, searches))
 
-    def _album_takes(self, queries: list, cands: list) -> list:
-        """The words for another take that ARE this album's: a concert whose
-        catalog title does not say so ("Sunday at the Village Vanguard") says
-        "live" on every upload of the artist's own. Read off the album whole —
-        half its rows answered under the word at their length to the second,
-        which no studio album's concert versions are."""
-        rows: dict = {}
-        for q in queries:
-            key, gates, known = _key(q.title), self._gates(q), _takes(_said(q.title, q.album, q.artist))
+    def _borne_out(self, queries: list, cands: list) -> str:
+        """The album's name with the words for another take that its own
+        uploads bear out. A concert whose catalog title does not say so ("At
+        Folsom Prison") says "live" on them; a studio album whose title has
+        the word ("Live Through This") does not. Read off the album whole:
+        which more of its rows are listed under on the artist's channels, the
+        word or nothing — a studio album's concerts stand beside the album
+        itself."""
+        plain, rows, name = set(), {}, queries[0].album
+        for n, q in enumerate(queries):
+            key, gates, titled = _key(q.title), self._gates(q), _takes(_said(q.title, q.artist))
             for c in cands:
-                off = length_offset(q, c["duration"])
-                if (key and off is not None and off <= 0.15 and _run(_words(c["title"]), key)
+                if (key and c["duration"] and fits_length(q, c["duration"]) and _run(_words(c["title"]), key)
                         and any(g in _key(c["channel"]) for g in gates)):
-                    for take in _takes(_folded(c["title"])) - known:
-                        rows.setdefault(take, set()).add(q.track_id or q.title)
-        return sorted(t for t, r in rows.items() if len(r) >= max(self.ALBUM_CONSENSUS, len(queries) / 2))
+                    said = _takes(_folded(c["title"])) - titled
+                    for take in said:
+                        rows.setdefault(take, set()).add(n)
+                    if not said:
+                        plain.add(n)
+        for take in _takes(_folded(name)) & _EVENING:
+            if len(plain) > len(rows.get(take, ())):
+                name = re.sub(rf"\b{take}\b", " ", name, flags=re.I)
+        return " ".join([name, *sorted(t for t, r in rows.items()
+                                       if len(r) > len(plain) and len(r) >= len(queries) / 2)])
 
     def _album_consensus(self, queries: list, cands: list) -> dict:
         """The channels that carry one album (its rows, and every candidate
@@ -533,7 +552,7 @@ class YouTubeProvider(StreamProvider):
         def named(pool: list) -> list:
             return [c for c in pool if any(g in _key(c["channel"]) for g in gates)] if gates else pool
 
-        def standing(pool: list) -> list:
+        def of_the_two(pool: list) -> list:
             # The channel's name says whose uploads these are, never which: an
             # artist's own channel holds his concerts and every other album at
             # the same few lengths. The listing itself must stand for the track.
@@ -559,6 +578,14 @@ class YouTubeProvider(StreamProvider):
             # them will do.
             return [c for c in pool if norm_key(c["channel"]) in trusted
                     and self._stands_for(query, c, own=False)]
+
+        def standing(pool: list) -> list:
+            if not _takes(_folded(query.album)) & _EVENING:
+                return of_the_two(pool)
+            # An album that is an evening: a listing that says so before one
+            # that does not, which is the studio's unless the length is ours
+            return (of_the_two([c for c in pool if _takes(_folded(c["title"])) & _EVENING])
+                    or [c for c in of_the_two(pool) if (length_offset(query, c["duration"]) or 0.0) <= 0.3])
 
         fit = standing(cands)
         if not fit and query.artist_alts and not query.performers:
