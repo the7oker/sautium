@@ -328,8 +328,41 @@ victim, 2 GiB, its files the node's own, opened by no route, token or way
 in of the queue — analysis's input and nothing else, fingerprinted where it
 lies — and gone at its job's end.
 
+### Which listing stands for a track
+
+**A listing must stand for the track it is picked for** (since 2026-12-22,
+SEED-COVER-1; `backend/streaming/youtube.py`). Before, a channel carrying the
+artist's name passed any upload near the track's length: of the seed's 571
+tracks 498 resolved, 31 of them to a concert, an instrumental or another song.
+Now the title is read too, word by word:
+
+- It names the work: "Movement 1" is not in "Movement 10"; "Pt. II" is "part
+  2"; a near spelling passes when its numbers agree. A title with no word in it
+  ("#3") or in another script says nothing against ours, so the length alone
+  speaks, close and from that track's own search.
+- It names no other take the query does not name itself: "live", a session, a
+  remix, an instrumental, a day, or a bracket nothing explains, read by its
+  safe words as a catalog's version suffix is.
+- An album that is a concert is known by its own uploads, whatever its title
+  says: "At Folsom Prison" is listed "(Live at …)", *Live Through This* is not.
+
+**An album is resolved as one.** Every search made for it answers all its
+rows. A row without a source, for whatever reason, is asked of the album's
+evidence: a channel holding two of the tracklist's titles at their lengths, a
+label's or an archive's. (Before, an artist-named channel with nothing but
+other pieces kept that evidence from being asked, and *Promises* had one of
+its nine movements.) A row still without one is searched once more with the
+album's name. The searches cost what they did: 588 against 579 for those 571
+tracks, twenty listings to a search, which is one page as ten were.
+
+Measured on recordings of YouTube's answers: the seed 498 → 548 resolved of
+571; outside it, twelve albums no rule was fitted to, 109 → 123 of 125, and
+sixteen the rule for concerts was corrected on, 160 → 184 of 195.
+`tests/test_youtube_match.py` replays nine of the albums.
+
 ### Key modules
 
+- `backend/streaming/youtube.py` — The demo channel's provider: the resolve (above) and the download, by yt-dlp's own build (`ytdlp_release.py`)
 - `backend/streaming/demo.py` — The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer
 
 ## UI

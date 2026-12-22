@@ -80,7 +80,7 @@ _OTHER_TAKE_RE = re.compile(
     r"\b(live|concert|sessions?|bbc|kexp|from the basement|tiny desk|perform(?:ing|s|ed)|rehearsal|unplugged|acoustic|"
     r"covers?|karaoke|tribute|remake|remix(?:es|ed)?|(?<!original )mix|dub|re-?edit(?:ed)?|rework|instrumentals?|acapella|a cappella|solo|"
     r"demos?|backing tracks?|reaction|tutorial|lesson|transcription|tabs?|"
-    r"slowed|sped|reverb|nightcore|\d{3} ?hz)\b")
+    r"slowed|sped|reverb|nightcore|tuning|\d{3} ?hz)\b")
 # ... as a day does, or a place: "Battery (Uncasville, CT - November 19, 2026)"
 _ONE_NIGHT_RE = re.compile(
     r"\b(19|20)\d\d-\d\d-\d\d\b|\b\d{1,2}[./ ]\d{1,2}[./ ](19|20)?\d\d\b|"
@@ -305,8 +305,7 @@ class YouTubeProvider(StreamProvider):
         single track carries no album to corroborate an unattested upload
         against, so the consensus tier is out of reach here — resolve_batch is
         where a tracklist earns it."""
-        return self._pick(query, self._flat_search(
-            self._search(query)), {})
+        return self._pick(query, self._flat_search(self._search(query)), {})
 
     def resolve_batch(self, queries: list, wanted: list) -> list:
         """Resolve the `wanted` indices of `queries`; the rest of the list is
