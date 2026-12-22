@@ -4755,7 +4755,9 @@ merged between devices.
   music meanwhile, and stopped it; a reload of an old tab did too. A person's
   pick alone claims it now (a tap on This device, a Play where no tab held it;
   `claims`, said with the channel's first try and no other); a tab that returns
-  to an output another holds is released.
+  to an output another holds is released. It says its element's volume as well:
+  a node just restarted said 100 whatever the tab played at, and one step down
+  from there was a jump up; a page loaded again is told the node's.
 - **The listen under a DLNA wait (2026-12-22, B-557).** A tap on a slot whose
   stream is on its way closed the old track's listen at the tap, though the
   renderer played it on until the stream landed. The status names it meanwhile

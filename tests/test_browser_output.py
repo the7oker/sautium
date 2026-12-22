@@ -50,10 +50,10 @@ class Tab:
     def put_nowait(self, directive):
         self.told.append(directive)
 
-    def attach(self, claims=True, **holds):
+    def attach(self, claims=True, volume=None, **holds):
         """Its channel opens, and says what the tab holds; `claims`: a person
         picked the tab, else it only comes back."""
-        self.output.b.attach_tab(self.name, self, _Loop, claims=claims,
+        self.output.b.attach_tab(self.name, self, _Loop, claims=claims, volume=volume,
                                  **({"holds": self._state(**holds)} if holds else {}))
         return self
 
@@ -292,8 +292,8 @@ def test_the_channels_address_says_what_the_tab_holds(output, monkeypatch):
     class Backend:
         id = "browser"
 
-        def attach_tab(self, tab, channel, loop, holds=None, *, claims):
-            seen.append((tab, claims, holds))
+        def attach_tab(self, tab, channel, loop, holds=None, *, claims, volume):
+            seen.append((tab, claims, volume, holds))
             channel.put_nowait({"cmd": "released"})      # ends the stream
 
         def detach_tab(self, tab, channel):
@@ -307,8 +307,10 @@ def test_the_channels_address_says_what_the_tab_holds(output, monkeypatch):
     assert client.get(path, params={"tab": "t"}).status_code == 200
     assert client.get(path, params={"tab": "t", "event": "paused", "media": "f2", "position": "42.5",
                                     "duration": "200", "queue_index": "2", "epoch": "7", "seq": "3",
-                                    "said": "pause", "waits": "11", "claims": "1"}).status_code == 200
-    assert seen == [("t", False, None), ("t", True, {"event": "paused", "media": "f2", "position": 42.5, "duration": 200.0,
+                                    "said": "pause", "waits": "11", "claims": "1",
+                                    "volume": "30"}).status_code == 200
+    assert seen == [("t", False, None, None),
+                    ("t", True, 30.0, {"event": "paused", "media": "f2", "position": 42.5, "duration": 200.0,
                                         "queue_index": 2, "epoch": 7, "seq": 3, "said": "pause", "waits": 11})]
 
 
@@ -1143,6 +1145,35 @@ def test_a_tab_that_comes_back_to_an_output_nobody_holds_has_it(output):
     assert tab.words() == [] and output.said() == ("playing", 2, 42.0)
     tab.attach(claims=False, event="timeupdate", **{**holds, "at": 43.0})      # and its own reconnect
     assert tab.words() == [] and output.said() == ("playing", 2, 43.0)
+
+
+# -- the volume after a restart (B-557) ----------------------------------------
+
+def test_a_restarted_node_takes_the_tabs_volume(output):
+    """It said 100 whatever the tab played at, and a step down from there was
+    a jump up."""
+    tab, holds = _restarted(output)
+    tab.attach(volume=30, event="timeupdate", **holds)
+    assert output.mgr.latest_status["volume"] == 30 and tab.words() == []
+    assert output.b.volume_down() and tab.take() == [("volume",)]
+    assert output.mgr.latest_status["volume"] == 25
+
+
+def test_a_volume_said_while_no_tab_was_here_stands_over_the_tabs(output):
+    tab, holds = _restarted(output)
+    assert output.b.set_volume(60)
+    tab.attach(volume=30, event="timeupdate", **holds)
+    assert tab.words() == [("volume",)] and output.mgr.latest_status["volume"] == 60
+
+
+def test_a_page_loaded_again_plays_at_the_volume_set(output):
+    tab = _playing(output)
+    assert output.b.set_volume(30)
+    tab.drop()
+    page = Tab(output)
+    page.attach(volume=100)
+    assert (page.told[0]["cmd"], page.told[0]["level"]) == ("volume", 30)
+    assert output.mgr.latest_status["volume"] == 30
 
 
 # -- the request held at such an address --------------------------------------

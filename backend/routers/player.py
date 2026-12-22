@@ -1636,6 +1636,7 @@ class BrowserChannelQuery(BrowserEventRequest):
     event: Optional[str] = None
     waits: Optional[int] = None
     claims: bool = False
+    volume: Optional[float] = Field(default=None, ge=0, le=100)      # what its element plays at
 
 
 @router.get("/browser/channel")
@@ -1648,8 +1649,9 @@ async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     channel: asyncio.Queue = asyncio.Queue()
     tab = query.tab
     backend.attach_tab(tab, channel, loop,
-                       holds=query.model_dump(exclude={"tab", "claims"}) if query.event is not None else None,
-                       claims=query.claims)
+                       holds=(query.model_dump(exclude={"tab", "claims", "volume"})
+                              if query.event is not None else None),
+                       claims=query.claims, volume=query.volume)
 
     async def event_generator():
         try:

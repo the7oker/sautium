@@ -81,7 +81,7 @@ const arrives = url => { const go = held.get(url); held.delete(url); go(true); }
 const fails = url => { const go = held.get(url); held.delete(url); go(false); };
 class Audio extends EventTarget {
   constructor() { super(); this._src = ''; this.paused = true; this.ended = false; this.error = null;
-                  this.duration = NaN; this.currentTime = 0; this.readyState = 0; }
+                  this.duration = NaN; this.currentTime = 0; this.readyState = 0; this.volume = 1; }
   get src() { return this._src; }
   set src(v) {                         // the load algorithm: silent, `paused` set, a pending play() aborted
     this._src = String(v); this.paused = true; this.ended = false; this.error = null;
@@ -428,10 +428,13 @@ const scenarios = {
   // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
   async claims() {
     const said = t => since(t, '/api/player/browser/channel').map(r => new URLSearchParams(r.query).get('claims'));
+    out.volume = [new URLSearchParams(since(0, '/api/player/browser/channel')[0].query).get('volume')];
+    tell({ cmd: 'volume', level: 30 }); await sleep(10);
     out.reload = said(0);                       // attached at a status, by the claim the session keeps
     let t = now();
     crash(); await sleep(20); node.up = true; await sleep(1100);
     out.back = said(t);
+    out.volume.push(new URLSearchParams(since(t, '/api/player/browser/channel').pop().query).get('volume'));
     t = now();
     g.browserRenderer.attach({ claims: true }); await sleep(20);
     out.picked = [...said(t), audio.paused]; out.channels = [...live].filter(c => c.kind === 'channel').length;
@@ -483,7 +486,7 @@ def _run(scenario: str) -> dict:
 def _says(query: str) -> dict:
     said = {k: v[0] for k, v in parse_qs(urlparse(query).query).items()}
     assert int(said.pop("seq")) > 10 ** 12         # from the clock: a page loaded again counts on
-    said.pop("tab")
+    said.pop("tab"), said.pop("volume")
     return said
 
 
@@ -670,6 +673,7 @@ def test_only_a_persons_pick_claims_the_output():
     assert out["picked"] == ["1", False] and out["channels"] == 1
     assert out["released"] == [False, None, ""]
     assert out["play"] == ["1", None]
+    assert out["volume"] == ["100", "30"]           # what its element plays at, at each opening
 
 
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():

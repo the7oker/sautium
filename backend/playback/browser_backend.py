@@ -101,6 +101,9 @@ class BrowserBackend(PlayerBackend):
         self._position = 0.0
         self._length = 0.0
         self._volume = 100.0
+        # That level is a word of this process's, or a tab's: a node just
+        # restarted has none, and takes the tab's (attach_tab)
+        self._volume_known = False
         # Bumped on every server-initiated track start; events stamped with
         # an older epoch are stale (they raced a newer load directive) and
         # must not resync the index or position. 0 means THIS process has
@@ -227,7 +230,7 @@ class BrowserBackend(PlayerBackend):
 
     def attach_tab(self, tab: str, channel: asyncio.Queue,
                    loop: asyncio.AbstractEventLoop, holds: Optional[dict] = None, *,
-                   claims: bool = False) -> None:
+                   claims: bool = False, volume: Optional[float] = None) -> None:
         """A tab opened the command channel. Takeover rule: the tab a person
         picked last holds the output (`claims`: this channel is that pick — a
         tap on This device, a Play where no tab held it), and the previous one
@@ -245,7 +248,11 @@ class BrowserBackend(PlayerBackend):
         while no tab was here; one whose wait for a stream broke off
         (`failed`) is given its start again. Any other tab is primed with the
         node's slot, paused, or goes on with the start the tab before it
-        waited in."""
+        waited in.
+
+        `volume`: what the tab's element plays at. A node with no word of its
+        own takes it; else the tab is told the node's — a page loaded again
+        plays at full volume until it is."""
         with self._lock:
             if self._channel is not None and self._tab != tab:
                 if not claims:
@@ -263,6 +270,12 @@ class BrowserBackend(PlayerBackend):
         words = [d["cmd"] for d in owed]
         logger.info("browser renderer attached: tab %s (holds: %s, pending play: %s, said meanwhile: %s)",
                     tab[:8], holds and holds["event"], self._pending_play_index, words)
+        if volume is not None and "volume" not in words:
+            if not self._volume_known:
+                self._volume, self._volume_known = volume, True
+                self._emit_now()
+            elif round(volume) != round(self._volume):
+                self._push({"cmd": "volume", "level": self._volume})
         parked, position = self._pending_play_index, self._position
         if "play" in words and holds is not None:
             # The start parked is a bare Play: the tab goes on from its own
@@ -998,7 +1011,7 @@ class BrowserBackend(PlayerBackend):
         return True
 
     def set_volume(self, level: float) -> bool:
-        self._volume = max(0.0, min(100.0, float(level)))
+        self._volume, self._volume_known = max(0.0, min(100.0, float(level))), True
         self._say({"cmd": "volume", "level": self._volume})
         self._emit_now()
         return True

@@ -662,7 +662,7 @@
       const said = this.standing()
         ? { event: this._stands(), said: this.halted ? 'pause' : null, waits: this.waits || null,
             ...this._where() } : {};
-      const q = new URLSearchParams({ tab: this.tab });
+      const q = new URLSearchParams({ tab: this.tab, volume: Math.round(this.audio.volume * 100) });
       if (this.claims) q.set('claims', '1');
       this.claims = false;
       for (const [k, v] of Object.entries(said)) if (v !== null && v !== undefined) q.set(k, v);
