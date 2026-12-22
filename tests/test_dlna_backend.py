@@ -2415,6 +2415,85 @@ def test_a_play_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path, proxy, rend
     wait_for(lambda: n.last.queue_index == 2 and r.state == "PLAYING", what="slot 2 instead")
 
 
+def _listens(monkeypatch, n) -> list:
+    """The listens the manager makes of this node's statuses, as they end."""
+    from playback import tracker
+    ended = []
+    monkeypatch.setattr(tracker, "_save_play_session",
+                        lambda s: ended.append((s.track_id, round(s.max_position))))
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda *a, **k: True)
+    monkeypatch.setattr(tracker, "_first_play_said", True)
+    monkeypatch.setattr(tracker, "_play_session", None)
+    monkeypatch.setattr(tracker, "_last_heard", None)
+    for st in n.statuses:
+        out = st.sounding
+        item = out.item if out else n.queue.item_at(st.queue_index)
+        now = out or st
+        tracker.track_play_event(now.state, now.position, now.length, item)
+    assert tracker.written(10)
+    return ended
+
+
+def _tapped_away(tmp_path, renderers, nodes):
+    """Slot 1 plays at 10 s and the person taps slot 2, whose stream is on its
+    way; the renderer plays slot 1 on."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    first, waiting = track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q.replace([first, waiting])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 10, what="slot 1 at 10 s")
+    assert n.backend.select(2)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 2, what="waiting on slot 2")
+    assert n.last.sounding and n.last.sounding.item is first and n.last.sounding.state == "playing"
+    return r, n, first, waiting
+
+
+def test_a_listen_goes_on_under_a_tap_that_waits_for_its_stream(tmp_path, proxy, renderers, nodes, quality,
+                                                               monkeypatch):
+    """The renderer played on, and its listen was closed at the tap: a track
+    heard to its half in all was no scrobble (B-557)."""
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    r.stage.reads(14)
+    waiting.play = streamed(proxy, 2, cover_url="").source
+    n.backend.slot_ready(2, waiting)
+    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
+             what="slot 2, its stream landed")
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 23 <= second <= 26
+
+
+@pytest.mark.parametrize("word", ["pause", "stop", "ends", "paused there", "removed"])
+def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy, renderers, nodes, quality,
+                                                                monkeypatch, word):
+    r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
+    if word == "ends":
+        plays_until(r, lambda: r.state == "STOPPED", seconds=40, what="slot 1's end")
+        wait_for(lambda: n.last.sounding is None, what="its end heard")
+        assert (n.last.state, n.last.queue_index) == ("loading", 2)
+        assert _listens(monkeypatch, n) == [(first.track_id, 40)]
+        return
+    r.stage.reads(5)
+    if word == "paused there":
+        r.taken_by_another("paused")
+        wait_for(lambda: n.last.sounding and n.last.sounding.state == "paused", what="the pause heard")
+        r.stage.reads(10)
+        assert n.backend.stop()
+    elif word == "removed":
+        n.queue.remove(2)
+        n.backend.queue_changed("remove")
+    else:
+        assert getattr(n.backend, word)()
+    wait_for(lambda: n.last.state in ("paused", "stopped"), what="the wait over")
+    assert n.last.sounding is None
+    if n.last.state == "paused":
+        assert n.backend.stop()
+    ((track_id, second),) = _listens(monkeypatch, n)
+    assert track_id == first.track_id and 14 <= second <= 17
+
+
 def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(tmp_path, proxy, renderers,
                                                                               nodes, quality):
     """The natural end of a track into such a slot is the same wait: the slot,

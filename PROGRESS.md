@@ -4756,6 +4756,12 @@ merged between devices.
   pick alone claims it now (a tap on This device, a Play where no tab held it;
   `claims`, said with the channel's first try and no other); a tab that returns
   to an output another holds is released.
+- **The listen under a DLNA wait (2026-12-22, B-557).** A tap on a slot whose
+  stream is on its way closed the old track's listen at the tap, though the
+  renderer played it on until the stream landed. The status names it meanwhile
+  (`sounding`, as the browser's), by the clock and the renderer's own word — its
+  pause, its end, the RelTime read as the stream lands — and the listen ends
+  where the track was heard to.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called
