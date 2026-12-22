@@ -282,11 +282,12 @@ MB's own punctuation (`match.registered_whole`, `match.part_mbids`; since
 Sinéad O'Connor" was read whole for MB's "O’Connor", "E-Mantra & XOA" for its
 U+2010 hyphen). The spelling decides first, so a part one artist bears never
 turns ambiguous for another's accent; and parts known but for an accent do not
-cut a name MB holds as an alias of an artist whose own name is a compound too
-("Lil' Jon & The East Side Boyz", `match.respelt_whole`). Then ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
-unaccent fold), by alias where the name is no compound and by its own
-spelling (never its joining word respelt: MB keeps a collaboration's "X and
-Y" as an alias redirected onto a member), an inverted "Last, First" by sort
+cut a name MB holds as an alias of an artist who is none of them ("Lil' Jon &
+The East Side Boyz", `match.respelt_whole`). Then ONE MB artist, written as
+its name — by name (&↔and↔+, MB's punctuation, the unaccent fold), by alias
+where the name is no compound and by its own spelling (never its joining word
+respelt: MB keeps a collaboration's "X and Y" as an alias redirected onto a
+member), an inverted "Last, First" by sort
 name. The spellings are one copy, `mb_slice_queries.name_spellings`, which
 the slice server probes too. Several candidates: the one whose
 discography holds the copy's album, else whose recording of the file's
@@ -395,7 +396,8 @@ split again every pass); the AI canon writes a verdict and
 settles. `occurrence.settle_copies` is the one replay: the scanner's import
 and re-read, the end of a canon pass (after an own cascade binding of an
 older matcher the pass did not state again is dropped), a slice import
-that names a file's artist (it wakes that artist's pass), an AI verdict,
+that names a file's artist, accents and punctuation aside (it wakes that
+artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
 its names in a case other than lowercase, or whose `+` spelling MB registers

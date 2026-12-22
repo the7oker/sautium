@@ -80,23 +80,27 @@ def part_mbids(part: str) -> list:
     that bear it as it is spelt (case aside), else those that bear it but for
     accents, apostrophes and hyphens — a tag's "Sinéad O'Connor" is MB's
     "Sinéad O’Connor" (B-540, NAME-SPELL-1). The spelling first, so a part
-    one artist bears never turns ambiguous for another's accent."""
+    one artist bears never turns ambiguous for another's accent. On a node fed
+    by slices "nobody bears it as spelt" is the slices' word, as every absence
+    there is."""
     return sorted(_exact_mbids(part) or _unaccent_gids(*_own_spellings(part)))
 
 
-def respelt_whole(name: str) -> bool:
+def respelt_whole(name: str, members: list) -> bool:
     """Whether `name` is an alias, accents and punctuation aside, of an MB
-    artist whose own NAME is a compound too: the whole spelt otherwise
-    ("Lil' Jon & The East Side Boyz" of "Lil Jon & The East Side Boyz"), where
-    a collaboration's alias is redirected onto a member, whose name is none.
-    It outweighs parts known but for an accent alone (canon.content.
-    name_parts); parts known as they are spelt are cut whatever it says. On a
-    node fed by slices the slice's row is enough: it only leaves the name as
-    it was read."""
-    return any(re.search(_PHANTOM_SEP, r["name"], re.IGNORECASE) for r in db_query("""
-        SELECT a.name FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
+    artist that is none of its parts `members` [(part, gids)]: the whole
+    under another name ("Lil' Jon & The East Side Boyz" of "Lil Jon & The East
+    Side Boyz", "Antonio Carlos & Jocafi" of "Antônio Carlos e Jocáfi"),
+    where a collaboration's alias is redirected onto a member. It outweighs
+    parts known but for an accent alone (canon.content.name_parts); parts
+    known as they are spelt are cut whatever it says. On a node fed by slices
+    the slice's row is enough: it only leaves the name as it was read."""
+    held = {r["gid"] for r in db_query("""
+        SELECT a.gid::text AS gid FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
          WHERE f_unaccent(al.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(q)s::text[]) x))""",
-        {"q": _own_spellings(name)}))
+        {"q": _own_spellings(name)})}
+    return bool(held) and bool(held - {g for part, gids in members
+                                       for g in [*gids, *_unaccent_gids(*_own_spellings(part))]})
 
 
 def _probe_variants(name: str) -> list:

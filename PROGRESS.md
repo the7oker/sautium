@@ -4875,18 +4875,20 @@ merged between devices.
   space on both sides. The test asks every code point of both engines on both
   kinds of database. Accents go from Latin and Greek letters alone: й, ї and ガ
   decompose too, and are letters, not и, і and カ with an ornament.
-- **A name is compared as it is spelt first, then with accents and
-  punctuation aside, on every path that asks MusicBrainz about it**
-  (2026-12-23, NAME-SPELL-1, B-540). The reading of a whole name folded
+- **A name a tag gives is compared as it is spelt first, then with accents
+  and punctuation aside: the whole, then the parts** (2026-12-23,
+  NAME-SPELL-1, B-540). The reading of a whole name folded
   ("Sinéad O'Connor" found MB's "O’Connor"); the cut of a compound compared by
   `lower()`, so "U2 & Sinéad O'Connor" was an artist of its own. The fold
   alone is wrong too: a part's MBID is written where ONE artist bears it, and
   "Ascent" folds onto "Âscent" as well — the fold is asked only where nothing
-  is spelt so. A node fed by slices holds a nomination to a premise, so both
-  sides change together, or one compound is cut on a dump node and whole on a
-  slice node. And a wider comparison finds parts in a whole it did not before:
+  is spelt so. A node fed by slices holds a nomination to a premise and is
+  woken by the slice's name, so all three change together, or one compound is
+  cut on a dump node and whole on a slice node. And a wider comparison finds parts in a whole it did not before:
   "Lil' Jon & The East Side Boyz" is MB's band by an alias, and would have
-  become "Lil Jon" (`match.respelt_whole`).
+  become "Lil Jon": an alias of an artist who is none of the parts names the
+  whole (`match.respelt_whole`), one of a part's artist is a credit's
+  redirect.
 - **An album title is compared by letters of every script, and a title that
   names no album is nobody's** (2026-12-22, KEY-SCRIPT-2, B-547; the owner's
   yes the same day). `release_match_key` is `compare_key` over the title with

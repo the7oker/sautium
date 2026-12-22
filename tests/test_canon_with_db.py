@@ -1600,7 +1600,7 @@ def test_a_compounds_alias_but_for_its_marks_is_no_member(node):
 # Cattáneo"; a tag "Sinéad O'Connor", "E-Mantra", "Hernan Cattaneo". The
 # reading's cut compared by lower() alone while the reading of a whole name
 # folded accents and punctuation too: "Sinéad O'Connor" was her, "U2 & Sinéad
-# O'Connor" one artist of that name (34 spellings of the library's 3 377).
+# O'Connor" one artist of that name (31 of the library's 3 377 tag artists).
 
 SINEAD = "Sinéad O\u2019Connor"
 
@@ -1616,11 +1616,13 @@ SINEAD = "Sinéad O\u2019Connor"
     # a whole, and a run of parts, MusicBrainz registers: her name for the duo
     ("Jonsi & Alex", ("Jónsi & Alex", ("Jónsi", ("Jonsi",)), "Alex"), ["Jonsi & Alex"]),
     ("Jonsi and Alex & Da", ("Jónsi & Alex", "Jonsi", "Alex", "Da"), ["Jonsi and Alex", "Da"]),
-    # a whole MusicBrainz holds as an alias of a band whose name is a compound
-    # too outweighs parts known but for an apostrophe...
+    # a whole MusicBrainz holds as an alias of an artist who is none of its
+    # parts outweighs parts known but for an apostrophe or an accent...
     ("Lil' Jon & The East Side Boyz",
      (("Lil Jon & The East Side Boyz", ("Lil\u2019 Jon & The East Side Boyz",)),
       ("Lil Jon", ("Lil\u2019 Jon",)), "The East Side Boyz"), ["Lil' Jon & The East Side Boyz"]),
+    ("Antonio Carlos & Jocafi", (("Antônio Carlos e Jocáfi", ("Antônio Carlos & Jocafi",)), "Antônio Carlos", "Jocáfi"),
+     ["Antonio Carlos & Jocafi"]),
     # ...never parts known as they are spelt, nor where the alias is a
     # credit's, redirected onto a member
     ("Page & Plant", (("Jimmy Page & Robert Plant", ("Page & Plant",)), "Page", "Plant"), ["Page", "Plant"]),
@@ -1707,6 +1709,29 @@ def test_a_respelt_compound_reads_one_way_with_the_dump_and_on_slices(node, monk
         assert _track_of(cur, "Song") == str(track_uuid("Song", head))
 
 
+def test_the_split_s_credit_names_a_part_but_for_its_accent(node):
+    """The recordings' credit that decides a split names every part
+    MusicBrainz knows, accents and punctuation aside: the plan's most met
+    credit, "U2 & Bono", is not "U2 & Sinead O'Connor", and the one that is
+    gives the members in MusicBrainz's names and order. Red before: her part
+    was unknown, and the most met credit split the row into U2 and Bono."""
+    from canon import content
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        gids = {n: mbid() for n in ("U2", SINEAD, "Bono")}
+        ids = {n: s.artist(g, n) for n, g in gids.items()}
+        met = _credit(s, (ids["U2"], "U2", " & "), (ids["Bono"], "Bono", ""))
+        hers = _credit(s, (ids[SINEAD], SINEAD, " & "), (ids["U2"], "U2", ""))
+        recs = {}
+        for i, cid in enumerate((met, met, hers)):
+            recs[f"t{i}"] = mbid()
+            s.cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) VALUES (%s, %s, %s, %s, 1)",
+                          (next(mb_fakes._ids), recs[f"t{i}"], f"Song {i}", cid))
+        plan = {"albums": [{"recordings": recs}], "artist_mbids": [gids["U2"]]}
+        assert content._collab_members(mbid(), "U2 & Sinead O'Connor", plan) == [
+            (SINEAD, gids[SINEAD]), ("U2", gids["U2"])]
+
+
 def _names_start(conn) -> dict:
     """name_spellings_v1 as a start runs it."""
     import db_migrate
@@ -1722,6 +1747,7 @@ def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkey
     compound, a feat., a whole kept by its alias), and the featured credit
     an older cut wrote stays. A second start moves nothing."""
     from canon import content, match
+    from desktop.p2p import mb_slice_queries
     from uuid_utils import artist_uuid, track_uuid
     songs = {   # title: tag, the artist read before, after
         "All Kinds of Everything": ("Sinéad O'Connor & Terry Hall", "Sinéad O'Connor & Terry Hall", SINEAD),
@@ -1730,11 +1756,18 @@ def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkey
         "Get Low": ("Lil' Jon & The East Side Boyz",) + ("Lil' Jon & The East Side Boyz",) * 2,
         "Ghost Town": ("Terry Hall & U2", "Terry Hall", "Terry Hall"),
         "One": ("U2 feat. Sinéad O'Connor", "U2", "U2"),
+        # cut as before, whole, but found by nobody then: an accent and a
+        # joining word at once; the next one's joining word and hyphen were
+        # found already
+        "Moon River": ("Andre Kostelanetz & His Orchestra", "Andre Kostelanetz & His Orchestra",
+                       "André Kostelanetz and His Orchestra"),
+        "Misirlou": ("Dick Dale and His Del-Tones",) + ("Dick Dale & His Del\u2010Tones",) * 2,
     }
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
         for name, *aliases in ((SINEAD,), ("Terry Hall",), ("U2",), ("Jónsi & Alex",), ("Jonsi",), ("Alex",),
                                ("Lil\u2019 Jon",), ("The East Side Boyz",),
+                               ("André Kostelanetz and His Orchestra",), ("Dick Dale & His Del\u2010Tones",),
                                ("Lil Jon & The East Side Boyz", "Lil\u2019 Jon & The East Side Boyz")):
             s.artist(mbid(), name, aliases=aliases)
         with monkeypatch.context() as m:        # the cut's comparison until 0.3.19
@@ -1742,6 +1775,10 @@ def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkey
             for mod in (match, content):
                 m.setattr(mod, "registered_whole",
                           lambda names: match._by_spelling({n: match.joiner_spellings(n) for n in names}, "lower"))
+            # the name after its cut: folded in its own spelling alone, so
+            # this one's joining word and accent together named nobody
+            real = mb_slice_queries.name_spellings
+            m.setattr(mb_slice_queries, "name_spellings", lambda n: [n] if n.startswith("Andre ") else real(n))
             for title, (tag, _b, _a) in songs.items():
                 _scan_song(f"{tag}/{title} EP", tag, title)
         before = {title: _track_of(cur, title) for title in songs}
@@ -1766,7 +1803,7 @@ def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkey
         held = (_counts(cur), _card_counts(cur))
 
         st = _names_start(node)
-        assert (st["names"], st["asked"], st["moved"]) == (3, 3, 3)
+        assert (st["names"], st["asked"], st["moved"]) == (4, 4, 4)
         after = {title: _track_of(cur, title) for title in songs}
         assert after == {t: str(track_uuid(t, a)) for t, (_tag, _b, a) in songs.items()}
         assert (_counts(cur), _card_counts(cur)) == held
@@ -1786,3 +1823,46 @@ def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkey
             _nothing_on_the_compound(cur, songs[title][0])
         assert _names_start(node)["moved"] == 0
         assert {title: _track_of(cur, title) for title in songs} == after
+
+
+@pytest.mark.parametrize("fed", ("the dump", "slices"))
+def test_a_split_names_a_member_as_musicbrainz_does(node, monkeypatch, fed):
+    """The head of a feat. cut stays a row of its own ("Hernan Cattaneo &
+    Soundexile feat. Da") and the canon's split writes its members: the one
+    artist a part names, under MusicBrainz's name for him, so his MBID stays
+    on the row that bears it. Red without it, once a part is known but for
+    its accent (before, by an alias): a row "Hernan Cattaneo" was made and
+    took the MBID of "Hernán Cattáneo"."""
+    import mb_answers
+    from desktop.p2p import mb_asks
+    from desktop.p2p.mb_slice_queries import name_key
+    from uuid_utils import artist_uuid
+    gids = {name: mbid() for name in ("Hernán Cattáneo", "Soundexile", "Da")}
+    head = "Hernan Cattaneo & Soundexile"
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name, gid in gids.items():
+            s.artist(gid, name)
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Hernán Cattáneo')",
+                    (str(artist_uuid("Hernán Cattáneo")),))
+        _bind(cur, "Hernán Cattáneo", gids["Hernán Cattáneo"])
+        if fed == "slices":
+            cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+            cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, 0)", (name_key(head),))
+            monkeypatch.setattr(mb_answers, "_wakers", {})
+            fake = FakeMusicBrainz().install(monkeypatch)
+            for name, gid in gids.items():
+                fake.artist(gid, name)
+        _scan_song("Cattaneo/Song", f"{head} feat. Da", "Song")
+        for _ in range(6):
+            _canon(take_arriving=True)
+            if not drain():
+                break
+        cur.execute("""SELECT a.name, m.role::text AS role FROM artist_members m
+                         JOIN artists a ON a.id = m.member_artist_id
+                        WHERE m.compound_artist_id = %s ORDER BY 2 DESC""", (str(artist_uuid(head)),))
+        assert [(r["name"], r["role"]) for r in cur.fetchall()] == [
+            ("Hernán Cattáneo", "primary"), ("Soundexile", "featured")]
+        assert _bound(cur) == [(n, gids[n]) for n in ("Hernán Cattáneo", "Soundexile")]
+        cur.execute("SELECT count(*) AS n FROM artists WHERE name = 'Hernan Cattaneo'")
+        assert cur.fetchone()["n"] == 0

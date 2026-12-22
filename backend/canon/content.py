@@ -2919,7 +2919,7 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     # says who performed, not who this artist is.
     # A multi-artist credit testifies only when it names every part of the
     # compound that is an MB artist (by its name, as credited, or an alias,
-    # but for accents and punctuation: canon.match.part_mbids):
+    # accents and punctuation aside):
     # "Hans Zimmer and Lisa Gerrard" is not "Lisa Gerrard & Klaus Badelt",
     # however many of Gladiator's recordings that pair carries — the credit
     # most often met would drop Hans Zimmer (CANON-SYNC-1 Q7). The credit
@@ -2980,7 +2980,12 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
         return []
     if confirm.required():
         return _confirmed_name_members(artist_id, members)
-    return [(p, gids[0] if len(gids) == 1 else None) for p, gids in members]
+    # the one artist a part names, as MusicBrainz names him (the content path
+    # does): his MBID stays on that row, never moves to the tag's spelling
+    named = {r["gid"]: r["name"] for r in db_query(
+        "SELECT gid::text AS gid, name FROM mb_artist WHERE gid = ANY(%(g)s::uuid[])",
+        {"g": [gids[0] for _p, gids in members if len(gids) == 1]})}
+    return [(named[gids[0]], gids[0]) if len(gids) == 1 else (p, None) for p, gids in members]
 
 
 def name_parts(name: str, parts: list = None) -> list:
@@ -3013,7 +3018,7 @@ def name_parts(name: str, parts: list = None) -> list:
         if not gids:
             return []   # any unknown part → don't split on name evidence
         members.append((p, gids))
-    if respelt_whole(name) and not all(whole or _exact_mbids(p) for p, whole in parts):
+    if respelt_whole(name, members) and not all(whole or _exact_mbids(p) for p, whole in parts):
         return []
     return members
 
@@ -3058,7 +3063,7 @@ _NAMESAKES_ASKED = 5
 
 def _confirmed_name_members(artist_id, members: list) -> list:
     """The name path re-made on MusicBrainz's answers: each part is exactly
-    one artist MusicBrainz names by that part — its namesakes in the slice
+    one artist MusicBrainz names by that part, the member under his own name — its namesakes in the slice
     asked, a part MusicBrainz leaves ambiguous splits nothing (on a node
     without the dump an unconfirmed part would skip every check below) — and
     no two parts are members of one group (nor one a member of another): a
@@ -3093,7 +3098,7 @@ def _confirmed_name_members(artist_id, members: list) -> list:
         if in_groups & seen or in_groups & set(groups) - {gid}:
             return []
         seen |= in_groups
-    return [(part, next(iter(named))) for part, named in found]
+    return [(data["name"], mbid) for _part, named in found for mbid, data in named.items()]
 
 
 def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:

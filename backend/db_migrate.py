@@ -2040,18 +2040,20 @@ def _replay_name_spellings(conn) -> dict:
     """name_spellings_v1 (NAME-SPELL-1, B-540): the copies holding a file
     whose tag artist the reading cuts otherwise than it did while it compared
     names by lower() alone — "Peter Gabriel & Sinéad O'Connor", whose parts
-    MusicBrainz knew but for her apostrophe — settled by the one writer, each
-    file on the track its identity names, a moved file waking its artists'
-    canon. A name with a feat./vs./pres. is no compound of these (the reading
+    MusicBrainz knew but for her apostrophe — or finds registered whole now
+    ("Andre Kostelanetz & His Orchestra", MusicBrainz's "André … and His
+    Orchestra": an accent and a joining word at once), settled by the one
+    writer, each file on the track its identity names, a moved file waking its
+    artists' canon. A name with a feat./vs./pres. is no compound of these (the reading
     cuts it before it asks MusicBrainz). On a node fed by slices the settle
     waits for MusicBrainz's answers where it needs them, and a part whose
-    slice comes later is read then (post_import). Idempotent: a copy whose
+    slice comes later is read then (mb_slice_client._wake_files_naming). Idempotent: a copy whose
     files are where their identity says moves nothing."""
     from canon.content import compound_parts, compound_runs, name_parts
     from canon.match import _by_spelling, _exact_mbids, registered_whole
     from canon.occurrence import _segments, settle_copies
     from database import get_db_context
-    from desktop.p2p.mb_slice_queries import joiner_spellings
+    from desktop.p2p.mb_slice_queries import joiner_spellings, name_spellings
 
     with conn.cursor() as cur:
         tags = {}
@@ -2061,8 +2063,11 @@ def _replay_name_spellings(conn) -> dict:
     tags = {tag: cut[0] for tag, cut in tags.items() if len(cut) == 1}
     asked = set(tags.values()).union(*map(compound_runs, tags.values()))
     registered = registered_whole(asked)
-    # the comparison of before, kept here alone
+    # the comparisons of before, kept here alone: the cut's, and the one the
+    # name was resolved by after it, which found a whole the cut did not know
     spelt = _by_spelling({n: joiner_spellings(n) for n in asked}, "lower")
+    named_before = (_by_spelling({n: name_spellings(n) for n in tags.values()}, "lower").keys()
+                    | _by_spelling({n: [n] for n in tags.values()}, "f_unaccent").keys())
 
     def cut(name: str) -> list:
         parts = [] if name in registered else name_parts(name, compound_parts(name, registered))
@@ -2076,7 +2081,11 @@ def _replay_name_spellings(conn) -> dict:
                      and _exact_mbids(f"{parts[1][0]} {parts[0][0]}"))
         return [p for p, _whole in parts] if known and not reordered else [name]
 
-    names = sorted(tag for tag, name in tags.items() if cut(name) != cut_before(name))
+    def read_otherwise(name: str) -> bool:
+        return (cut(name) != cut_before(name)
+                or name in registered and name not in named_before)
+
+    names = sorted(tag for tag, name in tags.items() if read_otherwise(name))
     variants = set()
     with conn.cursor() as cur:
         for t in ("media_files", "hqp_library_files"):

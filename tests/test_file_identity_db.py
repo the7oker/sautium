@@ -668,6 +668,26 @@ def test_the_canon_never_renames_or_splits_an_artist_a_files_identity_names(cur,
     assert cur.fetchone()["n"] == 2
 
 
+def test_a_slice_wakes_the_files_whose_tag_spells_its_name_otherwise(cur, library):
+    """The name asked is often MusicBrainz's own ("Sinéad O’Connor", a seed
+    pick, a renamed row), the tag's another spelling of it: the reading looks
+    the tag up with accents and punctuation aside, so its slice wakes the
+    file's artist. Red before: compared as spelt, the compound stayed whole
+    until something else woke it."""
+    from desktop import mb_slice_client
+    tags = {"Haunted": "U2 & Sinéad O'Connor", "Bend": "Bono & Sinead O`Connor", "Other": "U2 & Sinead O'Conor"}
+    for title, tag in tags.items():
+        _import(_md(library, title, 1, title, tag, album=title))
+    for name, woken in (("sinéad o\u2019connor", {"Haunted", "Bend"}), ("sinead o`connor", {"Haunted", "Bend"}),
+                        ("o\u2019conor", {"Other"}), ("bon", set())):
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        mb_slice_client._wake_files_naming(cur.connection, name)
+        cur.execute("""SELECT mf.raw_track_name AS t FROM media_files mf
+                         JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
+                         JOIN artists a ON a.id = ta.artist_id WHERE a.last_mb_sync IS NULL""")
+        assert {r["t"] for r in cur.fetchall()} == woken
+
+
 def test_slices_first_then_the_dump_land_on_the_dump_nodes_id(cur, mb, library):
     """The Pi's cause (b): a node fed by slices met the file before
     MusicBrainz's row of one part had come, and kept the compound whole.
