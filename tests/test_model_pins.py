@@ -7,7 +7,8 @@ pinned commit is not loaded. PaSST's checkpoint, fetched by URL outside the
 Hub, is checked by its SHA-256 before anything reads it, where hear21passt
 reads it; MADLAD's local conversion is taken only when the prebuilt model is
 gone, never on a network that failed, and reads the pinned source's own
-folder."""
+folder. On Windows a load's weights are a read-only view of their file
+(CRASH-BGE-1)."""
 
 import hashlib
 import sys
@@ -410,3 +411,118 @@ def test_the_translators_tokenizer_comes_from_the_model_it_runs(madlad, monkeypa
     t.QueryTranslator().load_model()
     assert loaded == ([("fetched", t.MODEL_ID), t.MODEL_ID] if which == "converted"
                       else [(str(model_dir), {"local_files_only": True})])
+
+
+# -- the weights' view on Windows (CRASH-BGE-1, B-553) --------------------------------------------
+
+@pytest.fixture
+def windows(monkeypatch):
+    """model_cache as on Windows; torch's own function, put back whatever the
+    test did."""
+    torch = pytest.importorskip("torch")
+    assert "from_file" not in vars(torch.UntypedStorage)      # what the put-back leans on
+    monkeypatch.setattr(model_cache, "sys", types.SimpleNamespace(platform="win32", modules=sys.modules))
+    yield torch
+    ours = "from_file" in vars(torch.UntypedStorage)
+    if ours:
+        del torch.UntypedStorage.from_file
+    assert not ours, "torch's from_file was left replaced"
+
+
+def _checkpoint(torch, folder: Path) -> dict:
+    """The same weights as a .bin and as safetensors."""
+    from safetensors.torch import save_file
+    weights = {"embeddings.weight": torch.arange(4096, dtype=torch.float32).reshape(64, 64),
+               "norm.bias": torch.ones(7)}
+    torch.save(weights, folder / "pytorch_model.bin")
+    save_file(weights, folder / "model.safetensors")
+    return weights
+
+
+def _protection(address: int) -> str:
+    """What the kernel lets this process do with the page at `address`."""
+    for line in open("/proc/self/maps"):
+        span, may = line.split()[:2]
+        low, high = (int(x, 16) for x in span.split("-"))
+        if low <= address < high:
+            return may
+    raise AssertionError(f"{address:#x} is not mapped")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/maps")
+@pytest.mark.parametrize("kind", ["bin", "safetensors"])
+def test_on_windows_the_weights_are_a_read_only_view_of_their_file(hub, windows, kind):
+    """Copy-on-write, Windows charges the whole view to its commit limit, and
+    torch reads on from a view it was refused: an access violation. The names
+    and the words of the loaders are the pinned torch's and safetensors'."""
+    torch = windows
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    weights = _checkpoint(torch, hub.snapshot(BGE))
+
+    def load(folder, **kw):
+        if kind == "safetensors":
+            from safetensors import safe_open
+            with safe_open(f"{folder}/model.safetensors", framework="pt") as f:
+                return {k: f.get_slice(k)[...] for k in f.keys()}
+        return torch.load(f"{folder}/pytorch_model.bin", map_location="cpu", weights_only=True, mmap=True)
+
+    loaded = model_cache.from_hub(load, BGE)
+    import gc
+    gc.collect()                                    # the view lives by its tensors alone
+    assert {k: v.tolist() for k, v in loaded.items()} == {k: v.tolist() for k, v in weights.items()}
+    assert {_protection(t.data_ptr())[:2] for t in loaded.values()} == {"r-"}
+
+
+def test_torchs_own_function_is_back_after_a_load_that_ended_and_one_that_failed(hub, windows):
+    torch = windows
+    torchs_own = torch.UntypedStorage.from_file
+    hub.cache(CLAP, model_cache.HUB_FILES[CLAP])
+    seen = []
+    model_cache.from_hub(lambda folder, **kw: seen.append(torch.UntypedStorage.from_file), CLAP)
+    assert seen[0] is not torchs_own and torch.UntypedStorage.from_file == torchs_own
+
+    def fails(folder, **kw):
+        raise RuntimeError("a load cut half way")
+
+    with pytest.raises(RuntimeError, match="half way"):
+        model_cache.from_hub(fails, CLAP)
+    assert torch.UntypedStorage.from_file == torchs_own
+
+
+def test_a_view_that_is_refused_is_an_error_of_the_load(hub, windows, monkeypatch, tmp_path):
+    """Not a tensor at an address of its own making: what the callers of a
+    load report as a load that failed, and as memory where it was that."""
+    import device
+    torch = windows
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    _checkpoint(torch, hub.snapshot(BGE))
+
+    def refused(*a, **kw):
+        e = OSError(22, "The paging file is too small for this operation to complete")
+        e.winerror = 1455
+        raise e
+
+    monkeypatch.setattr(model_cache.mmap, "mmap", refused)
+    from transformers.modeling_utils import load_state_dict
+    with pytest.raises(OSError) as raised:
+        model_cache.from_hub(lambda folder, **kw: load_state_dict(f"{folder}/pytorch_model.bin"), BGE)
+    assert "paging file is too small" in device.out_of_memory(raised.value)
+
+
+def test_elsewhere_a_load_runs_on_torchs_own_function(hub):
+    torch = pytest.importorskip("torch")
+    if sys.platform == "win32":
+        pytest.skip("Windows has the view")
+    hub.cache(CLAP, model_cache.HUB_FILES[CLAP])
+    seen = []
+    model_cache.from_hub(lambda folder, **kw: seen.append("from_file" in vars(torch.UntypedStorage)), CLAP)
+    assert seen == [False]
+
+
+def test_the_view_is_written_against_the_pinned_torch():
+    """A new pin: read MapAllocator.cpp's Windows branch and the callers of
+    UntypedStorage.from_file in it first, then either the constant moves with
+    the pin or the view goes (model_cache._weights_read_only says when)."""
+    pins = [line for line in (REPO / "backend" / "requirements-ml.txt").read_text(encoding="utf-8").splitlines()
+            if line.startswith("torch==")]
+    assert [p.split(";")[0].strip() for p in pins] == [f"torch=={model_cache.READ_ONLY_VIEW_TORCH}"]

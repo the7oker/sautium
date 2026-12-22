@@ -3571,6 +3571,31 @@ node › "Models in memory"; MODELS-ON-DEMAND-1).
 - **The default is the profile's**: kept on full and standard, when needed
   on lite. The choice applies at once and removes nothing stored.
 
+### A weights map Windows refused ended the backend (2026-12-22)
+
+A fresh Windows node of 4 GB died 14 minutes in, at BGE-M3's second load:
+0xC0000005 in VCRUNTIME140.dll, inside torch's `embedding` (B-553,
+CRASH-BGE-1). Every Windows node since v0.1.0 could.
+
+- **Windows promises memory, and counts the promise** (the commit limit: the
+  memory and the page file together). A copy-on-write view of a file is
+  charged whole when it is mapped, written or not, and torch maps a
+  checkpoint so: 2.2 GB for BGE-M3, though not a page is ever written. Free
+  memory and a page file nobody uses say nothing of it.
+- **torch does not look whether the map was made** (its MapAllocator's
+  Windows branch, 2.12 to today's main; pytorch issue #209362, PR #210245):
+  the tensors stand at the file's offsets from address 0, the load says it
+  is done, the first forward reads address 0xC240. safetensors maps through
+  the same function, so AST crashed the same way. Since then a load's
+  weights on Windows are a read-only view, charged nothing, whose refusal is
+  Python's error (`model_cache._weights_read_only`, written against the
+  pinned torch). The outputs are the same to the bit, on a processor and on
+  a card.
+- **Reproducing it needs no small machine**: a job object with a commit
+  limit (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) around the process. A sampling
+  thread misses a load's peaks, since a load holds the GIL: the process's own
+  counter (`PeakPagefileUsage`) has them.
+
 ### The Output scan says itself (2026-12-01)
 
 On the master's first day on the Pi, Audio output showed no renderer (the

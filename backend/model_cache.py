@@ -31,9 +31,11 @@ import contextlib
 import ctypes
 import importlib
 import logging
+import mmap
 import platform
 import sys
 import threading
+import warnings
 import weakref
 from typing import Callable, Iterable, Optional, Union
 
@@ -165,15 +167,73 @@ def _snapshot(name: str, revision: str) -> str:
     return snapshot_download(name, revision=revision, local_files_only=True)
 
 
+# The torch whose UntypedStorage.from_file _weights_read_only stands in for,
+# read by torch.load and by safetensors: another pin is read against this one
+# first (tests/test_model_pins.py holds the two alike)
+READ_ONLY_VIEW_TORCH = "2.12.0"
+
+
+@contextlib.contextmanager
+def _weights_read_only():
+    """On Windows, for the block: a checkpoint's weights are a read-only view
+    of their file (the caller holds _factory_lock: torch's function is the
+    process's).
+
+    torch maps them copy-on-write there, and Windows charges such a view to
+    the commit limit whole, written or not: 2.2 GB for BGE-M3, on top of what
+    a load needs. Where that much is not left the map is refused, and torch
+    does not look: the tensors stand at the file's offsets from address 0,
+    the load ends well and the first forward is an access violation (B-553,
+    2026-12-22: a node of 4 GB, on its second load). A read-only view is
+    charged nothing, its pages are the file's own as they were, and a refusal
+    of it is Python's OSError. Nothing writes to loaded weights: a half dtype
+    and a card's copy are new tensors, and every model runs in eval mode.
+
+    There is no supported way to it: transformers asks torch.load for the map
+    itself and takes no state_dict beside a folder, torch's mmap options are
+    refused on Windows, safetensors maps through the same function, and a load
+    without a map holds the 2.2 GB as memory of the process.
+
+    To go once the pinned torch checks the map (pytorch issue #209362, PR
+    #210245) and maps what it only reads read-only: the check alone makes the
+    crash an error and leaves the charge."""
+    torch = sys.modules.get("torch")
+    if sys.platform != "win32" or torch is None:
+        yield
+        return
+    storage = torch.UntypedStorage
+    torchs_own = storage.from_file
+
+    def from_file(filename, shared=False, nbytes=0):
+        if shared:
+            return torchs_own(filename, shared, nbytes)
+        with open(filename, "rb") as f:
+            view = mmap.mmap(f.fileno(), nbytes, access=mmap.ACCESS_READ)
+        with warnings.catch_warnings():
+            # torch says of any read-only buffer that a write to it is undefined
+            warnings.simplefilter("ignore", UserWarning)
+            return torch.frombuffer(view, dtype=torch.uint8).untyped_storage()
+
+    storage.from_file = staticmethod(from_file)
+    try:
+        yield
+    finally:
+        # The class had none of its own: torch's is its base's
+        del storage.from_file
+
+
 def from_hub(load, name: str, **kwargs):
     """`load(folder, …)` — a from_pretrained, or a constructor that takes
     `local_files_only` — on the folder of the model's pinned snapshot, whole
-    in the cache (_snapshot; fetch brings it). A folder, not the name:
+    in the cache (_snapshot; fetch brings it), its weights a read-only view
+    of their file on Windows (_weights_read_only). A folder, not the name:
     sentence-transformers' processor lookups drop the revision and the
     cache-only flag they are given, and would ask the Hub for the files at
     `main` on every load. A model with no pinned commit or no file list is
     refused (KeyError)."""
-    return load(_snapshot(name, HUB_REVISIONS[name]), local_files_only=True, **kwargs)
+    folder = _snapshot(name, HUB_REVISIONS[name])
+    with _weights_read_only():
+        return load(folder, local_files_only=True, **kwargs)
 
 
 # -- the models and their wrappers -------------------------------------------------------
