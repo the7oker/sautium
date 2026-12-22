@@ -477,10 +477,17 @@ def _ser(v):
     return v
 
 
-# MB's style guide stores apostrophes as U+2019 and hyphens as U+2010 while
-# library tags use ASCII (canon.match._mb_spelling respells by this table).
-MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’",
-                          "-": "‐"})
+# MB's style guide stores apostrophes as U+2019 and hyphens as U+2010, and a
+# letter with its mark as one code point where there is one, while library
+# tags use ASCII and some hold the mark apart.
+_MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’",
+                           "-": "‐"})
+
+
+def mb_spelling(name: str) -> str:
+    """`name` as MusicBrainz writes one (_MB_PUNCT, NFC, whitespace
+    collapsed) — composed, or f_unaccent would take "й" for "и"."""
+    return " ".join(unicodedata.normalize("NFC", name).translate(_MB_PUNCT).split())
 
 
 def joiner_spellings(name: str) -> list:
@@ -508,7 +515,7 @@ def name_spellings(name: str) -> list:
     every spelling the requester's reading probes (canon.occurrence), each
     exact-probed here on the same indexes, for a spelling the server never
     matched would be a permanent hole in the slice."""
-    return list(dict.fromkeys(v for n in (name, name.translate(MB_PUNCT))
+    return list(dict.fromkeys(v for n in (name, mb_spelling(name))
                               for v in joiner_spellings(n)))
 
 

@@ -297,13 +297,6 @@ _SORT_SQL = """
     UNION SELECT a.gid::text FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
            WHERE f_unaccent(al.sort_name) = f_unaccent(%(n)s)
 """
-# The MB artists one part of a compound name is the name or an alias of
-# (canon.content.name_parts' own lookup).
-_PART_SQL = """
-    SELECT a.gid::text AS gid FROM mb_artist a WHERE lower(a.name) = lower(%(p)s)
-    UNION SELECT a.gid::text FROM mb_artist a JOIN mb_artist_alias al ON al.artist = a.id
-           WHERE lower(al.name) = lower(%(p)s)
-"""
 # Per candidate: its groups' count and a few of them (albums first), and its
 # recordings titled as an owned title (case and accents aside, the remaster
 # notes off, or the title before its bracketed note) with their lengths.
@@ -363,6 +356,7 @@ def _wider(name) -> dict:
     the reading's own artist of it). On a node fed by slices these are the
     slice's rows: they only nominate, and are shown as MusicBrainz answers
     them (_answered_candidates)."""
+    from canon.match import part_mbids
     out = {}
     if not (name or "").strip():
         return out
@@ -371,8 +365,8 @@ def _wider(name) -> dict:
     parts = _parts(name)
     if len(parts) > 1:
         for i, p in enumerate(parts):
-            for r in db_query(_PART_SQL, {"p": p}):
-                out.setdefault(r["gid"], "first part" if i == 0 else "part")
+            for gid in part_mbids(p):
+                out.setdefault(gid, "first part" if i == 0 else "part")
     return out
 
 

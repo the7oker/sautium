@@ -679,18 +679,18 @@ def test_the_server_probes_every_spelling_the_reading_does():
     spelling the reading, the phantom canon and the whole-name guard probe —
     the joiners of the name in MusicBrainz's punctuation too, for a spelling
     the server never matched would be a hole in the slice."""
-    from canon.match import _mb_spelling, _own_spellings
-    from desktop.p2p.mb_slice_queries import joiner_spellings, name_spellings
+    from canon.match import _own_spellings
+    from desktop.p2p.mb_slice_queries import joiner_spellings, mb_spelling, name_spellings
     assert joiner_spellings("Florence And  The Machine") == [
         "Florence And The Machine", "Florence & The Machine", "Florence + The Machine"]
     assert joiner_spellings("Mike + The Mechanics") == [
         "Mike + The Mechanics", "Mike and The Mechanics", "Mike & The Mechanics"]
     assert joiner_spellings("Lab`s Cloud") == ["Lab`s Cloud"]
     for name in ("Guns N' Roses and Friends", "Florence And The Machine", "Mike + The Mechanics",
-                 " Simon  &  Garfunkel ", "Lab`s Cloud", "Aphrodite´s Child"):
+                 " Simon  &  Garfunkel ", "Lab`s Cloud", "Aphrodite´s Child", "Дельфіни\u0306 & Хвиля"):
         served = set(name_spellings(name))
         assert set(joiner_spellings(name)) | set(_own_spellings(name)) <= served
-        assert set(joiner_spellings(_mb_spelling(name))) <= served
+        assert set(joiner_spellings(mb_spelling(name))) <= served
     assert "Guns N\u2019 Roses & Friends" in name_spellings("Guns N' Roses and Friends")
 
 
@@ -1424,10 +1424,11 @@ def test_a_track_whose_slot_this_node_holds_no_key_for_keeps_its_featured_credit
 # The third release rehearsal on a copy of the master's data (2026-12-21):
 # settle_featured removed 45 featured rows, 34 of them for the ABSENCE of a
 # reading that named them — and today's reading is often undecided: it keeps
-# "Peter Gabriel & Sinéad O'Connor" whole (name_parts folds no apostrophe,
-# MusicBrainz writes "O’Connor"), a duo one of whose names MusicBrainz does
-# not know, a head the feat. cut leaves whole. A step deletes an
-# owner-visible row only on positive evidence that it is wrong: a featured
+# "Peter Gabriel & Sinéad O'Connor" whole (until NAME-SPELL-1, 2026-12-23:
+# name_parts folded no apostrophe, MusicBrainz writes "O’Connor"), a duo one
+# of whose names MusicBrainz does not know, a head the feat. cut leaves
+# whole. A step deletes an owner-visible row only on positive evidence that
+# it is wrong: a featured
 # row goes only where a tag of its track names it as a span that overlaps a
 # part MusicBrainz registers whole without containing it — inside the part
 # ("Levan" of "Michael & Levan"), or across its edge ("Eli, Sean Doron" of
@@ -1591,3 +1592,197 @@ def test_a_compounds_alias_but_for_its_marks_is_no_member(node):
     with node.cursor() as cur:
         Slice(cur).artist(mbid(), "Хвиля", aliases=["Хвиля & «Берег»"])
     assert _ArtistReading()("Хвиля & Берег", "Best Songs", ["Берегова"], "Берегова", 200.0) == "Хвиля & Берег"
+
+
+# -- a name in the tag's spelling and in MusicBrainz's (NAME-SPELL-1, B-540) ---
+#
+# MusicBrainz writes "Sinéad O’Connor", "E‐Mantra" (U+2010), "Hernán
+# Cattáneo"; a tag "Sinéad O'Connor", "E-Mantra", "Hernan Cattaneo". The
+# reading's cut compared by lower() alone while the reading of a whole name
+# folded accents and punctuation too: "Sinéad O'Connor" was her, "U2 & Sinéad
+# O'Connor" one artist of that name (34 spellings of the library's 3 377).
+
+SINEAD = "Sinéad O\u2019Connor"
+
+
+@pytest.mark.parametrize("tag, mb, cut", (
+    ("U2 & Sinéad O'Connor", ("U2", SINEAD), ["U2", "Sinéad O'Connor"]),
+    ("U2 & Sine\u0301ad O`Connor", ("U2", SINEAD), ["U2", "Sine\u0301ad O`Connor"]),
+    ("E-Mantra; Night Hex", ("E\u2010Mantra", "Night Hex"), ["E-Mantra", "Night Hex"]),
+    ("Hernan Cattaneo & Soundexile", (("Hernán Cattáneo", ("Hernan Cattáneo",)), "Soundexile"),
+     ["Hernan Cattaneo", "Soundexile"]),
+    # a part known by an alias, its accent aside
+    ("U2 & Shuhada' Sadaqat", ("U2", (SINEAD, ("Shuhada\u2019 Sadaqat",))), ["U2", "Shuhada' Sadaqat"]),
+    # a whole, and a run of parts, MusicBrainz registers: her name for the duo
+    ("Jonsi & Alex", ("Jónsi & Alex", ("Jónsi", ("Jonsi",)), "Alex"), ["Jonsi & Alex"]),
+    ("Jonsi and Alex & Da", ("Jónsi & Alex", "Jonsi", "Alex", "Da"), ["Jonsi and Alex", "Da"]),
+    # a whole MusicBrainz holds as an alias of a band whose name is a compound
+    # too outweighs parts known but for an apostrophe...
+    ("Lil' Jon & The East Side Boyz",
+     (("Lil Jon & The East Side Boyz", ("Lil\u2019 Jon & The East Side Boyz",)),
+      ("Lil Jon", ("Lil\u2019 Jon",)), "The East Side Boyz"), ["Lil' Jon & The East Side Boyz"]),
+    # ...never parts known as they are spelt, nor where the alias is a
+    # credit's, redirected onto a member
+    ("Page & Plant", (("Jimmy Page & Robert Plant", ("Page & Plant",)), "Page", "Plant"), ["Page", "Plant"]),
+    ("U2 & Sinead O'Connor", (("U2", ("U2 & Sinéad O\u2019Connor",)), SINEAD), ["U2", "Sinead O'Connor"]),
+    # a person written last name first is no compound
+    ("Dvorak, Antonin", ("Antonín Dvořák", "Dvorak", "Antonin"), ["Dvorak, Antonin"]),
+    # a part no artist bears under any spelling
+    ("U2 & Sinéad O'Conor", ("U2", SINEAD), ["U2 & Sinéad O'Conor"]),
+))
+def test_a_compounds_parts_are_known_but_for_accents_and_punctuation(node, tag, mb, cut):
+    from canon.occurrence import _ArtistReading
+    with node.cursor() as cur:
+        s = Slice(cur)
+        for name in mb:
+            name, aliases = name if isinstance(name, tuple) else (name, ())
+            s.artist(mbid(), name, aliases=aliases)
+    assert _ArtistReading()._cut(tag) == cut
+
+
+def test_a_part_one_artist_bears_as_spelt_is_that_artist_s_alone(node):
+    """The spelling decides before the fold: "Ascent" is the artist of that
+    name, never one of two with "Âscent" beside him — a part's MBID is
+    written where one artist bears it (canon.content, the split's name
+    path); a part no artist bears as spelt is every one that bears it but
+    for accents, and a whole likewise."""
+    from canon.content import name_parts
+    from canon.match import match_whole_gids, part_mbids
+    ascent, other, mantra, duo, accented = (mbid() for _ in range(5))
+    with node.cursor() as cur:
+        s = Slice(cur)
+        for gid, name in ((ascent, "Ascent"), (other, "Âscent"), (mantra, "E\u2010Mantra"),
+                          (duo, "Ascent & Da"), (accented, "Âscent & Da")):
+            s.artist(gid, name)
+    assert name_parts("Ascent, E-Mantra") == [("Ascent", [ascent]), ("E-Mantra", [mantra])]
+    assert part_mbids("Àscent") == sorted((ascent, other))
+    assert match_whole_gids("Ascent and Da") == [duo]
+    assert sorted(match_whole_gids("Àscent & Da")) == sorted((duo, accented))
+
+
+def test_a_slice_node_confirms_a_part_by_the_spellings_that_nominate_it(node):
+    """The premise a node fed by slices holds a part, and a run of parts, to
+    is the nomination's (canon.match.part_mbids, registered_whole), or a
+    compound is cut on a dump node and whole on a slice node."""
+    from canon import confirm
+    her = {"name": SINEAD, "aliases": [{"name": "Shuhada\u2019 Sadaqat"}]}
+    for part in ("Sinéad O'Connor", "sinead o`connor", "Sine\u0301ad O\u00b4Connor", "Shuhada' Sadaqat"):
+        assert confirm.part_premise(part, her)
+    assert not confirm.part_premise("Sinéad O'Conor", her)
+    duo = {"name": "Jónsi & Alex", "aliases": [{"name": "Ríceboy & Sleeps"}]}
+    assert confirm.part_premise("Jonsi and Alex", duo)
+    assert not confirm.part_premise("Riceboy & Sleeps", duo)        # a run: never by an alias
+    assert confirm.phantom_premise("Jonsi and Alex", duo)
+    assert not confirm.phantom_premise("Riceboy & Sleeps", duo)
+
+
+@pytest.mark.parametrize("fed", ("the dump", "slices"))
+@pytest.mark.parametrize("tag, mb, head", (
+    ("E-Mantra & Sinéad O`Connor", ("E\u2010Mantra", SINEAD), "E\u2010Mantra"),
+    ("Jonsi & Alex", ("Jónsi & Alex", "Jonsi", "Alex"), "Jónsi & Alex")))
+def test_a_respelt_compound_reads_one_way_with_the_dump_and_on_slices(node, monkeypatch, fed, tag, mb, head):
+    import database
+    import mb_answers
+    from canon import occurrence
+    from desktop.p2p import mb_asks
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        gids = {name: mbid() for name in mb}
+        for name, gid in gids.items():
+            s.artist(gid, name)
+        if fed == "slices":
+            cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+            monkeypatch.setattr(mb_answers, "_wakers", {})
+            fake = FakeMusicBrainz().install(monkeypatch)
+            for name, gid in gids.items():
+                fake.artist(gid, name)
+        _scan_song("Respelt/Song", tag, "Song")
+        for _ in range(6):
+            with database.SessionLocal() as db:
+                occurrence.settle_copies(db, complete=True)
+                db.commit()
+            if not drain():
+                break
+        assert _track_of(cur, "Song") == str(track_uuid("Song", head))
+
+
+def _names_start(conn) -> dict:
+    """name_spellings_v1 as a start runs it."""
+    import db_migrate
+    return db_migrate._replay_name_spellings(conn)
+
+
+def test_the_name_spellings_step_moves_the_respelt_and_nothing_else(node, monkeypatch):
+    """A library read by the cut of before: "Sinéad O'Connor & Terry Hall"
+    and "U2 & Sinéad O'Connor" whole, "Jonsi & Alex" as "Jonsi". The step
+    takes each file to the artist its tag names first, its listens, its
+    analysis, its session's slot and its album's rating with it, and wakes
+    both artists' canon; it asks no copy whose cut is as before (a plain
+    compound, a feat., a whole kept by its alias), and the featured credit
+    an older cut wrote stays. A second start moves nothing."""
+    from canon import content, match
+    from uuid_utils import artist_uuid, track_uuid
+    songs = {   # title: tag, the artist read before, after
+        "All Kinds of Everything": ("Sinéad O'Connor & Terry Hall", "Sinéad O'Connor & Terry Hall", SINEAD),
+        "I'm Not Your Baby": ("U2 & Sinéad O'Connor", "U2 & Sinéad O'Connor", "U2"),
+        "Happiness": ("Jonsi & Alex", "Jonsi", "Jónsi & Alex"),
+        "Get Low": ("Lil' Jon & The East Side Boyz",) + ("Lil' Jon & The East Side Boyz",) * 2,
+        "Ghost Town": ("Terry Hall & U2", "Terry Hall", "Terry Hall"),
+        "One": ("U2 feat. Sinéad O'Connor", "U2", "U2"),
+    }
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name, *aliases in ((SINEAD,), ("Terry Hall",), ("U2",), ("Jónsi & Alex",), ("Jonsi",), ("Alex",),
+                               ("Lil\u2019 Jon",), ("The East Side Boyz",),
+                               ("Lil Jon & The East Side Boyz", "Lil\u2019 Jon & The East Side Boyz")):
+            s.artist(mbid(), name, aliases=aliases)
+        with monkeypatch.context() as m:        # the cut's comparison until 0.3.19
+            m.setattr(content, "part_mbids", lambda p: sorted(match._exact_mbids(p)))
+            for mod in (match, content):
+                m.setattr(mod, "registered_whole",
+                          lambda names: match._by_spelling({n: match.joiner_spellings(n) for n in names}, "lower"))
+            for title, (tag, _b, _a) in songs.items():
+                _scan_song(f"{tag}/{title} EP", tag, title)
+        before = {title: _track_of(cur, title) for title in songs}
+        assert before == {t: str(track_uuid(t, b)) for t, (_tag, b, _a) in songs.items()}
+        _feature(cur, before["All Kinds of Everything"], "Terry Hall")
+        for i, t in enumerate(before.values()):
+            for k in range(i + 1):
+                cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) VALUES "
+                            "(%s, '2026-12-01 20:00+00'::timestamptz + %s * interval '1 hour', true, 'sautium')",
+                            (t, 10 * i + k))
+        cur.execute("""INSERT INTO analysis_sources (track_id, media_file_id, chromaprint, duration_seconds)
+                       SELECT track_id, id, 'AQAA' || id, duration_seconds FROM media_files""")
+        cur.execute("""INSERT INTO audio_features (track_id, bpm, analysis_source_id)
+                       SELECT track_id, 100 + media_file_id, id FROM analysis_sources""")
+        cur.execute("""SELECT mf.raw_track_name AS title, av.album_id::text AS album, 100 + mf.id AS bpm
+                         FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id""")
+        rows = {r["title"]: r for r in cur.fetchall()}
+        album = rows["All Kinds of Everything"]["album"]
+        cur.execute("UPDATE albums SET user_rating = 4.5 WHERE id = %s", (album,))
+        _session(cur, album, [before["All Kinds of Everything"]])
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        held = (_counts(cur), _card_counts(cur))
+
+        st = _names_start(node)
+        assert (st["names"], st["asked"], st["moved"]) == (3, 3, 3)
+        after = {title: _track_of(cur, title) for title in songs}
+        assert after == {t: str(track_uuid(t, a)) for t, (_tag, _b, a) in songs.items()}
+        assert (_counts(cur), _card_counts(cur)) == held
+        cur.execute("SELECT track_id::text AS t, count(*) AS n FROM listening_history GROUP BY 1")
+        assert {r["t"]: r["n"] for r in cur.fetchall()} == {t: i for i, t in enumerate(after.values(), 1)}
+        cur.execute("SELECT track_id::text AS t, bpm FROM audio_features")
+        assert {r["t"]: r["bpm"] for r in cur.fetchall()} == {after[t]: r["bpm"] for t, r in rows.items()}
+        cur.execute("SELECT st.track_id::text AS t, a.user_rating AS r FROM session_tracks st "
+                    "JOIN albums a ON a.id = st.album_id")
+        assert [(r["t"], float(r["r"])) for r in cur.fetchall()] == [(after["All Kinds of Everything"], 4.5)]
+        assert _credits(cur, "All Kinds of Everything") == ([SINEAD], ["Terry Hall"])
+        cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL")
+        woken = {r["id"] for r in cur.fetchall()}
+        assert {str(artist_uuid(n)) for n in (SINEAD, "U2", "Jónsi & Alex")} <= woken
+        assert str(artist_uuid("Terry Hall")) not in woken
+        for title in ("All Kinds of Everything", "I'm Not Your Baby"):
+            _nothing_on_the_compound(cur, songs[title][0])
+        assert _names_start(node)["moved"] == 0
+        assert {title: _track_of(cur, title) for title in songs} == after
