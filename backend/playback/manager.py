@@ -1532,7 +1532,7 @@ class PlaybackManager:
         out = s.sounding
         heard, sounds = ((item, new_data) if out is None else
                          (out.item, {**new_data, "state": out.state, "position": out.position,
-                                     "length": out.length}))
+                                     "length": out.length, "track_index": self.queue.index_of(out.item)}))
         settled = tracker.track_play_event(
             sounds["state"], sounds["position"], sounds["length"], heard,
             external=(s.extra.get("source") == "external" or bool(s.extra.get("unslotted"))),
@@ -1574,7 +1574,7 @@ class PlaybackManager:
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
         self._maintain_preview_window(idx, s.extra.get("start_slot") if out is None
-                                      else self.queue.index_of(out.item))
+                                      else sounds["track_index"])
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
             if new_data["state"] == "playing":

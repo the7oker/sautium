@@ -539,3 +539,21 @@ def test_a_queue_edit_under_a_wait_moves_both(output):
     assert output.said()[:2] == ("loading", 2) and tab.told[-1]["waits"] is True
     tab.post("timeupdate", 1, 55.0)                  # the tab found its track under its new number
     assert output.b.pause() and output.said() == ("paused", 1, 55.0)
+
+
+def test_a_tick_of_the_old_track_that_meets_the_start_moves_nothing(output, heard, monkeypatch):
+    """The stream lands on the lane's thread while the tab's tick is being
+    heard on another: told apart by the start's own epoch, under one lock."""
+    tab, item = _waiting(output)
+    item.play = {"kind": "proxy", "token": "tok", "lane": True}
+    queue, read = output.mgr.queue, output.mgr.queue.item_at
+
+    def landing(index):
+        monkeypatch.setattr(queue, "item_at", read)
+        output.b.slot_ready(3, item)
+        return read(index)
+    monkeypatch.setattr(queue, "item_at", landing)
+    tab.post("timeupdate", 2, 61.0)
+    assert output.said() == ("playing", 3, 0.0) and heard() == [("listen", "t2", 40)]
+    tab.post("timeupdate", 3, 1.0)
+    assert output.said() == ("playing", 3, 1.0) and heard() == []
