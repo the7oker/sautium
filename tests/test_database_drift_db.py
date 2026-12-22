@@ -55,6 +55,36 @@ def test_the_start_says_it_before_the_migrations_and_reports_it_after(monkeypatc
     assert said < migrated < told
 
 
+def test_a_database_restored_without_letters_is_said_in_one_line_and_reported_nowhere(scratch_dsn, caplog, monkeypatch):
+    """A launcher's backup restored on a Docker node by a release before
+    0.3.19 left its database under LC_CTYPE C."""
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            if not cur.fetchone()[0]:
+                pytest.skip("setting the catalog's rows needs a superuser")
+            cur.execute("SELECT datctype FROM pg_database WHERE datname = current_database()")
+            letters = cur.fetchone()[0]
+            cur.execute("UPDATE pg_database SET datctype = 'C' WHERE datname = current_database()")
+            try:
+                caplog.set_level(logging.WARNING, logger="db_migrate")
+                assert db_migrate.say_database_drift(scratch_dsn) == {}
+                assert [r.getMessage() for r in caplog.records if r.name == "db_migrate"] == [
+                    "the database was restored under LC_CTYPE C: fuzzy matching sees no letter outside ASCII "
+                    "in it — a backup of this node restored on it makes the database anew with its server's "
+                    "letters"]
+                # On a launcher's own cluster, C's too, its start gives them
+                caplog.clear()
+                monkeypatch.setattr(db_init, "C_LETTERS", ("C", letters))
+                assert db_migrate.say_database_drift(scratch_dsn) == {} and not caplog.records
+            finally:
+                cur.execute("UPDATE pg_database SET datctype = %s WHERE datname = current_database()", (letters,))
+    finally:
+        conn.close()
+
+
 def test_a_drifted_database_is_said_and_left_as_it_is(scratch_dsn, caplog):
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True

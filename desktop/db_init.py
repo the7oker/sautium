@@ -1353,6 +1353,50 @@ def is_postgres_running() -> bool:
     return result.returncode == 0
 
 
+# The launcher's cluster is made with --locale=C (initialize_cluster); its
+# database is not: ICU's root order sorts text and folds case in every
+# script. Which characters are letters pg_trgm asks the C library (LC_CTYPE),
+# whatever the provider, and under C it sees none outside ASCII: a Cyrillic
+# or Japanese name has no trigram. en_US.UTF-8 is the one spelling Windows'
+# C runtime (since 1803), macOS and the Docker image all take — macOS refuses
+# `en_US.utf8`, Windows `C.UTF-8` —, and a Windows locale that is not UTF-8
+# cuts letters in half.
+LETTERS = "en_US.UTF-8"
+C_LETTERS = ("C", "POSIX")
+
+
+def _takes_letters(cur) -> bool:
+    """Whether this machine's C library has LETTERS — asked of CREATE DATABASE
+    itself, which checks the locale before the name: the database this session
+    is on exists, so nothing is ever made. It is asked before the locale is
+    used, for a database given one the machine lacks takes no connection."""
+    try:
+        cur.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0 ENCODING UTF8 LOCALE_PROVIDER icu "
+                            "ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE {}").format(
+            sql.Identifier(cur.connection.info.dbname), sql.Literal(LETTERS)))
+    except psycopg2.errors.DuplicateDatabase:
+        return True
+    except psycopg2.errors.WrongObjectType as e:
+        logger.warning("This machine has no locale %s (%s): fuzzy matching sees no letter outside ASCII",
+                       LETTERS, _pg_said(e))
+    return False
+
+
+def launcher_locale(cur) -> sql.Composable:
+    """The locale of a database the launcher makes (`cur`: the cluster
+    administrator's, autocommit), as CREATE DATABASE takes it."""
+    return sql.SQL("LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE {}").format(
+        sql.Literal(LETTERS if _takes_letters(cur) else "C"))
+
+
+def node_locale(cur) -> sql.Composable:
+    """The locale of a database made for this node, whichever runs it: the
+    launcher's on its C cluster, else the cluster's own (Docker's image is
+    en_US.utf8)."""
+    cur.execute("SELECT datctype = ANY(%s) FROM pg_database WHERE datname = 'template0'", (list(C_LETTERS),))
+    return launcher_locale(cur) if cur.fetchone()[0] else sql.SQL("")
+
+
 def create_database(
     password: str,
     port: int = 5432,
@@ -1390,16 +1434,8 @@ def create_database(
                 "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
             )
             if not cur.fetchone():
-                # ICU collation (not the cluster's C locale) so lower()/sort fold
-                # Unicode. Under LC_CTYPE=C, lower() only touches ASCII — Cyrillic/
-                # diacritic/CJK artist names then fail MB name-matching (search_artist
-                # does `lower(name) = lower(query)`), so non-ASCII artists never
-                # canonicalize. ICU is per-database, so the C cluster is left as-is.
-                cur.execute(
-                    "CREATE DATABASE sautium OWNER sautium "
-                    "LOCALE_PROVIDER icu ICU_LOCALE 'und' LOCALE 'C' "
-                    "TEMPLATE template0 ENCODING UTF8"
-                )
+                cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
+                    launcher_locale(cur)))
                 logger.info("Created database 'sautium' (ICU collation)")
 
             # Grant privileges
@@ -1485,6 +1521,11 @@ def database_drift(made, actual, catalog, library) -> dict:
     return drift
 
 
+def _drift(cur) -> dict:
+    cur.execute(DRIFT_SQL)
+    return database_drift(*cur.fetchone()[:4])
+
+
 # The indexes in the order of the database's own collation: what a new
 # collation library can leave misordered. The schema names no collation of
 # its own, so these are all of them (MAC-PG-1 § 3.2: 134 in v0.3.14's), but
@@ -1506,15 +1547,88 @@ _COLLATION_INDEXES = """
      ORDER BY 1, 2"""
 
 
+# What a trigram is made of moves with LC_CTYPE, and nothing else a node's
+# index holds: lower(), f_unaccent and the regular expressions go by ICU and
+# answer the same under either, for every code point.
+_TRIGRAM_INDEXES = """
+    SELECT n.nspname, c.relname
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relpersistence <> 't'
+       AND i.indisvalid AND i.indislive
+       AND EXISTS (SELECT 1 FROM pg_depend d
+                     JOIN pg_extension e ON e.oid = d.refobjid
+                    WHERE d.classid = 'pg_opclass'::regclass AND d.objid = ANY (i.indclass::oid[])
+                      AND d.refclassid = 'pg_extension'::regclass AND e.extname = 'pg_trgm')
+     ORDER BY 1, 2"""
+
+# Appended to the recorded collation version by the one UPDATE that gives the
+# database its letters, gone when the version is recorded again after the last
+# rebuild. A start cut short between them leaves it, and the next finishes the
+# rebuild; an earlier release reads it as another version and rebuilds every
+# text index.
+_LETTERS_PENDING = "+letters"
+
+# A row of the migrations' table: what this database's canon decided, it
+# decided seeing no letter outside ASCII. Left with the letters themselves, in
+# one transaction, or by a restore of a backup of such a database
+# (node_backup.fit_to_machine); what the backend has to decide again it reads
+# off this alone (db_migrate, trigram_letters_v1). A database that always had
+# letters — a new launcher's, a Docker node's — holds none.
+LETTERS_GIVEN = "letters_given"
+
+
+def _give_letters(cur) -> bool:
+    """Give the cursor's database (autocommit, a superuser's), if a launcher
+    made it under LC_CTYPE C, the LETTERS a new one is made with: whether it
+    did. ALTER DATABASE has no option for it; the catalog's row is where a
+    session reads it as it connects, and pg_upgrade writes it the same way.
+    No row of the library changes; LETTERS_GIVEN is left in the same
+    transaction. A database fit_database will stop at — its `vector` newer
+    than the library — is left as it is."""
+    cur.execute("""SELECT 1 FROM pg_database WHERE datname = current_database()
+                      AND datlocprovider = 'i' AND datctype = ANY(%s)""", (list(C_LETTERS),))
+    if cur.fetchone() is None or "vector" in _drift(cur) or not _takes_letters(cur):
+        return False
+    # A database the migrations have not made yet has decided nothing
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (MIGRATIONS_TABLE,))
+    migrated = cur.fetchone()[0]
+    cur.execute("BEGIN")
+    # A version other than the server's already asks for every index
+    cur.execute("""UPDATE pg_database SET datctype = %s,
+                          datcollversion = CASE WHEN datcollversion <> pg_database_collation_actual_version(oid)
+                                                THEN datcollversion
+                                                ELSE pg_database_collation_actual_version(oid) || %s END
+                    WHERE datname = current_database()""", (LETTERS, _LETTERS_PENDING))
+    if migrated:
+        cur.execute(f"INSERT INTO {MIGRATIONS_TABLE} (filename) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (LETTERS_GIVEN,))
+    cur.execute("COMMIT")
+    logger.info("The database was made under LC_CTYPE C: it reads letters by %s now", LETTERS)
+    return True
+
+
 def settle_engine(password: str, port: int = 5432, progress_cb: Optional[Callable] = None,
                   before_rebuild: Optional[Callable] = None) -> Optional[str]:
-    """The node's database fitted to the PostgreSQL that runs it (fit_database),
-    on the cluster administrator's connection, before the migrations and the
-    backend: None once it fits, otherwise why the start stops."""
-    conn = psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password=password,
-                            dbname="sautium")
-    conn.autocommit = True
+    """The node's database given its letters (_give_letters) and fitted to the
+    PostgreSQL that runs it (fit_database), on the cluster administrator's
+    connection, before the migrations and the backend: None once it fits,
+    otherwise why the start stops."""
+    def session():
+        conn = psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password=password,
+                                dbname="sautium")
+        conn.autocommit = True
+        return conn
+
+    conn = session()
     try:
+        with conn.cursor() as cur:
+            given = _give_letters(cur)
+        if given:
+            # A session reads LC_CTYPE once, as it connects
+            conn.close()
+            conn = session()
         with conn.cursor() as cur:
             return fit_database(cur, progress_cb, before_rebuild)
     finally:
@@ -1550,6 +1664,8 @@ def fit_database(cur, progress_cb: Optional[Callable] = None,
       could write while it runs goes first: `before_rebuild` (the launcher's
       sweep of a backend an earlier launcher left running), then every other
       session on the database.
+    - A database just given its letters (_give_letters) goes the same way,
+      its trigram indexes alone.
     - An older catalog is updated to the library (ALTER EXTENSION vector
       UPDATE: the catalog's functions, no rewrite)."""
     cur.execute(DRIFT_SQL)
@@ -1579,10 +1695,15 @@ def fit_database(cur, progress_cb: Optional[Callable] = None,
 
 
 def _rebuild_collation_indexes(cur, made: str, actual: str, progress_cb: Optional[Callable]) -> Optional[str]:
-    cur.execute(_COLLATION_INDEXES)
+    letters = made == actual + _LETTERS_PENDING
+    cur.execute(_TRIGRAM_INDEXES if letters else _COLLATION_INDEXES)
     indexes = cur.fetchall()
-    logger.info("The database's text indexes were built in collation version %s and this PostgreSQL "
-                "sorts by %s: rebuilding %d of them", made, actual, len(indexes))
+    if letters:
+        logger.info("The database's trigram indexes were built under LC_CTYPE C: rebuilding %d of them",
+                    len(indexes))
+    else:
+        logger.info("The database's text indexes were built in collation version %s and this PostgreSQL "
+                    "sorts by %s: rebuilding %d of them", made, actual, len(indexes))
     # This step runs before the launcher's backend, and after the sweep of one
     # an earlier launcher left (before_rebuild): a session on the database now
     # is a process of that backend's the sweep did not reach, whose lock a
@@ -1594,14 +1715,15 @@ def _rebuild_collation_indexes(cur, made: str, actual: str, progress_cb: Optiona
     if ended:
         logger.warning("%d other session(s) on the database ended before its rebuild", ended)
     started = time.monotonic()
+    engine = "" if letters else " for the new database engine"
     for n, (schema, index) in enumerate(indexes, 1):
         if progress_cb:
-            progress_cb(f"Rebuilding text indexes for the new database engine — once ({n} of {len(indexes)})…")
+            progress_cb(f"Rebuilding text indexes{engine} — once ({n} of {len(indexes)})…")
         try:
             cur.execute(sql.SQL("REINDEX INDEX {}").format(sql.Identifier(schema, index)))
         except psycopg2.Error as e:
             logger.error("REINDEX %s.%s: %s; the collation version stays %s", schema, index, e, made)
-            return ("The database didn't start: an index could not be rebuilt for the new database engine "
+            return (f"The database didn't start: an index could not be rebuilt{engine} "
                     f"({schema}.{index}: {_pg_said(e)}). Nothing was deleted.")
     cur.execute("SELECT current_database()")
     cur.execute(sql.SQL("ALTER DATABASE {} REFRESH COLLATION VERSION").format(

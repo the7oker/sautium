@@ -225,6 +225,51 @@ def test_a_restored_node_reads_the_vocal_tree_back(admin, tmp_path):
     assert _one(TARGET, "SELECT count(*) FROM mb_link") == [(0,)]          # a dump's rows do not ride
 
 
+GIVEN, DECIDED = "letters_given", "trigram_letters_v1"
+_ICU = "LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE "
+
+
+@pytest.mark.parametrize("made_as, marks, left", [
+    (_ICU + "'C'", [], [GIVEN]),
+    ("", [], []),
+    (_ICU + "'en_US.UTF-8'", [], []),
+    (_ICU + "'en_US.UTF-8'", [GIVEN], [GIVEN]),
+    (_ICU + "'en_US.UTF-8'", [GIVEN, DECIDED], [GIVEN, DECIDED])],
+    ids=["a launcher of before 0.3.19", "Docker", "a launcher made since", "given letters, not decided again yet",
+         "given letters, decided again"])
+@pytest.mark.parametrize("node", ["Docker", "launcher"])
+def test_a_restored_database_reads_letters_as_this_machine_does(admin, tmp_path, monkeypatch, made_as, marks,
+                                                                left, node):
+    """The locale is the machine's, never the backup's: a launcher's old
+    backup brought its LC_CTYPE C to a Docker node, and no name outside ASCII
+    had a trigram there. What such a database's canon decided is due to be
+    decided again, and nobody else's."""
+    from desktop import db_init
+    nb._drop_database(admin, SOURCE)
+    with admin.cursor() as cur:
+        cur.execute(f"CREATE DATABASE {SOURCE} TEMPLATE template0 ENCODING UTF8 {made_as}")
+        cur.execute("SELECT datlocprovider, datcollate, datctype, datlocale FROM pg_database "
+                    "WHERE datname = 'template0'")
+        here = cur.fetchone()
+    made = psycopg2.connect(dbname=SOURCE, **PG)
+    db_init.apply_migrations(made)
+    made.commit()
+    made.close()
+    _exec(SOURCE, [("INSERT INTO artists (id, name) VALUES (gen_random_uuid(), 'Океан Ельзи')", None),
+                   *[("INSERT INTO _schema_migrations (filename) VALUES (%s)", (m,)) for m in marks]])
+    path = _backup(tmp_path, MACHINE_A)
+    nb._drop_database(admin, TARGET)
+    if node == "launcher":                  # by its cluster: test_launcher_letters_db
+        monkeypatch.setattr(db_init, "node_locale", db_init.launcher_locale)
+    _restore(path, machine=MACHINE_B)
+    assert _one(TARGET, "SELECT datlocprovider, datcollate, datctype, datlocale FROM pg_database "
+                        "WHERE datname = current_database()") == [
+        here if node == "Docker" else ("i", "C", db_init.LETTERS, "und")]
+    assert _one(TARGET, "SELECT name FROM artists WHERE name % 'океан елзи'") == [("Океан Ельзи",)]
+    assert [m for (m,) in _one(TARGET, "SELECT filename FROM _schema_migrations WHERE filename = ANY(%s) "
+                                       "ORDER BY id", ([GIVEN, DECIDED],))] == left
+
+
 def test_a_dump_nodes_backup_on_an_empty_node_says_the_dumps_are_not_here(admin, tmp_path, pool_at,
                                                                           monkeypatch):
     _dump_node(admin)

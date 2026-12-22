@@ -1084,7 +1084,10 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         with their library, measurements and comparisons, offered by no
         picker and dialled by nothing — but for one the replaced database
         met there under the same name, product and hardware: this
-        machine's own HQPlayer, which stays as it is.
+        machine's own HQPlayer, which stays as it is;
+      * a backup of a database that read no letter outside ASCII (a
+        launcher's of before 0.3.19), in one that does, is marked for the
+        backend to decide again what was decided so (db_init.LETTERS_GIVEN).
 
     `here` is machine_facts of this machine. Returns what was done, its
     `notes` the person's lines."""
@@ -1097,14 +1100,21 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
     kept: List[str] = []
     reset: List[str] = []
     unaddressed: List[dict] = []
+    from desktop import db_init
+    database = manifest.get("database") or {}
     with conn.cursor() as cur:
+        if (database.get("locale") or {}).get("ctype") in db_init.C_LETTERS:
+            cur.execute("""INSERT INTO _schema_migrations (filename)
+                           SELECT %s FROM pg_database WHERE datname = current_database() AND datctype <> ALL(%s)
+                           ON CONFLICT (filename) DO NOTHING""",
+                        (db_init.LETTERS_GIVEN, list(db_init.C_LETTERS)))
         cur.execute("SELECT count(*) FROM user_settings")
         before = cur.fetchone()[0]
         cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key", (sorted(DUMP_MARKERS),))
         markers = sorted(r[0] for r in cur.fetchall())
         for key in markers:
             notes.append(f"The {DUMP_MARKERS[key]} dump was not in the backup; load it again here.")
-        held_tables = set((manifest.get("database") or {}).get("excluded_held") or [])
+        held_tables = set(database.get("excluded_held") or [])
         slices = sorted(t for t, marker in SLICE_LEDGERS.items()
                         if t in held_tables and marker not in markers)
         if slices:
@@ -1188,62 +1198,15 @@ def _rename_database(admin_conn, old: str, new: str) -> None:
                 raise
 
 
-def _locale_clause(locale: Optional[dict]):
-    if not locale:
-        return None
-    prov = locale.get("provider")
-    if prov == "i":
-        return sql.SQL(" LOCALE_PROVIDER icu ICU_LOCALE {} LC_COLLATE {} LC_CTYPE {}").format(
-            sql.Literal(locale.get("locale") or "und"),
-            sql.Literal(locale.get("collate") or "C"),
-            sql.Literal(locale.get("ctype") or "C"))
-    if prov == "b":
-        return sql.SQL(" LOCALE_PROVIDER builtin BUILTIN_LOCALE {}").format(
-            sql.Literal(locale.get("locale") or "C.UTF-8"))
-    if prov == "c" and locale.get("collate"):
-        return sql.SQL(" LC_COLLATE {} LC_CTYPE {}").format(
-            sql.Literal(locale["collate"]), sql.Literal(locale.get("ctype") or locale["collate"]))
-    return None
-
-
-def _database_locale(admin_conn, dbname: str) -> Optional[dict]:
-    with admin_conn.cursor() as cur:
-        cur.execute("""SELECT datlocprovider, datcollate, datctype, datlocale
-                         FROM pg_database WHERE datname = %s""", (dbname,))
-        row = cur.fetchone()
-    if row is None:
-        return None
-    return {"provider": row[0], "collate": row[1], "ctype": row[2], "locale": row[3]}
-
-
-def _create_database(admin_conn, dbname: str, owner: str, locale: Optional[dict],
-                     fallback: Optional[dict] = None) -> None:
+def _create_database(admin_conn, dbname: str, owner: str) -> None:
     """The dump carries no CREATE DATABASE (it is restored under whatever
-    name the caller picked), so the collation comes from the manifest — a
-    clone keeps its sort order. A locale the target OS does not have (a
-    Docker `en_US.utf8` dump restored on Windows) falls back to the
-    database being replaced (the launcher's ICU `und`, which is what makes
-    lower() fold Cyrillic there), then to the cluster default; indexes are
-    rebuilt by the restore either way."""
-    base = sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0 ENCODING 'UTF8'").format(
-        sql.Identifier(dbname), sql.Identifier(owner))
-    attempts = [(base + clause, label) for clause, label in
-                ((_locale_clause(locale), "the dump's locale"),
-                 (_locale_clause(fallback), "the replaced database's locale"))
-                if clause is not None]
-    attempts.append((base, "the cluster default"))
+    name the caller picked). The locale is this node's (db_init.node_locale),
+    never the one the manifest names: the rows hold nothing of it, and the
+    restore builds every index anew."""
+    from desktop import db_init
     with admin_conn.cursor() as cur:
-        for i, (stmt, label) in enumerate(attempts):
-            try:
-                cur.execute(stmt)
-                if i:
-                    logger.info("database %s created with %s", dbname, label)
-                return
-            except psycopg2.Error as e:
-                if i == len(attempts) - 1:
-                    raise
-                logger.warning("CREATE DATABASE with %s failed (%s) — trying %s", label,
-                               str(e).strip().splitlines()[0], attempts[i + 1][1])
+        cur.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0 ENCODING 'UTF8' {}").format(
+            sql.Identifier(dbname), sql.Identifier(owner), db_init.node_locale(cur)))
 
 
 _BUILD_PROBE = "sautium_restore_build_probe"
@@ -1570,8 +1533,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                               "— restoring replaces it (pass --replace / confirm)")
 
         _drop_database(admin, staging)
-        _create_database(admin, staging, target.user, (manifest.get("database") or {}).get("locale"),
-                         fallback=_database_locale(admin, target.dbname) if exists else None)
+        _create_database(admin, staging, target.user)
         stage_admin = target.connect(staging, admin=True)
         stage_admin.autocommit = True
         try:

@@ -484,9 +484,15 @@ from the sketch above, each for a reason found while building:
   vocal attribute tree only the migrations write (since 2026-12-10, VOICE-BUILD: no
   dump load nor slice brings it, and a restore runs no migration again). The manifest records which tables were
   excluded, the server version, the extensions and the database's locale
-  settings, and the restore recreates the database with them (falling back
-  to the cluster default when the OS lacks the locale — a Docker
-  `en_US.utf8` dump on Windows; indexes are rebuilt by the restore anyway).
+  settings. The restore makes the database with the locale this machine's
+  own is made with, never the dump's (since 2026-12-22, KS-4:
+  `db_init.node_locale` — the launcher's on its cluster, the server's own on
+  Docker's; until then a launcher's backup brought LC_CTYPE C to a Docker
+  node, where pg_trgm then saw no letter outside ASCII); its indexes are
+  built by the restore anyway. The dump's locale is read for one thing: a
+  database made under LC_CTYPE C and restored into one with letters has the
+  canon's fuzzy decisions made again once (`letters_given`,
+  `node_backup.fit_to_machine`).
 - **Identity: the seed is never in the file, at any depth.**
   `node_ed25519.key` / `.pub` and the TLS pair are excluded from the live
   dir *and* from `previous/` archives. Since format v2 (2026-11-26) the
@@ -598,9 +604,8 @@ from the sketch above, each for a reason found while building:
   fill them), the machine's settings (the new machine keeps its own: the
   output is picked again there), and file paths are the native ones the Docker node stored
   (`X:/Music/...`), so the same machine finds its files at once and another
-  machine needs a rescan. The database is created with the dump's locale
-  when the OS has it, else with the replaced database's (the launcher's
-  ICU `und`), else the cluster default.
+  machine needs a rescan. The database is created with this machine's
+  locale, whichever the dump's was.
 - **Playback wins, across processes — over the weekly task.** pg_dump runs
   at below-normal priority and the writer loop of `backup create` pauses
   while HQPlayer plays on this machine (since 2026-11-28 the node's one

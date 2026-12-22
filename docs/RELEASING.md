@@ -560,7 +560,10 @@ catalog newer than the library running it (an older one is that library's
 update, which serves it). Either is a warning in the log before anything
 writes, and a `database.drift` event for support once the migrations ran,
 with the versions and the server's version string, at every start it
-lasts; nothing is mended. A node whose datadir was made from the
+lasts; nothing is mended. A database under LC_CTYPE C on a server that has
+letters — a launcher's backup restored on a Docker node by a release before
+0.3.19 — is a warning in the log alone, with its way out: a backup of the
+node restored on it. A node whose datadir was made from the
 trixie tag (2026-12-08 to the pin) is moved back to bookworm by the pin — a
 known, accepted limit. It says so at its start, and PostgreSQL warns of the
 collation at every connection. Its way out is to keep its own image until
@@ -919,7 +922,15 @@ time and said, then `REFRESH COLLATION VERSION`; an older `vector` catalog
 is updated; a newer one stops the start with nothing changed. An index the
 rebuild cannot make (a unique one holding a key twice, which the misordered
 index let in) stops the start with its name, the version left to be asked
-again. A Mac that ran Homebrew's PostgreSQL moves this way once (Homebrew's
+again. A database made under LC_CTYPE C (every launcher's before 0.3.19) is
+given `en_US.UTF-8`'s letters first, in place, once (KS-4,
+`db_init._give_letters`): in one transaction its LC_CTYPE, a mark on the
+recorded version (`+letters`) and the row `letters_given` that has the
+canon's fuzzy decisions made again; the trigram indexes, the only ones that
+read letters by LC_CTYPE, are rebuilt in a session opened after it, and the
+refresh takes the mark away. Cut anywhere, the next start finishes it, one
+of 0.3.15–0.3.18 too (it rebuilds every text index at the mark). A machine
+without that locale keeps C, said in the log. A Mac that ran Homebrew's PostgreSQL moves this way once (Homebrew's
 18 links its own ICU), and says once that Homebrew's `postgresql@18` and
 `pgvector` are no longer used; they are left installed. So that the move
 never meets a newer catalog, **the asset's pgvector is never older than
