@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import zlib
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -621,6 +621,9 @@ class _Albums:
     def __init__(self, db: Session, sink: FileSink):
         self.db, self.sink = db, sink
         self._held: Dict[str, list] = {}
+        # Copies on their way to their own group's album (move_albums'
+        # `apart`): what they sit in now is not where the group lives
+        self.apart: Set[int] = set()
 
     def _variants_in(self, dirs: List[str]) -> None:
         want = [d for d in dirs if d not in self._held]
@@ -671,11 +674,14 @@ class _Albums:
         copy the folder already holds — share none with it: another edition
         beside it (one disc against a deluxe two) is no disc of it. An
         artist's loose group (album_identity.LOOSE) mints the artist's one
-        album of loose tracks, whatever folder it sits in."""
+        album of loose tracks, whatever folder it sits in. A group whose tag
+        names no album (the key "": "CD 1") is a sibling's disc by a folder
+        name alone: two such tags with two disc numbers are no album."""
         key = group_key(title, credit)
+        leaving = self.apart | {exclude_variant}
         self._variants_in([dir_path])
         here = [v for v in self._held[dir_path]
-                if v.id != exclude_variant and v.raw_artist is not None
+                if v.id not in leaving and v.raw_artist is not None
                 and group_key(v.raw_title, v.raw_artist) == key]
         if here:
             return max(here, key=lambda v: (v.files, -v.id)).album_id, False
@@ -683,10 +689,10 @@ class _Albums:
         for v in self._held[dir_path]:
             folder_discs.update(v.discs or [])
         for v in sorted(self._siblings(dir_path), key=lambda v: -v.files):
-            if (v.id != exclude_variant and v.raw_artist is not None
+            if (v.id not in leaving and v.raw_artist is not None
                     and group_key(v.raw_title, v.raw_artist) == key
                     and (dir_disc(dir_path) or dir_disc(v.directory_path)
-                         or folder_discs.isdisjoint(v.discs or []))):
+                         or key[0] and folder_discs.isdisjoint(v.discs or []))):
                 return v.album_id, False
         return str(album_uuid(title, credit, loose=title == LOOSE)), True
 
@@ -1365,7 +1371,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
 
 
 def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sink: FileSink,
-                touched_albums: Set[str], db: Optional[Session] = None) -> int:
+                touched_albums: Set[str], db: Optional[Session] = None,
+                apart: Iterable[int] = ()) -> int:
     """Rows whose folder now assigns them another album (a tag changed, or
     the folder's shape did) move to the album of their new group, by the
     folder rule (_Albums.resolve). A copy all of whose files move to one
@@ -1373,33 +1380,54 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     other copy and no tracklist follows it (_update_album_uuid: sessions'
     album origins, descriptions, genres with it) — so a title fixed in all
     an album's files renames the album rather than leaving an empty one. A copy
-    or an album left holding nothing goes, as the CUE supersede drops what
-    it leaves: nothing the owner sees is removed — the files are there under
-    their new album. Returns how many files moved.
+    all of whose files leave for several groups goes itself with one of them —
+    the group the album is already named by, else the largest — and the others
+    leave first, file by file: the owner's rating and the sessions started from
+    the album stay with a card he sees (an album the seed picked keeps its row,
+    so there every file leaves). A copy or an album left holding nothing goes,
+    as the CUE supersede drops what it leaves: nothing the owner sees is
+    removed — the files are there under their new album. Returns how many
+    files moved.
 
     An album that goes whole into an artist's loose tracks brings no
     judgment of a release there: its group, year, cover and the group's
     genres go with its row (albums.loose holds no group). `db` is the caller's
     transaction — the canon's lift writes the group it bound a copy to in the
     same one, so no read sees the lifted copy without it; with none the moves
-    commit on their own."""
+    commit on their own. `apart` names copies among `moves` that sit in an
+    album their own group does not name (canon.album_titles): none is what a
+    group's album is found by before it has moved."""
     if db is None:
         with get_db_context() as db:
-            moved = move_albums(moves, sink, touched_albums, db)
+            moved = move_albums(moves, sink, touched_albums, db, apart)
             db.commit()
         return moved
     from canon.identity import _merge_album_variants, _update_album_uuid
     table = sink.files_table
     moved = 0
     albums = _Albums(db, sink)
-    for vid, files in moves.items():
+    albums.apart = set(apart)
+    due = deque(moves.items())
+    while due:
+        vid, files = due.popleft()
         v = db.execute(text("SELECT id, album_id::text AS album_id, directory_path "
                             "FROM album_variants WHERE id = :v"), {"v": vid}).first()
         if v is None:
             continue
         held = set(db.execute(text(f"SELECT id FROM {table} WHERE album_variant_id = :v"),
                               {"v": vid}).scalars())
-        groups = {group_key(t, c) for _f, t, c, _d in files}
+        groups: Dict[Tuple[str, str], list] = defaultdict(list)
+        for f in files:
+            groups[group_key(f[1], f[2])].append(f)
+        if len(groups) > 1 and held <= {f for f, *_ in files}:
+            own = next((k for k, ((_f, t, c, _d), *_r) in groups.items()
+                        if str(album_uuid(t, c, loose=t == LOOSE)) == v.album_id), None)
+            if own is None and not db.execute(text("SELECT EXISTS (SELECT 1 FROM seed_picks WHERE album_id = :a)"),
+                                              {"a": v.album_id}).scalar():
+                own = max(groups, key=lambda k: len(groups[k]))
+            if own is not None:
+                due.appendleft((vid, groups.pop(own)))
+                files = [f for part in groups.values() for f in part]
         _f0, title, credit, _disc = files[0]
         with db.begin_nested():
             if held <= {f for f, *_ in files} and len(groups) == 1:
@@ -1487,6 +1515,8 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                 db.execute(text("UPDATE media_files SET content_at = now() WHERE id = ANY(:f)"),
                            {"f": [f for f, *_ in files]})
         albums.forget(v.directory_path)
+        if not due or due[0][0] != vid:
+            albums.apart.discard(vid)
         moved += len(files)
     return moved
 

@@ -292,6 +292,19 @@ alone, never a credit for no reading naming it): a moved track brought
 0.3.14's cut along ("Michael & Levan ; Levan [featured]").
 `IDENTITY_RULE` stays 2: `normalize` did not change.
 
+The album-titles step (`album_titles_v1`, 2026-12-22, KEY-SCRIPT-2 B-547)
+takes apart once the albums the title key of before joined — it kept a-z0-9
+alone, so every Cyrillic or Japanese title was one empty key —, copies of
+sibling folders and the albums of one folder, and gives an album that took
+another's release group by that key its own title back (canon.album_titles).
+Files, tracks, listens and analysis stay as they are, an album's rating on the
+card that keeps the album; no file is read (a folder whose files the old rule
+had numbered anew is read again by the next walk). It then wakes the canon and
+the missing albums of the artists who own such a title. Rows the owner sees
+move, so it is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays
+2: `normalize` and `album_uuid` did not change, only which title a file's
+folder gives them.
+
 The group-rows step (`group_rows_v1`, 2026-12-20, CANON-COLLAB-ROW-1 B-519)
 folds once every row of this node's own with no copy into the row that
 stands for its release group (discography.fold_group_rows over every group,
@@ -1796,6 +1809,17 @@ def apply_pending() -> dict:
             logger.info("copies whose tag artist joins its names in another case, at the track "
                         "their identity names, once: %s", out["compound_case"])
             _mark(conn, "compound_case_v1")
+
+        # After the copies' raw groups and the loose tracks' move, by which it
+        # finds a folder's copies; before the group rows' fold, which would
+        # join a group's phantom to an album that only the key of before gave
+        # the group
+        if not _marked(conn, "album_titles_v1"):
+            from canon import album_titles
+            out["album_titles"] = album_titles.run()
+            logger.info("albums the title key of before joined or named after another, put right "
+                        "once: %s", out["album_titles"])
+            _mark(conn, "album_titles_v1")
 
         # After the compound-case settle, before the seed (whose import
         # folds its own groups)

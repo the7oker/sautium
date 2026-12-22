@@ -54,6 +54,7 @@ from sqlalchemy import text
 
 from caa import fill_held_album_covers
 from canon.identity import ORPHAN_TRACK_SQL
+from compare_key import fold
 from credits import derive_composers, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
@@ -327,7 +328,7 @@ def label(name: Optional[str], product: Optional[str]) -> str:
     ("HQPlayerEmbedded" says nothing the product does not)."""
     m = re.search(r"(desktop|embedded)", product or "", re.I)
     kind = f"HQPlayer {m.group(1).capitalize()}" if m else "HQPlayer"
-    if re.sub(r"[^a-z0-9]", "", (name or "").lower()) in _GENERIC_NAMES:
+    if fold(name).replace(" ", "") in _GENERIC_NAMES:
         return kind
     return f"{kind} · {name}"
 

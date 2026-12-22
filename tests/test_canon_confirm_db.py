@@ -710,6 +710,25 @@ def test_a_slices_alias_onto_various_artists_names_nothing(node, mb):
     assert ("artist_release_groups", _VA_GID) not in mb.asked
 
 
+def test_an_alias_written_with_other_marks_names_the_artist(node, mb):
+    """«» are no part of a name: the alias MusicBrainz itself answers names
+    the tag's band — one a slice alone holds names no one."""
+    band, forged = mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "ВИА Хвиля").album("Best Songs", [("Берегова", 250)])
+        Library(cur, "ВИА Полум'я").album("Hits", [("Зоряна", 210)])
+        s = Slice(cur)
+        s.artist(band, "Хвиля", aliases=["ВИА «Хвиля»"])
+        s.artist(forged, "Полум’я", aliases=["ВИА «Полум'я»"])
+    mb.artist(band, "Хвиля", aliases=["ВИА «Хвиля»"])
+    mb.artist(forged, "Полум’я")
+
+    _read_until_still()
+
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["ВИА Полум'я", "Хвиля"]
+
+
 def test_a_compound_splits_only_on_parts_musicbrainz_names(node, mb):
     """A slice's row for a part of a compound tag does not split it: each
     part must be one MusicBrainz names so."""

@@ -30,7 +30,7 @@ import mb_backend as mb
 from database import SessionLocal
 from album_identity import dir_disc as _dir_disc
 from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
-from discography import fold_group_rows, release_match_key, title_residual
+from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
@@ -40,7 +40,7 @@ from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicali
                             recanonicalize_artist)
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
-from release_groups import release_group_cluster, simplify_edition_name
+from release_groups import names_edition, release_group_cluster, simplify_edition_name
 from uuid_utils import album_uuid, artist_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -481,11 +481,11 @@ WITH owned AS (
 ),
 nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM owned GROUP BY album_id),
 atitle AS (   -- atitle = normalized title; abase = the same with edition/disc suffixes
-              -- stripped (release_match_key, built in _abase) so "X (Deluxe Edition)" and
+              -- stripped (base_title, built in _abase) so "X (Deluxe Edition)" and
               -- "X - Esper Definitive Edition - The Score" still corroborate RG "X" by name.
               -- A copy asked alone is named as it would be lifted (_abase.title).
     SELECT a.id::text AS album_id, {_norm('coalesce(ab.title, a.title)')} AS atitle,
-           coalesce(ab.base, {_norm('coalesce(ab.title, a.title)')}) AS abase
+           coalesce({_norm('ab.base')}, {_norm('coalesce(ab.title, a.title)')}) AS abase
     FROM albums a
     LEFT JOIN _abase ab ON ab.album_id = a.id::text
     WHERE a.id = ANY(%(albums)s::uuid[])),
@@ -918,11 +918,12 @@ def _release_groups(cur, artist_id, titles: dict, copy: int = None) -> dict:
     ({album id: its title}) by _RG_SQL's bidirectional gate; `copy` asks
     one copy of its album alone, named by its title here."""
     # edition-stripped titles for the RG name gate (single source of
-    # truth = release_match_key; SQL can't strip the edition word list)
+    # truth = base_title; SQL can't strip the edition word list), folded by
+    # the query as the group's name is: one fold on both sides
     cur.execute("DROP TABLE IF EXISTS _abase")
     cur.execute("CREATE TEMP TABLE _abase (album_id text PRIMARY KEY, base text, title text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _abase (album_id, base, title) VALUES %s",
-                                   [(aid, release_match_key(t), t if copy is not None else None)
+                                   [(aid, base_title(t), t if copy is not None else None)
                                     for aid, t in titles.items()])
     cur.execute("SET pg_trgm.similarity_threshold = %s", (_RG_SIM,))
     cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(titles), "copy": copy})
@@ -1670,7 +1671,7 @@ _EDITION_SAME_MIN = 0.8     # tracklist Jaccard above which two variants are ONE
 # compared between two siblings of the same album, so unlike the global
 # release_match_key it can safely strip bare "left"/"right".
 _CHANNEL_DISC_RE = re.compile(
-    r"\s*[\(\[]\s*(?:left|right|side\s*[a-d]|disc|disk|cd|lp)\s*\.?\s*\d*\s*[\)\]]\s*$",
+    r"\s*[\(\[（［]\s*(?:left|right|side\s*[a-d]|disc|disk|cd|lp|диск)\s*\.?\s*\d*\s*[\)\]）］]\s*$",
     re.IGNORECASE)
 
 
@@ -1957,7 +1958,6 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
         st["groups"].add(rg)
     editions = _group_editions(variants)   # release-independent (recs / titles / disc)
     multi = len(editions) > 1
-    rg_base = release_match_key(rg_name)
     bare_id = str(album_uuid(rg_name, artist_name))   # the standard-edition row
     # A lone edition that is another row's edition folds into it — the copy
     # becomes that album's variant — and the keeper is resolved afresh.
@@ -2022,9 +2022,7 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
             # a bracket/dash edition suffix; a failing variant is left in place, never
             # minted as a junk edition. An already-rg'd single edition is trusted.
             if attaching or multi:
-                rk = release_match_key(raw)
-                if not (matched or rk == rg_base or rk.startswith(rg_base + " ")
-                        or title_residual(raw, rg_name)):
+                if not (matched or names_edition(raw, rg_name)):
                     st["anomalies"] += 1
                     logger.warning("edition anomaly on %s: variant %r not part of RG %r",
                                    album_id, raw, rg_name)
@@ -2491,10 +2489,10 @@ def residue_tables(cur, aid: str, mbids: list, albums: list) -> tuple:
     cur.execute("ANALYZE _recs")
     cur.execute("CREATE TEMP TABLE _rtitle (album_id text PRIMARY KEY, atitle text, abase text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _rtitle VALUES %s",
-                                   [(a["album_id"], a["title"] or "", release_match_key(a["title"] or ""))
+                                   [(a["album_id"], a["title"] or "", base_title(a["title"] or ""))
                                     for a in albums])
     cur.execute(f"UPDATE _rtitle SET atitle = {_norm('atitle')}, "
-                f"abase = coalesce(nullif(abase, ''), {_norm('atitle')})")
+                f"abase = coalesce(nullif({_norm('abase')}, ''), {_norm('atitle')})")
     cur.execute("SET LOCAL pg_trgm.similarity_threshold = %s", (_RG_SIM,))
     cur.execute(_RESIDUE_ROWS_SQL, {"albums": [a["album_id"] for a in albums], "artist": aid})
     cur.execute(_RESIDUE_GROUPS_SQL)
@@ -2611,7 +2609,7 @@ SELECT o.track_id, min(abs(a.len - o.dms)) AS d
  GROUP BY o.track_id"""
 
 _RESIDUE_ANSWER_NAMESIM_SQL = """
-    SELECT GREATEST(similarity({g}, {t}), similarity({g}, coalesce(nullif(%(base)s, ''), {t}))) AS s"""
+    SELECT GREATEST(similarity({g}, {t}), similarity({g}, coalesce(nullif({b}, ''), {t}))) AS s"""
 
 
 def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: dict, total: int,
@@ -2692,9 +2690,9 @@ def residue_answered(album: dict, artist_id: str, name: str, mbids: list, pick: 
         for t in theirs:
             rows += [(track, t["length_ms"], title) for title in {t["title"], t.get("recording_title")} if title]
     title = album["title"] or ""
-    g, t = _norm("CAST(%(g)s AS text)"), _norm("CAST(%(t)s AS text)")
-    namesim = db_query_one(_RESIDUE_ANSWER_NAMESIM_SQL.format(g=g, t=t),
-                           {"g": group.get("title") or "", "t": title, "base": release_match_key(title)})["s"] or 0
+    g, t, b = (_norm(f"CAST(%({p})s AS text)") for p in ("g", "t", "base"))
+    namesim = db_query_one(_RESIDUE_ANSWER_NAMESIM_SQL.format(g=g, t=t, b=b),
+                           {"g": group.get("title") or "", "t": title, "base": base_title(title)})["s"] or 0
     fits = {r["track_id"]: r["d"] for r in db_query(_RESIDUE_ANSWER_FIT_SQL, {
         "album": album["album_id"], "tracks": [r[0] for r in rows], "lens": [r[1] for r in rows],
         "titles": [r[2] for r in rows], "sim": _RG_SIM})}

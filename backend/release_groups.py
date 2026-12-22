@@ -26,8 +26,9 @@ resolvable, no synthetic identifiers. `release_group_cluster(any_member)` and
 import logging
 from typing import Dict, List, Optional
 
+from compare_key import compare_key
 from db_pool import db_query, db_query_one
-from discography import _plain_key, release_match_key, split_edition, title_residual
+from discography import release_match_key, split_edition, title_residual
 from uuid_utils import artist_uuid
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,15 @@ _VARIOUS_ARTISTS_ID = str(artist_uuid("Various Artists"))
 # Pathological artist-album counts (mis-attribution) would make the O(n²) edge
 # scan blow up; above this, fall back to RG-MBID-only grouping.
 _PAIRWISE_CAP = 600
+
+
+def names_edition(title: str, group_name: str) -> bool:
+    """Whether an album's title says by itself that the album is of the
+    release group of that name: the same base title, one that goes on after
+    it, or it with an edition's mark. A name that keys to nothing says it of
+    no album."""
+    base, key = release_match_key(group_name), release_match_key(title)
+    return bool(base and (key == base or key.startswith(base + " "))) or bool(title_residual(title, group_name))
 
 
 def simplify_edition_name(name: str, group_base: str) -> Optional[str]:
@@ -55,7 +65,7 @@ def simplify_edition_name(name: str, group_base: str) -> Optional[str]:
     base = (group_base or "").strip()
     # Bare base = the primary edition (compare without edition-stripping, so an
     # "Esper Definitive Edition" qualifier isn't mistaken for the base itself).
-    if not name or _plain_key(name) == _plain_key(base):
+    if not name or compare_key(name) == compare_key(base):
         return None
     bk = release_match_key(base)
     # Peel the base off the front, repeatedly — MB sometimes doubles it
@@ -64,15 +74,15 @@ def simplify_edition_name(name: str, group_base: str) -> Optional[str]:
     cur = name
     while bk:
         r = title_residual(cur, base)            # " : <rest>" / " - <rest>" / "(<rest>)"
-        if r and _plain_key(r) != _plain_key(cur):
+        if r and compare_key(r) != compare_key(cur):
             cur = r
         elif release_match_key(cur).startswith(bk + " "):
             cur = " ".join(cur.split()[len(base.split()):]).strip(" -–—:,([")
         else:
             break
-        if _plain_key(cur) == _plain_key(base):
+        if compare_key(cur) == compare_key(base):
             return None
-    if _plain_key(cur) != _plain_key(name):
+    if compare_key(cur) != compare_key(name):
         return cur or split_edition(name)[1] or name
     # Nothing peeled: a bracket/suffix edition marker on its own ("… (Deluxe Edition)").
     return split_edition(name)[1] or name

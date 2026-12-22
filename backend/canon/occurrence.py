@@ -195,7 +195,9 @@ class _ArtistReading:
     resolved to one MusicBrainz artist and written as its name: by name
     (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
     no compound (a compound's alias is a credit's redirect onto a member),
-    an inverted "Last, First" by sort name. Several artists of different
+    an inverted "Last, First" by sort name — and where none of these names
+    anyone, by an alias that is the name but for its marks (name_key: ВИА
+    «Хвиля» for "ВИА Хвиля"), one artist's alone. Several artists of different
     names: the one whose discography holds the file's own album, else the
     one whose recording of the file's title is of the file's length (within
     TRACK_LENGTH_FIT_S), or two or more of its copy's titles by that tag
@@ -221,6 +223,7 @@ class _ArtistReading:
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._cuts: Dict[str, List[str]] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
+        self._by_alias: Dict[tuple, Optional[str]] = {}
         self._albums: Dict[frozenset, set] = {}
         self._recordings: Dict[frozenset, Dict[str, list]] = {}
         self._verdicts: Optional[Dict[str, str]] = None
@@ -334,11 +337,43 @@ class _ArtistReading:
             artists = self._loose[spelling]
             if self.checked:
                 artists = self._confirm(spelling, artists, confirm.name_premise)
+            aliased = self._aliased(spelling, artists)
+            if aliased:
+                return aliased
             out = self._decide(spelling, artists, album, (), None, None)
             if out != spelling:
                 return out
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
+
+    def _aliased(self, spelling: str, artists: Dict[str, Tuple[str, list]]) -> Optional[str]:
+        """The one of the looser candidates an alias of whose is the name but
+        for its marks, case and accents (name_key) — none where another's
+        name or alias reads so too, and none for a compound or by one (its
+        alias is a credit's redirect onto a member). On a node fed by slices
+        the aliases are those MusicBrainz answered."""
+        from canon.content import _VA_GID
+        from canon.match import _PHANTOM_SEP
+        from db_pool import db_query
+        from name_key import name_key
+        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids if g != _VA_GID))
+        if memo not in self._by_alias:
+            own, named, aliased = name_key(spelling), {}, set()
+            if not re.search(_PHANTOM_SEP, spelling, re.IGNORECASE):
+                if self.checked:
+                    import mb_answers
+                    aliases = [(g, a["name"]) for g in memo[1]
+                               for a in (mb_answers.artist(self._targets.get(g, g)) or {}).get("aliases", ())]
+                else:
+                    aliases = [(r["gid"], r["name"]) for r in db_query("""
+                        SELECT a.gid::text AS gid, al.name FROM mb_artist a JOIN mb_artist_alias al ON al.artist = a.id
+                         WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": sorted(memo[1])})]
+                aliased = {g for g, a in aliases if name_key(a) == own
+                           and not re.search(_PHANTOM_SEP, a, re.IGNORECASE)}
+                named = {g: n for n, gids in artists.values() for g in gids
+                         if g in memo[1] and (g in aliased or name_key(n) == own)}
+            self._by_alias[memo] = next(iter(named.values())) if len(named) == 1 and aliased else None
+        return self._by_alias[memo]
 
     @property
     def checked(self) -> bool:
@@ -916,6 +951,14 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     return out
 
 
+def _shared_track(db: Session, f: dict) -> bool:
+    """Whether another file is on the file's track."""
+    return db.execute(text("""
+        SELECT EXISTS (SELECT 1 FROM media_files WHERE track_id = :t AND NOT (:local AND id = :id))
+            OR EXISTS (SELECT 1 FROM hqp_library_files WHERE track_id = :t AND (:local OR id <> :id))"""),
+        {"t": f["track_id"], "id": f["id"], "local": f["tbl"] == "media_files"}).scalar()
+
+
 def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
           collapsed: bool, parts: bool, st: dict) -> None:
     """One file to the track of its place: a rip by rehome_file_track's split
@@ -1192,7 +1235,8 @@ _SAME_RECORDING_NOT = """NOT (
 
 
 def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
-                  complete: bool = False, fresh: frozenset = frozenset(), recredit: bool = False) -> dict:
+                  complete: bool = False, fresh: frozenset = frozenset(), recredit: bool = False,
+                  parted: frozenset = frozenset()) -> dict:
     """Every file of each copy (all, or those holding `variant_ids`) on the
     track its identity (file_identity) and its place name — a place shrunk
     only in a copy held whole (in part, the files alone may not see an
@@ -1209,6 +1253,11 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     import; a fresh file at a position its copy held already on that
     track is no collapse, and the file whose place it changed keeps its
     binding.
+
+    `parted` names the copies another album's files just left
+    (canon.album_titles): the positions a place was counted from were that
+    album's, so it shrinks though the copy is held in part; and a file of
+    theirs takes its own listens along from a track other files keep.
 
     A move carries the credits of the track its file left (renamed, or
     merged into the one it reaches): the tracks moves left or reached lose
@@ -1264,7 +1313,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                     k = places[(f["pos"], song_key(title, artist))] + extra.get(id(f), 0)
                 # a copy held in part never shrinks a place the files alone
                 # may not see the start of
-                if (k < f["occurrence"] and c in part
+                if (k < f["occurrence"] and c in part and f["v"] not in parted
                         and normalize(title) == normalize(f["track_title"])
                         and normalize(artist) == normalize(f["track_artist"] or "")):
                     k = f["occurrence"]
@@ -1294,7 +1343,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                     left[f["track_artist_id"]].add(str(artist_uuid(f["to"][1])))
                 shared = len(on[t]) > 1 and f["pos"] != min(on[t])
                 _move(db, f, new, f["k"], *f["to"], shared and len(older[t]) > 1,
-                      len(dest[t]) > 1, st)
+                      len(dest[t]) > 1 or f["v"] in parted and _shared_track(db, f), st)
                 moved_on |= {t, new}
                 on[t].discard(f["pos"])
                 on[new].add(f["pos"])

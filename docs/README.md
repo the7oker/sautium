@@ -145,6 +145,7 @@ sautium/
 │   ├── p2p_app.py                  # the peer surface (TLS pinned to the node key)
 │   ├── models.py                   # SQLAlchemy ORM models
 │   ├── uuid_utils.py               # UUID v5 generators + normalization
+│   ├── compare_key.py              # the key two spellings of a title or a genre are compared by (its SQL twin's source)
 │   ├── discovery_engine.py         # the search engine (tools, sources, bridges)
 │   ├── track_similarity.py         # the one "similar tracks" scorer (radio, Now Playing, Discovery)
 │   ├── artist_kin.py               # our own similar artists, computed on the node (artist_kin)

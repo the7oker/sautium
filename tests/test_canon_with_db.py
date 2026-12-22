@@ -1566,3 +1566,28 @@ def test_a_slice_node_contradicts_a_cut_only_as_musicbrainz_answers_it(node, mon
             if not drain():
                 break
         assert _credits(cur, "Song")[1] == (["Stiven Rivic"] if answer == "the duo" else ["Levan", "Stiven Rivic"])
+
+
+# -- an alias that is the tag but for its marks (KEY-SCRIPT-2) ----------------
+
+@pytest.mark.parametrize("others,reads", [
+    ([], "Хвиля"),
+    ([("Хвиля-2", ["ВИА Хвиля!"])], "ВИА Хвиля"),       # two artists' alias: no one's by itself
+    ([("«ВИА» Хвиля", [])], "ВИА Хвиля"),               # another's own name
+    ([("Гурт", ["ВИА & Хвиля"])], "Хвиля"),             # a credit's redirect onto a member
+], ids=["one", "two", "name", "compound"])
+def test_an_alias_but_for_its_marks_is_one_artists(node, others, reads):
+    from canon.occurrence import _ArtistReading
+    with node.cursor() as cur:
+        s = Slice(cur)
+        s.artist(mbid(), "Хвиля", aliases=["ВИА «Хвиля»"])
+        for name, aliases in others:
+            s.artist(mbid(), name, aliases=aliases)
+    assert _ArtistReading()("ВИА Хвиля", "Best Songs", ["Берегова"], "Берегова", 200.0) == reads
+
+
+def test_a_compounds_alias_but_for_its_marks_is_no_member(node):
+    from canon.occurrence import _ArtistReading
+    with node.cursor() as cur:
+        Slice(cur).artist(mbid(), "Хвиля", aliases=["Хвиля & «Берег»"])
+    assert _ArtistReading()("Хвиля & Берег", "Best Songs", ["Берегова"], "Берегова", 200.0) == "Хвиля & Берег"

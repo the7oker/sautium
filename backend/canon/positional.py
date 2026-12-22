@@ -58,7 +58,7 @@ import mb_answers
 import mb_backend
 from canon import confirm
 from db_pool import get_conn
-from discography import release_match_key
+from discography import base_title
 from record_sig import MATCHER_VERSION
 
 logger = logging.getLogger(__name__)
@@ -242,10 +242,11 @@ def load_copies(cur, copies) -> None:
                                                 atitle text, abase text, barcode text, catno text)
                    ON COMMIT DROP""")
     psycopg2.extras.execute_values(cur, "INSERT INTO _pcopies VALUES %s", [
-        (c["v"], c["durs"], c["cands"], c["title"] or "", None, release_match_key(c["title"] or ""),
+        (c["v"], c["durs"], c["cands"], c["title"] or "", None, base_title(c["title"] or ""),
          c["barcode"], _catno(c["catalog_number"])) for c in copies],
         template="(%s, %s, %s::uuid[], %s, %s, %s, %s, %s)")
-    cur.execute(f"UPDATE _pcopies SET atitle = {_norm('title')}, abase = coalesce(nullif(abase, ''), {_norm('title')})")
+    cur.execute(f"UPDATE _pcopies SET atitle = {_norm('title')}, "
+                f"abase = coalesce(nullif({_norm('abase')}, ''), {_norm('title')})")
 
 
 # The candidate releases a copy's own witness names, whatever their positions

@@ -225,7 +225,33 @@ does. An artist whose albums are only loose copies no pass verifies or
 lifts is the track layer's (`canonicalize_trackonly`), as one with no album
 is. The bucket keeps no group, and no identity rule changes: a bound loose
 file is titled as any bound file is (`bound_title`, below). A share carries the kind; a row that arrived
-without it takes it from the files' scan. **A file's title and
+without it takes it from the files' scan. **Which files are one album is
+asked by a key of every script** (since 2026-12-22, KEY-SCRIPT-2 B-547):
+the folder rule, the sibling-disc join, the canon's group gate, the editions
+and the missing albums compare titles by `discography.release_match_key`
+(`compare_key` over the title with its edition, disc and article off;
+"Диск 1" is a disc as "Disc 1" is), and a title that names no album ("CD 1")
+has no key and matches nothing — two such copies are one album only in folders
+named as discs. The key is never an id: `album_uuid` takes the title itself,
+so a different key only changes which title a folder's files get. The key of
+before kept a-z0-9 alone, one empty key for every Cyrillic, Greek or Japanese
+title; `album_titles_v1` undoes once what it joined (`canon/album_titles.py`,
+the owner's yes 2026-12-22): copies of sibling folders and the albums of one
+folder part by today's rule, the card staying with the files of its release
+group; and an album that took another's release group by the empty key — its
+attach is `overlap_verified` or the confidence the editions step copied, no
+copy is bound by its positions, no person, author or seed pick stands behind
+it, and under half the files of the cards of its title are the group's
+recordings — drops the group with its genres, tracklist, cover address and
+year and takes its own title back. The step only takes apart: where today's
+rule would fold a folder's files away, a card two of them name stays. It reads
+the stored tags, moves rows through `scanner.move_albums` and
+`occurrence.settle_copies`, and wakes the canon (`artists.last_mb_sync`, the
+primary artists) and the missing albums (`last_album_sync`, every credited
+one) of the owners of an album whose tag's or card's title has another key
+than before (`album_titles._read_otherwise`: any title of another script, an
+accented one; not one whose only sign outside ASCII is an apostrophe or a
+dash). **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,
@@ -260,7 +286,10 @@ title is of its length (2 s), or two of the copy's titles, while no title
 is another's; a name that is one candidate's own MB name is that artist.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
-`MB_DATA_MARK_SQL`) only by the album. What is left — no fit, an
+`MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
+(`name_key`: ВИА «…» for a tag without the quotes; since 2026-12-22,
+KEY-SCRIPT-2: two such artists, another's own name, a compound decide nothing
+by it), else only by the album. What is left — no fit, an
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
@@ -1930,7 +1959,7 @@ for an artist it has no ranked row for (§ "Our own similar artists are computed
 ```sql
 tags:
   id, name (UNIQUE)
-  name_key (STORED: regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), indexed)
+  name_key (STORED: replace(public.compare_key(name), ' ', ''), indexed)
 
 artist_tags:
   artist_id → artists
@@ -1945,6 +1974,15 @@ artist_tags:
 indexed — "Hip Hop", "hip-hop" and "Hip-Hop" are one genre. Computed per row
 in the query, the key made the genre page read every tag (11 s cold on the
 master's copy, QUERY-AUDIT-1).
+The key reads every script since 2026-12-22 (KEY-SCRIPT-2, B-546,
+`132_compare_key.sql`): `public.compare_key` gives the answer of
+`backend/compare_key.py` for every code point, whatever the database's
+character type — "Équinoxe" is "Equinoxe", "Ёлка" is "Елка", while й, ї and ґ
+stay letters of their own. The key of before kept a-z0-9 alone, so every
+Cyrillic or Japanese genre had one empty key: an artist wore them all, and
+each one's page listed the same artists. A stored key does not follow a change
+of the function's body: the delta that states the function anew also rewrites
+both columns (`ALTER COLUMN … SET EXPRESSION`).
 **Tag types**: genres, moods, eras, styles, demographics
 **Sources**: Last.fm (285,188 rows over 23,548 tags on 2026-09-18); the `source` column
 leaves room for user tags

@@ -4823,11 +4823,45 @@ merged between devices.
   catalogs keeps the letters and digits of every script
   (`streaming.base.norm_key`, the one such key; a name word by word, as
   "R.E.M." is not "Rem"), and a name it leaves empty ("!!!") compares by
-  its own text, never as "". The album match
-  key (`discography.release_match_key`), the genre/tag `name_key` columns,
-  `hqp_library.label` and `gear_registry._name_keys` still keep a-z0-9
-  alone (PHOTO-SCRIPT-1's audit); the transliterating keys (`transliterate`,
-  `ai_canon`) read the name into Latin first, on purpose.
+  its own text, never as "". The genre and tag `name_key` columns,
+  `hqp_library.label` and `gear_registry._name_keys` took a key of every
+  script on 2026-12-22 (KEY-SCRIPT-2, `compare_key.py`), and so did the album
+  match key (`discography.release_match_key`, below). The transliterating keys
+  (`transliterate`, `ai_canon`) read the name into Latin first, on purpose.
+- **A comparison key is one fold in two engines, over explicit code points**
+  (2026-12-22, KEY-SCRIPT-2, B-546). Python and PostgreSQL each know letters
+  by their own Unicode version (14 and 16 at the time), and PostgreSQL's
+  `[[:alnum:]]` follows the database's character type besides: on a
+  launcher's database it knows no letter outside ASCII. So `compare_key.py`
+  writes the classes out, and its `sql()` is the text the migrations hold;
+  138 code points whose folding is younger than Unicode 14 are read as a
+  space on both sides. The test asks every code point of both engines on both
+  kinds of database. Accents go from Latin and Greek letters alone: й, ї and ガ
+  decompose too, and are letters, not и, і and カ with an ornament.
+- **An album title is compared by letters of every script, and a title that
+  names no album is nobody's** (2026-12-22, KEY-SCRIPT-2, B-547; the owner's
+  yes the same day). `release_match_key` is `compare_key` over the title with
+  its edition, its disc and its article off; it is "" only for a title that is
+  nothing but those ("CD 1"), and a reader that joins by it takes "" for no
+  match. "Диск 1" is read as "Disc 1". While it kept a-z0-9 alone, an artist's
+  Cyrillic albums were one key: folders side by side joined as discs of one
+  album, two albums of a folder were one copy, an album MusicBrainz does not
+  know took another's release group and name, and a missing album counted as
+  owned. The canon's word tests against MusicBrainz use `base_title` folded
+  their own way (`canon.content._norm`, transliterating), never this key. No
+  title of ASCII letters and digits changed its key (a test holds it), so a
+  Latin library moves nothing.
+- **A step that takes apart what a rule joined freezes the old rule**
+  (2026-12-22, `album_titles_v1`, `canon/album_titles.py`). Its evidence is
+  the pair: joined by the key of before AND apart by today's. What only today's
+  key says is left alone, for it may be another rule's word or the owner's
+  tags; so it never joins two cards ("Голоси (Диск 1)" and "(Диск 2)" stay two
+  until read anew). The rating follows the album's id, which stays with the
+  group it is minted from, else the group its MusicBrainz recordings are in,
+  else the largest. A pile the folder rule would fold keeps a card two of
+  its files name, and leaves one that a single song named. Where the old rule had numbered a folder's files anew no
+  row holds their own numbers any more: the step marks them for the next walk
+  instead of guessing.
 - **Content hashing dedups files, not refetches.** `covers` keys on a BLAKE2
   of the bytes, which is exact for a file on disk and useless for anything
   pulled over a CDN: Deezer re-encodes on the fly, so the same artist photo
