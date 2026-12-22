@@ -9,9 +9,10 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 import time
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, tls_trust
 
@@ -50,6 +51,21 @@ ProgressCb = Callable[[Dict], None]
 
 
 def noop(_: Dict) -> None: ...
+
+
+def disk_room(data_dir: str) -> Tuple[float, float]:
+    """(the GB a dump finds free, the GB kept from it) on the volume of its
+    archive dir, which holds the database too in every shipped layout: what a
+    launcher's model stack on its way in has still to write there
+    (ml_stack.to_write) is counted as taken. Each priced the disk alone, and
+    the later of the two met it full — the dump hours in."""
+    import ml_stack
+    try:
+        free = shutil.disk_usage(data_dir if os.path.isdir(data_dir) else os.path.dirname(data_dir)).free
+    except OSError:
+        return 0.0, 0.0
+    kept = ml_stack.to_write()
+    return max(0, free - kept) / 1e9, kept / 1e9
 
 
 class Hold:

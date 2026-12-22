@@ -695,6 +695,63 @@ def test_no_models_come_with_the_switch_off_to_a_machine_with_no_stack_or_to_an_
     assert not ml_stack.coming()
 
 
+def test_what_the_stage_still_writes_shrinks_to_nothing_as_it_goes(stand, monkeypatch):
+    """dump_common counts it as taken: every wheel and what it unpacks to at
+    the first moment, a half-downloaded wheel by what it lacks, a laid one no
+    more, the pre-warm models while this process has no stack — and nothing
+    once the stage ended, failed, or is not owed."""
+    monkeypatch.setattr(ml_stack, "_prewarm_bytes", lambda: 1_000_000)
+    alpha, beta = stand.lock["v-cuda"]
+    whole = sum(e.size + e.unpacked for e in (alpha, beta)) + 1_000_000
+    assert ml_stack.to_write() == whole
+    wheels = stand.tmp / "ml" / "wheels"
+    wheels.mkdir(parents=True)
+    (wheels / alpha.filename).write_bytes(b"a" * alpha.size)
+    (wheels / f"{beta.filename}.part").write_bytes(b"b" * 100)
+    assert ml_stack.to_write() == whole - alpha.size - 100
+    ml_stack._write_state({"building": locks.stack_name([alpha, beta]), "laid": [alpha.filename]})
+    assert ml_stack.to_write() == beta.size - 100 + beta.unpacked + 1_000_000
+    ml_stack._write_state({"ready": locks.stack_name([alpha, beta])})
+    stand.folder("v-cuda").mkdir(parents=True)
+    assert ml_stack.to_write() == 1_000_000                 # built, not attached yet: its models alone
+    for state in ({"phase": "failed"}, {"phase": "done", "attached": False}):
+        monkeypatch.setattr(ml_stack, "_state", state)
+        assert ml_stack.to_write() == 0
+    monkeypatch.setattr(ml_stack, "_state", {"phase": "idle"})
+    stand.models = "on"
+    assert ml_stack.to_write() == 0
+    stand.models, stand.switch = "absent", False
+    assert ml_stack.to_write() == 0
+
+
+def test_a_dump_beside_the_stage_finds_only_the_disk_the_stage_leaves(stand, monkeypatch, tmp_path):
+    """The owner's case and its size: 38 GB free, 33 asked, 13.2 still to be
+    written by a CUDA node's stage. Each priced the disk alone, so both
+    began. The refusal says what is kept; once the stage ended the same disk
+    is the dump's own."""
+    import dump_job
+    mb = pytest.importorskip("mb_dump_load")
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path / "mbdump"))
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": False})
+    monkeypatch.setattr(ml_stack, "to_write", lambda: 13_200_000_000)
+    stand.free = 38_000_000_000
+    budget = mb.disk_budget()
+    assert (budget["free_gb"], budget["kept_gb"], budget["can_fit"]) == (24.8, 13.2, False)
+    job = dump_job.DumpJob("test", "mb_dump_load", "test", read=lambda k: None, write=lambda k, v: None,
+                           notify=lambda: None)
+    with pytest.raises(dump_job.InsufficientDisk) as refused:
+        job.start()
+    assert str(refused.value) == ("insufficient disk: needs ~32.5 GB, 24.8 GB free beside the 13.2 GB the AI models "
+                                  "being installed still take")
+    monkeypatch.setattr(ml_stack, "to_write", lambda: 0)
+    budget = mb.disk_budget()
+    assert (budget["free_gb"], budget["kept_gb"], budget["can_fit"]) == (38.0, 0.0, True)
+    stand.free = 5_000_000_000
+    with pytest.raises(dump_job.InsufficientDisk) as refused:
+        job.start()
+    assert str(refused.value) == "insufficient disk: needs ~32.5 GB, 5.0 GB free"
+
+
 def test_the_other_answers_are_asked_again_where_the_stage_begins_ends_or_fails(monkeypatch):
     """The Library's wake beside the stage's word: what the other answers say
     of the models to come moved — never at its bytes or its steps."""

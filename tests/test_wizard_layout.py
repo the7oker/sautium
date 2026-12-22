@@ -159,6 +159,25 @@ def test_the_account_page_typed_scrolls_and_keeps_its_buttons(wizard):
     assert not w.content_frame._scrollbar.winfo_ismapped()
 
 
+def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wizard, monkeypatch):
+    """B-556: 38 GB free took the catalogue's 33 beforehand, and the model
+    stack its own beside it — one of the two met a full disk. The step still
+    offers what fits alone; the tick is the person's. A machine too small for
+    such a database has none ticked."""
+    from desktop import locks
+    w = wizard
+    monkeypatch.setattr(locks, "stage2_disk_bytes", lambda variant, tier: 13_200_000_000)
+
+    def ticked(free, ram=16):
+        monkeypatch.setattr(w, "_free_gb", lambda: free)
+        monkeypatch.setattr(w, "_hw", types.SimpleNamespace(**{**vars(HW), "ram_gb": ram}))
+        _goto(w, "_step_catalog")
+        return bool(w._mb_dump_var.get()), bool(w._lb_dump_var.get())
+    assert [ticked(free) for free in (20, 38, 46.9, 47.1, 78, 80)] == [
+        (False, False), (False, False), (False, False), (True, False), (True, False), (True, True)]
+    assert ticked(500, ram=5.9) == (False, False)
+
+
 def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):
     w = wizard
     _goto(w, "_step_account")

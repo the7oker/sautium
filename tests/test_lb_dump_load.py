@@ -167,5 +167,5 @@ def test_stage_fails_loudly_when_a_member_is_missing(tmp_path):
 
 def test_disk_budget_shape():
     b = L.disk_budget()
-    assert set(b) == {"download_gb", "required_gb", "free_gb", "can_fit"}
+    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "can_fit"}
     assert b["required_gb"] >= L.STAGING_GB + L.TABLES_GB + L.MARGIN_GB

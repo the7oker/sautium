@@ -36,13 +36,12 @@ import json
 import logging
 import os
 import re
-import shutil
 import tarfile
 import time
 from typing import Dict, Optional, Tuple
 
 from desktop import db_init, tls_trust
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, download_resumable,
+from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, disk_room, download_resumable,
                          noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
 
@@ -483,15 +482,10 @@ def stats() -> Dict:
 
 
 def disk_budget() -> Dict:
-    """Can this volume take the dump? Free space is measured at the archive
-    dir, which shares the volume with the Postgres datadir in every shipped
-    layout. Peak = archive + staging + the new tables (built beside the old
-    ones until the swap); bytes already on disk count toward the download."""
-    try:
-        free_gb = shutil.disk_usage(_DATA if os.path.isdir(_DATA)
-                                    else os.path.dirname(_DATA)).free / 1e9
-    except OSError:
-        free_gb = 0.0
+    """Can this volume take the dump (dump_common.disk_room)? Peak = archive +
+    staging + the new tables (built beside the old ones until the swap);
+    bytes already on disk count toward the download."""
+    free_gb, kept_gb = disk_room(_DATA)
     have_archive = 0.0
     if os.path.isdir(_DATA):
         for name in os.listdir(_DATA):
@@ -508,6 +502,7 @@ def disk_budget() -> Dict:
         "download_gb": round(download_gb, 1),
         "required_gb": round(required_gb, 1),
         "free_gb": round(free_gb, 1),
+        "kept_gb": round(kept_gb, 1),
         "can_fit": free_gb >= required_gb,
     }
 

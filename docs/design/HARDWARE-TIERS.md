@@ -671,7 +671,12 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
 - **The disk first** (D6): it starts only with room for the wheels, what
   they unpack to, the tier's pre-warm models the Hugging Face cache (or a
   translator the node converted) does not hold yet and 2 GB; short, it says
-  both numbers and waits for Try again or the next start.
+  both numbers and waits for Try again or the next start. Since
+  2026-12-22 (B-556) an offline database's download beside it counts what the
+  stage has still to write as taken (`ml_stack.to_write`,
+  `dump_common.disk_room`), and the wizard ticks the catalogue beforehand only
+  where the disk holds both: a CUDA node's stage writes about 13 GB, the
+  catalogue asks 33, and each used to price the disk alone.
 - **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
   GPU that answers and cannot run it — is replaced by the processor's
   build, and This machine says which. A GPU out of memory or held by

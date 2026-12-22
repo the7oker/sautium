@@ -48,6 +48,14 @@ def stage2_bytes(variant: Optional[str], tier: str) -> int:
     return sum(e.size for e in entries(load(variant), "ml")) + prewarm_bytes(tier)
 
 
+def stage2_disk_bytes(variant: Optional[str], tier: str) -> int:
+    """What stage 2 writes on a fresh machine's disk: what it downloads, and
+    the wheels unpacked beside it."""
+    if variant is None:
+        return 0
+    return stage2_bytes(variant, tier) + sum(e.unpacked for e in entries(load(variant), "ml"))
+
+
 class Entry(NamedTuple):
     name: str
     version: str
