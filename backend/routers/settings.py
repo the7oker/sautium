@@ -121,6 +121,13 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
 #     after a reload).
+#   `photos` — artist photos a page showed came (routers/covers: its one
+#     worker's picks), {<artist id>: <the picture's name>}, what settled since
+#     the connection's last such word together. A page with an <img> of one of
+#     them loads it again (app-shell.js fillPhoto) — the name in its address,
+#     so no answer the browser kept from before stands for it. Never a miss,
+#     and nothing at connect: a page asks for what it lacks as it connects
+#     (PHOTO-FILL-1, 2026-12-22).
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -151,6 +158,7 @@ class _LibraryStream:
         self.models_seq = 0
         self.guidance_sent = None       # the tasks of the last `guidance` said to it (the loop's alone)
         self.albums_owed: set = set()   # the albums and artists `albums` is owed for (the loop's alone)
+        self.photos_owed: Dict[str, str] = {}   # the photos `photos` is owed for (the loop's alone)
 
     def owe(self, kind: str) -> None:
         self.loop.call_soon_threadsafe(self._owe, kind)
@@ -165,6 +173,13 @@ class _LibraryStream:
     def _owe_albums(self, ids: set) -> None:
         self.albums_owed |= ids
         self._owe("albums")
+
+    def owe_photos(self, photos: Dict[str, str]) -> None:
+        self.loop.call_soon_threadsafe(self._owe_photos, photos)
+
+    def _owe_photos(self, photos: Dict[str, str]) -> None:
+        self.photos_owed.update(photos)
+        self._owe("photos")
 
     def take(self) -> set:
         owed, self._owed = self._owed, set()
@@ -278,6 +293,20 @@ def tell_albums(ids: set) -> None:
     for stream in streams:
         try:
             stream.owe_albums(set(ids))
+        except RuntimeError:
+            # Loop closed; the stream leaves the list in its generator's
+            # finally block.
+            continue
+
+
+def tell_photos(photos: Dict[str, str]) -> None:
+    """Artist photos that came (artist id -> the picture's name,
+    artist_photo_picks.picture): every page's connection is sent `photos`."""
+    with _library_sse_lock:
+        streams = list(_library_streams)
+    for stream in streams:
+        try:
+            stream.owe_photos(photos)
         except RuntimeError:
             # Loop closed; the stream leaves the list in its generator's
             # finally block.
@@ -2967,6 +2996,9 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         stream.albums_owed = set()
         words.append(("albums", {"all": True} if "*" in owed_ids or len(owed_ids) > _ALBUMS_WORD_MAX
                       else {"ids": sorted(owed_ids)}))
+    if "photos" in owed:
+        words.append(("photos", stream.photos_owed))
+        stream.photos_owed = {}
     if "console" in owed:
         words.append(("console", _console_said))
     if "phantoms" in owed:

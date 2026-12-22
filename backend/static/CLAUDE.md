@@ -457,8 +457,15 @@ event stream by its node path. An artist's photo is the exception (since
 2026-12-21, B-328: Deezer's terms let the node keep no copy): it loads
 through `photoSrc`, the node's route answering with a redirect to Deezer's
 CDN — an album's cover never does (`artSrc` asks the node for every one,
-since PREVIEW-OUT-1); every `<img>` of a photo carries `PHOTO_IMG` (`referrerpolicy="no-referrer"`) and keeps the
-initials beneath it, which show where the CDN is out of reach. A new kind of load — a `data:` or `blob:`
+since PREVIEW-OUT-1); every `<img>` of a photo is built by `photoImg`
+(`referrerpolicy="no-referrer"`, `data-photo` its artist) over the initials
+or a gradient, which show where the photo is not there. **A photo that is
+not there keeps its place** (since 2026-12-22, PHOTO-FILL-1): its `<img>`
+hides, or wears its `data-cover`, and is never removed, because the node
+picks what a page showed and says each photo that came (`photos` among the
+Library's words) — `fillPhoto` loads it out of sight and then puts it in
+every place of the artist, so nothing flickers — and at each connect the page
+asks once more for what it misses. No screen re-asks a photo on its own. A new kind of load — a `data:` or `blob:`
 image, a worker, a frame, `eval` — changes the policy in the same commit,
 with `tests/test_csp.py`; `scripts/ui-shots.mjs` lists what each screen
 violates in `csp.log`. Inline `on*` handlers and `style` attributes are

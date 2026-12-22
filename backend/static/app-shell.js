@@ -370,15 +370,55 @@
     tryNext();
   }
 
-  // An artist's photo: the node's route (covers/photo), which picks it and
-  // answers with a redirect to Deezer's CDN — the browser loads the picture
-  // from there (B-328: the node keeps no copy) — or a 404 for none. Every
-  // <img> of one carries PHOTO_IMG: no referrer goes to the CDN (the page
-  // names none either: index.html). `shown=page`: the person opened this
-  // artist.
-  const PHOTO_IMG = 'referrerpolicy="no-referrer"';
+  /* An artist's photo: the node's route (covers/photo), which answers with a
+     redirect to Deezer's CDN — the browser loads the picture from there
+     (B-328: the node keeps no copy) — or a 404 for none. One the node has
+     still to pick is a 404 at once too, and comes by itself: the node picks
+     for what the pages show and says each photo that came among the
+     Library's words (`photos`: the artist and the picture's name;
+     PHOTO-FILL-1). `page`: the person opened this artist. */
+  // artist id -> the picture the node last said is his. It goes into the
+  // address: an answer the browser kept from before the word (a "not yet",
+  // the photo worn before) is another address's.
+  const _photoSaid = new Map();
   function photoSrc(artistId, page = false) {
-    return '/api/covers/photo/' + encodeURIComponent(artistId) + (page ? '?shown=page' : '');
+    const said = _photoSaid.get(artistId);
+    const query = [page ? 'shown=page' : '', said ? 'picture=' + said : ''].filter(Boolean).join('&');
+    return '/api/covers/photo/' + encodeURIComponent(artistId) + (query ? '?' + query : '');
+  }
+  // The one <img> of a photo, over what shows without it (the initials, a
+  // gradient): no referrer goes to the CDN (the page names none either:
+  // index.html). `cover`: an album's cover that stands in for a photo that is
+  // not there.
+  function photoImg(artistId, { page = false, cover = '', attrs = '' } = {}) {
+    return `<img src="${photoSrc(artistId, page)}" alt="" referrerpolicy="no-referrer"
+      data-photo="${escapeHtml(artistId)}"${cover ? ` data-cover="${escapeHtml(cover)}"` : ''} ${attrs}>`;
+  }
+  // The photo is not there — none, not yet, the CDN out of reach: its <img>
+  // wears the cover, else hides, and keeps the photo's place (`data-away`).
+  // An image's error does not bubble: heard on its way down.
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (!img || !img.dataset || !img.dataset.photo) return;
+    if (img.dataset.cover && !img.hasAttribute('data-away')) img.src = img.dataset.cover;
+    else img.hidden = true;
+    img.dataset.away = '';
+  }, true);
+  // The artist's photo asked again for every <img> of it on the page. It is
+  // loaded out of sight first and then put in its places, so what shows there
+  // stays until the picture is here — and stays where it does not come.
+  function fillPhoto(artistId) {
+    const places = () => document.querySelectorAll(`img[data-photo="${artistId}"]`);
+    if (!places().length) return;
+    const src = photoSrc(artistId);
+    const probe = new Image();
+    probe.referrerPolicy = 'no-referrer';
+    probe.onload = () => places().forEach(img => {
+      delete img.dataset.away;
+      img.src = src;
+      img.hidden = false;
+    });
+    probe.src = src;
   }
 
   // An album tile's <img>, hidden when nothing loads (the tile's gradient
@@ -388,11 +428,9 @@
   // the renderer's own attributes.
   function albumCoverImg(item, attrs = '') {
     const own = coverUrl(item);
-    const photo = item && item.loose_artist_id ? photoSrc(item.loose_artist_id) : '';
-    if (!photo && !own) return '';
-    const hide = `this.onerror=null;this.style.display='none'`;
-    const onError = photo && own ? `this.onerror=function(){${hide}};this.src='${own}'` : hide;
-    return `<img src="${photo || own}" alt="" ${photo ? PHOTO_IMG + ' ' : ''}${attrs} onerror="${onError}">`;
+    if (item && item.loose_artist_id) return photoImg(item.loose_artist_id, { cover: own, attrs });
+    if (!own) return '';
+    return `<img src="${own}" alt="" ${attrs} onerror="this.onerror=null;this.style.display='none'">`;
   }
 
   // An artist page's Albums scroll holds its groups in the order the server
@@ -410,9 +448,9 @@
 
   // Artist avatar layered HTML: an initials backdrop with an <img>
   // overlay on top. The <img> covers the initials when it loads
-  // (the artist's photo, photoSrc); on 404/error — no photo, or the CDN
-  // out of reach (offline, a first view with no internet) — it removes
-  // itself or falls back to an album cover, revealing the initials beneath.
+  // (the artist's photo, photoImg); on 404/error — no photo, not yet, or the
+  // CDN out of reach (offline, a first view with no internet) — it falls back
+  // to an album cover or hides, revealing the initials beneath.
   // `initialsHtml` is the already-styled fallback element string.
   // `albumFallbackUrl` is optional (e.g. coverUrl(item)).
   function artistAvatarInner(artistId, initialsHtml, albumFallbackUrl) {
@@ -423,11 +461,7 @@
       }
       return initialsHtml;
     }
-    const onError = albumFallbackUrl
-      ? `this.onerror=null;this.src='${albumFallbackUrl}'`
-      : `this.remove()`;
-    return `${initialsHtml}<img src="${photoSrc(artistId)}" alt="" ${PHOTO_IMG}
-      loading="lazy" onerror="${onError}">`;
+    return initialsHtml + photoImg(artistId, { cover: albumFallbackUrl, attrs: 'loading="lazy"' });
   }
 
   /* ---------- Lightweight markdown ----------
@@ -1027,8 +1061,9 @@
      a connection's name at its connect; `console`, what the node is and
      the checkout the host agent said; `phantoms`, the switches of music
      beyond the library (followPlaces); `terms`, the network's data terms
-     (openTermsSheet); `owned`, the owner's files changed (followOwned) — and
-     is no wake: only who asked for it by name hears it.
+     (openTermsSheet); `owned`, the owner's files changed (followOwned);
+     `photos`, artist photos that came (fillPhoto) — and is no wake: only who
+     asked for it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -1153,6 +1188,18 @@
     },
   };
   window.addEventListener('sautium:library', e => libraryWake._heard(e.detail));
+  // A photo a page showed was picked: every place of it on this page loads it
+  libraryWake.onEvent('photos', said => Object.entries(said).forEach(([artistId, picture]) => {
+    _photoSaid.set(artistId, picture);
+    fillPhoto(artistId);
+  }));
+  // A photo that was not there before this connection may have come while
+  // there was none to say so (the phone away, a node started again, which
+  // forgot what was asked): what is missing on the page is asked for once more.
+  libraryWake.onEvent('stream', () => {
+    const missing = document.querySelectorAll('img[data-photo][data-away]');
+    new Set([...missing].map(img => img.dataset.photo)).forEach(fillPhoto);
+  });
 
   // A page back from a trip re-opens its stream (auth.js `sautium:wake`,
   // raised before this page's own visibilitychange handlers run): the
@@ -6320,19 +6367,16 @@
     }
 
     const ph = avatarPlaceholder(d.name || '?');
-    // Initials backdrop is always rendered; the lazy-resolved photo
-    // overlays it when the request succeeds, otherwise <img> removes
-    // itself on error and the initials fallback stays visible.
+    // Initials backdrop is always rendered; the photo overlays it once it is
+    // there (photoImg), and until then the initials show.
     const heroFallback = `<div class="artist-hero-fallback"
         style="--cover-bg-1: ${ph.bg}; --cover-bg-2: var(--color-foundation);">${
           escapeHtml(ph.initials)}</div>`;
     // The artist's photo (covers/photo) is one MBID's — on a namesake split
     // that namesake's page shows it (wears_photo), any other only the
-    // initials fallback. `shown=page`: the person opened this artist, so a
-    // MusicBrainz answer its pick waits for is asked first.
-    const heroImg = (d.id && showPhoto)
-      ? `${heroFallback}<img src="${photoSrc(d.id, true)}" alt="" ${PHOTO_IMG} onerror="this.remove()">`
-      : heroFallback;
+    // initials fallback. `page`: the person opened this artist, so his photo
+    // is picked first, and a MusicBrainz answer it waits for asked first.
+    const heroImg = heroFallback + (d.id && showPhoto ? photoImg(d.id, { page: true }) : '');
 
     const tagsHtml = artistTagsHtml(d.tags);
 
@@ -9178,16 +9222,10 @@
     const heroFallback = `<div class="genre-hero-fallback"
         style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
     // Hero shows the photo of the top-ranked artist for the genre —
-    // gives the screen a recognisable face. Lazy-resolved via the
-    // artist photo's route (photoSrc), so the first visit
-    // may briefly land on the gradient fallback before the photo
-    // arrives. <img onerror="this.remove()"> reveals the gradient
-    // permanently for genres whose top artist has no photo.
+    // gives the screen a recognisable face: the gradient until the photo is
+    // there (photoImg), and for good where the top artist has none.
     const topArtist = (d.artists && d.artists[0]) || null;
-    const heroImg = topArtist
-      ? `${heroFallback}<img class="genre-hero-bg"
-            src="${photoSrc(topArtist.id)}" alt="" ${PHOTO_IMG} onerror="this.remove()">`
-      : heroFallback;
+    const heroImg = heroFallback + (topArtist ? photoImg(topArtist.id, { attrs: 'class="genre-hero-bg"' }) : '');
 
     const stats = [
       d.track_count ? `${d.track_count} tracks` : null,

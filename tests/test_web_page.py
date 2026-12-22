@@ -73,7 +73,8 @@ const ctx = vm.createContext({
   crypto: require('node:crypto').webcrypto, CustomEvent: class {}, AbortController,
   console: { warn() {}, log() {}, error() {} }, setTimeout, clearTimeout,
 });
-vm.runInContext(cut('  /* ---------- Cover URL builder', '  /* ---------- Lightweight markdown')
+vm.runInContext(cut('  function escapeHtml(', '  // `url` when it is a Bandcamp')
+  + cut('  /* ---------- Cover URL builder', '  /* ---------- Lightweight markdown')
   + cut('  /* ---------- Now Playing sheet', '  /* ---------- Mini-player adapter')
   + cut('  /* ---------- Mini-player adapter', '  /* ---------- Queue sheet')
   + '\n;this.coverUrl = coverUrl; this.artistAvatarInner = artistAvatarInner;'
@@ -100,7 +101,7 @@ out.session = [spec.caa, ...spec.provider].map(url => {
   return navigator.mediaSession.metadata.artwork[0].src;
 });
 const shown = [...out.cover, ...out.paint.flat(), ...out.mini, ...out.session,
-               ...[...out.avatar.matchAll(/src="([^"]+)"|this\.src='([^']+)'/g)].map(m => m[1] || m[2])];
+               ...[...out.avatar.matchAll(/(?:src|data-cover)="([^"]+)"/g)].map(m => m[1])];
 const base = 'http://node.test:8800/';
 out.elsewhere = shown.filter(u => new URL(u, base).origin !== new URL(base).origin);
 out.shown = shown;
@@ -149,8 +150,8 @@ def test_every_cover_the_page_shows_comes_from_the_node():
     assert out["paint"] == [[caa, art(_DEEZER)], [caa, art(_YOUTUBE)]]
     assert out["mini"] == [caa, art(_DEEZER)]
     assert out["session"] == [caa, art(_DEEZER), art(_YOUTUBE)]
-    # The avatar's fallback sits in a quoted inline handler: the quote in the
-    # URL travels encoded, or it would end the handler's string.
+    # The avatar's stand-in sits in an attribute, a tile's in a quoted inline
+    # handler: the quote in the URL travels encoded, or it would end either.
     assert out["shown"][-2:] == ["/api/covers/photo/a1", art(odd)]
     assert out["elsewhere"] == []
     # Nothing that could end an attribute, a handler's string or a CSS url().

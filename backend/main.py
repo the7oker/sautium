@@ -1673,6 +1673,8 @@ async def lifespan(app: FastAPI):
         album_credits.stop, artist_kin.kin.stop,
         notary.stop_witness_listener, device_auth.stop_born_listener, stop_hearing_the_launcher,
         db_migrate.stop_maintenance)]
+    from routers.covers import stop_photos
+    waits.append(asyncio.create_task(stop_photos()))
     if _mailbox_stop:
         _mailbox_stop.set()
     from routers.p2p import close_identity_worker
