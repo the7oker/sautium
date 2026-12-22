@@ -2528,6 +2528,9 @@ def _change_notice(key: str) -> Optional[Dict[str, Any]]:
 # propose (mb_answers): its pause is the network's line. Last.fm's and
 # Wikimedia's are the background enrichment's state.
 _COOLDOWN_DOMAIN = {"musicbrainz": "network"}
+# YouTube's pause (streaming/youtube.py) is told by the provider that does not
+# answer while it lasts, streaming.silent: one condition, one notice
+_TOLD_BY_SILENCE = ["youtube"]
 
 
 def _failures_notice(key: str) -> Optional[Dict[str, Any]]:
@@ -2567,9 +2570,9 @@ def _notice_items() -> List[Dict[str, Any]]:
     for row in db_query("""
         SELECT source, strikes, updated_at, cooldown_until, reason
         FROM external_api_cooldown
-        WHERE cooldown_until > now()
+        WHERE cooldown_until > now() AND source <> ALL(%(silent)s)
         ORDER BY source
-    """):
+    """, {"silent": _TOLD_BY_SILENCE}):
         items.append({
             "key": f"cooldown.{row['source']}",
             "kind": "warning",

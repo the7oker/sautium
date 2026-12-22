@@ -516,6 +516,18 @@ def _streaming_items():
     return {n["key"]: n for n in settings_router._notice_items() if n["key"].startswith("streaming.")}
 
 
+def test_youtubes_pause_is_told_by_its_silence_alone(cur):
+    """The cooldown a refused search arms (streaming/youtube.py) and the
+    provider that answers nothing meanwhile are one condition."""
+    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) "
+                "VALUES ('youtube', now() + interval '30 minutes', 'x', 1), "
+                "       ('deezer', now() + interval '30 minutes', 'x', 1)")
+    try:
+        assert [n["key"] for n in settings_router._notice_items() if n["key"].startswith("cooldown.")] == ["cooldown.deezer"]
+    finally:
+        cur.execute("DELETE FROM external_api_cooldown")
+
+
 def test_a_provider_that_stepped_aside_is_a_notice_in_its_own_voice(cur, monkeypatch):
     """Its state as it stands, the module's words, under the provider's own
     id — and the catalog answering, which clears the shared upstream's
