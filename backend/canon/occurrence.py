@@ -195,7 +195,9 @@ class _ArtistReading:
     resolved to one MusicBrainz artist and written as its name: by name
     (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
     no compound (a compound's alias is a credit's redirect onto a member),
-    an inverted "Last, First" by sort name. Several artists of different
+    an inverted "Last, First" by sort name — and where none of these names
+    anyone, by an alias that is the name but for its marks (name_key: ВИА
+    «Хвиля» for "ВИА Хвиля"), one artist's alone. Several artists of different
     names: the one whose discography holds the file's own album, else the
     one whose recording of the file's title is of the file's length (within
     TRACK_LENGTH_FIT_S), or two or more of its copy's titles by that tag
@@ -221,6 +223,7 @@ class _ArtistReading:
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._cuts: Dict[str, List[str]] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
+        self._by_alias: Dict[tuple, Optional[str]] = {}
         self._albums: Dict[frozenset, set] = {}
         self._recordings: Dict[frozenset, Dict[str, list]] = {}
         self._verdicts: Optional[Dict[str, str]] = None
@@ -334,11 +337,43 @@ class _ArtistReading:
             artists = self._loose[spelling]
             if self.checked:
                 artists = self._confirm(spelling, artists, confirm.name_premise)
+            aliased = self._aliased(spelling, artists)
+            if aliased:
+                return aliased
             out = self._decide(spelling, artists, album, (), None, None)
             if out != spelling:
                 return out
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
+
+    def _aliased(self, spelling: str, artists: Dict[str, Tuple[str, list]]) -> Optional[str]:
+        """The one of the looser candidates an alias of whose is the name but
+        for its marks, case and accents (name_key) — none where another's
+        name or alias reads so too, and none for a compound or by one (its
+        alias is a credit's redirect onto a member). On a node fed by slices
+        the aliases are those MusicBrainz answered."""
+        from canon.content import _VA_GID
+        from canon.match import _PHANTOM_SEP
+        from db_pool import db_query
+        from name_key import name_key
+        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids if g != _VA_GID))
+        if memo not in self._by_alias:
+            own, named, aliased = name_key(spelling), {}, set()
+            if not re.search(_PHANTOM_SEP, spelling, re.IGNORECASE):
+                if self.checked:
+                    import mb_answers
+                    aliases = [(g, a["name"]) for g in memo[1]
+                               for a in (mb_answers.artist(self._targets.get(g, g)) or {}).get("aliases", ())]
+                else:
+                    aliases = [(r["gid"], r["name"]) for r in db_query("""
+                        SELECT a.gid::text AS gid, al.name FROM mb_artist a JOIN mb_artist_alias al ON al.artist = a.id
+                         WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": sorted(memo[1])})]
+                aliased = {g for g, a in aliases if name_key(a) == own
+                           and not re.search(_PHANTOM_SEP, a, re.IGNORECASE)}
+                named = {g: n for n, gids in artists.values() for g in gids
+                         if g in memo[1] and (g in aliased or name_key(n) == own)}
+            self._by_alias[memo] = next(iter(named.values())) if len(named) == 1 and aliased else None
+        return self._by_alias[memo]
 
     @property
     def checked(self) -> bool:

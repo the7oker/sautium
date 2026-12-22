@@ -286,7 +286,10 @@ title is of its length (2 s), or two of the copy's titles, while no title
 is another's; a name that is one candidate's own MB name is that artist.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
-`MB_DATA_MARK_SQL`) only by the album. What is left — no fit, an
+`MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
+(`name_key`: ВИА «…» for a tag without the quotes; since 2026-12-22,
+KEY-SCRIPT-2: two such artists, another's own name, a compound decide nothing
+by it), else only by the album. What is left — no fit, an
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
