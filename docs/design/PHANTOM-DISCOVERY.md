@@ -570,9 +570,8 @@ asked by MBID (`backend/canon/confirm.py`, `backend/mb_answers.py`).
 - **Volume explosion** — mitigated by D2 (artist eager, albums/tracks
   lazy, 1-hop bound). Never recurse the similarity graph.
 - **External rate limits** — phantom discographies come from MusicBrainz
-  (the dump or its slices), not Deezer, since 2026-06-12 (7c4adc60). Deezer's
-  public API (~50 req/5 s) is asked for artist photos alone since
-  2026-12-21 (PREVIEW-OUT-1), behind the global throttle/cooldown. **Log
+  (the dump or its slices), not Deezer, since 2026-06-12 (7c4adc60);
+  Deezer is asked for nothing since 2026-12-22 (PHOTO-FREE-2). **Log
   what was skipped** — silent truncation reads as "fully enriched"
   when it isn't.
 - **P2P data poisoning** — structure never travels as rows: each node
@@ -609,6 +608,6 @@ asked by MBID (`backend/canon/confirm.py`, `backend/mb_answers.py`).
 - Playback path: the assistant's play tools take track UUIDs
   (`mcp/assistant_server.py` — `play_track`, `play_album`, `play_all`), so a
   phantom track plays through the same tools as an owned one.
-- Deezer integration + throttle: `backend/routers/covers.py`,
+- An outside source's pace and pause: `backend/routers/covers.py`,
   `backend/api_cooldown.py`.
 - Discovery engine that surfaces phantoms: `DISCOVERY-SEARCH-ENGINE.md`.

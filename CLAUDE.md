@@ -142,6 +142,7 @@ design records live in their area's doc:
   of sync, holdings, carry, the share export and the seed — its terms forbid
   redistribution. Albums never sync by UUID (`album_descriptions`,
   `album_genres` are local).
+- **Artist photos are LOCAL-ONLY**, their one order `artist_photo_choices`.
 - **Imported histories (Last.fm, ListenBrainz) are LOCAL-ONLY and born
   canonical**: placed only on a canonical track, never naming an entity
   (MBIDs are hints); the native record wins; only the owner's `.sbk` holds
@@ -471,9 +472,9 @@ device. Four classes of reach, one rule each:
    "a lossless provider", "a provider plugin", "lossless before lossy" —
    because core genuinely is bound to none of them; a brand name there would
    describe coupling that does not exist. Where an integration IS real, name
-   it plainly, with what it gives and on what terms: the **Deezer public API**
-   for artist photos alone, no auth, the browser loading each from Deezer's
-   CDN (`deezer_photos.py`, `artist_photo.py`); **YouTube** as the demo channel
+   it plainly, with what it gives and on what terms: **Wikimedia Commons**
+   for artist photos, each under its own licence and never shown without its
+   credit (`commons.py`, `artist_photo.py`); **YouTube** as the demo channel
    (`streaming/demo.py`). Credit each one in `THIRD_PARTY_NOTICES.md` — a
    lawful call to a public API is attribution, not exposure. Data literals
    stay as they are (`origin='deezer'`, provider ids, enum values) — never
