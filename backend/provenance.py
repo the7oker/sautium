@@ -34,6 +34,14 @@ group already holds at a rank no lower (held_in_group, file_in_group_sql),
 a stream whose every kind the group holds higher is already held, and a
 returned file is re-linked to its analysis by the rule rather than by the
 equal digest.
+
+The same rule across tracks tells a stream that is another song (since
+2026-12-23, WRONG-REC-1): a print that is another title's by the same artist,
+where that title fits its own length better, is not registered under this one
+(_anothers_audio), and the item the provider served is remembered for the track
+(stream_refusals). A stream's row names that item and the revision of the
+matcher that chose it (provider_ref, matcher_rev), so a later matcher can judge
+it: this node's own knowledge, which no wire, file or report carries.
 """
 
 import errno
@@ -279,8 +287,9 @@ _LOCK_ROOT_SQL = sa_text("SELECT material_of FROM analysis_sources WHERE id = :s
 _INSERT_SQL = sa_text("""
     INSERT INTO analysis_sources
         (track_id, provider_id, media_file_id, chromaprint,
-         duration_seconds, sample_rate, bit_depth, is_lossless, material_of)
-    VALUES (:tid, :pid, :mfid, :fp, :dur, :sr, :bd, :ll, :root)
+         duration_seconds, sample_rate, bit_depth, is_lossless, material_of,
+         provider_ref, matcher_rev)
+    VALUES (:tid, :pid, :mfid, :fp, :dur, :sr, :bd, :ll, :root, :ref, :rev)
     ON CONFLICT (track_id, chromaprint_key, duration_seconds, imported, copy_rank) DO NOTHING
     RETURNING id
 """)
@@ -305,7 +314,8 @@ def _held_root(db: Session, root: Optional[int]) -> Optional[int]:
 
 
 def _register(db: Session, track_id, fp: str, *, provider_id, media_file_id,
-              duration, sample_rate, bit_depth, is_lossless, kinds=()) -> Optional[int]:
+              duration, sample_rate, bit_depth, is_lossless, kinds=(),
+              provider_ref=None, matcher_rev=None) -> Optional[int]:
     """The first-hand row of `fp`, `duration` and this copy on the track;
     None when a stream's material is already held here: every kind of
     record the stream would make (`kinds`, the record tables) is linked to a
@@ -323,7 +333,8 @@ def _register(db: Session, track_id, fp: str, *, provider_id, media_file_id,
     passes then replace their own kind at their saves by the rank
     (outranked), and until they do the group's ranks keep them pending
     (file_in_group_sql) and their skip off (held_in_group). An equal copy
-    registered again only takes the row's file."""
+    registered again only takes the row's file: the item its records were made
+    from is the one the row was born with."""
     tid, mine = str(track_id), copy_rank(provider_id, is_lossless, bit_depth)
     for _attempt in range(2):
         rows = db.execute(_TRACK_ROWS_SQL, {"tid": tid}).fetchall()
@@ -341,7 +352,7 @@ def _register(db: Session, track_id, fp: str, *, provider_id, media_file_id,
         sid = db.execute(_INSERT_SQL, {
             "tid": tid, "pid": provider_id, "mfid": media_file_id, "fp": fp, "dur": duration,
             "sr": sample_rate, "bd": bit_depth, "ll": is_lossless,
-            "root": _held_root(db, group)}).scalar()
+            "root": _held_root(db, group), "ref": provider_ref, "rev": matcher_rev}).scalar()
         if sid is not None:
             return sid
         # a registration of the same declaration and copy got there first
@@ -864,8 +875,93 @@ def _relink_one(db: Session, f, fp: str) -> bool:
     return False
 
 
+# How much better another title's length must fit, in seconds, for a print of
+# both to be its: a declared length is whole seconds, and a catalogue rounds its
+# own, so a second between them says nothing.
+FITS_BETTER_S = 1.0
+
+# The first-hand sources of the artist's other tracks of this declared length
+# that fit their own title's length better by more than FITS_BETTER_S: the
+# node's own file is its title's whatever a catalogue lists, a stream's is as
+# far off as its nearest listed length. Never a track of the same MusicBrainz
+# recording (one recording under two titles), nor an imported source: a peer's
+# word of what a title sounds like never stops this node's analysis.
+_ANOTHERS_SQL = sa_text(f"""
+    WITH others AS (
+        SELECT o.track_id, min(a.name) AS artist
+          FROM track_artists m
+          JOIN track_artists o ON o.artist_id = m.artist_id AND o.role = 'primary'
+                              AND o.track_id <> m.track_id
+          JOIN artists a ON a.id = m.artist_id
+         WHERE m.track_id = :tid AND m.role = 'primary'
+         GROUP BY o.track_id)
+    SELECT s.id, s.chromaprint, s.duration_seconds, others.artist, t.title,
+           (SELECT title FROM tracks WHERE id = :tid) AS mine
+      FROM others
+      JOIN tracks t ON t.id = others.track_id
+      JOIN analysis_sources s ON s.track_id = t.id AND NOT s.imported
+                             AND abs(s.duration_seconds - :dur) <= {material.MAX_DURATION_DELTA}
+     CROSS JOIN LATERAL (
+        SELECT CASE WHEN s.provider_id IS NULL THEN 0
+                    ELSE (SELECT min(abs(s.duration_seconds - p.length_ms / 1000.0))
+                            FROM album_tracks p WHERE p.track_id = t.id AND p.length_ms > 0)
+               END AS off) fit
+     WHERE fit.off + {FITS_BETTER_S} < :off
+       AND NOT EXISTS (
+               (SELECT recording_mbid FROM album_tracks
+                 WHERE track_id = :tid AND recording_mbid IS NOT NULL
+                UNION ALL SELECT recording_mbid FROM track_mbids WHERE track_id = :tid)
+               INTERSECT
+               (SELECT recording_mbid FROM album_tracks WHERE track_id = t.id
+                UNION ALL SELECT recording_mbid FROM track_mbids WHERE track_id = t.id))
+     ORDER BY fit.off, s.id""")
+
+
+def _anothers_audio(db: Session, track_id: str, fp: str, duration: Optional[int], lengths):
+    """The source held here of which this stream is one material though it is
+    another title's by the same artist (_ANOTHERS_SQL's row), or None. Both
+    signs are asked for: the print says the two are one audio, never whose, and
+    the lengths say whose. A title that can be read as the other (a part left
+    out, another script) is no other title."""
+    from streaming.video_title import one_title
+    if duration is None or not lengths:
+        return None
+    off = min(abs(duration - want) for want in lengths)
+    if off <= FITS_BETTER_S:
+        return None
+    for row in db.execute(_ANOTHERS_SQL, {"tid": track_id, "dur": duration, "off": off}):
+        if (not one_title(row.mine, row.title, row.artist)
+                and material.same_material(fp, duration, row.chromaprint, row.duration_seconds)):
+            return row
+    return None
+
+
+_REFUSE_SQL = sa_text("""
+    INSERT INTO stream_refusals (track_id, provider_id, provider_ref, heard_source_id)
+    VALUES (CAST(:tid AS uuid), :pid, :ref, :sid)
+    ON CONFLICT (track_id, provider_id, provider_ref)
+        DO UPDATE SET heard_source_id = EXCLUDED.heard_source_id, refused_at = now()""")
+
+
+def refused_stream(db: Session, track_id, provider_id: str, provider_ref: Optional[str]) -> bool:
+    """Whether this very item was found to be another title's audio under this
+    track: it is not decoded or compared again. The refusal goes with the
+    source it was found to be (its foreign key), and says nothing once that
+    source is this track's own (a merge of the two)."""
+    if provider_ref is None:
+        return False
+    return bool(db.execute(sa_text("""
+        SELECT EXISTS (SELECT 1 FROM stream_refusals r
+                         JOIN analysis_sources s ON s.id = r.heard_source_id
+                        WHERE r.track_id = CAST(:tid AS uuid) AND r.provider_id = :pid
+                          AND r.provider_ref = :ref AND s.track_id <> r.track_id)"""),
+        {"tid": str(track_id), "pid": provider_id, "ref": provider_ref}).scalar())
+
+
 def create_stream_source(db: Session, track_id, audio_path,
-                         provider_id: str, is_lossless: bool, kinds) -> Optional[int]:
+                         provider_id: str, is_lossless: bool, kinds, lengths=(),
+                         provider_ref: Optional[str] = None,
+                         matcher_rev: Optional[int] = None) -> Optional[int]:
     """analysis_sources.id for streamed provider audio in a file the caller
     keeps (the stream spool's, the bytes as fetched: probed where it lies,
     fingerprinted by chromaprint_stream). None when they
@@ -874,9 +970,14 @@ def create_stream_source(db: Session, track_id, audio_path,
     track_instruments) is already held here at a higher rank (the node's
     own file, or a lossless stream over a lossy one) — under the stream's
     address or a similar one of its material group — so the stream has
-    nothing to add and the caller skips the analysis. provider_id is the
-    serving provider's manifest id — registered in stream_providers at
-    start, which is what the row's FK holds it to."""
+    nothing to add and the caller skips the analysis — or when its audio is
+    another title's by the same artist held here, which fits its own length
+    better than this one fits `lengths`, the catalogue's of this track
+    (_anothers_audio): then the item is remembered as refused, in the caller's
+    transaction. provider_id is the serving provider's manifest id — registered
+    in stream_providers at start, which is what the row's FK holds it to;
+    `provider_ref` the provider's own id of the item it served and `matcher_rev`
+    the revision that chose it, kept on the row, on this node alone."""
     path = str(audio_path)
     fp = chromaprint_stream(path)
     if fp is None:
@@ -888,9 +989,20 @@ def create_stream_source(db: Session, track_id, audio_path,
                        track_id, provider_id, e)
         return None
 
+    another = _anothers_audio(db, str(track_id), fp, duration, lengths)
+    if another is not None:
+        logger.info("stream of “%s” by %s not analysed: its audio is that of “%s”, held here "
+                    "(%d s; the catalogue lists %s)", another.mine, another.artist, another.title,
+                    duration, "/".join(f"{want:.0f} s" for want in lengths))
+        if provider_ref is not None:
+            db.execute(_REFUSE_SQL, {"tid": str(track_id), "pid": provider_id,
+                                     "ref": provider_ref, "sid": another.id})
+        return None
+
     sid = _register(db, track_id, fp, provider_id=provider_id, media_file_id=None,
                     duration=duration, sample_rate=sample_rate, bit_depth=bit_depth,
-                    is_lossless=is_lossless, kinds=tuple(kinds))
+                    is_lossless=is_lossless, kinds=tuple(kinds),
+                    provider_ref=provider_ref, matcher_rev=matcher_rev)
     if sid is None:
         logger.info("stream provenance for track %s (%s): what it would make is already "
                     "held first-hand at a higher rank — nothing to add",

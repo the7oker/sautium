@@ -346,7 +346,13 @@ a *verified owner* recomputes and endorses it.
    analyzed, not to what is played. The provenance is
    `analysis_sources.provider_id` (NULL = the node's own file; an `origin`
    enum until 2026-09-18), which is what re-enrich reads before it
-   overwrites.
+   overwrites. Since 2026-12-23 (WRONG-REC-1, delta 135) a stream's row also
+   names the item its provider served and the revision of the matcher that
+   chose it (`provider_ref`, `matcher_rev`; PHANTOM-DISCOVERY § "A stream that
+   is another title's audio"). As `provider_id` is, both are this node's own:
+   the wire says a record's fingerprint and length, never where its audio came
+   from, and no share file, seed or support bundle carries them
+   (`tests/test_stream_origin_db.py`).
 
 **Since 2026-07-07 tiers 1 and 2 are one.** The purchase gate (the
 per-album `signing_whitelist`) was dropped two days after it was written:

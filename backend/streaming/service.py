@@ -203,6 +203,8 @@ def _on_track_ready(e) -> None:
             e.audio.lossless,   # ACTUAL fetch quality (may be a degraded tier)
             e.provider.manifest.id,  # the row's provenance (stream_providers)
             mime=e.audio.mime,
+            source_ref=e.audio.source_id,
+            matcher_rev=e.provider.manifest.matcher_rev,
         )
     if lyrics is not None:
         lyrics.submit(e.query)

@@ -25,7 +25,7 @@ if str(REPO / "backend") not in sys.path:
 
 from streaming import video_title as vt  # noqa: E402
 from streaming import youtube  # noqa: E402
-from streaming.base import ProviderUnavailable, Refused, TrackQuery  # noqa: E402
+from streaming.base import FetchedAudio, ProviderUnavailable, Refused, TrackQuery  # noqa: E402
 from streaming.youtube import YouTubeProvider  # noqa: E402
 
 ALBUMS = json.loads((Path(__file__).parent / "fixtures" / "youtube_albums.json").read_text("utf-8"))
@@ -75,6 +75,16 @@ def _taken(title, listing, off=0, channel="Band", **kw):
         return Recorded({f"{q.artist} {title}": [("v", listing, 200 + off, channel)]})._resolve(q).source_id == "v"
     except Refused:
         return False
+
+
+def test_a_fetch_that_chose_its_own_video_names_it(monkeypatch):
+    """The chain's last link resolves inside fetch(): the bytes say which video
+    they are, and the manifest by which revision of these rules (contract 5)."""
+    p = Recorded({"Band Lanterns at Sea": [("v1", "Band - Lanterns at Sea", 200, "Band")]})
+    monkeypatch.setattr(p, "_download", lambda video: FetchedAudio(data=b"flac", mime="audio/flac"))
+    audio = p.fetch(_q("Lanterns at Sea", 200))
+    assert (audio.source_id, audio.data) == ("v1", b"flac")
+    assert p.manifest.matcher_rev == youtube.MATCHER_REV
 
 
 @pytest.mark.parametrize("album", ALBUMS, ids=lambda a: a["album"])

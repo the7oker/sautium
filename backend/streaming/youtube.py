@@ -35,6 +35,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from dataclasses import replace
 from typing import NamedTuple, Optional
 
 import api_cooldown
@@ -83,6 +84,14 @@ def _progress_of(line: str):
             continue
     return None
 
+
+# The revision of what this matcher takes (ProviderManifest.matcher_rev): this
+# module's and video_title's rules of which listing is the recording. RAISED
+# with every change of what they accept or refuse — an analysis keeps the video
+# it was made from beside the revision that chose it, and only a raised number
+# tells the videos an earlier rule took from this one's. 1: SEED-COVER-2
+# (2026-12-22); what was analysed before it names no video and no revision.
+MATCHER_REV = 1
 
 # One page of YouTube's answer: ten listings cost the same request. Deep enough
 # that a channel holding a whole album surfaces on several of its tracks.
@@ -318,7 +327,7 @@ class YouTubeProvider(StreamProvider):
     # replacement for a streaming service.
     manifest = ProviderManifest(
         id="youtube", name="YouTube", kind="direct_url", lossless=False,
-        demo_limited=True,
+        demo_limited=True, matcher_rev=MATCHER_REV,
     )
     # One pace for the process: the searches under way at once, whoever asks
     _search_slots = threading.BoundedSemaphore(StreamProvider.resolve_workers)
@@ -378,7 +387,8 @@ class YouTubeProvider(StreamProvider):
             raise ProviderUnavailable(f"the yt-dlp build in place does not start: {e}") from e
 
     def fetch(self, query: TrackQuery) -> FetchedAudio:
-        return self._download(self._resolve(query).source_id)
+        video = self._resolve(query).source_id
+        return replace(self._download(video), source_id=video)
 
     def _resolve(self, query: TrackQuery) -> ResolvedSource:
         """The best video for ONE track. It carries no album to corroborate an

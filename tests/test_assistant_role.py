@@ -45,7 +45,7 @@ PRIVATE = {
     "sent_invites",
     "sign_in_link_codes", "signing_batches", "slice_burned_mailboxes", "slice_check_plans", "slice_clash_wins", "slice_clashes",
     "slice_evidence", "slice_index", "slice_penalties", "slice_tally",
-    "stream_providers", "support_bundles", "support_reports",
+    "stream_providers", "stream_refusals", "support_bundles", "support_reports",
     "support_warrants", "sync_refusals", "terms_accepted", "track_rewrites", "user_profile",
     "user_settings", "withheld_records",
 }
