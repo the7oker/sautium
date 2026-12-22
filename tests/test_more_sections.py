@@ -120,6 +120,17 @@ def test_a_settings_screen_is_a_stack_of_groups_one_gap_apart():
     assert "<div style=\"margin-top:calc(14*var(--px));\">" not in src
 
 
+def test_a_cell_no_tile_fills_is_empty_ground_and_no_button():
+    """B-556: with eight tiles the ninth cell showed the grid's own ground,
+    the hairlines' colour, and read as a highlighted button. The ground is
+    the tiles', and the lines are the tiles' own rings, cut at the edges."""
+    css = _css()
+    grid, tile = _rule(css, ".more-tiles"), _rule(css, ".more-tile")
+    assert grid["background"] == tile["background"] == "var(--color-surface)"
+    assert grid["gap"] == "1px" and tile["box-shadow"] == "0 0 0 1px var(--color-divider)"
+    assert grid["overflow"] == "hidden"
+
+
 def _drawer_method(src: str, head: str) -> str:
     start = src.index(f"\n    {head}") + 1
     return src[start:src.index("\n    },\n", start) + len("\n    }")]

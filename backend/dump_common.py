@@ -9,13 +9,40 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 import time
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
-from desktop import tls_trust
+from desktop import machine_tier, tls_trust
 
 logger = logging.getLogger("dump_common")
+
+# A file Docker mounts into every container from its data root, where the
+# database's volume lies too: its device is the database's disk
+_ON_DOCKERS_DISK = "/etc/hostname"
+
+
+def obstacle() -> Optional[Dict]:
+    """Why this machine cannot carry a database of tens of GB, or None where
+    it can: the one rule for whether the offline databases are offered here,
+    beside a dump already held (routers/settings._dumps_offered). The owner's
+    of 2026-12-22 (B-556): the machine's own facts alone — its memory, under
+    the setup's own floor, and the medium under the database, a memory card or
+    a USB stick —, never the hardware profile, the AI models, their switch or
+    the image: a strong machine with its models off carries them. The free
+    disk is no part of it, because it changes: the job's budget answers
+    (disk_budget). Both facts are read live: the memory everywhere, the medium
+    in a container on Linux; one that cannot be read — a launcher's, a Docker
+    Desktop's virtual disk — is no obstacle."""
+    from claude_code_runner import IN_DOCKER
+    kib = machine_tier.machine_memory_kib()
+    if kib is not None and kib / 1024 ** 2 < machine_tier.NANO_BELOW_RAM_GIB:
+        return {"kind": "memory", "ram_gb": round(kib / 1024 ** 2, 1)}
+    medium = machine_tier.medium_of(_ON_DOCKERS_DISK) if IN_DOCKER else "unknown"
+    if medium in machine_tier.CARD_MEDIA:
+        return {"kind": "medium", "medium": machine_tier.MEDIA[medium]}
+    return None
 
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
 # (checking | downloading | verifying | loading | aggregating | indexing |
@@ -24,6 +51,21 @@ ProgressCb = Callable[[Dict], None]
 
 
 def noop(_: Dict) -> None: ...
+
+
+def disk_room(data_dir: str) -> Tuple[float, float]:
+    """(the GB a dump finds free, the GB kept from it) on the volume of its
+    archive dir, which holds the database too in every shipped layout: what a
+    launcher's model stack on its way in has still to write there
+    (ml_stack.to_write) is counted as taken. Each priced the disk alone, and
+    the later of the two met it full — the dump hours in."""
+    import ml_stack
+    try:
+        free = shutil.disk_usage(data_dir if os.path.isdir(data_dir) else os.path.dirname(data_dir)).free
+    except OSError:
+        return 0.0, 0.0
+    kept = ml_stack.to_write()
+    return max(0, free - kept) / 1e9, kept / 1e9
 
 
 class Hold:

@@ -678,7 +678,8 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                            artist is missing.
       status "no_dump"  -> no local dump AND peer discovery found nothing;
                            payload carries download_gb/required_gb/free_gb/
-                           can_fit for quoting the user before any download.
+                           can_fit/obstacle for quoting the user before any
+                           download.
       status "kept_to_library" -> the owner keeps the assistant to his own
                            library (his switch, More › Beyond your library):
                            nothing beyond it is looked up. Say so; never
@@ -756,7 +757,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                 "status": "no_dump",
                 "dump_running": False,
                 **{k: disk.get(k) for k in
-                   ("download_gb", "required_gb", "free_gb", "can_fit")},
+                   ("download_gb", "required_gb", "free_gb", "kept_gb", "can_fit", "obstacle")},
             })
         artists = data.get("artists") or []
         remote = bool(data.get("remote"))
@@ -846,7 +847,10 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
 def mb_dump_status() -> str:
     """MusicBrainz dump state: loaded/version, live download+load progress
     (phase, pct), and — only while NO operation is running — the disk budget
-    (download_gb/required_gb/free_gb/can_fit) for offering mb_dump_download.
+    (download_gb/required_gb/free_gb/can_fit) for offering mb_dump_download,
+    with `kept_gb`: what the AI models being installed still write, already
+    taken off free_gb; and `obstacle`: what makes this machine too small for it (its memory, a
+    memory card under its database), null where nothing does.
     Use for "how is the download going?" follow-ups. Duration discipline:
     the database-load phase after the download takes tens of minutes; NEVER
     estimate remaining time from download numbers — report phase + pct."""
@@ -881,7 +885,8 @@ def mb_dump_download(confirm: bool = False) -> str:
     Offline databases, or via mb_dump_status. Call ONLY with
     confirm=true, ONLY after the
     user explicitly agreed in this conversation to the quoted size, and never
-    when the disk budget said can_fit=false (the backend refuses then anyway).
+    when the disk budget said can_fit=false (the backend refuses then anyway)
+    or named an obstacle.
 
     Args:
         confirm: Must be true; the explicit-user-consent latch.
@@ -905,8 +910,8 @@ def mb_dump_download(confirm: bool = False) -> str:
 def lb_dump_status() -> str:
     """ListenBrainz listening-statistics dump state: loaded/version, live
     download+load progress (phase, pct), and — only while NO operation is
-    running — the disk budget (download_gb/required_gb/free_gb/can_fit) for
-    offering lb_dump_download. Separate from the MusicBrainz dump: a node
+    running — the disk budget (download_gb/required_gb/free_gb/can_fit, and
+    `kept_gb` and `obstacle` as in mb_dump_status) for offering lb_dump_download. Separate from the MusicBrainz dump: a node
     without it still gets per-artist statistics from the network, so its
     absence is never a reason to offer the download unprompted. Duration
     discipline: the aggregation after the download takes tens of minutes;
@@ -941,7 +946,7 @@ def lb_dump_download(confirm: bool = False) -> str:
     databases, or via lb_dump_status. Call
     ONLY with confirm=true, ONLY after the user explicitly agreed in this
     conversation to the quoted size, and never when the disk budget said
-    can_fit=false (the backend refuses then anyway).
+    can_fit=false (the backend refuses then anyway) or named an obstacle.
 
     Args:
         confirm: Must be true; the explicit-user-consent latch.

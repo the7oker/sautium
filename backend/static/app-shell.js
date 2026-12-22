@@ -4645,10 +4645,10 @@
           <span class="filter-label">Search in</span>
           <div class="filter-chips" data-filter-key="scope">
             <span class="f-chip is-active" data-value="names">Names &amp; titles</span>
-            <span class="f-chip" data-value="bio">Artist bios · AI</span>
-            <span class="f-chip" data-value="sound">Sound · AI</span>
-            <span class="f-chip" data-value="lyrics">Lyrics · AI</span>
-            <span class="f-chip" data-value="mb" id="discoveryMbChip">MusicBrainz</span>
+            <span class="f-chip" role="button" data-value="bio" data-needs-models>Artist bios · AI</span>
+            <span class="f-chip" role="button" data-value="sound" data-needs-models>Sound · AI</span>
+            <span class="f-chip" role="button" data-value="lyrics" data-needs-models>Lyrics · AI</span>
+            <span class="f-chip" role="button" data-value="mb" id="discoveryMbChip">MusicBrainz</span>
           </div>
         </div>
         <p class="mb-scope-note" id="discoveryMbNote" hidden>
@@ -4799,6 +4799,7 @@
       </section>
     `;
     root.replaceChildren(screen);
+    paintNeedsModels();
 
     const shuffle = Promise.resolve(fetchShuffle(screen));
     wireDiscoverySearch(screen);
@@ -4809,19 +4810,10 @@
     // = disabled with a download hint on tap. Kept current via the
     // /api/events stream ('sautium:mb-changed') — the old one-shot fetch
     // left a fresh node's chip dead until a page reload.
-    // The three AI scopes exist only where a model runs: a node whose models
-    // are off or absent never loads one, so it offers none of them (the
-    // chips sit in the closed filters panel, so nothing is seen to go).
-    // The same answer says whether the MusicBrainz scope's words may point
-    // at the offline databases (mbScopeWords, mbCooldownWords).
-    const scopes = nodeHardware(true)
-      .then(hw => {
-        if (!hw || hw.detected.ml_available) return;
-        for (const value of ['bio', 'sound', 'lyrics']) {
-          const chip = screen.querySelector(`#discoveryScopeRow .f-chip[data-value="${value}"]`);
-          if (chip) chip.hidden = true;
-        }
-      });
+    // The three AI scopes follow the node's models (data-needs-models): none
+    // where this node will not have them (the chips sit in the closed filters
+    // panel, so nothing is seen to go), pending while they are on their way.
+    const scopes = nodeHardware(true);
     // The same answer says whether Discovery offers MusicBrainz at all
     // (`offered`, its switch in Beyond your library), and is asked again when
     // the switch moves (followPlaces) — the search shown runs again with it.
@@ -4846,16 +4838,17 @@
     return Promise.all([shuffle, mbStatus, scopes]);
   }
 
-  // A query that reached an AI scope on a node where no model runs (a link
-  // carried it; the chips are hidden there).
+  // A query that reached an AI scope on a node where no model runs (the node
+  // started again without them under an open page; the chips are hidden there).
   const DISCOVERY_NO_MODELS = 'This search needs AI models, and none runs on this node.'
     + ' Search by names and titles instead.';
+  const discoveryNoModels = () => (modelsComing() ? modelsComingLine() : DISCOVERY_NO_MODELS);
   // While the models a search needs load: the results follow by themselves
   // (rerunWarmedDiscovery).
   const DISCOVERY_MODEL_LOADING = 'Loading the AI model for this search — the results follow by themselves.';
 
   // Why the MusicBrainz scope cannot be searched now, by the chip's state.
-  // `offered`: this node offers the offline databases (dumpsOffered) — where
+  // `offered`: this machine is offered the offline databases (dumpsOffered) — where
   // it does not, the network's road is the only one named.
   function mbScopeWords(state, offered) {
     if (state === 'off') {
@@ -4885,10 +4878,11 @@
 
   function applyMbChipState(chip, s) {
     chip.dataset.mbState = s.state || (s.available ? 'local' : 'none');
-    // 'searching' keeps is-disabled so the scope cannot be activated
-    // mid-probe — the pulse says "working on it", the tap explains.
-    chip.classList.toggle('is-disabled', !s.available);
-    chip.classList.toggle('is-searching', s.state === 'searching');
+    // 'searching': the scope cannot be activated mid-probe — the pending look
+    // says "working on it", the tap explains.
+    const searching = s.state === 'searching' && !s.available;
+    chip.classList.toggle('is-disabled', !s.available && !searching);
+    setPending(chip, searching);
   }
 
   // Discovery's switch for music beyond the library (mb-status's `offered`):
@@ -4943,8 +4937,9 @@
       const key = group.getAttribute('data-filter-key');
       group.querySelectorAll('.f-chip').forEach(chip => {
         chip.addEventListener('click', () => {
-          if (chip.classList.contains('is-disabled')) {
-            // Only the MB scope chip disables (no dump) — tapping it says
+          if (chip.matches('.is-disabled, .is-pending')) {
+            // Of these only the MB scope chip (no dump, or a probe for one;
+            // a chip that waits for the models says so itself) — tapping it says
             // why, as a toast: an explanation asked for, no decision. With
             // sharing off its one thing to do is the switch on Network.
             if (chip.id === 'discoveryMbChip') {
@@ -5293,7 +5288,7 @@
     const mbJump = screen.querySelector('#dEmptyMbBtn');
     if (mbJump) mbJump.addEventListener('click', () => {
       const chip = screen.querySelector('#discoveryMbChip');
-      if (!chip || chip.classList.contains('is-disabled')) return;
+      if (!chip || chip.matches('.is-disabled, .is-pending')) return;
       chip.click();
       triggerDiscoverySearch(screen, true);
     });
@@ -5457,7 +5452,7 @@
               const emptyP = empty.querySelector('p');
               if (emptyP) {
                 emptyP.textContent = completion.unavailable
-                  ? DISCOVERY_NO_MODELS
+                  ? discoveryNoModels()
                   : completion.limited
                   ? 'Limited on this device: non-English Sound queries match genre descriptions only.'
                   : completion.warming
@@ -5472,7 +5467,7 @@
               if (mbBtn) {
                 const chip = screen.querySelector('#discoveryMbChip');
                 mbBtn.hidden = !(query && chip && !chip.hidden
-                  && !chip.classList.contains('is-disabled')
+                  && !chip.matches('.is-disabled, .is-pending')
                   && (filters.scope || 'names') !== 'mb');
               }
               empty.hidden = false;
@@ -5647,7 +5642,7 @@
     // the translator, so a non-English Sound query permanently matches
     // genre descriptions only — promising a warm-up would be a lie.
     const stateNote = (descriptor.id === 'tracks' && data.unavailable)
-      ? `<p class="d-loading-notice">${DISCOVERY_NO_MODELS}</p>`
+      ? `<p class="d-loading-notice">${escapeHtml(discoveryNoModels())}</p>`
       : (descriptor.id === 'tracks' && data.limited)
       ? '<p class="d-loading-notice">Limited on this device: non-English'
         + ' Sound queries match genre descriptions only.</p>'
@@ -10768,6 +10763,7 @@
       window.addEventListener('sautium:notices-changed', () => this._paintTiles());
       hqpHere.hear(said => { this._here = said; this._paintTiles(); });
       this._syncDatabasesTile(false);
+      this._readHardware(false);
     },
     open() {
       if (!this.el) this.init();
@@ -10784,6 +10780,7 @@
       updateFabVisibility(currentRoute);
       this._refreshHqpStatus();
       this._syncDatabasesTile(true);
+      this._readHardware(true);
       hqpHere.read();
       guide.paint();
     },
@@ -10808,15 +10805,19 @@
       hqpRow.hidden = out.type !== 'hqplayer';
       this.el.querySelector('#outputHint').textContent = out.label || '';
     },
-    // "Offline databases" is drawn only where the node offers them
+    // "Offline databases" is drawn only where this machine is offered them
     // (dumpsOffered): at once from the answer the page holds, then from the
     // node's own — read at the drawer's build and again at each open, for a
-    // dump loaded or removed meanwhile. The same answer names the board.
+    // dump loaded or removed meanwhile. The databases' own answer, never the
+    // hardware profile's: what the models are, or will be, moves no tile (B-556).
     async _syncDatabasesTile(fresh) {
       const tile = this.el.querySelector('[data-go="more/databases"]');
       tile.hidden = !dumpsOffered();
-      const hw = await nodeHardware(fresh);
-      tile.hidden = !dumpsOffered(hw);
+      tile.hidden = !dumpsOffered(await nodeDatabases(fresh));
+    },
+    // The hardware answer names the board, read at the same moments
+    async _readHardware(fresh) {
+      await nodeHardware(fresh);
       this._paintTiles();
     },
     _here: null,
@@ -15678,8 +15679,9 @@
     // its identity by computing): the hardware answer the page holds
     nodeHardware().then(hw => {
       const line = root.querySelector('[data-email-line]');
-      if (!hw || !line || line.dataset.nano === (hw.nano ? '1' : '0')) return;
-      line.dataset.nano = hw.nano ? '1' : '0';
+      const nano = hw && hw.nano && !hw.models_coming ? '1' : '0';
+      if (!hw || !line || line.dataset.nano === nano) return;
+      line.dataset.nano = nano;
       if (!line.hidden) paintEmailLine(root, { verified: false });
     });
 
@@ -22108,36 +22110,114 @@
     return null;
   }
 
-  const DUMPS_NOT_ON_NANO = 'Not offered on this node. The MusicBrainz catalogue alone is a 7.5 GB download '
-    + 'that takes about 21 GB in the database and hours to load — more than a Nano node is set up for. This node '
-    + 'settles artist and album names, and listening statistics, from other Sautium nodes\' answers instead.';
-  // Under the models row on More › This machine, where the databases are not offered
-  const DUMPS_ON_A_FULL_NODE = 'Offline databases (the MusicBrainz catalogue, 7.5 GB) are offered on a full node: turning the AI models on makes this one.';
+  // Why this machine is not offered the databases (dump_common.obstacle):
+  // its memory, or the medium under its database.
+  function dumpsObstacleWords(o) {
+    const [why, what] = o.kind === 'memory'
+      ? [`it has ${o.ram_gb} GB of memory`, 'a machine with under 8 GB of memory']
+      : [`its database is on ${o.medium}`, o.medium];
+    return `Not offered on this machine: ${why}. The MusicBrainz catalogue alone is a 7.5 GB download that takes `
+      + `about 21 GB in the database and hours to load — more than ${what} can carry. This node settles artist and `
+      + 'album names, and listening statistics, from other Sautium nodes\' answers instead.';
+  }
+
+  // The databases' answer (GET /api/settings/databases) as the page last read
+  // it, for the places that need only whether they are offered here: held and
+  // asked again as the hardware answer below.
+  let _databases = null, _databasesAsk = null;
+  function nodeDatabases(fresh = false) {
+    if (fresh || !_databasesAsk) {
+      const latest = claimFresh('databases');
+      _databasesAsk = _fetchDumps().then(data => {
+        if (!data) _databasesAsk = null;
+        else if (latest()) _databases = data;
+        return _databases;
+      });
+    }
+    return _databasesAsk;
+  }
+
+  // This machine is offered the offline databases, or holds one: the node's
+  // one rule (routers/settings._dumps_offered). None read yet offers them.
+  const dumpsOffered = (data = _databases) => !data || !!data.offered;
 
   // The node's hardware answer (GET /api/settings/hardware) as the page last
-  // read it, for the places that need only whether the dumps are offered.
+  // read it, for the places beyond This machine's own screen.
   // One ask is shared until a caller wants the node's word again (`fresh`);
   // a failed ask leaves the answer held as it was.
   let _hardware = null, _hardwareAsk = null;
   function nodeHardware(fresh = false) {
     if (fresh || !_hardwareAsk) {
+      const latest = claimFresh('hardware');
       _hardwareAsk = fetch('/api/settings/hardware')
         .then(r => r.ok ? r.json() : null)
-        .then(hw => { if (hw) _hardware = hw; return _hardware; })
+        .then(hw => {
+          if (hw && latest()) { _hardware = hw; paintNeedsModels(); }
+          return _hardware;
+        })
         .catch(err => { console.warn('hardware profile failed:', err); _hardwareAsk = null; return _hardware; });
     }
     return _hardwareAsk;
   }
 
-  // A Nano node is not offered the dumps: a download of tens of GB and
-  // hours of loading on a machine set up to do neither. One it already
-  // holds (a restore, an owner who loaded it before) is shown as anywhere —
-  // `dumps_held`, the node's one rule (routers/settings.py). `hw`: the
-  // hardware answer or the Offline databases screen's own; none read yet
-  // offers them.
-  function dumpsOffered(hw = _hardware) {
-    return !(hw && hw.nano && !hw.dumps_held);
+  /* ---------- What waits for the AI models (B-556) ----------
+     A launcher opens while its model stack still installs. Whether the models
+     are on their way is the node's one judgement (ml_stack.coming, the
+     hardware answer's `models_coming`). A control that needs them carries
+     `data-needs-models`: ordinary where they run; in its place and pending
+     while they are on their way, a tap saying why; hidden where this node
+     will not have them. Painted from the answer the page holds, after a
+     screen's draw and at every answer, so it turns ordinary — or goes, where
+     the install failed — where it stands. */
+  const modelsComing = () => !!(_hardware && _hardware.models_coming);
+
+  // The look of a control that is unavailable for now while something runs
+  // (style.css .is-pending); the control says why at a tap
+  function setPending(el, on) {
+    el.classList.toggle('is-pending', on);
+    if (on) el.setAttribute('aria-disabled', 'true');
+    else el.removeAttribute('aria-disabled');
   }
+
+  function paintNeedsModels() {
+    if (!_hardware) return;
+    const coming = modelsComing();
+    document.querySelectorAll('[data-needs-models]').forEach(el => {
+      el.hidden = !coming && !_hardware.detected.ml_available;
+      setPending(el, coming);
+    });
+  }
+
+  function modelsComingLine() {
+    return hwModelsStageLine(_hardware.models_stage)
+      || (hwInstalling(_hardware) ? 'Installing.' : 'On from the next start of Sautium.');
+  }
+
+  // Heard before the control's own handler, which waits for the models too
+  document.addEventListener('click', e => {
+    if (!e.target.closest('[data-needs-models].is-pending')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    notices.toast({ kind: 'info', key: 'models.stage', title: 'AI models', text: escapeHtml(modelsComingLine()),
+                    action: { label: 'This machine', run: () => navigate('more/machine') } });
+  }, true);
+
+  // The stage's words keep the answer held current: its bytes and steps in
+  // place, and at a new phase the node's answer whole — what the models'
+  // coming or failing changes is the node's to say. A connection made anew
+  // may have missed one, or be to a node started again.
+  let _stagePhase = null;                 // the last phase heard on this connection
+  libraryWake.onEvent('models_stage', said => {
+    if (!said) return;
+    if (_hardware) _hardware = { ..._hardware, models_stage: said };
+    if (said.phase === _stagePhase) return;
+    _stagePhase = said.phase;
+    nodeHardware(true);
+  });
+  libraryWake.onEvent('stream', () => {
+    _stagePhase = null;                   // another run may fail as the last one did
+    nodeHardware(true);
+  });
 
   async function renderDatabases(root) {
     const body = sectionFrame(root, 'Offline databases');
@@ -22150,7 +22230,7 @@
     if (!dumpsOffered(data)) {
       paintBody(body, `
           <div class="form-group">
-            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMPS_NOT_ON_NANO)}</div></div>
+            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(dumpsObstacleWords(data.obstacle))}</div></div>
           </div>`);
       return;
     }
@@ -22226,13 +22306,15 @@
   // decimal GB) nor the card — the owner of a 16 GB / 32 GB machine asked
   // where the number came from. Figures come in GiB now; the RAM is what
   // this backend can see, which inside a container is the VM's share.
-  function _hwMachineLine(d) {
+  // While the models are on their way (`coming`) no device is named: the
+  // graphics card is seen with them.
+  function _hwMachineLine(d, coming) {
     const gb = (v) => (v == null ? '?' : String(v));
     const parts = [];
     if (d.accel_name) parts.push(d.accel_name);
     if (d.device === 'cuda') parts.push(`${gb(d.accel_memory_gb)} GB VRAM`, `${gb(d.ram_gb)} GB RAM`);
     else if (d.device === 'mps') parts.push(`${gb(d.accel_memory_gb)} GB unified memory`);
-    else parts.push('CPU only', `${gb(d.ram_gb)} GB RAM`);
+    else parts.push(...(coming ? [] : ['CPU only']), `${gb(d.ram_gb)} GB RAM`);
     parts.push(`${gb(d.cores)} cores`);
     return parts.join(' · ');
   }
@@ -22242,16 +22324,18 @@
   // launcher installs its models, the tier they will make it (FIRST-RUN-1).
   function hwProfileName(hw) {
     const stage = hw.models_stage;
-    if (hw.nano && stage && MODELS_ON_THE_WAY.has(stage.phase)) {
+    if (hwInstalling(hw) && stage.tier) {
       return `Nano — until the AI models are installed (then ${PROFILE_DISPLAY_NAMES[stage.tier] || stage.tier})`;
     }
     return hw.nano ? 'Nano' : (PROFILE_DISPLAY_NAMES[hw.profile] || hw.profile || '?');
   }
 
-  // A launcher's model stack on its way in (backend/ml_stack.py): the
-  // phases the row says, and its sizes in the units the OS file manager
-  // shows (fmtBytes's).
-  const MODELS_ON_THE_WAY = new Set(['downloading', 'waiting', 'unpacking', 'checking']);
+  // The stack on its way in is taken by this run once it lands — not one that
+  // is ready and waits for the next start
+  const hwInstalling = hw => !!hw.models_coming && hw.models_stage.phase !== 'done';
+
+  // A launcher's model stack on its way in (backend/ml_stack.py), its sizes
+  // in the units the OS file manager shows (fmtBytes's).
   const _gib = n => (Number(n || 0) / 1024 ** 3).toFixed(1);
 
   function hwModelsStageLine(stage) {
@@ -22287,7 +22371,7 @@
   libraryWake.onEvent('models_stage', said => {
     if (!said || said.phase !== 'done' || !said.attached || _modelsArrivedSaid) return;
     _modelsArrivedSaid = true;
-    notices.toast({ kind: 'success', key: 'models.installed', title: 'AI models are installed',
+    notices.toast({ kind: 'success', key: 'models.stage', title: 'AI models are installed',
                     text: 'Search by sound and analysis are on.' });
   });
 
@@ -22299,15 +22383,8 @@
   // its compose file builds the models in, so absent there is an image they
   // do not load in.
   function hwModelsRow(hw) {
-    // Not where the switch is on and a start is all that is left (it would
-    // ask to turn on what is on)
-    const dumps = dumpsOffered(hw) || (hw.models_switch && hw.restart_required) ? ''
-      : `<div class="row-stack-sub">${escapeProfileHtml(DUMPS_ON_A_FULL_NODE)}</div>`;
     const stage = hw.models_stage;
     const line = stage && hw.models !== 'on' ? hwModelsStageLine(stage) : null;
-    // The dumps' "turning the AI models on makes this one" is said only
-    // where the switch can still do it: not while they install, nor where
-    // no model exists for the machine
     if (line) {
       const failed = stage.phase === 'failed';
       return `<div class="form-row stacked">
@@ -22318,6 +22395,12 @@
           </div>${failed ? '<button class="profile-btn secondary" type="button" data-action="models-install">Try again</button>' : ''}
         </div>
         <div class="row-stack-sub">${escapeProfileHtml(line)}</div></div>`;
+    }
+    // Before the stage's first word: the start clears and asks the machine
+    if (hwInstalling(hw)) {
+      return `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
+            <span class="row-stack-label">AI models</span>
+            <span class="row-stack-value">Installing</span></div></div></div>`;
     }
     if (hw.models === 'absent' && !(stage && stage.download_bytes)) {
       const full = window.Sautium.consoleCommand('setup --preset full');
@@ -22332,7 +22415,7 @@
             + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
           : 'Off — this install was set up without the models. On the machine, run: ' + full.said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
-        <div class="row-stack-sub">${escapeProfileHtml(why)}</div>${hw.restartable ? dumps : ''}</div>`;
+        <div class="row-stack-sub">${escapeProfileHtml(why)}</div></div>`;
     }
     const on = !!hw.models_switch;
     const pending = hw.restart_required
@@ -22351,7 +22434,7 @@
             <span class="row-stack-value">${hw.models === 'on' ? 'On' : 'Off on this machine'}</span>
           </div>
           <button class="profile-btn secondary" type="button" data-action="models-switch" data-on="${on ? '0' : '1'}">${on ? 'Turn off' : 'Turn on'}</button>
-        </div>${pending}${cpuBuild}${dumps}</div>`;
+        </div>${pending}${cpuBuild}</div>`;
   }
 
   // The "Models in memory" row: whether the models stay loaded or are given
@@ -22791,7 +22874,7 @@
   // while its models install goes under the label, where it can wrap
   function hwProfileRow(hw) {
     const name = escapeProfileHtml(hwProfileName(hw)) + (hw.source === 'env' ? ' · env override' : '');
-    if (!(hw.nano && hw.models_stage && MODELS_ON_THE_WAY.has(hw.models_stage.phase))) {
+    if (!hwInstalling(hw)) {
       return `<div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${name}</span></div>`;
     }
     return `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
@@ -22813,7 +22896,7 @@
                            extra: power.note, rows: `${machine}
       ${machinePowerRows(hw.power)}
       ${hwProfileRow(hw)}
-      <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
+      <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d, hw.models_coming))}. ${hw.nano && !hw.models_coming
         ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
         : 'Scales analysis, model pre-warm and background load.'}</div></div>
       ${headroom}${power.rows}` });
@@ -22838,7 +22921,7 @@
   // two windows meet) and leading to it — where the databases are offered
   function machineDumpWindowRow(hw) {
     const w = hw.dumps_window;
-    if (!w || !dumpsOffered(hw)) return '';
+    if (!w) return '';
     return `<div class="form-row is-clickable" data-action="dump-window">
         <span class="form-label">Database updates</span>
         <span class="form-actions">
@@ -22901,18 +22984,19 @@
   }
   function _textCoverageRows(s, enabled) {
     if (!enabled || !s) return '';
-    if (s.text_model !== 'on') {
+    if (s.text_model !== 'on' && s.text_model !== 'coming') {
       const why = s.text_model === 'off' ? 'AI models are off on this machine (AI models, above)'
         : 'the AI models do not run on this machine (AI models, above)';
       return `<div class="form-row stacked"><div class="row-stack-sub">Text embeddings are not made here: ${why}.</div></div>`;
     }
-    if (!s.coverage) return '';
+    // Nothing counted yet — the models still on their way in, the loop's first
+    // pass under way — is a dash in its row's place (B-556)
     return `<div class="form-row stacked"><div class="row-stack">
           <span class="row-stack-label">Text embeddings</span><span></span></div>
         <div class="row-stack-sub">What search by words reads, made on this machine.</div></div>
       ${TEXT_COVERAGE_KINDS.map(([kind, label]) => `<div class="form-row">
         <span class="form-label">${label}</span>
-        <span class="form-value">${_textCoverageValue(s.coverage[kind])}</span>
+        <span class="form-value">${s.coverage ? _textCoverageValue(s.coverage[kind]) : '—'}</span>
       </div>`).join('')}`;
   }
 
@@ -23040,11 +23124,11 @@
       // What the node is, and the agent's folder: the Sautium row's update
       // words and the commands it says (nothing is read again)
       libraryWake.onEvent('console', live(draw)),
-      // A launcher's models on their way in: the row and the profile line
-      // move with the word; their end is a new profile, read again
+      // A launcher's models on their way in: the row moves with the word; a
+      // new phase is the node's answer read again (their end a new profile)
       libraryWake.onEvent('models_stage', live(said => {
         if (!hw || !said) return;
-        if (!MODELS_ON_THE_WAY.has(said.phase) && said.phase !== 'failed') return readHw();
+        if (said.phase !== (hw.models_stage || {}).phase) return readHw();
         hw = { ...hw, models_stage: said };
         draw();
       })),
@@ -24414,8 +24498,10 @@
     // arrives over P2P) and the backend refuses it. Every profile with it
     // runs the sonic pass, lite included; the instruments are the owner's
     // switch below the button, with this machine's estimate beside it.
-    const analysisAvailable = !!lib.analysis_available;
-    const localAnalysis     = !!lib.local_analysis;
+    // A node whose models are on their way in has the button in its place,
+    // pending (data-needs-models), and says what it will do here.
+    const analysisAvailable = _libraryAnalyses(lib);
+    const localAnalysis     = !!(lib.local_analysis || lib.models_coming);
     const instruments       = lib.instruments;
     const enrichActions = !analysisAvailable ? '' : enrichRunning ? `
       <div class="btn-row single">
@@ -24424,7 +24510,7 @@
       <div class="action-progress" data-progress-for="enrich">${escapeProfileHtml(enrichCancelling ? 'Finishing the current step… cancel will take effect at the next checkpoint.' : (lib.enrich.progress || 'Analysing…'))}</div>
     ` : `
       <div class="btn-row single">
-        <button class="btn btn-secondary" data-action="enrich"
+        <button class="btn btn-secondary" data-action="enrich" data-needs-models
                 data-guide="analyse_library" data-guide-scroll>Analyse library</button>
       </div>
       ${noticeState('tools')}
@@ -24542,6 +24628,7 @@
         ${actions}
     `);
     paintLibraryFolders(lib);
+    paintNeedsModels();
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
@@ -24710,13 +24797,18 @@
     return encodeURIComponent(JSON.stringify([
       (lib.folders || []).map(f => [f.id, f.connected, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies]),
       (lib.new_disks || []).map(d => [d.path, d.audio_files]), lib.elsewhere || null, !!lib.streams,
-      ((lib.away || {}).copies || 0) > 0, !!lib.last_scan_at]));
+      ((lib.away || {}).copies || 0) > 0, !!lib.last_scan_at, _libraryAnalyses(lib)]));
   }
+
+  // Whether "Analyse library" has its place here: the node runs its models, or
+  // will — they are on their way in (ml_stack.coming).
+  const _libraryAnalyses = lib => !!(lib.analysis_available || lib.models_coming);
 
   // Whether the Library screen as drawn (`root`) shows another structure
   // than `lib` asks for: a scan or an analysis it does not show, or shows
   // and is over; empty against not; or — with no worker running — another
-  // folder, an Away block to add or take away, a first scan's time. Its
+  // folder, an Away block to add or take away, a first scan's time, an
+  // Analyse the node will not have after all. Its
   // numbers are no structure (_refreshLibraryNumbers). Pure: the DOM is
   // read, nothing is written.
   function _libraryStructureStale(root, lib, scanRunning, enrichRunning) {
@@ -24727,7 +24819,7 @@
     const drawn       = root.querySelector('[data-library-drawn]');
     return shownScan !== scanRunning
         || (shownEnrich && !enrichRunning)
-        || (!shownEnrich && enrichRunning && !!lib.analysis_available && !isEmpty)
+        || (!shownEnrich && enrichRunning && _libraryAnalyses(lib) && !isEmpty)
         || shownEmpty !== isEmpty
         || (!scanRunning && !enrichRunning && !!drawn
             && drawn.getAttribute('data-library-drawn') !== _libraryDrawn(lib));
@@ -24769,7 +24861,7 @@
       _refreshEnrichRow(root, 'features',   lib.features_done,   lib.analysable_tracks);
       const againRow = root.querySelector('[data-again-row]');
       if (againRow) {
-        const line = _analyseAgainLine(lib.analyse_again, !!lib.local_analysis);
+        const line = _analyseAgainLine(lib.analyse_again, !!(lib.local_analysis || lib.models_coming));
         const againLine = againRow.querySelector('[data-again-line]');
         if (againLine.textContent !== line) againLine.textContent = line;
         againRow.hidden = !line;
@@ -24925,7 +25017,7 @@
     const body = sectionFrame(root, 'AI assistant');
     // The answer the page already asked for at its start: the canonization's
     // need names the offline databases only where they are offered
-    const hardware = nodeHardware();
+    const databases = nodeDatabases();
     let ai = null;
     try {
       const r = await fetch('/api/settings/ai');
@@ -24939,7 +25031,7 @@
     // Gear research runs on Claude Code whatever answers the chat, so its
     // sign-in is shown here whenever the queue waits for it — the notice
     // points at this screen.
-    const hw = await hardware;
+    const offered = dumpsOffered(await databases);
     const researchNeedsClaude = ai.provider !== 'claude_code' && !!notices.get('claude_code.signed_out');
     let claudeState = null;
     if (ai.provider === 'claude_code' || researchNeedsClaude) {
@@ -24961,7 +25053,7 @@
         ${settingsGroup({ card: _renderAi(ai, claudeState, codexState) })}
         ${researchNeedsClaude && claudeState
           ? settingsGroup({ label: 'Claude Code · gear research', rows: _renderClaudeCodeBlock(claudeState) }) : ''}
-        ${_renderAiCanon(ai, dumpsOffered(hw))}`);
+        ${_renderAiCanon(ai, offered)}`);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     // A pick the node refused is said: the screen would otherwise show the

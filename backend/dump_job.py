@@ -58,6 +58,12 @@ class InsufficientDisk(RuntimeError):
     """The loader's disk budget refused the job before anything was fetched."""
 
 
+def _short_of_disk(budget: Dict[str, Any]) -> str:
+    kept = budget.get("kept_gb")
+    return (f"insufficient disk: needs ~{budget['required_gb']} GB, {budget['free_gb']} GB free"
+            + (f" beside the {kept} GB the AI models being installed still take" if kept else ""))
+
+
 _queue: "queue.Queue" = queue.Queue()
 _worker_lock = threading.Lock()
 _worker: Optional[threading.Thread] = None
@@ -196,8 +202,7 @@ class DumpJob:
         before then (a person's Update has none)."""
         budget = self.loader.disk_budget()
         if not budget["can_fit"]:
-            msg = (f"insufficient disk: needs ~{budget['required_gb']} GB, "
-                   f"{budget['free_gb']} GB free")
+            msg = _short_of_disk(budget)
             with self.lock:
                 if not self.state["running"]:
                     self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
@@ -224,8 +229,7 @@ class DumpJob:
             loader = self.loader
             budget = loader.disk_budget()
             if not budget["can_fit"]:
-                raise RuntimeError(f"insufficient disk: needs ~{budget['required_gb']} GB, "
-                                   f"{budget['free_gb']} GB free")
+                raise RuntimeError(_short_of_disk(budget))
             # Held before the job while HQPlayer plays here or the quiet
             # hours are on, as "queued": the scan and the canon go on
             # meanwhile. The window's end ends the wait of a job a nightly

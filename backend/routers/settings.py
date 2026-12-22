@@ -215,10 +215,20 @@ _models_stage_said: Optional[dict] = None
 
 def tell_models_stage(said: dict) -> None:
     """A launcher's model stack moved on its way in (ml_stack): every page
-    and the launcher's window are told where it is (`models_stage`)."""
+    and the launcher's window are told where it is (`models_stage`). Where it
+    began, ended or failed, so did what the other answers say of the models
+    to come (ml_stack.coming: the Library's Analyse, Network's Pass on, the
+    text rows): the Library's wake too."""
     global _models_stage_said
-    _models_stage_said = said
+    before, _models_stage_said = _models_stage_said, said
     _tell_library_streams("models_stage")
+    if _stage_stands(before) != _stage_stands(said):
+        notify_library_subscribers()
+
+
+def _stage_stands(said: Optional[dict]) -> str:
+    phase = (said or {}).get("phase", "idle")
+    return phase if phase == "failed" else "still" if phase in ("idle", "done") else "moving"
 
 
 # What the last `console` word said (tell_console): a connect reads the
@@ -1123,6 +1133,14 @@ def instruments_on() -> bool:
     return profile.ml_available and bool(value)
 
 
+def _instruments_to_come() -> bool:
+    """The same switch on a node whose models are on their way in
+    (ml_stack.coming): the owner's, or the value of the tier they make."""
+    import ml_stack
+    value = _read("enrichment.instruments")
+    return bool(value) if value is not None else ml_stack.state()["tier"] in ("full", "standard")
+
+
 def lyrics_whole_library_on() -> bool:
     """Whether the background fetches the whole library's lyrics: the
     owner's switch, off unless he turns it on."""
@@ -1218,6 +1236,7 @@ def _write(key: str, value: Any) -> bool:
 # One background job per dump family (backend/dump_job.py): in-memory
 # progress surfaced in the Library payload, woken over the shared library
 # SSE channel; jobs of both families run one at a time on one worker.
+import dump_common
 from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
@@ -1543,6 +1562,9 @@ async def _library_state() -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"Library stats query failed: {e}")
         stats = {}
+    # Asked before the flags: an attach between the two says both, never neither
+    import ml_stack
+    models_coming = await asyncio.to_thread(ml_stack.coming)
     stats = {**stats, **analysis_flags()}
 
     scan = {
@@ -1627,6 +1649,8 @@ async def _library_state() -> Dict[str, Any]:
         "lastfm_total":       stats.get("library_artists", 0),
         "analysis_available": bool(stats.get("analysis_available")),
         "local_analysis":     bool(stats.get("local_analysis")),
+        # ...or not yet, and it will: the model stack is on its way in
+        "models_coming":      models_coming,
         # Enrichment's "Re-analyze synced audio", where sharing brings
         # analysis in and this machine makes its own (MORE-IA-2 F13)
         "sharing":            bool(_read("sync.p2p_enabled")),
@@ -1649,7 +1673,7 @@ async def _library_state() -> Dict[str, Any]:
         "watch":              library_watch.state(),
         # its estimate is synchronous DB work: off the event loop
         "instruments":        (await asyncio.to_thread(_instruments_state)
-                               if stats.get("analysis_available") else None),
+                               if stats.get("analysis_available") or models_coming else None),
         "hqp_library":        _hqp_library_state(),
     }
 
@@ -1658,10 +1682,13 @@ def _instruments_state() -> Dict[str, Any]:
     """The "Recognise instruments" row: the switch and what the instrument
     pass has left here at this machine's pace (analysis_pace.estimate) —
     read with every library event, so the estimate moves as the pass's
-    batches land."""
+    batches land. While the models are on their way in the switch is the
+    owner's to set already, and the pace waits for the device torch finds."""
     import analysis_pace
+    import ml_stack
     import provenance
-    enabled = instruments_on()
+    coming = ml_stack.coming()
+    enabled = _instruments_to_come() if coming else instruments_on()
     try:
         with get_db_context() as db:
             left = analysis_pace.estimate(db, reanalyze=provenance.reanalyze_imported())
@@ -1671,6 +1698,8 @@ def _instruments_state() -> Dict[str, Any]:
         logger.warning(f"Instruments estimate failed: {e}")
         left = {"tracks": None, "audio_seconds": None, "pace": None, "basis": None,
                 "seconds": None, "too_long": None}
+    if coming:
+        left.update(pace=None, basis="measuring", seconds=None)
     return {"enabled": enabled, **left}
 
 
@@ -1936,8 +1965,8 @@ def _sync_state() -> Dict[str, Any]:
         # The network's data terms, Network's Terms row
         "terms":                   terms_state(),
         # The pass-on switch is shown where it matters: off, or on a node
-        # that was born small (hardware_profile.nano)
-        "nano":                    _nano(),
+        # that was born small
+        "nano":                    _stays_nano(),
         # This node has a host agent: its machine's diagnostics can be
         # collected from the Support row (routers/host.py)
         "host_agent":              host_channel.available(),
@@ -1974,9 +2003,12 @@ def _sync_state() -> Dict[str, Any]:
     }
 
 
-def _nano() -> bool:
+def _stays_nano() -> bool:
+    """A Nano node, and not one only until its model stack lands (coming()
+    asked first: an attach between the two answers for a node that has them)."""
     import hardware_profile
-    return hardware_profile.resolve().nano
+    import ml_stack
+    return not ml_stack.coming() and hardware_profile.resolve().nano
 
 
 def _support_state() -> Dict[str, Any]:
@@ -2230,7 +2262,7 @@ def _guidance_state() -> Dict[str, Any]:
     # row, the Email row. Cleared by the verification — a state, never a
     # visit.
     unverified = _email_unverified()
-    if unverified and _nano():
+    if unverified and _stays_nano():
         tasks.append("verify_email")
 
     # A node whose owner adds its music folders here has none yet: More tab,
@@ -3975,11 +4007,17 @@ def _hardware_state() -> Dict[str, Any]:
     site-packages, ml_stack.foreign), until the start that takes it."""
     import hardware_profile
     import ml_stack
+    # Before the profile: an attach between the two would otherwise answer "no
+    # models here, and none to come"
+    coming = ml_stack.coming()
     profile = hardware_profile.resolve()
     state = profile.describe()
     wanted = hardware_profile.models_switch()
     stage = ml_stack.state() if ml_stack.applies() else None
     state["models_switch"] = wanted
+    # The models are not here and on their way: what needs them is shown in
+    # its place, unavailable for now
+    state["models_coming"] = coming
     state["restart_required"] = (profile.models != "absent" and wanted != profile.ml_available) or bool(
         wanted and stage and profile.models == "absent" and stage["phase"] == "done"
         and stage.get("attached") is False)
@@ -4016,16 +4054,13 @@ def _hardware_state() -> Dict[str, Any]:
     from desktop.node_stop import ANALYSIS_FINISHES_FIRST
     state["stop_wait"] = (ANALYSIS_FINISHES_FIRST
                           if profile.ml_available and profile.device == "cpu" else None)
-    # Whether an offline database is here: More's list and the pointers to
-    # it offer a Nano node the screen only then
-    state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
     state["quiet"] = _quiet_state()
     # What stopped listening in this process, said until the restart that
     # brings it back (B-379)
     state["listeners_stopped"] = listeners_stopped()
     # This machine names the databases' night window beside the quiet hours
     # (B-291: the two windows meet), where the databases are offered
-    if not state.get("nano") or state["dumps_held"]:
+    if _dumps_offered(mb_job.section(), lb_job.section()):
         state["dumps_window"] = _window_state()
     # The power supply as the background's share runs by it (MORE-BUILD-1,
     # hardware_profile's supply state): the host's read of what it
@@ -4803,8 +4838,9 @@ def _dump_delete(job: DumpJob) -> Dict[str, Any]:
 
 def _dump_status(job: DumpJob) -> Dict[str, Any]:
     """Dump state + disk budget in one read — what the assistant's
-    *_dump_status tool quotes before offering (or declining) a download."""
-    return {**job.section(), "disk": job.loader.disk_budget()}
+    *_dump_status tool quotes before offering (or declining) a download —
+    and what in the machine stands against it, if anything."""
+    return {**job.section(), "disk": {**job.loader.disk_budget(), "obstacle": dump_common.obstacle()}}
 
 
 def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
@@ -4866,18 +4902,19 @@ def get_databases() -> Dict[str, Any]:
     /phantoms: that payload counts the whole phantom layer (~0.4 s) and this
     screen wakes on every load-progress tick. A new dump family is a key
     here and an entry in the UI's DUMP_FAMILIES."""
-    # `nano`: the screen says why the dumps are not offered there
+    # `offered`: More's tile and the pointers to the screen; where they are
+    # not, `obstacle` is why, and the screen says it
     mb, lb = mb_job.section(), lb_job.section()
     return {"musicbrainz": mb, "listenbrainz": lb, "window": _window_state(),
-            "nano": _nano(), "dumps_held": _dumps_held(mb, lb)}
+            "offered": _dumps_offered(mb, lb), "obstacle": dump_common.obstacle()}
 
 
-def _dumps_held(*sections: Dict[str, Any]) -> bool:
-    """A dump family loaded, or its load on the way (a running job's
-    progress is the screen's to show): what a Nano node is offered the
-    Offline databases screen for — a restore, an owner who loaded one
-    before. `sections`: DumpJob.section() of each family."""
-    return any(s["loaded"] or s["update"]["running"] for s in sections)
+def _dumps_offered(*sections: Dict[str, Any]) -> bool:
+    """Whether this node offers the offline databases: where its machine can
+    carry them (dump_common.obstacle), or where it holds one — a restore, an
+    owner who loaded it before — or loads it now: shown there as anywhere.
+    `sections`: DumpJob.section() of each family."""
+    return any(s["loaded"] or s["update"]["running"] for s in sections) or dump_common.obstacle() is None
 
 
 # ============================================================
@@ -5117,11 +5154,13 @@ async def set_instruments(req: InstrumentsReq) -> Dict[str, Any]:
     instrument pass follows its sonic pass and streams are tagged as they
     are analysed; off, neither, and nothing stored is removed."""
     import hardware_profile
-    if not hardware_profile.resolve().ml_available:
+    import ml_stack
+    coming = ml_stack.coming()
+    if not (coming or hardware_profile.resolve().ml_available):
         raise HTTPException(status_code=400, detail="No ML runtime on this node")
     _write("enrichment.instruments", req.enabled)
     notify_library_subscribers()
-    return {"success": True, "enabled": instruments_on()}
+    return {"success": True, "enabled": _instruments_to_come() if coming else instruments_on()}
 
 
 class LyricsReq(BaseModel):

@@ -42,7 +42,7 @@ from desktop import tls_trust
 from deezer_photos import DEEZER_ARTIST_PAGE
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
-                         NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
+                         NO_HOLD, Hold, disk_room, download_resumable, drop_indexes, noop as _noop,
                          rebuild_indexes, unlock_all, verify_sha256)
 
 logger = logging.getLogger("mb_dump_load")
@@ -902,19 +902,14 @@ def missing_tables() -> list:
 
 
 def disk_budget() -> Dict:
-    """Can this volume take the dump? Free space is measured at the archive
-    dir, which shares the volume with the Postgres datadir in every shipped
-    layout — the two big consumers.
+    """Can this volume take the dump (dump_common.disk_room)? The archive and
+    the Postgres datadir are the two big consumers.
 
     Fresh install peak = archive + loaded tables coexisting through
     stream-load. With a dump already loaded the tables TRUNCATE-then-COPY
     into space they already occupy, so only the (re)download must fit; bytes
     already on disk count toward the download (resume)."""
-    try:
-        free_gb = shutil.disk_usage(_DATA if os.path.isdir(_DATA)
-                                    else os.path.dirname(_DATA)).free / 1e9
-    except OSError:
-        free_gb = 0.0
+    free_gb, kept_gb = disk_room(_DATA)
     have_archive = 0.0
     if os.path.isdir(_DATA):
         for name in os.listdir(_DATA):
@@ -934,6 +929,7 @@ def disk_budget() -> Dict:
         "download_gb": round(download_gb, 1),
         "required_gb": round(required_gb, 1),
         "free_gb": round(free_gb, 1),
+        "kept_gb": round(kept_gb, 1),
         "can_fit": free_gb >= required_gb,
     }
 

@@ -27,7 +27,9 @@ from typing import Dict, List, Optional, Tuple
 TIERS = ("full", "standard", "lite")
 
 # Under this much memory a machine is born Nano: lite's models resident, the
-# database and the identity's 2 GiB proof do not fit beside one another
+# database and the identity's 2 GiB proof do not fit beside one another. Nor
+# is it offered an offline database of tens of GB (dump_common.obstacle, with
+# CARD_MEDIA), whatever it was born and whatever models it runs
 NANO_BELOW_RAM_GIB = 7.5
 # Docker's data root must hold the full image (5.5 GB), the models (4 GB) and
 # a database that grows: less free than this, and the node is born small
@@ -104,6 +106,31 @@ def storage_medium(chain: List[dict], sysfs: str = "/sys/block") -> str:
     if tran in ("sata", "ata"):
         return "hard_disk" if _flag(disk.get("rota")) else "ssd"
     return "unknown"
+
+
+def medium_of(path: str, sysfs: str = "/sys") -> str:
+    """The medium the file system holding `path` lies on (storage_medium),
+    read from the kernel's own tree alone: what a node reads in its container,
+    where lsblk and the devices' nodes are not. A partition names its disk, a
+    mapped device (LVM, LUKS) the one under it. "unknown" where the kernel
+    names no block device: another system, a virtual file system, btrfs."""
+    if not hasattr(os, "major"):        # Windows
+        return "unknown"
+    try:
+        device = os.stat(path).st_dev
+        node = os.path.realpath(os.path.join(sysfs, "dev", "block", f"{os.major(device)}:{os.minor(device)}"))
+        while os.path.isdir(slaves := os.path.join(node, "slaves")) and (under := sorted(os.listdir(slaves))):
+            node = os.path.realpath(os.path.join(slaves, under[0]))
+    except OSError:
+        return "unknown"
+    if os.path.exists(os.path.join(node, "partition")):
+        node = os.path.dirname(node)
+    if not os.path.isdir(os.path.join(node, "queue")):
+        return "unknown"
+    tran = next((t for t, mark in (("usb", "/usb"), ("sata", "/ata")) if mark in node), None)
+    disk = {"name": os.path.basename(node), "tran": tran, "rm": _read(os.path.join(node, "removable")),
+            "rota": _read(os.path.join(node, "queue", "rotational"))}
+    return storage_medium([disk], os.path.join(sysfs, "block"))
 
 
 def birth_preset(ram_gib: float, data_root_medium: str,

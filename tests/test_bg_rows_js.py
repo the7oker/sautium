@@ -154,6 +154,7 @@ def test_the_text_embeddings_say_per_kind_what_is_embedded_and_what_waits():
     said = _coverage({
         "counted": ({"text_model": "on", "coverage": COVERAGE}, True),
         "not_yet": ({"text_model": "on", "coverage": None}, True),
+        "coming": ({"text_model": "coming", "coverage": None}, True),
         "switch_off": ({"text_model": "on", "coverage": COVERAGE}, False),
     })
     line = said["counted"]
@@ -162,8 +163,12 @@ def test_the_text_embeddings_say_per_kind_what_is_embedded_and_what_waits():
     assert "Lyrics All 26 884 embedded" in line
     assert "Artist bios 0 embedded · 32 462 waiting" in line
     assert "Genre descriptions Nothing to embed" in line
-    # nothing counted yet (the loop's first pass under way), or the switch off: no rows
-    assert said["not_yet"] == "" and said["switch_off"] == ""
+    # nothing counted yet — the loop's first pass under way, or the models still on their way in
+    # (B-556) —: the rows in their places, a dash each; the switch off: no rows
+    assert said["not_yet"] == said["coming"] == (
+        "Text embeddings What search by words reads, made on this machine. "
+        "Track details — Lyrics — Artist bios — Genre descriptions —")
+    assert said["switch_off"] == ""
 
 
 def test_where_the_text_model_does_not_run_the_rows_say_so_and_count_nothing():

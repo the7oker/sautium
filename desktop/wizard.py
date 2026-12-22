@@ -1708,16 +1708,30 @@ class SetupWizard(ctk.CTkToplevel):
         except OSError:
             return 0.0
 
+    def _dumps_ticked(self, free: float) -> tuple:
+        """(the catalogue, the statistics too): ticked beforehand only where
+        the disk holds the first run's own writing beside them — the core
+        ~0.8 GB, then the model stack, which the node counts as taken when a
+        download starts (dump_common.disk_room) —, on a machine that can
+        carry such a database (dump_common.obstacle; a launcher reads no
+        medium)."""
+        from desktop import locks, machine_tier
+        if self._hw.ram_gb < machine_tier.NANO_BELOW_RAM_GIB:
+            return False, False
+        left = free - 0.8 - locks.stage2_disk_bytes(self._stack_variant(), self._hw.name) / 1e9
+        return left >= self._MB_NEEDED_GB, left >= self._MB_NEEDED_GB + self._LB_NEEDED_GB
+
     def _step_catalog(self):
         """The music-catalogue (MusicBrainz dump) opt-in.
 
-        Pre-ticked when the disk can take it, because the dump is what makes
+        Pre-ticked when the machine and its disk can take it, because the dump is what makes
         the phantom layer — streaming and recommendations beyond the shelf —
         work at all, and a network where nobody holds it starves. Never
         silent: the checkbox is visible, the cost is stated, and Settings
         keeps a Delete button, which is what makes a bold default fair."""
         free = self._free_gb()
         enough = free >= self._MB_NEEDED_GB
+        mb_ticked, lb_ticked = self._dumps_ticked(free)
 
         ctk.CTkLabel(
             self.content_frame,
@@ -1733,7 +1747,7 @@ class SetupWizard(ctk.CTkToplevel):
                        "exactly — search, radio and duplicates behave — and what you own becomes music peers "
                        "can exchange analysis about.", color=("gray10", "gray90"), size=13)
 
-        self._mb_dump_var = ctk.BooleanVar(value=enough)
+        self._mb_dump_var = ctk.BooleanVar(value=mb_ticked)
         chk = ctk.CTkCheckBox(
             f, text=f"Download the catalogue after setup (~{self._MB_ARCHIVE_GB:g} GB)",
             variable=self._mb_dump_var,
@@ -1751,8 +1765,7 @@ class SetupWizard(ctk.CTkToplevel):
         # may hold either). Pre-ticked only when the disk takes BOTH — the
         # two jobs queue behind each other on one volume.
         lb_enough = free >= self._LB_NEEDED_GB
-        self._lb_dump_var = ctk.BooleanVar(
-            value=enough and free >= self._MB_NEEDED_GB + self._LB_NEEDED_GB)
+        self._lb_dump_var = ctk.BooleanVar(value=lb_ticked)
         lb_chk = ctk.CTkCheckBox(
             f, text=f"Also ListenBrainz listening statistics (~{self._LB_ARCHIVE_GB:g} GB)",
             variable=self._lb_dump_var,

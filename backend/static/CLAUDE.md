@@ -657,6 +657,27 @@ that does not drag draws none.
   the card's head takes the handle's room, so the title stands where it
   stood, and the head still drags.
 
+### Unavailable for now keeps its place
+
+A control that waits for something under way is never hidden and never moves
+the layout when it comes (since 2026-12-22, TILE-PENDING-1, B-556; the
+owner's rule). `setPending(el, on)` in `app-shell.js` is the one look —
+`.is-pending`: dimmed, a slow breath of opacity alone, still under reduced
+motion — with `aria-disabled`, on a control whose label is `--color-text`
+(muted text falls under 4.5:1 at the look's dimmest). It is no dead button: a
+tap says why. It says "this very thing is being prepared", so it is worn only
+by what waits: never by a neighbour of the same screen or of the same moment.
+
+- What needs the AI models carries `data-needs-models` and nothing else: one
+  painter (`paintNeedsModels`, after a screen's draw and at every hardware
+  answer) and one tap (the stage's own line, the way to This machine) serve
+  them all — ordinary where the models run, pending while they are on their
+  way (`models_coming`, the node's judgement: HARDWARE-TIERS § 7), hidden
+  where the node will not have them. No screen derives it from `nano`, a
+  phase or a 409 of its own.
+- What does not need them never waits for them: the offline databases (their
+  own answer, `nodeDatabases`), a switch that is a setting.
+
 ### Notices — messages that need no decision
 
 A dialog is for a decision, or for an instruction that must not be

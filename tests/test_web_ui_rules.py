@@ -529,7 +529,8 @@ _RAW_PX_KEPT = {
     (".home-row-sentinel", "width"): "the shelf's end marker an observer watches, never drawn",
     (".home-row-sentinel", "height"): "the shelf's end marker an observer watches, never drawn",
     (".gadv-target-sep", "width"): "a divider: a hairline",
-    (".more-tiles", "gap"): "the hairlines between More's tiles: the grid's gap over the divider's colour",
+    (".more-tiles", "gap"): "the hairlines between More's tiles: the grid's gap, where the tiles' rings lie",
+    (".more-tile", "box-shadow"): "the hairlines between More's tiles: each tile's ring over the grid's gap",
 }
 # A text's shadow and the cover buttons' drop-shadows: offsets of a pixel or two and a blur, no box drawn. A
 # box-shadow is a ring or a lift, sized in --px like the box it draws around

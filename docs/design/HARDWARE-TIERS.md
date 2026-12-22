@@ -322,7 +322,11 @@ for nobody; each is a switch afterwards. Since 2026-11-22 it passes on what
 it holds, like every node (a node born Nano before that keeps the off its
 birth wrote, the owner's switch in More › Network). It analyses nothing and embeds no
 query: sound features and artist recognition arrive from other nodes, and
-Sound, Bio and Lyrics search are not offered. Its identity comes from a
+Sound, Bio and Lyrics search are not offered. The offline databases are no
+part of it (since 2026-12-22, B-556): whether a machine is offered them
+follows its memory and the medium under its database
+(`dump_common.obstacle`), so a strong machine with its models off is, and a
+4 GB board or one on a memory card is not. Its identity comes from a
 verified email, never a mined proof. Measured at rest on a 16 GB Raspberry
 Pi 5: 445 MiB (the backend 255, PostgreSQL 190). Smaller boards are not
 measured yet. The seed's import, which runs at the start after the owner
@@ -667,7 +671,12 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
 - **The disk first** (D6): it starts only with room for the wheels, what
   they unpack to, the tier's pre-warm models the Hugging Face cache (or a
   translator the node converted) does not hold yet and 2 GB; short, it says
-  both numbers and waits for Try again or the next start.
+  both numbers and waits for Try again or the next start. Since
+  2026-12-22 (B-556) an offline database's download beside it counts what the
+  stage has still to write as taken (`ml_stack.to_write`,
+  `dump_common.disk_room`), and the wizard ticks the catalogue beforehand only
+  where the disk holds both: a CUDA node's stage writes about 13 GB, the
+  catalogue asks 33, and each used to price the disk alone.
 - **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
   GPU that answers and cannot run it — is replaced by the processor's
   build, and This machine says which. A GPU out of memory or held by
@@ -686,6 +695,19 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   said, and the switch is back on the row.
 - A Docker node is unchanged: its image holds the stack or not, and its
   switch still says "Sautium restarts".
+- **What the node will have keeps its place** (since 2026-12-22,
+  TILE-PENDING-1, B-556; until then the first minutes read as a Nano
+  node's). "Will have" is judged once, by `ml_stack.coming()` (the hardware
+  answer's `models_coming`): true from the start's first moment to the
+  attach, and for a stack taken at the next start; false once the stage
+  failed, with the owner's switch off, on a machine no stack exists for and
+  in an image. What needs a model stands in its place, unavailable for now
+  (backend/static/CLAUDE.md § "Unavailable for now keeps its place"); what
+  only looked as if it did — the instruments' switch, "Re-analyze synced
+  audio" — is there from the start; words true of a Nano node for good are
+  not said. A stage that failed ends all of it. The offline databases are no
+  part of it: their job imports none of the stack (`tests/test_nano_node.py`
+  loads a catalogue whole without it).
 
 ### Background work waits while HQPlayer plays on this machine
 

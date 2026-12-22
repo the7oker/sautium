@@ -202,6 +202,7 @@ const escapeProfileHtml = s => String(s ?? '');
 const SETTINGS_ICONS = { chev: '' };
 const nodeHardware = async () => ({});
 const dumpsOffered = () => false;
+const nodeDatabases = async () => null;
 const _renderAiCanon = () => '';
 // the frame is the root itself here: what the screen paints into its body is the root's markup
 const sectionFrame = (root) => root, paintBody = (body, html) => { body.innerHTML = html; };

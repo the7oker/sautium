@@ -124,7 +124,7 @@ function page({ width = 360, height = 800, panNone = input.panNone } = {}) {
     ENTITY_KINDS: new Set(['artist', 'album', 'release-group', 'chat', 'genre', 'session']),
     _aiProviderCount: 1, ai: { isOpen: false }, _windowRoot: null,
     hqpHere: { hear() {}, read() {} }, hqpHereState: () => null, supplyWeak: () => false, _hardware: null,
-    dumpsOffered: () => false, nodeHardware: async () => null,
+    dumpsOffered: () => false, nodeDatabases: async () => null, nodeHardware: async () => null,
     notices: { list: () => [], get: () => null, toast() {} },
     guide: { paint() {} },
     fetch: async () => ({ ok: false }),

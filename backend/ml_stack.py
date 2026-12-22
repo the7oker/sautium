@@ -320,6 +320,28 @@ def wanted() -> bool:
     return _owed() is not None
 
 
+def coming() -> bool:
+    """Whether the models this node lacks are on their way in: what it WILL
+    have, judged here alone (TILE-PENDING-1, B-556) — the pages show what
+    needs the models in its place and unavailable for now where this is
+    true, and hide it where it is not. From the start's first moment, before
+    the stage's first word, to the attach, and for a stack that is ready and
+    taken at the next start; never once the stage failed (its Try again
+    makes it true again), with the owner's switch off, on a machine no stack
+    exists for, or in an image. It asks the owner's switch of the database:
+    a request's question, never the stage's own thread's — what that thread
+    says (_tell) must not fail the install with the database down."""
+    if not applies():
+        return False
+    with _lock:
+        if _state.get("phase") == "failed":
+            return False
+    import hardware_profile
+    from desktop import locks
+    return (not hardware_profile.resolve().ml_available and locks.ml_variant(cuda=False) is not None
+            and hardware_profile.models_switch())
+
+
 def startup() -> None:
     """The backend's start, on a thread of its own (a leftover folder takes
     seconds to remove, nvidia-smi a moment to answer): what earlier runs
@@ -546,18 +568,63 @@ def _merge(src: Path, dst: Path) -> None:
     shutil.rmtree(src)
 
 
-def _price(entries: list, wheels: Path, laid: set) -> None:
-    """Refused (Failed, kind disk) where the disk lacks what the rest takes."""
-    from desktop.python_env import ml_dir
-    need = MARGIN_BYTES
+def _laid(st: dict, name: str) -> set:
+    """The wheels of the folder `name` a build under way has laid in."""
+    return set(st.get("laid", ())) if st.get("building") == name else set()
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _rest_bytes(entries: list, wheels: Path, laid: set) -> int:
+    """What the stage has still to write: each wheel not laid in yet as it
+    unpacks, with what its download lacks (a `.part` holds the rest), and the
+    pre-warm set where this process has no stack yet."""
+    rest = 0
     for e in entries:
         if e.filename in laid:
             continue
-        need += e.unpacked
-        if not ((wheels / e.filename).exists() and (wheels / e.filename).stat().st_size == e.size):
-            need += e.size
-    if not _has_stack():
-        need += _prewarm_bytes()
+        # The `.part` first: a fetch that ends between the two reads renames
+        # it to the wheel, never the other way
+        held = _size(wheels / f"{e.filename}.part") or _size(wheels / e.filename)
+        rest += e.unpacked + e.size - min(held, e.size)
+    return rest + (0 if _has_stack() else _prewarm_bytes())
+
+
+def to_write() -> int:
+    """What this stage has still to write on the disk, for whoever else would
+    fill it (dump_common.disk_room): the first minutes of a launcher start its
+    database's download beside it. Once the stack is attached, the models its
+    pre-warm still fetches; 0 once those are in, once the stage failed, and
+    where none is owed. A machine that does not answer (nvidia-smi) fails the
+    stage's own start the same way: nothing will be written."""
+    with _lock:
+        done = _state.get("phase") == "done"
+    if done:
+        prewarm = _prewarm_thread
+        return _prewarm_bytes() if prewarm is not None and prewarm.is_alive() else 0
+    if not coming():
+        return 0
+    from desktop.python_env import ml_dir
+    try:
+        entries, name = _plan(_variant())
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("What the model stack still writes is not known: %s", e)
+        return 0
+    st = _ml_state()
+    if st.get("ready") == name and (ml_dir() / name).is_dir():
+        entries = []
+    return _rest_bytes(entries, ml_dir() / "wheels", _laid(st, name))
+
+
+def _price(entries: list, wheels: Path, laid: set) -> None:
+    """Refused (Failed, kind disk) where the disk lacks what the rest takes."""
+    from desktop.python_env import ml_dir
+    need = MARGIN_BYTES + _rest_bytes(entries, wheels, laid)
     root = ml_dir()
     root.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(root).free
@@ -596,7 +663,7 @@ def _build(variant: str) -> Path:
         # It passed its check already: the processor's build this process
         # runs, met again when a new driver's CUDA build was refused too
         return folder
-    laid = set(st.get("laid", ())) if st.get("building") == name else set()
+    laid = _laid(st, name)
     _price(entries, wheels, laid)
     if st.get("building") != name:
         st.update(building=name, variant=variant, laid=[])

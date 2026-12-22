@@ -190,7 +190,7 @@ plays.
 The tier is detected automatically. On Windows and macOS the app opens after
 its core (under 1 GB, a few minutes); the AI models and the stack that runs them, ~3–9 GB by
 machine, then install in the background (none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
-offered on Nano). Not supported: less than 8 GB RAM on Windows and macOS, a
+offered under 8 GB of memory, or with the database on a memory card or a USB stick). Not supported: less than 8 GB RAM on Windows and macOS, a
 hard disk instead of an SSD for the full node, 32-bit systems.
 
 On a hard disk the models' cold loads take minutes even on a fast one; the
