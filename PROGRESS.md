@@ -1498,6 +1498,43 @@ The short version of the hard-learned lessons:
   touched and is left as it is; a folder that is no cluster (no
   `global/pg_control`) is moved aside to `pgdata.incomplete-<time>` and
   said; initdb makes a cluster beside it, renamed into place once whole.
+- **The launcher's database reads letters by `en_US.UTF-8`** (2026-12-22,
+  LAUNCHER-LOCALE-1, KS-4). It was made with ICU `und` over LOCALE 'C', and
+  PostgreSQL 18's pg_trgm asks LC_CTYPE, not ICU, what a letter is: under C
+  only the 62 of ASCII, so "Океан Ельзи" had no trigram, the fuzzy search
+  found no such name on any launcher and the canon called two spellings of
+  one strangers. `en_US.UTF-8` is the one spelling Windows, macOS and the
+  image all take (macOS refuses `en_US.utf8`, Windows `C.UTF-8`); the order
+  stays ICU's. An existing database is given it in place at its next start
+  (`docs/RELEASING.md` § The macOS PostgreSQL asset, "At the first start
+  under a new engine"): its catalog row is changed, which PostgreSQL has no
+  command for, since a dump and a reload would need the library's size
+  again on the disk. Only the eleven trigram indexes depend on it: the
+  order, the regexps and `lower()` are ICU's, equal before and after for
+  every code point on Windows and macOS. A session opened before the
+  change keeps the old letters, and an index it builds is as blind as the
+  one it replaces: the rebuild opens its own. Blind, two titles were alike
+  by their ASCII alone: a misspelt Cyrillic one like nothing, every
+  "… (live)" the same one. So what the canon bound, refused or abstained
+  on there is put right once (`canon/letters.py`, `trigram_letters_v1`):
+  each recording, release group and artist MBID a blind comparison may have
+  given is read again with letters, by the gates of the canon's own passes
+  and the MusicBrainz rows the node holds. What fails them goes — the album
+  back to its files' own title —, what passes stays as it was, signed, and
+  what was missed is the next pass's to find. Luck was right more often than
+  wrong: on a library of 42,589 files ten of the eleven recordings that
+  failed were of the right songs, their tags garbled or romanized ("RГЄverie"
+  for "Rêverie"), so one at its own place and length on an album whose other
+  songs stand is kept. The letters gave 8 of its 4,255 albums a release
+  group and 108 files a recording. An album whose group was chosen blind
+  among several that hold its recordings keeps it (two there).
+  Lowering every such binding for the passes to state again was built
+  first and dropped: a recording has one row and may stand on many files, two
+  albums taken for one were weighed as one, and a wrong artist MBID was
+  nobody's to state (`tests/test_canon_letters_db.py`).
+  A refusal of MusicBrainz's answer is lifted only where that kept answer,
+  read with letters, names the artist: with the refusal gone and
+  MusicBrainz unreachable, the canon binds the pair on a slice's word.
 - **pgvector's search settings are stated, not inherited** (B-514): 1.0
   turned `hnsw.iterative_scan` on by default (0.8: off), so the launcher's
   `postgresql.conf` and every compose file set it off, and the queries that

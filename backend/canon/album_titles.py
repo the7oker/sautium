@@ -342,36 +342,45 @@ def _give_names_back(st: dict) -> None:
         if all(old_names_edition(t, r["name"]) and not names_edition(t, r["name"]) for t in r["titles"]):
             together[(r["grp"], group_key(r["titles"][0], r["credits"][0]))].append(r["album"])
     for albums in together.values():
-        copies: Dict[Optional[int], list] = defaultdict(list)
-        for c in db_query("""SELECT id, raw_title AS title, raw_artist AS credit, hqp_endpoint_id AS e
-                               FROM album_variants WHERE album_id = ANY(CAST(%(a)s AS uuid[]))
-                              ORDER BY directory_path, id""", {"a": albums}):
-            copies[c["e"]].append(c)
-        held = []       # (sink, copies, their files)
-        on, total = 0, 0
-        for e in sorted(copies, key=lambda e: (e is not None, e or 0)):
-            sink = LOCAL_FILES if e is None else FileSink("hqplayer", e)
-            ids = [c["id"] for c in copies[e]]
-            files, said = _copy_files(sink, ids), _on_group(sink, ids)
-            on, total = on + sum(said.values()), total + len(said)
-            held.append((sink, copies[e], files))
-        if on * 2 >= total:
+        held = copies_of(albums)
+        said = [s for sink, mine, _files in held for s in _on_group(sink, [c["id"] for c in mine]).values()]
+        if sum(said) * 2 >= len(said):
             st["groups_kept"] += len(albums)
             continue
-        with get_db_context() as db:
-            lock_credits(db)
-            slots, *rest = _UNGROUP_SQL
-            for album in albums:
-                tracks = list(db.execute(text(slots), {"a": album}).scalars())
-                for sql in rest:
-                    db.execute(text(sql), {"a": album})
-                db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
-                                f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": tracks})
-            for sink, mine, files in held:
-                _move(sink, {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
-                             for c in mine if files[c["id"]]}, st, apart=[c["id"] for c in mine], db=db)
-            db.commit()
+        give_own_titles(albums, held, st)
         st["names_given_back"] += len(albums)
+
+
+def copies_of(albums: List[str]) -> list:
+    """The albums' copies by who holds their files: (sink, copies, files)."""
+    copies: Dict[Optional[int], list] = defaultdict(list)
+    for c in db_query("""SELECT id, raw_title AS title, raw_artist AS credit, hqp_endpoint_id AS e
+                           FROM album_variants WHERE album_id = ANY(CAST(%(a)s AS uuid[]))
+                          ORDER BY directory_path, id""", {"a": albums}):
+        copies[c["e"]].append(c)
+    held = []
+    for e in sorted(copies, key=lambda e: (e is not None, e or 0)):
+        sink = LOCAL_FILES if e is None else FileSink("hqplayer", e)
+        held.append((sink, copies[e], _copy_files(sink, [c["id"] for c in copies[e]])))
+    return held
+
+
+def give_own_titles(albums: List[str], held: list, st: dict) -> None:
+    """The albums without their release group and what came with it, each copy
+    under the title its files' tags gave it."""
+    with get_db_context() as db:
+        lock_credits(db)
+        slots, *rest = _UNGROUP_SQL
+        for album in albums:
+            tracks = list(db.execute(text(slots), {"a": album}).scalars())
+            for sql in rest:
+                db.execute(text(sql), {"a": album})
+            db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
+                            f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": tracks})
+        for sink, mine, files in held:
+            _move(sink, {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
+                         for c in mine if files[c["id"]]}, st, apart=[c["id"] for c in mine], db=db)
+        db.commit()
 
 
 # ── moving ───────────────────────────────────────────────────────────────────

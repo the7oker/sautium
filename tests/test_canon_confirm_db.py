@@ -26,6 +26,7 @@ if str(BACKEND) not in sys.path:
 psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
+from tests import conftest  # noqa: E402
 from tests.mb_fakes import FakeMusicBrainz, Library, Slice, credit, drain, mbid, slice_fed  # noqa: E402
 
 SONGS = [("Wouldn't It Be Nice", 153), ("You Still Believe in Me", 157),
@@ -777,3 +778,132 @@ def test_a_copy_any_file_of_which_waits_stays_as_it_is(node, mb):
 
     with node.cursor() as cur:
         assert _files(cur) == placed
+
+
+# --- What a canon decided seeing no letter outside ASCII (LAUNCHER-LOCALE-1)
+
+RIVER = [("Без меж", 201), ("Не твоя війна", 214), ("Мить", 187), ("Сонце", 233)]
+
+
+def _refuse(cur, artist: str, gid: str) -> None:
+    cur.execute("INSERT INTO mb_refuted_bindings (artist_id, mbid) SELECT id, %s FROM artists WHERE name = %s",
+                (gid, artist))
+
+
+def _refused(cur) -> list:
+    cur.execute("SELECT a.name, r.mbid::text FROM mb_refuted_bindings r JOIN artists a ON a.id = r.artist_id "
+                "ORDER BY 1, 2")
+    return cur.fetchall()
+
+
+def _bound(cur) -> list:
+    cur.execute("SELECT mbid::text FROM artist_mbids UNION ALL SELECT mbid::text FROM album_artists "
+                "WHERE mbid IS NOT NULL")
+    return cur.fetchall()
+
+
+def _ask_artist(gid: str) -> None:
+    """MusicBrainz's answer for the artist, as it was kept when he was refused."""
+    import mb_answers
+    from canon import confirm
+    asks = mb_answers.Asks("owned_artist", mbid(), mb_answers.PRIORITY_OWNED)
+    confirm.artist(gid, asks)
+    asks.flush()
+    drain()
+
+
+def _again() -> dict:
+    """What the step (canon.letters) did."""
+    from canon import letters
+    return {k: n for k, n in letters.run().items() if n}
+
+
+def test_a_refusal_no_letter_was_seen_in_goes_and_the_artist_is_bound(node, mb):
+    """Under LC_CTYPE C "Океан Ельзы" was nothing like "Океан Ельзи"."""
+    from canon.content import canonicalize_pending
+    band, group, rel = mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Океан Ельзы").album("Без меж", RIVER)
+        recs = _catalogue(cur, band, "Океан Ельзи", [], group, "Без меж", rel, RIVER)
+        _refuse(cur, "Океан Ельзы", band)
+    _musicbrainz(mb, band, "Океан Ельзи", [], group, "Без меж", rel, recs, RIVER)
+    _ask_artist(band)
+    _settle(canonicalize_pending)
+    with node.cursor() as cur:
+        assert _bound(cur) == [] and _refused(cur) == [("Океан Ельзы", band)]      # it stands by itself
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+
+    assert _again() == {"refusals_forgotten": 1, "artists_woken": 1}
+    _settle(canonicalize_pending)
+    with node.cursor() as cur:
+        assert _artist_rows(cur) == [("Океан Ельзы", band)] and _refused(cur) == []
+
+
+def test_a_true_refusal_stands_and_nothing_is_bound_unconfirmed(node, mb):
+    """A real MBID whose slice row claims the owned name as an alias, on a
+    node with no dump, MusicBrainz out of reach and its kept answers past
+    their time: were the refusal forgotten, the slice's word would bind the
+    pair until MusicBrainz answered."""
+    from canon.content import canonicalize_pending
+    import api_cooldown
+    stranger, group, rel = mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Океан Ельзи").album("Без меж", RIVER)
+        recs = _catalogue(cur, stranger, "Скрябін", ["Океан Ельзи"], group, "Без меж", rel, RIVER)
+    _musicbrainz(mb, stranger, "Скрябін", [], group, "Без меж", rel, recs, RIVER)
+    _settle(canonicalize_pending)
+
+    def stands():
+        with node.cursor() as cur:
+            assert _refused(cur) == [("Океан Ельзи", stranger)] and _bound(cur) == []
+            assert _artist_rows(cur) == [("Океан Ельзи", None)]
+    stands()
+    with node.cursor() as cur:
+        cur.execute("UPDATE mbws_answers SET answered_at = now() - interval '1 year'")
+    mb.down = True
+
+    assert _again() == {"artists_woken": 1}
+    for _ in range(3):
+        canonicalize_pending()
+        drain()
+        stands()
+    mb.down = False
+    api_cooldown._cache.clear()
+    drain()
+    _settle(canonicalize_pending)
+    stands()
+
+
+def test_the_artists_a_letter_outside_ascii_concerns_are_due_again_and_no_other(node, mb):
+    """By the artist's name, an album's or a track's, or by a refusal
+    MusicBrainz's name for the MBID takes back, a merged one's too. An
+    apostrophe is no letter. Every abstention kept is asked again."""
+    never, merged, target, unknown = mbid(), mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        for artist, album, track in (
+                ("Sade", "Don’t Stop", "Tar Baby"), ("Björk", "Debut", "Crying"), ("Yello", "Björk Live", "Crying"),
+                ("Kino", "Nights", "Группа крови"), ("Tin Hat", "Nights", "Crying")):
+            Library(cur, artist).album(album, [(track, 200)])
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        for artist, gid in (("Sade", never), ("Sade", unknown), ("Tin Hat", merged)):
+            _refuse(cur, artist, gid)
+        for gid, to, name in ((never, never, "Шаде"), (merged, target, "Tin Hät")):
+            cur.execute("INSERT INTO mbws_answers (kind, mbid, status, target) VALUES ('artist', %s, %s, %s)",
+                        (gid, "found" if gid == to else "forwarded", to))
+            cur.execute("INSERT INTO mbws_artists (mbid, name) VALUES (%s, %s)", (to, name))
+        cur.execute("INSERT INTO mbws_answers (kind, mbid, status) VALUES ('artist', %s, 'unknown')", (unknown,))
+        cur.execute("INSERT INTO artist_loose_candidates (name, data_mark, gids) VALUES ('Кіно', '1', '{}')")
+        cur.execute("INSERT INTO album_residue_asked (album_id, digest, reason) "
+                    "SELECT id, 'as asked', 'no_fit' FROM albums")
+        cur.execute("UPDATE album_variants SET positional_asked = 'as asked'")
+
+    assert _again() == {"refusals_forgotten": 1, "artists_woken": 4}
+    with node.cursor() as cur:
+        assert _refused(cur) == sorted([("Sade", never), ("Sade", unknown)])
+        cur.execute("SELECT name FROM artists WHERE last_mb_sync IS NOT NULL")
+        assert cur.fetchall() == [("Sade",)]
+        cur.execute("SELECT count(*) FROM artist_loose_candidates")
+        assert cur.fetchone() == (0,)
+        cur.execute("SELECT DISTINCT w.digest, av.positional_asked FROM album_residue_asked w "
+                    "JOIN album_variants av USING (album_id)")
+        assert cur.fetchall() == [("", None)]

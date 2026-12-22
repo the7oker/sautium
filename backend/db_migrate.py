@@ -319,6 +319,20 @@ they bound or confirmed. Two cards of one album become one: a named step,
 on the owner's yes of 2026-12-20 ("once at start"), in one transaction,
 reading only the groups two rows or more hold.
 
+The letters step (`trigram_letters_v1`, 2026-12-22, LAUNCHER-LOCALE-1 KS-4)
+puts right once what the canon decided on a database a launcher made under
+LC_CTYPE C, where pg_trgm saw no letter outside ASCII and a fuzzy comparison
+of such names or titles went by their ASCII alone, nothing alike or all the
+same (canon.letters). What such a comparison bound and letters contradict
+goes: a file's recording, the release group and the name an album took with
+it, an artist's MBID. What stands is left as it was made. For what was missed
+the owned artists it concerns are due again, every abstention kept is asked
+again, and a refused binding goes where MusicBrainz's kept answer names the
+artist after all. Only where the launcher's start left `letters_given` beside
+the letters (db_init._give_letters), or a restore of such a database's backup
+did: a Docker node, and a node installed since, runs nothing. An album it
+recognises may take MusicBrainz's title: the owner's yes of 2026-12-22.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -1520,12 +1534,19 @@ def say_database_drift(dsn: str = "") -> dict:
     """The database's drift (db_init.database_drift), said in the log at the
     node's start, before anything writes, and never mended here: the detail of
     its `database.drift` event, which the start records once the migrations
-    made the table ({} where there is none)."""
+    made the table ({} where there is none). A database that reads no letter
+    outside ASCII on a server that does — a launcher's backup restored here
+    by a release before 0.3.19 — is a line of the log alone."""
     conn = psycopg2.connect(dsn or settings.database_url)
     try:
         with conn.cursor() as cur:
             cur.execute(db_init.DRIFT_SQL)
             made, actual, catalog, library, server = cur.fetchone()
+            cur.execute("""SELECT d.datctype = ANY(%(c)s) AND t.datctype <> ALL(%(c)s)
+                             FROM pg_database d, pg_database t
+                            WHERE d.datname = current_database() AND t.datname = 'template0'""",
+                        {"c": list(db_init.C_LETTERS)})
+            letterless = cur.fetchone()[0]
     finally:
         conn.close()
     drift = db_init.database_drift(made, actual, catalog, library)
@@ -1538,6 +1559,10 @@ def say_database_drift(dsn: str = "") -> dict:
         logger.warning("the database's vector extension is %s and %s: the extension may name functions "
                        "the library running it does not have", catalog,
                        f"its library {library}" if library else "no vector library is installed")
+    if letterless:
+        logger.warning("the database was restored under LC_CTYPE C: fuzzy matching sees no letter outside "
+                       "ASCII in it — a backup of this node restored on it makes the database anew with its "
+                       "server's letters")
     return {**drift, "server": server} if drift else {}
 
 
@@ -1828,6 +1853,17 @@ def apply_pending() -> dict:
             logger.info("rows of a release group folded into the row that stands for it, once: %s",
                         out["group_rows"])
             _mark(conn, "group_rows_v1")
+
+        # After album_titles_v1, which puts the files of a folder under the
+        # albums their tags name, and before the seed. On a database that
+        # always read letters there is nothing to put right, and no mark: one
+        # given its letters later still has it to do
+        if _marked(conn, db_init.LETTERS_GIVEN) and not _marked(conn, "trigram_letters_v1"):
+            from canon import letters
+            out["letters"] = letters.run()
+            logger.info("what the canon decided seeing no letter outside ASCII, put right once: %s",
+                        out["letters"])
+            _mark(conn, "trigram_letters_v1")
 
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):
