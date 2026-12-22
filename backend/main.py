@@ -1076,14 +1076,19 @@ async def lifespan(app: FastAPI):
     # ... and on a canon run's end, which binds MBIDs and merges artists
     from canon import on_algo_released
     on_algo_released("artist_kin", artist_kin.kin.wake)
-    # An artist photo whose input moved — the MBID his owned tracks credit,
-    # his owned albums — is marked on the library's word (a scan's end, files
-    # removed, the listener's connect) and a canon run's end, and picked
-    # again when next shown (artist_photo); a dump load marks its own
+    # Whose photos the pictures in the library's folders are, and which
+    # namesake a row shows, are derived again on the library's word (a scan's
+    # end, files removed, the listener's connect) and a canon run's end
+    # (artist_photo.recheck); a dump load's end calls it itself
     import artist_photo
     import library_counts
-    library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED)
+    library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED,
+                             picks=library_counts.files_word)
     on_algo_released("artist_photo", artist_photo.recheck)
+    # The list of artist pictures on Wikimedia Commons, where this release
+    # pins another than the node holds
+    import commons
+    commons.start()
     _start_slice_rebuilder()
     _start_slice_checker()
 

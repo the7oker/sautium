@@ -1,6 +1,5 @@
 """The dump loader's row filters (backend/mb_dump_load.py): a url row
-survives only for a Bandcamp shop or a Deezer artist page (PHOTO-ID-1), a
-link row only when its url did; a link
+survives only for a Bandcamp shop, a link row only when its url did; a link
 only of the vocal or member-of-band type, its attributes and relations only
 when it did, an attribute type only of the vocal tree — decided on the COPY
 text the dump ships, through the reader COPY drains."""
@@ -25,13 +24,9 @@ URL_ROWS = [
     b"5\tg5\thttps://bandcamp.com/tag/ambient\t0\t\\N\n",
     b"6\tg6\thttps://notbandcamp.com/album/x\t0\t\\N\n",
     b"7\tg7\thttps://evil.example/?u=https://x.bandcamp.com/\t0\t\\N\n",
-    b"8\tg8\thttps://www.deezer.com/artist/159967712\t0\t\\N\n",
-    b"9\tg9\thttps://www.deezer.com/fr/artist/159967642\t0\t\\N\n",
-    b"10\tg10\thttps://www.deezer.com/album/302127\t0\t\\N\n",
-    b"11\tg11\thttps://www.deezer.com/artist/27/top_track\t0\t\\N\n",
-    b"12\tg12\thttps://evil.example/?u=https://www.deezer.com/artist/1\t0\t\\N\n",
+    b"8\tg8\thttps://catalogue.example/artist/159967712\t0\t\\N\n",
 ]
-KEPT = URL_ROWS[0] + URL_ROWS[3] + URL_ROWS[7] + URL_ROWS[8]
+KEPT = URL_ROWS[0] + URL_ROWS[3]
 
 
 def _drain(reader, size):
@@ -48,13 +43,13 @@ def _filters(url_ids=(), link_ids=()):
     return mb._row_filters({"mb_url": set(url_ids), "mb_link": set(link_ids)})
 
 
-def test_url_filter_keeps_bandcamp_shops_and_deezer_artist_pages_only():
+def test_url_filter_keeps_bandcamp_shops_only():
     kept = {"mb_url": set(), "mb_link": set()}
     ids = kept["mb_url"]
     reader = mb._FilteredReader(io.BytesIO(b"".join(URL_ROWS)), mb._row_filters(kept)["mb_url"])
     assert _drain(reader, 32) == KEPT
-    assert ids == {1, 4, 8, 9}
-    assert (reader.seen, reader.kept) == (12, 4)
+    assert ids == {1, 4}
+    assert (reader.seen, reader.kept) == (8, 2)
 
 
 def test_link_filter_follows_the_surviving_urls():

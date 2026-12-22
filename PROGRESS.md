@@ -2327,9 +2327,9 @@ Bandcamp urls of ~22M.
   no store ENUM; the saving that matters is filtering `url` at all (22M
   rows → 0.8M), at COPY time (`mb_dump_load._ROW_FILTERS`; the link
   members arrive before `url`, so they are spooled and loaded once the
-  surviving ids are known). Since 2026-12-18 (PHOTO-ID-1) the filter keeps
-  Deezer's artist pages beside them — the artist photo's identifier, never a
-  store — and the Buy link and the slices still read Bandcamp's alone.
+  surviving ids are known). From 2026-12-18 to 2026-12-22 the filter kept
+  another site's artist pages beside them, for the photos; a dump loaded then
+  holds them until its next load, and nothing reads them.
 - **Tables added after a dump landed load alone** (`missing_tables`,
   `stream_load(tables=…)`), from the same version's archive.
 - **Four button states** from one query (`routers/albums.py` `_buy_link`):
@@ -2435,110 +2435,72 @@ DATABASE_ARCHITECTURE § "Rate-limit external APIs" has the Worker's side,
   the node serves); a vector with none reads as made from the text stored
   now, and the writer that replaces or removes that text pins it first.
 
-### Deezer's pictures are addresses, never copies (2026-12-21, PHOTO-LIVE-1)
+### Artist photos without Deezer (2026-12-22, PHOTO-FREE-2, B-560)
 
-Deezer's API terms (27 October 2026) forbid "any local copy of any Content"
-(III.4) and name photographs among it (VI); the node kept every artist photo
-as a cover. The owner's decision of 2026-12-21: no Wikimedia Commons (its
-CC BY-SA credit would clutter the screens, and a missing photo blocks
-nothing) — the photos become direct links. DATABASE_ARCHITECTURE § External
-services has the mechanism.
+Deezer's API terms (27 October 2026) forbid "any local copy" of a photograph,
+and the project never applied for the access they ask for. For a day the
+pictures were links to its CDN (PHOTO-LIVE-1); then the owner decided to give
+Deezer up: a photo he sets, a picture from his folders, Wikimedia Commons, the
+sleeve of the artist's best-known album, initials. The price was measured
+first: of Home's 100 favourites 79 keep a photograph where Deezer had 96.
+DATABASE_ARCHITECTURE § External services has the mechanism.
 
-- **The pointer is not a copy.** The pick keeps the Deezer artist and the
-  16-byte MD5 his picture is filed under; the address is rebuilt from it in
-  one size. The terms say nothing of identifiers or caching: the browser's
-  copy is the CDN's own `max-age`, the node holds none.
-- **One route, one throttle.** The page still asks the node
-  (`/api/covers/photo/{id}`), which picks lazily as before and answers with a
-  302 to the CDN — `private, max-age=86400` for a settled pick, so a grid
-  shown again costs no request, and a re-pick shows within a day; a minute
-  for one served while its pick is due, so a face the re-check marked is not
-  kept a day. An address in
-  the payload would have split the pick into every list's query.
-- **The silhouette is caught in memory.** A new picture is read once, its
-  perceptual hash taken and the bytes dropped; the MD5 a row already wears
-  is not read again.
-- **What the browser cannot tell.** The CDN redirects an image it no longer
-  has to its own blank placeholder, and the browser shows that: no error
-  fires, so neither the initials nor the next cover in the chain take its
-  place. The node used to turn that redirect into a 404 for catalog art; a
-  script cannot see a cross-origin redirect, so it stays.
-- **Catalog art goes the same way.** A streamed track's Deezer album art had
-  come through the node's art proxy (in memory, 30 days); the browser now
-  loads it from the CDN by the address `artSrc` rebuilds from its MD5, and a
-  DLNA renderer gets none (it can follow no HTTPS). Nothing of it was ever
-  on disk.
-- **One host in the policy.** The CDN answers under two names; the page uses
-  `cdn-images.dzcdn.net` alone, and an older phantom's `e-cdns-images` URL is
-  rebuilt to it. Some covers answer with an `Expires` already past beside a
-  bare `public`: the browser revalidates them, nothing to do.
-- **The stored photos went once** (`artist_photo_live_v1`), the column with
-  them: a kept pick asks only its address, one `artist/{id}`.
+- **A file's name, and where the artist's music lies; never a folder's name.**
+  The rule must not fit one collector's layout only: no folder name, depth or
+  genre level is read, and nobody renames anything. `artist.jpg` is read as
+  other players read it, but only where every file under it is one artist's:
+  which of two it shows, no name says.
+- **The picture is asked, not only the name.** A sleeve named as the artist
+  lies above a set of discs just as his portrait does. The perceptual hash the
+  covers have already tells them apart, within its limits: of the two such
+  sleeves in the owner's library it finds the one that is the same image, not
+  the other, a looser likeness no hash tells from a portrait. "Not this photo"
+  is for that one.
+- **The walk hands in names; the library decides.** Whose a picture is depends
+  on aliases, credits and merges that move after the walk, so the list of
+  pictures is kept and the match derived again at every word of the library.
+- **Everybody's list, so nobody's question.** Wikidata would tell which
+  picture an artist has at any showing, and learn a library artist by artist.
+  The whole list is 131 000 artists in one file of 7 MB, published
+  with a release and pinned by its digest, as the seed is.
+- **The credit is a foreign key.** CC BY and BY-SA end with the first showing
+  that names nobody, and before version 4.0 only the author can restore them.
+  So a picture cannot be in the database without its row of the list, and the
+  artist page redraws the line with the photo, not with the page.
+- **A sleeve is drawn as a sleeve**: square and whole inside the circle, over
+  the initials' colour. Filling the circle it would pass for a face.
+- **No face detector.** One was measured (YuNet on the covers the node has):
+  it added 2 artists to Home's 100, and 11 of 100 of its crops were a drawing
+  or no portrait at all.
+- **The sleeves wait for no one either.** Built first as a request that waited
+  for the Cover Art Archive, they held the browser's six connections on a slow
+  evening of the archive and the next page stayed blank; now the owner's own
+  albums come first, and what the archive sends late is said on the stream.
 
 ### A shown photo comes by itself (2026-12-22, PHOTO-FILL-1)
 
-The update that let the stored photos go left ~2 800 to pick again, each when
+An update that let the stored photos go left ~2 800 to bring again, each when
 shown. The request itself waited its turn, up to 2.5 s, and was forgotten
 after it: a page of 30 tiles held the browser's six connections and filled
 over five or six loads. DATABASE_ARCHITECTURE § External services has the
 mechanism.
 
-- **The request asks; one worker picks; the stream says.** The route answers
-  at once and leaves the artist to the worker. The calls to Deezer are the
-  same, one pick an artist shown; only the waiting left the browser.
-- **A round is what was asked between two picks' ends.** Newest first alone
+- **The request asks; one worker brings; the stream says.** The route answers
+  at once and leaves the artist to the worker; only the waiting left the
+  browser.
+- **A round is what was asked between two pictures' ends.** Newest first alone
   fills a page from its bottom, below the fold: its tiles are asked top down
   within a moment. Asked in one round, they keep their page's order, and a
   later round goes before it.
-- **"Not yet" is `no-store`.** It was kept a minute while an ask cost a
-  connection. Now it is over in seconds, and a page reloaded within the
-  minute would show initials over a photo that had come, its word already
-  said — and the queue would not hear that the tile is on screen again. The
-  photo a marked pick still wears stays cached a minute: the word names the
-  new picture, and the page asks for it by that name (`picture=`).
+- **The browser keeps the picture and asks whether it is still the one**
+  (since PHOTO-FREE-2: `no-cache` and an ETag). A kept answer, "not yet" or a
+  photo, would outlive the owner's own "Not this photo" on another device.
 - **An `<img>` that failed keeps its place.** It used to remove itself,
   and nothing was left to fill. Now it hides, and the picture is loaded out of
   sight before it is put in.
 - **The connect is the catch-up.** The queue is in memory and a word is said
   once, so a page whose stream (re)connects asks once more for the photos it
   misses: a phone that slept, a node that restarted.
-
-### An empty list is no "nobody", and a photo waits for no one (2026-12-22, PHOTO-MB-1)
-
-The smoke of 0.3.17 on a fresh node (B-554): Hidden Orchestra and Nala Sinephro
-wore initials for good with no line in the log, and while MusicBrainz answered
-"busy" every artist shown after them wore initials for an hour.
-DATABASE_ARCHITECTURE § External services has the mechanism.
-
-- **Deezer's search answers an empty list for artists it has.** HTTP 200, no
-  error, `data: []`, `total: 0` — the shape of a true "nobody", and the pick
-  read it as one, silently and for good. Proven on Emahoy Tsegué-Maryam
-  Guèbrou, silent on the same page: her search answers two artists, neither
-  her namesake, and with those the pick says so in the log; only an empty
-  list ends it with no line. For Hidden Orchestra and Nala
-  Sinephro it is by elimination: the seed replayed gives all 15 artists the
-  same premises, the recorded answers give both their photos, an empty list
-  gives the smoke's log line for line, and a second fresh node of the same
-  release and seed found Hidden Orchestra's photo the same day. The empty
-  answer itself was not seen.
-- **Asked twice, apart, then believed.** Behind what else is asked for, or at
-  a showing a minute on: right behind the first, a second search would meet
-  the same hiccup. A settled none lives a week: the wrong ones an earlier
-  release settled cannot be told from the true ones (nothing recorded why),
-  so each is made again when shown, with no step at a start — a week, not a
-  day, because what is left are artists Deezer truly lacks.
-- **The link is a correction, not a premise.** A pick is made by the name and
-  compared when the link comes; ids alone are compared, and Deezer is asked
-  only where they differ. Nothing shown waits for the answer, so a tile's
-  question stays behind the canon's in the one queue. A row of namesakes does not wait either: its albums choose, or it
-  wears initials, as B-507 has it.
-- **Whichever is written last compares.** The answer's word and the pick's end
-  both compare after their commit, so an answer that comes while its artist is
-  picked needs no note in memory.
-- **A Latin name finds, evidence chooses.** ሙላቱ አስታጥቄ is Deezer's Mulatu
-  Astatke. A transliteration is shared by more people than a name (山下達郎's
-  is read as Chinese), so the namesake it finds is worn only for an album of
-  his in that catalogue.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 
@@ -4852,9 +4814,8 @@ merged between devices.
   Soundtrack)"), so plain containment fails in both directions. Deezer's advanced query
   `artist:"X" album:"Y"` looks like the shortcut and is a trap: it answers
   with other artists' COVERS of that album (John Beal for "Vangelis / Blade
-  Runner"), trading a wrong namesake for an outright wrong artist. Photos were
-  pinned once and never re-resolved until PHOTO-ID-1 (2026-12-18), which
-  picks one again when its input moves.
+  Runner"), trading a wrong namesake for an outright wrong artist. (The photos'
+  own search, until 2026-12-22.)
 - **A comparison key of a-z0-9 alone makes every non-Latin name the empty
   string** (2026-12-21, B-543). The photo search's namesake check folded
   巫娜 and 陈悦 both to "" — two namesakes of one name, and 陈悦, with more

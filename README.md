@@ -50,8 +50,11 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   redistributing its answers); ListenBrainz listening statistics from the
   public CC0 dump, whole on a dump node or as signed per-artist slices over
   P2P; an optional local MusicBrainz dump as the canonicalization spine;
-  bio-derived classifiers (gender, vocalist); artist photos from the Deezer
-  public API. Idempotent and incremental.
+  bio-derived classifiers (gender, vocalist). Idempotent and incremental.
+- **Artist photos, yours first** — a photo you set, a picture in your own
+  folders named after the artist (or `artist.jpg`), else one from Wikimedia
+  Commons with its author and licence credited, else the sleeve of the
+  artist's best-known album.
 - **Your Last.fm history, imported** — connecting Last.fm walks the
   account's scrobbles into the node and places each on a canonical track,
   so Favourite artists, Listening history and Recommendations start from
@@ -245,8 +248,8 @@ as a line below says. What leaves, and where:
   the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
   then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
-  Archive, the Deezer public API (artist photos: the node looks the artist up, your browser loads the picture
-  from Deezer's CDN) and LRCLIB (the lyrics of
+  Archive, Wikimedia Commons (artist photos: the node fetches the picture of an artist you look at, once; which
+  artist has one it knows from a list it downloads whole, from this project's GitHub) and LRCLIB (the lyrics of
   each track you play, by its title, artist, album and length — of every track in your library once you switch
   **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.

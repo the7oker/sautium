@@ -77,7 +77,7 @@ vm.runInContext(cut('  function escapeHtml(', '  // `url` when it is a Bandcamp'
   + cut('  /* ---------- Cover URL builder', '  /* ---------- Lightweight markdown')
   + cut('  /* ---------- Now Playing sheet', '  /* ---------- Mini-player adapter')
   + cut('  /* ---------- Mini-player adapter', '  /* ---------- Queue sheet')
-  + '\n;this.coverUrl = coverUrl; this.artistAvatarInner = artistAvatarInner;'
+  + '\n;this.coverUrl = coverUrl; this.photoImg = photoImg;'
   + ' this.sheet = sheet; this.mp = mp;', ctx);
 vm.runInContext(fs.readFileSync(playerPath, 'utf8'), ctx);
 
@@ -91,7 +91,7 @@ out.paint = spec.provider.map(url => {
   while (img.onerror) img.onerror();               // each load fails: the next is tried
   return img.srcs;
 });
-out.avatar = ctx.artistAvatarInner('a1', '<i></i>', ctx.coverUrl({ cover_url: spec.odd }));
+out.avatar = ctx.photoImg('a1', { cover: ctx.coverUrl({ cover_url: spec.odd }) });
 ctx.mp.cover = { style: {} };
 ctx.mp.setCover({ cover_url: spec.caa, provider_cover_url: spec.provider[0] });
 for (let n = 0; n < probes.length; n++) probes[n].onerror();
@@ -150,7 +150,7 @@ def test_every_cover_the_page_shows_comes_from_the_node():
     assert out["paint"] == [[caa, art(_DEEZER)], [caa, art(_YOUTUBE)]]
     assert out["mini"] == [caa, art(_DEEZER)]
     assert out["session"] == [caa, art(_DEEZER), art(_YOUTUBE)]
-    # The avatar's stand-in sits in an attribute, a tile's in a quoted inline
+    # A photo's stand-in sits in an attribute, a tile's in a quoted inline
     # handler: the quote in the URL travels encoded, or it would end either.
     assert out["shown"][-2:] == ["/api/covers/photo/a1", art(odd)]
     assert out["elsewhere"] == []

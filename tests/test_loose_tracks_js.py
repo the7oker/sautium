@@ -78,12 +78,12 @@ const gone = img => img.hidden || img.style.display === 'none';
 function chain(el) {
   document.body.appendChild(el);
   const img = el.querySelector('img');
-  const seen = [img.src], referrer = img.getAttribute('referrerpolicy');
+  const seen = [img.src];
   for (let i = 0; i < 3 && !gone(img); i++) {
     fail(img);
     if (!gone(img)) seen.push(img.src);
   }
-  return { seen, hidden: gone(img), referrer };
+  return { seen, hidden: gone(img) };
 }
 const wrap = html => { const d = document.createElement('div'); d.innerHTML = html; return d; };
 
@@ -127,22 +127,19 @@ def drawn():
 
 
 def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
-    """The photo's request names no referrer: it ends at Deezer's CDN (B-328)."""
     for kind in ("mosaic", "tile", "row"):
         assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7"],
-                                        "hidden": True, "referrer": "no-referrer"}, kind
+                                        "hidden": True}, kind
 
 
 def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True,
-                                       "referrer": "no-referrer"}, kind
+        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True}, kind
 
 
 def test_any_other_album_wears_its_own_cover_as_before(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True,
-                                          "referrer": None}, kind
+        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True}, kind
 
 
 def test_one_gap_stands_wherever_the_albums_group_changes(drawn):

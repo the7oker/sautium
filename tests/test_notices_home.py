@@ -70,8 +70,8 @@ ONE_OF_EACH = [
     {"key": "cooldown.musicbrainz", "domain": "network", "kind": "warning", "since": "a"},
     {"key": "cooldown.lastfm", "domain": "enrichment", "kind": "warning", "since": "a",
      "until": None, "data": {"source": "lastfm", "strikes": 1}},
-    {"key": "cooldown.deezer", "domain": "enrichment", "kind": "warning", "since": "a",
-     "until": None, "data": {"source": "deezer", "strikes": 2}},
+    {"key": "cooldown.wikimedia", "domain": "enrichment", "kind": "warning", "since": "a",
+     "until": None, "data": {"source": "wikimedia", "strikes": 2}},
     {"key": "disk.new.U", "domain": "library", "kind": "info", "since": "a"},
     {"key": "library.folder_out.3", "domain": "library", "kind": "warning", "since": "a"},
     {"key": "disk.unread.sdb1", "domain": "library", "kind": "warning", "since": "a",
@@ -139,7 +139,7 @@ process.stdout.write(JSON.stringify(out));
 def test_the_enrichment_line_says_its_services_pauses():
     """Last.fm's cooldown stands in place of "Idle" while the switch is on —
     under a working step, its own line;
-    Deezer's — the artist photos — is said whatever the switch; with
+    Wikimedia's — the artist photos — is said whatever the switch; with
     neither, "Idle" as before."""
     js = _functions("escapeHtml", "noticeStrikes", "_cooldownLine", "_bgPauseLines", "_bgEnrichStatusLine")
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _ENRICHMENT % json.dumps(ONE_OF_EACH)],
@@ -147,8 +147,8 @@ def test_the_enrichment_line_says_its_services_pauses():
     text = {k: re.sub(r"<[^>]+>", "", v) for k, v in out.items()}
     assert "Paused · Last.fm is asked again at 14:20" in text["on"]
     assert "Idle" not in text["on"]
-    deezer = "Artist photos paused · Deezer asked to slow down (2× in a row) — resume at 14:20"
-    assert deezer in text["on"] and deezer in text["off"]
+    photos = "New artist photos paused · Wikimedia Commons is asked again at 14:20"
+    assert photos in text["on"] and photos in text["off"]
     assert "Last.fm" not in text["off"]
     # the pass works on through Last.fm's pause (lyrics, the embeddings): it says so, the pause under it
     assert "Catching up · fetching lyrics" in text["working"] and "Paused ·" not in text["working"]

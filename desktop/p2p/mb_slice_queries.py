@@ -150,8 +150,8 @@ SLICE_TABLES = {
         "id", "gid", "name", "artist_credit", "length", "comment",
         "edits_pending", "last_updated", "video",
     ],
-    # URL relationships, Bandcamp only (the author's cut, of a dump that keeps
-    # Deezer's artist pages too) — the phantom album's Buy link, resolved
+    # URL relationships, Bandcamp only (the author's cut, whatever its dump
+    # keeps beside them) — the phantom album's Buy link, resolved
     # offline on the requester. v3.
     "mb_url": ["id", "gid", "url", "edits_pending", "last_updated"],
     "mb_l_artist_url": [
@@ -198,8 +198,7 @@ _DICT_TABLES = ("mb_release_group_primary_type", "mb_release_group_secondary_typ
 # The one store a Buy button opens (docs/design/PHANTOM-DISCOVERY.md D5): a
 # Bandcamp shop's own page. daily.bandcamp.com is editorial, bare
 # bandcamp.com is the site itself. The rule for every shop page this node
-# keeps — the dump loader's (backend/mb_dump_load, beside Deezer's artist
-# pages), a slice's author and its import, the Buy resolver's
+# keeps — the dump loader's (backend/mb_dump_load), a slice's author and its import, the Buy resolver's
 # (backend/routers/albums._buy_link).
 BANDCAMP_PAGE = r"^https?://(?!daily\.)[a-z0-9-]+\.bandcamp\.com/"
 _BANDCAMP_PAGE = re.compile(BANDCAMP_PAGE, re.IGNORECASE)
@@ -753,9 +752,9 @@ def get_slice_one(conn, name: str, artist_ids: Optional[list] = None) -> dict:
 
         # Bandcamp pages (the one store): release links for the whole
         # subtree, artist links for the matched artists — a collaborator's own
-        # page rides in that artist's slice. The dump keeps Deezer's artist
-        # pages too, the node's own photo pick's (PHOTO-ID-1): they stay out of
-        # the blob, which says what v4 signed.
+        # page rides in that artist's slice. A dump loaded under a wider filter
+        # (0.3.17, 0.3.18) holds other pages too until its next load: they stay
+        # out of the blob, which says what v4 signed.
         shop = "entity1 IN (SELECT u.id FROM mb_url u WHERE u.url ~* %s)"
         tables["mb_l_release_url"] = _fetch(
             cur, "mb_l_release_url", f"entity0 = ANY(%s) AND {shop}", (r_ids, BANDCAMP_PAGE), truncated)

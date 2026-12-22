@@ -314,33 +314,17 @@ stamped or a file is in the library, its first play where a listen of its
 own is — so an update reports none of them as a first. After the library's
 folders (`library_folders_v1`), whose rows it reads. It removes nothing.
 
-The photo step (`artist_photo_fold_v1`, 2026-12-21, PHOTO-SCRIPT-1 B-543)
-lets go once of the faces a search chose under the name key of before, which
-kept a-z0-9 alone and read every name of another script as the empty string,
-namesake of every other (巫娜 wore 陈悦's face): on a row whose name holds a
-letter outside ASCII under the new key, or that the old one read as nothing,
-every face its pick names but one a MusicBrainz link names is cleared, and
-the searches' picks of such names are marked (artist_photo.drop_misread_faces).
-Each is picked again at its next showing. Plain accented Latin is left alone:
-it kept its Latin skeleton under the old key. A derived picture, no row: no
-named step of the owner's. Since PHOTO-LIVE-1 (the same day, before a release
-carried either step) it reads the picks alone; a face pinned with no pick
-goes with the next step.
-
-The stored photos' step (`artist_photo_live_v1`, 2026-12-21, PHOTO-LIVE-1
-B-328, the owner's decision of that day: Deezer's terms forbid any local copy
-of its content, photographs among it) lets go once of every artist photo the
-node kept as a cover (`_let_go_stored_photos`, after the fold, in the
-marker's transaction): a pick that names its Deezer artist keeps him and asks
-his picture's address at its next showing (one `artist/{id}`,
-artist_photo.readdress); a row that wore a photo with no Deezer artist named
-is picked again at its next showing (one search each, through the throttle);
-`artists.photo_cover_id` is dropped here, as library_folders_v1 drops
-library_roots — its delta (129_artist_photo_live.sql) gave a pick its
-address — and every cover an artist wore or the photos' lane stored goes
-unless a file, a session, a profile or a friend wears it. Album covers and
-the pictures of the owner's files are untouched. From then on the browser
-loads a photo from Deezer's CDN.
+The photos' step (`photo_free_v1`, 2026-12-22, PHOTO-FREE-2 B-560, the
+owner's yes for this named step of that day: the photos' outside source goes,
+its addresses with it, and so do the artist images of the source before it
+that nothing used) lets go once of all that source left (`_photo_free`):
+the picks and bindings with their tables and enums, the pages MusicBrainz's
+web service named there, the column and the bytes of the photos a node kept
+before 2026-12-21, and the "lastfm-artist:…" images no artist wears — 914 of
+them, 50 MB, on the master. What an artist wears after it is derived anew from
+the owner's folders and Commons' list (artist_photo.py). It takes the place of
+`artist_photo_fold_v1` and `artist_photo_live_v1` (0.3.17), which mended and
+cleared those same picks: a node that never ran them needs this one alone.
 
 The previews' step (`preview_out_v1`, 2026-12-21, PREVIEW-OUT-1: Deezer's
 terms let its recordings, excerpts too, be heard only through its Widget)
@@ -1828,19 +1812,11 @@ def apply_pending() -> dict:
                         "no event: %s", out["first_steps"])
             _mark(conn, "first_run_milestones_v1")
 
-        if not _marked(conn, "artist_photo_fold_v1"):
-            out["artist_photo_fold"] = _drop_misread_faces()
-            logger.info("artist photos a search chose for a name the old key misread, given way "
-                        "once to be picked again: %s", out["artist_photo_fold"])
-            _mark(conn, "artist_photo_fold_v1")
-
-        # After the fold, which clears the misread names' Deezer artists this
-        # step would keep
-        if not _marked(conn, "artist_photo_live_v1"):
-            out["artist_photo_live"] = _let_go_stored_photos(conn)
-            logger.info("artist photos the node stored, let go once — the addresses owed are asked "
-                        "at their next showing, the rest picked again: %s", out["artist_photo_live"])
-            _mark(conn, "artist_photo_live_v1")
+        if not _marked(conn, "photo_free_v1"):
+            out["photo_free"] = _photo_free(conn)
+            logger.info("the artist photos of before (picks and addresses at an outside source, "
+                        "the pictures no artist wears), let go once: %s", out["photo_free"])
+            _mark(conn, "photo_free_v1")
 
         if not _marked(conn, "preview_out_v1"):
             out["preview_out"] = _preview_out(conn)
@@ -1992,66 +1968,55 @@ def _fold_phantom_groups() -> dict:
     return out
 
 
-def _drop_misread_faces() -> dict:
-    """artist_photo_fold_v1 (B-543): artist_photo.drop_misread_faces, in
-    one transaction."""
-    import artist_photo
-    from database import get_db_context
-    with get_db_context() as db:
-        return artist_photo.drop_misread_faces(db)
-
-
-def _let_go_stored_photos(conn) -> dict:
-    """artist_photo_live_v1 (B-328, the module docstring's ledger), after
-    129_artist_photo_live.sql:
-    - marks the pick of every row that wore a photo while its pick named no
-      Deezer artist (a photo the provider had none to replace with), to be
-      picked again at its next showing; a row that wore one with no pick at
-      all (pinned before PHOTO-ID-1) is picked at its next showing as it is;
-    - drops `artists.photo_cover_id`, the reference to the bytes;
-    - lets go of every cover an artist wore or the photos' lane stored
-      (`source_path` "artist-photo:…") that no file, session, profile or
-      friend wears — never an album's cover or a file's own picture.
-    A pick that names its Deezer artist keeps him, his picture's address owed
-    (artist_photo.owes_address). Where the column is gone (001 made the
-    database, or the step ran) only the covers are looked for, and a second
-    run lets go of nothing. Committed with the marker (`_mark`)."""
-    from covers import SENTINEL_COVER_ID
-    sentinel = str(SENTINEL_COVER_ID)
+def _photo_free(conn) -> dict:
+    """photo_free_v1 (PHOTO-FREE-2, B-560, the module docstring's ledger),
+    after 131_photo_free.sql: what the photos' outside source left goes —
+    - its picks and bindings, the pictures' addresses with them: counted, then
+      their two tables and enums dropped (001 makes them no more, 122 does on
+      every fresh node);
+    - `artists.photo_cover_id` on a node that kept photos as bytes (before
+      2026-12-21), its reference to them;
+    - the pages MusicBrainz's web service named there (mbws_artist_urls), kept
+      for the photo alone;
+    - the pictures themselves: every cover the two photo lanes stored
+      ("artist-photo:…", and "lastfm-artist:…" of the source before it) or
+      that column wore, where nothing wears it — no file, session, profile,
+      friend or photo of today (covers.UNWORN_SQL names every reference).
+    Idempotent: a second run finds nothing. The rows commit with the marker
+    (`_mark`)."""
+    from covers import SENTINEL_COVER_ID, UNWORN_SQL
+    out = {"picks": 0, "addresses": 0}
     worn: list = []
-    marked = unpicked = 0
     with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('artist_photo_picks') IS NOT NULL")
+        if cur.fetchone()[0]:
+            cur.execute("SELECT count(*), count(picture) FROM artist_photo_picks")
+            out["picks"], out["addresses"] = cur.fetchone()
+        cur.execute("DROP TABLE IF EXISTS artist_photo_picks, artist_photo_bindings")
+        cur.execute("DROP TYPE IF EXISTS photo_matcher, photo_provider")
         cur.execute("""SELECT EXISTS (SELECT 1 FROM information_schema.columns
                                        WHERE table_schema = current_schema() AND table_name = 'artists'
                                          AND column_name = 'photo_cover_id')""")
         if cur.fetchone()[0]:
-            cur.execute("""UPDATE artist_photo_picks p SET moved = TRUE
-                             FROM artists a
-                            WHERE a.id = p.artist_id AND p.provider_artist_id IS NULL AND NOT p.moved
-                              AND a.photo_cover_id <> %s""", (sentinel,))
-            marked = cur.rowcount
-            cur.execute("""SELECT count(*) FROM artists a
-                            WHERE a.photo_cover_id <> %s
-                              AND NOT EXISTS (SELECT 1 FROM artist_photo_picks p WHERE p.artist_id = a.id)""",
-                        (sentinel,))
-            unpicked = cur.fetchone()[0]
-            cur.execute("SELECT DISTINCT photo_cover_id::text FROM artists WHERE photo_cover_id <> %s",
-                        (sentinel,))
+            cur.execute("SELECT DISTINCT photo_cover_id::text FROM artists WHERE photo_cover_id IS NOT NULL")
             worn = [r[0] for r in cur.fetchall()]
             cur.execute("ALTER TABLE artists DROP COLUMN photo_cover_id")
-        cur.execute("""DELETE FROM covers c
-                        WHERE c.id <> %s
-                          AND (c.source_path LIKE 'artist-photo:%%' OR c.id = ANY(%s::uuid[]))
-                          AND NOT EXISTS (SELECT 1 FROM media_files WHERE cover_id = c.id)
-                          AND NOT EXISTS (SELECT 1 FROM listening_sessions WHERE cover_id = c.id)
-                          AND NOT EXISTS (SELECT 1 FROM user_profile WHERE avatar_cover_id = c.id)
-                          AND NOT EXISTS (SELECT 1 FROM friends WHERE avatar_cover_id = c.id)""",
-                    (sentinel, worn))
-        covers = cur.rowcount
-        cur.execute("""SELECT count(*) FROM artist_photo_picks
-                        WHERE provider_artist_id IS NOT NULL AND picture IS NULL AND NOT moved""")
-        owed = cur.fetchone()[0]
-    return {"covers": covers, "addresses_owed": owed, "picked_again": marked + unpicked}
+        cur.execute(r"DELETE FROM mbws_artist_urls WHERE url ~* '^https?://([a-z0-9-]+\.)*deezer\.com/'")
+        out["links"] = cur.rowcount
+        cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.url_filter'")
+        cur.execute(f"""
+            WITH gone AS (
+                DELETE FROM covers
+                 WHERE id <> %s
+                   AND (source_path LIKE 'artist-photo:%%' OR source_path LIKE 'lastfm-artist:%%'
+                        OR id = ANY(%s::uuid[]))
+                   AND {UNWORN_SQL}
+                RETURNING source_path LIKE 'lastfm-artist:%%' AS lastfm, bytes)
+            SELECT count(*) FILTER (WHERE lastfm), count(*) FILTER (WHERE NOT lastfm),
+                   COALESCE(sum(bytes), 0) / 1048576 FROM gone""", (str(SENTINEL_COVER_ID), worn))
+        out["lastfm_images"], out["stored_photos"], megabytes = cur.fetchone()
+        out["megabytes"] = int(megabytes)
+    return out
 
 
 # Deezer's image CDN, under any of its names: the only covers it served the

@@ -28,11 +28,11 @@ from tests.conftest import PG  # noqa: E402
 # neither this set nor db_init.ASSISTANT_READS fails the first test: a new
 # table is a decision.
 PRIVATE = {
-    "_schema_migrations", "ai_album_abstentions", "ai_album_refusals", "ai_artist_abstentions", "ai_artist_refusals", "album_residue_asked", "ai_artist_verdicts", "ai_slice_asks", "analysis_pace", "artist_kin_seeds", "artist_loose_candidates", "artist_photo_bindings", "artist_photo_picks", "analysis_sources", "chat_messages", "chat_sessions", "covers",
+    "_schema_migrations", "ai_album_abstentions", "ai_album_refusals", "ai_artist_abstentions", "ai_artist_refusals", "album_residue_asked", "ai_artist_verdicts", "ai_slice_asks", "analysis_pace", "artist_kin_seeds", "artist_loose_candidates", "artist_photo_bindings", "artist_photo_choices", "artist_photo_picks", "artist_photo_refusals", "artist_photos", "analysis_sources", "chat_messages", "chat_sessions", "commons_licences", "commons_pictures", "covers",
     "credits_due",
     "diag_events", "diag_warrants", "embedding_seals", "external_api_cooldown", "first_run_milestones",
     "friend_grant_rights", "friend_grants", "friend_requests", "friend_rights", "friends",
-    "host_requests", "hqp_ab_duels", "hqp_ab_sittings", "hqp_ab_slips", "library_folders", "library_roots",
+    "host_requests", "hqp_ab_duels", "hqp_ab_sittings", "hqp_ab_slips", "library_folders", "library_pictures", "library_roots",
     "invite_token_rights", "invite_tokens", "lastfm_calls", "lastfm_import", "lastfm_outbox", "lastfm_shares", "lb_slice_blobs", "listenbrainz_import", "listenbrainz_outbox",
     "lb_slice_fetches", "lb_slice_requests", "mail_vouchers", "mb_refuted_bindings", "mb_slice_blobs",
     "mb_slice_fetches", "mbws_answers", "mbws_artist_aliases", "mbws_artist_genres",

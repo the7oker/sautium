@@ -8,14 +8,17 @@ Routes:
                                             disk, fall back to the Cover
                                             Art Archive, cache result, mark
                                             sentinel on permanent failure.
-  GET /api/covers/photo/{artist_id}      — an artist's photo: a redirect
-                                            to Deezer's CDN, which the browser
-                                            loads the picture from — the node
-                                            keeps its address alone. One still
-                                            to be picked is answered at once
-                                            ("not yet") and picked by the one
+  GET /api/covers/photo/{artist_id}      — the photo an artist wears
+                                            (artist_photo). One this node has
+                                            still to read from the owner's
+                                            folders or to fetch from Wikimedia
+                                            Commons is answered at once ("not
+                                            yet") and brought by the one
                                             worker (_fill_photos), whose word
                                             has the page ask again.
+  GET /api/covers/own-album/{artist_id}  — the sleeve that stands in the
+                                            place of a photo he has not: his
+                                            best-known own album's.
   GET /api/covers/caa/{rg_mbid}          — a phantom album's Cover Art
                                             Archive front image, fronted
                                             with a cache policy the browser
@@ -26,7 +29,8 @@ Routes:
                                             only from covers.ART_SOURCES.
 
 Resolved album covers carry an `immutable` Cache-Control (an artist's
-photo's redirect does not: it is picked again when the library moves). The sentinel
+photo does not: the owner may change it; it is asked again each time, and
+answered 304 where it is the same). The sentinel
 404 is served with a short max-age so a manual rescan / new disk file can
 unblock the next request. Every route here is whitelisted from the request
 signature (auth_hmac.WHITELIST_PREFIX "/api/covers/"): an <img> cannot sign.
@@ -39,23 +43,23 @@ import time
 import uuid
 from collections import OrderedDict
 from itertools import count
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, NamedTuple, Optional, Tuple
 
 import anyio
-from fastapi import APIRouter, HTTPException, Path as FPath, Query
+from fastapi import APIRouter, HTTPException, Path as FPath, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy import text
 
 import artist_photo
-import deezer_photos
-import mb_answers
+import commons
 from api_cooldown import cooling_down
 from caa import CAA_FRONT_URL
 from covers import (
     SENTINEL_COVER_ID,
     art_source,
     fetch_art,
+    ingest_cover,
     resolve_cover_for_folder,
     _split_folder,
 )
@@ -72,12 +76,13 @@ router = APIRouter(prefix="/api/covers", tags=["covers"])
 _folder_locks: Dict[str, asyncio.Lock] = {}
 _folder_locks_master = asyncio.Lock()
 
-# The pace of the artist-photo picks (Deezer): one pick at a time, this long
-# after the last one's end — a page of 30 artists asked at once would get the
-# whole IP rate-limited. The one worker (_fill_photos) keeps it, so a pick is
-# made once however many pages show the artist. This is rate-limiting, not
-# polling: the worker runs on what the pages asked for and ends with it.
-_PHOTO_MIN_INTERVAL = 1.0
+# The pace of the pictures asked of Wikimedia: one at a time, this long after
+# the last one's end — a page of 30 artists asked at once would open them all.
+# The one worker (_fill_photos) keeps it, so a picture is fetched once however
+# many pages show the artist. This is rate-limiting, not polling: the worker
+# runs on what the pages asked for and ends with it. A picture read from the
+# owner's own disk is paced by nothing.
+_PHOTO_MIN_INTERVAL = 0.5
 _photo_last_call = 0.0
 
 
@@ -86,9 +91,7 @@ _photo_last_call = 0.0
 # streamed track's provider art (playback.queue.resolved_artwork). The
 # browser asks the node for every one of them, never the image host: a
 # browser on the LAN would tell that host its address, and an app's web view
-# loads only the node's origin. An artist's photo is the exception (B-328):
-# Deezer's terms forbid the node any copy, so the browser loads it from
-# Deezer's CDN itself, through /photo's redirect. Hotlinked, CAA also answers 307 →
+# loads only the node's origin. Hotlinked, CAA also answers 307 →
 # archive.org 302 → 200 with no Cache-Control (heuristic freshness only) and
 # its 404s carry none either — so a shelf of phantom albums re-walked the
 # redirects on every render and re-asked CAA for every artless release
@@ -367,107 +370,53 @@ async def get_cover_by_media(media_file_id: int):
     return _serve_cover_bytes(str(resolved))
 
 
-# The artist's photo: its pick's state, one indexed lookup — all a settled
-# photo's showing reads
-_PHOTO_SQL = text("""
-    SELECT encode(p.picture, 'hex') AS picture, p.provider_artist_id,
-           p.artist_id IS NOT NULL AS picked, COALESCE(p.moved, FALSE) AS moved,
-           COALESCE(p.picture IS NULL AND p.provider_artist_id IS NULL
-                    AND p.picked_at < now() - :none_kept, FALSE) AS none_lapsed,
-           CASE WHEN p.linked_ids IS NULL THEN p.mbid::text END AS unlinked
-      FROM artists a
-      LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
-     WHERE a.id = :id""")
-
-# How long a browser keeps the redirect to a settled photo: a day, so a grid
-# shown again costs the phone no request to the node, and a photo picked
-# again shows within a day; a minute where its pick is due (marked) — the
-# word of the new one names its picture, so the page asks for it past this
-# answer. A settled none is kept five minutes; one still to be picked and not
-# asked for now — the source's cooldown holds it, or Deezer answered him with
-# an empty list a moment ago (_EMPTY_APART) — a minute. A photo that is on its
-# way is kept by no browser: it comes in seconds, and a page shown again asks
-# again, which is how the queue hears what is on screen now.
-_PHOTO_REDIRECT = "private, max-age=86400"
-_PHOTO_REDIRECT_DUE = "private, max-age=60"
-_PHOTO_COMING = "no-store"
-_NO_PHOTO_YET = "public, max-age=60"
-_NO_PHOTO = "public, max-age=300"
+# What a browser keeps of a photo: the picture, but it asks each time whether
+# it is still the one (the ETag is the cover's: 304, no bytes), so "Not this
+# photo" and a photo the owner set hold at the next page on every device.
+_PHOTO_CACHE = "private, no-cache"
 
 
-def _photo_state(artist_id: str):
+def _choices(artist_id: str):
+    """What he may wear, and whether Commons may hold a picture of him this
+    node has not."""
     with get_db_context() as db:
-        return db.execute(_PHOTO_SQL, {"id": artist_id, "none_kept": artist_photo.NONE_KEPT}).first()
+        found = artist_photo.choices(db, artist_id)
+        wears = artist_photo.worn(found or [])
+        # a picture of the owner's own folders ahead of the one worn is read
+        # first; Commons is asked only where there is none to wear
+        due = bool(found) and found[0].cover_id is None
+        if found is not None and wears is None and not due and cooling_down(commons.COOLDOWN_SOURCE) is None:
+            due = artist_photo.on_commons(db, artist_id)
+    return found, wears, due
 
 
-def _owes(row) -> bool:
-    return artist_photo.owes_address(row.picked, row.moved, row.provider_artist_id, row.picture)
-
-
-def _due(row) -> bool:
-    return artist_photo.needs_pick(row.picked, row.moved, row.none_lapsed) or _owes(row)
-
-
-def _serve_photo(row, coming: bool = False) -> Response:
-    """The photo the artist wears: a redirect to Deezer's CDN — the browser
-    loads the picture from there and keeps it as long as the CDN says (150
-    days); the node holds none of it (B-328). None: a 404, the initials'
-    cue; `coming`: its pick is asked for. The redirect names no referrer for
-    the CDN's request (the page names none either: index.html)."""
-    due = _due(row)
-    if row.picture is None:
-        kept = _PHOTO_COMING if coming else _NO_PHOTO_YET if due else _NO_PHOTO
-        return Response(status_code=404, content=b"", headers={"Cache-Control": kept})
-    return Response(status_code=302, headers={
-        "Location": deezer_photos.picture_url(row.picture),
-        "Cache-Control": _PHOTO_REDIRECT_DUE if due else _PHOTO_REDIRECT,
-        "Referrer-Policy": "no-referrer"})
-
-
-# The artists whose photo a page showed and the node has still to pick
-# (PHOTO-FILL-1, 2026-12-22). Until then the request itself waited its turn up
-# to 2.5 s and then forgot it: a page of 30 tiles held the browser's six
-# connections and filled over five or six loads. In memory alone: a restart
-# forgets it, and each page asks for what it still misses as its stream
-# reconnects. Everything here is the event loop's.
-_PHOTO_ASKS_MAX = 200      # a page's tiles and the ones before it; ~5 minutes of picks
-
-
-# An empty list of Deezer's is asked for once more before it is believed
-# (artist_photo.Outcome.UNSURE): behind all else that is asked for, or, where
-# that is nothing, this long after the first at the soonest: right behind it
-# the second would meet the same hiccup. As long as a browser keeps the "not
-# yet" that answers a showing meanwhile (_NO_PHOTO_YET).
-_EMPTY_APART = 60.0
+# The artists whose photo a page showed and this node has still to bring
+# (PHOTO-FILL-1, 2026-12-22): a request that waited its turn held the
+# browser's six connections, and a page of 30 tiles filled over five or six
+# loads. In memory alone: a restart forgets it, and each page asks for what it
+# still misses as its stream reconnects. Everything here is the event loop's.
+_PHOTO_ASKS_MAX = 200      # a page's tiles and the ones before it
 
 
 class _Ask(NamedTuple):
     page: bool              # the artist page's own photo, the person's act
-    round: int              # how many picks had ended when it was asked
+    round: int              # how many pictures had been brought when it was asked
     turn: int               # its place among all asks
-    again: bool = False     # Deezer answered him with an empty list just now
 
     @property
     def order(self) -> tuple:
-        if self.again:
-            return 2, -self.round, self.turn
         return (0, -self.turn, 0) if self.page else (1, -self.round, self.turn)
 
 
 class _PhotoAsks:
     """What is asked, each artist once: the artist page's own photo first,
-    then what was shown last. Tiles shown together — asked between two picks'
-    ends — go in the order their page asked for them, top first; one Deezer
-    answered with an empty list goes behind them all. Past
-    _PHOTO_ASKS_MAX the tile asked longest ago falls out: its next showing
-    asks again."""
+    then what was shown last. Tiles shown together — asked between two
+    pictures' ends — go in the order their page asked for them, top first.
+    Past _PHOTO_ASKS_MAX the tile asked longest ago falls out: its next
+    showing asks again."""
 
     def __init__(self) -> None:
         self._asked: Dict[str, _Ask] = {}
-        # an artist shown whose pick was made without his MBID's links
-        # (artist_photo.answered) -> that MBID, and the ask, which keeps its place
-        self._linking: Dict[str, Tuple[str, _Ask]] = {}
-        self._empties: Dict[str, float] = {}    # artist -> when Deezer answered an empty list
         self._round = 0
         self._turns = count()
 
@@ -475,78 +424,23 @@ class _PhotoAsks:
         return len(self._asked)
 
     def ask(self, artist_id: str, page: bool) -> None:
-        linking = self._linking.pop(artist_id, None)
-        old = self._asked.get(artist_id) or (linking and linking[1])
+        old = self._asked.get(artist_id)
         turn = next(self._turns)
         if old is not None:
             page = page or old.page
             if old.round == self._round:
                 turn = old.turn     # one page asking twice (its stream connected): its order stands
-        self._put(artist_id, _Ask(page, self._round, turn, self._lately(artist_id)))
-
-    def ask_back(self, artist_id: str, ask: _Ask) -> None:
-        """Asked for again in his old place — or in the one he was shown in
-        since."""
-        self._put(artist_id, self._asked.get(artist_id, ask))
-
-    def empty(self, artist_id: str, ask: _Ask) -> None:
-        """Deezer answered him with an empty list, the first time: asked once
-        more behind what else is asked for. Where that is nothing he is left
-        to his next showing (`lately_empty`)."""
-        ask = self._asked.pop(artist_id, ask)
-        self._empties[artist_id] = time.monotonic()
-        if len(self._empties) > _PHOTO_ASKS_MAX:
-            del self._empties[min(self._empties, key=self._empties.get)]
-        if self._asked:
-            self._put(artist_id, ask._replace(again=True))
-
-    def _lately(self, artist_id: str) -> bool:
-        at = self._empties.get(artist_id)
-        return at is not None and time.monotonic() - at < _EMPTY_APART
-
-    def lately_empty(self, artist_id: str) -> bool:
-        """He was answered with an empty list less than _EMPTY_APART ago and
-        is not asked for."""
-        return artist_id not in self._asked and self._lately(artist_id)
-
-    def had_empty(self, artist_id: str) -> bool:
-        """He was answered with an empty list once: a second is believed."""
-        return artist_id in self._empties
-
-    def settled(self, artist_id: str) -> None:
-        self._empties.pop(artist_id, None)
-        self._linking.pop(artist_id, None)
-
-    def _put(self, artist_id: str, ask: _Ask) -> None:
-        self._asked[artist_id] = ask
+        self._asked[artist_id] = _Ask(page, self._round, turn)
         if len(self._asked) > _PHOTO_ASKS_MAX:
             del self._asked[min(self._asked, key=lambda i: (self._asked[i].page, self._asked[i].turn))]
 
-    def take(self) -> Tuple[str, _Ask]:
+    def take(self) -> str:
         artist_id = min(self._asked, key=lambda i: self._asked[i].order)
-        return artist_id, self._asked.pop(artist_id)
+        del self._asked[artist_id]
+        return artist_id
 
-    def pick_ended(self) -> None:
+    def ended(self) -> None:
         self._round += 1
-
-    def linking(self, artist_id: str, mbid: str, ask: Optional[_Ask] = None, page: bool = False) -> None:
-        """A page showed him, his pick made without the MBID's links: they
-        may name another page. `ask`: the one he was picked for."""
-        ask = ask or _Ask(page, self._round, next(self._turns))
-        self._linking[artist_id] = (mbid, ask._replace(again=False))
-        if len(self._linking) > _PHOTO_ASKS_MAX:
-            del self._linking[min(self._linking, key=lambda i: self._linking[i][1].turn)]
-
-    def answered(self, mbid: str, marked: List[str]) -> bool:
-        """MusicBrainz answered for `mbid`: of the artists shown without its
-        links, those whose pick they `marked` are asked for again. Whether
-        any was."""
-        back = [i for i, (m, _) in self._linking.items() if m == mbid]
-        for artist_id in back:
-            ask = self._linking.pop(artist_id)[1]
-            if artist_id in marked:
-                self.ask_back(artist_id, ask)
-        return any(i in marked for i in back)
 
     def clear(self) -> None:
         self._asked.clear()
@@ -554,190 +448,218 @@ class _PhotoAsks:
 
 _photo_asks = _PhotoAsks()
 _photo_worker: Optional[asyncio.Task] = None
-# The loop it runs on; None until a photo is shown and once the node stops
-_photo_loop: Optional[asyncio.AbstractEventLoop] = None
+_photos_stopped = False
 
 
 def _work_photos() -> None:
     """The worker runs while anything is asked for: started by the first ask,
     it ends with the last."""
-    global _photo_worker, _photo_loop
+    global _photo_worker
     if _photo_worker is None or _photo_worker.done():
-        _photo_loop = asyncio.get_running_loop()
-        _photo_worker = _photo_loop.create_task(_fill_photos())
+        _photo_worker = asyncio.get_running_loop().create_task(_fill_photos())
 
 
-def _photo_answered(mbid: str, marked: List[str]) -> None:
-    if _photo_asks.answered(mbid, marked):
-        _work_photos()
+def _bring_sync(artist_id: str) -> Tuple[Optional[str], Optional[str], Optional[tuple]]:
+    """(what he wore, what he wears once his folders' pictures ahead of it
+    are read, what to fetch from Commons where that is nothing)."""
+    with get_db_context() as db:
+        before = artist_photo.name_of(artist_photo.worn(artist_photo.choices(db, artist_id) or []))
+        fetch = artist_photo.bring(db, artist_id)
+        now = artist_photo.name_of(artist_photo.worn(artist_photo.choices(db, artist_id) or []))
+    return before, now, fetch
 
 
-def _on_mb_item_end(kind: str, mbid: str) -> None:
-    """MusicBrainz's queue is done with an item (its consumer's thread): the
-    picks made without the MBID's links are compared with them, and those
-    they contradict made again — at once for an artist a page showed since
-    the start, at the next showing for any other."""
-    if kind != "artist":
-        return
-    marked = artist_photo.answered(mbid)
-    loop = _photo_loop          # read once: the node's stop unsets it on another thread
-    if loop is not None:
+def _fetch_sync(artist_id: str, mbid: str, file: str) -> Optional[str]:
+    """His picture from Commons, fetched where no other artist's row brought
+    it before, and kept with its credit in one transaction."""
+    with get_db_context() as db:
+        cover_id = db.execute(text("SELECT cover_id FROM artist_photos WHERE source = 'commons' AND file = :f LIMIT 1"),
+                              {"f": file}).scalar()
+    data = None
+    if cover_id is None:
         try:
-            loop.call_soon_threadsafe(_photo_answered, mbid, marked)
-        except RuntimeError:
-            pass        # the loop is closed: the node is stopping
-
-
-mb_answers.on_item_end(_on_mb_item_end)
-
-
-def _plan_sync(artist_id: str, priority: int):
+            data = commons.fetch(file)
+        except commons.NotNow as e:
+            logger.info("artist photo: Wikimedia gives none now: %s", e)
+            return None
+        except commons.Gone as e:
+            logger.info("artist photo: Wikimedia has no picture %r: %s", file, e)
     with get_db_context() as db:
-        return artist_photo.plan(db, artist_id, priority)
+        if data is not None:
+            cover_id = ingest_cover(db, data, source_type="external", source_path=f"commons:{file}")
+        if cover_id is None:
+            # none at its address, or nothing that decodes: not asked again
+            # until the next list says the file is there
+            db.execute(text("UPDATE commons_pictures SET gone = TRUE WHERE file = :f"), {"f": file})
+            return None
+        artist_photo.put_commons(db, artist_id, mbid, file, cover_id)
+        return artist_photo.name_of(artist_photo.worn(artist_photo.choices(db, artist_id) or []))
 
 
-def _pick_sync(artist_id: str, plan, again: bool) -> artist_photo.Outcome:
-    with get_db_context() as db:
-        return artist_photo.pick(db, artist_id, plan, again)
-
-
-def _readdress_sync(artist_id: str, provider_artist_id: int) -> None:
-    with get_db_context() as db:
-        artist_photo.readdress(db, artist_id, provider_artist_id)
-
-
-async def _ask_links_first(row) -> None:
-    """The person opened an artist who wears no photo, his pick made without
-    MusicBrainz's links: they may still bring him one, so they are asked for
-    before the background's questions. A node that asks nothing queues
-    nothing."""
-    if row.picture is None and row.unlinked:
-        await run_in_threadpool(mb_answers.enqueue, [("artist", row.unlinked)], mb_answers.PRIORITY_PERSON)
-
-
-async def _pick_photo(artist_id: str, ask: _Ask) -> None:
-    """One artist's turn: his photo picked, or a kept pick's owed address
-    asked, where that is still due; what he wears now is said to the pages
-    where it is another than before: a photo that came, or none where the one
-    he wore was a namesake's (artist_photo.pick, B-507). A miss is no news.
-    Nothing is picked while a dump load holds MusicBrainz's tables: the next
-    showing asks again."""
+async def _bring_photo(artist_id: str) -> None:
+    """One artist's turn: his folders' picture read, else Commons' fetched at
+    the pace; what he wears now is said to the pages where it is another than
+    before. A miss is no news."""
     global _photo_last_call
-    row = await run_in_threadpool(_photo_state, artist_id)
-    if row is None:
-        return
-    if not _due(row):
-        if ask.page:                # opened while he was picked for his tile
-            await _ask_links_first(row)
-        return
-    owes = _owes(row)
-    plan = outcome = None
-    if not owes:
-        priority = mb_answers.PRIORITY_PERSON if ask.page else mb_answers.PRIORITY_DISCOVERY
-        plan = await run_in_threadpool(_plan_sync, artist_id, priority)
-        if plan is None:
-            return
-    try:
-        if owes:
-            await run_in_threadpool(_readdress_sync, artist_id, row.provider_artist_id)
-        else:
-            outcome = await run_in_threadpool(_pick_sync, artist_id, plan, _photo_asks.had_empty(artist_id))
-    finally:
-        _photo_last_call = time.monotonic()
-        _photo_asks.pick_ended()
-    if outcome is artist_photo.Outcome.UNSURE:
-        _photo_asks.empty(artist_id, ask)
-        return
-    if outcome is artist_photo.Outcome.SETTLED:
-        _photo_asks.settled(artist_id)
-        if plan.asked:
-            # Noted first, compared second: an answer that came while he was
-            # picked found no pick to compare, and marks this one here
-            _photo_asks.linking(artist_id, plan.decision.mbid, ask)
-            await run_in_threadpool(artist_photo.answered, plan.decision.mbid)
-    now = await run_in_threadpool(_photo_state, artist_id)
-    if now is None:
-        return
-    if now.picture != row.picture:
-        from routers.settings import tell_photos
-        tell_photos({artist_id: now.picture})
-    if now.moved and (owes or outcome is artist_photo.Outcome.SETTLED):
-        # Deezer has him or his picture no more, or MusicBrainz's link names
-        # another page than the pick just made: picked whole
-        _photo_asks.ask_back(artist_id, ask._replace(again=False))
-
-
-async def _fill_photos() -> None:
-    """The one worker of the artist photos: what the pages asked for, one pick
-    at a time at the pace, until nothing is left. While the source cools down
-    nothing is asked of it: what is left goes, each asked for again at its
-    next showing — and so it goes as the node stops (stop_photos). One
-    artist's failure never stops the rest: he too is asked for again at his
-    next showing."""
-    while _photo_asks:
+    before, now, fetch = await run_in_threadpool(_bring_sync, artist_id)
+    if fetch is not None and cooling_down(commons.COOLDOWN_SOURCE) is None:
         pause = _photo_last_call + _PHOTO_MIN_INTERVAL - time.monotonic()
         if pause > 0:
             await asyncio.sleep(pause)
-        if _photo_loop is None or cooling_down('deezer'):
-            _photo_asks.clear()
+        if _photos_stopped:
             return
-        artist_id, ask = _photo_asks.take()
         try:
-            await _pick_photo(artist_id, ask)
+            now = await run_in_threadpool(_fetch_sync, artist_id, *fetch)
+        finally:
+            _photo_last_call = time.monotonic()
+    if now != before:
+        from routers.settings import tell_photos
+        tell_photos({artist_id: now})
+
+
+async def _fill_photos() -> None:
+    """The one worker of the artist photos: what the pages asked for, one at a
+    time, until nothing is left or the node stops (stop_photos). One artist's
+    failure never stops the rest: he is asked for again at his next showing."""
+    while _photo_asks and not _photos_stopped:
+        artist_id = _photo_asks.take()
+        try:
+            await _bring_photo(artist_id)
         except Exception as e:
-            logger.error(f"artist photo resolution failed for {artist_id}: {e}", exc_info=True)
+            logger.error(f"artist photo not brought for {artist_id}: {e}", exc_info=True)
+        _photo_asks.ended()
 
 
 async def stop_photos() -> None:
-    """The node is stopping (its lifespan's end): no pick begins, and the one
-    in flight ends — never cancelled: its thread would write to a database
+    """The node is stopping (its lifespan's end): no picture is begun, and the
+    one in flight ends — never cancelled: its thread would write to a database
     that is gone."""
-    global _photo_loop
-    _photo_loop = None
+    global _photos_stopped
+    _photos_stopped = True
+    _photo_asks.clear()
     if _photo_worker is not None:
         await asyncio.gather(_photo_worker, return_exceptions=True)
 
 
-@router.get("/photo/{artist_id}")
-async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length=36),
-                           shown: str = Query("tile", pattern="^(tile|page)$")):
-    """An artist's photo, answered at once from one lookup.
-
-    A settled photo never reaches Deezer. A row with no pick yet, a pick
-    whose input moved or a kept pick that owes its picture's address (B-328's
-    step) is served as it is — the photo it wears, or "not yet" — and asked
-    of the one worker (_fill_photos), which picks lazily, only for the
-    artists a page showed; the photo that comes is said to every page
-    (`photos`, routers/settings.py), whose <img> of the artist asks again.
-    While the source cools down nothing is asked for: the next showing asks;
-    nor within a minute of an empty list Deezer answered for him
-    (_EMPTY_APART).
-    `shown=page`: the artist page's own photo, the person's act — picked
-    first, and where he wears none and MusicBrainz's link may still bring him
-    one it is asked first in its queue; a tile's in a grid or list asks at
-    the background's priority: no photo waits for the answer.
-    A page that heard the word asks with `picture=`, the picture it names:
-    a name for the browser's cache alone, read by nobody here."""
-    global _photo_loop
+def _artist_uuid(artist_id: str) -> str:
     try:
-        artist_id = str(uuid.UUID(artist_id))
+        return str(uuid.UUID(artist_id))
     except ValueError:
         raise HTTPException(status_code=404, detail="artist not found")
-    row = _photo_state(artist_id)
-    if not row:
+
+
+@router.get("/photo/{artist_id}")
+async def get_artist_photo(request: Request, artist_id: str = FPath(..., min_length=36, max_length=36),
+                           shown: str = Query("tile", pattern="^(tile|page)$")):
+    """The photo an artist wears (artist_photo's one order), answered at once.
+
+    Where a picture of the owner's own folders is still to be read, or he
+    wears none and Commons may have one, the one worker (_fill_photos) is
+    asked for it, and what he wears meanwhile — or "none" — is the answer; the
+    photo that comes is said to every page (`photos`, routers/settings.py),
+    whose <img> of the artist asks again. While Wikimedia cools down it is
+    asked for nothing: the next showing asks.
+    `shown=page`: the artist page's own photo, the person's act — brought
+    first. A page that heard the word asks with `picture=`, the picture it
+    names: a name for the browser's cache alone, read by nobody here."""
+    artist_id = _artist_uuid(artist_id)
+    found, wears, due = await run_in_threadpool(_choices, artist_id)
+    if found is None:
         raise HTTPException(status_code=404, detail="artist not found")
-    if not _due(row):
-        if row.unlinked:
-            _photo_loop = asyncio.get_running_loop()
-            _photo_asks.linking(artist_id, row.unlinked, page=shown == "page")
-            if shown == "page":
-                await _ask_links_first(row)
-        return _serve_photo(row)
-    if cooling_down('deezer') or _photo_asks.lately_empty(artist_id):
-        return _serve_photo(row)
-    _photo_asks.ask(artist_id, shown == "page")
-    _work_photos()
-    return _serve_photo(row, coming=True)
+    if due and not _photos_stopped:
+        _photo_asks.ask(artist_id, shown == "page")
+        _work_photos()
+    if wears is None:
+        commons.missed()
+        return Response(status_code=404, content=b"", headers={"Cache-Control": _PHOTO_CACHE})
+    if request.headers.get("if-none-match") == f'"{wears.cover_id}"':
+        return Response(status_code=304, headers={"Cache-Control": _PHOTO_CACHE, "ETag": f'"{wears.cover_id}"'})
+    answer = await run_in_threadpool(_serve_cover_bytes, wears.cover_id)
+    answer.headers["Cache-Control"] = _PHOTO_CACHE
+    answer.headers["ETag"] = f'"{wears.cover_id}"'
+    return answer
+
+
+# A day: which album of his is best known changes slowly, and a photo that
+# comes for him is another address (/photo)
+_OWN_ALBUM_CACHE = "private, max-age=86400"
+
+
+# No request waits for the Cover Art Archive: a page of sleeves would hold the
+# browser's six connections, and the next page its own answer. What is not
+# here within this is looked for on, and said to the pages once it is
+_SLEEVE_PATIENCE = 0.5
+_SLEEVES_MAX = 200
+# Of the archive's share of fetches (_ART_MAX_FETCHES) what the sleeves may
+# take: the albums a page shows are drawn from the same share, and come first
+_sleeve_fetches = asyncio.Semaphore(4)
+_sleeves: Dict[str, asyncio.Task] = {}      # artist -> the look for his sleeve
+_sleeves_late: set = set()                  # those a page was told to do without meanwhile
+
+
+def _own_albums_sync(artist_id: str) -> list:
+    with get_db_context() as db:
+        return artist_photo.own_albums(db, artist_id)
+
+
+async def _find_sleeve(artist_id: str) -> tuple[int, str, bytes]:
+    """The sleeve of his best-known own album that has one: the owner's
+    files', else the Cover Art Archive's front, by the routes above and under
+    their policy. 404 where none has, 503 where nobody can say now."""
+    try:
+        albums = await run_in_threadpool(_own_albums_sync, artist_id)
+        if albums is None:
+            return 503, "", b""
+        for album in albums:
+            if album.media_file_id is not None:
+                try:
+                    answer = await get_cover_by_media(album.media_file_id)
+                except HTTPException as e:
+                    logger.info("no sleeve from file %s: %s", album.media_file_id, e.detail)
+                else:
+                    if answer.status_code == 200:
+                        return 200, answer.media_type, answer.body
+            url = album.cover_url or (CAA_FRONT_URL.format(rg=album.rg) if album.rg else None)
+            source = art_source(url) if url else None
+            if source is None:
+                continue
+            async with _sleeve_fetches:
+                found = await _art_lookup(source, url)
+            if found[0] != 404:
+                break
+        else:
+            found = 404, "", b""
+        if found[0] == 200 and artist_id in _sleeves_late:
+            from routers.settings import SLEEVE, tell_photos
+            tell_photos({artist_id: SLEEVE})
+        return found
+    finally:
+        _sleeves_late.discard(artist_id)
+        del _sleeves[artist_id]
+
+
+@router.get("/own-album/{artist_id}")
+async def get_own_album_cover(artist_id: str = FPath(..., min_length=36, max_length=36)):
+    """The sleeve that stands in the place of a photo the artist has not
+    (_find_sleeve); a 404, the initials' cue, where there is none or none yet:
+    one that comes is said to the pages (`photos`), which ask again."""
+    artist_id = _artist_uuid(artist_id)
+    look = _sleeves.get(artist_id)
+    if look is None:
+        if len(_sleeves) >= _SLEEVES_MAX:
+            return _defer_cover()
+        look = _sleeves[artist_id] = asyncio.create_task(_find_sleeve(artist_id))
+    done, _ = await asyncio.wait({look}, timeout=_SLEEVE_PATIENCE)
+    if not done:
+        _sleeves_late.add(artist_id)
+        return Response(status_code=404, content=b"", headers={"Cache-Control": "no-store"})
+    status, mime, body = look.result()
+    if status == 200:
+        return Response(content=body, media_type=mime,
+                        headers={"Cache-Control": _OWN_ALBUM_CACHE, "X-Content-Type-Options": "nosniff"})
+    if status == 404:
+        return Response(status_code=404, content=b"", headers={"Cache-Control": "private, max-age=300"})
+    return _defer_cover()       # nobody can say now: a later render asks
 
 
 @router.get("/{cover_id}")

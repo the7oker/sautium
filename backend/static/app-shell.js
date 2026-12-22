@@ -370,17 +370,16 @@
     tryNext();
   }
 
-  /* An artist's photo: the node's route (covers/photo), which answers with a
-     redirect to Deezer's CDN — the browser loads the picture from there
-     (B-328: the node keeps no copy) — or a 404 for none. One the node has
-     still to pick is a 404 at once too, and comes by itself: the node picks
-     for what the pages show and says each photo that came among the
-     Library's words (`photos`: the artist and the picture's name, null where
-     the photo he wore was withdrawn; PHOTO-FILL-1). `page`: the person opened
-     this artist. */
+  /* An artist's photo: the node's route (covers/photo) answers with the one
+     he wears (artist_photo.py: the owner's own, one of his folders', one from
+     Wikimedia Commons) or a 404 for none. One the node has still to read or
+     fetch is a 404 at once too, and comes by itself: the node brings what the
+     pages show and says each photo that came, or went, among the Library's
+     words (`photos`: the artist and the picture's name, null where he wears
+     none now, "sleeve" where what stands in for it came; PHOTO-FILL-1). `page`: the person opened this artist. */
   // artist id -> the picture the node last said is his, 'none' for none. It
-  // goes into the address: an answer the browser kept from before the word (a
-  // "not yet", the photo worn before) is another address's.
+  // goes into the address: another picture is another address, so the page's
+  // own copy of the one before is not shown for it.
   const _photoSaid = new Map();
   function photoSrc(artistId, page = false) {
     const said = _photoSaid.get(artistId);
@@ -388,15 +387,14 @@
     return '/api/covers/photo/' + encodeURIComponent(artistId) + (query ? '?' + query : '');
   }
   // The one <img> of a photo, over what shows without it (the initials, a
-  // gradient): no referrer goes to the CDN (the page names none either:
-  // index.html). `cover`: an album's cover that stands in for a photo that is
-  // not there.
+  // gradient). `cover`: what stands in for a photo that is not there.
   function photoImg(artistId, { page = false, cover = '', attrs = '' } = {}) {
-    return `<img src="${photoSrc(artistId, page)}" alt="" referrerpolicy="no-referrer"
+    return `<img src="${photoSrc(artistId, page)}" alt=""
       data-photo="${escapeHtml(artistId)}"${page ? ' data-page' : ''}${cover ? ` data-cover="${escapeHtml(cover)}"` : ''} ${attrs}>`;
   }
-  // The photo is not there — none, not yet, the CDN out of reach: its <img>
-  // wears the cover, else hides, and keeps the photo's place (`data-away`).
+  // The photo is not there — none, or not yet: its <img> wears the cover,
+  // else hides, and keeps the photo's place (`data-away`, by which a sleeve
+  // in a round place is drawn as a sleeve: style.css).
   function photoAway(img) {
     if (img.dataset.cover && !img.hasAttribute('data-away')) img.src = img.dataset.cover;
     else img.hidden = true;
@@ -416,7 +414,6 @@
     const page = places.some(img => img.hasAttribute('data-page'));
     const src = photoSrc(artistId, page);
     const probe = new Image();
-    probe.referrerPolicy = 'no-referrer';
     probe.onload = () => {
       if (photoSrc(artistId, page) !== src) return;     // the node has said another since
       photoPlaces(artistId).forEach(img => {
@@ -428,10 +425,28 @@
     probe.src = src;
   }
 
+  // He wears another photo, or none: every place of his on the page follows.
+  // With none it is asked for too: another may be had for him, which only a
+  // showing brings.
+  function wearsNow(artistId, picture) {
+    _photoSaid.set(artistId, picture || 'none');
+    if (!picture) photoPlaces(artistId).filter(img => !img.hasAttribute('data-away')).forEach(photoAway);
+    fillPhoto(artistId);
+  }
+
+  // The sleeve that stands in for his photo is here now: the places that show
+  // neither ask for it again.
+  function fillSleeve(artistId) {
+    photoPlaces(artistId).filter(img => img.hidden && img.dataset.cover).forEach(img => {
+      img.src = img.dataset.cover;
+      img.hidden = false;
+    });
+  }
+
   // An album tile's <img>, hidden when nothing loads (the tile's gradient
   // shows): an artist's loose tracks (`loose_artist_id`, SINGLES-1) have no
   // sleeve of their own and wear the artist's photo, else their first file's
-  // art — artistAvatarInner's chain; any other album its own cover. `attrs`:
+  // art; any other album its own cover. `attrs`:
   // the renderer's own attributes.
   function albumCoverImg(item, attrs = '') {
     const own = coverUrl(item);
@@ -453,22 +468,15 @@
         ? '<span class="group-gap" aria-hidden="true"></span>' : '') + tileHtml(a)).join('');
   }
 
-  // Artist avatar layered HTML: an initials backdrop with an <img>
-  // overlay on top. The <img> covers the initials when it loads
-  // (the artist's photo, photoImg); on 404/error — no photo, not yet, or the
-  // CDN out of reach (offline, a first view with no internet) — it falls back
-  // to an album cover or hides, revealing the initials beneath.
-  // `initialsHtml` is the already-styled fallback element string.
-  // `albumFallbackUrl` is optional (e.g. coverUrl(item)).
-  function artistAvatarInner(artistId, initialsHtml, albumFallbackUrl) {
-    if (!artistId) {
-      if (albumFallbackUrl) {
-        return `${initialsHtml}<img src="${albumFallbackUrl}" alt=""
-          loading="lazy" onerror="this.remove()">`;
-      }
-      return initialsHtml;
-    }
-    return initialsHtml + photoImg(artistId, { cover: albumFallbackUrl, attrs: 'loading="lazy"' });
+  // An artist's round place, the one way everywhere: his photo over his
+  // initials; where he has none, the sleeve of his best-known own album
+  // (covers/own-album), drawn as a sleeve and not as his face; where there is
+  // none either, the initials alone. `initialsHtml` is the already-styled
+  // fallback element string.
+  function artistAvatarInner(artistId, initialsHtml) {
+    if (!artistId) return initialsHtml;
+    return initialsHtml + photoImg(artistId, {
+      cover: '/api/covers/own-album/' + encodeURIComponent(artistId), attrs: 'loading="lazy"' });
   }
 
   /* ---------- Lightweight markdown ----------
@@ -1195,20 +1203,24 @@
     },
   };
   window.addEventListener('sautium:library', e => libraryWake._heard(e.detail));
-  // A photo a page showed was picked: every place of it on this page loads it,
-  // or lets go of the one it shows where that was withdrawn (a namesake's)
-  libraryWake.onEvent('photos', said => Object.entries(said).forEach(([artistId, picture]) => {
-    _photoSaid.set(artistId, picture || 'none');
-    if (picture) fillPhoto(artistId);
-    else photoPlaces(artistId).filter(img => !img.hasAttribute('data-away')).forEach(photoAway);
-  }));
+  // An artist wears another photo: every place of it on this page loads it,
+  // or lets go of the one it shows where he wears none now. An empty word:
+  // more may be had than when the page asked (Commons' list came).
+  libraryWake.onEvent('photos', said => {
+    if (!Object.keys(said).length) askMissingPhotos();
+    Object.entries(said).forEach(([artistId, picture]) => {
+      if (picture === 'sleeve') { fillSleeve(artistId); return; }
+      wearsNow(artistId, picture);
+    });
+  });
   // A photo that was not there before this connection may have come while
   // there was none to say so (the phone away, a node started again, which
   // forgot what was asked): what is missing on the page is asked for once more.
-  libraryWake.onEvent('stream', () => {
+  function askMissingPhotos() {
     const missing = document.querySelectorAll('img[data-photo][data-away]');
     new Set([...missing].map(img => img.dataset.photo)).forEach(fillPhoto);
-  });
+  }
+  libraryWake.onEvent('stream', askMissingPhotos);
 
   // A page back from a trip re-opens its stream (auth.js `sautium:wake`,
   // raised before this page's own visibilitychange handlers run): the
@@ -5750,12 +5762,8 @@
       items.map(a => {
         const ph = avatarPlaceholder(a.artist || a.name || '?');
         const phantom = a.is_owned === false ? ' is-phantom' : '';
-        // Artist PHOTO first (covers/photo, Deezer's, picked by identifier),
-        // album cover only as the on-error fallback, initials beneath both.
-        const fallback = coverUrl({cover_id: a.cover_id, media_file_id: a.media_file_id});
         const inner = artistAvatarInner(a.artist_id,
-          `<span class="d-artist-initials">${escapeHtml(ph.initials)}</span>`,
-          fallback);
+          `<span class="d-artist-initials">${escapeHtml(ph.initials)}</span>`);
         return `
           <button class="d-artist-tile${phantom}" type="button"
                   data-artist-id="${escapeHtml(a.artist_id || '')}">
@@ -6014,14 +6022,159 @@
      genre_descriptions.url, stored at enrichment time. ListenBrainz asks for
      nothing (CC0) — naming the source is the project's practice, and the
      page sets `listenbrainz` only where its numbers ranked something. */
-  function sourceCreditHtml({ lastfm, listenbrainz } = {}) {
+  function sourceCreditHtml({ lastfm, listenbrainz, photo } = {}) {
     const parts = [];
+    if (photo && photo.credit) parts.push(photoCreditHtml(photo.credit));
     if (lastfm) parts.push(`<a href="${escapeHtml(lastfm)}" target="_blank" rel="noopener">powered by AudioScrobbler and Last.fm</a>`);
     if (listenbrainz) parts.push(`<a href="https://listenbrainz.org/" target="_blank" rel="noopener">listening statistics from ListenBrainz</a>`);
     if (!parts.length) return '';
     // One divider, one line per source: joined with a separator the pair
     // wrapped at 360 px with the dot dangling at the end of the first line.
     return `<div class="source-credit">${parts.map(p => `<div>${p}</div>`).join('')}</div>`;
+  }
+
+  /* Whom the photo from Wikimedia Commons is by and under what licence: the
+     words the licence asks for wherever the picture is shown, so the artist
+     page says them while he wears one, and Settings › Picture credits for
+     every such picture of the node. The name opens the file's page on Commons,
+     the licence its text; "cropped" is said where the licence asks for a
+     change to be. */
+  function photoCreditHtml(c, { titled = false } = {}) {
+    const by = c.by || 'unknown author';
+    const licence = c.licence_url
+      ? `<a href="${escapeHtml(c.licence_url)}" target="_blank" rel="noopener">${escapeHtml(c.licence)}</a>`
+      : escapeHtml(c.licence);
+    const page = words => `<a href="${escapeHtml(c.page)}" target="_blank" rel="noopener">${escapeHtml(words)}</a>`;
+    return `<span class="photo-credit">${titled ? `${page(c.title)}: ${escapeHtml(by)}` : `photo: ${page(by)}`}, ${licence}${
+      c.cropped ? ', cropped' : ''}</span>`;
+  }
+
+  /* The artist page's photo menu: "Change photo" (a file of the person's, over
+     every other), "Not this photo" (the picture shown is his no more, the next
+     source's may be), "Back to automatic" where either was done. The node says
+     the photo on every page (`photos`); this page asks what it says of it. */
+  function openPhotoMenu(artistId, name, photo, onPick) {
+    const row = (act, label, hint) => `
+      <button class="sort-row" type="button" data-photo-act="${act}">
+        <div>
+          <div class="sort-row-label">${label}</div>
+          <div class="sort-row-hint">${hint}</div>
+        </div>
+      </button>`;
+    const { el, close } = openModal(`
+      <div class="confirm-sheet">
+        <h4 class="sheet-title">Photo of ${escapeHtml(name)}</h4>
+        <div class="sort-list">
+          ${row('change', 'Change photo', 'Choose a picture from this device')}
+          ${photo.can_refuse ? row('refuse', 'Not this photo', 'Use another picture, or none') : ''}
+          ${photo.can_revert ? row('automatic', 'Back to automatic', 'Undo your choices for this artist') : ''}
+        </div>
+      </div>`, act => { if (act) onPick(act); }, null);
+    el.querySelectorAll('[data-photo-act]').forEach(btn =>
+      btn.addEventListener('click', () => close(btn.dataset.photoAct)));
+  }
+
+  // The types the node reads, by name: an iPhone hands its HEIC over as a JPEG
+  // when the page asks for one
+  const PHOTO_TYPES = 'image/jpeg,image/png,image/webp';
+
+  function choosePhotoFile() {
+    return new Promise(resolve => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = PHOTO_TYPES;
+      input.addEventListener('change', () => resolve(input.files[0] || null));
+      input.addEventListener('cancel', () => resolve(null));
+      input.click();
+    });
+  }
+
+  const PHOTO_MAX_BYTES = 20 * 1024 * 1024;       // routers/artists.py reads no more
+
+  function photoRefused(why) {
+    notices.toast({ kind: 'error', key: 'artist-photo', title: 'Photo not changed', text: escapeHtml(why) });
+    return null;
+  }
+
+  // `file`: the picture chosen, for "Change photo"; `picture`: the one the page
+  // shows, for "Not this photo". What the node says of the photo then, or null.
+  async function photoAct(artistId, act, { file = null, picture = null } = {}) {
+    const base = '/api/artists/' + encodeURIComponent(artistId) + '/photo';
+    let request;
+    if (act === 'change') {
+      if (file.size > PHOTO_MAX_BYTES) return photoRefused('The picture is over 20 MB. Choose a smaller one.');
+      // the raw bytes: the signer hashes the body it sends
+      request = [base, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+                         body: await file.arrayBuffer() }];
+    } else if (act === 'refuse') {
+      request = [base + '/refuse', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                     body: JSON.stringify({ picture }) }];
+    } else {
+      request = [base + '/automatic', { method: 'POST' }];
+    }
+    try {
+      const r = await fetch(...request);
+      if (r.ok) return await r.json();
+      const said = await r.json().catch(() => null);
+      return photoRefused(said && typeof said.detail === 'string' ? said.detail : 'Your Sautium refused it.');
+    } catch (_) {
+      return photoRefused('Your Sautium did not answer.');
+    }
+  }
+
+  /* A screen that shows an artist's photo large says whose picture it is: what
+     the node says of the photo (its credit first of all) is asked each time a
+     picture lands in the photo's place there, whatever brought it — the page's
+     own ask, a word, a reconnect — and when he wears none now. `take` paints
+     it. Where the node cannot be asked, a picture whose words the page does
+     not hold is put away: it is missing then, and asked for at the next
+     connect as every missing one is. Returns `set`, for an answer the page
+     got by an act of its own. */
+  function followPhoto(screen, artistId, photo, take) {
+    let now = photo, asked = 0;
+    const set = said => { asked += 1; now = said; take(said); };
+    const img = screen.querySelector(`img[data-photo="${artistId}"]`);
+    const ask = async () => {
+      const mine = ++asked;
+      let said = null;
+      try {
+        const r = await fetch('/api/artists/' + encodeURIComponent(artistId) + '/photo');
+        if (r.ok) said = await r.json();
+      } catch (_) {}
+      if (mine !== asked) return;
+      if (said) { now = said; take(said); }
+      else if (!(now && now.picture) && !img.hasAttribute('data-away')) photoAway(img);
+    };
+    if (!img) return { set, now: () => now };
+    img.addEventListener('load', () => { if (!img.hasAttribute('data-away')) ask(); });
+    const word = libraryWake.onEvent('photos', said => {
+      if (Object.hasOwn(said, artistId) && !said[artistId]) ask();
+    });
+    const left = () => {
+      if (document.contains(screen)) return;
+      word.abort();
+      window.removeEventListener('sautium:route', left);
+    };
+    window.addEventListener('sautium:route', left);
+    return { set, now: () => now };
+  }
+
+  // The artist page's photo button and its credit line, kept with the photo
+  function wireArtistPhoto(screen, artistId, name, photo, paintCredit) {
+    const follow = followPhoto(screen, artistId, photo, paintCredit);
+    const btn = screen.querySelector('[data-action="photo-menu"]');
+    if (btn) btn.addEventListener('click', () => openPhotoMenu(artistId, name, follow.now(), async act => {
+      // chosen before anything is in flight: a browser may never say that the
+      // choice was called off
+      const file = act === 'change' ? await choosePhotoFile() : null;
+      if (act === 'change' && !file) return;
+      onceInFlight(btn, async () => {
+        const said = await photoAct(artistId, act, { file, picture: follow.now().picture });
+        if (!said) return;
+        follow.set(said);
+        wearsNow(artistId, said.picture);       // the node's word says it too, where the stream is up
+      });
+    }));
   }
 
   /* Popular-tracks rows, shared by the artist and genre pages. An owned row
@@ -6119,6 +6272,7 @@
 
   const SVG_BACK = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
   const SVG_KEBAB = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
+  const SVG_PICTURE = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="12" cy="11" r="2.6"/><path d="M7 19c.6-2.6 2.5-4 5-4s4.4 1.4 5 4"/></svg>';
   const SVG_PLUS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const SVG_PLAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a1 1 0 001.5.87l11-6.8a1 1 0 000-1.74l-11-6.8A1 1 0 008 5.2z"/></svg>';
   // Now Playing's radio toggle's glyph (#npRadioBtn), at the play triangle's size
@@ -6370,8 +6524,8 @@
 
     // Namesake split: when a display name maps to several real MB artists, the
     // endpoint scopes this payload to one of them (default = the dominant, i.e.
-    // most owned listening time). `wears_photo` marks the namesake whose MBID
-    // the artist's photo was picked for (artist_photo); a non-dominant
+    // most owned listening time). `wears_photo` marks the namesake whose photo
+    // the artist's row shows (artist_photo); a non-dominant
     // namesake renders lean.
     const split = !!d.is_namesake_split;
     const ns = d.namesake || null;
@@ -6415,7 +6569,7 @@
     // The artist's photo (covers/photo) is one MBID's — on a namesake split
     // that namesake's page shows it (wears_photo), any other only the
     // initials fallback. `page`: the person opened this artist, so his photo
-    // is picked first, and a MusicBrainz answer it waits for asked first.
+    // is brought first.
     const heroImg = heroFallback + (d.id && showPhoto ? photoImg(d.id, { page: true }) : '');
 
     const tagsHtml = artistTagsHtml(d.tags);
@@ -6502,7 +6656,7 @@
         const initialsBlock = `<div class="similar-avatar-fallback"
                 style="--cover-bg-1: ${sph.bg}; --cover-bg-2: var(--color-foundation);">${
                   escapeHtml(sph.initials)}</div>`;
-        const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
+        const inner = artistAvatarInner(s.id, initialsBlock);
         const sphantom = s.is_owned === false ? ' is-phantom' : '';
         const reason = kinReasonText(s);
         // ours puts the neighbours the library does not hold after the
@@ -6627,7 +6781,7 @@
           That’s the full profile for this ${escapeHtml(d.name || '')}.
           <span class="mb"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v.5M11 12h1v4h1"/></svg> metadata from MusicBrainz</span>
         </div>
-        ${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}
+        <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used, photo: d.photo })}</div>
         <div style="height: calc(24 * var(--px));"></div>`;
     } else {
       screen.innerHTML = `
@@ -6637,6 +6791,8 @@
           <div class="artist-hero-scrim-bottom"></div>
           <div class="artist-hero-controls">
             <button class="icon-btn" type="button" data-action="back" aria-label="Back">${SVG_BACK}</button>
+            ${d.photo ? `<button class="icon-btn" type="button" data-action="photo-menu"
+              aria-haspopup="dialog" aria-label="Photo of ${escapeHtml(d.name || '')}">${SVG_PICTURE}</button>` : ''}
           </div>
           <h1 class="artist-hero-name">${escapeHtml(d.name || '')}</h1>
         </div>
@@ -6645,11 +6801,20 @@
         ${pointerHtml}
         ${pendingHtml}
         ${sectionsHtml}
-        <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}</div>
+        <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used, photo: d.photo })}</div>
         <div style="height: calc(24 * var(--px));"></div>`;
     }
 
     wireProseBlock(screen, bioSummary, bioFull);
+
+    // The sources' line at the page's end: the Last.fm credit comes with its
+    // data, the photo's with the photo
+    const credited = { lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used, photo: d.photo };
+    const paintCredit = said => {
+      Object.assign(credited, said);
+      screen.querySelector('[data-source-credit]').innerHTML = sourceCreditHtml(credited);
+    };
+    if (d.photo) wireArtistPhoto(screen, d.id, d.name || '', d.photo, photo => paintCredit({ photo }));
 
     // This artist's Last.fm data (routers/artists.py bio_pending,
     // lastfm.ask_page) or its list of ours (kin_pending, artist_kin.ask_page)
@@ -6696,9 +6861,7 @@
           wireDetailHandlers(similar);
         }
         // the Last.fm credit goes wherever its data is shown (clause 2.7)
-        const credit = screen.querySelector('[data-source-credit]');
-        if (credit) credit.innerHTML = sourceCreditHtml(
-          { lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });
+        paintCredit({ lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });
       };
       const onBioRoute = () => {
         if (!document.contains(screen)) detachBio();
@@ -7351,6 +7514,12 @@
 
       const simSlot = screen.querySelector('[data-similar-slot]');
       if (simSlot) loadSimilarInto(simSlot);
+      if (d.loose_artist_id) {
+        // loose tracks wear their artist's photo here at its largest
+        const credit = document.createElement('div');
+        screen.querySelector('.album-side').appendChild(credit);
+        followPhoto(screen, d.loose_artist_id, null, photo => { credit.innerHTML = sourceCreditHtml({ photo }); });
+      }
     };
 
     await loadAndRender();
@@ -9334,6 +9503,12 @@
       ` : ''}
       <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}</div>
     `;
+    const credited = { lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used };
+    const paintCredit = said => {
+      Object.assign(credited, said);
+      screen.querySelector('[data-source-credit]').innerHTML = sourceCreditHtml(credited);
+    };
+    if (topArtist) followPhoto(screen, topArtist.id, null, photo => paintCredit({ photo }));
 
     // This genre's Last.fm text is on its way (routers/genres.py
     // text_pending, lastfm.ask_genre): its end arrives as
@@ -9359,9 +9534,7 @@
         if (about) about.innerHTML = genreAboutHtml(
           trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_later,
           lastFmNoticeHtml(fresh.text_notice, fresh.lastfm_url));
-        const credit = screen.querySelector('[data-source-credit]');
-        if (credit) credit.innerHTML = sourceCreditHtml(
-          { lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });
+        paintCredit({ lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });
       };
       const onRoute = () => {
         if (!document.contains(screen)) detach();
@@ -10702,6 +10875,7 @@
     // My gear, and one device's page under it
     ['gear',             (root, id) => (id ? renderGearDetail(root, id) : renderGear(root))],
     ['library',          root => renderLibrary(root)],
+    ['picture-credits',  root => renderPictureCredits(root)],
     ['phantoms',         root => renderPhantoms(root)],
     ['databases',        root => renderDatabases(root)],
     ['ai',               root => renderAI(root)],
@@ -16022,11 +16196,11 @@
       title: 'Last.fm paused',
       text: `Bios, tags and similar artists resume ${fmtUntil(n.until)}.`,
     }),
-    // NOTICES-HOME-1 C1: the source is the artist photos' (and a provider
-    // plugin's that names it)
-    'cooldown.deezer': n => ({
-      title: 'Artist photos paused',
-      text: `Deezer rate-limited${noticeStrikes(n)} — artist photos resume ${fmtUntil(n.until)}.`,
+    // Armed by a refusal and by an outage alike (commons.py): the words name
+    // neither, as Last.fm's.
+    'cooldown.wikimedia': n => ({
+      title: 'New artist photos paused',
+      text: `Photos from Wikimedia Commons resume ${fmtUntil(n.until)}.`,
     }),
     // Armed only on a node without the MusicBrainz database, whose canon
     // re-makes other nodes' slices on MusicBrainz's answers (backend/mb_answers.py).
@@ -19817,20 +19991,21 @@
   // _notice_items, domain `enrichment`) are the enrichment's own state, read
   // from the channel: the screen is drawn again at every notice. Last.fm's
   // stands in place of "Idle" — while the pass works on (lyrics, the
-  // embeddings: steps Last.fm does not gate), its own line under it; Deezer's
-  // — artist photos, fetched as they are needed — whatever the switch says (NOTICES-HOME-1 C1). Last.fm's is armed by a
-  // refusal and by an outage alike (LASTFM-LEDGER-1): its line names
-  // neither. Draft words (WORDS-SITTING Group 4).
-  function _cooldownLine(n, what, verb = 'resumes') {
+  // embeddings: steps Last.fm does not gate), its own line under it;
+  // Wikimedia's — artist photos, fetched as they are shown — whatever the
+  // switch says (NOTICES-HOME-1 C1). Both are armed by a refusal and by an
+  // outage alike (LASTFM-LEDGER-1): their lines name neither. Draft words
+  // (WORDS-SITTING Group 4).
+  function _cooldownLine(n, what) {
     if (n.data.source === 'lastfm') return `${what} · Last.fm is asked again ${fmtUntil(n.until)}`;
-    const name = escapeHtml(n.data.source === 'deezer' ? 'Deezer' : n.data.source);
-    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${verb} ${fmtUntil(n.until)}`;
+    if (n.data.source === 'wikimedia') return `${what} · Wikimedia Commons is asked again ${fmtUntil(n.until)}`;
+    return `${what} · ${escapeHtml(n.data.source)} asked to slow down${noticeStrikes(n)} — resumes ${fmtUntil(n.until)}`;
   }
   function _bgPauseLines(enabled, working) {
     return notices.list().filter(n => n.domain === 'enrichment'
                                       && (n.key !== 'cooldown.lastfm' || (enabled && working)))
       .map(n => (n.key === 'cooldown.lastfm' ? _cooldownLine(n, 'Bios, tags and similar artists paused')
-        : n.key === 'cooldown.deezer' ? _cooldownLine(n, 'Artist photos paused', 'resume')
+        : n.key === 'cooldown.wikimedia' ? _cooldownLine(n, 'New artist photos paused')
           : _cooldownLine(n, `${escapeHtml(n.data.source)} paused`)))
       .map(line => `
         <div class="form-row stacked" data-bg-pause>
@@ -24430,6 +24605,31 @@
     show(startAt || null);
   }
 
+  /* Picture credits — #more/picture-credits: every artist photo from Wikimedia
+     Commons this node shows, with its title, author and licence. A tile shows
+     a photo with no words beside it; its credit is on the artist's page and
+     here. */
+  async function renderPictureCredits(root) {
+    const body = sectionFrame(root, 'Picture credits', { back: 'more/library' });
+    let said = null;
+    try {
+      const r = await fetch('/api/artists/picture-credits');
+      if (r.ok) said = await r.json();
+    } catch (_) {}
+    if (!said) {
+      paintBody(body, '<div class="placeholder">Could not load the credits.</div>');
+      return;
+    }
+    const lead = `<div class="helper-line">Photos of artists from Wikimedia Commons, shown under their authors' licences.</div>`;
+    paintBody(body, said.pictures.length
+      ? lead + settingsGroup({ rows: said.pictures.map(p => `
+          <div class="form-row stacked picture-credit">
+            <span class="form-label">${escapeHtml(p.artist)}</span>
+            <div class="row-stack-sub">${photoCreditHtml(p, { titled: true })}</div>
+          </div>`).join('') })
+      : `${lead}<div class="placeholder">None is shown yet.</div>`);
+  }
+
   async function renderLibrary(root) {
     const body = sectionFrame(root, 'Library');
     let lib = null;
@@ -24626,11 +24826,17 @@
         ${emptyState}
         ${instrumentsRow}
         ${actions}
+        ${settingsGroup({ rows: `
+          <div class="form-row is-clickable" data-action="picture-credits" role="button" tabindex="0">
+            <span class="form-label">Picture credits</span>
+            <span class="form-actions"><span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+          </div>` })}
     `);
     paintLibraryFolders(lib);
     paintNeedsModels();
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
+    onAction('[data-action="picture-credits"]', () => navigate('more/picture-credits'));
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
     onAction('[data-action="choose-on-disk"]', e => openMusicFolderSheet(() => render(), e.currentTarget.dataset.path));
     onAction('[data-action="add-disk"]', e => onceInFlight(e.currentTarget, async () => {

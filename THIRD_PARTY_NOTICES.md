@@ -287,10 +287,14 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   core data's.
 - **Cover Art Archive** — album art, fetched by the node and served to its
   clients from there.
-- **Deezer public API** — artist images, without authentication. The
-  browser loads an artist's image from Deezer's CDN itself; the node keeps
-  only its address (since 2026-12-21: Deezer's terms forbid a local copy).
-  The catalog lookup and its 30 s preview clips left the core that day.
+- **Wikidata and Wikimedia Commons** — artist photos (since 2026-12-22).
+  Which file is an artist's picture is Wikidata's (CC0); each picture is its
+  author's, under the licence its page on Commons names: the public domain,
+  CC0, CC BY or CC BY-SA, no other. A node fetches a picture when a page first
+  shows the artist and keeps it; the author, the licence and the crop are said
+  on the artist's page and in Library › Picture credits. No picture is in this
+  repository or in the list a release names (`backend/commons_list.json`).
+  Until then the photos came from the Deezer public API.
 - **LRCLIB** — plain and synced lyrics, asked for a track as it is played or
   opened (for the whole library only at the owner's switch), under LRCLIB's
   API terms: an identifying User-Agent, its pace and its `Retry-After`.
