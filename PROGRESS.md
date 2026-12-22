@@ -2500,6 +2500,43 @@ mechanism.
   once, so a page whose stream (re)connects asks once more for the photos it
   misses: a phone that slept, a node that restarted.
 
+### An empty list is no "nobody", and a photo waits for no one (2026-12-22, PHOTO-MB-1)
+
+The smoke of 0.3.17 on a fresh node (B-554): Hidden Orchestra and Nala Sinephro
+wore initials for good with no line in the log, and while MusicBrainz answered
+"busy" every artist shown after them wore initials for an hour.
+DATABASE_ARCHITECTURE § External services has the mechanism.
+
+- **Deezer's search answers an empty list for artists it has.** HTTP 200, no
+  error, `data: []`, `total: 0` — the shape of a true "nobody", and the pick
+  read it as one, silently and for good. Proven on Emahoy Tsegué-Maryam
+  Guèbrou, silent on the same page: her search answers two artists, neither
+  her namesake, and with those the pick says so in the log; only an empty
+  list ends it with no line. For Hidden Orchestra and Nala
+  Sinephro it is by elimination: the seed replayed gives all 15 artists the
+  same premises, the recorded answers give both their photos, an empty list
+  gives the smoke's log line for line, and a second fresh node of the same
+  release and seed found Hidden Orchestra's photo the same day. The empty
+  answer itself was not seen.
+- **Asked twice, apart, then believed.** Behind what else is asked for, or at
+  a showing a minute on: right behind the first, a second search would meet
+  the same hiccup. A settled none lives a week: the wrong ones an earlier
+  release settled cannot be told from the true ones (nothing recorded why),
+  so each is made again when shown, with no step at a start — a week, not a
+  day, because what is left are artists Deezer truly lacks.
+- **The link is a correction, not a premise.** A pick is made by the name and
+  compared when the link comes; ids alone are compared, and Deezer is asked
+  only where they differ. Nothing shown waits for the answer, so a tile's
+  question stays behind the canon's in the one queue. A row of namesakes does not wait either: its albums choose, or it
+  wears initials, as B-507 has it.
+- **Whichever is written last compares.** The answer's word and the pick's end
+  both compare after their commit, so an answer that comes while its artist is
+  picked needs no note in memory.
+- **A Latin name finds, evidence chooses.** ሙላቱ አስታጥቄ is Deezer's Mulatu
+  Astatke. A transliteration is shared by more people than a name (山下達郎's
+  is read as Chinese), so the namesake it finds is worn only for an album of
+  his in that catalogue.
+
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 
 Deezer's API terms (III.3) let its recordings, excerpts too, be heard only

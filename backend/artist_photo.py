@@ -14,21 +14,38 @@ Which picture an artist row wears is decided in three steps:
 2. **Which provider artist that is** (`artist_photo_bindings`, naming its
    matcher): MusicBrainz's URL relationship to the MBID's Deezer artist page
    (`mb_link`, exact) — the dump's `mb_url` on a node that holds it, the web
-   service's answer (`mbws_artist_urls`, asked through the one queue) on a
-   node of slices — else the search's namesake whose catalogue holds his
-   albums (`catalogue_overlap`, deezer_photos' tiers: owned, then listened,
-   then the rest). A row with no MBID decided is bound by the overlap alone,
+   service's answer (`mbws_artist_urls`, asked through the one queue; no pick
+   waits for it) on a node of slices — else the search's namesake whose
+   catalogue holds his albums (`catalogue_overlap`, deezer_photos' tiers:
+   owned, then listened, then the rest). A row with no MBID decided is bound by the overlap alone,
    keyed to its row. Where no album matches, the name alone or the most
    followers choose the search's namesake — worn on a row of one MBID, never
    bound; on a row of several, decided or not, no one (B-507): the row shows
    initials rather than, likely, another namesake's face. A search that
    finds no namesake wears only what the albums he owns or heard choose,
-   and on a row of several MBIDs no one (B-543).
+   and on a row of several MBIDs no one (B-543); where it finds no one for a
+   name in another script, his Latin name is asked too (`_latin_name`: ሙላቱ
+   አስታጥቄ is Deezer's Mulatu Astatke), and only a namesake whose catalogue
+   holds an album of his is worn, bound by that overlap.
 3. **The picture** (`plan`, then `pick` — the database's reads, then
    Deezer's): that artist's, replacing the photo the row wore; where the
    provider has none, the photo stays — a photo is replaced, never removed —
    but for the silhouette, which is none, and another namesake's face: on a
-   row of namesakes only the picture of the artist the evidence names now.
+   row of namesakes only the picture of the artist the evidence names now,
+   and on any row none that MusicBrainz's link contradicts.
+
+No pick waits for MusicBrainz (B-554, 2026-12-22: it answered "busy" on a
+fresh node, and every artist shown wore initials for an hour). A pick made
+before the MBID's links are known goes on without them — by the name, or on a
+row of namesakes by the albums alone — and keeps that they were unknown
+(`linked_ids` NULL). Their arrival (`answered`) compares ids, asking Deezer
+nothing: a link to the page he wears is adopted as the binding, any other
+marks the pick, picked again at once for an artist a page showed.
+
+None is no last word: an empty list is asked for twice before it is believed
+(`Outcome.UNSURE`), and a pick settled on none is made again at a showing a
+week later (`NONE_KEPT`), which is also how one an empty list settled before
+2026-12-22 comes back. Each says its reason in the log.
 
 A photo is an address, never bytes (B-328, 2026-12-21: Deezer's terms forbid
 any local copy of its content, photographs among it): the pick keeps the
@@ -58,9 +75,11 @@ synced, sealed, carried, shared or seeded; the node's backup holds the
 pointers, never a picture.
 """
 
+import enum
 import logging
 import re
-from typing import Dict, List, NamedTuple, Optional, Union
+from datetime import timedelta
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import httpx
 from sqlalchemy import text
@@ -81,6 +100,11 @@ logger = logging.getLogger(__name__)
 SILHOUETTE_PHASH = -2191389992265815671
 SILHOUETTE_RADIUS = 8
 _BITS64 = (1 << 64) - 1
+
+# How long a pick settled on no photo stands: Deezer gains artists and
+# pictures, and its search answers nobody for artists it has (B-554). A week:
+# few calls for the artists it truly lacks.
+NONE_KEPT = timedelta(days=7)
 
 # The rows a decision is made for: an array of artist ids, or (recheck) every
 # settled pick
@@ -238,25 +262,83 @@ def photo_mbid(db: Session, artist_id: str) -> Optional[str]:
 
 # ── the links ────────────────────────────────────────────────────────────────
 
-class _Pending(Exception):
-    """The MBID's answer is asked of MusicBrainz: nothing is picked until it
-    is kept — no evidence fetch meanwhile (`Waits`)."""
-
-
-def _linked_ids(db: Session, mbid: str, priority: int) -> Optional[List[int]]:
-    """The Deezer artist ids MusicBrainz links the MBID to (_LINKED_IDS), or
-    None where this node cannot know them. Raises _Pending on a node of
-    slices whose answer for the MBID is not kept fresh: it is queued at
-    `priority`."""
+def _linked_ids(db: Session, mbid: str, priority: int) -> Tuple[Optional[List[int]], bool]:
+    """The Deezer artist ids MusicBrainz links the MBID to (_LINKED_IDS), None
+    where this node does not know them, and whether MusicBrainz is asked: on a
+    node of slices with no fresh answer the MBID is queued at `priority`, and
+    what is known now is returned — `answered` compares what comes."""
     import mb_answers
     from desktop.p2p import mb_asks
+    asked = False
     if db.execute(text(mb_asks.DUMP_HELD_SQL)).first() is None and mb_answers.required():
         answer = mb_answers.answer("artist", mbid)
         if answer is None or not answer.fresh:
             mb_answers.enqueue([("artist", mbid)], priority)
-            raise _Pending(mbid)
+            asked = True
     return db.execute(text("SELECT " + _LINKED_IDS.format(m="CAST(:mbid AS uuid)")),
-                      {"mbid": mbid, **_link_params(db)}).scalar()
+                      {"mbid": mbid, **_link_params(db)}).scalar(), asked
+
+
+# The settled picks for an MBID and the pages it is linked to as this node
+# knows them now ({one}: of one MBID alone)
+_LINKS = """links AS (
+    SELECT p.artist_id, """ + _LINKED_IDS.format(m="p.mbid") + """ AS ids
+      FROM artist_photo_picks p WHERE NOT p.moved AND p.mbid IS NOT NULL{one}
+)"""
+
+
+def _keep_agreeing(db: Session, mbid: Optional[str] = None) -> int:
+    """The settled picks (of one MBID, or all) made with no link known, or
+    none given, that the links known now agree with: the page worn is among
+    them — the pick is that link's, bound by it, as if it had been known — or
+    MusicBrainz links none. Deezer is asked nothing. A pick whose links still
+    differ after this is to be made again."""
+    return db.execute(text(f"""
+        WITH {_LINKS.format(one=" AND p.mbid = CAST(:mbid AS uuid)" if mbid else "")},
+        kept AS (
+            UPDATE artist_photo_picks p
+               SET linked_ids = l.ids,
+                   owned_albums = CASE WHEN p.provider_artist_id = ANY(l.ids) THEN NULL ELSE p.owned_albums END
+              FROM links l
+             WHERE l.artist_id = p.artist_id AND l.ids IS NOT NULL AND p.linked_ids IS DISTINCT FROM l.ids
+               AND cardinality(COALESCE(p.linked_ids, '{{}}')) = 0
+               AND (p.provider_artist_id = ANY(l.ids) OR cardinality(l.ids) = 0)
+            RETURNING p.mbid, p.provider_artist_id, p.provider_artist_id = ANY(l.ids) AS worn
+        ), bound AS (
+            INSERT INTO artist_photo_bindings (mbid, provider, provider_artist_id, matcher)
+            SELECT DISTINCT ON (mbid) mbid, 'deezer', provider_artist_id, 'mb_link' FROM kept WHERE worn
+            ON CONFLICT (mbid) DO UPDATE
+               SET provider = EXCLUDED.provider, provider_artist_id = EXCLUDED.provider_artist_id,
+                   matcher = EXCLUDED.matcher, bound_at = now()
+        )
+        SELECT count(*) FROM kept"""), {"mbid": mbid, **_link_params(db)}).scalar()
+
+
+def answered(mbid: str) -> List[str]:
+    """MusicBrainz's answer about the MBID may be kept now: its links against
+    those the settled picks for it read. A pick made with none known, whose
+    page is among them, stands, bound by the link (_keep_agreeing); any other
+    whose links are others now is marked, to be picked again. Returns the artists marked. Called as the answer leaves
+    MusicBrainz's queue and after a pick made while it was asked, so whichever
+    of the two is written last finds the other. Nothing while a dump load
+    holds MusicBrainz's tables: its end re-checks every pick."""
+    from canon import _dump_lock_held
+    from database import get_db_context
+    with _dump_lock_held() as got:
+        if not got:
+            return []
+        with get_db_context() as db:
+            _keep_agreeing(db, mbid)
+            marked = [r[0] for r in db.execute(text(f"""
+                WITH {_LINKS.format(one=" AND p.mbid = CAST(:mbid AS uuid)")}
+                UPDATE artist_photo_picks p SET moved = TRUE FROM links l
+                 WHERE l.artist_id = p.artist_id AND NOT p.moved
+                   AND l.ids IS NOT NULL AND p.linked_ids IS DISTINCT FROM l.ids
+                RETURNING p.artist_id::text"""), {"mbid": mbid, **_link_params(db)})]
+    if marked:
+        logger.info("artist photos: MusicBrainz links MBID %s to other Deezer pages than its pick read "
+                    "— to be picked again", mbid)
+    return marked
 
 
 # ── the evidence ─────────────────────────────────────────────────────────────
@@ -313,6 +395,38 @@ def _evidence(db: Session, artist_id: str, mbid: Optional[str]) -> List[List[str
     return tiers
 
 
+def _latin_name(db: Session, artist_id: str, name: str, mbid: Optional[str]) -> Optional[str]:
+    """The name in Latin letters of a row whose own is not in them
+    (deezer_photos.latin), for a second search where Deezer finds no one by the first: MusicBrainz's
+    English alias of the MBID, else its sort name turned round ("Yamashita,
+    Tatsuro") — the dump's, a slice's or the web service's answer —, else our
+    transliteration (`artists.name_latin`: it reads a Japanese name in kanji
+    as Chinese, so it comes last). Whom it finds is worn on evidence alone:
+    a transliteration is shared by more names than a name is."""
+    if deezer_photos.latin(name):
+        return None
+    names = db.execute(text(r"""
+        SELECT n FROM (
+            SELECT al.name AS n, 0 AS source, al.primary_for_locale IS NOT TRUE AS other, al.id AS ord
+              FROM mb_artist ma JOIN mb_artist_alias al ON al.artist = ma.id
+             WHERE ma.gid = CAST(:mbid AS uuid) AND al.locale LIKE 'en%'
+            UNION ALL
+            SELECT al.name, 0, TRUE, al.ord
+              FROM mbws_answers ans JOIN mbws_artist_aliases al ON al.artist = COALESCE(ans.target, ans.mbid)
+             WHERE ans.kind = 'artist' AND ans.mbid = CAST(:mbid AS uuid) AND al.locale LIKE 'en%'
+            UNION ALL
+            SELECT regexp_replace(s.sort_name, '^([^,]+), ([^,]+)$', '\2 \1'), 1, FALSE, 0
+              FROM (SELECT sort_name FROM mb_artist WHERE gid = CAST(:mbid AS uuid)
+                    UNION ALL
+                    SELECT ma.sort_name FROM mbws_answers ans
+                      JOIN mbws_artists ma ON ma.mbid = COALESCE(ans.target, ans.mbid)
+                     WHERE ans.kind = 'artist' AND ans.mbid = CAST(:mbid AS uuid)) s
+            UNION ALL
+            SELECT name_latin, 2, FALSE, 0 FROM artists WHERE id = :id
+        ) x WHERE n <> '' ORDER BY source, other, ord"""), {"id": artist_id, "mbid": mbid}).scalars()
+    return next((n for n in names if deezer_photos.latin(n)), None)
+
+
 # ── the picture ──────────────────────────────────────────────────────────────
 
 def _picture_bytes(url: str) -> bytes:
@@ -332,18 +446,24 @@ def _picture_bytes(url: str) -> bytes:
     return resp.content
 
 
-def _no_face(md5: str) -> bool:
-    """The picture at this address is no face: Deezer's silhouette, which it
-    serves under a picture's own address too (on the master's copy one
-    linked page of 53 read), or no picture at all. Its bytes are read for
-    this test alone and dropped: the node keeps no copy (B-328)."""
+def _no_face(md5: str) -> Optional[str]:
+    """Why the picture at this address is no face, or None for one: Deezer's
+    silhouette, which it serves under a picture's own address too (on the
+    master's copy one linked page of 53 read), or no picture at all. Its
+    bytes are read for this test alone and dropped: the node keeps no copy
+    (B-328)."""
     phash = perceptual_hash(_picture_bytes(deezer_photos.picture_url(md5)))
-    return phash is None or ((phash ^ SILHOUETTE_PHASH) & _BITS64).bit_count() <= SILHOUETTE_RADIUS
+    if phash is None:
+        return "is no image that decodes"
+    if ((phash ^ SILHOUETTE_PHASH) & _BITS64).bit_count() <= SILHOUETTE_RADIUS:
+        return "is the silhouette"
+    return None
 
 
-def needs_pick(picked: bool, moved: bool) -> bool:
-    """A showing has it picked: no pick yet, or a pick whose input moved."""
-    return not picked or moved
+def needs_pick(picked: bool, moved: bool, none_lapsed: bool) -> bool:
+    """A showing has it picked: no pick yet, a pick whose input moved, or one
+    settled on none longer than NONE_KEPT ago."""
+    return not picked or moved or none_lapsed
 
 
 def owes_address(picked: bool, moved: bool, provider_artist_id, picture) -> bool:
@@ -363,21 +483,22 @@ class Plan(NamedTuple):
     several: bool                   # the row holds several MBIDs: namesakes
     decision: Decision
     linked: Optional[List[int]]
+    asked: bool                     # MusicBrainz is asked for the links: `answered` compares them
     tiers: List[List[str]]
+    latin: Optional[str]            # his Latin name, where his own is in another script
 
 
-class Waits(NamedTuple):
-    """The pick waits for MusicBrainz's answer about this MBID, queued
-    (mb_answers): its item's end says it came."""
-    mbid: str
+class Outcome(enum.Enum):
+    SETTLED = "settled"     # the pick is stored
+    FAILED = "failed"       # a rate limit (which arms the cooldown) or a transient failure
+    UNSURE = "unsure"       # it rests on an empty list of Deezer's: asked once more, then believed
 
 
-def plan(db: Session, artist_id: str, priority: int) -> Union[Plan, Waits, None]:
-    """The pick's premises (the module docstring's first two steps' reads);
-    `Waits` where the MBID's answer is asked of MusicBrainz (at `priority`) —
-    the row then wears what it wears, and no evidence is fetched meanwhile;
-    or None where nothing is picked now: the row is gone, or a dump load
-    holds MusicBrainz's tables."""
+def plan(db: Session, artist_id: str, priority: int) -> Optional[Plan]:
+    """The pick's premises (the module docstring's first two steps' reads),
+    the MBID's links asked of MusicBrainz at `priority` where this node has
+    still to hear them; or None where nothing is picked now: the row is gone,
+    or a dump load holds MusicBrainz's tables."""
     from canon import _dump_lock_held
     with _dump_lock_held() as got:
         if not got:
@@ -390,23 +511,47 @@ def plan(db: Session, artist_id: str, priority: int) -> Union[Plan, Waits, None]
         if row is None:
             return None
         d = decide(db, [artist_id])[artist_id]
-        try:
-            linked = _linked_ids(db, d.mbid, priority) if d.mbid is not None else None
-        except _Pending:
-            logger.info("artist photo of %r waits for MusicBrainz's answer for %s", row[0], d.mbid)
-            return Waits(d.mbid)
-        return Plan(row[0], row[1], row[2], row[3], row[4], row[5], d, linked,
-                    _evidence(db, artist_id, d.mbid))
+        linked, asked = _linked_ids(db, d.mbid, priority) if d.mbid is not None else (None, False)
+        return Plan(*row, d, linked, asked, _evidence(db, artist_id, d.mbid),
+                    _latin_name(db, artist_id, row[0], d.mbid))
 
 
-def pick(db: Session, artist_id: str, p: Plan) -> bool:
+def _search(p: Plan) -> deezer_photos.Found:
+    """Whom Deezer's search chooses for the row. Where no album matches, the
+    name alone or his followers choose among namesakes: worn on a row of one
+    MBID, never bound (with no namesake found, only his owned or heard
+    albums: B-543). On a row of namesakes only evidence chooses (B-507: Era,
+    the Japanese band, would wear eRa's face) — with none to weigh nothing is
+    searched, and a lone namesake is weighed too. Where the name finds no one
+    his Latin name is searched, on a row of one MBID, and evidence alone
+    chooses there too."""
+    evidence = any(p.tiers)
+    if p.several and not evidence:
+        return deezer_photos.Found(None, why="a row of namesakes, and no album to tell them apart by")
+    found = deezer_photos.search_pick(p.name, p.tiers, weigh_lone=p.several)
+    if p.several and found.artist is not None and not found.by_albums:
+        return found._replace(artist=None, why="a row of namesakes, and no namesake's catalogue on Deezer "
+                                               "holds an album of his")
+    if found.artist is None and p.latin and evidence and not p.several:
+        latin = deezer_photos.search_pick(p.latin, p.tiers, weigh_lone=True)
+        if latin.by_albums:
+            return latin
+        return found._replace(why=f"{found.why}; as {p.latin!r}, "
+                                  f"{latin.why or 'no namesake whose catalogue holds an album of his'}",
+                              unsure=found.unsure or latin.unsure)
+    return found
+
+
+def pick(db: Session, artist_id: str, p: Plan, again: bool = False) -> Outcome:
     """Pick the row's photo by its plan (the third step), store the binding
-    and the pick. False where nothing was decided: a rate limit (which arms
-    the cooldown) or a transient failure — the row is left as it was and a
-    later showing picks. Deezer is asked here: by routers/covers' worker, at
-    its pace, for an artist a page showed."""
+    and the pick (SETTLED). FAILED leaves the row as it was, and a later
+    showing picks; so does UNSURE — no one chosen, or a namesake by his
+    followers, on an empty list — unless `again`: the second empty list is
+    believed. Deezer is asked here: by routers/covers' worker, at its
+    pace, for an artist a page showed."""
     d = p.decision
     matcher = None
+    why = None                      # no picture: the reason
     try:
         chosen = None
         if p.linked:
@@ -415,37 +560,39 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
                 matcher = "mb_link"
         searched = matcher is None
         if searched:
-            # Where no album matches, the name alone or his followers choose
-            # among namesakes: worn on a row of one MBID, never bound (with
-            # no namesake found, only his owned or heard albums: B-543). On a
-            # row of namesakes
-            # only evidence chooses (B-507: Era, the Japanese band, would wear
-            # eRa's face) — with none to weigh nothing is searched, and a lone
-            # namesake is weighed too
-            found = (deezer_photos.search_pick(p.name, p.tiers, weigh_lone=p.several)
-                     if any(p.tiers) or not p.several else None)
-            chosen, by_overlap = found if found else (None, False)
-            matcher = "catalogue_overlap" if by_overlap else None
-            if p.several and not by_overlap:
-                chosen = None
+            found = _search(p)
+            if found.unsure and not found.by_albums and not again:
+                api_cooldown.clear("deezer")
+                logger.info("artist photo of %r: Deezer answered with an empty list — asked once more "
+                            "before it is believed", p.name)
+                return Outcome.UNSURE
+            chosen, why = found.artist, found.why
+            matcher = "catalogue_overlap" if found.by_albums else None
         picture = deezer_photos.picture(chosen) if chosen else None
-        if picture is not None and picture != p.picture and _no_face(picture):
-            picture = None
+        if chosen and picture is None:
+            why = f"Deezer artist {chosen['id']} has no picture"
+        if picture is not None and picture != p.picture:
+            no_face = _no_face(picture)
+            if no_face:
+                picture, why = None, f"Deezer artist {chosen['id']}'s picture {no_face}"
         api_cooldown.clear("deezer")   # a clean response clears any prior cooldown
     except RateLimitError as e:
         logger.warning("artist photo rate-limited via Deezer for %r: %s", p.name, e)
         api_cooldown.arm("deezer", str(e))
-        return False
+        return Outcome.FAILED
     except TransientFetchError as e:
         logger.warning("artist photo transient via Deezer for %r: %s", p.name, e)
-        return False
+        return Outcome.FAILED
 
     # The photo worn is this MBID's on a row of one MBID: picked for it — no
-    # namesake's face to mistake it for. On a row of namesakes only the
+    # namesake's face to mistake it for, unless MusicBrainz links the MBID to
+    # other pages than the one it is of: the name chose it before the link
+    # was known (B-554). On a row of namesakes only the
     # picture of the artist the evidence names now is: a face a search chose
     # with no evidence, or one an earlier pick matched where the evidence
     # names another page now, gives way (B-507)
-    its_own = not p.several and p.prev_mbid == d.mbid
+    its_own = (not p.several and p.prev_mbid == d.mbid
+               and (matcher != "mb_link" or p.worn_id in p.linked))
     if picture is not None:
         wears, worn = picture, int(chosen["id"])
     elif p.picture is not None and its_own:
@@ -482,11 +629,12 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
                linked_ids = EXCLUDED.linked_ids, moved = FALSE, picked_at = now()"""),
         {"id": artist_id, "mbid": d.mbid, "worn": worn, "pic": wears, "om": d.owned_mbids,
          "oa": d.owned_albums if searched else None, "li": p.linked})
-    if wears != p.picture:
-        logger.info("artist photo of %r: %s%s", p.name,
-                    f"Deezer artist {worn} by {matcher or 'name'}" if worn is not None else "none",
-                    f" for MBID {d.mbid}" if d.mbid else "")
-    return True
+    of = f" for MBID {d.mbid}" if d.mbid else ""
+    if wears is None:
+        logger.info("artist photo of %r%s: none — %s", p.name, of, why)
+    elif wears != p.picture:
+        logger.info("artist photo of %r: Deezer artist %s by %s%s", p.name, worn, matcher or "name", of)
+    return Outcome.SETTLED
 
 
 def readdress(db: Session, artist_id: str, provider_artist_id: int) -> bool:
@@ -533,7 +681,8 @@ def recheck() -> int:
     """Mark every settled pick whose input moved: the MBID decided now is
     another, the row's MBIDs his owned tracks credit are others, the Deezer
     pages MusicBrainz links its MBID to are others than it read (where this
-    node knows them now), or — a pick the search made — his owned albums are
+    node knows them now, and but for a first link to the page worn, which
+    _keep_agreeing adopts), or — a pick the search made — his owned albums are
     others, or on a row of namesakes it wears a face no binding names
     (B-507). One statement over the settled picks; a marked pick is
     picked again at its next showing. Called at the library's word (a scan's
@@ -548,20 +697,17 @@ def recheck() -> int:
             if not got:
                 return 0
             with get_db_context() as db:
+                _keep_agreeing(db)
                 marked = db.execute(text(_DECISION.format(rows=_FOR_SETTLED) + f""",
-                    links AS (
-                        SELECT p.artist_id, {_LINKED_IDS.format(m="p.mbid")} AS ids
-                          FROM artist_photo_picks p WHERE NOT p.moved AND p.mbid IS NOT NULL
-                    )
+                    {_LINKS.format(one="")}
                     UPDATE artist_photo_picks p SET moved = TRUE
                       FROM decided d LEFT JOIN links l ON l.artist_id = d.artist_id
                      WHERE p.artist_id = d.artist_id AND NOT p.moved
                        AND (p.mbid IS DISTINCT FROM d.mbid
                             OR p.owned_mbids IS DISTINCT FROM d.owned_mbids
                             OR (p.owned_albums IS NOT NULL AND p.owned_albums IS DISTINCT FROM d.owned_albums)
-                            -- links unknown when picked count once some are known
-                            OR (l.ids IS NOT NULL AND (p.linked_ids IS NULL AND cardinality(l.ids) > 0
-                                                       OR p.linked_ids <> l.ids))
+                            -- what _keep_agreeing left: another page is linked
+                            OR (l.ids IS NOT NULL AND p.linked_ids IS DISTINCT FROM l.ids)
                             -- on a row of namesakes, a face no binding names: a
                             -- search's with no evidence, or one kept where the
                             -- evidence named another page (picked before B-507,

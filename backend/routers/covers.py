@@ -39,7 +39,7 @@ import time
 import uuid
 from collections import OrderedDict
 from itertools import count
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import anyio
 from fastapi import APIRouter, HTTPException, Path as FPath, Query
@@ -371,7 +371,10 @@ async def get_cover_by_media(media_file_id: int):
 # photo's showing reads
 _PHOTO_SQL = text("""
     SELECT encode(p.picture, 'hex') AS picture, p.provider_artist_id,
-           p.artist_id IS NOT NULL AS picked, COALESCE(p.moved, FALSE) AS moved
+           p.artist_id IS NOT NULL AS picked, COALESCE(p.moved, FALSE) AS moved,
+           COALESCE(p.picture IS NULL AND p.provider_artist_id IS NULL
+                    AND p.picked_at < now() - :none_kept, FALSE) AS none_lapsed,
+           CASE WHEN p.linked_ids IS NULL THEN p.mbid::text END AS unlinked
       FROM artists a
       LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
      WHERE a.id = :id""")
@@ -380,10 +383,11 @@ _PHOTO_SQL = text("""
 # shown again costs the phone no request to the node, and a photo picked
 # again shows within a day; a minute where its pick is due (marked) — the
 # word of the new one names its picture, so the page asks for it past this
-# answer. A pick that found none is asked again within five minutes, one the
-# source's cooldown holds within one. A photo that is on its way is kept by
-# no browser: it comes in seconds, and a page shown again asks again, which is
-# how the queue hears what is on screen now.
+# answer. A settled none is kept five minutes; one still to be picked and not
+# asked for now — the source's cooldown holds it, or Deezer answered him with
+# an empty list a moment ago (_EMPTY_APART) — a minute. A photo that is on its
+# way is kept by no browser: it comes in seconds, and a page shown again asks
+# again, which is how the queue hears what is on screen now.
 _PHOTO_REDIRECT = "private, max-age=86400"
 _PHOTO_REDIRECT_DUE = "private, max-age=60"
 _PHOTO_COMING = "no-store"
@@ -393,7 +397,7 @@ _NO_PHOTO = "public, max-age=300"
 
 def _photo_state(artist_id: str):
     with get_db_context() as db:
-        return db.execute(_PHOTO_SQL, {"id": artist_id}).first()
+        return db.execute(_PHOTO_SQL, {"id": artist_id, "none_kept": artist_photo.NONE_KEPT}).first()
 
 
 def _owes(row) -> bool:
@@ -401,7 +405,7 @@ def _owes(row) -> bool:
 
 
 def _due(row) -> bool:
-    return artist_photo.needs_pick(row.picked, row.moved) or _owes(row)
+    return artist_photo.needs_pick(row.picked, row.moved, row.none_lapsed) or _owes(row)
 
 
 def _serve_photo(row, coming: bool = False) -> Response:
@@ -429,28 +433,41 @@ def _serve_photo(row, coming: bool = False) -> Response:
 _PHOTO_ASKS_MAX = 200      # a page's tiles and the ones before it; ~5 minutes of picks
 
 
+# An empty list of Deezer's is asked for once more before it is believed
+# (artist_photo.Outcome.UNSURE): behind all else that is asked for, or, where
+# that is nothing, this long after the first at the soonest: right behind it
+# the second would meet the same hiccup. As long as a browser keeps the "not
+# yet" that answers a showing meanwhile (_NO_PHOTO_YET).
+_EMPTY_APART = 60.0
+
+
 class _Ask(NamedTuple):
-    page: bool      # the artist page's own photo, the person's act
-    round: int      # how many picks had ended when it was asked
-    turn: int       # its place among all asks
+    page: bool              # the artist page's own photo, the person's act
+    round: int              # how many picks had ended when it was asked
+    turn: int               # its place among all asks
+    again: bool = False     # Deezer answered him with an empty list just now
 
     @property
     def order(self) -> tuple:
+        if self.again:
+            return 2, -self.round, self.turn
         return (0, -self.turn, 0) if self.page else (1, -self.round, self.turn)
 
 
 class _PhotoAsks:
     """What is asked, each artist once: the artist page's own photo first,
     then what was shown last. Tiles shown together — asked between two picks'
-    ends — go in the order their page asked for them, top first. Past
+    ends — go in the order their page asked for them, top first; one Deezer
+    answered with an empty list goes behind them all. Past
     _PHOTO_ASKS_MAX the tile asked longest ago falls out: its next showing
     asks again."""
 
     def __init__(self) -> None:
         self._asked: Dict[str, _Ask] = {}
-        # an artist whose pick waits for MusicBrainz's answer about an MBID
-        # (artist_photo.Waits) -> that MBID, and the ask, which keeps its place
-        self._waiting: Dict[str, Tuple[str, _Ask]] = {}
+        # an artist shown whose pick was made without his MBID's links
+        # (artist_photo.answered) -> that MBID, and the ask, which keeps its place
+        self._linking: Dict[str, Tuple[str, _Ask]] = {}
+        self._empties: Dict[str, float] = {}    # artist -> when Deezer answered an empty list
         self._round = 0
         self._turns = count()
 
@@ -458,19 +475,47 @@ class _PhotoAsks:
         return len(self._asked)
 
     def ask(self, artist_id: str, page: bool) -> None:
-        waited = self._waiting.pop(artist_id, None)
-        old = self._asked.get(artist_id) or (waited and waited[1])
+        linking = self._linking.pop(artist_id, None)
+        old = self._asked.get(artist_id) or (linking and linking[1])
         turn = next(self._turns)
         if old is not None:
             page = page or old.page
             if old.round == self._round:
                 turn = old.turn     # one page asking twice (its stream connected): its order stands
-        self._put(artist_id, _Ask(page, self._round, turn))
+        self._put(artist_id, _Ask(page, self._round, turn, self._lately(artist_id)))
 
     def ask_back(self, artist_id: str, ask: _Ask) -> None:
         """Asked for again in his old place — or in the one he was shown in
         since."""
         self._put(artist_id, self._asked.get(artist_id, ask))
+
+    def empty(self, artist_id: str, ask: _Ask) -> None:
+        """Deezer answered him with an empty list, the first time: asked once
+        more behind what else is asked for. Where that is nothing he is left
+        to his next showing (`lately_empty`)."""
+        ask = self._asked.pop(artist_id, ask)
+        self._empties[artist_id] = time.monotonic()
+        if len(self._empties) > _PHOTO_ASKS_MAX:
+            del self._empties[min(self._empties, key=self._empties.get)]
+        if self._asked:
+            self._put(artist_id, ask._replace(again=True))
+
+    def _lately(self, artist_id: str) -> bool:
+        at = self._empties.get(artist_id)
+        return at is not None and time.monotonic() - at < _EMPTY_APART
+
+    def lately_empty(self, artist_id: str) -> bool:
+        """He was answered with an empty list less than _EMPTY_APART ago and
+        is not asked for."""
+        return artist_id not in self._asked and self._lately(artist_id)
+
+    def had_empty(self, artist_id: str) -> bool:
+        """He was answered with an empty list once: a second is believed."""
+        return artist_id in self._empties
+
+    def settled(self, artist_id: str) -> None:
+        self._empties.pop(artist_id, None)
+        self._linking.pop(artist_id, None)
 
     def _put(self, artist_id: str, ask: _Ask) -> None:
         self._asked[artist_id] = ask
@@ -484,20 +529,24 @@ class _PhotoAsks:
     def pick_ended(self) -> None:
         self._round += 1
 
-    def wait(self, artist_id: str, ask: _Ask, mbid: str) -> None:
-        if artist_id in self._asked:
-            return                          # shown again meanwhile: planned anew
-        self._waiting[artist_id] = (mbid, ask)
-        if len(self._waiting) > _PHOTO_ASKS_MAX:
-            del self._waiting[min(self._waiting, key=lambda i: self._waiting[i][1].turn)]
+    def linking(self, artist_id: str, mbid: str, ask: Optional[_Ask] = None, page: bool = False) -> None:
+        """A page showed him, his pick made without the MBID's links: they
+        may name another page. `ask`: the one he was picked for."""
+        ask = ask or _Ask(page, self._round, next(self._turns))
+        self._linking[artist_id] = (mbid, ask._replace(again=False))
+        if len(self._linking) > _PHOTO_ASKS_MAX:
+            del self._linking[min(self._linking, key=lambda i: self._linking[i][1].turn)]
 
-    def answered(self, mbid: str) -> bool:
-        """MusicBrainz answered for `mbid`: who waited for it is asked for
-        again. Whether anyone did."""
-        back = [i for i, (m, _) in self._waiting.items() if m == mbid]
+    def answered(self, mbid: str, marked: List[str]) -> bool:
+        """MusicBrainz answered for `mbid`: of the artists shown without its
+        links, those whose pick they `marked` are asked for again. Whether
+        any was."""
+        back = [i for i, (m, _) in self._linking.items() if m == mbid]
         for artist_id in back:
-            self.ask_back(artist_id, self._waiting.pop(artist_id)[1])
-        return bool(back)
+            ask = self._linking.pop(artist_id)[1]
+            if artist_id in marked:
+                self.ask_back(artist_id, ask)
+        return any(i in marked for i in back)
 
     def clear(self) -> None:
         self._asked.clear()
@@ -505,10 +554,8 @@ class _PhotoAsks:
 
 _photo_asks = _PhotoAsks()
 _photo_worker: Optional[asyncio.Task] = None
-# The loop it runs on; None until its first run and once the node stops
+# The loop it runs on; None until a photo is shown and once the node stops
 _photo_loop: Optional[asyncio.AbstractEventLoop] = None
-# The MBIDs answered while a pick's plan is read (_plan_photo), else None
-_photo_answers: Optional[set] = None
 
 
 def _work_photos() -> None:
@@ -520,19 +567,23 @@ def _work_photos() -> None:
         _photo_worker = _photo_loop.create_task(_fill_photos())
 
 
-def _photo_answered(mbid: str) -> None:
-    if _photo_answers is not None:
-        _photo_answers.add(mbid)
-    if _photo_asks.answered(mbid):
+def _photo_answered(mbid: str, marked: List[str]) -> None:
+    if _photo_asks.answered(mbid, marked):
         _work_photos()
 
 
 def _on_mb_item_end(kind: str, mbid: str) -> None:
-    """MusicBrainz's queue is done with an item (its consumer's thread)."""
+    """MusicBrainz's queue is done with an item (its consumer's thread): the
+    picks made without the MBID's links are compared with them, and those
+    they contradict made again — at once for an artist a page showed since
+    the start, at the next showing for any other."""
+    if kind != "artist":
+        return
+    marked = artist_photo.answered(mbid)
     loop = _photo_loop          # read once: the node's stop unsets it on another thread
-    if kind == "artist" and loop is not None:
+    if loop is not None:
         try:
-            loop.call_soon_threadsafe(_photo_answered, mbid)
+            loop.call_soon_threadsafe(_photo_answered, mbid, marked)
         except RuntimeError:
             pass        # the loop is closed: the node is stopping
 
@@ -545,9 +596,9 @@ def _plan_sync(artist_id: str, priority: int):
         return artist_photo.plan(db, artist_id, priority)
 
 
-def _pick_sync(artist_id: str, plan) -> None:
+def _pick_sync(artist_id: str, plan, again: bool) -> artist_photo.Outcome:
     with get_db_context() as db:
-        artist_photo.pick(db, artist_id, plan)
+        return artist_photo.pick(db, artist_id, plan, again)
 
 
 def _readdress_sync(artist_id: str, provider_artist_id: int) -> None:
@@ -555,59 +606,65 @@ def _readdress_sync(artist_id: str, provider_artist_id: int) -> None:
         artist_photo.readdress(db, artist_id, provider_artist_id)
 
 
-async def _plan_photo(artist_id: str, ask: _Ask) -> Optional[artist_photo.Plan]:
-    """The pick's reads of the database, or None where nothing is picked now:
-    a dump load holds MusicBrainz's tables (the next showing asks again), or
-    the pick waits for MusicBrainz's answer, whose arrival asks for it again."""
-    global _photo_answers
-    priority = mb_answers.PRIORITY_PERSON if ask.page else mb_answers.PRIORITY_DISCOVERY
-    answers = _photo_answers = set()
-    try:
-        plan = await run_in_threadpool(_plan_sync, artist_id, priority)
-    finally:
-        _photo_answers = None
-    if not isinstance(plan, artist_photo.Waits):
-        return plan
-    # The answer's word comes through this loop: one that arrived while the
-    # plan was read is noted already, a later one finds the artist waiting
-    if plan.mbid in answers:
-        _photo_asks.ask_back(artist_id, ask)
-    else:
-        _photo_asks.wait(artist_id, ask, plan.mbid)
-    return None
+async def _ask_links_first(row) -> None:
+    """The person opened an artist who wears no photo, his pick made without
+    MusicBrainz's links: they may still bring him one, so they are asked for
+    before the background's questions. A node that asks nothing queues
+    nothing."""
+    if row.picture is None and row.unlinked:
+        await run_in_threadpool(mb_answers.enqueue, [("artist", row.unlinked)], mb_answers.PRIORITY_PERSON)
 
 
 async def _pick_photo(artist_id: str, ask: _Ask) -> None:
     """One artist's turn: his photo picked, or a kept pick's owed address
     asked, where that is still due; what he wears now is said to the pages
     where it is another than before: a photo that came, or none where the one
-    he wore was a namesake's (artist_photo.pick, B-507). A miss is no news."""
+    he wore was a namesake's (artist_photo.pick, B-507). A miss is no news.
+    Nothing is picked while a dump load holds MusicBrainz's tables: the next
+    showing asks again."""
     global _photo_last_call
     row = await run_in_threadpool(_photo_state, artist_id)
-    if row is None or not _due(row):
+    if row is None:
+        return
+    if not _due(row):
+        if ask.page:                # opened while he was picked for his tile
+            await _ask_links_first(row)
         return
     owes = _owes(row)
-    plan = None
+    plan = outcome = None
     if not owes:
-        plan = await _plan_photo(artist_id, ask)
+        priority = mb_answers.PRIORITY_PERSON if ask.page else mb_answers.PRIORITY_DISCOVERY
+        plan = await run_in_threadpool(_plan_sync, artist_id, priority)
         if plan is None:
             return
     try:
         if owes:
             await run_in_threadpool(_readdress_sync, artist_id, row.provider_artist_id)
         else:
-            await run_in_threadpool(_pick_sync, artist_id, plan)
+            outcome = await run_in_threadpool(_pick_sync, artist_id, plan, _photo_asks.had_empty(artist_id))
     finally:
         _photo_last_call = time.monotonic()
         _photo_asks.pick_ended()
+    if outcome is artist_photo.Outcome.UNSURE:
+        _photo_asks.empty(artist_id, ask)
+        return
+    if outcome is artist_photo.Outcome.SETTLED:
+        _photo_asks.settled(artist_id)
+        if plan.asked:
+            # Noted first, compared second: an answer that came while he was
+            # picked found no pick to compare, and marks this one here
+            _photo_asks.linking(artist_id, plan.decision.mbid, ask)
+            await run_in_threadpool(artist_photo.answered, plan.decision.mbid)
     now = await run_in_threadpool(_photo_state, artist_id)
     if now is None:
         return
     if now.picture != row.picture:
         from routers.settings import tell_photos
         tell_photos({artist_id: now.picture})
-    elif owes and artist_photo.needs_pick(now.picked, now.moved):
-        _photo_asks.ask_back(artist_id, ask)    # Deezer has him or his picture no more: picked whole
+    if now.moved and (owes or outcome is artist_photo.Outcome.SETTLED):
+        # Deezer has him or his picture no more, or MusicBrainz's link names
+        # another page than the pick just made: picked whole
+        _photo_asks.ask_back(artist_id, ask._replace(again=False))
 
 
 async def _fill_photos() -> None:
@@ -652,12 +709,16 @@ async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length
     of the one worker (_fill_photos), which picks lazily, only for the
     artists a page showed; the photo that comes is said to every page
     (`photos`, routers/settings.py), whose <img> of the artist asks again.
-    While the source cools down nothing is asked for: the next showing asks.
+    While the source cools down nothing is asked for: the next showing asks;
+    nor within a minute of an empty list Deezer answered for him
+    (_EMPTY_APART).
     `shown=page`: the artist page's own photo, the person's act — picked
-    first, and a MusicBrainz answer it waits for is asked first in the
-    queue; a tile's in a grid or list asks at the background's priority.
+    first, and where he wears none and MusicBrainz's link may still bring him
+    one it is asked first in its queue; a tile's in a grid or list asks at
+    the background's priority: no photo waits for the answer.
     A page that heard the word asks with `picture=`, the picture it names:
     a name for the browser's cache alone, read by nobody here."""
+    global _photo_loop
     try:
         artist_id = str(uuid.UUID(artist_id))
     except ValueError:
@@ -665,7 +726,14 @@ async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length
     row = _photo_state(artist_id)
     if not row:
         raise HTTPException(status_code=404, detail="artist not found")
-    if not _due(row) or cooling_down('deezer'):
+    if not _due(row):
+        if row.unlinked:
+            _photo_loop = asyncio.get_running_loop()
+            _photo_asks.linking(artist_id, row.unlinked, page=shown == "page")
+            if shown == "page":
+                await _ask_links_first(row)
+        return _serve_photo(row)
+    if cooling_down('deezer') or _photo_asks.lately_empty(artist_id):
         return _serve_photo(row)
     _photo_asks.ask(artist_id, shown == "page")
     _work_photos()

@@ -43,20 +43,25 @@ def md5(artist_id: str) -> str:
 
 class Node:
     """The picks' rows, and Deezer behind them: `faces` whom it has a picture
-    of, `picked` each pick made, in order."""
+    of, `picked` each pick made, in order; `asked` the MBID MusicBrainz is
+    asked for as an artist is picked, `linked` the artists whose pick its
+    answer contradicts, `empties` how many empty lists Deezer has for one."""
 
     def __init__(self) -> None:
         self.rows: dict = {}
         self.faces: set = set()
         self.picked: list = []
         self.words: list = []
-        self.waits: dict = {}       # artist -> the MBID his plan waits for
+        self.asked: dict = {}
+        self.linked: dict = {}      # MBID -> the artists artist_photo.answered marks
+        self.empties: dict = {}
         self.on_pick = lambda artist_id: None
 
     def add(self, *artist_ids, face=True, **row) -> None:
         for i in artist_ids:
             self.rows[i] = SimpleNamespace(**{"picture": None, "provider_artist_id": None,
-                                              "picked": False, "moved": False, **row})
+                                              "picked": False, "moved": False,
+                                              "none_lapsed": False, "unlinked": None, **row})
             if face:
                 self.faces.add(i)
 
@@ -65,16 +70,26 @@ class Node:
         return row and SimpleNamespace(**vars(row))
 
     def plan(self, artist_id, priority):
-        mbid = self.waits.get(artist_id)
-        return artist_photo.Waits(mbid) if mbid else (artist_id, priority)
+        return SimpleNamespace(asked=artist_id in self.asked,
+                               decision=SimpleNamespace(mbid=self.asked.get(artist_id)))
 
-    def pick(self, artist_id, plan):
+    def pick(self, artist_id, plan, again):
         self.picked.append(artist_id)
         self.on_pick(artist_id)
+        if self.empties.get(artist_id, 0) and not again:
+            self.empties[artist_id] -= 1
+            return artist_photo.Outcome.UNSURE
         row = self.rows[artist_id]
-        row.picked, row.moved = True, False
+        row.picked, row.moved, row.none_lapsed = True, False, False
         if artist_id in self.faces:
             row.picture, row.provider_artist_id = md5(artist_id), 1
+        return artist_photo.Outcome.SETTLED
+
+    def answered(self, mbid):
+        marked = self.linked.pop(mbid, [])
+        for artist_id in marked:
+            self.rows[artist_id].moved = True
+        return marked
 
     def readdress(self, artist_id, provider_artist_id):
         self.picked.append(f"address of {artist_id}")
@@ -92,6 +107,7 @@ def node(monkeypatch):
     monkeypatch.setattr(covers_route, "_plan_sync", node.plan)
     monkeypatch.setattr(covers_route, "_pick_sync", node.pick)
     monkeypatch.setattr(covers_route, "_readdress_sync", node.readdress)
+    monkeypatch.setattr(artist_photo, "answered", node.answered)
     monkeypatch.setattr(covers_route, "_PHOTO_MIN_INTERVAL", 0.0)
     monkeypatch.setattr(covers_route, "_photo_asks", covers_route._PhotoAsks())
     monkeypatch.setattr(covers_route, "_photo_worker", None)
@@ -293,9 +309,10 @@ def test_a_face_the_pick_withdraws_is_said_too(node, monkeypatch):
     artist, = ids(1)
     node.add(artist, face=False, picked=True, moved=True, picture=md5(artist), provider_artist_id=1)
 
-    def pick(artist_id, plan):
-        node.pick(artist_id, plan)
+    def pick(artist_id, plan, again):
+        outcome = node.pick(artist_id, plan, again)
         node.rows[artist_id].picture = node.rows[artist_id].provider_artist_id = None
+        return outcome
     monkeypatch.setattr(covers_route, "_pick_sync", pick)
 
     async def run():
@@ -399,10 +416,8 @@ def test_the_picks_keep_the_pace(node, monkeypatch):
 
 def test_a_stop_begins_no_pick_and_waits_for_the_one_in_flight(node):
     page = ids(3)
-    waits = ids(4)[3]
     mbid = str(uuid.UUID(int=77))
-    node.add(*page, waits)
-    node.waits[waits] = mbid
+    node.add(*page)
     picking, go = threading.Event(), threading.Event()
 
     def held(_artist_id):
@@ -411,10 +426,11 @@ def test_a_stop_begins_no_pick_and_waits_for_the_one_in_flight(node):
     node.on_pick = held
 
     async def run():
-        await ask(waits, shown="page")
         for i in page:
             await ask(i)
         await asyncio.to_thread(picking.wait, 10)
+        covers_route._photo_asks.linking(page[2], mbid)
+        node.linked[mbid] = [page[2]]
         stop = asyncio.create_task(covers_route.stop_photos())
         await asyncio.sleep(0)
         assert not stop.done()
@@ -455,49 +471,149 @@ def test_an_address_owed_is_asked_alone_and_a_picture_gone_has_him_picked_whole(
     assert node.words == [{kept: md5(kept)}, {gone: md5(gone)}]
 
 
-def test_a_pick_that_waits_for_musicbrainz_goes_on_at_its_answer(node):
-    """On a node of slices the MBID's answer is asked first: the others go on
-    meanwhile, and the answer's word has him picked, with no other showing."""
-    waits, other = ids(2)
-    mbid = str(uuid.UUID(int=77))
-    node.add(waits, other)
-    node.waits[waits] = mbid
+def test_no_pick_waits_for_musicbrainz_and_its_answer_has_a_contradicted_one_made_again(node):
+    """Both are picked at their showing. The answer about the one's MBID
+    marks his pick, and he is picked again with no other showing; the
+    other's agrees, and nothing is asked. An item of another kind, or of an
+    MBID nobody is picked for, does nothing."""
+    contradicted, agrees = ids(2)
+    m, n = str(uuid.UUID(int=77)), str(uuid.UUID(int=78))
+    node.add(contradicted, agrees)
+    node.asked = {contradicted: m, agrees: n}
 
     async def run():
-        await ask(waits)
-        await ask(other)
+        await ask(contradicted)
+        await ask(agrees)
         await worked()
-        assert node.picked == [other]
-        node.waits.clear()
-        await asyncio.to_thread(covers_route._on_mb_item_end, "release", mbid)
-        await asyncio.to_thread(covers_route._on_mb_item_end, "artist", str(uuid.UUID(int=78)))
+        assert node.picked == [contradicted, agrees]
+        node.linked[m] = [contradicted]
+        node.asked.clear()                  # what is kept is asked no more
+        for kind, mbid in (("release", m), ("artist", str(uuid.UUID(int=79))), ("artist", n)):
+            await asyncio.to_thread(covers_route._on_mb_item_end, kind, mbid)
+        await asyncio.sleep(0)
         await worked()
-        assert node.picked == [other]
-        await asyncio.to_thread(covers_route._on_mb_item_end, "artist", mbid)
+        assert node.picked == [contradicted, agrees]
+        await asyncio.to_thread(covers_route._on_mb_item_end, "artist", m)
+        await asyncio.sleep(0)
         await worked()
     asyncio.run(run())
-    assert node.picked == [other, waits] and node.words[-1] == {waits: md5(waits)}
+    assert node.picked == [contradicted, agrees, contradicted]
+    assert not covers_route._photo_asks._linking
 
 
-def test_an_answer_that_comes_while_the_plan_is_read_is_not_missed(node, monkeypatch):
+def test_an_answer_that_comes_while_he_is_picked_is_not_missed(node):
+    """Its word finds no pick to mark; the pick's own end compares again."""
     artist, = ids(1)
     mbid = str(uuid.UUID(int=77))
     node.add(artist)
-    node.waits[artist] = mbid
+    node.asked[artist] = mbid
 
-    def plan(artist_id, priority):
-        out = node.plan(artist_id, priority)
-        if node.waits:                      # the consumer answers before the plan returns
-            node.waits.clear()
-            covers_route._on_mb_item_end("artist", mbid)
-        return out
-    monkeypatch.setattr(covers_route, "_plan_sync", plan)
+    def answered_now(_artist_id):
+        node.on_pick = lambda _i: None
+        covers_route._on_mb_item_end("artist", mbid)    # marks nothing: no pick is stored yet
+        node.linked[mbid] = [artist]
+    node.on_pick = answered_now
 
     async def run():
         await ask(artist)
         await worked()
     asyncio.run(run())
-    assert node.picked == [artist] and node.words == [{artist: md5(artist)}]
+    assert node.picked == [artist, artist] and not node.rows[artist].moved
+
+
+def test_a_marked_pick_that_fails_is_left_to_the_next_showing(node, monkeypatch):
+    """Deezer refuses or stalls: the row stays marked, and the worker does not
+    ask for it again and again."""
+    artist, = ids(1)
+    node.add(artist, picked=True, moved=True, picture="0" * 32, provider_artist_id=7)
+
+    def fails(artist_id, plan, again):
+        node.picked.append(artist_id)
+        return artist_photo.Outcome.FAILED
+    monkeypatch.setattr(covers_route, "_pick_sync", fails)
+
+    async def run():
+        await ask(artist)
+        await asyncio.wait_for(worked(), 10)
+    asyncio.run(run())
+    assert node.picked == [artist]
+
+
+# ── an empty list ────────────────────────────────────────────────────────────
+
+def test_one_answered_with_an_empty_list_is_asked_once_more_behind_the_rest(node):
+    """Whoever opened his page: right behind the first, the second would meet
+    the same hiccup. The second is believed."""
+    page = ids(4)
+    node.add(*page)
+    node.add(page[1], face=False)
+    node.faces.discard(page[1])
+    node.empties = {page[0]: 1, page[1]: 5}
+
+    async def run():
+        await ask(page[0], shown="page")
+        for i in page[1:]:
+            await ask(i)
+        await worked()
+        return [await ask(i) for i in page]
+    after = asyncio.run(run())
+    assert node.picked == [*page, page[0], page[1]]
+    assert [r.headers["cache-control"] for r in after] == [DAY, "public, max-age=300", DAY, DAY]
+    assert not covers_route._photo_asks._empties
+
+
+def test_an_empty_list_of_long_ago_puts_an_opened_page_behind_nothing(monkeypatch):
+    """Within the minute he keeps his place behind the rest, shown again or
+    opened; after it his page goes first, as any does — and a second empty
+    list is believed still."""
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(covers_route, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    asks = covers_route._PhotoAsks()
+    hero, a, b = ids(3)
+    asks.ask(hero, False)
+    asks.ask(a, False)
+    asks.empty(*asks.take())
+    asks.ask(hero, True)
+    asks.ask(b, False)
+    assert [asks.take()[0] for _ in range(3)] == [a, b, hero]
+    clock.now += covers_route._EMPTY_APART
+    asks.ask(a, False)
+    asks.ask(hero, True)
+    assert [asks.take()[0] for _ in range(2)] == [hero, a] and asks.had_empty(hero)
+
+
+def test_an_empty_list_with_nothing_else_asked_for_is_left_to_a_showing_a_minute_on(node, monkeypatch):
+    """... though a page showed him again while he was picked."""
+    artist, = ids(1)
+    node.add(artist)
+    node.empties[artist] = 1
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(covers_route, "_photo_last_call", 0.0)
+    monkeypatch.setattr(covers_route, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    picking, go = threading.Event(), threading.Event()
+
+    def held(_artist_id):
+        picking.set()
+        assert go.wait(10)
+    node.on_pick = held
+
+    async def run():
+        await ask(artist)
+        await asyncio.to_thread(picking.wait, 10)
+        await ask(artist)
+        go.set()
+        await worked()
+        assert node.picked == [artist]
+        soon = await ask(artist)
+        assert covers_route._photo_worker.done()
+        clock.now += covers_route._EMPTY_APART
+        later = await ask(artist)
+        await worked()
+        return soon, later
+    soon, later = asyncio.run(run())
+    assert (soon.status_code, soon.headers["cache-control"]) == (404, "public, max-age=60")
+    assert later.headers["cache-control"] == COMING
+    assert node.picked == [artist, artist] and node.words == [{artist: md5(artist)}]
 
 
 def test_the_artist_page_asks_musicbrainz_at_the_person_s_priority(node, monkeypatch):

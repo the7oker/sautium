@@ -1,0 +1,125 @@
+{
+ "_": "Deezer's answers to search/artist?q=<name>&limit=5 for the 15 artists of a fresh node's first Home, recorded once on 2026-12-22 (B-554): id, name, nb_fan, nb_album. 'home': the seed's row for each — name, MBID, album, name_latin. 'albums': of artist/88560/albums' 22 titles, five.",
+ "home": [
+  ["Hidden Orchestra", "18cb0186-8154-4ab1-a7a7-70e5a6525131", "Night Walks", "hidden orchestra"],
+  ["GoGo Penguin", "b328de0e-ee48-4d74-9d36-7c7ee16ffc69", "v2.0", "gogo penguin"],
+  ["Portico Quartet", "0e6e5a3e-b5cb-45ff-97f4-c23c88efc563", "Portico Quartet", "portico quartet"],
+  ["ሙላቱ አስታጥቄ", "67f0c7ca-14e8-47a3-be0e-bd2f2ffe25bb", "Mulatu of Ethiopia", "mulatu astatke"],
+  ["Arthur Verocai", "b236b897-8db4-4823-b28e-c211683254ac", "Arthur Verocai", "arthur verocai"],
+  ["Nala Sinephro", "46a4b150-be30-44b3-a337-e06a72657d33", "Space 1.8", "nala sinephro"],
+  ["London Symphony Orchestra", "38712b4c-0fd4-4c65-8c7a-45676fecc973", "Promises", "london symphony orchestra"],
+  ["Pharoah Sanders", "b3a0912a-a62a-4388-9368-7cb21ed5caf9", "Promises", "pharoah sanders"],
+  ["Floating Points", "69d9c5ba-7bba-4cb7-ab32-8ccc48ad4f97", "Promises", "floating points"],
+  ["Khruangbin", "aea4c9b9-9f8d-49dc-b2ca-57d6f26e8634", "The Universe Smiles Upon You", "khruangbin"],
+  ["Tinariwen", "5c98fc12-be83-4246-ae5b-2184192913b9", "Aman Iman: Water Is Life", "tinariwen"],
+  ["Emahoy Tsegué-Maryam Guèbrou", "98fd0571-0ddb-4ee8-9e1b-19a9a7294554", "Spielt eigene Kompositionen", "emahoy tsegue maryam guebrou"],
+  ["Bohren & der Club of Gore", "938df0a0-c650-4cf8-9b23-5ad8a5cb4805", "Black Earth", "bohren der club of gore"],
+  ["Godspeed You! Black Emperor", "3648db01-b29d-4ab9-835c-83f6a5068fe4", "Lift Yr. Skinny Fists Like Antennas to Heaven!", "godspeed you black emperor"],
+  ["Vashti Bunyan", "31aa8446-3dbf-4d22-9504-0f1bd58bf785", "Just Another Diamond Day", "vashti bunyan"]
+ ],
+ "search": {
+  "Hidden Orchestra": [
+   [995886, "Hidden Orchestra", 12520, 33],
+   [89007, "Yosi Horikawa", 5180, 7],
+   [10322, "Skalpel", 7694, 25],
+   [10738, "Murcof", 9238, 28],
+   [5925, "The Flashbulb", 6454, 25]
+  ],
+  "GoGo Penguin": [
+   [4052492, "GoGo Penguin", 50130, 20],
+   [6303274, "Mammal Hands", 13572, 11],
+   [76613, "Nils Petter Molvær", 8318, 58],
+   [336292, "Matthew Halsall", 9928, 16],
+   [103287, "Portico Quartet", 26749, 19]
+  ],
+  "Portico Quartet": [
+   [103287, "Portico Quartet", 26749, 19],
+   [4052492, "GoGo Penguin", 50130, 20],
+   [6303274, "Mammal Hands", 13572, 11],
+   [54999742, "Svaneborg Kardyb", 1993, 10],
+   [11228000, "Christian Scott aTunde Adjuah", 5362, 11]
+  ],
+  "ሙላቱ አስታጥቄ": [],
+  "Arthur Verocai": [
+   [198017, "Arthur Verocai", 6104, 9],
+   [4917, "Jorge Ben Jor", 507764, 52],
+   [9728, "Marcos Valle", 22711, 64],
+   [54176, "Quarteto Em Cy", 49583, 15],
+   [71300, "João Donato", 22904, 39]
+  ],
+  "Nala Sinephro": [
+   [130469482, "Nala Sinephro", 4468, 6],
+   [336440, "Floating Points", 98420, 40],
+   [519775, "André 3000", 29662, 8],
+   [1093757, "Shabaka", 2381, 15],
+   [6975217, "Sam Gendel", 1252, 14]
+  ],
+  "London Symphony Orchestra": [
+   [68382, "London Symphony Orchestra", 448724, 348],
+   [94226, "Royal Philharmonic Orchestra", 220537, 368],
+   [1376084, "London Symphony Orchestra (kyril Kondraschin)", 9, 1],
+   [5604436, "John Williams", 12941, 61],
+   [8658, "London Philharmonic Orchestra", 270909, 303]
+  ],
+  "Pharoah Sanders": [
+   [5999, "Pharoah Sanders", 15778, 37],
+   [64449, "Yusef Lateef", 13617, 168],
+   [76031, "Art Ensemble Of Chicago", 3557, 26],
+   [11940, "Bobby Hutcherson", 4314, 46],
+   [9317, "Sun Ra", 19406, 98]
+  ],
+  "Floating Points": [
+   [336440, "Floating Points", 98420, 40],
+   [6281, "Burial", 68077, 27],
+   [1744, "Four Tet", 449156, 60],
+   [6900965, "Skee Mask", 4847, 21],
+   [3978191, "Djrum", 4018, 33]
+  ],
+  "Khruangbin": [
+   [5328540, "Khruangbin", 101135, 32],
+   [96725112, "Common Saints", 4184, 17],
+   [3668401, "Skinshape", 25778, 36],
+   [5438687, "Sault", 29125, 19],
+   [86431252, "BALTHVS", 3288, 65]
+  ],
+  "Tinariwen": [
+   [8209, "Tinariwen", 87474, 50],
+   [7981694, "Imarhan", 9464, 6],
+   [54490, "Terakaft", 5749, 10],
+   [5337056, "Songhoy Blues", 11451, 27],
+   [3787071, "Mdou Moctar", 8096, 28]
+  ],
+  "Emahoy Tsegué-Maryam Guèbrou": [
+   [164980517, "Emahoy Tsege Mariam Gebru", 2832, 13],
+   [55648, "Tsegue-maryam Guebrou", 2089, 2]
+  ],
+  "Bohren & der Club of Gore": [
+   [147342, "Bohren & Der Club Of Gore", 11200, 12],
+   [162378, "The Kilimanjaro Darkjazz Ensemble", 7320, 6],
+   [9074538, "Trigg & Gusset", 814, 25],
+   [12327614, "Hampshire & Foat", 404, 5],
+   [137032612, "The Lovecraft Sextet", 508, 18]
+  ],
+  "Godspeed You! Black Emperor": [
+   [49433742, "Black Emperor", 1500, 15],
+   [110377382, "Godspeed You! Peter Andre", 55, 2]
+  ],
+  "Vashti Bunyan": [
+   [7249, "Vashti Bunyan", 20580, 7],
+   [1269008, "Sibylle Baier", 6477, 1],
+   [497139, "Jessica Pratt", 6779, 7],
+   [561296, "Linda Perhacs", 3612, 4],
+   [294794, "Molly Drake", 1428, 1]
+  ],
+  "mulatu astatke": [
+   [88560, "Mulatu Astatke", 58762, 22],
+   [10431, "Marc Ribot", 8744, 37],
+   [665, "Tony Allen", 67764, 43],
+   [436711, "Akalé Wubé", 5406, 6],
+   [9440, "Fela Kuti", 206012, 87]
+  ]
+ },
+ "albums": {
+  "88560": ["Timeless (Live)", "Mulatu Steps Ahead", "Ethio Jazz", "Mulatu Of Ethiopia", "Tension"]
+ }
+}

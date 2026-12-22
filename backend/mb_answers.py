@@ -598,9 +598,9 @@ _item_enders: List[Callable[[str, str], None]] = []
 def on_item_end(fn: Callable[[str, str], None]) -> None:
     """`fn(kind, mbid)` runs on the consumer's thread as a queued item leaves
     the queue, after its commit: answered, or dropped on a node that asks no
-    more. For what waits in this process's memory alone (an artist photo's
-    pick, routers/covers: a restart forgets it and the next showing asks);
-    what must outlive a restart waits as a subject (`on_ready`)."""
+    more. For who reads the answer and nothing waits for it (the links of an
+    artist photo's pick, routers/covers: what a restart misses the re-check
+    finds); what must outlive a restart waits as a subject (`on_ready`)."""
     _item_enders.append(fn)
 
 
