@@ -16,6 +16,7 @@ in macos_pg.json (scripts/macos-pg-publish.sh writes it, as the seed's
 digest is written).
 """
 
+import errno
 import hashlib
 import http.client
 import json
@@ -132,8 +133,28 @@ _CHUNK = 1 << 20
 _TIMEOUT_S = 60
 
 
+# The button a start that failed is tried again with (the wizard's last step,
+# the window of a node that is down), named by the errors shown beside it
+TRY_AGAIN = "Try Again"
+THEN_TRY_AGAIN = f"then press {TRY_AGAIN}."
+
+
 class Refused(RuntimeError):
     """A download that is not the file this release pins."""
+
+
+def advice(e: Optional[BaseException]) -> str:
+    """What the owner can do about a download that failed with `e`: the end of
+    the line that says what did not download. A full disk and a file that is
+    not the pinned one are no trouble with the connection."""
+    while e is not None:
+        if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+            return f"the disk is full. Free some space, {THEN_TRY_AGAIN}"
+        if isinstance(e, Refused):
+            return (f"what came is not the file this release names, and it was not used. Press {TRY_AGAIN}; "
+                    "if this comes back, save a report for support.")
+        e = e.__cause__
+    return f"check the internet connection, {THEN_TRY_AGAIN}"
 
 
 def fetch(name: str, dest: Path,
@@ -142,7 +163,8 @@ def fetch(name: str, dest: Path,
     the file renamed into place only when the digest is the pinned one.
     `progress(done, total)` hears the bytes so far (total 0 when the server
     did not say). Raises Refused on a mismatch, with nothing left at `dest`
-    or beside it; a transport error raises as it is."""
+    or beside it; a transport error raises as it is, a body that ends short
+    of its length (http.client's read(n) says nothing of it) as one."""
     artifact = ARTIFACTS[name]
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -159,6 +181,8 @@ def fetch(name: str, dest: Path,
                 done += len(chunk)
                 if progress:
                     progress(done, total)
+        if done < total:
+            raise ConnectionError(f"{name}: the download broke off at {done} of {total} bytes")
     except BaseException:
         part.unlink(missing_ok=True)
         raise

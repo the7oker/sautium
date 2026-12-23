@@ -18,11 +18,13 @@ Stdlib only — the runtime this installs is where third-party code starts.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import platform
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -89,6 +91,8 @@ LOG_PATH = ROOT / "bootstrap.log"
 # is a reinstall, and a reinstall moves the clone to the newest release the
 # new payload's keys verify (see sync_payload).
 PAYLOAD_SEEN = ROOT / ".payload_build"
+DATA = APP_DIR / "backend" / "data"
+DATA_ASIDE = ROOT / ".backend_data_stash"
 # Sautium's own git, ffmpeg and ffprobe (desktop/macos_tools), beside the tree:
 # the first clone runs that git, so a Mac needs neither Homebrew nor Apple's
 # command line tools — whose /usr/bin/git stub would pop their installer.
@@ -109,6 +113,18 @@ def tools_first_on_path() -> None:
     ours = [str(GIT.parent), str(TOOLS / "bin")]
     rest = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and d not in ours]
     os.environ["PATH"] = os.pathsep.join(ours + rest)
+
+
+def one_launcher():
+    """This process's hold on the data folder, not taken yet: the payload's
+    desktop/one_launcher.py, by its path — the launcher this file starts asks
+    for the same one."""
+    spec = importlib.util.spec_from_file_location("one_launcher", PAYLOAD / "desktop" / "one_launcher.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True      # nothing may be written into the signed bundle
+    spec.loader.exec_module(module)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    return module.OneLauncher(ROOT)
 
 
 def bundle_build_id() -> str:
@@ -141,10 +157,53 @@ def runtime_current() -> bool:
     return installed.read_text().strip() == (BUNDLED_RUNTIME / RUNTIME_STAMP).read_text().strip()
 
 
+def head_born() -> bool:
+    """Whether the checkout's HEAD names a commit: git writes it last, so a
+    first checkout that was cut has files and no version."""
+    git = APP_DIR / ".git"
+    try:
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return False
+    if not head.startswith("ref: "):
+        return bool(head)
+    ref = head[len("ref: "):]
+    packed = git / "packed-refs"
+    return (git / ref).exists() or (packed.exists() and any(
+        line.endswith(" " + ref) for line in packed.read_text(encoding="utf-8").splitlines()))
+
+
 def tree_is_clone() -> bool:
-    """A repository that got its files. `.git` alone is a first checkout that
-    was interrupted — re-done, not trusted."""
-    return (APP_DIR / ".git").is_dir() and (APP_DIR / "desktop" / "requirements.txt").exists()
+    """A repository that got its files. One that was interrupted before is
+    finished (settle_tree) or made again, never trusted."""
+    return head_born() and (APP_DIR / "desktop" / "requirements.txt").exists()
+
+
+def tree_cut() -> bool:
+    """A git that moved the tree was cut — a power cut, a session's end in the
+    middle of an update: its own lock, or the updater's mark (desktop/updater.py
+    MOVE_MARK), is still there, and the files are of two versions."""
+    git = APP_DIR / ".git"
+    return (git / "sautium-move").exists() or (git / "index.lock").exists()
+
+
+def settle_tree(detail: Callable[[str], None], status: Callable[[str], None]) -> None:
+    """The cut move finished or undone by the payload's updater, which needs
+    no network for it. A first checkout it cannot finish is made again from
+    nothing; a node's own tree that can be neither is an error said on the
+    screen: nothing starts on files of two versions."""
+    if not DEPS_MARKER.exists():
+        install_deps(detail, PAYLOAD)
+    install_tools(status)
+    status("Finishing an update that was cut short…")
+    try:
+        run_streamed([RUNTIME_PYTHON, "-B", "-m", "desktop.updater", "settle", APP_DIR], detail, cwd=PAYLOAD)
+    except RuntimeError as exc:
+        if head_born():
+            raise RuntimeError("An update was cut short, and Sautium's files are of two versions. Neither could be "
+                               "put back whole. Free some disk space, then start Sautium again.") from exc
+        log("the first checkout could not be finished — made again")
+        shutil.rmtree(APP_DIR / ".git", ignore_errors=True)
 
 
 def is_installed() -> bool:
@@ -154,7 +213,7 @@ def is_installed() -> bool:
     launcher's own update path owns it, and a newer DMG never rolls it back
     to the snapshot it happens to carry.
     """
-    if not runtime_current():
+    if not runtime_current() or tree_cut() or DATA_ASIDE.exists():
         return False
     if tree_is_clone():
         if not clone_reconciled():
@@ -162,6 +221,42 @@ def is_installed() -> bool:
     elif installed_build_id() != bundle_build_id():
         return False
     return DEPS_MARKER.exists() and DEPS_MARKER.read_text().strip() == requirements_hash()
+
+
+class Child:
+    """The one process the setup runs at a time, ended with the window: the
+    folder is let go of then, and a pip or a git left behind would write into
+    what the next start lays there."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._over = False
+
+    def start(self, cmd: list, **how) -> subprocess.Popen:
+        with self._lock:
+            if self._over:
+                raise RuntimeError("the setup window was closed")
+            self._proc = subprocess.Popen(cmd, **how)
+            return self._proc
+
+    def end(self) -> None:
+        """What runs is ended with everything it started, and nothing more
+        is started."""
+        with self._lock:
+            self._over = True
+            proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        log("the window was closed: what the setup runs is ended")
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:      # it ended by itself a moment ago
+            return
+        proc.wait()
+
+
+CHILD = Child()
 
 
 def run_streamed(cmd: list, report: Callable[[str], None], cwd: Optional[Path] = None,
@@ -172,9 +267,10 @@ def run_streamed(cmd: list, report: Callable[[str], None], cwd: Optional[Path] =
     log(f"$ {' '.join(cmd)}")
     env = dict(os.environ)
     env["PYTHONNOUSERSITE"] = "1"
-    proc = subprocess.Popen(
+    proc = CHILD.start(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, bufsize=1, env=env, cwd=cwd,
+        start_new_session=True,         # a process group of its own, which Child.end ends whole
     )
     for line in proc.stdout:
         line = line.rstrip()
@@ -195,24 +291,45 @@ def sync_payload(report: Callable[[str], None]) -> None:
         return
 
     report("Installing application files…")
-    # backend/data holds the peer surface's own node key — code is replaced on
-    # every update, that identity is not.
-    keep = APP_DIR / "backend" / "data"
-    stash = ROOT / ".backend_data_stash"
-    if keep.exists():
-        shutil.rmtree(stash, ignore_errors=True)
-        shutil.move(str(keep), str(stash))
+    set_data_aside()
     shutil.rmtree(APP_DIR, ignore_errors=True)
-
     if clone_tree(report):
         PAYLOAD_SEEN.write_text(bundle_build_id())
     else:
-        shutil.copytree(PAYLOAD, APP_DIR, symlinks=True)
+        lay_whole(PAYLOAD, APP_DIR)
         log(f"payload copied from the bundle: {bundle_build_id()}")
 
-    if stash.exists():
-        shutil.rmtree(keep, ignore_errors=True)
-        shutil.move(str(stash), str(keep))
+
+def lay_whole(source: Path, place: Path) -> None:
+    """`source`'s copy in `place`, whole or not at all: beside it first, then
+    renamed. Copied straight into place, a disk that filled left a runtime
+    whose own stamp called it whole (until 2026-12-23)."""
+    staging = place.with_name(place.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        shutil.copytree(source, staging, symlinks=True)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)      # its room is what the next try needs
+        raise
+    shutil.rmtree(place, ignore_errors=True)
+    os.replace(staging, place)
+
+
+def set_data_aside() -> None:
+    """backend/data holds the peer surface's own node key: the code around it
+    is replaced, that identity is not. What is aside already is the older
+    truth — a start cut before it was given back — and is never written
+    over."""
+    if DATA.exists() and not DATA_ASIDE.exists():
+        shutil.move(str(DATA), str(DATA_ASIDE))
+
+
+def give_data_back() -> None:
+    if DATA_ASIDE.exists():
+        if DATA.exists():
+            shutil.rmtree(DATA)
+        DATA.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(DATA_ASIDE), str(DATA))
 
 
 def install_tools(report: Callable[[str], None]) -> None:
@@ -294,10 +411,30 @@ def install_runtime(report: Callable[[str], None]) -> None:
     report("Installing the Python runtime…")
     # The packages live inside the runtime, so replacing it takes them with it.
     DEPS_MARKER.unlink(missing_ok=True)
-    shutil.rmtree(RUNTIME_DIR, ignore_errors=True)
     shutil.rmtree(LEGACY_VENV, ignore_errors=True)
-    shutil.copytree(BUNDLED_RUNTIME, RUNTIME_DIR, symlinks=True)
+    lay_whole(BUNDLED_RUNTIME, RUNTIME_DIR)
     log(f"runtime installed: {(RUNTIME_DIR / RUNTIME_STAMP).read_text().strip()}")
+
+
+def pip_install(args: list, report: Callable[[str], None]) -> None:
+    """pip's `install`. One that could not reach the packages ends by "No
+    matching distribution found", as if there were none: that it did not
+    connect it says before, once a try, and that is what is told. A try that
+    failed once before another trouble (a full disk) is not."""
+    said = []
+
+    def heard(line: str) -> None:
+        said.append(line)
+        report(line)
+    try:
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--disable-pip-version-check", *args], heard)
+    except RuntimeError as exc:
+        unanswered = any("Retrying (Retry(" in line for line in said)
+        if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line
+                              for line in said):
+            raise RuntimeError("Sautium could not download what it runs on. Check the internet connection, "
+                               "then start Sautium again.") from exc
+        raise
 
 
 def install_deps(report: Callable[[str], None], tree: Path = APP_DIR) -> None:
@@ -316,11 +453,7 @@ def install_deps(report: Callable[[str], None], tree: Path = APP_DIR) -> None:
     constraints = ROOT / ".launcher_constraints.txt"
     constraints.write_text("".join(f"{p['name']}=={p['version']}\n" for p in lock["packages"]
                                    if p["partition"] == "core"), encoding="utf-8")
-    run_streamed(
-        [str(RUNTIME_PYTHON), "-m", "pip", "install", "--disable-pip-version-check",
-         "-r", str(tree / "desktop" / "requirements.txt"), "-c", str(constraints)],
-        report,
-    )
+    pip_install(["-r", tree / "desktop" / "requirements.txt", "-c", constraints], report)
     DEPS_MARKER.write_text(requirements_hash(tree))
 
 
@@ -409,12 +542,16 @@ class ProgressBar(tk.Canvas):
 
 
 class BootstrapWindow:
-    def __init__(self):
+    def __init__(self, one):
+        """`one`: this process's hold on the data folder, taken (main)."""
+        self.one = one
         self.root = tk.Tk()
         self.root.title("Sautium")
         self.root.configure(bg=BG)
         self.root.geometry("560x420")
         self.root.resizable(False, False)
+        # Cmd-Q ends the process inside Tcl, past main()'s last line
+        self.root.createcommand("::tk::mac::Quit", self.root.destroy)
         self.events: queue.Queue = queue.Queue()
 
         self.body = tk.Frame(self.root, bg=BG)
@@ -474,10 +611,19 @@ class BootstrapWindow:
         self.detail.see("end")
         self.detail.configure(state="disabled")
 
+    def _on_show(self, _):
+        """Sautium was started again: the one that runs comes forward."""
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
     def _on_done(self, _):
+        self.one.let_go()       # the launcher asks for the folder as it starts
         launch()
 
     def _on_error(self, message: str):
+        # This window only shows a message now: opened again, Sautium starts
+        self.one.let_go()
         self.progress.stop()
         self.subtitle.configure(text="Setup failed")
         self._clear()
@@ -526,6 +672,8 @@ def start_worker(window: BootstrapWindow) -> None:
             # Over a clone the payload's packages are a reinstall's own step,
             # and a reinstall that cannot run (offline, say) waits for the
             # next start rather than keep a working clone from launching.
+            if tree_cut():
+                settle_tree(detail, status)
             if tree_is_clone():
                 if not clone_reconciled():
                     try:
@@ -537,6 +685,7 @@ def start_worker(window: BootstrapWindow) -> None:
             else:
                 install_deps(detail, PAYLOAD)
                 sync_payload(status)
+            give_data_back()
             install_deps(detail)
             window.post("status", "Starting Sautium…")
             window.post("done", None)
@@ -552,11 +701,24 @@ def main() -> None:
         sys.exit("bootstrap.py runs from inside Sautium.app, not on its own")
 
     tools_first_on_path()
-    if is_installed():
+    one = one_launcher()
+    if not one.take():
+        one.show_the_first()
+        return
+    try:
+        installed = is_installed()
+    except OSError as exc:
+        # A half-written tree or runtime: there is no window yet to say so,
+        # so the setup screen is where it gets said.
+        log(f"state check failed ({exc}) — running setup")
+        installed = False
+    if installed:
+        one.let_go()            # the launcher asks for the folder as it starts
         launch()   # never returns
 
     log(f"--- bootstrap {bundle_build_id()} ---")
-    window = BootstrapWindow()
+    window = BootstrapWindow(one)
+    one.watch(lambda: window.post("show"))
     if str(RESOURCES).startswith("/Volumes/"):
         window.subtitle.configure(text="")
         window.post("volume_warning", None)
@@ -564,6 +726,7 @@ def main() -> None:
         window.show_progress("Setting up — this happens once.")
         start_worker(window)
     window.root.mainloop()
+    CHILD.end()
 
 
 if __name__ == "__main__":

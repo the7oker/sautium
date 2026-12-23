@@ -111,6 +111,7 @@ htmlcov/
 /pgsql.old/
 /_postgresql_download.*
 /python312/
+/python312.new/
 # Microsoft's C++ runtime, unpacked from its redistributable (desktop/vc_runtime.py)
 /vc-redist/
 /_vc-redist_download.*

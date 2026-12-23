@@ -85,8 +85,8 @@ def test_a_session_marker_the_disk_refuses_does_not_stop_the_start(data_dir, mon
     monkeypatch.setattr(diag_events, "write_session_marker", full_disk)
     started = []
     app = types.SimpleNamespace(
-        service_manager=types.SimpleNamespace(
-            start_all=lambda progress_cb=None: started.append(True) or True),
+        service_manager=types.SimpleNamespace(), _agents_to_pin=lambda progress: None, _say_progress=None,
+        _start_services=lambda: started.append(True),
         ui_call=lambda fn: None, _show_pending_changelog=lambda: None,
         _on_backend_event=None, _on_backend_state=None,
         _check_updates_background=lambda: None)
@@ -97,6 +97,80 @@ def test_a_session_marker_the_disk_refuses_does_not_stop_the_start(data_dir, mon
     monkeypatch.setattr(launcher.threading, "Thread", Inline)
     launcher.LauncherApp._startup_sequence(app)
     assert started == [True] and app._session_start == (data_dir, None)
+
+
+def test_try_again_starts_every_service_from_the_panel(data_dir, monkeypatch):
+    """The X hides a node that is down and the shortcut only shows it again:
+    the panel has a start of its own, and one that fails is on it again."""
+    launcher = pytest.importorskip("desktop.launcher")
+    monkeypatch.setattr(launcher.threading, "Thread", type("Inline", (threading.Thread,), {
+        "start": lambda self: self.run()}))
+    data_dir.mkdir(parents=True)
+    said, answers = [], [False, OSError("the disk")]
+
+    def start_all(progress_cb):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    app = types.SimpleNamespace(
+        service_manager=types.SimpleNamespace(start_all=start_all, last_failure="Port 18000 is used"),
+        _progress_text=types.SimpleNamespace(configure=lambda **kw: None), _say_progress=None, _tree_moved=False,
+        _mend_tree=lambda: False,
+        _set_status=lambda state, words: said.append((state, words)), ui_call=lambda fn: fn(),
+        _show_node_down=lambda status, detail: said.append((status, detail)))
+    app._start_services = lambda: launcher.LauncherApp._start_services(app)
+    button = types.SimpleNamespace(configure=lambda **kw: said.append(kw))
+    for _ in range(2):
+        launcher.LauncherApp._try_again(app, button)
+    starting = [{"state": "disabled"}, ("starting", "Starting services...")]
+    # The first one's failure is ServiceManager's own word to the window (on_backend_state)
+    assert said == starting + starting + [("Startup failed", "the disk")]
+
+
+def test_a_download_asked_for_in_the_set_up_is_remembered_until_it_starts(data_dir, monkeypatch):
+    """The wish was cleared before the call: a refusal — a full disk — forgot
+    it, with a line in the log alone (until 2026-12-23)."""
+    launcher = pytest.importorskip("desktop.launcher")
+    said, saved = [], []
+    monkeypatch.setattr(launcher, "save_config", lambda config: saved.append(
+        [config[k]["download_dump"] for k in ("mb_slice", "lb_slice")]))
+    answers = {"mb": {"detail": "4 GB free, 30 GB needed"}, "lb": None}
+    app = types.SimpleNamespace(
+        config={"mb_slice": {"download_dump": True}, "lb_slice": {"download_dump": True}},
+        api_client=types.SimpleNamespace(mb_dump_start=lambda: answers["mb"], lb_dump_start=lambda: answers["lb"]),
+        _progress_text=types.SimpleNamespace(configure=lambda text: said.append(text)))
+    start = launcher.LauncherApp._start_wished_downloads
+    start(app)
+    assert saved == [] and said == [
+        "The music catalogue did not start downloading: 4 GB free, 30 GB needed. Sautium asks again at its next start.",
+        "The listening statistics did not start downloading: Sautium's node did not answer. "
+        "Sautium asks again at its next start."]
+    answers.update(mb={"success": True}, lb={"success": True})
+    start(app)
+    assert saved == [[False, True], [False, False]] and "Downloading the music catalogue" in said[2]
+    start(app)
+    assert len(said) == 4
+
+
+def test_an_unfinished_restore_is_offered_once_a_start_until_it_is_answered(data_dir, monkeypatch):
+    launcher = pytest.importorskip("desktop.launcher")
+    from desktop import restore
+    offered, saved = [], []
+    monkeypatch.setattr(restore, "RestoreDialog", lambda parent, **kw: offered.append(kw))
+    monkeypatch.setattr(launcher, "save_config", lambda config: saved.append(dict(config)))
+    app = types.SimpleNamespace(config={"restore_pending": "/b.sbk"}, _restore_offered=False,
+                                _restore_from_backup="the restore")
+    app._forget_unfinished_restore = lambda: launcher.LauncherApp._forget_unfinished_restore(app)
+    for _ in range(2):              # the services come up again after a scan
+        launcher.LauncherApp._offer_unfinished_restore(app)
+    assert [(str(kw["unfinished"]), kw["on_ready"]) for kw in offered] == [(str(launcher.Path("/b.sbk")), "the restore")]
+    assert saved == []
+    offered[0]["on_leave"]()
+    assert saved == [{"restore_pending": ""}]
+    app._restore_offered = False    # the next start
+    launcher.LauncherApp._offer_unfinished_restore(app)
+    assert len(offered) == 1
 
 
 def test_the_report_carries_the_error_and_the_log(data_dir, monkeypatch):

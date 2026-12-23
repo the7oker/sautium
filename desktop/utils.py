@@ -2,6 +2,7 @@
 Utility functions for Sautium desktop launcher.
 """
 
+import errno
 import json
 import logging
 import os
@@ -100,7 +101,8 @@ def claim_windows_app_identity() -> None:
     AppUserModelID the taskbar files a pythonw-hosted window under the
     interpreter's identity — a second button, its icon, "pin" pinning
     python — and without the mutex an upgrade could rewrite a runtime that
-    is in use."""
+    is in use. The mutex is Setup's sign alone: that there is one launcher
+    is one_launcher's to hold, a data folder."""
     if sys.platform != "win32":
         return
     import ctypes
@@ -1005,3 +1007,22 @@ def _windows_console_events(heard, stop_now) -> None:
     if not kernel32.SetConsoleCtrlHandler(_console_handler, True):
         logger.warning("Console events not watched: SetConsoleCtrlHandler failed (%d)",
                        ctypes.get_last_error())
+
+
+PORT_ADVICE = "Close it, or choose another port in Settings & Tools."
+
+
+def port_refusal(port: int, host: str) -> Optional[str]:
+    """Why a server about to listen on `host`:`port` could not, None where it
+    could: the bind it is about to make, made here."""
+    with socket.socket() as probe:
+        if sys.platform != "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # as asyncio's server
+        try:
+            probe.bind((host, port))
+        except OSError as e:
+            logger.error(f"Port {port} cannot be bound: {e!r}")
+            if e.errno == errno.EADDRINUSE:
+                return f"Port {port} is used by another program. {PORT_ADVICE}"
+            return f"Port {port} cannot be used ({e.strerror}). Choose another port in Settings & Tools."
+    return None

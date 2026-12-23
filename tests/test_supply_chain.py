@@ -4,10 +4,13 @@ installed by name while the node runs — and a dependency that faces the
 internet is held above its last published fix."""
 
 import ast
+import errno
+import hashlib
 import importlib.util
 import json
 import re
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -660,6 +663,107 @@ def test_a_download_that_does_not_match_is_refused_and_leaves_nothing(tmp_path, 
     with pytest.raises(downloads.Refused, match="not the file this release pins"):
         downloads.fetch("thing", tmp_path / "got" / "thing.zip")
     assert list((tmp_path / "got").iterdir()) == []
+
+
+def test_a_download_that_broke_off_is_the_lines_trouble_not_a_wrong_file(tmp_path, monkeypatch):
+    """It read "is not the file this release pins" (until 2026-12-23), which
+    sounds like tampering."""
+    from desktop import downloads
+    body = b"z" * 5_000_000
+    server = _Wheels({"thing.zip": body})
+    monkeypatch.setitem(downloads.ARTIFACTS, "thing", downloads.Artifact(
+        server.base + "thing.zip", hashlib.sha256(body).hexdigest()))
+    try:
+        server.cut["thing.zip"] = 3_000_000
+        with pytest.raises(OSError) as broke:
+            downloads.fetch("thing", tmp_path / "got" / "thing.zip")
+        assert downloads.advice(broke.value) == "check the internet connection, then press Try Again."
+        assert list((tmp_path / "got").iterdir()) == []
+        assert downloads.fetch("thing", tmp_path / "got" / "thing.zip").read_bytes() == body
+    finally:
+        server.close()
+
+
+def test_what_to_do_about_a_failed_download_is_said_by_its_cause():
+    from desktop import downloads
+    from desktop.vc_runtime import Unavailable
+    full = OSError(errno.ENOSPC, "No space left on device")
+    assert downloads.advice(full).startswith("the disk is full. ")
+    assert "not the file this release names" in downloads.advice(downloads.Refused("x"))
+    assert downloads.advice(TimeoutError("timed out")).startswith("check the internet connection")
+    try:
+        try:
+            raise full
+        except OSError as e:
+            raise Unavailable("Microsoft's C++ runtime: no space") from e
+    except Unavailable as wrapped:
+        assert downloads.advice(wrapped).startswith("the disk is full. ")
+
+
+@pytest.fixture
+def python312(tmp_path, monkeypatch):
+    """The embedded Python's install with small archives: `python.exe` runs
+    only beside its library, as the real one does."""
+    import zipfile
+    from desktop import python_env
+    monkeypatch.setattr(python_env, "get_python_dir", lambda: tmp_path / "python312")
+    fetched = []
+
+    def fetch(name, dest, progress=None):
+        fetched.append(name)
+        if name == "python":
+            with zipfile.ZipFile(dest, "w") as z:
+                z.writestr("python.exe", "MZ")
+                z.writestr("python312.dll", "MZ")
+                z.writestr("python312._pth", "python312.zip\n#import site\n")
+    monkeypatch.setattr(python_env, "fetch", fetch)
+
+    def pip(folder, progress_cb=None):
+        fetched.append("pip")
+        assert (folder / "python312.dll").exists()
+        (folder / "Lib" / "site-packages" / "pip").mkdir(parents=True)
+        return True
+    monkeypatch.setattr(python_env, "_install_pip", pip)
+    return types.SimpleNamespace(env=python_env, dir=tmp_path / "python312", fetched=fetched, pip=pip)
+
+
+def test_a_disk_that_fills_leaves_no_half_python_behind(python312, monkeypatch):
+    """The archive was unpacked in place: a python.exe without its library
+    stood for the runtime at every later start (until 2026-12-23)."""
+    import zipfile
+    whole = zipfile.ZipFile.extractall
+
+    def cut(self, path=None, *a, **k):
+        self.extract("python.exe", path)
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", cut)
+    assert python312.env.download_embedded_python() is False
+    assert not python312.dir.exists() and not python312.env.is_python_ready()
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", whole)
+    assert python312.env.download_embedded_python() is True
+    assert python312.env.is_python_ready() and (python312.dir / "python312.dll").exists()
+    assert (python312.dir / "Lib" / "site-packages" / python312.env.PROJECT_PTH).exists()
+    assert [p.name for p in python312.dir.parent.iterdir()] == ["python312"]
+
+
+def test_half_a_python_an_older_release_left_is_replaced(python312):
+    python312.dir.mkdir()
+    (python312.dir / "python.exe").write_text("MZ")
+    assert python312.env.download_embedded_python() is True
+    assert (python312.dir / "python312.dll").exists() and python312.fetched == ["python", "pip"]
+
+
+def test_a_built_python_whose_rename_was_refused_is_taken_at_the_next_start(python312, monkeypatch):
+    """A scanner that still reads what was just unpacked (Windows)."""
+    real = python312.env.os.replace
+
+    def held(src, dst):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(python312.env.os, "replace", held)
+    assert python312.env.download_embedded_python() is False
+    monkeypatch.setattr(python312.env.os, "replace", real)
+    assert python312.env.download_embedded_python() is True
+    assert python312.fetched == ["python", "pip"] and python312.env.is_python_ready()
 
 
 def test_the_embedded_pythons_pip_comes_from_the_pinned_wheel_not_a_script():

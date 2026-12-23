@@ -14,6 +14,7 @@ import threading
 import types
 from pathlib import Path
 
+import psutil
 import pytest
 
 from tests.release_signing import Key, push_signed_tag
@@ -72,7 +73,8 @@ def payload(tmp_path, key) -> Path:
     and the list of release keys."""
     root = tmp_path / "payload"
     (root / "desktop").mkdir(parents=True)
-    for name in ("__init__.py", "updater.py", "release_verify.py", "requirements.txt"):
+    for name in ("__init__.py", "config_manager.py", "one_launcher.py", "updater.py", "utils.py",
+                 "release_verify.py", "requirements.txt"):
         shutil.copy2(DESKTOP / name, root / "desktop" / name)
     _locks(root)
     (root / "desktop" / "release_signers").write_text(key.line() + "\n")
@@ -335,8 +337,40 @@ def test_the_payloads_packages_go_in_before_the_first_checkout(bootstrap, monkey
     assert window.posts[-1] == "done"
 
 
+def test_a_set_up_with_no_network_says_so(bootstrap, monkeypatch):
+    """pip ends by "No matching distribution found", and that was the last the
+    window said (until 2026-12-23). The real pip, on an index nobody answers."""
+    pytest.importorskip("pip")
+    monkeypatch.setattr(bootstrap, "RUNTIME_PYTHON", Path(sys.executable))
+    monkeypatch.setenv("PIP_INDEX_URL", "http://127.0.0.1:9/simple")
+    monkeypatch.setenv("PIP_RETRIES", "1")
+    heard = []
+    with pytest.raises(RuntimeError) as failed:
+        bootstrap.pip_install(["sautium-no-such-package"], heard.append)
+    assert str(failed.value) == ("Sautium could not download what it runs on. Check the internet connection, then "
+                                 "start Sautium again.")
+    assert any("No matching distribution found" in line for line in heard)
+    # Anything else that stops pip is no trouble with the network
+    with pytest.raises(RuntimeError, match="failed \\(exit"):
+        bootstrap.pip_install(["-r", "/no/such/requirements.txt"], heard.append)
+
+
+def test_a_full_disk_after_one_lost_try_is_not_said_to_be_the_network(bootstrap, tmp_path, monkeypatch):
+    pip = tmp_path / "pip.sh"
+    pip.write_text("#!/bin/sh\n"
+                   "echo \"WARNING: Retrying (Retry(total=4)) after connection broken by 'ReadTimeoutError'\"\n"
+                   "echo 'ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device'\n"
+                   "exit 1\n")
+    pip.chmod(0o755)
+    monkeypatch.setattr(bootstrap, "RUNTIME_PYTHON", pip)
+    with pytest.raises(RuntimeError, match="failed \\(exit 1"):
+        bootstrap.pip_install(["x"], lambda line: None)
+
+
 def _a_clone(bootstrap):
-    (bootstrap.APP_DIR / ".git").mkdir(parents=True)
+    (bootstrap.APP_DIR / ".git" / "refs" / "heads").mkdir(parents=True)
+    (bootstrap.APP_DIR / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (bootstrap.APP_DIR / ".git" / "refs" / "heads" / "main").write_text("a" * 40 + "\n")
     (bootstrap.APP_DIR / "desktop").mkdir()
     (bootstrap.APP_DIR / "desktop" / "requirements.txt").write_text("x\n")
     _locks(bootstrap.APP_DIR)
@@ -437,3 +471,284 @@ def test_a_macs_updater_runs_sautiums_git_and_never_paths(tmp_path, monkeypatch)
     ours.chmod(0o755)
     assert updater._git_cmd(["--version"], cwd=str(tmp_path)).stdout == "ours --version\n"
     assert updater._git_bytes(["--version"], cwd=str(tmp_path)).stdout == b"ours --version\n"
+
+
+# -- one launcher a data folder (desktop/one_launcher) -----------------------------------
+
+@pytest.fixture
+def boot_main(bootstrap, tmp_path, monkeypatch):
+    """main() up to its window: what it does, in order; `taken` as another
+    launcher finds the folder at that moment."""
+    from desktop.one_launcher import OneLauncher
+    calls = []
+    monkeypatch.setattr(bootstrap, "RUNTIME_PYTHON", Path(sys.executable))
+    monkeypatch.setattr(bootstrap, "BUNDLED_RUNTIME", tmp_path, raising=False)
+    monkeypatch.setattr(bootstrap, "claim_app_identity", lambda: None, raising=False)
+    monkeypatch.setattr(bootstrap, "start_worker", lambda window: calls.append("worker"))
+
+    def free():
+        other = OneLauncher(bootstrap.ROOT)
+        taken = other.take()
+        other.let_go()
+        return taken
+    monkeypatch.setattr(bootstrap, "launch", lambda: calls.append(("launch", free())))
+
+    class Window:
+        def __init__(self, one):
+            self.one, self.posts, self.shown = one, [], threading.Event()
+            self.subtitle = types.SimpleNamespace(configure=lambda **kw: None)
+            self.root = types.SimpleNamespace(mainloop=self.loop, destroy=lambda: None)
+
+        def show_progress(self, words):
+            calls.append("window")
+
+        def post(self, kind, payload=None):
+            self.posts.append(kind)
+            self.shown.set()
+
+        def loop(self):
+            second = OneLauncher(bootstrap.ROOT)
+            calls.append(("a second start", second.take()))
+            second.show_the_first()
+            assert self.shown.wait(10)
+            calls.append(tuple(self.posts))
+            real._on_done(self, None)
+    real = bootstrap.BootstrapWindow
+    monkeypatch.setattr(bootstrap, "BootstrapWindow", Window)
+    return calls
+
+
+def test_a_set_up_under_way_is_the_window_a_second_start_shows(bootstrap, boot_main, monkeypatch):
+    monkeypatch.setattr(bootstrap, "is_installed", lambda: False)
+    bootstrap.main()
+    assert boot_main == ["window", "worker", ("a second start", False), ("show",), ("launch", True)]
+
+
+def test_an_installed_tree_is_launched_with_the_folder_let_go(bootstrap, boot_main, monkeypatch):
+    monkeypatch.setattr(bootstrap, "is_installed", lambda: True)
+
+    class Gone(BaseException):
+        """macOS' launch never returns: it becomes the launcher."""
+    launch = bootstrap.launch
+    if hasattr(bootstrap, "BUNDLED_RUNTIME") and "macos" in bootstrap.__name__:
+        def become():
+            launch()
+            raise Gone
+        monkeypatch.setattr(bootstrap, "launch", become)
+        with pytest.raises(Gone):
+            bootstrap.main()
+    else:
+        bootstrap.main()
+    assert boot_main == [("launch", True)]
+
+
+def test_a_set_up_that_failed_lets_the_next_start_be_one(bootstrap, monkeypatch):
+    """Its window says to start Sautium again, and holds nothing by then."""
+    from unittest import mock
+    from desktop.one_launcher import OneLauncher
+    monkeypatch.setattr(bootstrap, "tk", mock.MagicMock())
+    monkeypatch.setattr(bootstrap, "_label", mock.MagicMock())
+    monkeypatch.setattr(bootstrap, "_button", mock.MagicMock(), raising=False)
+    bootstrap.ROOT.mkdir(parents=True, exist_ok=True)
+    window = mock.MagicMock(one=OneLauncher(bootstrap.ROOT))
+    assert window.one.take()
+    bootstrap.BootstrapWindow._on_error(window, "no network")
+    next_start = OneLauncher(bootstrap.ROOT)
+    assert next_start.take()
+    next_start.let_go()
+
+
+def test_what_the_setup_runs_ends_with_its_window(bootstrap, tmp_path, monkeypatch):
+    """The X freed the folder and left pip, or a git, writing into it beside
+    the next start. What a child started ends too, and no other is started."""
+    started, real, asked = tmp_path / "started", subprocess.run, []
+    child = tmp_path / "child.sh"
+    child.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {started}.new; mv {started}.new {started}\nwait\n")
+    child.chmod(0o755)
+
+    def run(cmd, **how):
+        if cmd[0] != "taskkill":
+            return real(cmd, **how)
+        asked.append(cmd)               # Windows' own way to end a process with its children
+        for process in [*psutil.Process(int(cmd[-1])).children(recursive=True), psutil.Process(int(cmd[-1]))]:
+            process.kill()
+    monkeypatch.setattr(subprocess, "run", run)
+    how = {"env": None} if "windows" in bootstrap.__name__ else {}
+    ended = []
+
+    def worker():
+        try:
+            bootstrap.run_streamed([child], lambda line: None, **how)
+        except RuntimeError as exc:
+            ended.append(str(exc))
+    thread = threading.Thread(target=worker)
+    thread.start()
+    while not started.exists():
+        assert thread.is_alive()
+        threading.Event().wait(0.02)
+    grandchild = psutil.Process(int(started.read_text()))
+    bootstrap.CHILD.end()
+    thread.join(10)
+    assert not thread.is_alive() and "failed" in ended[0]
+    psutil.wait_procs([grandchild], timeout=10)
+    assert not grandchild.is_running() or grandchild.status() == psutil.STATUS_ZOMBIE
+    assert [cmd[:4] for cmd in asked] == ([["taskkill", "/T", "/F", "/PID"]] if "windows" in bootstrap.__name__ else [])
+    with pytest.raises(RuntimeError, match="window was closed"):
+        bootstrap.run_streamed([child], lambda line: None, **how)
+    bootstrap.CHILD.end()               # nothing runs: nothing to end
+
+
+def test_a_start_beside_a_launcher_sets_nothing_up(bootstrap, boot_main, monkeypatch):
+    """The set-up over a running launcher took its runtime and its tree from
+    under it: a newer app opened while the older one sat in the tray."""
+    from desktop.one_launcher import OneLauncher
+    monkeypatch.setattr(bootstrap, "is_installed", lambda: pytest.fail("looked past the launcher that runs"))
+    bootstrap.ROOT.mkdir(parents=True, exist_ok=True)
+    running = OneLauncher(bootstrap.ROOT)
+    running.take()
+    shown = threading.Event()
+    running.watch(shown.set)
+    try:
+        bootstrap.main()
+        assert shown.wait(10) and boot_main == []
+    finally:
+        running.let_go()
+    assert not list((bootstrap.PAYLOAD / "desktop").glob("__pycache__"))      # a signed bundle
+
+
+# -- a start that was cut ----------------------------------------------------------------
+
+@pytest.fixture
+def installed(bootstrap, origin, monkeypatch):
+    """The node's tree checked out by the bootstrap, and `work`, the worker
+    run to its end: its window's words. The packages are the one step stood
+    in for."""
+    publish(origin, "v0.2.0")
+    bootstrap.ROOT.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bootstrap, "DEPS_MARKER", bootstrap.ROOT / "deps")
+    monkeypatch.setattr(bootstrap, "install_deps",
+                        lambda report, tree=bootstrap.APP_DIR: bootstrap.DEPS_MARKER.write_text("deps"))
+    monkeypatch.setattr(bootstrap, "deps_current", lambda tree=None: bootstrap.DEPS_MARKER.exists(), raising=False)
+    monkeypatch.setattr(bootstrap, "requirements_hash", lambda tree=None: "deps", raising=False)
+    monkeypatch.setattr(bootstrap, "runtime_current", lambda: True, raising=False)
+
+    def work():
+        said, threads, real = [], [], threading.Thread
+        with monkeypatch.context() as m:
+            m.setattr(bootstrap.threading, "Thread", lambda **kw: threads.append(real(**kw)) or threads[-1])
+            bootstrap.start_worker(types.SimpleNamespace(post=lambda kind, payload=None: said.append((kind, payload))))
+        threads[0].join(60)
+        return said
+    assert work()[-1] == ("done", None)
+    assert bootstrap.is_installed() and bootstrap.tree_is_clone()
+    return work
+
+
+def _release_ahead(bootstrap, origin):
+    """A newer release, its commit in the node's repository, not checked out."""
+    (origin.seed / "desktop" / "requirements.txt").write_text("released again\n")
+    git(origin.seed, "commit", "-qam", "the next release")
+    git(origin.seed, "push", "-q", "origin", "HEAD:main")
+    git(bootstrap.APP_DIR, "fetch", "-q", "origin", "main")
+    return git(origin.seed, "rev-parse", "HEAD")
+
+
+def _cut(bootstrap, come_from, to):
+    import json
+    git_dir = bootstrap.APP_DIR / ".git"
+    (git_dir / "index.lock").write_text("")
+    (git_dir / "sautium-move").write_text(json.dumps({"from": come_from, "to": to, "name": "v0.3.0"}))
+    (bootstrap.APP_DIR / "desktop" / "build_common.py").write_text("half of each\n")
+
+
+def test_an_update_that_was_cut_is_finished_before_the_launcher_starts(bootstrap, installed, origin, monkeypatch):
+    new = _release_ahead(bootstrap, origin)
+    _cut(bootstrap, origin.tip, new)
+    assert bootstrap.tree_cut() and not bootstrap.is_installed()
+    git(origin.seed, "remote", "set-url", "origin", "/nowhere")       # and no network for it
+    Path(origin.url).rename(origin.url + ".away")
+    said = installed()
+    assert ("status", "Finishing an update that was cut short…") in said and said[-1] == ("done", None)
+    assert git(bootstrap.APP_DIR, "rev-parse", "HEAD") == new
+    assert git(bootstrap.APP_DIR, "status", "--porcelain", "--untracked-files=no") == ""
+    assert not bootstrap.tree_cut() and bootstrap.is_installed()
+
+
+def test_a_tree_that_can_be_neither_version_is_said_and_never_launched(bootstrap, installed, origin):
+    _cut(bootstrap, "b" * 40, "c" * 40)
+    kind, words = installed()[-1]
+    assert kind == "error" and words.startswith("An update was cut short, and Sautium's files are of two versions.")
+    assert not bootstrap.is_installed()
+
+
+def test_a_first_checkout_that_was_cut_is_no_clone_and_is_made_again(bootstrap, installed, origin):
+    """git writes HEAD's commit last: files on the disk, requirements.txt
+    among them, passed for a clone (until 2026-12-23)."""
+    shutil.rmtree(bootstrap.APP_DIR / ".git")
+    git(bootstrap.APP_DIR, "init", "-q")
+    git(bootstrap.APP_DIR, "config", "remote.origin.url", origin.url)
+    bootstrap.PAYLOAD_SEEN.unlink()
+    _cut(bootstrap, None, "c" * 40)
+    assert not bootstrap.tree_is_clone() and not bootstrap.is_installed()
+    assert installed()[-1] == ("done", None)
+    assert git(bootstrap.APP_DIR, "rev-parse", "HEAD") == origin.tip and bootstrap.is_installed()
+
+
+def test_a_bundled_copy_that_was_cut_is_no_installed_tree_and_keeps_the_nodes_data(bootstrap, installed, origin,
+                                                                                    monkeypatch):
+    """The copy's stamp was laid among its folders: half a copy was a whole
+    one at the next start, and the data set aside for it was lost to the one
+    after (until 2026-12-23)."""
+    Path(origin.url).rename(origin.url + ".away")
+    shutil.rmtree(bootstrap.APP_DIR / ".git")
+    key = bootstrap.APP_DIR / "backend" / "data" / ".node_key"
+    key.parent.mkdir(parents=True)
+    key.write_text("the node's")
+    (bootstrap.PAYLOAD / "backend" / "data").mkdir()        # the copy brings a folder of its own
+    copy2, copytree, laid = shutil.copy2, shutil.copytree, []
+
+    def fills(source, target, **kw):
+        if len(laid) == 3:
+            raise OSError(28, "No space left on device")
+        laid.append(target)
+        return copy2(source, target, **kw)
+    with monkeypatch.context() as full:
+        full.setattr(shutil, "copy2", fills)
+        full.setattr(shutil, "copytree", lambda src, dst, symlinks=False, ignore=None, copy_function=None, *a, **kw:
+                     copytree(src, dst, symlinks, ignore, fills, *a, **kw))
+        for _ in range(2):          # the second start finds what the first left
+            laid.clear()
+            assert installed()[-1][0] == "error"
+            assert not bootstrap.is_installed()
+    assert installed()[-1] == ("done", None)
+    assert key.read_text() == "the node's" and not bootstrap.DATA_ASIDE.exists()
+    assert (bootstrap.APP_DIR / "desktop" / "updater.py").exists() and bootstrap.is_installed()
+    assert sorted(p.name for p in bootstrap.ROOT.iterdir() if p.name.endswith(".new")) == []
+
+
+def test_a_macs_runtime_is_laid_whole_or_not_at_all(macos, tmp_path, monkeypatch):
+    """Its stamp was copied with the rest: a disk that filled left a runtime
+    the next start called current (until 2026-12-23)."""
+    tmp_path = tmp_path / "mac"
+    monkeypatch.setattr(macos, "BUNDLED_RUNTIME", tmp_path / "bundle")
+    monkeypatch.setattr(macos, "RUNTIME_DIR", tmp_path / "runtime")
+    monkeypatch.setattr(macos, "LEGACY_VENV", tmp_path / "venv")
+    monkeypatch.setattr(macos, "DEPS_MARKER", tmp_path / "runtime" / "deps")
+    monkeypatch.setattr(macos, "log", lambda line: None)
+    (tmp_path / "bundle" / "bin").mkdir(parents=True)
+    (tmp_path / "bundle" / macos.RUNTIME_STAMP).write_text("3.12")
+    (tmp_path / "bundle" / "bin" / "python3.12").write_text("python")
+    copytree = shutil.copytree
+
+    def fills(source, target, **kw):
+        if Path(source).name == "python3.12":
+            raise OSError(28, "No space left on device")
+        return shutil.copy2(source, target, **kw)
+    with monkeypatch.context() as full:
+        full.setattr(shutil, "copytree", lambda src, dst, symlinks=False, ignore=None, copy_function=None, *a, **kw:
+                     copytree(src, dst, symlinks, ignore, fills, *a, **kw))
+        with pytest.raises((OSError, shutil.Error)):
+            macos.install_runtime(lambda s: None)
+    assert not macos.runtime_current() and [p.name for p in tmp_path.iterdir()] == ["bundle"]
+    macos.install_runtime(lambda s: None)
+    assert macos.runtime_current() and (tmp_path / "runtime" / "bin" / "python3.12").read_text() == "python"

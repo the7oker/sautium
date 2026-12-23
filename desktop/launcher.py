@@ -23,7 +23,9 @@ import customtkinter as ctk
 from desktop import vc_runtime
 from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
 from desktop.config_manager import load_config, save_config, update_config
+from desktop.downloads import TRY_AGAIN
 from desktop.node_identity import IdentitySettling
+from desktop.one_launcher import OneLauncher
 from desktop.service_manager import ServiceManager
 from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
                            generate_qr_ctk, watch_session_end, watch_signals)
@@ -69,6 +71,11 @@ WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 # words (tests/test_pairing_words.py holds them equal).
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
+
+# pystray's notification: the body, then the title
+TRAY_WORD = ("Closing the window does not stop it. Click this icon to open the window again, "
+             "right-click it to quit.",
+             "Sautium is still running")
 
 # What the identity notice says: the identity folder holds none while the
 # database says this node had one (node_identity.ensure_identity).
@@ -124,8 +131,10 @@ ctk.set_default_color_theme("blue")
 class LauncherApp(ctk.CTk):
     """Main Sautium launcher window."""
 
-    def __init__(self):
+    def __init__(self, one: OneLauncher):
+        """`one`: this process's hold on the data folder, taken (main)."""
         super().__init__()
+        self._one = one
 
         self.title("Sautium")
         if sys.platform == "win32":
@@ -147,6 +156,7 @@ class LauncherApp(ctk.CTk):
         # _on_services_ready call (from a Scan-driven backend restart) from
         # launching a parallel P2PManager that races on the same listen port.
         self._p2p_starting = False
+        self._restore_offered = False
         # The identity P2P starts on, settled one operation at a time — a
         # check at a backend start, or the owner's choice of a new one — and
         # P2P starts on its "ready" alone (node_identity.IdentitySettling).
@@ -172,8 +182,10 @@ class LauncherApp(ctk.CTk):
         # stop and is stopped, or sees the quit and does not begin.
         self._p2p_lifecycle = threading.Lock()
         self.tray = None
+        self._wizard = None           # the set-up's window while it is the one there is
         self._update_thread = None
         self._update_in_progress = False
+        self._tree_moved = False      # an update moved the tree under this process and stopped there
         self._shutting_down = False   # gates the stats worker from touching Tk after the loop is torn down
         self._quit_asked = False      # a quit came: an update relaunch under way ends instead
         # Cross-thread UI marshaling (see ui_call): started before any worker
@@ -207,6 +219,7 @@ class LauncherApp(ctk.CTk):
             self.after(200, self._run_wizard)
         else:
             self._build_ui()
+            self._watch_other_starts()
             self.after(100, self._startup_sequence)
 
         # Close → keep running in the background
@@ -218,6 +231,15 @@ class LauncherApp(ctk.CTk):
         # quit Quit makes; the console's close stops the services at once
         # (utils.watch_signals)
         watch_signals(lambda: self.ui_call(self._quit), self._stop_for_session_end)
+
+    def _watch_other_starts(self) -> None:
+        """Another start of Sautium shows this launcher's window and ends
+        (one_launcher). From the moment there is a window to show: a word
+        said earlier waits."""
+        def asked():
+            logger.info("Sautium was started again: this launcher's window comes forward")
+            self.ui_call(self._show_from_tray)
+        self._one.watch(asked)
 
     def _pin_window_size(self):
         """Lock the launcher to its design size — min/max, not just the
@@ -232,6 +254,7 @@ class LauncherApp(ctk.CTk):
         from desktop.wizard import SetupWizard
 
         def on_wizard_complete(config):
+            self._wizard = None
             self.config = config
             self.service_manager = ServiceManager(self.config)
             if sys.platform == "darwin":
@@ -248,9 +271,10 @@ class LauncherApp(ctk.CTk):
             self.after(200, lambda: self._show_notes("Sautium", wiz.start_notes))
 
         self.update_idletasks()
-        wiz = SetupWizard(self, on_complete=on_wizard_complete)
+        wiz = self._wizard = SetupWizard(self, on_complete=on_wizard_complete)
         wiz.after(50, wiz.lift)
         wiz.after(50, wiz.focus_force)
+        self._watch_other_starts()
 
     def _build_ui(self):
         """Build the main launcher UI."""
@@ -451,32 +475,72 @@ class LauncherApp(ctk.CTk):
                 logger.warning(f"diag: session marker not written — {e}")
                 previous = None
             self._session_start = (data_dir, previous)
-
-            def progress(msg):
-                self.ui_call(lambda: self._progress_text.configure(text=msg))
-
-            self._agents_to_pin(progress)
-            try:
-                success = self.service_manager.start_all(progress_cb=progress)
-            except Exception as e:
-                logger.error(f"Startup failed: {e}", exc_info=True)
-                err_msg = str(e)[:200]
-                # The panel before the spool: the spool writes to the disk
-                # that may be what failed.
-                self.ui_call(lambda: self._show_node_down("Startup failed", err_msg))
-                diag_events.spool(data_dir, "service.start_failed",
-                                  {"step": "start_all", "error": str(e)[:500]})
-                return
-            if not success:
-                diag_events.spool(data_dir, "service.start_failed",
-                                  {"step": "start_all",
-                                   "error": self.service_manager.last_failure
-                                   or "a service did not start"})
+            self._agents_to_pin(self._say_progress)
+            self._start_services()
 
         threading.Thread(target=_start, daemon=True).start()
 
         # Check for updates in background (non-blocking)
         self._check_updates_background()
+
+    def _say_progress(self, msg: str) -> None:
+        self.ui_call(lambda: self._progress_text.configure(text=msg))
+
+    def _start_services(self) -> None:
+        """Every service, on the caller's worker thread; one that did not
+        start is on the panel and in the diagnostics' spool."""
+        from desktop.config_manager import get_data_dir
+        from desktop.p2p import diag_events
+        if self._mend_tree():
+            return
+        data_dir = get_data_dir()
+        try:
+            success = self.service_manager.start_all(progress_cb=self._say_progress)
+        except Exception as e:
+            logger.error(f"Startup failed: {e}", exc_info=True)
+            err_msg = str(e)[:200]
+            # The panel before the spool: the spool writes to the disk
+            # that may be what failed.
+            self.ui_call(lambda: self._show_node_down("Startup failed", err_msg))
+            diag_events.spool(data_dir, "service.start_failed",
+                              {"step": "start_all", "error": str(e)[:500]})
+            return
+        if not success:
+            diag_events.spool(data_dir, "service.start_failed",
+                              {"step": "start_all",
+                               "error": self.service_manager.last_failure
+                               or "a service did not start"})
+
+    def _mend_tree(self) -> bool:
+        """An update that was cut left the program's files of two versions:
+        finished or undone before anything starts on them, and this process,
+        which has loaded some of the mix, comes back as a new one. Whether
+        the start ends here."""
+        from desktop.updater import FINISHING, TreeCut, settle, tree_cut
+        if not tree_cut():
+            return False
+        self._say_progress(FINISHING)
+        try:
+            if settle() is None:
+                return False            # a git that was at work a moment ago, and no move
+        except TreeCut as e:
+            logger.error(f"A cut update could not be settled: {e}")
+            words = e.words
+            self.ui_call(lambda: self._show_node_down("Update failed", words))
+        else:
+            self.ui_call(self._restart_self)
+        return True
+
+    def _try_again(self, button) -> None:
+        """The node-down panel's own start. Closing the window and clicking
+        the shortcut is none: that shows this same window (one_launcher)."""
+        if self._tree_moved:
+            self._restart_self()
+            return
+        button.configure(state="disabled")
+        self._set_status("starting", "Starting services...")
+        self._progress_text.configure(text="")
+        threading.Thread(target=self._start_services, daemon=True, name="start-again").start()
 
     def _agents_to_pin(self, progress) -> None:
         """An update that moved an agent CLI's pin, or a prefix without the
@@ -609,38 +673,46 @@ class LauncherApp(ctk.CTk):
         if self.p2p_manager is None and not self._p2p_starting:
             self._identity.check()
 
-        # Catalogue download the wizard asked for. One-shot: the flag is
-        # cleared as soon as the job starts, so a later restart never
-        # re-triggers a multi-GB download behind the user's back.
-        self._check_mb_dump_pending()
-        self._check_lb_dump_pending()
+        self._start_wished_downloads()
+        self._offer_unfinished_restore()
 
-    def _check_mb_dump_pending(self):
-        if not self.config.get("mb_slice", {}).get("download_dump"):
+    def _offer_unfinished_restore(self):
+        """The backup the set-up was to restore and did not — a failure, the
+        app closed under it — offered until the owner answers, once a start."""
+        path = self.config.get("restore_pending")
+        if not path or self._restore_offered:
             return
-        self.config.setdefault("mb_slice", {})["download_dump"] = False
-        save_config(self.config)
-        result = self.api_client.mb_dump_start()
-        if result and result.get("success"):
-            self._progress_text.configure(
-                text="Downloading the music catalogue in the background…")
-        else:
-            logger.warning("MB dump auto-start failed: %s", result)
+        self._restore_offered = True
+        from desktop.restore import RestoreDialog
+        RestoreDialog(self, on_ready=self._restore_from_backup, confirm_replace=True, unfinished=Path(path),
+                      on_leave=self._forget_unfinished_restore)
 
-    def _check_lb_dump_pending(self):
-        """Same one-shot contract as the catalogue; the backend queues this
-        job behind a running MusicBrainz load — two bulk loads on one
-        volume never run at once."""
-        if not self.config.get("lb_slice", {}).get("download_dump"):
-            return
-        self.config.setdefault("lb_slice", {})["download_dump"] = False
-        save_config(self.config)
-        result = self.api_client.lb_dump_start()
-        if result and result.get("success"):
-            self._progress_text.configure(
-                text="Downloading the listening statistics in the background…")
-        else:
-            logger.warning("LB dump auto-start failed: %s", result)
+    def _forget_unfinished_restore(self):
+        if self.config.get("restore_pending"):
+            self.config["restore_pending"] = ""
+            save_config(self.config)
+
+    def _start_wished_downloads(self):
+        """The offline databases the wizard was asked for, the catalogue
+        first (the backend queues the statistics behind it: two bulk loads on
+        one volume never run at once). A wish is over once its job starts, so
+        no later start begins a multi-GB download by itself; one the node
+        refused (no room, say) is asked again at the next start."""
+        for section, ask, name in (
+                ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
+                ("lb_slice", self.api_client.lb_dump_start, "listening statistics")):
+            if not self.config.get(section, {}).get("download_dump"):
+                continue
+            answer = ask() or {}
+            if answer.get("success"):
+                self.config[section]["download_dump"] = False
+                save_config(self.config)
+                self._progress_text.configure(text=f"Downloading the {name} in the background…")
+            else:
+                why = answer.get("detail") or "Sautium's node did not answer"
+                logger.warning("The %s did not start downloading: %s", name, why)
+                self._progress_text.configure(
+                    text=f"The {name} did not start downloading: {why}. Sautium asks again at its next start.")
 
     def _start_event_streams(self):
         """Subscribe to the backend's wake channels — once per process, not
@@ -1088,23 +1160,9 @@ class LauncherApp(ctk.CTk):
                         logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
                 from desktop.p2p.p2p_manager import P2PManager
                 from desktop.node_identity import get_node_id
-                from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
 
                 db_dsn = self._get_local_db_dsn()
                 node_id = get_node_id() or ""
-
-                p2p_cfg = self.config.get("p2p", {})
-                sync_port = p2p_cfg.get("listen_port", 20000)
-
-                # Open firewall for P2P ports (Windows), and clear the ones
-                # earlier ports left behind — the draw is per install, so a
-                # rebuilt node otherwise keeps every port it has ever used
-                # open forever.
-                self.service_manager._ensure_firewall_rule(
-                    LAN_DISCOVERY_PORT, "UDP")
-                self.service_manager._ensure_firewall_rule(
-                    sync_port, "TCP")
-                self.service_manager._prune_stale_p2p_rules(sync_port)
 
                 with self._p2p_lifecycle:
                     if self._shutting_down:
@@ -1172,17 +1230,23 @@ class LauncherApp(ctk.CTk):
         ctk.CTkLabel(
             panel, font=ctk.CTkFont(size=12), justify="center",
             wraplength=WINDOW_WIDTH - 80,
-            text=("Sautium is not running. Save a report (the logs, without "
-                  "passwords or keys) and send it to support by email or any "
-                  "messenger."),
+            text=("Sautium is not running. If trying again does not help, save a "
+                  "report (the logs, without passwords or keys) and send it to "
+                  "support by email or any messenger."),
         ).pack(pady=(16, 10))
         # The report's outcome has a line of its own: the progress line
         # keeps the failure it explains.
         note = ctk.CTkLabel(panel, text="", text_color="gray", font=ctk.CTkFont(size=11),
                             wraplength=WINDOW_WIDTH - 80, justify="center")
-        button = ctk.CTkButton(panel, text="Save Report for Support", width=200)
+        row = ctk.CTkFrame(panel, fg_color="transparent")
+        row.pack()
+        again = ctk.CTkButton(row, text=TRY_AGAIN, width=110)
+        again.configure(command=lambda: self._try_again(again))
+        again.pack(side="left", padx=(0, 8))
+        button = ctk.CTkButton(row, text="Save Report for Support", width=200,
+                               fg_color="transparent", border_width=1)
         button.configure(command=lambda: self._save_report(status, detail, button, note))
-        button.pack()
+        button.pack(side="left")
         note.pack(pady=(6, 0))
 
     def _save_report(self, status: str, detail: str, button, note) -> None:
@@ -1596,6 +1660,7 @@ class LauncherApp(ctk.CTk):
                         + (" — the previous database is kept as sautium__previous"
                            if result.get("previous") else ""))
                 logger.info(note)
+                self.ui_call(self._forget_unfinished_restore)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
                 self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
@@ -1856,7 +1921,7 @@ class LauncherApp(ctk.CTk):
         self._set_status("updating", "Updating...")
 
         def _update():
-            from desktop.updater import perform_update
+            from desktop.updater import UpdateStopped, perform_update
 
             def progress(msg):
                 self.ui_call(lambda: self._progress_text.configure(text=msg))
@@ -1874,8 +1939,15 @@ class LauncherApp(ctk.CTk):
                     except Exception as e:
                         logger.warning(f"P2P stop during update: {e}")
                 self.p2p_manager = None
-            success, changelog, relaunch, services_up = perform_update(
-                self.service_manager, self.config, progress_cb=progress)
+            try:
+                success, changelog, relaunch, services_up = perform_update(
+                    self.service_manager, self.config, progress_cb=progress)
+            except UpdateStopped as stopped:
+                self._tree_moved = stopped.moved
+                words = str(stopped)
+                self.ui_call(lambda: self._show_node_down("Update failed", words))
+                self.ui_call(self._update_flow_idle)
+                return
 
             if relaunch:
                 self.ui_call(lambda: self._restart_self(changelog))
@@ -1943,13 +2015,29 @@ class LauncherApp(ctk.CTk):
                 on_open_ui=lambda: self.ui_call(self._open_web_ui),
                 on_check_updates=lambda: self.ui_call(self._check_updates),
                 on_quit=lambda: self.ui_call(self._quit),
+                first_word=None if self.config.get("tray_word_said") else self._say_in_tray,
             )
 
+    def _say_in_tray(self, icon) -> None:
+        """The first time the X puts the launcher away, once ever: it runs on,
+        and where. On the icon's own thread (tray.create_tray)."""
+        if not icon.HAS_NOTIFICATION:
+            return
+        icon.notify(*TRAY_WORD)
+
+        def said():
+            self.config["tray_word_said"] = True
+            save_config(self.config)
+        self.ui_call(said)
+
     def _show_from_tray(self):
-        """Restore window from tray."""
-        self.deiconify()
-        self.lift()
-        self.focus_force()
+        """The window there is, in front: the set-up's while it runs (this
+        one stays hidden behind it), else this one — out of the tray, or with
+        the cover of a quit or a restart on it."""
+        window = self._wizard or self
+        window.deiconify()
+        window.lift()
+        window.focus_force()
 
     def _quit(self):
         """Full quit: stop services and exit. Every way in — the button,
@@ -1992,6 +2080,7 @@ class LauncherApp(ctk.CTk):
         for window in self.winfo_children():
             if isinstance(window, tkinter.Toplevel):
                 window.destroy()
+        self._wizard = None
         if self.tray is not None:
             self.tray.stop()
             self.tray = None
@@ -2106,6 +2195,7 @@ class LauncherApp(ctk.CTk):
                 cmd = [sys.executable, "-m", "desktop"]
             logger.info("Relaunching: %s (cwd=%s)", " ".join(cmd),
                         get_project_root())
+            self._one.let_go()          # the successor asks for the folder as it starts
             try:
                 if cmd[0] == "open":
                     # `open` returns once LaunchServices took the launch, and
@@ -2136,6 +2226,11 @@ class LauncherApp(ctk.CTk):
             logger.info("Relaunch failed, and a quit came during it: the launcher ends")
             self._final_quit()
             return
+        if not self._one.take():
+            logger.info("Relaunch failed, and Sautium was started again meanwhile: this launcher ends")
+            self._final_quit()
+            return
+        self._watch_other_starts()
         from desktop.config_manager import get_data_dir
         from desktop.p2p import diag_events
         self._shutting_down = False
@@ -2184,6 +2279,9 @@ class LauncherApp(ctk.CTk):
                 self.tray.stop()
             except Exception:
                 pass
+        # Everything is stopped and no window can be shown from here: a start
+        # of Sautium is a start again
+        self._one.let_go()
         # Cancel ALL pending Tcl after-events to avoid
         # "invalid command name" errors from CustomTkinter internals
         try:
@@ -2204,6 +2302,22 @@ def main():
     shows what stopped it before its window could)."""
     from desktop.config_manager import get_data_dir
 
+    # Before anything in the data folder is touched, its log included: two
+    # processes rotating one file lose each other's lines
+    data_dir = get_data_dir()
+    one = OneLauncher(data_dir)
+    if not one.take():
+        one.show_the_first()
+        return
+    try:
+        _run(one, data_dir)
+    finally:
+        # A launcher that broke offers its report (__main__), a window that
+        # shows nothing else: the next start is a start
+        one.let_go()
+
+
+def _run(one: OneLauncher, data_dir: Path) -> None:
     # A GUI launch (Finder .app, Explorer shortcut) inherits stdout/stderr on
     # /dev/null — or, on a windowed interpreter, nothing at all — so every P2P
     # line — the only record of sync, DHT and relay work, which no other
@@ -2214,7 +2328,7 @@ def main():
         handlers.append(logging.StreamHandler())
     try:
         handlers.append(RotatingFileHandler(
-            get_data_dir() / "launcher.log",
+            data_dir / "launcher.log",
             maxBytes=8 * 1024 * 1024, backupCount=3, encoding="utf-8",
         ))
     except OSError as e:
@@ -2240,10 +2354,15 @@ def main():
     # carries, the mutex Setup waits on, the icon every window gets.
     claim_windows_app_identity()
     from desktop.icon import brand_windows
-    brand_windows(get_data_dir())
+    brand_windows(data_dir)
 
-    app = LauncherApp()
-    app.mainloop()
+    app = LauncherApp(one)
+    try:
+        app.mainloop()
+    except BaseException:
+        # The folder is let go of next: nothing of this launcher's may run on it
+        app.service_manager.close()
+        raise
 
 
 if __name__ == "__main__":
