@@ -173,6 +173,7 @@ sautium/
 │   └── static/                     # Web UI (vanilla HTML/CSS/JS, no build)
 ├── desktop/
 │   ├── launcher.py                 # desktop launcher (CustomTkinter)
+│   ├── home_network.py             # this machine's own addresses, the one the home network reaches, its watch
 │   ├── node_identity.py            # Ed25519 identity + account (Argon2id, NFKC)
 │   ├── sync_client.py              # import from remote + post-import classifiers
 │   ├── node_backup.py              # the `.sbk` format (seed-keyed HKDF + XChaCha20-Poly1305)

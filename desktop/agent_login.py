@@ -97,9 +97,16 @@ def codex_login_command(exe, device: bool) -> list:
 # spawn of either CLI — here and in the backend's spawn_kwargs.
 UPDATES_SHUT = {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"}
 
+# Claude Code's own usage metrics and error reports, which it sends its vendor
+# by default (code.claude.com/docs/en/data-usage, read 2026-12-23): off in every
+# spawn of the node's. Any value turns each off, "0" too. The first also stops
+# its feature flags and its "How is Claude doing?" survey; nothing the node
+# asks of it is behind a flag. Codex's have a flag of their own (codex_runner).
+REPORTS_SHUT = {"DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
+
 # What an agent CLI inherits of this process's environment, by name in any
 # case: where the system keeps things and how it opens a browser, a proxy,
-# certificates, the person's no to telemetry. Everything else stays here —
+# certificates, the person's no to tracking. Everything else stays here —
 # a provider plugin reads its credential from the environment
 # (backend/streaming/loader.py) under a name no list of secrets can know.
 # The MCP servers a CLI starts are configured whole (config_manager.
@@ -114,7 +121,7 @@ _AGENT_ENV = frozenset("""
     HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY NODE_USE_ENV_PROXY
     SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
     NODE_EXTRA_CA_CERTS NODE_USE_SYSTEM_CA NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED
-    DO_NOT_TRACK DISABLE_TELEMETRY DISABLE_ERROR_REPORTING
+    DO_NOT_TRACK
 """.split())
 # The CLIs' own settings (a config home, a gateway in front of the model),
 # the XDG folders and the locale
@@ -128,7 +135,7 @@ def agent_env() -> dict:
     """The environment every agent CLI starts with; a caller adds its own."""
     def kept(name: str) -> bool:
         return (name in _AGENT_ENV or name.startswith(_AGENT_ENV_FAMILIES)) and name not in _BILLED_KEYS
-    return {k: v for k, v in os.environ.items() if kept(k.upper())}
+    return {**{k: v for k, v in os.environ.items() if kept(k.upper())}, **REPORTS_SHUT}
 
 
 # The release's pins: backend/agents/<cli>/{package.json, package-lock.json}

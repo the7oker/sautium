@@ -4253,9 +4253,44 @@
     return { section: sec, row };
   }
 
+  // The row from its first page. Drawn again, a tile that would look the same
+  // is the one that stands, its picture with it: none is loaded twice, so
+  // none blinks. Only its cover may have moved to another address (a scan reads
+  // an album's first file, then its sleeve): that one is loaded out of sight.
   function fillHomeRow(row, items, kind) {
-    const renderer = _tileRendererFor(kind);
-    for (const item of items) row.appendChild(renderer(item));
+    const stood = new Map([...row.children].map(tile => [tile._drawn, tile]));
+    row.replaceChildren(...items.map(item => {
+      const made = tileOf(item, kind), same = stood.get(made._drawn);
+      if (!same) return made;
+      stood.delete(made._drawn);
+      if (same.dataset.albumId) markAlbumTile(same, item.not_here || null);
+      if (same._cover !== made._cover) moveCover(same, made._cover);
+      return same;
+    }));
+  }
+  // `_drawn`: whose tile it is and how it was drawn, before anything on the
+  // page touched it (a mark set in place, a picture that did not come), but
+  // for its cover's address, `_cover`. An artist's photo has its own way
+  // (fillPhoto).
+  function tileOf(item, kind) {
+    const tile = _tileRendererFor(kind)(item);
+    const img = tile.querySelector('img:not([data-photo])');
+    tile._cover = img && img.getAttribute('src');
+    if (img) img.removeAttribute('src');
+    tile._drawn = item.id + ' ' + tile.outerHTML;
+    if (img) img.setAttribute('src', tile._cover);
+    return tile;
+  }
+  function moveCover(tile, src) {
+    tile._cover = src;
+    const probe = new Image();
+    probe.onload = () => {
+      if (tile._cover !== src) return;                  // moved again since
+      const img = tile.querySelector('img');
+      img.src = src;
+      img.hidden = false;
+    };
+    probe.src = src;
   }
 
   // Resolves a "tile kind" — either a string id ('artist'/'album') for the
@@ -4267,9 +4302,8 @@
   }
 
   function appendTilesBeforeSentinel(row, items, kind, sentinel) {
-    const renderer = _tileRendererFor(kind);
     const frag = document.createDocumentFragment();
-    for (const item of items) frag.appendChild(renderer(item));
+    for (const item of items) frag.appendChild(tileOf(item, kind));
     if (sentinel && sentinel.parentNode === row) row.insertBefore(frag, sentinel);
     else row.appendChild(frag);
   }
@@ -4293,6 +4327,7 @@
     return {
       get loading() { return state.loading; },
       get exhausted() { return state.exhausted; },
+      get cursor() { return state.exhausted ? null : state.cursor; },
       // Rejects on transport failure WITHOUT consuming the cursor, so the
       // caller's next trigger retries the same page.
       async next() {
@@ -4483,17 +4518,40 @@
   // follows the owner's files (followOwned), one of a place its switch too
   // (followPlaces): its row drawn again from a new answer that differs, in one
   // task, its paging started again — and whichever word asked, both followers
-  // then hold the text the row shows. One that could not be read is asked
-  // again at every connect (the files' word, under no key) and at the node's
-  // first sign after it did not answer (`sautium:reached`), until it is read.
+  // then hold the text the row shows. The person keeps his place in it (since
+  // 2026-12-23: a scan says its files several times over): the tile at the
+  // row's left edge stays there whatever came in before it (at the row's
+  // start, the start does), and the answer is read on, page by page, until it
+  // holds that tile's album — as far as a doubling can have moved it. One that
+  // could not be read is asked again at every connect (the files' word, under
+  // no key) and at the node's first sign after it did not answer
+  // (`sautium:reached`), until it is read.
   async function homeShelf(sec, stands, url, fill, { albums = true, place = null, files = true } = {}) {
     const row = sec.row;
     let paging = null;
+    const left = el => el.getBoundingClientRect().left;
+    const atEdge = () => row.scrollLeft > 0
+      && [...row.children].find(tile => tile.getBoundingClientRect().right > left(row));
     const draw = text => {
       if (paging && paging.disconnect) paging.disconnect();
-      row.replaceChildren();
+      const edge = atEdge(), stood = edge && left(edge);
       paging = fill(JSON.parse(text));
       stands(sec, paging ? 'something' : 'nothing');
+      if (!edge) row.scrollLeft = 0;       // a browser that snaps would go along with the tile it stood at
+      else if (edge.isConnected) row.scrollLeft += left(edge) - stood;
+    };
+    const again = async () => {
+      const resp = await fetch(url);
+      if (!resp.ok) throw httpError(resp);
+      const text = await resp.text(), page = JSON.parse(text);
+      const edge = page.next_cursor && atEdge();
+      if (!edge) return text;
+      const items = page.albums, far = 2 * row.children.length + items.length;
+      const pager = createPager(url.split('?')[0], page.next_cursor);
+      while (!items.some(a => a.id === edge.dataset.albumId) && items.length < far && !pager.exhausted) {
+        items.push(...await pager.next());
+      }
+      return JSON.stringify({ ...page, next_cursor: pager.cursor });
     };
     const unread = err => {
       console.warn(`Home: ${url} failed:`, err);
@@ -4517,15 +4575,15 @@
         return null;
       }
     };
-    // Followed from its first answer: asked by its address, drawn where it differs
+    // Followed from its first answer: drawn where the next one differs
     const follow = (text, key) => {
-      const again = t => {
+      const drawAgain = t => {
         draw(t);
         for (const f of [row._owned, row._places]) if (f) f.text = t;
       };
       if (albums) followAlbumMarks(row);
-      if (files) followOwned(row, url, text, again, key);
-      if (place) followPlaces(row, [place], url, text, again);
+      if (files) followOwned(row, again, text, drawAgain, key);
+      if (place) followPlaces(row, [place], again, text, drawAgain);
     };
     const key = _ownedKey;
     const text = await read();
@@ -17402,11 +17460,13 @@
     if (n.key.startsWith('library.folder_out.')) {
       const d = n.data || {};
       const albums = Number(d.albums) || 0;
-      return { title: `${escapeHtml(d.name || 'A music folder')} is not connected`,
-               text: albums
+      const back = d.refused ? 'until it does' : 'until it is back';
+      return { title: d.refused ? `Sautium cannot read ${escapeHtml(d.name || 'a music folder')}`
+                                : `${escapeHtml(d.name || 'A music folder')} is not connected`,
+               text: (d.refused ? `The system does not let it (${escapeHtml(d.refused)}). ` : '') + (albums
                  ? `Its <span class="num">${fmtNum(albums)}</span> album${albums === 1 ? '' : 's'} `
-                   + `${d.streams ? (albums === 1 ? 'streams' : 'stream') : 'cannot play'} until it is back.`
-                 : 'Its music cannot play until it is back.',
+                   + `${d.streams ? (albums === 1 ? 'streams' : 'stream') : 'cannot play'} ${back}.`
+                 : `Its music cannot play ${back}.`),
                action: { label: 'Library', run: () => navigate('more/library') } };
     }
     // A disk plugged in that the library never had (LIBRARY-FOLDERS-1 §3.2):
@@ -24863,7 +24923,10 @@
   function _folderRow(f, streams, { several = false, idle = true } = {}) {
     const what = f.disk ? 'disk' : 'folder';
     const counts = `${_count(f.albums, 'album', 'albums')} · ${_count(f.tracks, 'track', 'tracks')}`;
-    const sub = !f.connected
+    const sub = f.refused
+      ? `The system does not let Sautium read this ${what} (${f.refused}). `
+        + (streams ? 'Its albums stream until it does: each track once in full.' : 'Its albums cannot play until it does.')
+      : !f.connected
       ? (streams ? `Its albums stream until the ${what} is back: each track once in full.`
                  : `Its albums cannot play until the ${what} is back.`)
       : f.pullable ? SAFE_TO_PULL : '';
@@ -24882,7 +24945,7 @@
         <div class="row-stack">
           <span class="row-stack-label"><span class="status-dot ${f.connected ? 'green' : 'dim'}"></span>${escapeProfileHtml(head)}${under ? `<span class="folder-under">${escapeProfileHtml(under)}</span>` : ''}</span>
         </div>
-        <div class="row-stack-value">${f.connected ? '' : '<span class="folder-state">Not connected · </span>'}<span class="folder-counts">${escapeProfileHtml(counts)}</span></div>
+        <div class="row-stack-value">${f.connected ? '' : `<span class="folder-state">${f.refused ? 'Cannot be read' : 'Not connected'} · </span>`}<span class="folder-counts">${escapeProfileHtml(counts)}</span></div>
         ${_awayLine(f.away_copies)}
         ${sub ? `<div class="row-stack-sub">${escapeProfileHtml(sub)}</div>` : ''}
         ${acts ? `<div class="folder-actions">${acts}</div>` : ''}
@@ -25627,7 +25690,7 @@
   // the drawn screen (data-library-drawn) so a wake can tell.
   function _libraryDrawn(lib) {
     return encodeURIComponent(JSON.stringify([
-      (lib.folders || []).map(f => [f.id, f.connected, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies]),
+      (lib.folders || []).map(f => [f.id, f.connected, f.refused, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies]),
       (lib.new_disks || []).map(d => [d.path, d.audio_files]), lib.elsewhere || null, !!lib.streams,
       ((lib.away || {}).copies || 0) > 0, !!lib.last_scan_at, _libraryAnalyses(lib)]));
   }

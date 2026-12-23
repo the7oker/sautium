@@ -457,6 +457,14 @@ console.log(JSON.stringify(cases.map(([folders, away, streams]) => {
 """
 
 
+def test_a_folder_the_system_refuses_is_not_called_not_connected():
+    [out] = _node(FOLDERS_DRIVER % {"cases": "[[[{ ...disk(1, false), disk: false, refused: 'Permission denied' }], {}, false]]"})
+    [row] = out["rows"]
+    assert "Cannot be read · " in row and "Not connected" not in row
+    assert ("The system does not let Sautium read this folder (Permission denied). "
+            "Its albums cannot play until it does.") in row
+
+
 def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_none():
     """LIBRARY-FOLDERS-1: a folder not connected is a dimmed row saying what
     its albums do meanwhile — stream where this node streams, else wait —

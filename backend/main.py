@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import psycopg2
 from fastapi import FastAPI, HTTPException
@@ -2485,7 +2485,8 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
     state = _scan_state
     plan = None
     replaces_plan = req["prune"]
-    from scanner import LibraryScanner, LibraryUnreachable, refuse_if_unreachable, set_aside_missing
+    from scanner import (LibraryScanner, LibraryUnreachable, folder_refused, refuse_if_unreachable,
+                         set_aside_missing)
     from routers.settings import notify_library_subscribers
 
     def progress_cb(msg: str, stats: dict):
@@ -2532,7 +2533,9 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                        if result["unread"] else "")
         # The folders of the scope that did not answer: not walked, their
         # albums not connected — never missing (LIBRARY-FOLDERS-1 §3.4)
-        out_note = "".join(f" — {_folder_said(path)} was not scanned: it is not connected"
+        out_note = "".join(f" — {_folder_said(path)} was not scanned: "
+                           + (f"the system does not let Sautium read it ({refused})"
+                              if (refused := folder_refused(path)) else "it is not connected")
                            for path in scanner.last_out)
         if state["cancel_requested"]:
             state["progress"] = "Scan cancelled"
@@ -2729,16 +2732,18 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         resume_scans()
 
 
-async def _refuse_if_unreachable(folders: Optional[List[str]] = None, words: Optional[str] = None) -> None:
+async def _refuse_if_unreachable(folders: Optional[List[str]] = None,
+                                 words: Optional[Callable[[str], str]] = None) -> None:
     """A route's refusal of what would read the library's folders while none
     of them (of `folders`, every folder by default) answers — a scan, a
-    removal: 409 with the scan's own sentence, or the caller's `words`."""
+    removal: 409 with the scan's own sentence, or the caller's `words` for
+    the system's refusal ("" where the folder is not connected)."""
     from scanner import LibraryUnreachable, refuse_if_unreachable
     try:
         # off the event loop: a scandir of a dead network mount can stall
         await asyncio.to_thread(refuse_if_unreachable, folders)
     except LibraryUnreachable as e:
-        raise HTTPException(status_code=409, detail=words or str(e))
+        raise HTTPException(status_code=409, detail=words(e.refused) if words else str(e))
 
 
 @app.post("/scan/start")
@@ -2828,12 +2833,12 @@ async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) ->
         raise HTTPException(status_code=409, detail=hqp_benchmark.HERE_BUSY)
     folder = await _library_folder(folder_id) if folder_id is not None else None
     elsewhere = elsewhere and folder is None
-    from scanner import REMOVAL_UNREACHABLE, away_places
+    from scanner import away_places, removal_words
     held = await asyncio.to_thread(away_places, *_away_scope(folder, elsewhere))
     # refused only while every place holding copies away is a folder that is
     # out (F23); copies under no folder wait for none
     if None not in held:
-        await _refuse_if_unreachable(held, REMOVAL_UNREACHABLE)
+        await _refuse_if_unreachable(held, removal_words)
     with _scan_lock:
         if _scan_state["running"]:
             raise HTTPException(status_code=409, detail="Scan already running")
@@ -2921,8 +2926,8 @@ async def scan_prune(plan_id: str, remove: bool) -> Dict[str, Any]:
         held = _scan_state["prune_plan"]
     if remove and held is not None and held["id"] == plan_id and held["kind"] != "folder":
         # before the plan is taken: it waits, still true once the disk is back
-        from scanner import REMOVAL_UNREACHABLE
-        await _refuse_if_unreachable(held["folders"], REMOVAL_UNREACHABLE)
+        from scanner import removal_words
+        await _refuse_if_unreachable(held["folders"], removal_words)
     with _scan_lock:
         if remove and _scan_state["running"]:
             # the plan waits for the scan in flight; its yes is taken after

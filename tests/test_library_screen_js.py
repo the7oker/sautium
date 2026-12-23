@@ -376,12 +376,14 @@ def test_a_folder_out_is_a_warning_with_its_albums_and_a_new_disk_offers_its_one
         {"key": "library.folder_out.env", "data": {"name": "/music", "albums": 0, "streams": False}},
         {"key": "disk.new.4A21-0000", "data": {"path": "/media/sautium/4A21-0000", "label": "Archive <x>",
                                                "audio_files": 4812, "capped": False}},
+        {"key": "library.folder_out.4", "data": {"name": "/srv/<music>", "albums": 2, "streams": False,
+                                                 "refused": "Permission denied"}},
     ]
     copy = _block("  function noticeCopy(n, after = null) {", "\n  }\n")
     script = NOTICES % {"copy": copy, "items": json.dumps(items)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    streams, waits, empty, disk, added = json.loads(out.stdout)
+    streams, waits, empty, disk, refused, added = json.loads(out.stdout)
     assert streams == {"title": "STICK &lt;B> · Music is not connected",
                        "text": 'Its <span class="num">9</span> albums stream until it is back.', "action": "Library"}
     assert waits["text"] == 'Its <span class="num">1</span> album cannot play until it is back.'
@@ -390,6 +392,10 @@ def test_a_folder_out_is_a_warning_with_its_albums_and_a_new_disk_offers_its_one
                     "text": 'Archive &lt;x> holds <span class="num">4812</span> audio files.',
                     "action": "Add to library"}
     assert added == {"added": ["/media/sautium/4A21-0000"]}         # the one tap: the whole disk
+    # there, and not to be read: nothing a reconnected disk would mend
+    assert refused == {"title": "Sautium cannot read /srv/&lt;music>",
+                       "text": "The system does not let it (Permission denied). "
+                               'Its <span class="num">2</span> albums cannot play until it does.', "action": "Library"}
 
 
 def test_every_removals_refusal_is_a_toast_as_the_yes_is():

@@ -1,6 +1,6 @@
 """The assistant's login (desktop/db_init.ASSISTANT_ROLE): every SQL path an
 agent drives — the MCP servers on both platforms and the API providers'
-query tool — connects as a role that reads the catalogue and nothing else,
+query tool — connects as a role that reads the tables of ASSISTANT_READS alone,
 writes no table and creates nothing, and whose sessions do not outlive the
 agents' turns. The tests make the role and its grants the way a node does
 (the cluster administrator's step, then the migration runner's grants) on

@@ -594,7 +594,7 @@ def write_docker_mcp_config() -> None:
     """The Docker node's MCP config, from its own settings and the servers
     the tree carries (desktop.config_manager.mcp_servers, the launcher's
     builder too). Both servers log in as the assistant's role (desktop/
-    db_init.ASSISTANT_ROLE), which reads the catalogue and nothing else.
+    db_init.ASSISTANT_ROLE), which reads the tables of ASSISTANT_READS there.
     Run at every start: the file is the node's, rewritten whole, and
     readable by the user the agents run as — handed to it when the backend
     still runs as root."""

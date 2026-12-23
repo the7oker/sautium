@@ -27,7 +27,8 @@ from desktop.downloads import TRY_AGAIN
 from desktop.node_identity import IdentitySettling
 from desktop.one_launcher import OneLauncher
 from desktop.service_manager import ServiceManager
-from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
+from desktop import home_network
+from desktop.utils import (get_project_root, get_tailscale_ip,
                            generate_qr_ctk, watch_session_end, watch_signals)
 
 logger = logging.getLogger(__name__)
@@ -63,18 +64,27 @@ WINDOW_WIDTH, WINDOW_HEIGHT = 480, 668
 # spend, and a ~30-module code at 150px is still 5px per module — well
 # inside what a phone camera reads.
 QR_SIZE = 150
-# A code and its caption (CTkLabel's default 28 px). What takes the block's
+# A code, its caption and its address, a line each. What takes the block's
 # place keeps its height, or every button below it moves.
-QR_BLOCK_HEIGHT = QR_SIZE + 28
+QR_LINE = 16
+QR_BLOCK_HEIGHT = QR_SIZE + 2 * QR_LINE
 WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 # What pairing gives, under the QR codes: backend/pairing.PAIRED_DEVICE's
 # words (tests/test_pairing_words.py holds them equal).
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
 
+# Under the codes while it holds: the code is drawn, and leads nowhere. The
+# firewall rule of the web port is for Private networks alone
+# (service_manager._firewall_rules). It goes by itself once Windows says so.
+NETWORK_IS_PUBLIC = (
+    "Windows treats this network as Public, so phones and other devices on it cannot open Sautium. "
+    "If it is your home network, set it to Private: Settings › Network & internet › Properties.")
+NO_NETWORK = "This computer is not connected to a network, so no other device can reach it."
+
 # pystray's notification: the body, then the title
 TRAY_WORD = ("Closing the window does not stop it. Click this icon to open the window again, "
-             "right-click it to quit.",
+             "right-click it to quit. While Sautium runs, this computer does not go to sleep by itself.",
              "Sautium is still running")
 
 # What the identity notice says: the identity folder holds none while the
@@ -196,6 +206,7 @@ class LauncherApp(ctk.CTk):
         self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
         self.after(100, self._drain_ui_queue)
         self._streams_started = False
+        self._network_watched = False
         self._scan_active = False     # a Library wake is only ours while a scan we started runs
         self._folders: list = []      # the library's folders as the node last listed them
         self._qr_timer = None
@@ -319,16 +330,16 @@ class LauncherApp(ctk.CTk):
         self._qr_frame = ctk.CTkFrame(self, fg_color="transparent")
         self._qr_frame.pack(pady=5)
         self._qr_labels: dict = {}
-        self._qr_drawn: Optional[list] = None   # targets the row currently shows
+        self._qr_drawn: Optional[tuple] = None   # what _reach answered for the row on show
         # The block's height is reserved before the first code is drawn: an
-        # empty CTkFrame is 200 px by default and the drawn block is 178, so
+        # empty CTkFrame is 200 px by default and the drawn block is not, so
         # every button below — and Quit's margin — moved the moment the
         # services came up. One blank column, the shape _draw_pairing_qr
         # builds, until it rebuilds the row with the real ones.
-        placeholder = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
-        placeholder.pack(side="left", padx=8)
-        ctk.CTkLabel(placeholder, text="", width=QR_SIZE, height=QR_SIZE).pack()
-        ctk.CTkLabel(placeholder, text="", font=ctk.CTkFont(size=11)).pack()
+        self._code_column("", "")
+        # What keeps other devices from this computer's address, while something does
+        self._network_words = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11),
+                                           wraplength=WINDOW_WIDTH - 60, justify="center")
         # Whoever scans a code here is this node's owner to it (STEP-UP-PIN-1
         # §7.3): said once, under the codes, whatever their count
         ctk.CTkLabel(self, text=PAIRED_DEVICE, text_color="gray", font=ctk.CTkFont(size=11),
@@ -405,6 +416,28 @@ class LauncherApp(ctk.CTk):
             command=lambda: self._quit_by("Quit in the window"),
             fg_color="#8B0000", hover_color="#A52A2A",
         ).pack(pady=(5, 15))
+
+    def _code_column(self, caption: str, address: str):
+        """One code's column: the picture's label, which the caller fills, over
+        what it achieves — not the technology: the person holding the phone
+        knows where they will be, not which interface the packet leaves by —
+        and the address, for a device that has nothing to scan with."""
+        column = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
+        column.pack(side="left", padx=8)
+        picture = ctk.CTkLabel(column, text="", width=QR_SIZE, height=QR_SIZE)
+        picture.pack()
+        for text, look in ((caption, {"text_color": "gray"}), (address, {})):
+            ctk.CTkLabel(column, text=text, height=QR_LINE, font=ctk.CTkFont(size=11), **look).pack()
+        return picture
+
+    def _say_network(self, words: str) -> None:
+        """Between the codes and what pairing gives; no room is taken while
+        there is nothing to say."""
+        self._network_words.configure(text=words)
+        if words:
+            self._network_words.pack(after=self._qr_frame, padx=20, pady=(0, 4))
+        else:
+            self._network_words.pack_forget()
 
     def ui_call(self, fn):
         """THE way a worker thread touches the UI. Tcl binds its interpreter
@@ -670,6 +703,9 @@ class LauncherApp(ctk.CTk):
         # from here on, scheduled against the code's own deadline.
         self._start_event_streams()
         self._refresh_pairing_qr()
+        if not self._network_watched:
+            self._network_watched = True
+            home_network.watch(self._network_moved)
 
         # Start P2P services only if not already running, and only on an
         # identity — the check starts them once one is on disk (_identity_ready);
@@ -776,7 +812,17 @@ class LauncherApp(ctk.CTk):
         if self._scan_active:
             self._refresh_scan()
 
-    def _refresh_pairing_qr(self):
+    def _network_moved(self):
+        """The system's word that a network came, went or changed
+        (home_network.watch, on its thread): the codes are drawn again where
+        they are not what they were."""
+        if self._shutting_down or not self._services_ready:
+            return                          # the next services-ready draws them
+        seen = self._reach()
+        if seen != self._qr_drawn:
+            self.ui_call(lambda: self._services_ready and self._refresh_pairing_qr(seen))
+
+    def _refresh_pairing_qr(self, seen: Optional[tuple] = None):
         """Draw the QR with a code that is current, and arrange to redraw it
         before that stops being true: expiry is a deadline the server hands
         us, so we schedule against it — no polling, we are not asking whether
@@ -791,17 +837,17 @@ class LauncherApp(ctk.CTk):
             # spawns a process, and a frozen window is a worse bug than a
             # slightly late QR.
             info = self.api_client.request_pairing_code() or {}
-            targets = self._qr_targets()
+            reach = seen or self._reach()
             if self._shutting_down:
                 return
             try:
-                self.ui_call(lambda: self._draw_pairing_qr(info, targets))
+                self.ui_call(lambda: self._draw_pairing_qr(info, reach))
             except RuntimeError:
                 pass
 
         threading.Thread(target=_fetch, daemon=True).start()
 
-    def _draw_pairing_qr(self, info: dict, targets: list):
+    def _draw_pairing_qr(self, info: dict, reach: tuple):
         # A fetch in flight when the node went down lands after the panel:
         # codes for a backend that is gone must not draw over the way out.
         if self._shutting_down or self._node_down:
@@ -809,38 +855,26 @@ class LauncherApp(ctk.CTk):
         code = info.get("code")
         port = self.config.get("ports", {}).get("web", 8000)
         fragment = f"#pair={code}" if code else ""
+        targets, words = reach
 
         # Rebuild whenever the set of addresses changes, rather than adding to
         # what is there. The addresses are not fixed: Tailscale can be
         # installed (or stopped) while the launcher runs, and a DHCP renewal
         # or a Wi-Fi/Ethernet switch moves the LAN one. Growing the row only
         # ever forwards left a column for a tunnel that was gone.
-        if targets != self._qr_drawn:
+        if reach != self._qr_drawn:
             for child in self._qr_frame.winfo_children():
                 child.destroy()
-            self._qr_labels = {}
-            for _, caption in targets:
-                column = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
-                column.pack(side="left", padx=8)
-                widget = ctk.CTkLabel(column, text="")
-                widget.pack()
-                # Captioned by what it achieves, not by the technology: the
-                # person holding the phone knows where they will be, not which
-                # interface the packet leaves by.
-                ctk.CTkLabel(column, text=caption, text_color="gray",
-                             font=ctk.CTkFont(size=11)).pack()
-                self._qr_labels[caption] = widget
-            self._qr_drawn = list(targets)
+            self._qr_labels = {ip: self._code_column(caption, f"http://{ip}:{port}") for ip, caption in targets}
+            if not targets:
+                self._code_column("", "")
+            self._say_network(words)
+            self._qr_drawn = reach
 
-        for ip, caption in targets:
-            widget = self._qr_labels.get(caption)
-            if widget is None:
-                continue
+        for ip, widget in self._qr_labels.items():
             img = generate_qr_ctk(f"http://{ip}:{port}/{fragment}", size=QR_SIZE)
             if img:
-                widget.configure(image=img, text="")
-            else:
-                widget.configure(text=f"Scan: http://{ip}:{port}")
+                widget.configure(image=img)
 
         # Redraw at 80% of the code's life, so what is on screen is never the
         # code that just died.
@@ -848,19 +882,23 @@ class LauncherApp(ctk.CTk):
         if ttl > 0:
             self._qr_timer = self.after(int(ttl * 800), self._refresh_pairing_qr)
 
-    def _qr_targets(self) -> list:
-        """(address, caption) per way this node can be reached.
+    def _reach(self) -> tuple:
+        """The ways other devices reach this node, [(address, caption), …],
+        and what keeps them from it, "" for nothing.
 
         Tailscale is offered only when it is actually up, so the second code
         appears for the people who set it up and for nobody else — which is
         also why no switch is needed: the state that would need explaining
         only exists for someone who built it. Home first: it works for more
         devices, including the ones with no Tailscale at all."""
-        targets = [(get_local_ip(), "In this network")]
+        home = home_network.reach()
+        if home.address is None:
+            return [], NO_NETWORK
+        targets = [(home.address, "In this network")]
         ts = get_tailscale_ip()
         if ts:
             targets.append((ts, "From anywhere (Tailscale)"))
-        return targets
+        return targets, NETWORK_IS_PUBLIC if home.public else ""
 
     def _identity_ready(self):
         """An identity is on disk: the notice has nothing left to say, the
@@ -1240,6 +1278,7 @@ class LauncherApp(ctk.CTk):
             child.destroy()
         self._qr_labels = {}
         self._qr_drawn = None
+        self._say_network("")
         panel = ctk.CTkFrame(self._qr_frame, fg_color="transparent",
                              width=WINDOW_WIDTH - 40, height=QR_BLOCK_HEIGHT)
         panel.pack_propagate(False)

@@ -871,12 +871,16 @@ PASSES = {"PATH": "/usr/bin", "HOME": "/home/x", "LANG": "uk_UA.UTF-8", "LC_TIME
           "SSL_CERT_FILE": "/ca.pem", "NODE_EXTRA_CA_CERTS": "/ca.pem", "NODE_OPTIONS": "--use-system-ca",
           "CODEX_CA_CERTIFICATE": "/ca.pem", "CODEX_HOME": "/codex", "CLAUDE_CONFIG_DIR": "/claude",
           "CLAUDE_CODE_OAUTH_TOKEN": "of the sign-in", "ANTHROPIC_BASE_URL": "http://gateway",
-          "ANTHROPIC_AUTH_TOKEN": "the gateway's", "XDG_CONFIG_HOME": "/config", "DISABLE_TELEMETRY": "1",
+          "ANTHROPIC_AUTH_TOKEN": "the gateway's", "XDG_CONFIG_HOME": "/config", "DO_NOT_TRACK": "1",
           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/bus"}
 STAYS = {"LOSSLESS_ACCOUNT_TOKEN": "a plugin's", "MY_PROVIDER_PASSWORD": "a plugin's", "POSTGRES_PASSWORD": "the node's",
          "OPENAI_API_KEY": "the owner's", "ANTHROPIC_API_KEY": "the owner's", "CODEX_API_KEY": "the owner's",
          "anthropic_api_key": "the owner's", "SAUTIUM_HOST_CHANNEL_KEY": "the node's", "AWS_SECRET_ACCESS_KEY": "x",
          "MUSIC_HOST_PATH": "/music"}
+
+
+# The CLI's own metrics and error reports, off whatever the person's shell says (B-607 b)
+ADDED = {"DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
 
 
 def test_an_agent_starts_with_a_listed_environment_and_no_credential_of_a_plugin(monkeypatch, tmp_path):
@@ -889,7 +893,7 @@ def test_an_agent_starts_with_a_listed_environment_and_no_credential_of_a_plugin
         monkeypatch.delenv(name)
     for name, value in {**PASSES, **STAYS}.items():
         monkeypatch.setenv(name, value)
-    assert agent_login.agent_env() == PASSES
+    assert agent_login.agent_env() == {**PASSES, **ADDED}
     monkeypatch.setattr(runner, "agent_workdir", lambda name: tmp_path)
     monkeypatch.setattr(runner, "spawn_kwargs", lambda env: {"env": env})
     monkeypatch.setattr(codex_runner, "_spawn_kwargs", lambda env: {"env": env})
@@ -898,9 +902,10 @@ def test_an_agent_starts_with_a_listed_environment_and_no_credential_of_a_plugin
     spawned = []
     monkeypatch.setattr(codex_runner, "spawn_turn", lambda cmd, kwargs, turn, cli: spawned.append(kwargs["env"]))
     codex_runner._spawn_codex(["codex"], TurnEnd())
-    assert spawned == [{**PASSES, "DB_PASSWORD": "the assistant's"}]
+    assert spawned == [{**PASSES, **ADDED, "DB_PASSWORD": "the assistant's"}]
     claude = runner._claude_env()
-    assert not set(STAYS) & set(claude) and PASSES.items() <= claude.items()
+    assert not set(STAYS) & set(claude) and {**PASSES, **ADDED}.items() <= claude.items()
+    assert not set(ADDED) & set(os.environ)                 # this process's own is left as it was
 
 
 def test_no_spawn_of_an_agent_takes_the_whole_environment():

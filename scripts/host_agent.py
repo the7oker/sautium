@@ -521,6 +521,12 @@ def compose_cmd(root: Path = None) -> List[str]:
     return ["docker", "compose", "-f", COMPOSE_FILE]
 
 
+def by_hand_command(*args: str, root: Path = None) -> str:
+    """The same as a person types it in the node's folder: a bare `docker
+    compose` on a node whose .env names no file would start the NVIDIA one."""
+    return " ".join([*compose_cmd(root), *args])
+
+
 def compose(*args: str, timeout: int = 600, root: Path = None, check: bool = True) -> subprocess.CompletedProcess:
     return _run([*compose_cmd(root), *args], cwd=root, timeout=timeout, check=check)
 
@@ -882,9 +888,9 @@ def _database_ready(root: Path, env: Dict[str, str]) -> None:
     the node whole. Nothing is dropped and no container made again: this is
     asked at every request, the ones that then do nothing too."""
     if not _database_up(root):
-        raise Refusal("refused", "the database's container did not come up (docker compose up -d postgres "
-                                 "says why): an update copies the database first, so nothing was built "
-                                 "and nothing moved")
+        raise Refusal("refused", "the database's container did not come up "
+                                 f"({by_hand_command('up', '-d', 'postgres', root=root)} says why): an update "
+                                 "copies the database first, so nothing was built and nothing moved")
     _room_for_copy(root, env)
 
 
@@ -2928,7 +2934,8 @@ def install(root: Path = None, systemctl=None, by_hand: bool = False) -> int:
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise SystemExit(f"[host-agent] {requests} is not this user's own folder (Docker makes it "
                          "root's when the node starts before the agent is installed, and the node "
-                         "hands it over at its next start): `docker compose up -d`, then install again")
+                         f"hands it over at its next start): `{by_hand_command('up', '-d', root=root)}`, "
+                         "then install again")
     env = host / "agent.env"
     if read_env(env).get("SAUTIUM_HOST_CHANNEL_KEY") is None:
         _write_private(env, f"SAUTIUM_HOST_CHANNEL_KEY={secrets.token_hex(32)}\n".encode())
@@ -2956,7 +2963,7 @@ def install(root: Path = None, systemctl=None, by_hand: bool = False) -> int:
         if linger.stdout.decode().strip() != "yes":
             print("It runs while you are logged in. To keep it running with nobody logged in, the "
                   f"machine's administrator runs once:\n    sudo loginctl enable-linger {user}")
-        print("The node learns of the agent when it is made again: docker compose up -d")
+        print(f"The node learns of the agent when it is made again: {by_hand_command('up', '-d', root=root)}")
     return 0
 
 
@@ -2973,7 +2980,7 @@ def uninstall(root: Path = None, systemctl=None) -> int:
     ctl("daemon-reload")
     (host_dir(root) / "agent.env").unlink(missing_ok=True)
     print("The host agent's units and key are removed. The node learns of it when it is made again: "
-          "docker compose up -d")
+          + by_hand_command("up", "-d", root=root))
     return 0
 
 
