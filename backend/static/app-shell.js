@@ -21050,8 +21050,10 @@
     }
   });
 
-  /* Network's Terms group: the version accepted and when, or that none is,
-     and the row that opens the sheet. None where the node holds no text. */
+  /* Network's Terms group: the newest version, accepted and when, or that it
+     is not — with what the node does meanwhile: nothing of lyric vectors, or
+     what the newest version its owner did accept lets it (TERMS-2) — and the
+     row that opens the sheet. None where the node holds no text. */
   function _renderTermsGroup(terms) {
     if (!terms || !terms.version) return '';
     const accepted = (terms.accepted || []).find(a => a.version === terms.version);
@@ -21059,6 +21061,8 @@
       ? `accepted ${escapeHtml(new Date(accepted.at)
           .toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}`
       : 'not accepted';
+    const under = (terms.accepted || [])[0];                    // newest first
+    const old = under && `<span class="num">${under.version}</span>`;
     return settingsGroup({ label: 'Data terms', rows: `
         <div class="form-row is-clickable" data-action="open-terms" role="button" tabindex="0">
           <span class="form-label">Version <span class="num">${terms.version}</span></span>
@@ -21069,6 +21073,8 @@
         </div>
         <div class="form-row stacked"><div class="row-stack-sub">${accepted
           ? 'Lyric vectors travel between this node and the nodes whose owners accepted these terms.'
+          : under
+          ? `You accepted version ${old}. Until you accept this one, this node shares and receives only the lyric vectors published under version ${old}. Everything else works as before.`
           : 'Until you accept them, this node shares and receives no lyric vectors. Everything else works as before.'
         }</div></div>` });
   }

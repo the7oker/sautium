@@ -6,6 +6,7 @@ waiting request's Review. app-shell.js's own functions, run as written;
 skipped where Node is not."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -71,6 +72,33 @@ def test_relaying_keeps_its_switch_whatever_sharing_says_and_network_holds_the_n
     assert [label for label in ("Sharing", "Relay", "Now", "Data terms")
             if f'profile-group-label">{label}<' in on] == ["Sharing", "Relay", "Now", "Data terms"]
     assert on.index('profile-group-label">Now<') < on.index('profile-group-label">Data terms<')
+
+
+def test_the_terms_row_says_what_the_node_does_under_the_version_its_owner_accepted():
+    """An owner of an older version who put the newest off (TERMS-2): his node
+    goes on under the newest he accepted, whatever its number, and the row
+    says that and never that it shares no lyric vectors."""
+    at = "2026-12-14T10:00:00+00:00"
+    states = {
+        "none": {"version": 2, "accepted": []},
+        "older": {"version": 4, "accepted": [{"version": 3, "at": at}, {"version": 1, "at": at}]},
+        "newest": {"version": 2, "accepted": [{"version": 2, "at": at}, {"version": 1, "at": at}]}}
+    driver = "\n".join([
+        "'use strict';", "const PROFILE_ICONS = { chev: '' }, escapeHtml = s => String(s ?? '');",
+        _function(GROUP), _function("_renderTermsGroup(terms)"),
+        f"const states = {json.dumps(states)};",
+        "process.stdout.write(JSON.stringify(Object.fromEntries("
+        "Object.entries(states).map(([k, t]) => [k, _renderTermsGroup(t)]))));"])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    said = {k: " ".join(re.sub(r"<[^>]+>", " ", html).split()).replace(" .", ".")
+            for k, html in json.loads(proc.stdout).items()}
+    assert said["none"] == ("Data terms Version 2 not accepted Until you accept them, this node shares and "
+                            "receives no lyric vectors. Everything else works as before.")
+    assert said["older"] == ("Data terms Version 4 not accepted You accepted version 3. Until you accept this one, "
+                             "this node shares and receives only the lyric vectors published under version 3. "
+                             "Everything else works as before.")
+    assert said["newest"].startswith("Data terms Version 2 accepted ") and "You accepted" not in said["newest"]
 
 
 SUPPORT_DRIVER = r"""
