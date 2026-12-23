@@ -179,7 +179,7 @@ def test_two_cues_one_image_first_wins(tmp_path):
     _write(tmp_path, "image.ape")
     a = _write(tmp_path, "a.cue", BASIC_CUE)
     b = _write(tmp_path, "b.cue", BASIC_CUE)
-    cue_map = build_cue_map([b, a], AUDIO_EXTS)
+    cue_map = build_cue_map([b, a], AUDIO_EXTS).images
     assert cue_map[str(tmp_path / "image.ape")].cue_path == a
 
 

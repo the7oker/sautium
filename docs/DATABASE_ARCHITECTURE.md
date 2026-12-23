@@ -937,6 +937,53 @@ ffmpeg `-ss/-t` locally, a cached FLAC cut (`flac_slice_path_for_file`)
 for HQPlayer/DLNA/browser. The chromaprint is per-slice. See
 `PROGRESS.md` § CUE images.
 
+A sheet's word is one of three (since 2026-12-23, SCAN-LEFT-1): it cuts an
+image, it cuts nothing (`CueMap.empty`: it opens and names no track of it), or
+it is not known (`unread`: it did not open). Not known is not absent: slices
+the library holds stay as they are, and a new image waits — one the sheet is
+named after, or the only one in the folder. A sheet that cuts nothing takes no
+slice away by itself either; a Rescan's plan counts its image (`uncut`), and
+at the owner's yes the sheets are read once more, the slices go and the folder
+is scanned again, so the image comes back as one track. A sheet still being
+written, or changed since the walk, is judged by no round, and a watcher's
+round leaves slices alone whose sheet names fewer than are held: it may be its
+half. A sheet gone from the disk is absent, and its image one track again.
+Until then a sheet locked for one scan took the album's slices with their
+analysis.
+
+### What a scan left out
+
+`library_left_out` (since 2026-12-23, SCAN-LEFT-1, migration 137;
+`backend/left_out.py`) holds each file a walk met that no `media_files` row
+holds, with the reason. The walk's word alone makes and unmakes it: a row goes
+once a file of its path is in the library, once a walk of its folder no longer
+meets it, and with its folder; a round cut short, a folder that does not
+answer and one that could not be read take none away. No file still arriving
+is said: one a writer is known to hold, or one that changed since the walk. A
+round of the folder watcher says nothing by itself; its burst's end does
+(`left_out.Landed`, at the step of `main._scan_loop` that starts the canon),
+once nothing in the library is being written: an ordinary copy is one word.
+Files that land with a pause between them are several, and a page's toast,
+while it is open, counts from where it began. A person's scan and a node's
+start wait for no file: each says at its own end, the open file alone left
+out. What the rule costs (accepted 2026-12-23): a program that closes a file
+between its parts, a resumed download, is known to nobody — its half is said,
+and the row goes when the rest has come; a file a writer holds open for hours,
+a torrent, keeps back the watcher's word for the whole library; macOS does not
+say who writes, so only a change since the walk is seen there, and that was
+not tested on a Mac. A path that is no Unicode is
+kept with each such byte as `//xE9`. The table holds the owner's file names:
+local only, not in his backup, and a support bundle carries its counts.
+
+A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
+2026-12-23): a value its column does not hold is left out whole, as if the
+file did not have it. Nothing is cut — of a title, an artist or an album a cut
+value would mint the identity of a name nobody wrote. A genre tag is split
+into its genres first; an APEv2 item that is no UTF-8 text says nothing. So a
+too-long artist leaves the album artist to name the track, a too-long album
+the folder; a title, or an artist with nobody to stand in, over 500 characters
+keeps the file out, and it is said with that reason.
+
 ### The zero-shot values are derived, not stored
 
 **The zero-shot values are derived, not stored** (since 2026-11-10).

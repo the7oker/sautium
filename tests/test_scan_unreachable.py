@@ -693,7 +693,7 @@ def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
 
     plan = state["prune_plan"]
     assert plan["kind"] == "rescan"
-    assert plan["counts"] == {"files": 1, "copies": 0, "tracks": 1, "albums": 0,
+    assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 0,
                               "artists": 0, "away": 1}
     # the Library screen and /scan/status show it without the file ids
     lib = asyncio.run(settings_router._library_state())
@@ -895,7 +895,7 @@ def test_a_yes_that_would_now_remove_more_removes_nothing_and_asks_again(
                 "SELECT mf.track_id, now(), true FROM media_files mf WHERE mf.file_path LIKE '%/A/02.flac'")
     state = _rescan(main_module, monkeypatch)
     asked = state["prune_plan"]
-    assert asked["counts"] == {"files": 1, "copies": 0, "tracks": 0, "albums": 0,
+    assert asked["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 0, "albums": 0,
                                "artists": 0, "away": 0}
     cur.execute("DELETE FROM listening_history")
 
@@ -1096,7 +1096,7 @@ def test_a_copy_found_again_elsewhere_is_asked_about_apart_and_its_analysis_foll
           library / "Ostrava Unit" / "Pulse Archive (2019)")
 
     state = _rescan(main_module, monkeypatch)
-    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "tracks": 0,
+    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "uncut": 0, "tracks": 0,
                                              "albums": 0, "artists": 0, "away": 0}
     assert _away(cur) == ["Pulse Archive"]        # not read while the question waits
     _answer(main_module, state["prune_plan"]["id"], True)
@@ -1159,7 +1159,7 @@ def test_a_copy_moved_out_of_the_rescans_folder_long_ago_is_found_again_elsewher
     _a_box_copied_then_its_old_folder_removed(cur, library, main_module, monkeypatch)
 
     state = _scoped(main_module, monkeypatch, "Ostrava Unit", True)
-    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "tracks": 0,
+    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "uncut": 0, "tracks": 0,
                                              "albums": 0, "artists": 0, "away": 0}
     _answer(main_module, state["prune_plan"]["id"], True)
 
@@ -1287,7 +1287,7 @@ def test_the_albums_away_are_removed_only_from_their_row_and_as_today(
     asyncio.run(main_module.scan_away())
     assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
-    assert plan["counts"] == {"files": 1, "copies": 0, "tracks": 1, "albums": 1,
+    assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 1,
                               "artists": 1, "away": 0}
     _answer(main_module, plan["id"], False)
     assert _away(cur) == ["Probe EP"]

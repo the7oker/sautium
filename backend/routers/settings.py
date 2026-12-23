@@ -2661,6 +2661,15 @@ def _notice_items() -> List[Dict[str, Any]]:
         items.append({"key": f"disk.unread.{volume['device']}", "kind": "warning", "domain": "library",
                       "since": volume["since"], "until": None,
                       "data": {k: volume[k] for k in ("label", "format", "mounts", "driver", "unclear")}})
+    # The files the scans met and did not add (left_out): the counts by
+    # reason alone. Its onset is the scan that last found new ones; what it
+    # stands for is the row in Settings › Library and its page.
+    import left_out
+    not_added = left_out.standing()
+    if not_added:
+        items.append({"key": "library.left_out", "kind": "warning", "domain": "library",
+                      "since": not_added["since"].isoformat(), "until": None,
+                      "data": {k: not_added[k] for k in ("files", "news")}})
     # The binaries THIS process shells out to (analysis + provenance): ffmpeg
     # on PATH, and the fpcalc the fingerprinter runs (a launcher's is the one
     # it names, whatever PATH holds)
@@ -4957,6 +4966,15 @@ def _dumps_offered(*sections: Dict[str, Any]) -> bool:
 # ============================================================
 # The library's folders (library_root.py; LIBRARY-FOLDERS-1)
 # ============================================================
+
+@router.get("/library/left-out")
+def get_library_left_out() -> Dict[str, Any]:
+    """The files the scans met and did not add, by reason and folder
+    (left_out.listed). The one route that names them: the Library's payload
+    and the scan's status, which a support bundle carries, hold counts."""
+    import left_out
+    return {"reasons": left_out.listed()}
+
 
 @router.get("/library/places")
 def get_library_places(under: Optional[str] = Query(None, max_length=4096)) -> Dict[str, Any]:

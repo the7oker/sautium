@@ -1002,10 +1002,10 @@ def test_every_reference_to_a_cover_is_asked_before_one_goes(node):
     assert sorted(node.fetchall()) == sorted(_WORN_BY)
 
 
-def test_the_photos_stay_on_this_node():
-    """No table of theirs is among what the node seals, syncs, carries, shares
-    or seeds."""
-    tables = ("artist_photos", "artist_photo_refusals", "library_pictures", "commons_pictures")
+def test_what_the_owners_folders_hold_stays_on_this_node():
+    """No table of the photos, nor of the files a scan left out, is among what
+    the node seals, syncs, carries, shares or seeds."""
+    tables = ("artist_photos", "artist_photo_refusals", "library_pictures", "commons_pictures", "library_left_out")
     for path in [*(REPO / "desktop" / "p2p").glob("*.py"), REPO / "backend" / "share.py",
                  REPO / "backend" / "seed_export.py", REPO / "backend" / "seed_import.py"]:
         said = path.read_text(encoding="utf-8")

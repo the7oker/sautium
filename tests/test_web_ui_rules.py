@@ -526,7 +526,7 @@ def test_every_section_draws_its_header_before_its_first_read():
     src = (STATIC / "app-shell.js").read_text(encoding="utf-8")
     table = src[src.index("const MORE_SCREENS = new Map(["):src.index("]);", src.index("const MORE_SCREENS"))]
     renderers = re.findall(r"\b(render\w+)\(root", table)
-    assert len(renderers) == 16
+    assert len(renderers) == 17
     for name in renderers:
         body = _renderer(src, name)
         first_await = body.index("await ")
