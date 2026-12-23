@@ -588,15 +588,19 @@ class _ArtistReading:
         for name in names:
             if name in self._whom:
                 continue
-            artists = self._named(name)
+            known_as, artists = name, self._named(name)
+            if not artists:
+                # nobody's in MusicBrainz: the AI's word on the name, as _choose takes it
+                known_as = self._verdict(name) or name
+                artists = self._named(known_as)
             try:
                 if self.checked:
-                    artists = self._confirm(name, artists, confirm.phantom_premise)
+                    artists = self._confirm(known_as, artists, confirm.phantom_premise)
             except _Wait:
                 waits = True
                 continue
             self._whom[name] = Named(
-                name, next(iter(artists.values()))[0] if len(artists) == 1 else name,
+                name, next(iter(artists.values()))[0] if len(artists) == 1 else known_as,
                 frozenset(self._targets.get(g, g) for _n, gids in artists.values() for g in gids))
         if waits:
             raise _Wait

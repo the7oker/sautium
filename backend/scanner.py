@@ -44,7 +44,7 @@ import folder_pictures
 from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
-from credits import derive_composers, derive_left, lock_credits, split_names
+from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
 import cue_sheet
 
@@ -1359,6 +1359,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 stats["reread"] += 1
                 if stats["reread"] % 100 == 0:
                     derive_composers(db, derive_due)
+                    # a stop after this commit never comes to the settle below
+                    derive_featured(db, derive_due)
                     derive_due.clear()
                     db.commit()         # the rows read so far: their locks go
                     lock_credits(db)
@@ -3200,7 +3202,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         # the files left of these tracks name their composers and their guests
         # again (a copy gone takes its tags' names with it); the sweep below
         # counts the artists that leaves uncredited
-        derive_left(db, tracks_named, sweep=False)
+        derive_left(db, tracks_named, sweep=False, ask=not dry_run)
         stats["orphan_artists"] = 0
         for part in id_batches(sorted(artist_ids)):
             stats["orphan_artists"] += db.execute(text(f"""

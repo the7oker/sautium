@@ -457,15 +457,24 @@ def test_a_sheet_that_goes_takes_its_slices_tracks_with_it(cur, library, templat
     sheet = d / "image.cue"
     sheet.write_text('PERFORMER "Aurora"\nTITLE "Live"\nFILE "image.flac" WAVE\n'
                      '  TRACK 01 AUDIO\n    TITLE "Open"\n    INDEX 01 00:00:00\n'
-                     '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:01:00\n')
+                     '  TRACK 02 AUDIO\n    TITLE "Two"\n    PERFORMER "Aurora feat. Guest"\n    INDEX 01 00:01:00\n')
     _scan()
     cur.execute("SELECT title FROM tracks ORDER BY 1")
     assert cur.fetchall() == [("Open",), ("Two",)]
 
+    # a listen keeps a slice's track, not the guest its file alone named
+    cur.execute("SELECT id FROM tracks WHERE title = 'Two'")
+    two = cur.fetchone()[0]
+    cur.execute("INSERT INTO listening_history (track_id, started_at) VALUES (%s, now())", (two,))
+    cur.execute("SELECT count(*) FROM track_artists WHERE track_id = %s AND source = 'tag'", (two,))
+    assert cur.fetchone() == (1,)
+
     sheet.unlink()
     assert _scan()["superseded"] == 2
     cur.execute("SELECT title FROM tracks ORDER BY 1")
-    assert cur.fetchall() == [("Live (whole)",)]
+    assert cur.fetchall() == [("Live (whole)",), ("Two",)]
+    cur.execute("SELECT count(*) FROM track_artists WHERE track_id = %s AND role = 'featured'", (two,))
+    assert cur.fetchone() == (0,)
     cur.execute("SELECT count(*) FROM album_tracks")
     assert cur.fetchone() == (0,)
 

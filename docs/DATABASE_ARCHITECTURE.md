@@ -427,7 +427,8 @@ Never the file's own artist, a composer (MusicBrainz's names before its
 name of a tag cut at ID3v1's 30 characters that MusicBrainz does not know. No
 MBID is written: one would make the canon derive a guest's whole discography.
 `track_artists.source` marks the derive's rows ('mb' where MusicBrainz's
-credit names the guest, 'tag' where a file alone does; delta 136), and no
+credit names the guest, a file's recording's or a slot's of the track, 'tag'
+where a file alone does; delta 136), and no
 other row carries one: the derive takes over a row it also names and lets its
 own go once no file names them — to the mint (source NULL) where a slot of
 the track names the guest, else off, with the artist nothing names any more.
@@ -435,16 +436,17 @@ The mint and a slot's credit write and take off the rows with no source
 alone. It runs at the end of every settle, over each track of the settled
 copies and each a file left (the canon's pass settles the copies the
 positional tier bound too), and at each removal of files
-(`credits.derive_left`); a failed batch waits in `credits_due`, as the
-composers' does. On a node fed by slices the slice nominates and MusicBrainz
+(`credits.derive_left`); a track that fails waits alone in `credits_due`, as
+the composers' batch does. On a node fed by slices the slice nominates and MusicBrainz
 decides: a recording with no answer is asked for, unless the slice credits it
 to one artist (it nominates no guest), and a guest's name counts as
 MusicBrainz's answer for its artist bears it out; the track keeps its rows
 until the answer's arrival wakes the artist. A slice's arrival wakes the
-artists whose titles name the name as it does those whose tags do. **A guest only a file names never leaves the node**: the
-share and the seed leave out a 'tag' row and an artist only such a row names,
-an album is no guest's of a tag in the share's by-artist scope, and a file-less
-track takes no such guest from another's credit.
+artists whose titles name the name as it does those whose tags do. **A guest
+only a file names never leaves the node**: the share and the seed leave out a
+'tag' row and an artist only such a row names, an album is no guest's of a tag
+in the share's by-artist scope, and a file-less track takes no such guest from
+another's credit.
 `featured_credits_v1` (2026-12-23) derived every owned track once and took
 off the older rows nothing bears out (`credits.drop_unnamed_featured`).
 

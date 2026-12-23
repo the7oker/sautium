@@ -368,13 +368,13 @@ DUE_RETRY_AFTER = "10 minutes"
 DUE_PER_DERIVE = 20
 
 
-def derive_left(db: Session, track_ids: Iterable, *, sweep: bool = True) -> None:
+def derive_left(db: Session, track_ids: Iterable, *, sweep: bool = True, ask: bool = True) -> None:
     """Every credit of the tracks a removal took files from, by the files left
     (none: derive_composers keeps the composers, derive_featured lets a tag's
-    guests go)."""
+    guests go). `ask` as derive_featured's."""
     tids = {str(t) for t in track_ids}
     derive_composers(db, tids, sweep=sweep)
-    derive_featured(db, tids, sweep=sweep)
+    derive_featured(db, tids, sweep=sweep, ask=ask)
 
 
 def _taken(db: Session, part: List[str]) -> List[str]:
@@ -410,22 +410,18 @@ def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
             for part in id_batches(tids):
                 waited += _taken(db, part)
                 _derive(db, part, before, after)
-            if waited:
-                from canon.occurrence import _ArtistReading
-                read = _ArtistReading(db)
-                waiting: Dict[str, set] = defaultdict(set)
-                for part in id_batches(waited):
-                    _derive_guests(db, part, read, waiting, before, after)
-                _ask(read, waiting)
             dropped = before - after
             if sweep:
                 _sweep(db, dropped)
-            return dropped
     except Exception:
         logger.error("composer credits: the derive of %d track(s) failed; a later derive takes "
                      "them again: %s", len(tids), tids[:20], exc_info=True)
-    _to_due(db, tids)
-    return set()
+        _to_due(db, tids)
+        return set()
+    if waited:
+        # in savepoints of its own: a guest's failure costs no composer
+        derive_featured(db, waited, sweep=sweep)
+    return dropped
 
 
 def _plan(db: Session, tids: List[str]):
@@ -733,7 +729,7 @@ class _Said(NamedTuple):
 
 
 def derive_featured(db: Session, track_ids: Iterable, read=None, waiting: Optional[Dict[str, set]] = None,
-                    *, sweep: bool = True) -> Dict[str, int]:
+                    *, sweep: bool = True, ask: bool = True) -> Dict[str, int]:
     """Rewrite who else is on each of `track_ids` by its owned files (_said):
     the rows a file names written or taken over (`source`), the derive's own
     rows none names any more let go — a row a slot of the track still names is
@@ -749,9 +745,11 @@ def derive_featured(db: Session, track_ids: Iterable, read=None, waiting: Option
     (_UNANSWERED_RECORDING_SQL, or the reading's own) keeps its rows until the
     answer's wake.
 
-    A part of the tracks whose derive fails rolls back alone and waits in
-    credits_due, as the composers' does; a track that waited there has its
-    composers derived too. Returns the counts."""
+    `ask` False asks MusicBrainz nothing: a removal's plan, rolled back.
+
+    A track whose derive fails rolls back alone and waits in credits_due, as
+    the composers' does; one that waited there has its composers derived too.
+    Returns the counts."""
     from canon.occurrence import _ArtistReading
     st = {"written": 0, "let_go": 0, "tracks": 0}
     tids = sorted({str(t) for t in track_ids})
@@ -764,21 +762,38 @@ def derive_featured(db: Session, track_ids: Iterable, read=None, waiting: Option
     waiting = waiting if waiting is not None else defaultdict(set)
     before: Set[str] = set()
     after: Set[str] = set()
-    for part in id_batches(tids):
-        try:
-            with db.begin_nested():
-                waited = _taken(db, part)
-                if waited:
-                    _derive(db, waited, before, after)
-                done = _derive_guests(db, part, read, waiting, before, after)
-        except Exception:
-            logger.error("featured credits: the derive of %d track(s) failed; a later derive takes "
-                         "them again: %s", len(part), part[:20], exc_info=True)
-            _to_due(db, part)
-            continue
+    waited: List[str] = []
+
+    def derive(some: List[str]) -> None:
+        with db.begin_nested():
+            taken = _taken(db, some)
+            done, dropped, written = _derive_guests(db, some, read, waiting)
+        waited.extend(taken)
+        before.update(dropped)
+        after.update(written)
         for k, n in done.items():
             st[k] += n
-    if own_reading:
+
+    failed, why = [], None
+    for part in id_batches(tids):
+        try:
+            derive(part)
+        except Exception:
+            logger.warning("featured credits: %d track(s) failed together, each is derived alone",
+                           len(part), exc_info=True)
+            for t in part:
+                try:
+                    derive([t])
+                except Exception as e:
+                    failed.append(t)
+                    why = e
+    if failed:
+        logger.error("featured credits: the derive of %d track(s) failed; a later derive takes "
+                     "them again: %s", len(failed), failed[:20], exc_info=why)
+        _to_due(db, failed)
+    if waited:
+        _derive_alone(db, waited, sweep)
+    if own_reading and ask:
         _ask(read, waiting)
     if sweep:
         try:
@@ -908,21 +923,30 @@ def _named_by(f: dict, credit: List[dict], firsts: List[dict], read) -> Tuple[bo
     return speaks, of(filter(someone, after)) or of(filter(someone, read.title_guests(title)))
 
 
-def _derive_guests(db: Session, part: List[str], read, waiting: Dict[str, set],
-                   before: Set[str], after: Set[str]) -> Dict[str, int]:
-    """derive_featured's write for one part: the artists of the rows it took
-    off go into `before`, those of the rows it wrote into `after`."""
+def _derive_guests(db: Session, part: List[str], read,
+                   waiting: Dict[str, set]) -> Tuple[Dict[str, int], Set[str], Set[str]]:
+    """derive_featured's write for one part: the counts, the artists of the
+    rows it took off, those of the rows it wrote. A guest only a file's tag
+    names whom a slot of the track names too is MusicBrainz's word ('mb': it
+    travels); where a slot's key is not held, a row there keeps the source it
+    stands with."""
     with _dict_cursor(db) as cur:
         held: Dict[str, List[dict]] = defaultdict(list)
         for c in _rows(cur, _TRACK_CREDITS_SQL, {"t": part}):
             held[c["track"]].append(c)
         said = _said(cur, part, held, read, waiting)
-        # one row a track and artist of MusicBrainz's, whichever file or credited name gave it
+        # one row a track and artist of MusicBrainz's, whichever file or
+        # credited name gave it: another file's tag may write the credited one
         rows: Dict[tuple, dict] = {}
         for t, guests in said.guests.items():
+            credited = {_key(n) for g in guests if g.source == "mb" for n in (g.name, g.mb_name)}
             for g in sorted(guests, key=lambda g: (g.source != "mb", g.name)):
-                rows.setdefault((t, g.mbid or _key(g.name)), {**g._asdict(), "track_id": t})
-        _resolve(cur, list(rows.values()), {t: {c["artist"]: c["name"] for c in cs} for t, cs in held.items()},
+                if g.source == "mb" or credited.isdisjoint((_key(g.name), _key(g.mb_name))):
+                    rows.setdefault((t, g.mbid or _key(g.name)), {**g._asdict(), "track_id": t})
+        # never by a row an earlier derive wrote off a tag: what a track
+        # reads is its files' word, not what they were read as before
+        _resolve(cur, list(rows.values()),
+                 {t: {c["artist"]: c["name"] for c in cs if c["source"] != "tag"} for t, cs in held.items()},
                  mint=True, of="track_id")
     named: Dict[str, Dict[str, str]] = {t: {} for t in said.guests}
     for r in rows.values():
@@ -931,10 +955,17 @@ def _derive_guests(db: Session, part: List[str], read, waiting: Dict[str, set],
             # 'mb' where both evidences name him
             was = named[r["track_id"]].get(r["artist_id"])
             named[r["track_id"]][r["artist_id"]] = "mb" if "mb" in (was, r["source"]) else "tag"
+    tagged = sorted(t for t, now in named.items() if "tag" in now.values())
+    slots, unkeyed = slot_guests(db, tagged)
     write, let_go = [], []
     for t, now in named.items():
         stood = {c["artist"]: c["source"] for c in held.get(t, ()) if c["role"] == "featured"}
-        write += [(t, a, s) for a, s in now.items() if stood.get(a) != s]
+        for a in [a for a, s in now.items() if s == "tag"]:
+            if a in slots[t]:
+                now[a] = "mb"
+            elif t in unkeyed:
+                now[a] = stood.get(a, "tag")
+        write += [(t, a, s) for a, s in now.items() if stood.get(a, "") != s]
         let_go += [(t, a, s) for a, s in stood.items() if s and a not in now]
     if write:
         db.execute(text("""
@@ -943,10 +974,9 @@ def _derive_guests(db: Session, part: List[str], read, waiting: Dict[str, set],
               FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:s AS track_credit_source[])) AS x(t, a, s)
             ON CONFLICT (track_id, role, artist_id) DO UPDATE SET source = EXCLUDED.source"""),
             {"t": [w[0] for w in write], "a": [w[1] for w in write], "s": [w[2] for w in write]})
-        after.update(w[1] for w in write)
-    if let_go:
-        before.update(_let_go(db, let_go))
-    return {"written": len(write), "let_go": len(let_go), "tracks": len({r[0] for r in write + let_go})}
+    dropped = _let_go(db, let_go) if let_go else set()
+    return ({"written": len(write), "let_go": len(let_go), "tracks": len({r[0] for r in write + let_go})},
+            dropped, {w[1] for w in write})
 
 
 def _let_go(db: Session, rows: List[tuple]) -> Set[str]:

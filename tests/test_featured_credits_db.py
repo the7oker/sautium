@@ -287,9 +287,31 @@ def test_the_derive_takes_over_a_row_it_names_and_gives_a_slot_s_back(songs):
     assert songs.credited(track) == {"Orbital": None, "Third": None}
     songs.cur.execute("SELECT 1 FROM artists WHERE name = 'Guest'")
     assert songs.cur.fetchone() is None
-    songs.cur.execute("UPDATE media_files SET raw_artist = 'Sasha feat. Orbital'")
-    assert songs.derive(track)["written"] == 1
-    assert songs.credited(track) == {"Orbital": "tag", "Third": None}
+    songs.cur.execute("UPDATE media_files SET raw_artist = 'Sasha feat. Orbital & Guest'")
+    assert songs.derive(track)["written"] == 2
+    # a slot names the one: MusicBrainz's word, which travels, whatever the tag says
+    assert songs.credited(track) == {"Orbital": "mb", "Guest": "tag", "Third": None}
+
+
+def test_a_file_s_guests_are_its_own_word_whatever_it_was_read_as_before(songs):
+    """The scan reads the tag before the canon binds the file: the row the tag
+    made is no evidence of whom MusicBrainz credits under that name, nor is
+    another copy's tag of a second person."""
+    songs.knows("Sasha", "Orbital")
+    track = songs.file("Sasha feat. Orbital Bros")
+    assert songs.credited(track) == {"Orbital Bros": "tag"}
+    rec = songs.recording("Sasha", ("Orbital", "", "Orbital Bros"))
+    assert songs.file("Sasha feat. Orbital Bros", rec=rec, copy="Two") == track
+    assert songs.credited(track) == {"Orbital": "mb"}
+    assert songs.derive(track) == {"written": 0, "let_go": 0, "tracks": 0}
+
+
+def test_the_ai_s_word_on_a_name_is_a_guest_s_too(songs):
+    songs.knows("Sasha", "The Orbital Band")
+    songs.cur.execute("INSERT INTO ai_artist_verdicts (name, mb_name, mbid) VALUES ('Orbitall', 'The Orbital Band', %s)",
+                      (songs.kept["The Orbital Band"][1],))
+    assert songs.credited(songs.file("Orbitall", "Other", copy="Two"), "primary") == {"The Orbital Band": None}
+    assert songs.credited(songs.file("Sasha feat. Orbitall")) == {"The Orbital Band": "tag"}
 
 
 def test_a_slot_whose_key_is_not_here_keeps_musicbrainz_s_word_and_no_tag_s(songs):
@@ -302,6 +324,10 @@ def test_a_slot_whose_key_is_not_here_keeps_musicbrainz_s_word_and_no_tag_s(song
     songs.feature(track, "Orbital", "mb")
     songs.feature(track, "Guest", "tag")
     songs.derive(track)
+    assert songs.credited(track) == {"Orbital": None}
+    # nor does a tag that names him make the mint's row a tag's
+    songs.cur.execute("UPDATE media_files SET raw_artist = 'Sasha feat. Orbital'")
+    assert songs.derive(track)["written"] == 0
     assert songs.credited(track) == {"Orbital": None}
 
 
@@ -356,7 +382,87 @@ def test_a_merge_of_artists_or_tracks_keeps_who_says_the_credit(songs):
     assert songs.credited(two) == {"Orbital": "mb", "Guest": "tag"}
 
 
+def test_a_re_read_stopped_half_way_leaves_no_guest_of_a_moved_file(songs, monkeypatch):
+    """A re-read commits what it read every 100 files; the settle that follows
+    the last may never come."""
+    songs.knows("Sasha", "Orbital")
+    track = songs.file("Sasha feat. Guest")
+    import database
+    from config import settings
+    root = f"{settings.music_library_path}/One"
+    md = {"file_path": f"{root}/01. Song.flac", "title": "Song", "artist": "Orbital", "album_artist": None,
+          "album": "One", "track_number": 1, "disc_number": 1, "duration_seconds": 240.0, "file_format": "FLAC",
+          "is_lossless": True, "sample_rate": 44100, "bit_depth": 16}
+    with database.SessionLocal() as db:
+        row = db.execute(scanner._REREAD_ROWS_SQL, {"paths": [md["file_path"]]}).one()
+
+    def stopped(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(scanner, "settle_copies", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        scanner.reread_metadata([(root, md, row)], {md["file_path"]: ("One", "Orbital", None, None)},
+                                {"errors": 0, "reread": 99}, {}, set())
+    songs.cur.execute("SELECT track_id::text AS t FROM media_files")
+    moved = songs.cur.fetchone()["t"]
+    assert (moved != track, songs.credited(moved), songs.credited(track)) == (True, {}, {})
+
+
+def test_an_hqplayer_s_copy_forgotten_takes_the_guest_it_alone_named(songs):
+    import hqp_library
+    from database import get_db_context
+    from tests.test_copy_removal_db import _hqp_copies
+    songs.knows("Sasha")
+    track = songs.file("Sasha")
+    held = _hqp_copies(songs.cur)
+    songs.cur.execute("UPDATE hqp_library_files SET raw_artist = 'Sasha feat. Guest', raw_track_name = 'Song'")
+    songs.derive(track)
+    assert songs.credited(track) == {"Guest": "tag"}
+    with get_db_context() as db:
+        hqp_library._forget(db, held)
+        db.commit()
+    assert songs.credited(track) == {}
+
+
+def test_a_removal_s_plan_asks_musicbrainz_nothing(songs, monkeypatch):
+    songs.knows("Sasha", "Orbital")
+    track = songs.file("Sasha")
+    assert songs.file("Sasha", copy="Two") == track
+    _fed(songs, monkeypatch)
+    songs.cur.execute("UPDATE media_files SET raw_artist = 'Sasha feat. Orbital'")
+    _away(songs.cur, "Two")
+    scanner.plan_away_removal()
+    songs.cur.execute("SELECT count(*) AS n FROM mbws_queue")
+    assert songs.cur.fetchone()["n"] == 0
+    songs.derive(track)
+    songs.cur.execute("SELECT count(*) AS n FROM mbws_queue")
+    assert songs.cur.fetchone()["n"] > 0
+
+
 # -- a derive that fails -------------------------------------------------------
+
+def test_a_track_that_fails_takes_no_other_with_it(songs, monkeypatch):
+    import database
+    songs.knows("Sasha")
+    bad, good = songs.file("Sasha", "Bad"), songs.file("Sasha", "Good", copy="Two")
+    songs.cur.execute("UPDATE media_files SET raw_artist = 'Sasha feat. Guest', raw_composers = '{A Writer}'")
+    songs.cur.execute("INSERT INTO credits_due (track_id) VALUES (%s)", (bad,))
+    named_by = credits._named_by
+
+    def failing(f, *a):
+        if f["title"] == "Bad":
+            raise RuntimeError("a failure")
+        return named_by(f, *a)
+    monkeypatch.setattr(credits, "_named_by", failing)
+    with database.SessionLocal() as db:
+        credits.derive_composers(db, [bad, good])
+        db.commit()
+    songs.cur.execute("SELECT track_id::text AS t FROM track_credits")
+    assert {r["t"] for r in songs.cur.fetchall()} == {bad, good}
+    songs.derive(bad, good)
+    assert (songs.credited(bad), songs.credited(good)) == ({}, {"Guest": "tag"})
+    songs.cur.execute("SELECT track_id::text AS t FROM credits_due")
+    assert [r["t"] for r in songs.cur.fetchall()] == [bad]
+
 
 def test_a_failed_derive_waits_and_the_next_derives_both_kinds(songs, monkeypatch):
     """A track whose derive failed keeps its rows and waits in credits_due;
