@@ -266,9 +266,10 @@ release's tag until you move it again.
 - **GPU not detected** — verify the runtime:
   `docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi`.
 - **Phone can't reach the Web UI** — confirm `SAUTIUM_HOST_IPS` lists the host's
-  LAN IP (the Host guard answers 421 to any address that is not the node's
-  own), then `docker compose up -d`: Compose reads `.env` when it makes the
-  container, so a `docker restart` keeps the old value.
+  LAN IP (the Host guard answers any address that is not the node's own with
+  a 421: a page that says how to open the node, since 2026-12-23), then
+  `docker compose up -d`: Compose reads `.env` when it makes the container, so
+  a `docker restart` keeps the old value.
 - **"Claude Code is signed out" / "Codex is signed out"** (the assistant
   says so, gear research waits for Claude Code, a notice names it and an
   amber trail leads to the Sign in button) — the node's own `data/claude` or

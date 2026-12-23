@@ -2930,7 +2930,7 @@ async def scan_status() -> Dict[str, Any]:
 
 
 @app.post("/normalize-artists")
-async def normalize_artists_endpoint(
+def normalize_artists_endpoint(
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Run artist normalization — deterministic, offline (splits feat./vs. only)."""

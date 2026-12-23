@@ -1,0 +1,658 @@
+"""A cover follows its disk, and nobody waits for it but who asked (DOORS-1).
+
+A disk that does not answer says nothing of what it holds: nothing is kept,
+and the next showing looks again. What was found follows the file and the
+sleeves of its folder as scans meet them. The archive is asked apart, with no
+connection held; a look is one of a copy, however many tiles ask. The writer
+of finished listens is no part of whatever else fills the pool.
+
+Real FLAC files and pictures in a temporary folder, on the module's scratch
+database (test_library_reread_db's fixtures)."""
+
+import asyncio
+import errno
+import hashlib
+import os
+import shutil
+import threading
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from psycopg2 import pool as pools
+
+from tests.test_library_reread_db import (_clean, _flac, _scan, _tag, cur, library, pytestmark,  # noqa: F401
+                                          template)
+from tests.test_artist_photo_db import picture
+
+import covers  # noqa: E402
+import db_pool  # noqa: E402
+import folder_pictures  # noqa: E402
+from database import get_db_context  # noqa: E402
+from mutagen.flac import FLAC, Picture  # noqa: E402
+from routers import covers as covers_route  # noqa: E402
+
+NONE = str(covers.SENTINEL_COVER_ID)
+
+
+@pytest.fixture
+def node(cur, library, template, monkeypatch, scratch_dsn):  # noqa: F811
+    """An empty library; `archive` answers the Cover Art Archive."""
+    _clean(cur)
+    for table in ("artist_photos", "library_pictures", "media_files", "albums"):
+        cur.execute(f"DELETE FROM {table}")
+    cur.execute("DELETE FROM covers WHERE id <> %s", (NONE,))
+    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                (folder_pictures.SEEN_KEY, str(folder_pictures.SEEN_REV)))
+    node = SimpleNamespace(cur=cur, root=library, dsn=scratch_dsn, held=_held, archive=lambda url: (404, "", b""), asked=[])
+
+    async def fetch_art(source, url, quiet=False):
+        node.asked.append(url)
+        return node.archive(url)
+    for name, fresh in (("_art_cache", OrderedDict()), ("_art_misses", OrderedDict()), ("_art_inflight", {}),
+                        ("_art_failures", {}), ("_art_open", set()), ("_looks", {}), ("fetch_art", fetch_art)):
+        monkeypatch.setattr(covers_route, name, fresh)
+
+    def album(folder, *embedded, tracks=2):
+        """An album's files in a folder, the pictures embedded in each."""
+        for n in range(1, tracks + 1):
+            f = _flac(template, library / folder / f"{n:02}.flac", f"{folder} {n}", "Aurora", folder, track=n)
+            if embedded:
+                embed(f, embedded[(n - 1) % len(embedded)])
+        return library / folder
+    node.album = album
+    lanes = {n: pools.ThreadedConnectionPool(1, 2 * db_pool.LANES[n], scratch_dsn)
+             for n in ("covers", "looks", "listen")}
+    monkeypatch.setattr(db_pool, "_lane_pools", dict(lanes))
+    node.lanes = lanes
+    yield node
+    for lane in lanes.values():
+        lane.closeall()
+
+
+def _held() -> int:
+    """Connections in use now, of every pool."""
+    import database
+    return (database.SessionLocal.kw["bind"].pool.checkedout()
+            + sum(len(p._used) for p in (db_pool._pool, *db_pool._lane_pools.values())))
+
+
+def embed(path: Path, data: bytes = None) -> None:
+    f = FLAC(path)
+    f.clear_pictures()
+    if data is not None:
+        pic = Picture()
+        pic.type, pic.mime, pic.data = 3, "image/jpeg", data
+        f.add_picture(pic)
+    f.save()
+
+
+def files(node, folder=""):
+    node.cur.execute("SELECT id FROM media_files WHERE file_path LIKE %s ORDER BY file_path", (f"%/{folder}%",))
+    return [r[0] for r in node.cur.fetchall()]
+
+
+def worn(node, folder=""):
+    node.cur.execute("SELECT cover_id::text FROM media_files WHERE file_path LIKE %s ORDER BY file_path",
+                     (f"%/{folder}%",))
+    return [r[0] for r in node.cur.fetchall()]
+
+
+def cover_of(data: bytes) -> str:
+    return str(covers._cover_uuid(hashlib.blake2b(data, digest_size=32).digest()))
+
+
+def show(media_file_id, **headers):
+    request = SimpleNamespace(headers={k.replace("_", "-"): v for k, v in headers.items()})
+    return asyncio.run(covers_route.get_cover_by_media(media_file_id, request))
+
+
+# ── "not now" is never "none" ────────────────────────────────────────────────
+
+def test_a_disk_away_for_a_moment_takes_no_cover(node, tmp_path):
+    folder = node.album("LP")
+    red = picture("red")
+    (folder / "cover.jpg").write_bytes(red)
+    _scan()
+    node.cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid()")
+    node.archive = lambda url: (200, "image/jpeg", picture("the archive's"))
+    first, _ = files(node)
+
+    shutil.move(node.root, tmp_path / "unplugged")
+    answer = show(first)
+    assert (answer.status_code, answer.headers["cache-control"]) == (404, "public, max-age=60")
+    assert worn(node) == [None, None] and node.asked == []      # and nobody else is asked in its place
+
+    shutil.move(tmp_path / "unplugged", node.root)
+    assert show(first).status_code == 200
+    assert worn(node) == [cover_of(red)] * 2
+
+
+def test_a_read_that_fails_half_way_is_no_answer(node, monkeypatch):
+    """mutagen takes a failed read for the file's end, or for a damaged tag."""
+    (node.album("LP", picture("red")) / "cover.jpg").write_bytes(picture("the folder's"))
+    _scan()
+
+    class Failing(covers._File):
+        """The file whose first read is good: under the next lies a folder."""
+        def readinto(self, buffer):
+            n = super().readinto(buffer)
+            under = os.open("/", os.O_RDONLY)
+            os.dup2(under, self.fileno())
+            os.close(under)
+            return n
+    with monkeypatch.context() as m:
+        m.setattr(covers, "_File", Failing)
+        with pytest.raises(covers.NotNow):
+            covers.extract_embedded_cover(node.root / "LP" / "01.flac")
+        assert show(files(node)[0]).status_code == 200      # the folder's, for this once
+    assert worn(node) == [None, None]
+    show(files(node)[0])
+    assert worn(node) == [cover_of(picture("red"))] * 2
+
+
+def test_a_seek_that_fails_is_no_answer_and_one_before_a_short_file_is_none(tmp_path):
+    short = tmp_path / "short.mp3"
+    short.write_bytes(b"no tag")
+    assert covers.extract_embedded_cover(short) is None
+    raw = covers._File(str(short))
+    with pytest.raises(OSError):
+        raw.seek(-128, os.SEEK_END)
+    assert raw.failed is None
+    reader, writer = os.pipe()
+    os.dup2(reader, raw.fileno())               # a seek there fails for itself
+    with pytest.raises(OSError):
+        raw.seek(0)
+    assert raw.failed is not None
+    raw.close(), os.close(reader), os.close(writer)
+
+
+@pytest.mark.parametrize("fails", ["the listing", "the picture"])
+def test_a_folder_or_a_sleeve_that_cannot_be_read_is_no_answer(node, monkeypatch, fails):
+    folder = node.album("LP")
+    (folder / "cover.jpg").write_bytes(picture("red"))
+    _scan()
+
+    def refuse(*a, **kw):
+        raise OSError(errno.EIO, "Input/output error")
+    with monkeypatch.context() as m:
+        m.setattr(covers.os, "scandir", refuse) if fails == "the listing" else m.setattr(Path, "read_bytes", refuse)
+        assert show(files(node)[0]).status_code == 404
+    assert worn(node) == [None, None]
+    assert show(files(node)[0]).status_code == 200
+
+
+def test_where_the_disk_has_none_that_is_known(node):
+    node.album("LP")
+    _scan()
+    answer = show(files(node)[0])
+    assert (answer.status_code, answer.headers["cache-control"]) == (404, "public, max-age=300")
+    assert worn(node) == [NONE, NONE]
+
+
+def test_a_source_that_cannot_be_read_gives_way_to_the_next_and_that_is_not_kept(node, monkeypatch):
+    """A sleeve this node may not open, a damaged file: the next best is shown,
+    and the better one is asked again at the next showing."""
+    folder = node.album("LP", picture("its own"))
+    embed(folder / "02.flac")
+    (folder / "cover.jpg").write_bytes(picture("closed"))
+    (folder / "folder.jpg").write_bytes(picture("open"))
+    _scan()
+    first, second = files(node)
+    real, real_read = covers.extract_embedded_cover, Path.read_bytes
+
+    def damaged(path):
+        if path.name == "01.flac":
+            raise covers.NotNow("01.flac") from OSError(errno.EIO, "Input/output error")
+        return real(path)
+
+    def closed(path):
+        if path.name == "cover.jpg":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_read(path)
+    with monkeypatch.context() as m:
+        m.setattr(covers, "extract_embedded_cover", damaged)
+        assert covers.look_on_disk(get_db_context, first) == {first: uuid.UUID(cover_of(picture("closed"))),
+                                                              second: uuid.UUID(cover_of(picture("closed")))}
+        assert worn(node) == [None, cover_of(picture("closed"))]        # the damaged one's is not kept
+        node.cur.execute("UPDATE media_files SET cover_id = NULL")
+        m.setattr(Path, "read_bytes", closed)
+        assert show(first).status_code == show(second).status_code == 200
+        assert covers.look_on_disk(get_db_context, second)[second] == uuid.UUID(cover_of(picture("open")))
+        assert worn(node) == [None, None]
+    show(first)
+    assert worn(node) == [cover_of(picture("its own")), cover_of(picture("closed"))]
+
+
+def test_albums_of_one_folder_shown_together_take_nothing_from_each_other(node, template):  # noqa: F811
+    """A look keeps what it found while another reads the same folder."""
+    names = ("Harvest", "Winter", "Rivers", "Lanterns", "Mountains")
+    for a, name in enumerate(names):
+        for n in (1, 2, 3):
+            embed(_flac(template, node.root / "Box" / f"{a}-{n}.flac", f"{name} {n}", "Aurora", name, track=n),
+                  picture(name))
+    _scan()
+    node.cur.execute("SELECT min(id) FROM media_files GROUP BY album_variant_id ORDER BY 1")
+    firsts = [r[0] for r in node.cur.fetchall()]
+    assert len(firsts) == len(names)
+
+    async def page():
+        return await asyncio.gather(*(covers_route.get_cover_by_media(mf) for mf in firsts))
+    for _ in range(5):
+        node.cur.execute("UPDATE media_files SET cover_id = NULL")
+        node.cur.execute("DELETE FROM covers WHERE id <> %s", (NONE,))
+        assert [r.status_code for r in asyncio.run(page())] == [200] * len(names)
+        assert worn(node) == [cover_of(picture(name)) for name in names for _ in range(3)]
+
+
+def test_a_picture_that_does_not_decode_gives_way_to_the_next(node):
+    folder = node.album("LP", b"no picture at all")
+    (folder / "cover.png").write_bytes(b"no picture either")
+    good = picture("red")
+    (folder / "folder.jpg").write_bytes(good)
+    _scan()
+    assert show(files(node)[0]).status_code == 200
+    assert worn(node) == [cover_of(good)] * 2
+
+
+# ── the cover follows its disk ───────────────────────────────────────────────
+
+def test_a_sleeve_that_comes_changes_and_goes_is_followed(node):
+    folder = node.album("LP")
+    other = node.album("Other", picture("its own"))
+    _scan()
+    mf = files(node, "LP")[0]
+    assert show(mf).status_code == 404 and show(files(node, "Other")[0]).status_code == 200
+    kept = worn(node, "Other")
+
+    sleeve, red, blue = folder / "cover.jpg", picture("red"), picture("blue")
+    sleeve.write_bytes(red)
+    _scan()
+    assert worn(node, "LP") == [None, None]             # to look for
+    assert show(mf).status_code == 200 and worn(node, "LP") == [cover_of(red)] * 2
+
+    sleeve.write_bytes(blue)
+    _scan(scopes=[(_stored(folder), False)])            # as the folder watch asks
+    assert show(mf).status_code == 200 and worn(node, "LP") == [cover_of(blue)] * 2
+
+    _scan()                                             # nothing moved: nothing is looked for
+    assert worn(node, "LP") == [cover_of(blue)] * 2 and worn(node, "Other") == kept
+
+    sleeve.unlink()
+    _scan()
+    assert show(mf).status_code == 404 and worn(node, "LP") == [NONE, NONE]
+    assert other.exists() and worn(node, "Other") == kept
+
+
+def _stored(path: Path) -> str:
+    from config import settings
+    return settings.translate_to_host_path(str(path))
+
+
+def test_a_sleeve_beside_files_with_pictures_of_their_own_moves_none_of_them(node):
+    folder = node.album("LP", picture("its own"))
+    twin = node.album("Twin")
+    (twin / "cover.jpg").write_bytes(picture("its own"))        # one row of covers, first of the other's file
+    _scan()
+    for mf in (files(node, "LP")[0], files(node, "Twin")[0]):
+        assert show(mf).status_code == 200
+    (folder / "cover.jpg").write_bytes(picture("another"))
+    (twin / "cover.png").write_bytes(picture("better", fmt="PNG"))
+    _scan()
+    assert worn(node, "LP") == [cover_of(picture("its own"))] * 2 and worn(node, "Twin") == [None, None]
+
+
+def test_a_picture_embedded_anew_is_followed_and_a_tag_alone_changes_nothing(node):
+    folder = node.album("LP", picture("red"))
+    _scan()
+    mf = files(node)[0]
+    assert show(mf).status_code == 200
+    first = worn(node)
+    _tag(folder / "01.flac", title="Renamed")
+    _scan()
+    assert worn(node) == [None, first[1]]
+    assert show(mf).status_code == 200 and worn(node) == first
+    for f in folder.glob("*.flac"):
+        embed(f, picture("blue"))
+    _scan()
+    assert show(mf).status_code == 200 and worn(node) == [cover_of(picture("blue"))] * 2
+
+
+def test_a_larger_scan_of_the_same_sleeve_takes_its_place(node):
+    folder = node.album("LP")
+    small, large = picture("one", (200, 200)), picture("one", (900, 900))
+    (folder / "cover.jpg").write_bytes(small)
+    _scan()
+    show(files(node)[0])
+    (folder / "cover.jpg").write_bytes(large)
+    _scan()
+    show(files(node)[0])
+    assert worn(node) == [cover_of(large)] * 2
+    node.cur.execute("SELECT width FROM covers WHERE id = %s", (cover_of(large),))
+    assert node.cur.fetchone()[0] == 900
+
+
+def test_a_scan_that_meets_another_sleeve_while_a_look_reads_is_not_answered_by_it(node, monkeypatch):
+    folder = node.album("LP")
+    sleeve, red, blue = folder / "cover.jpg", picture("red"), picture("blue")
+    sleeve.write_bytes(red)
+    _scan()
+    real = covers._keep
+
+    def scanned_first(*args):
+        monkeypatch.setattr(covers, "_keep", real)
+        sleeve.write_bytes(blue)
+        _scan()
+        real(*args)
+    monkeypatch.setattr(covers, "_keep", scanned_first)
+    mf = files(node)[0]
+    assert show(mf).status_code == 200                  # what it read is shown once,
+    assert worn(node) == [None, None]                   # and not kept
+    assert show(mf).status_code == 200 and worn(node) == [cover_of(blue)] * 2
+
+
+def test_a_file_read_again_while_a_look_reads_is_looked_for_again(node, monkeypatch):
+    folder = node.album("LP", picture("red"))
+    _scan()
+    real = covers._keep
+
+    def scanned_first(*args):
+        monkeypatch.setattr(covers, "_keep", real)
+        embed(folder / "01.flac", picture("blue"))
+        _scan()
+        real(*args)
+    monkeypatch.setattr(covers, "_keep", scanned_first)
+    mf = files(node)[0]
+    show(mf)
+    assert worn(node) == [None, cover_of(picture("red"))]
+    show(mf)
+    assert worn(node)[0] == cover_of(picture("blue"))
+
+
+def test_while_a_scan_hands_in_pictures_a_look_answers_and_keeps_nothing(node):
+    import psycopg2
+    (node.album("LP") / "cover.jpg").write_bytes(picture("red"))
+    _scan()
+    with psycopg2.connect(node.dsn) as other, other.cursor() as hand:
+        hand.execute("SELECT pg_advisory_xact_lock(hashtext('sautium.library_pictures'))")
+        assert show(files(node)[0]).status_code == 200 and worn(node) == [None, None]
+    assert show(files(node)[0]).status_code == 200 and None not in worn(node)
+
+
+# ── the update ───────────────────────────────────────────────────────────────
+
+def test_the_first_walk_that_hands_in_sleeves_has_only_what_moved_looked_for(node):
+    """Every sleeve is new to it, and a library of 40 000 files is not opened
+    again for that."""
+    pictures = {n: picture(n) for n in ("same", "changed", "removed", "better", "embedded")}
+    for name in ("same", "changed", "removed", "better"):
+        (node.album(name, tracks=1) / "folder.jpg").write_bytes(pictures[name])
+    node.album("embedded", pictures["embedded"], tracks=1)
+    (node.root / "embedded" / "cover.jpg").write_bytes(picture("beside it"))
+    node.album("came", tracks=1)
+    _scan()
+    for mf in files(node):
+        show(mf)
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/came/%%'", (NONE,))
+    node.cur.execute("DELETE FROM library_pictures")
+    node.cur.execute("UPDATE user_settings SET value = '1' WHERE key = %s", (folder_pictures.SEEN_KEY,))
+
+    (node.root / "changed" / "folder.jpg").write_bytes(picture("another"))
+    (node.root / "removed" / "folder.jpg").unlink()
+    (node.root / "better" / "cover.jpg").write_bytes(picture("better still"))
+    (node.root / "came" / "cover.jpg").write_bytes(picture("came"))
+    _scan()
+    assert {n: worn(node, n) for n in pictures} == {
+        "same": [cover_of(pictures["same"])], "embedded": [cover_of(pictures["embedded"])],
+        "changed": [None], "removed": [None], "better": [None]}
+    assert worn(node, "came") == [None]
+
+
+def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
+    """On the node as the older code left it: cover_processed_at was filled in
+    by nothing, so it is empty beside the good covers too."""
+    delta = (Path(covers.__file__).parents[1] / "desktop/migrations/139_cover_follows_disk.sql").read_text()
+    names = ("none", "front", "written", "replaced", "kept", "sleeve")
+    for name in names[:-1]:
+        node.album(name, picture(name))
+    (node.album("sleeve") / "cover.jpg").write_bytes(picture("sleeve"))
+    _scan()
+    for name in names:
+        show(files(node, name)[0])
+    with get_db_context() as db:
+        front = covers.ingest_cover(db, picture("front of the archive"), "external", f"caa:{uuid.uuid4()}")
+    before = {name: worn(node, name) for name in names}
+    # a tag editor wrote one file; the album was replaced by files of older days
+    embed(node.root / "written" / "02.flac", picture("another"))
+    for f in ("01.flac", "02.flac"):
+        embed(node.root / "replaced" / f, picture("another"))
+        os.utime(node.root / "replaced" / f, (1_500_000_000, 1_500_000_000))
+    _scan()
+    assert worn(node, "replaced") == [None, None]
+    for name in ("written", "replaced"):            # the older scan left them what they wore
+        for mf, cover in zip(files(node, name), before[name]):
+            node.cur.execute("UPDATE media_files SET cover_id = %s WHERE id = %s", (cover, mf))
+    node.cur.execute("ALTER TABLE media_files ADD COLUMN cover_processed_at timestamptz")
+    node.cur.execute("CREATE INDEX idx_media_files_cover_pending ON media_files(id) WHERE cover_processed_at IS NULL")
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/none/%%'", (NONE,))
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/front/%%'", (str(front),))
+    for _ in range(2):                      # a node that ran it runs it again
+        node.cur.execute(delta)
+        assert {name: worn(node, name) for name in names} == {
+            "none": [None] * 2, "front": [None] * 2, "written": [before["written"][0], None],
+            "replaced": [None] * 2, "kept": before["kept"], "sleeve": before["sleeve"]}
+    node.cur.execute("SELECT count(*) FROM information_schema.columns "
+                     "WHERE table_name = 'media_files' AND column_name = 'cover_processed_at'")
+    assert node.cur.fetchone()[0] == 0
+    show(files(node, "front")[0])
+    assert worn(node, "front") == [cover_of(picture("front"))] * 2      # the file's own, never looked at before
+
+
+# ── the archive ──────────────────────────────────────────────────────────────
+
+def test_the_archive_is_asked_where_the_disk_has_none_with_nothing_held(node, monkeypatch):
+    """No connection and no thread waits for it, the front is every file's
+    whose disk has none, and one this node has is not asked for again."""
+    node.album("LP")
+    node.album("LP II")
+    _scan()
+    mf = files(node)[0]
+    assert show(mf).status_code == 404 and node.asked == []
+    group = str(uuid.uuid4())
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s", (group,))         # the canon binds it later
+    held = []
+
+    def front(url):
+        held.append(node.held())
+        return 200, "image/jpeg", picture("front")
+    node.archive = front
+    assert show(mf).status_code == 200
+    assert held == [0] and len(node.asked) == 1
+    assert worn(node, "LP/") == [cover_of(picture("front"))] * 2 and worn(node, "LP II/") == [None, None]
+
+    node.archive = lambda url: pytest.fail("asked again")
+    covers_route._art_cache.clear()
+    assert show(files(node, "LP II/")[0]).status_code == 200
+    assert worn(node) == [cover_of(picture("front"))] * 4
+
+
+# ── the route ────────────────────────────────────────────────────────────────
+
+def test_a_page_of_tiles_is_one_look_of_the_copy(node, monkeypatch):
+    node.album("LP", picture("red"), tracks=12)
+    _scan()
+    opened, real_read = [], covers.extract_embedded_cover
+    monkeypatch.setattr(covers, "extract_embedded_cover", lambda p: (opened.append(p.name), real_read(p))[1])
+
+    async def page():
+        return await asyncio.gather(*(covers_route.get_cover_by_media(mf) for mf in files(node)))
+    assert {r.status_code for r in asyncio.run(page())} == {200}
+    assert sorted(opened) == [f"{n:02}.flac" for n in range(1, 13)]     # each file once
+    assert not covers_route._looks
+
+
+def test_a_copy_of_thousands_is_looked_at_as_it_is_shown(node, monkeypatch):
+    node.album("Loose", tracks=5)
+    _scan()
+    monkeypatch.setattr(covers, "LOOK_FILES_MAX", 2)
+    last = files(node)[-1]
+    assert covers.look_on_disk(get_db_context, last)[last] == covers.SENTINEL_COVER_ID
+    assert worn(node).count(None) == 3 and worn(node)[-1] == NONE
+
+
+def test_tiles_of_one_long_copy_shown_at_once_each_get_their_cover(node, monkeypatch):
+    """The first tile's look may be of another part of it."""
+    red = picture("red")
+    node.album("Loose", red, tracks=7)
+    _scan()
+    monkeypatch.setattr(covers, "LOOK_FILES_MAX", 2)
+
+    async def page():
+        return await asyncio.gather(*(covers_route.get_cover_by_media(mf) for mf in files(node)))
+    assert [r.status_code for r in asyncio.run(page())] == [200] * 7
+    assert worn(node) == [cover_of(red)] * 7
+
+
+def test_a_tile_that_comes_as_a_look_without_it_ends_has_one_of_its_own(monkeypatch):
+    """It comes in the very turn of the loop the look ended in: an answer
+    that is there already is waited for in no turn at all, and going round for
+    it would hold the loop for good."""
+    class Looks(dict):
+        asked = 0
+
+        def get(self, key):
+            self.asked += 1
+            assert self.asked < 20, "the loop goes round"
+            return super().get(key)
+    monkeypatch.setattr(covers_route, "_looks", Looks())
+
+    async def lane(look, sessions, media_file_id):
+        return {media_file_id: covers.SENTINEL_COVER_ID}
+    monkeypatch.setattr(covers_route, "in_looks_lane", lane)
+
+    async def later(turns):
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        return await covers_route._looked_for(2, 7)
+
+    async def page(turns):
+        return await asyncio.gather(covers_route._looked_for(1, 7), later(turns))
+    for turns in range(5):
+        assert asyncio.run(page(turns)) == [NONE, NONE]
+
+
+def test_a_look_that_failed_is_said_once_and_the_next_one_looks(node, monkeypatch, caplog):
+    node.album("LP", picture("red"))
+    _scan()
+
+    async def page():
+        return await asyncio.gather(*(covers_route.get_cover_by_media(mf) for mf in files(node)),
+                                    return_exceptions=True)
+    with monkeypatch.context() as m:
+        m.setattr(covers, "ingest_cover", lambda *a, **kw: 1 / 0)
+        assert {a.status_code for a in asyncio.run(page())} == {500}
+    assert [r.message for r in caplog.records if r.levelname == "ERROR"] != []
+    assert not covers_route._looks
+    assert {a.status_code for a in asyncio.run(page())} == {200}
+
+
+def test_a_look_that_ended_meanwhile_is_the_answer(node):
+    node.album("LP", picture("red"))
+    _scan()
+    first, second = files(node)
+    covers.look_on_disk(get_db_context, first)
+    assert covers.look_on_disk(get_db_context, second) == {second: uuid.UUID(worn(node)[1])}
+
+
+def test_past_the_bound_a_look_is_deferred(node, monkeypatch):
+    node.album("LP", picture("red"))
+    _scan()
+    monkeypatch.setattr(covers_route, "_LOOKS_MAX", 0)
+    answer = show(files(node)[0])
+    assert (answer.status_code, answer.headers["cache-control"]) == (404, "public, max-age=60")
+
+
+def test_the_loop_goes_on_while_a_disk_is_waited_for(node, monkeypatch):
+    node.album("LP", picture("red"))
+    _scan()
+    waiting, go = threading.Event(), threading.Event()
+    real = covers.extract_embedded_cover
+
+    def slow(path):
+        waiting.set()
+        assert go.wait(10)
+        return real(path)
+    monkeypatch.setattr(covers, "extract_embedded_cover", slow)
+    first, _ = files(node)
+
+    async def run():
+        asked = asyncio.create_task(covers_route.get_cover_by_media(first))
+        await asyncio.to_thread(waiting.wait, 10)
+        held = node.held()
+        asked.cancel()                          # the browser went: what was asked for comes all the same
+        go.set()
+        while covers_route._looks:
+            await asyncio.sleep(0.01)
+        return held
+    assert asyncio.run(run()) == 0
+    assert None not in worn(node)
+
+
+def test_what_a_file_wears_is_asked_each_time_and_a_picture_is_kept_for_good(node):
+    folder = node.album("LP", picture("red"))
+    _scan()
+    mf = files(node)[0]
+    first = show(mf)
+    assert first.headers["cache-control"] == "private, no-cache"
+    again = show(mf, if_none_match=first.headers["etag"])
+    assert (again.status_code, again.body, again.headers["etag"]) == (304, b"", first.headers["etag"])
+    embed(folder / "01.flac", picture("blue"))
+    _scan()
+    assert show(mf, if_none_match=first.headers["etag"]).status_code == 200
+    kept = asyncio.run(covers_route.get_cover(worn(node)[0]))
+    assert kept.status_code == 200 and "immutable" in kept.headers["cache-control"]
+    for wrong in ("z" * 36, str(uuid.uuid4())):
+        with pytest.raises(covers_route.HTTPException) as refused:
+            asyncio.run(covers_route.get_cover(wrong))
+        assert refused.value.status_code == 404
+    with pytest.raises(covers_route.HTTPException):
+        show(2**31 - 1)
+
+
+# ── the shared pool ──────────────────────────────────────────────────────────
+
+def test_with_every_connection_in_use_covers_are_served_and_a_listen_is_written(node, monkeypatch):
+    from playback import tracker
+    node.album("LP", picture("red"))
+    _scan()
+    shared = pools.ThreadedConnectionPool(1, 1, node.dsn)
+    monkeypatch.setattr(db_pool, "_pool", shared)
+    monkeypatch.setattr(db_pool, "_lane_pools", dict(node.lanes))
+    shared.getconn()
+    with pytest.raises(pools.PoolError):
+        db_pool.db_query_one("SELECT 1 AS x")
+    assert show(files(node)[0]).status_code == 200
+    written, seen = threading.Event(), []
+
+    def write():
+        seen.append(db_pool.db_query_one("SELECT 1 AS x"))
+        written.set()
+    tracker.hand_over(write)
+    assert written.wait(10) and seen == [{"x": 1}]
+    shared.closeall()
+
+
+def test_the_writer_s_connection_that_died_at_rest_is_replaced(node):
+    got = []
+
+    def twice():
+        got.append(db_pool.db_query_one("SELECT pg_backend_pid() AS pid")["pid"])
+        node.cur.execute("SELECT pg_terminate_backend(%s)", (got[0],))
+        got.append(db_pool.db_query_one("SELECT pg_backend_pid() AS pid")["pid"])
+    t = threading.Thread(target=db_pool.run_on_lane, args=("listen", twice))
+    t.start()
+    t.join(20)
+    assert len(got) == 2 and got[0] != got[1]

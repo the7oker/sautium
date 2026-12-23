@@ -12,11 +12,11 @@ import logging
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import artist_photo
 import mb_answers
@@ -26,6 +26,7 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
                          sync_artist_discography)
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
+from routers.covers import want_photos
 from playback.manager import active_hqp_endpoint
 from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
                          artist_owned_given, best_rip_order, loose_artist, owned_rank)
@@ -320,6 +321,23 @@ def picture_credits() -> dict:
     this node shows, with its author, its licence and its page."""
     with get_db_context() as db:
         return {"pictures": artist_photo.credits(db)}
+
+
+class _Shown(BaseModel):
+    artist: uuid.UUID
+    page: bool = False      # his own page shows it, the person's act
+
+
+class _Missing(BaseModel):
+    shown: List[_Shown] = Field(max_length=200)
+
+
+@router.post("/photos", status_code=204)
+async def ask_for_photos(body: _Missing) -> None:
+    """The artists a page shows with no photo, in its order: what may be had
+    for them from Wikimedia Commons is brought (routers/covers.want_photos)
+    and said to every page (`photos`)."""
+    await want_photos([(str(s.artist), s.page) for s in body.shown])
 
 
 # A phone's photo is 3–15 MB; what the signature check admits (auth_hmac)

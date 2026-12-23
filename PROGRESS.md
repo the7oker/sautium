@@ -2540,6 +2540,32 @@ mechanism.
   once, so a page whose stream (re)connects asks once more for the photos it
   misses: a phone that slept, a node that restarted.
 
+### A cover follows its disk, on lanes of its own (2026-12-23, DOORS-1)
+
+- **A read that failed is not "none".** A look for a cover took a disk that was
+  away for one that has no picture, kept that, and nothing ever looked again;
+  a tag editor's new picture or a `cover.jpg` added later was never seen
+  either. Now a look has three answers — a picture, none, not now — and the
+  third keeps nothing (where a better source could not be read the next best is
+  shown, and not kept); what is kept goes where the scan finds the file or a
+  sleeve beside it changed. The look stays at the showing, so a library of
+  40 000 files is never read through for it: delta 139 and the first walk mark
+  rows (under a second for both on 40 000 files), and the cost is each album's
+  next showing.
+- **What nobody signs runs on lanes.** The cover routes shared their
+  connections with the player and the tracker, and held one while the archive
+  was asked; on a small board a page of covers could hold up the rest. The
+  covers have threads of their own, and hold no more connections than those
+  (`db_pool.LANES`: "covers" for what the database answers, "looks" for a disk,
+  an encode, a fetch: six on a machine with the cores, as many as a browser
+  asks with, four on a small board), the archive is asked on the loop with
+  nothing held, and many tiles of one album are one look. The writer of
+  finished listens has a lane too: psycopg2's pool refuses at once when it is
+  full, and a listen that ended then was lost.
+- **An `<img>` asks nobody outside for a photo.** Its address takes no
+  signature, so it has the owner's own pictures read and no more; Wikimedia is
+  asked for the artists a page names in a signed request.
+
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 
 Deezer's API terms (III.3) let its recordings, excerpts too, be heard only
