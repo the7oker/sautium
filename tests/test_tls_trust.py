@@ -288,7 +288,7 @@ _OWN_CONTEXTS = {
     ("backend/routers/player.py", "_fetch_description"): _LAN_HTTP,
     ("backend/playback/hqp_diagnostics.py", "_read_web"): _LAN_HTTP,
     ("desktop/p2p/lan_discovery.py", "LANDiscovery._warmup_peer._probe"): _UNPINNED_PROBE,
-    ("desktop/p2p/lan_discovery.py", "LANDiscovery._localhost_probe_loop"): _UNPINNED_PROBE,
+    ("desktop/p2p/lan_discovery.py", "LANDiscovery._localhost_probe_loop._ask"): _UNPINNED_PROBE,
     ("desktop/p2p/upnp_service.py", "answers_as_peer_surface"):
         "this machine's own peer surface told apart from another server on its port, "
         "nothing trusted from it",

@@ -259,6 +259,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/notary.py` + `backend/sign_audio.py` | the sealing owner: sign at once, stamp in batches | P2P_NETWORK |
 | `desktop/p2p/terms.py` + `desktop/p2p/TERMS.md` | the network's data terms: the text, its hash, the statement a lyric pull carries | P2P_NETWORK |
 | `backend/withhold.py` | `python -m withhold`: the records this node does not serve | P2P_NETWORK |
+| `desktop/p2p/wire.py` + `desktop/p2p/intake.py` | what a node takes of a peer's word: the rules for a time, a text, a body; how much a run takes | P2P_NETWORK |
 | `desktop/p2p/upnp_service.py` + `desktop/p2p/lan_address.py` | the router's mapping of the peer port, and the LAN address it follows | P2P_NETWORK |
 | `desktop/portmap.py` | a bridge-networked node's peer port mapped from its host (`map --keep`: the same keeper) | P2P_NETWORK, NODE-RUNTIME |
 | `desktop/p2p/chat_client.py` | the client half of chat, on both runtimes | P2P_NETWORK |

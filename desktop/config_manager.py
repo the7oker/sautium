@@ -80,6 +80,7 @@ DEFAULT_CONFIG = {
     "p2p": {
         "node_name": None,
         "listen_port": None,  # auto-generated on first run (random port)
+        "spare_port": None,   # drawn by a start the machine refuses listen_port (settled_port)
         # Localhost ports probed for a Docker node on this host — its peer
         # surface only. 8800 must never appear here: it serves the Web UI,
         # whose page carries the API secret, and a probed port becomes a

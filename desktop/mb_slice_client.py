@@ -114,11 +114,10 @@ def _cell_ok(table: str, column: str, value) -> bool:
     if column in _TEXT_COLUMNS:
         return _text(value)
     if column in _TIME_COLUMNS:
-        if not _text(value):
-            return False
         try:
             offset = datetime.fromisoformat(value).utcoffset()
-        except ValueError:
+            wire.peer_time(value if offset is not None else f"{value}+00:00")
+        except (TypeError, ValueError):
             return False
         # Python takes offsets up to a day; PostgreSQL refuses one past 15:59.
         return offset is None or abs(offset) < _MAX_UTC_OFFSET

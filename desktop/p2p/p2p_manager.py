@@ -12,6 +12,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
+import socket
 import threading
 from functools import partial
 from typing import Callable, Optional
@@ -32,12 +34,58 @@ from desktop.p2p.lan_discovery import LANDiscovery
 from desktop.p2p.lb_slice_cycle import LbSliceCycle
 from desktop.p2p.mb_slice_cycle import MbSliceCycle
 from desktop.p2p.sync_walk import SyncWalk
-from desktop.p2p.sync_server import NoListener, SyncServer
+from desktop.p2p.sync_server import REUSE_ADDRESS, NoListener, SyncServer
 from desktop.p2p.upnp_service import UPnPService, leads_here
 
 logger = logging.getLogger(__name__)
 
 _NO_LISTENER = "the peer surface has no listener"
+
+
+def _opens(port: int, kind: int = socket.SOCK_STREAM) -> bool:
+    """Whether this machine gives a listener `port`, asked as the peer
+    surface asks (SyncServer.start)."""
+    with socket.socket(socket.AF_INET, kind) as probe:
+        if kind == socket.SOCK_STREAM and REUSE_ADDRESS:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def settled_port(config: dict) -> int:
+    """The port the peer surface opens at this start: the one drawn when this
+    launcher was set up (config_manager.load_config) or, where the machine
+    refuses it — another program holds it, Windows keeps its range back —, a
+    spare of that range, drawn once and kept beside it; the DHT's is the next
+    one, UDP. The first stays this node's: a start that finds it free is back
+    on it, with the forward its owner may have made by hand.
+
+    Asked before anything names the port: the firewall's rule, the router's
+    mapping, the DHT, the beacon and the chat are all given what this returns.
+    What still names the other one ends by itself — the rule at this start
+    (service_manager._prune_stale_p2p_rules), a DHT entry at its TTL, a LAN
+    peer's at its expiry — and nobody takes what answers there for this node:
+    a peer knows it by its key, not its port."""
+    from desktop.config_manager import update_config
+    p2p = config.setdefault("p2p", {})
+    port, spare = p2p.get("listen_port", 19000), p2p.get("spare_port")
+    if _opens(port):
+        return port
+    if not (spare and _opens(spare)):
+        spare = next((p for p in random.sample(range(20000, 29999), 50)
+                      if _opens(p) and _opens(p + 1, socket.SOCK_DGRAM)), None)
+        if spare is None:
+            return port
+        p2p["spare_port"] = spare
+        try:
+            update_config({"p2p": {"spare_port": spare}})
+        except OSError as e:
+            logger.error(f"The spare peer port is not kept, the next start may draw another: {e}")
+    logger.warning(f"The peer port {port} is refused on this machine — {spare} until a start finds it free")
+    return spare
 
 
 async def _off_the_loop(fn):
@@ -98,6 +146,7 @@ class P2PManager:
         self._load_meter = None
         self._lock_follower = None
         self._quiet_hours = None
+        self._http_port: int = config.get("p2p", {}).get("listen_port", 19000)
         self._sync_server: Optional[SyncServer] = None
         self._dht_service: Optional[DHTService] = None
         self._lan_discovery: Optional[LANDiscovery] = None
@@ -219,14 +268,15 @@ class P2PManager:
             self._chat_client.recheck_reachability()
         self._dht_service.reannounce_now()
 
-    def start(self, node_id: str = "", progress_cb: Callable = None):
-        """Start P2P services in a background thread."""
+    def start(self, node_id: str = "", progress_cb: Callable = None, port: Optional[int] = None):
+        """Start P2P services in a background thread, the peer surface on
+        `port` (settled_port), the drawn one where none is given."""
         if self._running:
             logger.warning("P2P manager already running")
             return
 
         p2p_cfg = self.config.get("p2p", {})
-        self._http_port = p2p_cfg.get("listen_port", 19000)
+        self._http_port = port or self._http_port
         http_port = self._http_port
         dht_port = http_port + 1  # DHT on next port
 
@@ -514,7 +564,11 @@ class P2PManager:
             # only while P2P sharing is on (_sharing_changed follows the switch)
             _progress("Starting LAN discovery...")
             await self._sharing_changed()
-            await self._lan_discovery.start()
+            try:
+                await self._lan_discovery.start()
+            except OSError as e:
+                logger.warning(f"LAN discovery is off until the launcher's next start: UDP port "
+                               f"{self._lan_discovery.discovery_port} refused ({e})")
 
             # The router's mapping, the beacon, the DHT and the verdict follow
             # this machine's LAN address as it moves. Heard from before the
@@ -706,10 +760,12 @@ class P2PManager:
 
     async def _open_listener(self) -> bool:
         """The peer surface's listener, over TLS bound to the node key or not
-        at all (SECURITY-PRE-RELEASE §8 Q5, B-108). A TLS setup that fails is
-        said once, at error level, and leaves the port without a listener
+        at all (SECURITY-PRE-RELEASE §8 Q5, B-108). A TLS setup that fails —
+        or a port refused at the start, taken since settled_port chose it —
+        is said once, at error level, and leaves the port without a listener
         until the launcher's next start: the rest of P2P goes on, as on a
-        node nobody can reach, and the health check asks no restart.
+        node nobody can reach, and the health check asks no restart. A port
+        refused at a restart raises: the health check tries again.
 
         The node stops naming the port — a router's mapping of a port nothing
         of Sautium holds would reach whatever process binds it next: the
@@ -722,7 +778,9 @@ class P2PManager:
         try:
             await self._sync_server.start()
             return True
-        except NoListener as e:
+        except (NoListener, OSError) as e:
+            if self._running and not isinstance(e, NoListener):
+                raise
             self._no_listener = True
             logger.error(f"{e} — P2P goes on without it until the launcher's next start")
             self._lan_discovery.set_beaconing(False)
@@ -1719,7 +1777,7 @@ class P2PManager:
         """Get P2P status for UI display."""
         status = {
             "running": self._running,
-            "http_port": self.config.get("p2p", {}).get("listen_port", 19000),
+            "http_port": self._http_port,
             "chat_available": self._chat_service is not None,
         }
         if self._dht_service:

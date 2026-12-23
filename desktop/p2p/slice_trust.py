@@ -45,6 +45,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from desktop.p2p import wire
+
 logger = logging.getLogger(__name__)
 
 # The thresholds of a suspected-fabrication conviction, set above the rate at
@@ -291,11 +293,9 @@ def refusal_of(body: dict) -> Optional[dict]:
     if version is not None and not (isinstance(version, str) and _VERSION.match(version)):
         return None
     if seen is not None:
-        if not isinstance(seen, str):
-            return None
         try:
-            seen = datetime.fromisoformat(seen).isoformat()
-        except ValueError:
+            seen = wire.peer_time(seen).isoformat()
+        except wire.WireError:
             return None
     return {"party": party, "kind": kind, "entity": entity, "mbid": mbid, "name": name,
             "author": author, "dump_version": version, "seen": seen}

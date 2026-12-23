@@ -16257,6 +16257,14 @@
       title: 'Recognising music waits for MusicBrainz',
       text: `Renames, merges and new albums from other nodes' slices resume when it answers${noticeStrikes(n)} — asked again ${fmtUntil(n.until)}.`,
     }),
+    // The database's disk short of room: nothing is taken from other nodes
+    // until there is some (desktop/p2p/intake.py)
+    'network.no_room': n => ({
+      title: 'Taking music data from other nodes waits for disk space',
+      text: `<span class="num">${fmtBytes((n.data && n.data.free_bytes) || 0)}</span> is free where Sautium keeps `
+        + `its database, and this needs <span class="num">${fmtBytes((n.data && n.data.needed_bytes) || 0)}</span>. `
+        + 'It goes on by itself once there is room. Your own music is scanned and analysed as before.',
+    }),
     'mb_slice.deferred': n => {
       const d = n.data || {};
       const capped = d.pending_capped && d.unserved === d.pending;

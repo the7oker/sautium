@@ -605,7 +605,7 @@ def _resolver(monkeypatch, nudge_answers):
         async def __aexit__(self, *exc):
             return False
 
-        def post(self, url, json=None, timeout=None):
+        def post(self, url, json=None, timeout=None, allow_redirects=True):
             ip = url.split("//", 1)[1].split(":", 1)[0]
             requests.append((ip, url.rsplit("/", 1)[1], json))
             if url.endswith("/handshake"):

@@ -20,11 +20,13 @@ The master drains on an EVENT, not a timer: it holds an outbound WebSocket
 to `GET /mailbox/wake` (a hibernating socket on the mailbox's Durable
 Object) and receives "mail" whenever something is stored; it drains on
 that and on every (re)connect, imports each message through the same
-`handle_incoming` the peer surface uses, then acks by id. Nothing here
-polls; a lost socket reconnects with backoff.
+`handle_incoming` the peer surface uses, then acks by id. A message the
+import refuses is dropped and acked with its page; an import that could not
+be made (the database did not answer) leaves the page unacked, to be read
+again. Nothing here polls; a lost socket reconnects with backoff.
 
-Shared by the launcher (sender fallback; drain too, if its account IS the
-master) and the Docker backend (the shipped master).
+The sender's half is shared by the launcher and the Docker backend; the
+drain runs on the master's backend alone (backend/main.py).
 """
 
 import asyncio
@@ -188,8 +190,13 @@ class MasterMailbox:
                                 break
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                 logger.debug("mailbox wake socket: %s", e)
+            except Exception as e:
+                # Not the network: a page that was not imported. Mail waits
+                # behind it, so it is said; its words may quote a message
+                logger.warning("mailbox: a page was not imported (%s) — not acked, read again "
+                               "at the next connect", type(e).__name__)
             finally:
                 self.connected = False
             if not running():

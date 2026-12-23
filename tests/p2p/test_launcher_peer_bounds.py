@@ -109,6 +109,110 @@ def test_a_nested_body_is_a_refusal_not_an_error():
     assert statuses == [200]                             # the stub answers; no 500 on the way
 
 
+def test_a_body_that_does_not_come_ends_its_request_and_connection(monkeypatch):
+    """aiohttp's own deadline is for a request's head alone."""
+    monkeypatch.setattr(sync_server.wire, "BODY_DEADLINE_S", 0.3)
+    server, handled = _server(), []
+
+    async def scene():
+        async def handler(request):
+            handled.append(1)
+            return web.json_response({})
+        app = web.Application(middlewares=[server._inbound_middleware])
+        app.router.add_post("/api/sync/inventory", handler)
+        ts = TestServer(app)
+        # What aiohttp still waits for a late body's rest before it closes (10 s)
+        await ts.start_server(lingering_time=0.2)
+        try:
+            reader, writer = await asyncio.open_connection(ts.host, ts.port)
+            writer.write(b"POST /api/sync/inventory HTTP/1.1\r\nHost: peer\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: 100\r\n\r\n{")
+            await writer.drain()
+            reply = await asyncio.wait_for(reader.read(), 10)       # to its end: the server closed it
+            writer.close()
+            return reply
+        finally:
+            await ts.close()
+    reply = asyncio.run(scene())
+    assert reply.startswith(b"HTTP/1.1 408 ") and not handled
+
+
+def _serving():
+    """A surface whose owner shares, and which carries."""
+    server = _server()
+    server._serving_enabled, server._carry_budget = lambda: True, lambda: 10
+    return server
+
+
+@pytest.mark.parametrize("body", [b"[1]", b"5", b"null", b'{"a": "\\u0000"}', b'{"a": "\\ud800"}', b"\xff"])
+def test_every_route_answers_a_body_that_is_no_object_of_text_as_malformed(body):
+    from aiohttp.test_utils import TestClient
+    server = _serving()
+    server._chat_service = SimpleNamespace(friend_for_key=lambda key: None)
+    app = server.build_app()
+    asked = []
+
+    async def scene():
+        async with TestClient(TestServer(app)) as client:
+            for route in list(app.router.routes()):
+                if route.method != "POST":
+                    continue
+                path = route.resource.canonical.replace("{category}", "segments")
+                r = await client.post(path, data=body, headers={"Content-Type": "application/json"})
+                asked.append((path, r.status))
+    asyncio.run(scene())
+    # 401, 403, 503: a route that has no one to answer before it reads
+    assert len(asked) > 10 and [a for a in asked if a[1] not in (400, 401, 403, 404, 413, 422, 503)] == []
+
+
+@pytest.mark.parametrize("path, key", [("/api/sync/inventory", "track_uuids"), ("/api/sync/pull/segments", "uuids"),
+                                       ("/api/sync/offer", "recordings")])
+@pytest.mark.parametrize("asked", ["x", ["x"], [5], ["{00000000-0000-0000-0000-000000000001}"], [[]],
+                                   ["00000000-0000-0000-0000-000000000001"] * 10_001])
+def test_what_a_request_asks_about_is_uuids(path, key, asked):
+    from aiohttp.test_utils import TestClient
+
+    async def post():
+        async with TestClient(TestServer(_serving().build_app())) as client:
+            return (await client.post(path, json={key: asked})).status
+    assert asyncio.run(post()) == 400
+
+
+def test_a_body_declared_over_the_surfaces_bound_is_refused_unread():
+    async def scene():
+        ts = TestServer(_server().build_app())
+        await ts.start_server(lingering_time=0.2)
+        try:
+            reader, writer = await asyncio.open_connection(ts.host, ts.port)
+            writer.write(b"POST /api/sync/inventory HTTP/1.1\r\nHost: peer\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: 1000000000000\r\n\r\n{")
+            await writer.drain()
+            reply = await asyncio.wait_for(reader.read(), 10)
+            writer.close()
+            return reply
+        finally:
+            await ts.close()
+    assert asyncio.run(scene()).startswith(b"HTTP/1.1 413 ")
+
+
+def test_a_pushed_item_the_database_does_not_keep_is_left_to_the_importer(monkeypatch):
+    from aiohttp.test_utils import TestClient
+    from desktop import sync_client
+    server, given = _serving(), []
+    monkeypatch.setattr(sync_client, "import_pushed",
+                        lambda dsn, category, payload, budget, **_kw: given.append(payload["items"]) or 0)
+
+    async def post(raw):
+        async with TestClient(TestServer(server.build_app())) as client:
+            return (await client.post("/api/sync/push/segments", data=raw,
+                                      headers={"Content-Type": "application/json"})).status
+    assert asyncio.run(post(b'{"items": [{"a": "\\u0000"}, {"a": "b"}]}')) == 200
+    assert given == [[{"a": "\x00"}, {"a": "b"}]]
+    for raw in (b"{", b"[1]", b'{"items": 5}', b"[" * 100_000):
+        assert asyncio.run(post(raw)) == 400
+    assert len(given) == 1
+
+
 def test_a_nested_rotation_notice_is_a_refusal_not_an_error():
     from aiohttp.test_utils import TestClient
     server = _server()

@@ -175,6 +175,8 @@ MACHINE_SETTINGS = frozenset({
     "p2p.load", "p2p.reachability", "p2p.reachability_checked_at", "p2p.reachability_detail",
     "support.agent_state.claude", "support.agent_state.codex",
     "update.offered_since", "guidance.update_seen",
+    # No room for peers' records on this machine's disk (desktop/p2p/intake)
+    "intake.no_room",
 })
 # The person's choices and the node's history, which travel with the node
 # (with every key no class names: the node's own records, its accounts)

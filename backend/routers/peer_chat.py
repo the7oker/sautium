@@ -12,7 +12,7 @@ Auth model per endpoint:
 - message:  sender must be a known, non-blocked friend with can_message.
 - history:  timestamp-bound signature + friend + can_message.
 - wake-stream / probe-connect: timestamp-bound signature + friend.
-Timestamps are unix seconds within ±TS_WINDOW (mirrors the HMAC replay
+Timestamps are unix seconds within ±chat_wire.TS_WINDOW (mirrors the HMAC replay
 window on 8800). This router runs behind p2p_app's per-IP rate limiter.
 """
 
@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Optional
 
+import psycopg2
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -43,7 +44,6 @@ logger = logging.getLogger(__name__)
 chat_router = APIRouter(prefix="/api/chat", tags=["peer-chat"])
 relay_router = APIRouter(prefix="/api/relay", tags=["peer-relay"])
 
-TS_WINDOW = 60                 # seconds, mirrors auth_hmac's replay window
 # Token friendships accepted in any hour, all tokens together — sized for an
 # announcement's newcomers, each of whom has mined its own identity proof.
 TOKEN_FRIENDS_PER_HOUR = 600
@@ -65,17 +65,16 @@ def _err(message: str, status: int) -> JSONResponse:
 
 
 async def _json_body(request: Request) -> Optional[dict]:
-    """The request's JSON object, or None: malformed, not an object, or
-    nested past the parser's limit (desktop/p2p/wire). p2p_app's guard has
-    already bounded the body; it is parsed on the chat lane."""
+    """The request's JSON object, or None for one wire.json_object refuses.
+    p2p_app's guard has already bounded the body; it is parsed on the chat
+    lane."""
     raw = await request.body()
 
     def parse():
         try:
-            data = wire.loads(raw)
-        except ValueError:
+            return wire.json_object(raw)
+        except wire.WireError:
             return None
-        return data if isinstance(data, dict) else None
 
     return await in_chat_lane(parse)
 
@@ -94,13 +93,6 @@ def _identity_gate():
         from desktop.p2p import identity_registry
         _gate = identity_registry.IdentityGate(get_conn, birth_authority.verify_certificate)
     return _gate
-
-
-def _ts_ok(ts) -> bool:
-    try:
-        return abs(time.time() - int(ts)) <= TS_WINDOW
-    except (TypeError, ValueError):
-        return False
 
 
 def _verify_ed25519(pubkey_hex: str, message: str, sig_hex: str) -> bool:
@@ -389,16 +381,18 @@ def _handshake(body: dict):
     if not verify_invite_code(peer_invite, peer_pubkey):
         return _err("invite code mismatch", 403)
 
-    token_id = body.get("token_id") or None
-    grant_in = body.get("grant") or None
+    presents = chat_wire.presented(body)
+    if presents is None:
+        return _err("invalid JSON", 400)
+    token_id, grant_in = presents
 
     # Token/grant paths bypass mutual-add — require a fresh guest signature.
     if token_id or grant_in:
         ts = body.get("ts")
-        if not _ts_ok(ts):
+        if not chat_wire.fresh(ts):
             return _err("stale timestamp", 403)
         label = "token_handshake" if token_id else "grant_handshake"
-        tid = token_id or (grant_in or {}).get("token_id", "")
+        tid = token_id or grant_in["token_id"]
         signed = f"{label}:{int(ts)}:{tid}:{ident['invite_code']}"
         if not _verify_ed25519(peer_pubkey, signed, body.get("signature", "")):
             return _err("invalid signature", 403)
@@ -537,7 +531,11 @@ def mailbox_import(m: dict) -> None:
     checks as /message above, minus the transport: friendship right, size,
     handle_incoming (dedup by message_uuid, decrypt, store → the insert
     trigger wakes the UI). A refused message is dropped, not retried: the
-    mailbox is a parking lot for the direct path, not a second protocol.
+    mailbox is a parking lot for the direct path, not a second protocol. So
+    is one whose content the database refuses: it would be refused again, and
+    the page it is in holds other people's mail. A database that did not
+    answer refuses nothing: that raises, the page is not acked, and the next
+    drain reads it again.
 
     A message stored fresh pings its sender's own streams here (B-92): the
     sender pulls history, as on any frame from the master, and its row kept
@@ -547,8 +545,11 @@ def mailbox_import(m: dict) -> None:
     svc = get_peer_chat()
     if svc is None:
         raise RuntimeError("chat not available")          # skips the ack → served again later
-    sender_pubkey = m.get("from_public_key", "")
-    encrypted = m.get("encrypted", "")
+    fields = ("from_public_key", "encrypted", "timestamp", "message_uuid")
+    if not all(isinstance(m.get(k) or "", str) and wire.storable(m.get(k)) for k in fields):
+        logger.warning("mailbox: message %s is not written as one, dropped", m.get("id"))
+        return
+    sender_pubkey, encrypted, timestamp, message_uuid = (m.get(k) or "" for k in fields)
     if len(encrypted) > MAX_ENCRYPTED_CHARS:
         logger.warning("mailbox: oversized message from %s dropped", sender_pubkey[:8])
         return
@@ -559,16 +560,22 @@ def mailbox_import(m: dict) -> None:
         # all the same — the sender's outbox is the copy, delivered directly
         # once this master knows the key (SUPPORT-FIRST §1.4).
         logger.warning("mailbox: message %s from %s…, a key this master does not know, dropped",
-                       (m.get("message_uuid") or "")[:8], sender_pubkey[:16])
+                       message_uuid[:8], sender_pubkey[:16])
         return
     with get_conn() as conn:
         if not invite_tokens.friend_has_right(conn, sender_pubkey, "can_message"):
             logger.info("mailbox: message from %s without can_message dropped", sender_pubkey[:8])
             return
-    result = svc.handle_incoming(sender_pubkey, encrypted, m.get("timestamp", ""),
-                                 message_uuid=m.get("message_uuid") or None)
+    try:
+        result = svc.handle_incoming(sender_pubkey, encrypted, timestamp,
+                                     message_uuid=message_uuid or None)
+    except (ValueError, psycopg2.DataError, psycopg2.IntegrityError) as e:
+        # The driver's and the server's words quote the value: its type alone
+        logger.warning("mailbox: message %s from %s… cannot be kept (%s), dropped",
+                       message_uuid[:8], sender_pubkey[:16], type(e).__name__)
+        return
     if result is None:
-        logger.info("mailbox: message %s from %s rejected", (m.get("message_uuid") or "")[:8], sender_pubkey[:8])
+        logger.info("mailbox: message %s from %s rejected", message_uuid[:8], sender_pubkey[:8])
     elif not result.get("duplicate"):
         ping_wake(sender_pubkey)
 
@@ -639,7 +646,7 @@ def _history(body: dict, gzip_ok: bool) -> Response:
         return _err("invalid JSON", 400)
     if not requester_pubkey:
         return _err("missing public_key_hex", 400)
-    if not _ts_ok(ts):
+    if not chat_wire.fresh(ts):
         return _err("stale timestamp", 403)
     ident = resolve_identity(settings)
     if not ident or not _verify_ed25519(
@@ -694,7 +701,7 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
     # and a refused key must not come back under its capitals.
     if not relay_admit.canonical_pubkey(pubkey):
         return _err("invalid pubkey", 400)
-    if not _ts_ok(ts):
+    if not chat_wire.fresh(ts):
         return _err("stale timestamp", 403)
     signed = f"wake_subscribe:{int(ts)}:{ident['public_key_hex']}:{pubkey}"
     if not _verify_ed25519(pubkey, signed, sig):
@@ -784,6 +791,10 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                                 headers={"Retry-After": str(refused["retry_after"])})
         if refused is not None:
             voucher = None
+        elif pubkey not in _relay_clients and not relay_has_room():
+            # Room too: strangers whose identities were checked side by side
+            # each found it before the wait. No await from here to the slot.
+            return _err("relay full", 429)
     # A friend's voucher not honoured (the switch off, or the key refused
     # here): its chat stream, said so — a client that came for a peer relay
     # lets this one go.
@@ -945,7 +956,7 @@ async def probe_connect(request: Request):
         return _err("invalid JSON", 400)
     if not isinstance(pubkey, str) or not pubkey or port is None:
         return _err("missing fields", 400)
-    if not _ts_ok(ts):
+    if not chat_wire.fresh(ts):
         return _err("stale timestamp", 403)
     signed = f"probe_request:{int(ts)}:{ident['public_key_hex']}:{port}"
     if not _verify_ed25519(pubkey, signed, sig):
@@ -1034,7 +1045,7 @@ async def relay_forward(request: Request):
         return _err("missing fields", 400)
     if len(encrypted) > MAX_ENCRYPTED_CHARS:
         return _err("message too large", 413)
-    if not _ts_ok(ts):
+    if not chat_wire.fresh(ts):
         return _err("stale timestamp", 403)
     ct_hash = hashlib.sha256(encrypted.encode("utf-8")).hexdigest()
     signed = (f"relay_forward:{int(ts)}:{ident['public_key_hex']}"

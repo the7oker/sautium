@@ -29,6 +29,7 @@ import base64
 import logging
 import math
 import random
+import re
 import struct
 import time
 import unicodedata
@@ -41,7 +42,7 @@ import psycopg2
 import psycopg2.extras
 
 from desktop.api_client import BackendAPIClient
-from desktop.p2p import load_meter, material, terms
+from desktop.p2p import intake, load_meter, material, terms, wire
 from desktop.p2p import record_sig as rs
 from desktop.p2p.master_node import MASTER_PUBKEY_HEX
 from desktop.p2p.birth_cert import TRUSTED_AUTHORITIES
@@ -280,15 +281,44 @@ def _well_formed(item: dict, kind: str) -> Optional[str]:
     return None
 
 
+_KEY_TEXT, _SIGNATURE_TEXT = re.compile(r"[0-9a-f]{64}"), re.compile(r"[0-9a-f]{128}")
+
+
+def _signed_as_written(author, signature) -> bool:
+    """A key and a signature as every node writes them. They are stored as they
+    came, into columns of that width, and verifying reads less than it is
+    given: bytes.fromhex skips spaces."""
+    return (isinstance(author, str) and bool(_KEY_TEXT.fullmatch(author))
+            and isinstance(signature, str) and bool(_SIGNATURE_TEXT.fullmatch(signature)))
+
+
 def _sealed(payload: bytes, signature, author, proof, root, batch_ok) -> bool:
     """A record's seal checks out end to end — author signature, Merkle
-    proof, Worker timestamp — and every field of it is of its type."""
+    proof, Worker timestamp — and every field of it is of its type. The proof
+    as it came, for it is stored so: a batch of one record has an empty one,
+    never none."""
     try:
-        return bool(rs.verify(payload, signature, author)
-                    and rs.verify_proof(rs.record_leaf(signature), proof or [], root)
+        return bool(_signed_as_written(author, signature)
+                    and rs.verify(payload, signature, author)
+                    and rs.verify_proof(rs.record_leaf(signature), proof, root)
                     and batch_ok(root))
     except (TypeError, ValueError, AttributeError):
         return False
+
+
+def _binding_malformed(item: dict) -> Optional[str]:
+    """Why a track↔recording binding is not one this node stores, or None,
+    read before its seal: an author may sign anything, and what it signed
+    goes into the row as it is. Its time by the rule for every time a peer
+    names (wire.peer_time): one PostgreSQL keeps and no reader of ours can
+    make a date of would stop every pull of a page that holds it."""
+    if not (_is_uuid(item.get("track_uuid")) and _is_uuid(item.get("recording_mbid"))):
+        return "no track or no recording"
+    try:
+        wire.peer_time(item.get("fetched_at"))
+    except wire.WireError as e:
+        return str(e)
+    return None
 
 
 def _is_digest(value) -> bool:
@@ -607,6 +637,12 @@ class SharingOff(Exception):
     asked of the peer."""
 
 
+def capabilities_of(health: Optional[dict]) -> set:
+    """What a peer's /health says it speaks, read as a stranger's answer."""
+    named = (health or {}).get("capabilities")
+    return {c for c in named if isinstance(c, str)} if isinstance(named, list) else set()
+
+
 def holdings_key(api) -> tuple:
     """Whose filter a cached holdings entry is: the node's key AND its
     address — nodes of one account share a key and hold different things."""
@@ -619,11 +655,14 @@ def holdings_filters(payload: dict) -> dict:
     tracks filter, the instruments filter and the lyrics filter (each None
     when it publishes none).
     ValueError for a filter that does not parse."""
+    version = payload["version"]
+    if not isinstance(version, str) or len(version) > sync_queries.VERSION_CHARS:
+        raise ValueError("a version that is not one")
     held = BloomFilter.from_dict(payload.get("tracks"))
     instruments = (BloomFilter.from_dict(payload["instruments"])
                    if "instruments" in payload else None)
     lyrics = BloomFilter.from_dict(payload["lyrics"]) if "lyrics" in payload else None
-    return {"version": payload["version"], "fetched_at": time.time(),
+    return {"version": version, "fetched_at": time.time(),
             "tracks": held, "instruments": instruments, "lyrics": lyrics}
 
 
@@ -643,6 +682,7 @@ class SyncClient:
         sharing_enabled: Callable[[], bool] = lambda: True,
         hold: Optional[Callable[[], None]] = None,
         searches_lyrics: Callable[[], bool] = lambda: False,
+        taking: Optional[intake.Intake] = None,
     ):
         # api_client is None on the receiving side of a push: the payload
         # arrives instead of being fetched, but it goes through the same
@@ -677,6 +717,9 @@ class SyncClient:
         # where nothing is asked — a push or a bundle arriving.
         self._sharing_enabled = sharing_enabled
         self._pulled: dict = {}        # what the pull under way imported, per category
+        # The walk run's account of what it takes from peers (intake.Intake),
+        # asked before every page of a pull. None where nothing is pulled
+        self._taking = taking
         # Whether this node searches lyrics (sync_walk.SyncWalk's
         # searches_lyrics); run_sync reads with it whether this pull asks for
         # lyric vectors (sync_queries.pulls_lyrics) — and of a peer that
@@ -813,6 +856,12 @@ class SyncClient:
         except SharingOff:
             self._progress("P2P sharing is off — nothing more is asked of this peer.")
             return {**self._pulled, "error": "sharing_off"}
+        except intake.Closed as e:
+            # What came stays imported, and the next run asks for the rest. A
+            # peer that spent its own share is told by its count alone: one
+            # none of whose records passed the gate had nothing for us
+            self._progress(f"  nothing more is taken from this peer in this run: {intake.SAID[e.why]}")
+            return {**self._pulled, **({} if e.why == "peer_budget" else {"error": e.why})}
         finally:
             self._close_conn()
 
@@ -825,7 +874,7 @@ class SyncClient:
 
         # Step 2: Capability probe — does the peer serve sealed segments?
         health = self.api.get_health() or {}
-        self.peer_capabilities = set(health.get("capabilities") or [])
+        self.peer_capabilities = capabilities_of(health)
         use_segments = "segments" in self.peer_capabilities
         if not use_segments:
             self._progress(
@@ -1215,8 +1264,9 @@ class SyncClient:
 
             # a lyric pull carries the owner's terms statements (terms.HEADER)
             headers = self._terms_headers() if cat_key == "lyrics" else None
-            result = self._ask(lambda: self.api.sync_pull(pull_endpoint, batch_uuids, headers),
-                               "items", f"Pull {cat_key} batch {batch_idx}")
+            result = self._take_page(
+                lambda: self.api.sync_pull(pull_endpoint, batch_uuids, headers),
+                f"Pull {cat_key} batch {batch_idx}")
             if result is None:
                 logger.warning(
                     f"Pull {cat_key} batch {batch_idx} failed after retry, "
@@ -1234,6 +1284,22 @@ class SyncClient:
             self._pulled[cat_key] = total_imported
 
         return total_imported
+
+    def _take_page(self, pull: Callable[[], Optional[dict]], what: str) -> Optional[dict]:
+        """One page of a pull (_ask) on the run's account: not asked for once
+        the account is closed, and counted by what was unpacked of it, read
+        whole or not."""
+        if self._taking is None:
+            return self._ask(pull, "items", what)
+        peer = holdings_key(self.api)[0] or self.api.base_url
+        why = self._taking.closed(peer)
+        if why:
+            raise intake.Closed(why)
+        before = self.api.unpacked
+        try:
+            return self._ask(pull, "items", what)
+        finally:
+            self._taking.took(peer, self.api.unpacked - before)
 
     def _terms_headers(self) -> dict:
         """The terms header this node's pull of lyric vectors carries: each
@@ -1261,28 +1327,31 @@ class SyncClient:
             return 0
         importer = importer.__get__(self)
 
+        batches = result.get("batches")
+        batches = batches if isinstance(batches, dict) else {}
+        items = [it for it in result["items"] if wire.storable(it)]
+        if len(items) < len(result["items"]):
+            logger.warning("sync import: dropped %d %s record(s) the database does not hold%s",
+                           len(result["items"]) - len(items), category, self._served_by())
+
         authors: set = set()          # of the records whose seal verified
         conn = self._get_conn()
         try:
             # Sealed categories also need the response-level Worker-timestamp
             # map to verify (and re-serve) the full chain.
             if category in ("segments", "audio_features", "instruments", "lyrics"):
-                count = importer(conn, result["items"],
-                                 result.get("batches") or {}, authors)
+                count = importer(conn, items, batches, authors)
             else:
-                items = result["items"]
                 # Sealed plain rows verify here rather than inside the
                 # importer: one gate, and no way to add a category that
                 # quietly skips it.
                 kind = _ENRICHMENT_KIND_BY_CATEGORY.get(category)
                 if kind:
-                    items = self._verify_enrichment(
-                        kind, items, result.get("batches") or {})
+                    items = self._verify_enrichment(kind, items, batches)
                     if not items:
                         return 0
                     authors.update(*(seal_authors(it) for it in items))
-                    self._insert_batches_for(conn, result.get("batches") or {},
-                                             items)
+                    self._insert_batches_for(conn, batches, items)
                 count = importer(conn, items)
             if count:
                 with conn.cursor() as cur:
@@ -1377,10 +1446,10 @@ class SyncClient:
         (the seed's own skips its stale categories before the gate,
         seed_import). Stripping the field gains a forger nothing: the record
         is dropped either way, said at debug."""
-        batch_ok = self._batch_verifier(batches or {})
+        batch_ok = self._batch_verifier(batches)
         key = self._ENRICHMENT_ENTITY[kind]
         added, current = self._ENRICHMENT_FORMAT.get(kind, (None, None))
-        kept, dropped, unsigned, older = [], 0, 0, 0
+        kept, dropped, unsigned, older, malformed = [], 0, 0, 0, []
         for it in items:
             if added is not None and added not in it:
                 older += 1
@@ -1388,20 +1457,20 @@ class SyncClient:
             if not it.get("signature"):
                 unsigned += 1
                 continue
+            why = _binding_malformed(it)
+            if why:
+                malformed.append(why)
+                continue
             try:
                 content = rs.blake2b_hex(rs.canonical_enrichment_blob(kind, it))
                 payload = rs.enrichment_payload(
                     it.get("author_pubkey") or "", kind, it.get(key) or "",
                     it.get("source") or "", content, it.get("fetched_at"))
-            except (ValueError, KeyError):
+            except (KeyError, ValueError, TypeError, AttributeError):
                 payload = None
             if not (payload
-                    and rs.verify(payload, it["signature"],
-                                  it.get("author_pubkey") or "")
-                    and rs.verify_proof(rs.record_leaf(it["signature"]),
-                                        it.get("merkle_proof") or [],
-                                        it.get("batch_root") or "")
-                    and batch_ok(it.get("batch_root"))):
+                    and _sealed(payload, it["signature"], it.get("author_pubkey"),
+                                it.get("merkle_proof"), it.get("batch_root"), batch_ok)):
                 dropped += 1
                 continue
             kept.append(it)
@@ -1409,6 +1478,9 @@ class SyncClient:
             logger.debug("sync import: refused %d %s record(s) of the format before v%d "
                          "(no %s) — this release has no verifier for it",
                          older, kind, current, added)
+        if malformed:
+            logger.warning("sync import: dropped %d %s record(s) not written as one (%s)%s",
+                           len(malformed), kind, malformed[0], self._served_by())
         if dropped:
             logger.warning("sync import: dropped %d %s record(s) — seal invalid%s",
                            dropped, kind, self._served_by())
@@ -1438,7 +1510,8 @@ class SyncClient:
     @staticmethod
     def _batch_verifier(batches: dict):
         """Per-import cache: batch_root -> Worker-timestamp chain verdict
-        (authority trusted + countersignature over {root, date, ip_hash})."""
+        (authority trusted + countersignature over {root, date, ip_hash}, and
+        the submitter's key, which that signature does not cover, a key)."""
         cache: dict = {}
 
         def ok(root) -> bool:
@@ -1449,6 +1522,7 @@ class SyncClient:
                 try:
                     cache[root] = bool(
                         isinstance(b, dict) and b.get("authority") in TRUSTED_AUTHORITIES
+                        and _signed_as_written(b.get("author_pubkey"), b.get("worker_sig"))
                         and rs.verify_timestamp(
                             root, b["worker_date"], b["ip_hash"],
                             b["worker_sig"], b["authority"],
@@ -1572,7 +1646,7 @@ class SyncClient:
                     bad = f"segment {s['i']} seal invalid"
                     break
                 seal = (s["author_pubkey"], s["signature"], s["batch_root"],
-                        psycopg2.extras.Json(s.get("proof") or []))
+                        psycopg2.extras.Json(s["proof"]))
                 segs.append((s["i"], floats, seal))
             if bad:
                 refuse(item, bad, of_its_seals)
@@ -1984,17 +2058,23 @@ class SyncClient:
             cur.execute("SELECT id::text FROM tracks WHERE id = ANY(%s::uuid[])",
                         (uuids,))
             known = {r[0] for r in cur.fetchall()}
-            values = [
-                (item["recording_mbid"], item["track_uuid"],
-                 item.get("confidence"), item["matcher_version"], item.get("fetched_at"),
-                 *self._seal_values(item)[1:])
-                for item in items if item["track_uuid"] in known
-            ]
-            if not values:
+            items = [item for item in items if item["track_uuid"] in known]
+            if not items:
                 return 0
-            written = psycopg2.extras.execute_values(
-                cur,
-                """INSERT INTO track_mbids
+            written = 0
+
+            def write(rows: list) -> None:
+                nonlocal written
+                written += len(psycopg2.extras.execute_values(cur, upsert, [
+                    (item["recording_mbid"], item["track_uuid"],
+                     item.get("confidence"), item["matcher_version"], item["fetched_at"],
+                     *self._seal_values(item)[1:])
+                    for item in rows],
+                    template="(%s::uuid, %s::uuid, %s::mb_match_confidence, %s::smallint,"
+                             " %s::timestamptz, %s, %s, %s, %s, TRUE)",
+                    page_size=len(rows), fetch=True))
+
+            upsert = """INSERT INTO track_mbids
                        (recording_mbid, track_id, confidence, matcher_version, created_at,
                         author_pubkey, signature, batch_root, merkle_proof,
                         imported)
@@ -2006,12 +2086,10 @@ class SyncClient:
                        batch_root = EXCLUDED.batch_root, merkle_proof = EXCLUDED.merkle_proof
                    WHERE track_mbids.imported
                      AND track_mbids.matcher_version < EXCLUDED.matcher_version
-                   RETURNING 1""",
-                values,
-                template="(%s::uuid, %s::uuid, %s::mb_match_confidence, %s::smallint,"
-                         " %s::timestamptz, %s, %s, %s, %s, TRUE)",
-                fetch=True)
-        return len(written)
+                   RETURNING 1"""
+            # a value the database refuses drops its binding, never the page
+            _page_write(cur, "track_mbid", items, lambda: write(items), lambda it: write([it]))
+        return written
 
     # The categories an import takes, and their importers. Every one of them
     # verifies seals; nothing outside this map is imported.

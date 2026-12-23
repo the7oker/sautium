@@ -78,6 +78,9 @@ FORWARD_TIMEOUT = FORWARD_ACK_TIMEOUT + 10
 # of its handshake in at most one resolver pass in this long while the
 # answers are busy ones.
 NUDGE_RETRY_S = 600
+# The database did not answer: no word on the friend, message or frame in
+# hand, so it ends the pass — anything else is that one's own.
+_DB_AWAY = (psycopg2.OperationalError, psycopg2.InterfaceError)
 # A peer relay is a stranger that announced the capability: what its stream
 # may send before this node lets it go (and asks it again in an hour), in
 # lines (an event is two: its line and the blank one that ends it). A real
@@ -811,6 +814,7 @@ class ChatClient:
             ) as session:
                 async with session.post(
                     url, json=payload, timeout=aiohttp.ClientTimeout(total=30),
+                    allow_redirects=False,
                 ) as resp:
                     if resp.status != 200:
                         return None
@@ -827,24 +831,27 @@ class ChatClient:
     def _import_page_blocking(self, friend: dict, friend_pubkey: str, data: dict) -> dict:
         """Open each message's envelope of one page and import them: a
         message's uuid and time are the box's, never the listing's, and its
-        size is a message's, as on the direct path."""
+        size is a message's, as on the direct path. A line that does not open,
+        or holds what the database does not keep, is left out alone and said
+        once a page."""
         from desktop.p2p.chat_service import MAX_ENCRYPTED_CHARS, MAX_PLAINTEXT_CHARS
         raw_messages = data.get("messages", [])
         if not isinstance(raw_messages, list) or not raw_messages:
             return {}
         decrypted = []
+        refused: list = []
         for msg in raw_messages[:chat_wire.HISTORY_EXPORT_MAX]:
             try:
                 if len(msg["encrypted"]) > MAX_ENCRYPTED_CHARS:
                     raise ValueError("ciphertext over a message's size")
                 env = self.store.decrypt_envelope(msg["encrypted"], friend_pubkey)
             except Exception as e:
-                logger.debug(f"Failed to open history msg: {e}")
+                refused.append(e)
                 continue
             if (msg.get("message_uuid") != env["uuid"]
                     or msg.get("direction") not in ("in", "out")
                     or len(env["text"]) > MAX_PLAINTEXT_CHARS):
-                logger.debug("History msg disagrees with its envelope or its size — skipped")
+                refused.append("it disagrees with its envelope or its size")
                 continue
             decrypted.append({
                 "message_uuid": env["uuid"],
@@ -853,6 +860,9 @@ class ChatClient:
                 "timestamp": env["ts"],
                 "sig": env["sig"],
             })
+        if refused:
+            logger.warning(f"{len(refused)} message(s) in the history of {friend_pubkey[:16]}... "
+                           f"left out: {refused[0]}")
         if not decrypted:
             return {}
         return self.store.import_history(friend["id"], decrypted)
@@ -872,7 +882,7 @@ class ChatClient:
             try:
                 await self._do_resolve_pending()
             except Exception as e:
-                logger.debug(f"Resolve pending friends error: {e}")
+                logger.warning(f"Resolve pending friends error: {e}")
             try:
                 await asyncio.wait_for(self._resolve_nudge.wait(), 15)
             except asyncio.TimeoutError:
@@ -972,7 +982,14 @@ class ChatClient:
                 # (desktop/p2p/chat_wire.handshake_payload).
                 per_friend = chat_wire.sign_handshake(ident.sign, per_friend, invite)
 
-            peers = await self.find_friend_peers(friend)
+            try:
+                peers = await self.find_friend_peers(friend)
+            except _DB_AWAY:
+                raise
+            except Exception as e:
+                # What names one contact's node costs the others nothing
+                logger.warning(f"Contact {friend['id']} is left for the next pass: {type(e).__name__}")
+                continue
             if not peers:
                 continue
 
@@ -985,7 +1002,7 @@ class ChatClient:
                         connector=aiohttp.TCPConnector(ssl=channel_ctx)
                     ) as session:
                         async with session.post(
-                            url, json=per_friend,
+                            url, json=per_friend, allow_redirects=False,
                             timeout=aiohttp.ClientTimeout(total=10),
                         ) as resp:
                             if resp.status == 200:
@@ -1137,7 +1154,7 @@ class ChatClient:
         url = f"https://{fmt_addr(ip, port)}/api/chat/invite-accepted"
         try:
             async with session.post(
-                url, json=handshake_data,
+                url, json=handshake_data, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 return resp.status
@@ -1213,50 +1230,61 @@ class ChatClient:
         first — a notice for a key the friend never knew is a 404, which
         is an answer: past the last one, they know only the current key.
         A chain is walked one link per pass."""
-        from desktop.node_identity import previous_identities, rotation_record
+        from desktop.node_identity import previous_identities
         ident = self._identity()
         if not ident:
             return
         retired = previous_identities(ident.identity_dir)
         if not retired:
             return
-        ours = self.store.public_key_hex
         for friend in await self._db(self.store.friends_needing_notice):
-            bound = friend["bound_identity"]
-            if bound is not None:
-                record = rotation_record(bound, ident.identity_dir)
-                if record is None:
-                    # A key of ours this node holds no notice for — the
-                    # token road is all that is left for this friend.
-                    await self._db(self.store.unbind_friend, friend["id"])
-                    continue
-                candidates = [record]
-            else:
-                candidates = [r for r in (rotation_record(e["public_key_hex"], ident.identity_dir)
-                                          for e in retired) if r is not None]
-            peers = await self.find_friend_peers(friend)
-            if not peers:
-                continue
-            for record in candidates:
-                status = await self._post_rotation_notice(friend, peers, record)
-                if status == 200:
-                    await self._db(self.store.set_bound_identity,
-                                   friend["id"], record["new_public_key"])
-                    logger.info("Rotation notice accepted by %s (%s… → %s…)",
-                                friend.get("username") or friend["public_key_hex"][:16],
-                                record["old_public_key"][:16],
-                                record["new_public_key"][:16])
-                    break
-                if status != 404:
-                    break                       # unreachable now — next pass
-            else:
-                # Every notice offered was for a key the friend does not
-                # hold. From a walk of the whole chain that means the
-                # friendship was made under the current key; from a single
-                # recorded link it means the record is stale (the notice
-                # landed and the row never heard) — walk the chain next pass.
+            try:
+                await self._offer_rotation_notice(friend, retired, ident)
+            except _DB_AWAY:
+                raise
+            except Exception as e:
+                # What one friend's node answers costs the others nothing
+                logger.warning(f"Rotation notice to friend {friend['id']} is left for the "
+                               f"next pass: {type(e).__name__}")
+
+    async def _offer_rotation_notice(self, friend: dict, retired: list,
+                                     ident: ClientIdentity) -> None:
+        from desktop.node_identity import rotation_record
+        ours = self.store.public_key_hex
+        bound = friend["bound_identity"]
+        if bound is not None:
+            record = rotation_record(bound, ident.identity_dir)
+            if record is None:
+                # A key of ours this node holds no notice for — the
+                # token road is all that is left for this friend.
+                await self._db(self.store.unbind_friend, friend["id"])
+                return
+            candidates = [record]
+        else:
+            candidates = [r for r in (rotation_record(e["public_key_hex"], ident.identity_dir)
+                                      for e in retired) if r is not None]
+        peers = await self.find_friend_peers(friend)
+        if not peers:
+            return
+        for record in candidates:
+            status = await self._post_rotation_notice(friend, peers, record)
+            if status == 200:
                 await self._db(self.store.set_bound_identity,
-                               friend["id"], ours if bound is None else None)
+                               friend["id"], record["new_public_key"])
+                logger.info("Rotation notice accepted by %s (%s… → %s…)",
+                            friend.get("username") or friend["public_key_hex"][:16],
+                            record["old_public_key"][:16],
+                            record["new_public_key"][:16])
+                return
+            if status != 404:
+                return                          # unreachable now — next pass
+        # Every notice offered was for a key the friend does not
+        # hold. From a walk of the whole chain that means the
+        # friendship was made under the current key; from a single
+        # recorded link it means the record is stale (the notice
+        # landed and the row never heard) — walk the chain next pass.
+        await self._db(self.store.set_bound_identity,
+                       friend["id"], ours if bound is None else None)
 
     async def _post_rotation_notice(self, friend: dict, peers: list,
                                     record: dict) -> Optional[int]:
@@ -1275,7 +1303,7 @@ class ChatClient:
             for ip, port in peers:
                 url = f"https://{fmt_addr(ip, port)}/api/chat/key-rotation"
                 try:
-                    async with session.post(url, json=payload) as resp:
+                    async with session.post(url, json=payload, allow_redirects=False) as resp:
                         if resp.status == 200:
                             await self._note_peer_alive(friend["id"], pubkey, ip, port)
                         elif resp.status != 404:
@@ -1487,7 +1515,7 @@ class ChatClient:
                 try:
                     async with session.get(
                             f"https://{fmt_addr(ip, port)}/health",
-                            ssl=channel_ctx) as r:
+                            ssl=channel_ctx, allow_redirects=False) as r:
                         node_id = (await wire.read_json(r, PEER_HEALTH_CAP)).get("node_id", "")
                 except Exception:
                     continue
@@ -1662,7 +1690,8 @@ class ChatClient:
                         session = await stream.enter_async_context(aiohttp.ClientSession(
                             connector=aiohttp.TCPConnector(ssl=pinned_ssl_context(relay_pubkey)),
                             timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=45)))
-                        resp = await stream.enter_async_context(session.get(url, headers=headers))
+                        resp = await stream.enter_async_context(session.get(
+                            url, headers=headers, allow_redirects=False))
                         if held_over is not None:
                             await held_over.aclose()
                             held_over = None
@@ -1753,8 +1782,15 @@ class ChatClient:
                             line = raw.decode("utf-8", "replace").strip()
                             outcome = None
                             if line.startswith("data:"):
-                                outcome = await self._handle_relay_frame(
-                                    line[5:], relay_row, relay_pubkey, ip, port)
+                                try:
+                                    outcome = await self._handle_relay_frame(
+                                        line[5:], relay_row, relay_pubkey, ip, port)
+                                except _DB_AWAY:
+                                    raise       # no word on the frame: dialled again, it comes again
+                                except Exception as e:
+                                    logger.warning("A frame from relay %s… is left out: %s",
+                                                   relay_pubkey[:8], type(e).__name__)
+                                    outcome = "rejected"
                             if outcome == "refused":
                                 # The relay's last frame: it ends the stream.
                                 if not is_master:
@@ -1839,7 +1875,13 @@ class ChatClient:
         dedups by uuid. The runtime hears of it (the launcher's support
         diagnostics resume)."""
         self._master_failed.pop((ip, port), None)
-        await self._sync_chat_history(master, [(ip, port)])
+        try:
+            await self._sync_chat_history(master, [(ip, port)])
+        except _DB_AWAY:
+            raise
+        except Exception as e:
+            logger.warning(f"The master's history is not read this time, the outbox goes on: "
+                           f"{type(e).__name__}")
         await self._push_master_outbox(master, ip, port)
         if self._on_master_reachable:
             self._on_master_reachable((ip, port))
@@ -2024,7 +2066,7 @@ class ChatClient:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as session:
                 async with session.post(f"https://{fmt_addr(ip, port)}/api/relay/ack",
-                                        json=payload) as resp:
+                                        json=payload, allow_redirects=False) as resp:
                     if resp.status != 200:
                         logger.debug("Receipt refused by relay: %s", resp.status)
         except Exception as e:
@@ -2175,7 +2217,7 @@ class ChatClient:
                 ) as session:
                     async with session.post(
                             f"https://{fmt_addr(ip, mport)}/api/relay/probe-connect",
-                            json=payload) as resp:
+                            json=payload, allow_redirects=False) as resp:
                         if resp.status == 429:
                             return _ProbeResult(None, "master probe on cooldown", retry_soon=True,
                                                 asked_lately=True)
@@ -2290,8 +2332,8 @@ class ChatClient:
                 try:
                     encrypted = self.store.encrypt_envelope(msg["content"], msg_uuid, sent_at, pubkey)
                 except Exception as e:
-                    logger.error(f"Encrypt failed for friend {friend_id}: {e}")
-                    break
+                    logger.error(f"Encrypt failed for friend {friend_id}, message {msg_uuid}: {e}")
+                    continue
 
                 payload = {
                     "from_public_key": self.store.public_key_hex,
@@ -2304,7 +2346,7 @@ class ChatClient:
                 for ip, port in peers:
                     url = f"https://{fmt_addr(ip, port)}/api/chat/message"
                     try:
-                        async with session.post(url, json=payload) as resp:
+                        async with session.post(url, json=payload, allow_redirects=False) as resp:
                             if resp.status == 200:
                                 await self._db(self.store.mark_delivered, msg["id"])
                                 await self._note_peer_alive(friend_id, pubkey, ip, port)
@@ -2383,8 +2425,9 @@ class ChatClient:
                     encrypted = self.store.encrypt_envelope(
                         msg["content"], msg["message_uuid"], sent_at, master_pubkey)
                 except Exception as e:
-                    logger.error(f"Encrypt for mailbox failed: {e}")
-                    return "the message could not be sealed for the mailbox"
+                    logger.error(f"Encrypt for mailbox failed, message {msg['message_uuid']}: {e}")
+                    outcome = "a message could not be sealed for the mailbox"
+                    continue
                 def drop(v):
                     return mailbox_client.deposit(
                         session, master_pubkey=master_pubkey,
@@ -2465,8 +2508,8 @@ class ChatClient:
                 encrypted = self.store.encrypt_envelope(
                     msg["content"], msg_uuid, _iso_utc(msg["timestamp"]), friend_pubkey)
             except Exception as e:
-                logger.error(f"Encrypt failed for friend {friend_id}: {e}")
-                return delivered_any
+                logger.error(f"Encrypt failed for friend {friend_id}, message {msg_uuid}: {e}")
+                continue
             ct_hash = hashlib.sha256(encrypted.encode("utf-8")).hexdigest()
             ts = int(time.time())
             payload = {
@@ -2486,7 +2529,8 @@ class ChatClient:
             for ip, port in relay_peers:
                 url = f"https://{fmt_addr(ip, port)}/api/relay/forward"
                 try:
-                    async with session.post(url, json=payload, ssl=relay_ctx) as resp:
+                    async with session.post(url, json=payload, ssl=relay_ctx,
+                                            allow_redirects=False) as resp:
                         if resp.status == 409:
                             # Recipient holds no stream to THIS relay — the
                             # rest of the batch fares no better here.
@@ -2633,26 +2677,35 @@ class ChatClient:
             if fid in seen_friends or fid in self._pushing or msg.get("parked_at"):
                 continue
             seen_friends.add(fid)
-            pubkey = msg["public_key_hex"]
-            if pubkey.startswith("pending:"):
-                self._say_path(fid, "waiting for the contact's first handshake")
-                continue
-            friend_info = {"id": fid, "invite_code": msg["invite_code"],
-                           "public_key_hex": pubkey, "username": ""}
-            # No `continue` on an empty peer list: an unreachable friend
-            # suppresses its own DHT announces, so "no address" is exactly
-            # the case the relay fallback exists for — _push_pending_messages
-            # degrades correctly, its direct loop just does not run.
-            peers = await self.find_friend_peers(friend_info)
+            try:
+                await self._pass_friend(fid, msg["public_key_hex"], msg["invite_code"])
+            except _DB_AWAY:
+                raise
+            except Exception as e:
+                # What one friend's node answers costs the others nothing
+                logger.warning(f"chat pass: friend {fid} is left for the next one: "
+                               f"{type(e).__name__}")
 
-            still_pending = await self._pending_for(fid)
-            if still_pending:
-                await self._push_pending_messages(fid, pubkey, still_pending, peers)
+    async def _pass_friend(self, fid: int, pubkey: str, invite_code: str) -> None:
+        if pubkey.startswith("pending:"):
+            self._say_path(fid, "waiting for the contact's first handshake")
+            return
+        friend_info = {"id": fid, "invite_code": invite_code,
+                       "public_key_hex": pubkey, "username": ""}
+        # No return on an empty peer list: an unreachable friend
+        # suppresses its own DHT announces, so "no address" is exactly
+        # the case the relay fallback exists for — _push_pending_messages
+        # degrades correctly, its direct loop just does not run.
+        peers = await self.find_friend_peers(friend_info)
 
-            if peers and fid not in self._history_synced_friends:
-                self._history_synced_friends.add(fid)
-                await self._sync_chat_history(friend_info, peers)
-                # Still undelivered — refresh the peer cache so the next
-                # pass does a fresh LAN/DHT lookup.
-                if await self._pending_for(fid):
-                    await self.find_friend_peers(friend_info, refresh=True)
+        still_pending = await self._pending_for(fid)
+        if still_pending:
+            await self._push_pending_messages(fid, pubkey, still_pending, peers)
+
+        if peers and fid not in self._history_synced_friends:
+            self._history_synced_friends.add(fid)
+            await self._sync_chat_history(friend_info, peers)
+            # Still undelivered — refresh the peer cache so the next
+            # pass does a fresh LAN/DHT lookup.
+            if await self._pending_for(fid):
+                await self.find_friend_peers(friend_info, refresh=True)

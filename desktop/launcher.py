@@ -1086,15 +1086,14 @@ class LauncherApp(ctk.CTk):
                         vc_runtime.place(runtime, vc_runtime.LAUNCHER, progress)
                     except (vc_runtime.Unavailable, OSError) as e:
                         logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
-                from desktop.p2p.p2p_manager import P2PManager
+                from desktop.p2p.p2p_manager import P2PManager, settled_port
                 from desktop.node_identity import get_node_id
                 from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
 
                 db_dsn = self._get_local_db_dsn()
                 node_id = get_node_id() or ""
 
-                p2p_cfg = self.config.get("p2p", {})
-                sync_port = p2p_cfg.get("listen_port", 20000)
+                sync_port = settled_port(self.config)
 
                 # Open firewall for P2P ports (Windows), and clear the ones
                 # earlier ports left behind — the draw is per install, so a
@@ -1114,7 +1113,7 @@ class LauncherApp(ctk.CTk):
                     self.p2p_manager.set_identity_rotated_callback(
                         self._on_identity_rotated)
                     self.p2p_manager.start(
-                        node_id=node_id, progress_cb=progress,
+                        node_id=node_id, progress_cb=progress, port=sync_port,
                     )
             except Exception as e:
                 logger.error(f"P2P startup failed: {e}", exc_info=True)

@@ -678,13 +678,15 @@ _IDENTITY_FOLLOWERS = (_peer_surface_follows_identity, _announce_user, _gate_fol
 def _drawn_from_sharing(before, after) -> None:
     """The sharing switch moved, whoever moved it (the owner's switch, a merge
     of their backup): what this process draws from it is computed again — the
-    Discovery chip (mb_discovery asks no one while sharing is off) and the
-    guidance trail (with it off, no sync is waited for). A follower of
-    routers/sync, registered at start: told on the reader's thread."""
+    Discovery chip (mb_discovery asks no one while sharing is off), the
+    guidance trail (with it off, no sync is waited for) and the notices (off,
+    it waits for no room on the disk). A follower of routers/sync, registered
+    at start: told on the reader's thread."""
     from routers.discovery import wake_mb_clients
-    from routers.settings import notify_library_subscribers
+    from routers.settings import notify_library_subscribers, notify_notice_subscribers
     wake_mb_clients()
     notify_library_subscribers()
+    notify_notice_subscribers()
 
 
 def _walk_follows_sharing(loop: asyncio.AbstractEventLoop, walk):
