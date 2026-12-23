@@ -566,8 +566,116 @@ def test_a_download_closes_its_connection_for_the_music_and_resumes_by_range(tmp
     path = tmp_path / "dump.tar"
     dump_common.download_resumable(mirror.url, str(path), label="test", attempts=1, hold=hold)
     assert path.read_bytes() == BODY
-    assert mirror.seen[0] is None and mirror.seen[1] == f"bytes={1 << 20}-"
+    assert mirror.seen[0] is None and mirror.seen[1] == f"bytes={1 << 18}-"
     assert hold.waits == 2                       # before each connection; attempts=1 was not spent
+
+
+class _Line:
+    """A mirror behind a line: `script(n)` says of the n-th connection its
+    bytes a second (None: no limit) and the bytes after which it drops (None:
+    never; 0: before any). Its time is the clock the download reads."""
+
+    def __init__(self, monkeypatch, size, script, resumes=True):
+        import dump_common
+        self.now, self.starts, self.waits = 0.0, [], []
+        line = self
+
+        class Clock:
+            @staticmethod
+            def monotonic(): return line.now
+
+            @staticmethod
+            def sleep(seconds):
+                line.waits.append(seconds)
+                line.now += seconds
+        monkeypatch.setattr(dump_common, "time", Clock)
+        httpx = pytest.importorskip("httpx")
+
+        class Response:
+            def __init__(self, start):
+                self.pace, self.drops = script(len(line.starts))
+                self.start, self.status_code = start, 206 if start else 200
+                self.headers = {"Content-Length": str(size - start)}
+                line.starts.append(start)
+
+            def __enter__(self): return self
+
+            def __exit__(self, *_): return False
+
+            def raise_for_status(self): pass
+
+            def iter_bytes(self, chunk):
+                sent = 0
+                while self.start + sent < size:
+                    if self.drops is not None and sent + chunk > self.drops:
+                        raise httpx.ReadError("the line dropped")
+                    part = min(chunk, size - self.start - sent)
+                    line.now += part / self.pace if self.pace else 0
+                    sent += part
+                    yield bytes(part)
+        monkeypatch.setattr(httpx, "stream", lambda method, url, headers, **kw: Response(
+            int(headers["Range"].removeprefix("bytes=").split("-")[0]) if resumes and "Range" in headers else 0))
+
+
+MB = 1_000_000
+
+
+def test_a_line_that_drops_again_and_again_still_brings_the_whole_file(tmp_path, monkeypatch):
+    """H3 of PRECHECK-1: five drops, however far apart, failed a download of
+    7 GB; a try that took the file further starts the count anew."""
+    import dump_common
+    path = tmp_path / "dump.tar"
+    line = _Line(monkeypatch, 40 * MB, lambda n: (None, 3 * MB))
+    dump_common.download_resumable("http://mirror/dump", str(path), label="test")
+    assert path.stat().st_size == 40 * MB and len(line.starts) > 10
+
+
+def test_tries_in_a_row_that_bring_nothing_end_the_download(tmp_path, monkeypatch):
+    import dump_common
+    httpx = pytest.importorskip("httpx")
+    path = tmp_path / "dump.tar"
+    # twice something, then nothing any more
+    line = _Line(monkeypatch, 40 * MB, lambda n: (None, 3 * MB if n < 2 else 0))
+    with pytest.raises(httpx.ReadError):
+        dump_common.download_resumable("http://mirror/dump", str(path), label="test")
+    assert len(line.starts) == 2 + 5
+    assert line.waits == [3, 3, 3, 6, 12, 24]          # a computer just woken has its network late
+
+
+def test_a_mirror_that_starts_over_each_time_does_not_hold_a_download_for_ever(tmp_path, monkeypatch):
+    """Bytes that take the file no further than it was are nothing brought."""
+    import dump_common
+    httpx = pytest.importorskip("httpx")
+    line = _Line(monkeypatch, 40 * MB, lambda n: (None, 3 * MB), resumes=False)
+    with pytest.raises(httpx.ReadError):
+        dump_common.download_resumable("http://mirror/dump", str(tmp_path / "dump.tar"), label="test")
+    assert len(line.starts) == 1 + 5
+
+
+@pytest.mark.parametrize("pace,most", [(0.5, 2), (0.3, 4), (0.05, 11)])
+def test_a_slow_line_is_no_fault(tmp_path, monkeypatch, pace, most):
+    """0.6 MB/s was the least a line had to give: under it the download
+    changed its connection five times and failed."""
+    import dump_common
+    path = tmp_path / "dump.tar"
+    size = int(pace * MB * 600)                                 # ten minutes of it
+    line = _Line(monkeypatch, size, lambda n: (pace * MB, None))
+    dump_common.download_resumable("http://mirror/dump", str(path), label="test")
+    assert path.stat().st_size == size
+    path.unlink()
+    assert len(line.starts) <= most and line.waits == []
+
+
+def test_a_connection_that_trickles_is_left_for_another(tmp_path, monkeypatch):
+    import dump_common
+    path = tmp_path / "dump.tar"
+    trickles = (0, 2, 3)
+    line = _Line(monkeypatch, 200 * MB, lambda n: (0.01 * MB, None) if n in trickles
+                 else (1.3 * MB, 90 * MB if n == 1 else None))
+    dump_common.download_resumable("http://mirror/dump", str(path), label="test")
+    assert path.stat().st_size == 200 * MB
+    assert len(line.starts) == 5 and line.now < 400
+    path.unlink()
 
 
 def test_a_checksum_is_held_between_its_blocks(tmp_path):
