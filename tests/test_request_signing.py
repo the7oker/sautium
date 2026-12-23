@@ -378,7 +378,7 @@ const ctx = {
   location: { origin, hash: '', pathname: '/', search: '' },
   document: { readyState: 'complete', addEventListener() {}, getElementById: () => null },
   history: { replaceState() {} },
-  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, CustomEvent,
+  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController, console, setTimeout, clearTimeout, CustomEvent,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
 };
 ctx.window.Sautium = {};

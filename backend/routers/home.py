@@ -153,6 +153,37 @@ _ALBUM_TILE_SUBQUERIES = f"""
 """
 
 
+@router.get("/empty")
+def why_empty() -> dict[str, Any]:
+    """What an empty Home says of itself.
+
+    `own`, the owner's music: "here" (New in my collection would show some),
+    "reading" (a scan runs, or one waits in the queue: the start's, or that of
+    a folder just added), "none" (no folder), "unread" (a folder no scan has
+    read, and none will by itself), "nothing" (read, no music in it).
+    `curated`, the curated albums: seed_import.standing, and None too where
+    neither shelf shows music beyond the library.
+
+    Each asks whether its work is under way before it asks what it brought:
+    the other way round, work that ended between the two would read as
+    finished with nothing."""
+    import library_root
+    import main
+    import seed_import
+    from routers.settings import _read, folder_coming, phantom_places, phantoms_shown
+    given = library_root.given()
+    reading = folder_coming.locked() or main._scan_pending is not None or main._scan_state["running"]
+    places = phantom_places()
+    beyond = any(phantoms_shown(p, places) for p in ("favourite_artists", "recommendations"))
+    return {
+        "own": ("here" if db_query_one("SELECT 1 FROM album_variants LIMIT 1")
+                else "none" if not given
+                else "reading" if reading
+                else "nothing" if _read("library.last_scan_at") else "unread"),
+        "curated": seed_import.standing() if beyond else None,
+    }
+
+
 @router.get("/favourite-artists")
 def get_favourite_artists(
     limit: int = Query(100, ge=1, le=200),

@@ -323,7 +323,7 @@ def mb_status(place: Place = "discovery"):
 
 
 @router.get("/mb-search")
-def mb_search(q: str = Query(..., min_length=2, max_length=255),
+def mb_search(q: str = Query(..., min_length=1, max_length=255),
               limit: int = Query(20, ge=1, le=30), place: Place = "discovery"):
     """MusicBrainz-scope search: artists + release groups from the local
     dump, or — dump-less — artist candidates from a remote dump node
@@ -333,6 +333,10 @@ def mb_search(q: str = Query(..., min_length=2, max_length=255),
     _beyond_library(place)
     if mb_discovery.available():
         return {"available": True, **mb_discovery.search(q.strip(), limit=limit)}
+    # A dump holder refuses less (sync_server.handle_mb_search), and its
+    # refusal would read here as a node that does not answer
+    if len(q.strip()) < 2:
+        raise HTTPException(status_code=422, detail="Another node's catalogue is searched by two characters or more")
     res = mb_discovery.remote_search(q.strip(), limit=limit)
     if res["status"] == "sharing_off":
         return {"available": False, "sharing_off": True, "artists": [], "albums": []}

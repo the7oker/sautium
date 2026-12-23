@@ -182,10 +182,9 @@ def update_profile(req: ProfileUpdate) -> Dict[str, Any]:
     if req.city is not None:
         fields.append("city = %(city)s")
         params["city"] = _none_if_blank(req.city)
-    if req.country is not None:
-        c = (req.country or "").strip().upper()
+    if "country" in req.model_fields_set:       # null: the person names none
         fields.append("country = %(country)s")
-        params["country"] = c or None
+        params["country"] = (req.country or "").strip().upper() or None
     if req.bio is not None:
         fields.append("bio = %(bio)s")
         params["bio"] = _none_if_blank(req.bio)

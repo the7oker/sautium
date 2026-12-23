@@ -13,8 +13,13 @@ page asks its own payload again. A screen left is asked nothing; of two asks
 of one payload close together only the later draws, whichever word asked; a
 word said while a shelf's first page was on its way asks it again, and an ask
 that failed is asked again at the next word, a reconnect's included. A page
-of a shelf on its way when the shelf is drawn again lands nowhere. Skipped
-where Node is not."""
+of a shelf on its way when the shelf is drawn again lands nowhere.
+
+A Home with nothing on any shelf says what is missing and leads there
+(B-586, F9: a node with no network at its first start stood with a dash
+under its two headings), and follows the node's words until a shelf has
+something; a shelf that could not be read says so in its row and is asked
+again at the next connect. Skipped where Node is not."""
 
 import json
 import shutil
@@ -59,6 +64,9 @@ CODE = "\n".join([
     _function("attachInfiniteScroll"),
     _function("renderHome"),
     _function("homeShelf"),
+    _function("unreachableCopy"),
+    _function("unansweredWords"),
+    _between("  /* Why Home shows nothing, and the way", "  /* ---------- Discovery screen"),
     "  let _shuffleScroll = null;",
     _between("  const SHUFFLE_FIRST_URL", "  async function fetchShuffle("),
     _function("fetchShuffle"),
@@ -91,22 +99,30 @@ function page() {
     el.textContent = item.id;
     return el;
   };
+  const wakes = new Set(), acts = [];
+  win.Sautium = { auth: { clocksApart: () => null } };
   const ctx = {
+    SETTINGS_ICONS: { vinyl: '' },
+    navigate: to => acts.push('to ' + to),
+    onceInFlight: (el, fn) => fn(),
+    loadSeedAgain: () => acts.push('load'),
     window: win, document, console, Map, Set, WeakRef, JSON, Promise, Object, String, Error, URLSearchParams,
     IntersectionObserver,
     escapeHtml: s => String(s ?? ''),
-    httpError: r => new Error('HTTP ' + r.status),
+    httpError: r => Object.assign(new Error('HTTP ' + r.status), { status: r.status }),
     markAlbumTile() {},
     renderAlbumTile: tile('album-tile', 'data-album-id'),
     renderArtistTile: tile('artist-tile', 'data-artist-id'),
     renderSessionTile: tile('album-tile', 'data-session-id'),
     renderMosaicTile: tile('mosaic-tile', 'data-album-id'),
-    libraryWake: { onEvent: (name, fn) => { handlers[name] = fn; } },
+    libraryWake: { onEvent: (name, fn) => { handlers[name] = fn; },
+                   on: fn => { wakes.add(fn); return { abort: () => wakes.delete(fn) }; } },
     fetch: async url => {
       asked.push(url);
       // the answer as the node holds it when asked, however late it arrives
       const text = typeof answers[url] === 'string' ? answers[url] : JSON.stringify(answers[url]);
       if (gates[url] && gates[url].length) await gates[url].shift();
+      if (fails[url] === 'silent') throw new TypeError('Failed to fetch');
       if (fails[url]) { fails[url] -= 1; return { ok: false, status: 503 }; }
       return { ok: true, status: 200, text: async () => text, json: async () => JSON.parse(text) };
     },
@@ -114,7 +130,8 @@ function page() {
   vm.createContext(ctx);
   vm.runInContext(input.code + `
     this.__api = { renderHome, fetchShuffle, followReach, followOwned };`, ctx);
-  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, fails, observers };
+  const wake = () => [...wakes].forEach(fn => fn());
+  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, fails, observers, wakes, wake, acts };
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
 const homeOn = p => {
@@ -356,6 +373,140 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     out.pageOnTheWay = home.tiles('New in my collection');
   }
 
+  // -- a Home with nothing on any shelf: what is missing, and the way there
+  const WHY = '/api/home/empty';
+  const nothing = p => Object.assign(p.answers, {
+    [HISTORY]: { sessions: [], next_cursor: null }, [FAV]: { artists: [] },
+    [NEW]: { albums: [], next_cursor: null }, [REC]: { albums: [] },
+  });
+  const cards = home => [...home.root.querySelectorAll('.empty-library')].map(c => ({
+    text: c.querySelector('.empty-library-msg').textContent,
+    button: c.querySelector('button') && c.querySelector('button').textContent,
+    second: !!c.querySelector('.empty-cta.secondary') }));
+  const shelves = home => [...home.root.querySelectorAll('.home-section')].filter(s => !s.hidden)
+    .map(s => s.querySelector('.home-section-title').textContent);
+  const reached = p => p.win.dispatchEvent({ type: 'sautium:reached' });
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    p.answers[WHY] = { own: 'none', curated: 'missing' };
+    p.handlers.owned({ key: 'run.1' });
+    // while one shelf of the four, and then the reason, are on their way, no word is drawn
+    let last, reason;
+    p.gates[REC] = [new Promise(r => { last = r; })];
+    p.gates[WHY] = [new Promise(r => { reason = r; })];
+    const drawn = p.api.renderHome(home.root); await settle();
+    out.beforeKnown = { cards: cards(home), whyAsked: p.asked.includes(WHY) };
+    last(); await drawn; await settle();
+    out.beforeReason = { cards: cards(home), shelves: shelves(home) };
+    reason(); await settle();
+    out.bare = { cards: cards(home), shelves: shelves(home) };
+    home.root.querySelectorAll('.empty-library button').forEach(b => b.click());
+    out.bareLeads = p.acts.splice(0);
+    // the curated albums load after the tap; then a folder's scan runs beside them
+    p.answers[WHY] = { own: 'none', curated: 'loading' };
+    p.win.dispatchEvent({ type: 'sautium:notices-changed' }); await settle();
+    out.loading = cards(home);
+    p.answers[WHY] = { own: 'reading', curated: 'loading' };
+    p.wake(); await settle();
+    out.both = cards(home);
+    // they are in: the shelves they fill ask again, and the words go
+    p.asked.splice(0);
+    p.answers[WHY] = { own: 'reading', curated: 'here' };
+    p.answers[FAV] = { artists: [{ id: 'seed-artist' }] };
+    p.answers[REC] = { albums: [{ id: 'seed-album' }] };
+    p.win.dispatchEvent({ type: 'sautium:notices-changed' }); await settle();
+    out.landed = { asked: p.asked.splice(0).sort(), cards: cards(home), shelves: shelves(home), follows: p.wakes.size };
+  }
+  // -- each of its states
+  {
+    out.states = {};
+    for (const [own, curated] of [['reading', 'missing'], ['reading', 'stopped'], ['unread', null], ['nothing', 'stopped'],
+                                  ['nothing', 'here'], ['none', 'here']]) {
+      const p = page();
+      const home = homeOn(p);
+      nothing(p);
+      p.answers[WHY] = { own, curated };
+      await p.api.renderHome(home.root); await settle();
+      out.states[own + '/' + curated] = cards(home);
+    }
+  }
+  // -- his music came in after the shelves were read: they are read again, and nothing is said first
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    p.answers[WHY] = { own: 'here', curated: 'missing' };
+    let ask;
+    p.gates[NEW] = [Promise.resolve(), new Promise(r => { ask = r; })];
+    await p.api.renderHome(home.root);
+    p.answers[NEW] = { albums: [{ id: 'al1' }], next_cursor: null }; await settle();
+    out.cameIn = { before: cards(home) };
+    ask(); await settle();
+    Object.assign(out.cameIn, { after: cards(home), shelves: shelves(home), follows: p.wakes.size });
+  }
+  // -- a scan's words come several a second: one ask at a time, and one more for those that came meanwhile
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    p.answers[WHY] = { own: 'reading', curated: null };
+    await p.api.renderHome(home.root); await settle();
+    p.asked.splice(0);
+    let first;
+    p.gates[WHY] = [new Promise(r => { first = r; })];
+    p.wake(); p.wake(); p.wake(); await settle();
+    out.burst = [p.asked.splice(0).length];
+    first(); await settle();
+    out.burst.push(p.asked.splice(0).length);
+  }
+  // -- left: the next word lets go and asks nothing
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    p.answers[WHY] = { own: 'none', curated: null };
+    await p.api.renderHome(home.root); await settle();
+    home.root.replaceChildren();
+    p.asked.splice(0);
+    p.wake(); reached(p); await settle();
+    out.leftWhy = { asked: p.asked.splice(0), follows: p.wakes.size };
+  }
+  // -- a node that does not answer: said once, and read again at the connect that follows — or, before
+  //    the stream is back, at the node's first sign
+  for (const [how, word] of [['connect', p => p.handlers.owned({ key: 'run.1' })], ['sign', reached]]) {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    [HISTORY, FAV, NEW, REC].forEach(u => { p.fails[u] = 'silent'; });
+    p.handlers.owned({ key: 'run.1' });
+    await p.api.renderHome(home.root); await settle();
+    out.silent = { cards: cards(home), shelves: shelves(home), whyAsked: p.asked.includes(WHY) };
+    [HISTORY, FAV, NEW, REC].forEach(u => { delete p.fails[u]; });
+    p.answers[HISTORY] = { sessions: [{ id: 's1' }], next_cursor: null };
+    p.answers[NEW] = { albums: [{ id: 'al1' }], next_cursor: null };
+    p.asked.splice(0);
+    word(p); await settle();
+    out['back by ' + how] = { asked: p.asked.splice(0).sort(), cards: cards(home), shelves: shelves(home),
+                              history: home.tiles('Listening history'), fresh: home.tiles('New in my collection') };
+    reached(p); await settle();                         // all read: the sign asks nothing more
+    out['quiet by ' + how] = p.asked.splice(0);
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    out['letGo by ' + how] = p.asked.splice(0).sort();
+  }
+  // -- one shelf of the four refused: its row says why, the others stand
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    p.answers[NEW] = { albums: [{ id: 'al1' }], next_cursor: null };
+    p.fails[REC] = 2;
+    p.handlers.owned({ key: 'run.1' });
+    await p.api.renderHome(home.root); await settle();
+    out.oneRefused = { cards: cards(home), shelves: shelves(home), said: home.tiles('Recommendations') };
+  }
+
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -380,11 +531,12 @@ def test_a_first_scans_albums_come_to_home_at_the_scans_end(out):
     collection comes in with his albums and its paging; the shelf whose
     answer is the same is not drawn again, tile for tile."""
     assert out["fresh"] == {"Favourite artists": ["seed-artist"], "Recommendations": ["seed-album"],
-                            "New in my collection": "hidden"}
+                            "New in my collection": "hidden", "Listening history": "hidden"}
     assert out["loadedAsked"] == []
     assert out["scanAsked"] == sorted([FAV, NEW, REC])
     assert out["scanned"] == {"Favourite artists": ["seed-artist"], "Recommendations": ["seed-album", "al2"],
-                              "New in my collection": ["al2", "al1", "home-row-sentinel"]}
+                              "New in my collection": ["al2", "al1", "home-row-sentinel"],
+                              "Listening history": "hidden"}
     assert out["favKept"] is True and out["recRedrawn"] is True
     assert out["newPaging"] == [True]
 
@@ -457,3 +609,71 @@ def test_the_page_hears_the_word_by_name_once():
     assert SHELL.count("libraryWake.onEvent('owned'") == 1
     home = _function("renderHome")
     assert "newSec.section.remove()" not in home
+
+
+NO_FOLDER = {"text": "No music folder yet. Add one and your albums appear here; your files are only ever read.",
+             "button": "Add your music", "second": False}
+MISSING = {"text": "The curated albums Home begins with are not here yet. They are downloaded once, over the Internet.",
+           "button": "Download them now", "second": True}
+READING = {"text": "Reading your music folder — your albums appear here as they are found.", "button": None, "second": False}
+LOADING = {"text": "The curated albums are loading — they appear here when they are in.", "button": None, "second": False}
+
+
+def test_an_empty_home_says_what_is_missing_and_leads_there(out):
+    assert out["bare"] == {"shelves": [], "cards": [NO_FOLDER, MISSING]}
+    assert out["bareLeads"] == ["to more/library", "load"]
+    states = {k: [(c["text"], c["button"], c["second"]) for c in v] for k, v in out["states"].items()}
+    nothing = ("No music was found in your music folder.", "Open Library", False)
+    assert states["unread/null"] == [("Your music folder has not been read yet.", "Open Library", False)]
+    assert states["nothing/stopped"] == [
+        nothing, ("The curated albums Home begins with did not finish loading.", "Load again", True)]
+    assert states["nothing/here"] == [nothing]
+    assert out["states"]["none/here"] == [NO_FOLDER]
+
+
+def test_a_button_stands_only_where_nothing_will_change_without_the_person(out):
+    """The owner's rule (2026-12-23): while a scan or the curated albums'
+    import is under way, its words stand alone, with no button beside them —
+    the albums that come in would take its place under the finger."""
+    assert out["states"]["reading/missing"] == out["states"]["reading/stopped"] == [READING]
+    assert out["loading"] == [LOADING]
+    assert out["both"] == [READING, LOADING]
+
+
+def test_nothing_is_drawn_on_an_empty_home_before_its_state_is_known(out):
+    """No card replaced by another as the answers come in: none while a shelf
+    is still asked, none before the reason is known, and none at all where
+    his music came in after the shelves were read."""
+    assert out["beforeKnown"] == {"cards": [], "whyAsked": False}
+    assert out["beforeReason"] == {"cards": [], "shelves": []}
+    assert out["cameIn"] == {"before": [], "after": [], "shelves": ["New in my collection"], "follows": 0}
+
+
+def test_an_empty_home_follows_the_nodes_words_until_a_shelf_has_something(out):
+    """No polling: a word of the library or of the notices asks again. The
+    curated albums in, the shelves they fill are asked, the words go and
+    nothing is followed any more; a Home that was left asks nothing."""
+    assert out["landed"] == {"asked": ["/api/home/empty", FAV, NEW, REC], "cards": [], "follows": 0,
+                             "shelves": ["Favourite artists", "Recommendations"]}
+    assert out["burst"] == [1, 1]
+    assert out["leftWhy"] == {"asked": [], "follows": 0}
+
+
+@pytest.mark.parametrize("how", ["connect", "sign"])
+def test_a_home_that_could_not_be_read_says_so_and_is_read_when_the_node_is_back(out, how):
+    """Never "you own nothing": all four unread is said once, and nobody asks
+    a silent node why. "Reconnecting…" ends for certain: the connect's word
+    asks each again, and so does the node's first sign. The history, which
+    does not follow the files, lets go once it is read."""
+    assert out["silent"]["shelves"] == [] and out["silent"]["whyAsked"] is False
+    assert [c["text"] for c in out["silent"]["cards"]] == ["The node is not answering right now — reconnecting…"]
+    assert out[f"back by {how}"] == {
+        "asked": sorted([FAV, NEW, REC, "/api/home/listening-history?limit=20"]), "cards": [],
+        "shelves": ["New in my collection", "Listening history"], "history": ["s1"], "fresh": ["al1"]}
+    assert out[f"quiet by {how}"] == []
+    assert out[f"letGo by {how}"] == sorted([FAV, NEW, REC])
+
+
+def test_one_shelf_refused_says_why_in_its_own_row(out):
+    assert out["oneRefused"] == {"cards": [], "shelves": ["Recommendations", "New in my collection"],
+                                 "said": ["The node answered with an error (HTTP 503)."]}

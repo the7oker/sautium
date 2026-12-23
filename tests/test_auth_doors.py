@@ -212,7 +212,7 @@ const ctx = {
   document: { readyState: 'complete', addEventListener() {},
               getElementById: (id) => (cfg.gate && id === 'auth-gate' ? {} : null) },
   history: { replaced: [], replaceState(state, title, url) { this.replaced.push(url); } },
-  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, CustomEvent,
+  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController, console, setTimeout, clearTimeout, CustomEvent,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
   btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
@@ -1466,7 +1466,7 @@ const ctx = {
   location: { origin: 'http://node.test', hash: '', pathname: '/', search: '' },
   document: { readyState: 'loading', addEventListener() {}, getElementById: () => null,
               createElement: (t) => el(t), body: el('body') },
-  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder,
+  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController,
   console, setTimeout, clearTimeout, Request, btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
 ctx.self = ctx; ctx.window.crypto = globalThis.crypto;
@@ -1925,7 +1925,7 @@ const ctx = {
               reload() { reloaded = true; } },
   document: { readyState: 'loading', addEventListener() {}, getElementById: () => null,
               createElement: (t) => el(t), body: el('body') },
-  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder,
+  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController,
   console, setTimeout, clearTimeout, Request, btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
 ctx.self = ctx; ctx.window.crypto = globalThis.crypto;

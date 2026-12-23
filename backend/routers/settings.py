@@ -5001,6 +5001,12 @@ def get_library_places(under: Optional[str] = Query(None, max_length=4096)) -> D
         raise HTTPException(status_code=400 if library_root.picks() else 409, detail=str(e))
 
 
+# Held from a new folder's row to its scan's request. Its watch, armed between
+# them, walks every folder in it, and in that time an empty Home must not call
+# it a folder that no scan will read (routers/home.why_empty)
+folder_coming = threading.Lock()
+
+
 class LibraryFolderAdd(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
@@ -5018,18 +5024,19 @@ def add_library_folder(req: LibraryFolderAdd, request: Request) -> Dict[str, Any
     from scanner import drop_look
     if library_root.kind() == "launcher" and getattr(request.state, "signer", None) != "host":
         raise HTTPException(status_code=403, detail="Folders are added in the Sautium window on this computer.")
-    try:
-        added = library_root.add(req.path)
-    except library_root.Refused as e:
-        raise HTTPException(status_code=409 if library_root.kind() == "setup" else 400, detail=str(e))
-    for path in added["merged"]:
-        library_watch.forget(path)
-        drop_look(path)
-    path = added["folder"]["path"]
-    library_watch.add(path)
-    library_root.offer_again()          # a disk added is no longer offered
-    # Where the mount delivers no events the watch queues nothing: asked here
-    request_scan({path: True}, explicit=True, by_person=True)
+    with folder_coming:
+        try:
+            added = library_root.add(req.path)
+        except library_root.Refused as e:
+            raise HTTPException(status_code=409 if library_root.kind() == "setup" else 400, detail=str(e))
+        for path in added["merged"]:
+            library_watch.forget(path)
+            drop_look(path)
+        path = added["folder"]["path"]
+        library_watch.add(path)
+        library_root.offer_again()          # a disk added is no longer offered
+        # Where the mount delivers no events the watch queues nothing: asked here
+        request_scan({path: True}, explicit=True, by_person=True)
     db_execute("NOTIFY sautium_notices")
     notify_library_subscribers()
     return {"folder": {**added["folder"], "name": library_root.folder_name(added["folder"])},

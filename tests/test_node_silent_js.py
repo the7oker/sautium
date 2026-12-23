@@ -193,9 +193,201 @@ def test_a_page_refused_over_the_two_clocks_says_the_clocks_until_a_request_is_t
     assert out["heldRead"] == {"answer": 200, "took": [["GET", 401], ["GET", 200]], "told": [], "stands": ""}
 
 
+# -- auth.js: a link that died without a word -----------------------------------
+
+DEAD_LINK = AUTH_PAGE.replace("AbortController, setTimeout, clearTimeout,", "AbortController, ...clock.page,", 1).replace(
+    "const store = new Map(", r"""// the page's time, moved by hand
+const clock = { now: 1.8e12, timers: [] };
+clock.page = {
+  setTimeout: (fn, ms = 0) => { const t = { at: clock.now + ms, fn }; clock.timers.push(t); return t; },
+  clearTimeout: t => { clock.timers = clock.timers.filter(x => x !== t); },
+  Date: class extends Date { constructor(...a) { super(...(a.length ? a : [clock.now])); } static now() { return clock.now; } },
+};
+const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+async function pass(seconds) {
+  const end = clock.now + seconds * 1000;
+  for (await settle(); ; await settle()) {
+    const due = clock.timers.filter(t => t.at <= end).sort((a, b) => a.at - b.at)[0];
+    if (!due) break;
+    clock.now = due.at; clock.page.clearTimeout(due); due.fn();
+  }
+  clock.now = end;
+}
+const store = new Map(""", 1) + r"""
+const T0 = clock.now, at = () => Math.round((clock.now - T0) / 1000);
+const asked = [];                     // each request: when, and how it ends
+let link = 'alive', slow = 0, stream = null, reached = 0;
+const streams = {};                   // the stream open at each address, `stream` the page's own
+win.addEventListener('sautium:reached', () => { reached += 1; });
+function node(path, init) {
+  const entry = { path, at: at(), end: null };
+  asked.push(entry);
+  return new Promise((resolve, reject) => {
+    const answer = () => {
+      if (entry.end) return;
+      entry.end = `answered ${at()}`;
+      if (!/events|channel/.test(path)) { resolve(new Response('{}')); return; }
+      let mine;
+      const body = new ReadableStream({ start(c) { mine = streams[path] = c; } });
+      stream = streams['/api/events'];
+      init.signal.addEventListener('abort', () => { try { mine.error(new DOMException('aborted', 'AbortError')); } catch (_) {} });
+      resolve(new Response(body, { status: 200 }));
+    };
+    if (init.signal) init.signal.addEventListener('abort', () => {
+      if (entry.end) return;
+      entry.end = `given up ${at()}`;
+      reject(new DOMException('aborted', 'AbortError'));
+    });
+    if (link === 'refuses') { entry.end = 'refused'; reject(new TypeError('Failed to fetch')); }
+    else if (link === 'alive') { if (slow) clock.page.setTimeout(answer, slow * 1000); else answer(); }
+  });
+}
+const byte = () => stream.enqueue(new TextEncoder().encode(': keepalive\n\n'));
+const openings = () => asked.filter(r => r.path === '/api/events').map(r => [r.at, r.end]);
+(async () => {
+  const out = {};
+  await SCENARIO(out);
+  process.stdout.write(JSON.stringify(out));
+  process.exit(0);
+})();
+"""
+
+
+def _on_a_clock(scenario: str) -> dict:
+    return _run(DEAD_LINK.replace("SCENARIO", f"({scenario})", 1), str(STATIC / "sha256.js"), str(STATIC / "auth.js"))
+
+
+def test_a_stream_whose_opening_is_never_answered_is_opened_again():
+    """The link dies without a word: after 45 s of silence the page finds it
+    out and opens the stream anew, and that request is swallowed as well. Its
+    opening has a bound, so the page keeps trying, a little later each time,
+    and is back at its first try after the link is."""
+    out = _on_a_clock(r"""async out => {
+      g.sseStream('/api/events', () => {}, () => {});
+      await settle();
+      link = 'dead';
+      await pass(110);
+      out.dead = openings();
+      link = 'alive';
+      await pass(40);
+      out.back = openings().slice(3);
+      out.reached = reached;
+    }""")
+    assert out["dead"] == [[0, "answered 0"], [46, "given up 61"], [62, "given up 92"], [94, None]]
+    assert out["back"] == [[94, "given up 124"], [128, "answered 128"]]
+    assert out["reached"] == 1
+
+
+def test_a_slow_link_is_given_the_time_it_needs():
+    """An opening answered after 16 s, on a phone's worst link, is not given
+    up for ever: the second one has 30 s, and so has the next while they take
+    that long; a link that is quick again goes back to the first bound."""
+    out = _on_a_clock(r"""async out => {
+      slow = 16;
+      g.sseStream('/api/events', () => {}, () => {});
+      await pass(40);
+      stream.close(); slow = 25;                       // the node restarts, the link slower still
+      await pass(30);
+      stream.close(); slow = 1;
+      await pass(10);
+      stream.close(); slow = 16;
+      await pass(17);
+      out.openings = openings();
+    }""")
+    assert out["openings"] == [[0, "given up 15"], [16, "answered 32"], [41, "answered 66"], [71, "answered 72"],
+                               [81, "given up 96"], [97, None]]
+
+
+def test_the_reads_held_on_a_dead_link_end_with_it_and_a_change_does_not():
+    """They hold the few connections the browser opens to a node, the
+    stream's among them. Each ends as one the node did not answer; what the
+    node may be doing is left to the browser."""
+    out = _on_a_clock(r"""async out => {
+      g.sseStream('/api/events', () => {}, () => {});
+      await settle();
+      link = 'dead';
+      const ends = {};
+      const left = new AbortController();
+      how(g.fetch('/api/home/recommendations')).then(e => { ends.read = [at(), e.name, e.change]; });
+      how(g.fetch('/api/left', { signal: left.signal })).then(e => { ends.left = [at(), e.name]; });
+      how(g.fetch('/api/settings/sync', { method: 'PUT', body: '{}' })).then(e => { ends.change = [at(), e.name]; });
+      await pass(5);
+      left.abort(); await settle();                    // the screen that asked was closed: no silence of the node's
+      out.after5 = { ...ends };
+      await pass(45);
+      out.after50 = ends;
+    }""")
+    assert out["after5"] == {"left": [5, "AbortError"]}
+    assert out["after50"] == {"left": [5, "AbortError"], "read": [45, "NodeSilent", False]}
+
+
+def test_one_dead_stream_ends_no_read_of_a_link_that_lives():
+    """The browser output's channel dies in silence while the page's own
+    stream lives: a search under way is the node's to answer, and is."""
+    out = _on_a_clock(r"""async out => {
+      g.sseStream('/api/player/browser/channel', () => {}, () => {});
+      await settle();                                  // and no byte ever comes on it
+      g.sseStream('/api/events', () => {}, () => {});
+      await settle();
+      for (let i = 0; i < 2; i++) { await pass(18); byte(); }
+      slow = 8;
+      await pass(4);
+      let search = null;
+      how(g.fetch('/api/discovery/search')).then(e => { search = [at(), e]; });
+      await pass(4);
+      byte();
+      await pass(8);
+      out.search = search; out.channels = asked.filter(r => r.path.endsWith('/channel')).length;
+    }""")
+    assert out == {"search": [48, "answered"], "channels": 2}
+
+
+def test_an_answer_that_breaks_off_in_its_body_is_one_the_node_did_not_give():
+    """The headers came, then the Wi-Fi went: the screen says the node does
+    not answer, and the node's next sign tells it to ask again. A body that is
+    no JSON is another matter."""
+    out = _on_a_clock(r"""async out => {
+      g.sseStream('/api/events', () => {}, () => {});
+      await settle();
+      const _node = node;
+      const cut = new Response(new ReadableStream({ pull(c) { c.error(new TypeError('network error')); } }));
+      const odd = new Response('<html>');
+      node = path => Promise.resolve(path === '/api/cut' ? cut : odd);
+      out.cut = await how(g.fetch('/api/cut').then(r => r.text()));
+      out.before = reached;
+      byte(); await settle();
+      out.after = reached;
+      out.odd = (await how(g.fetch('/api/odd').then(r => r.json()))).name;
+      byte(); await settle();
+      out.oddAfter = reached;
+    }""")
+    assert (out["cut"]["name"], out["cut"]["silent"], out["cut"]["change"]) == ("NodeSilent", True, False)
+    assert (out["before"], out["after"]) == (0, 1)
+    assert (out["odd"], out["oddAfter"]) == ("SyntaxError", 1)
+
+
+def test_the_nodes_return_is_said_at_its_first_sign_a_byte_of_a_stream_too():
+    """The stream stayed open while a read was refused (a front restarted): no
+    new connection comes, so the next byte on it is what tells a screen that
+    said "reconnecting…" to ask again. Once."""
+    out = _on_a_clock(r"""async out => {
+      g.sseStream('/api/events', () => {}, () => {});
+      await settle();
+      byte(); await settle();
+      out.nothingWasLost = reached;
+      link = 'refuses';
+      out.read = (await how(g.fetch('/api/home/recommendations'))).name;
+      out.before = reached;
+      byte(); await settle(); byte(); await settle();
+      out.after = reached; out.openings = openings().length;
+    }""")
+    assert out == {"nothingWasLost": 0, "read": "NodeSilent", "before": 0, "after": 1, "openings": 1}
+
+
 # -- app-shell.js: who says it, and what goes back ------------------------------
 
 CORE = "\n".join([
+    _function("httpError"), _function("unreachableCopy"), _function("unansweredWords"), _function("refusalWords"),
     _between("  async function onceInFlight(el, fn) {", "  /* Per-key freshness for refreshers"),
     _function("_paintSwitch"),
     _between("  function cameTooLate(resp) {", "  async function reportPlaybackResult("),
@@ -207,6 +399,7 @@ DRIVER = r"""
 const { Window } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const window = new Window({ innerWidth: 360, innerHeight: 800 });
+window.Sautium = { auth: { clocksApart: () => null } };
 const document = window.document;
 const console = { debug() {}, warn() {}, error() {}, log: globalThis.console.log };
 const escapeHtml = s => String(s ?? ''), escapeProfileHtml = escapeHtml;
