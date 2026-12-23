@@ -61,13 +61,21 @@ subtle.digest = async (algorithm, data) => (String(algorithm?.name ?? algorithm)
   ? new Uint8Array(createHash("md5").update(Buffer.from(data)).digest()).buffer
   : nodeDigest(algorithm, data));
 
-// The Worker's clock: real time plus what a scenario moved it by. The pace
-// sleeps in real time; a scenario that moves days has nothing in flight.
-const realNow = Date.now.bind(Date);
-const clock = { offset: 0 };
-Date.now = () => realNow() + clock.offset;
-const nowS = () => Math.floor(Date.now() / 1000);
+// The Worker's clock: the run's, plus what a scenario moved it by. A
+// scenario's run begins at noon of its UTC day, whatever the machine's hour,
+// and goes on by the monotonic clock, so a day ends in it only where the
+// scenario says so (B-566: begun in the first quarter of an hour of a UTC
+// day, a bucket patched longer than the window lent twice). --serve keeps the
+// machine's clock: the node it answers signs by that one. The pace sleeps in
+// real time; a scenario that moves days has nothing in flight.
 const DAY = 86_400_000;
+const machineNow = Date.now.bind(Date);
+const noon = Math.floor(machineNow() / DAY) * DAY + DAY / 2;
+const begun = performance.now();
+const runNow = serveMode ? machineNow : () => noon + Math.floor(performance.now() - begun);
+const clock = { offset: 0 };
+Date.now = () => runNow() + clock.offset;
+const nowS = () => Math.floor(Date.now() / 1000);
 const WINDOW = 32;
 
 // The module under test, with the test authority in birth.js and, where a
@@ -113,7 +121,7 @@ const sessions = new Map();
 const upstream = { calls: [], next: [], down: false, headers: {} };
 // The fake account's listens, newest first, three minutes apart.
 const HISTORY_SIZE = Number(option("--history", "1200"));
-const T0 = Math.floor(realNow() / 1000) - 600;
+const T0 = Math.floor(runNow() / 1000) - 600;
 const listens = Array.from({ length: HISTORY_SIZE }, (_, i) => ({
   uts: T0 - i * 180, artist: `Artist ${i % 37}`, title: `Song ${i}`, album: i % 5 ? `Album ${i % 11}` : "",
   artistMbid: i % 2 ? "0383dadf-2a4e-4d10-a46a-e9e041da8eb3" : "",
@@ -301,7 +309,7 @@ if (classOf) {
   };
 }
 
-async function certify(pubHex, { issuedAt = new Date(realNow() - 30 * DAY), signer = authority } = {}) {
+async function certify(pubHex, { issuedAt = new Date(runNow() - 30 * DAY), signer = authority } = {}) {
   const cert = { v: 4, pubkey: pubHex, issued_at: issuedAt.toISOString().replace(/\.\d{3}Z$/, "Z"), method: "pow",
                  difficulty: 20, params_version: 1, issuer: signer.pubHex };
   cert.sig = await signHex(signer, birth.birthPayload(pubHex, cert));
@@ -524,9 +532,9 @@ const scenarios = {
     // days on, both missed at it — a node asking an item until its first
     // miss learns the day it was fetched, and no more.
     const node = await newNode();
-    const day = Math.floor(realNow() / DAY) * DAY;
+    const day = Math.floor(runNow() / DAY) * DAY;
     const at = async (ms, artist) => {
-      clock.offset = ms - realNow();
+      clock.offset = ms - runNow();
       return (await ask(node, "/v1/artist/info", { artist })).body;
     };
     const items = [["Early Probe", 3 * 3_600_000 + 10 * 60_000], ["Late Probe", 21 * 3_600_000 + 50 * 60_000]];
@@ -569,11 +577,11 @@ const scenarios = {
     // minute before the midnight that ends them — the sweep run and the desk
     // started again from its tables then — and gone at it.
     const frees = Date.parse(refused.body.frees_at);
-    clock.offset = frees - 60_000 - realNow();
+    clock.offset = frees - 60_000 - runNow();
     await desk.fire();
     await restartDesk();
     const lastMinute = (await ask(node, "/v1/artist/info", { artist: "Not Yet" })).status;
-    clock.offset = frees - realNow();
+    clock.offset = frees - runNow();
     const after = await ask(node, "/v1/artist/info", { artist: "Next Window" });
     return { day0, statuses, counted, upstreamAtCap: callsAtCap, refused: refused.body, refusedStatus: refused.status,
              cachedStill, scrobbleAtCap, raisedByVariable, lastMinute, afterWindow: after.status,
@@ -742,7 +750,7 @@ const scenarios = {
     // --patch: a lookup share of one. A store of 2 000 keys counting in the
     // lookups; then one node's call, its answer asked again from the cache,
     // and its asks past its share: what each ran, and how SQLite runs it.
-    clock.offset = Math.floor(realNow() / DAY) * DAY + DAY / 2 - realNow();
+    clock.offset = Math.floor(runNow() / DAY) * DAY + DAY / 2 - runNow();
     const day = Math.floor(Date.now() / DAY);
     const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, 5)");
     const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
@@ -789,7 +797,7 @@ const scenarios = {
     born.run(b.key.pubHex, Date.parse(b.cert.issued_at));
     let i = 0;
     const at = async (node, ms) => {
-      if (ms !== null) clock.offset = ms - realNow();
+      if (ms !== null) clock.offset = ms - runNow();
       desk.sql.trace = [];
       const r = await ask(node, "/v1/artist/info", { artist: `Boundary ${i++}` });
       const summed = desk.sql.trace.some(([q]) => q.includes("FROM node_spend WHERE lane = ? AND started > ?"));
@@ -803,7 +811,7 @@ const scenarios = {
     const now1 = Date.now();
     spend.run(y1, day0 + 1, 50);
     born.run(y1, now1 - 6 * DAY);
-    const y2 = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
+    const y2 = await newNode({ issuedAt: new Date(runNow() - 3_600_000) });
     Object.assign(out, { youngFirst: await at(y2, null), youngBefore: await at(y2, now1 + DAY - 1000),
                          youngAfter: await at(y2, now1 + DAY) });
     clock.offset = 0;
@@ -841,7 +849,7 @@ const scenarios = {
     };
     let i = 0;
     const at = async (ms, node = f) => {
-      if (ms !== null) clock.offset = ms - realNow();
+      if (ms !== null) clock.offset = ms - runNow();
       const r = await ask(node, "/v1/artist/info", { artist: `Moves ${i++}` });
       return { status: r.status, word: r.body.share ?? null, frees: r.body.frees_at ?? null };
     };
@@ -855,7 +863,7 @@ const scenarios = {
     await plant([["a".repeat(64), day2 - 31, 30, Date.now() - 40 * DAY], [f.key.pubHex, day2, 60, fBorn]]);
     Object.assign(out, { ceiling: await at(null) });
     clock.offset = 0;
-    const g = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
+    const g = await newNode({ issuedAt: new Date(runNow() - 3_600_000) });
     const gBorn = Date.parse(g.cert.issued_at);
     const day3 = Math.floor(Date.now() / DAY);
     await seed(day3, day3 - 30, [[g.key.pubHex, day3, 20, gBorn], ["9".repeat(64), day3, 30, Date.now() - DAY]]);
@@ -866,7 +874,7 @@ const scenarios = {
 
   async young() {
     // --patch: lookup lane cap 100, a share between 5 and 40; keys born this week share half the lane.
-    const [y1, y2] = [await newNode({ issuedAt: new Date(realNow() - DAY) }), await newNode({ issuedAt: new Date(realNow() - DAY) })];
+    const [y1, y2] = [await newNode({ issuedAt: new Date(runNow() - DAY) }), await newNode({ issuedAt: new Date(runNow() - DAY) })];
     const old = await newNode();
     let i = 0;
     const take = async (node) => {
@@ -1083,8 +1091,8 @@ const scenarios = {
     // heavy.
     const cap = Number(option("--cache-cap"));
     const [a, b, c] = [await newNode(), await newNode(), await newNode()];
-    const day0 = Math.floor(realNow() / DAY);
-    const on = (d) => { clock.offset = (day0 + d) * DAY + DAY / 2 - realNow(); };
+    const day0 = Math.floor(runNow() / DAY);
+    const on = (d) => { clock.offset = (day0 + d) * DAY + DAY / 2 - runNow(); };
     const held = () => Object.fromEntries(tables().cache.map((r) => [r.k.slice(r.k.indexOf(":") + 1),
                                                                      { bytes: r.bytes, h: r.h, used: r.used }]));
     const snapshots = [];
@@ -1127,8 +1135,8 @@ const scenarios = {
     const [a, b] = [await newNode(), await newNode()];
     const key = "artist.getInfo|name:Voted";
     const votes = () => Math.min(...desk.obj.cellsOf(key).map((i) => desk.obj.sketchOf()[i]));
-    const day0 = Math.floor(realNow() / DAY);
-    const at = (ms) => { clock.offset = day0 * DAY + DAY / 2 + ms - realNow(); };
+    const day0 = Math.floor(runNow() / DAY);
+    const at = (ms) => { clock.offset = day0 * DAY + DAY / 2 + ms - runNow(); };
     const out = {};
     at(0);
     await ask(a, "/v1/artist/info", { artist: "Voted" });
@@ -1161,7 +1169,7 @@ const scenarios = {
   async counts() {
     // The cache's figures, by day, method and how the item was asked; at
     // noon, so every ask is the same day's.
-    clock.offset = Math.floor(realNow() / DAY) * DAY + DAY / 2 - realNow();
+    clock.offset = Math.floor(runNow() / DAY) * DAY + DAY / 2 - runNow();
     const [a, b] = [await newNode(), await newNode()];
     const mbid = "d87e52c5-bb8d-4da8-b941-9f4928627dc8";
     for (const n of [a, b]) {
@@ -1182,8 +1190,8 @@ const scenarios = {
     // Each lane's even pace on an empty window at noon; across a midnight
     // with the lookups half spent, day after day; a bucket filling by the
     // instant; and what a take stores, read back by a new instance.
-    const day = Math.floor(realNow() / DAY);
-    clock.offset = day * DAY + DAY / 2 - realNow();
+    const day = Math.floor(runNow() / DAY);
+    clock.offset = day * DAY + DAY / 2 - runNow();
     const lanes = ["lookup", "history", "scrobble", "connect", "nowplaying"];
     const fresh = Object.fromEntries(lanes.map((l) => [l, desk.obj.paceOf(l, Date.now(), 0).even * DAY]));
     const plant = deskDb.prepare("INSERT INTO lane_calls (lane, day, n) VALUES ('lookup', ?, ?)");
@@ -1192,7 +1200,7 @@ const scenarios = {
     const at = (ms) => desk.obj.paceOf("lookup", ms, 0);
     const midnight = (day + 1) * DAY;
     const around = { before: at(midnight - 1000), after: at(midnight + 1000) };
-    clock.offset = midnight + 3_600_000 - realNow();
+    clock.offset = midnight + 3_600_000 - runNow();
     const t0 = Date.now();
     const bucket = desk.obj.bucketOf("lookup", t0);
     desk.obj.buckets.get("lookup").tokens = 0;
@@ -1205,7 +1213,7 @@ const scenarios = {
     // A full bucket, a take at the hour's fifth minute and another at its
     // fortieth, the bucket full again before each: what each stores
     const fullTake = async (minute, name) => {
-      clock.offset = (takeHour * 60 + minute) * 60_000 - realNow();
+      clock.offset = (takeHour * 60 + minute) * 60_000 - runNow();
       const b = desk.obj.bucketOf("lookup", Date.now());
       desk.obj.buckets.get("lookup").tokens = b.capacity;
       await ask(node, "/v1/artist/info", { artist: name }, { person: true });
@@ -1224,7 +1232,7 @@ const scenarios = {
     // on, a new instance again, the refill of those minutes is there for a
     // third.
     const node = await newNode();
-    clock.offset = Math.floor(realNow() / DAY) * DAY + DAY / 2 - realNow();
+    clock.offset = Math.floor(runNow() / DAY) * DAY + DAY / 2 - runNow();
     const others = ["history", "scrobble", "connect", "nowplaying"];
     drain(...others);
     const reserve = desk.obj.bucketOf("lookup", Date.now()).capacity / 4;
@@ -1298,7 +1306,7 @@ const scenarios = {
     // more twelve minutes on. A key born this week says it three times: the
     // background's, each.
     const node = await newNode();
-    const young = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
+    const young = await newNode({ issuedAt: new Date(runNow() - 3_600_000) });
     const claimed = async (who, tag) => (await ask(who, "/v1/tag/info", { tag }, { person: true })).status;
     const statuses = [];
     for (let i = 0; i < 31; i++) {
@@ -1520,8 +1528,8 @@ const scenarios = {
     // cache. Day 1: six new tags of the short ones' length, each asked by
     // three keys one after another.
     const sybils = Number(option("--sybils"));
-    const day0 = Math.floor(realNow() / DAY);
-    const on = (d) => { clock.offset = (day0 + d) * DAY + DAY / 2 - realNow(); };
+    const day0 = Math.floor(runNow() / DAY);
+    const on = (d) => { clock.offset = (day0 + d) * DAY + DAY / 2 - runNow(); };
     const [filler, attacker] = [await newNode(), await newNode()];
     const askers = [await newNode(), await newNode(), await newNode()];
     const held = () => tables().cache.map((r) => r.k.slice(r.k.indexOf(":") + 1));
@@ -1557,7 +1565,7 @@ const scenarios = {
     // items more. What the votes wrote of the sketch, before its write's
     // while and after.
     const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-    const [spent, young, old] = [await newNode(), await newNode({ issuedAt: new Date(realNow() - 3_600_000) }),
+    const [spent, young, old] = [await newNode(), await newNode({ issuedAt: new Date(runNow() - 3_600_000) }),
                                  await newNode()];
     deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, 5000)")
       .run(spent.key.pubHex, Math.floor(Date.now() / DAY) - 1);
@@ -1649,8 +1657,8 @@ const scenarios = {
     // midnight, and Last.fm's 33 comes between its turn and its call, after
     // the midnight (written here as the turn is given): the turn goes back.
     const node = await newNode();
-    const day = Math.floor(realNow() / DAY);
-    clock.offset = (day + 1) * DAY - 5_000 - realNow();
+    const day = Math.floor(runNow() / DAY);
+    clock.offset = (day + 1) * DAY - 5_000 - runNow();
     // The bucket half full, so its stored level is held to no capacity
     desk.obj.buckets.get("lookup") ?? desk.obj.bucketOf("lookup", Date.now());
     desk.obj.buckets.get("lookup").tokens = desk.obj.bucketOf("lookup", Date.now()).capacity / 2;
