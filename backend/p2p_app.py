@@ -38,6 +38,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
 from db_pool import get_conn, in_chat_lane, in_peer_lane
+from desktop.p2p.wire import BODY_DEADLINE_S, BODY_RATE
 from serving import is_shared, request_target
 from routers.sync import (
     SYNC_CAPABILITIES, carry_queries, lb_dump_version, lb_inventory, lb_router,
@@ -457,12 +458,9 @@ BODY_CAPS = (
     ("/api/", 1024 * 1024),
 )
 BODY_CAP_DEFAULT = 64 * 1024
-# A body keeps arriving — never a pause of BODY_IDLE_S — and is whole within
-# BODY_DEADLINE_S and a second for every BODY_RATE bytes of its length, or
-# the request ends (408).
+# A body keeps arriving — never a pause of BODY_IDLE_S — and is whole by its
+# deadline (wire.BODY_DEADLINE_S, wire.BODY_RATE), or the request ends (408).
 BODY_IDLE_S = 10
-BODY_DEADLINE_S = 30
-BODY_RATE = 32 * 1024
 # Bodies read at once, by kind: (in all, from any one address — but a shared
 # one, serving.SHARED_ADDRESSES). The chat lane's, the bulk lane's and the
 # large ones each have their own, so a flood of one never holds another's,

@@ -54,7 +54,7 @@ SETTINGS_KEYS = ("ai.provider", "ai.model", "ai.canonization_enabled",
 CONFIG_KEYS = ("version", "music_path", "provider", "hqplayer", "ports",
                "claude_code_available", "codex_available", "first_run_complete",
                "sync", "mb_slice")
-CONFIG_P2P_KEYS = ("listen_port", "docker_ports", "chat_enabled")
+CONFIG_P2P_KEYS = ("listen_port", "spare_port", "docker_ports", "chat_enabled")
 LOG_FILES = ("launcher.log", "backend.log", "backend.log.1", "pgdata/server.log",
              "bootstrap.log")
 # Every route of the node's own API a collector reads, on either runtime —

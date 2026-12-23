@@ -407,7 +407,7 @@ def export_file(conn, out_dir: Path, *, kind: str, exporter: dict,
                 items[category] = items.get(category, 0) + len(env["items"])
                 if category == "segments":
                     analysed.update(i["track_uuid"] for i in env["items"])
-                    done_tracks = min(done_tracks + sq.SEGMENTS_MAX_UUIDS, len(track_ids))
+                    done_tracks = min(done_tracks + sq.PULL_MAX_UUIDS, len(track_ids))
                     progress("writing", tracks_done=done_tracks, tracks=len(track_ids))
             summary = {"albums": len(album_ids), "tracks": len(track_ids),
                        "artists": len(artist_ids), "analysed_tracks": len(analysed),
@@ -559,7 +559,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                 n = client._import_items(category, data) if data["items"] else 0
                 imported[category] = imported.get(category, 0) + n
                 if category == "segments":
-                    done = min(done + sq.SEGMENTS_MAX_UUIDS, total_tracks)
+                    done = min(done + sq.PULL_MAX_UUIDS, total_tracks)
                     progress("importing", tracks_done=done, tracks=total_tracks)
         # the mint's rule over the tracklists it landed, once their tracks'
         # credits are in (a section is a chunk; insert_structural's own pass

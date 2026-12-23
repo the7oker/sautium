@@ -150,7 +150,7 @@ def _store_report(request: Request, body: bytes):
     if not _report_allowed(pubkey):
         return _err("too many reports", 429)
     try:
-        events = diag_protocol.decode_report(
+        events, undated = diag_protocol.decode_report(
             diag_protocol.decrypt_from(own_seed(), pubkey, body))
     except (CryptoError, ValueError):
         return _err("unreadable report", 400)
@@ -161,6 +161,9 @@ def _store_report(request: Request, body: bytes):
                 VALUES (%s, %s, %s, %s::jsonb)
             """, [(pubkey, e["kind"], e["ts"], json.dumps(e["detail"], default=str))
                   for e in events])
+    if undated:
+        logger.warning("support: %d event(s) of a report by %s… left out — no time of ours",
+                       undated, pubkey[:16])
     logger.info("support: %d event(s) reported by %s…", len(events), pubkey[:8])
     return {"accepted": len(events)}
 

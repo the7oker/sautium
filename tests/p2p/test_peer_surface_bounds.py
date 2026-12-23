@@ -247,8 +247,8 @@ def test_a_peers_sql_and_its_answer_run_on_the_peer_lane_never_on_the_loop(monke
     monkeypatch.setattr(sync, "get_conn", contextlib.nullcontext)
     monkeypatch.setattr(sync.carry_queries, "get_inventory", inventory)
     monkeypatch.setattr(sync.wire, "render", render)
-    answer = asyncio.run(sync.get_inventory(sync.InventoryRequest(
-        track_uuids=["00000000-0000-0000-0000-000000000001"]), _request()))
+    answer = asyncio.run(sync.get_inventory(
+        _request(), {"track_uuids": ["00000000-0000-0000-0000-000000000001"]}))
     assert len(threads) == 2 and all(t.startswith("peer-lane") for t in threads)
     assert json.loads(answer.body) == {"tracks": [], "embeddings": [], "audio_features": [],
                                        "instruments": [], "lyrics": []}
@@ -325,8 +325,8 @@ def test_a_failed_query_answers_500_with_no_word_of_its_cause(monkeypatch):
     monkeypatch.setattr(sync, "get_conn", contextlib.nullcontext)
     monkeypatch.setattr(sync.carry_queries, "get_inventory", failing)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(sync.get_inventory(sync.InventoryRequest(
-            track_uuids=["00000000-0000-0000-0000-000000000001"]), _request()))
+        asyncio.run(sync.get_inventory(
+            _request(), {"track_uuids": ["00000000-0000-0000-0000-000000000001"]}))
     assert refused.value.status_code == 500
     assert "192.0.2.7" not in str(refused.value.detail) and "musicai" not in str(refused.value.detail)
 
@@ -339,6 +339,33 @@ def test_a_nested_document_is_a_400_not_an_error(monkeypatch):
         headers=[("content-type", "application/json"), ("content-length", str(len(body)))],
         chunks=[body]))
     assert status == 400
+
+
+SYNC_BODIES = [("/api/sync/inventory", "track_uuids"), ("/api/sync/pull/segments", "uuids"),
+               ("/api/sync/offer", "recordings"), ("/api/mb/slice", "names"), ("/api/lb/slice", "artist_mbids")]
+
+
+@pytest.mark.parametrize("body", [b"[1]", b"5", b"\xff", b'{"%s": ["\\ud800"]}', b'{"%s": ["a\\u0000"]}',
+                                  b'{"%s": "x"}', b'{"%s": [5]}', b'{"%s": [[]]}', b"[" * 100_000])
+def test_every_sync_route_answers_a_body_it_does_not_take_as_malformed(monkeypatch, body):
+    """The same answers as the launcher's surface, and none of them an error."""
+    monkeypatch.setattr(sync, "_require_sharing", lambda: None)
+    monkeypatch.setattr(sync, "_slice_refusal", _nobody)
+    monkeypatch.setattr(sync, "get_conn", contextlib.nullcontext)
+    monkeypatch.setattr(sync, "mb_dump_version", lambda: None)
+    monkeypatch.setattr(sync, "lb_dump_version", lambda: None)
+    monkeypatch.setattr(sync, "_own_slice_cert", lambda: None)
+    answers = {}
+    for path, key in SYNC_BODIES:
+        raw = body.replace(b"%s", key.encode())
+        answers[path] = asyncio.run(_call(
+            "POST", path, headers=[("content-type", "application/json"), ("content-length", str(len(raw)))],
+            chunks=[raw]))[0]
+    assert answers == {path: 400 for path, _key in SYNC_BODIES}
+
+
+async def _nobody(_request):
+    return None
 
 
 def test_the_diag_routes_answer_on_the_master_only_and_before_reading(monkeypatch):

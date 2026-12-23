@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
+from desktop.p2p import wire
+
 logger = logging.getLogger(__name__)
 
 TS_WINDOW = 60
@@ -63,7 +65,7 @@ def invite_digest(invite_code: str) -> Optional[str]:
 def fresh(ts, now: Optional[float] = None) -> bool:
     try:
         return abs((time.time() if now is None else now) - int(ts)) <= TS_WINDOW
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # JSON's 1e999 is an infinity
         return False
 
 
@@ -96,6 +98,21 @@ def handshake_signed(body: dict, responder_pubkey: str, verify) -> bool:
     if invite.split("#", 1)[0] != username:
         return False
     return verify(pubkey, handshake_payload(int(ts), key_digest(responder_pubkey), pubkey, username), sig)
+
+
+def presented(body: dict) -> Optional[tuple]:
+    """(token id, grant) a handshake presents in place of the mutual add, each
+    None where it presents none; None for one that is not written as one — an
+    id that is no uuid, a grant that is no object naming its token's."""
+    def names_a_token(value) -> bool:
+        return isinstance(value, str) and _UUID_RE.fullmatch(value) is not None
+
+    token_id, grant = body.get("token_id") or None, body.get("grant") or None
+    if token_id is not None and not names_a_token(token_id):
+        return None
+    if grant is not None and not (isinstance(grant, dict) and names_a_token(grant.get("token_id"))):
+        return None
+    return token_id, grant
 
 
 def history_payload(ts: int, nonce: str, responder_pubkey: str) -> bytes:
@@ -133,8 +150,9 @@ def export_rows(conn, friend_id: int, after: Optional[tuple]) -> list[dict]:
         # (idx_p2p_messages_thread) and the pending outgoing rows
         # (idx_p2p_messages_pending) —, so a page costs a page whatever the
         # planner would make of an OR across them.
-        cur.execute("""
-            SELECT id, message_uuid, direction, timestamp, sender_sig, sent_at,
+        cur.execute(f"""
+            SELECT id, message_uuid, direction, {wire.readable_sql("timestamp")} AS timestamp,
+                   sender_sig, {wire.readable_sql("sent_at")} AS sent_at,
                    CASE WHEN before < %(bytes)s THEN content END AS content
               FROM (SELECT id, message_uuid, direction, content, timestamp, sender_sig, sent_at,
                            sum(octet_length(content)) OVER (ORDER BY timestamp, id)
@@ -152,7 +170,7 @@ def export_rows(conn, friend_id: int, after: Optional[tuple]) -> list[dict]:
                                   WHERE friend_id = %(f)s AND direction = 'out' AND delivered = FALSE
                                   ORDER BY timestamp, id LIMIT %(n)s)) both_paths
                              ORDER BY timestamp, id LIMIT %(n)s) thread) page
-             ORDER BY timestamp, id
+             ORDER BY page.timestamp, id
         """, {"f": friend_id, "ts": ts, "id": row_id, "n": HISTORY_EXPORT_MAX + 1,
               "bytes": HISTORY_EXPORT_BYTES})
         cols = [d[0] for d in cur.description]
@@ -300,13 +318,28 @@ def voucher_payload(client_pubkey: str, relay_pubkey: str, until: int) -> str:
             f":{relay_pubkey.lower()}:{int(until)}")
 
 
+# A send time may stand in the future: a friend whose clock runs fast is not
+# refused, the thread takes the message at now (thread_time). The time is kept
+# beside the signature over it, so it has to read back in any offset — in the
+# calendar's last year it does not.
+_SENT_UNTIL = datetime(9998, 12, 31, tzinfo=timezone.utc)
+
+
 def sent_time(ts_iso: str) -> datetime:
     """The instant a message's sender signed, from the time its box carries
-    — ValueError for a time with no offset, which names no instant."""
-    at = datetime.fromisoformat(ts_iso)
-    if at.tzinfo is None:
-        raise ValueError("a send time without an offset")
-    return at
+    — ValueError for what names no instant a thread can keep
+    (wire.peer_time)."""
+    return wire.peer_time(ts_iso, until=_SENT_UNTIL)
+
+
+def thread_time(sent_at: datetime) -> datetime:
+    """Where a message sent at `sent_at` stands in its thread. The thread is
+    ordered by it, so a peer whose clock runs fast — or who simply lies —
+    would otherwise pin its message above everything that follows, forever.
+    A future stamp collapses to now; running behind is left alone, because
+    that is exactly what delayed delivery and history pulls legitimately
+    look like."""
+    return min(sent_at, datetime.now(timezone.utc))
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -345,8 +378,9 @@ _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 def open_envelope(plaintext: bytes) -> dict:
     """{uuid, ts, text, sig} of a boxed message — ValueError for anything
-    that is not an envelope of this version. `sig` is 128 lower-case hex or
-    None; whether a None is taken is the receiving path's to say."""
+    that is not an envelope of this version, and for a text the database
+    does not keep (wire.storable). `sig` is 128 lower-case hex or None;
+    whether a None is taken is the receiving path's to say."""
     try:
         env = json.loads(plaintext)
     except (ValueError, RecursionError):
@@ -355,6 +389,8 @@ def open_envelope(plaintext: bytes) -> dict:
         raise ValueError("not an envelope")
     if not all(isinstance(env.get(k), str) for k in ("uuid", "ts", "text")):
         raise ValueError("envelope fields")
+    if not wire.storable(env["text"]):
+        raise ValueError("a text that cannot be kept")
     sig = env.get("sig")
     if sig is not None and not (isinstance(sig, str) and _SIG_RE.fullmatch(sig)):
         raise ValueError("envelope signature")

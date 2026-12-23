@@ -102,13 +102,14 @@ def verify_request(headers: Mapping[str, str], server_pubkey: str, method: str,
         return None, "identity signature incomplete"
     try:
         ts_int = int(ts)
+        off_by = abs((now if now is not None else time.time()) - ts_int)
         raw = bytes.fromhex(pubkey)
         sig_bytes = bytes.fromhex(sig)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None, "identity signature malformed"
     if len(raw) != 32 or len(sig_bytes) != 64:
         return None, "identity signature malformed"
-    if abs((now if now is not None else time.time()) - ts_int) > TS_WINDOW:
+    if off_by > TS_WINDOW:
         return None, "identity signature stale"
     from desktop.node_identity import verify_signature
     if not verify_signature(canonical_message(server_pubkey, method, request_target, ts_int, body),

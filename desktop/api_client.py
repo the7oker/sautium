@@ -164,6 +164,7 @@ class _Exchange:
     def __init__(self, seconds: float, connect_s: Optional[float] = None):
         self.deadline = time.monotonic() + seconds
         self.connect_s = connect_s
+        self.unpacked = 0
         self._held: list = []
 
     def watched(self, sock: socket.socket) -> socket.socket:
@@ -326,6 +327,8 @@ def _read_json_body(resp, limit: Optional[int] = None,
         if size > limit:
             raise wire.WireError("reply over its bound")
         parts.append(inflater.feed(chunk) if inflater else chunk)
+        if exchange is not None:
+            exchange.unpacked += len(parts[-1])
     if exchange is not None and exchange.expired():
         raise wire.WireError("reply past its deadline")
     if inflater:
@@ -420,6 +423,7 @@ class BackendAPIClient:
         self._introduced = False
         self.last_health: Optional[dict] = None          # the last /health that passed its checks
         self.last_http_error: Optional[int] = None       # the status the last GET was refused with
+        self.unpacked = 0                                # bytes of JSON read from this peer, unpacked
         self.last_retry_after: Optional[int] = None      # the wait that refusal named, if it did
         self.last_peer_identity: Optional[str] = None   # last X-Sautium-Peer-Identity seen
         self.last_peer_lane: Optional[str] = None
@@ -562,8 +566,12 @@ class BackendAPIClient:
             logger.debug(f"API request failed: {url} — {e}")
             return None
         finally:
-            if exchange is not None:
-                exchange.close()
+            self._ended(exchange)
+
+    def _ended(self, exchange: Optional["_Exchange"]) -> None:
+        if exchange is not None:
+            self.unpacked += exchange.unpacked
+            exchange.close()
 
     def _post_json(self, path: str, body: dict = None, timeout: int = 600,
                    _paid: bool = False, headers: Optional[dict] = None) -> Optional[dict]:
@@ -604,8 +612,7 @@ class BackendAPIClient:
             logger.debug(f"API POST failed: {url} — {e}")
             return None
         finally:
-            if exchange is not None:
-                exchange.close()
+            self._ended(exchange)
 
     def get_stats(self) -> Optional[dict]:
         """Fetch library statistics from GET /stats."""

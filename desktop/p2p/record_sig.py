@@ -391,7 +391,8 @@ ENRICHMENT_KINDS = ("track_mbid",)
 def _fmt_fetched_at(fetched_at) -> str:
     """Whole seconds, UTC, RFC3339-ish. Sub-second precision would survive the
     signer and not the JSON round-trip through the wire, and a signature that
-    depends on what a serialiser did to a microsecond is not a signature."""
+    depends on what a serialiser did to a microsecond is not a signature.
+    ValueError for a text or an instant that is no time here."""
     if fetched_at is None:
         return ""
     if isinstance(fetched_at, str):
@@ -400,14 +401,15 @@ def _fmt_fetched_at(fetched_at) -> str:
         # spelling: the format belongs to this contract, not to whichever JSON
         # encoder the row passed through, and a signature that depends on that
         # would verify on one path and fail on the other.
-        try:
-            fetched_at = datetime.datetime.fromisoformat(
-                fetched_at.replace("Z", "+00:00"))
-        except ValueError:
-            return fetched_at
+        fetched_at = datetime.datetime.fromisoformat(
+            fetched_at.replace("Z", "+00:00"))
     if fetched_at.tzinfo is None:
         fetched_at = fetched_at.replace(tzinfo=datetime.timezone.utc)
-    return fetched_at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        fetched_at = fetched_at.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        raise ValueError("a time outside the calendar in UTC") from None
+    return fetched_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def enrichment_payload(
@@ -495,8 +497,31 @@ def merkle_tree(leaves: list):
     return root, proofs
 
 
+# The steps a proof may have: one a doubling of its batch, so 64 is more
+# leaves than there are. sign_audio's largest batch (250 000 records) makes 18.
+PROOF_MAX_STEPS = 64
+_SIBLING = re.compile(r"[0-9a-f]{64}")
+
+
+def _as_written(proof) -> bool:
+    """Whether a proof is spelled as merkle_tree spells one: a list of at most
+    PROOF_MAX_STEPS steps, each a list of the sibling's 64 lower-case hex
+    characters and its side. A proof is stored and served again as it came,
+    and the hash reads less than it is given — bytes.fromhex skips spaces,
+    any side but "L" counts as right, a map's two keys unpack as a step — so
+    what the text holds is asked here, not what it decodes to."""
+    return (isinstance(proof, list) and len(proof) <= PROOF_MAX_STEPS
+            and all(isinstance(step, list) and len(step) == 2
+                    and isinstance(step[0], str) and _SIBLING.fullmatch(step[0])
+                    and isinstance(step[1], str) and step[1] in ("L", "R")
+                    for step in proof))
+
+
 def verify_proof(leaf_hex: str, proof: list, root_hex: str) -> bool:
-    """Check a Merkle inclusion proof: leaf is in the tree with this root."""
+    """Check a Merkle inclusion proof: leaf is in the tree with this root,
+    and the proof is written as merkle_tree writes one."""
+    if not _as_written(proof):
+        return False
     try:
         h = bytes.fromhex(leaf_hex)
         for sib_hex, side in proof:

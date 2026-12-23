@@ -802,7 +802,9 @@ The active set comes from the server as a **snapshot** on
 `/api/events` (`{"t": "notice"}`), derived in
 `backend/routers/settings.py::_notices_state()` from the cooldown
 ledger, the slice cycles' status rows (`mb_slice.status`,
-`lb_slice.status`), the music folders (since 2026-11-26 one look each of
+`lb_slice.status`), the row that says peers' records wait for room on the
+database's disk (since 2026-12-23 `network.no_room`: `desktop/p2p/intake.py`,
+its free space read as it stands), the music folders (since 2026-11-26 one look each of
 the library's folders: owned files known, the folder not answering), the media binaries on PATH, the
 stream providers' health (`streaming.service.provider_health`), the
 providers that stepped aside by their own word (`providers_aside`, since

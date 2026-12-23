@@ -133,6 +133,7 @@ def test_turned_off_during_a_peer_s_pull_nothing_more_is_asked_and_nothing_carri
     pulled = []
 
     class _Peer:
+        unpacked = 0
         base_url, peer_pubkey, last_health = "https://198.51.100.5:21000", "cd" * 32, {"sharing": True}
         carry_offer = carry_push = staticmethod(_refuse)
 

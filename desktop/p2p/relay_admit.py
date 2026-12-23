@@ -145,7 +145,7 @@ async def call_back(source_ip: str, port: int, client_pubkey: str, own_pubkey: s
             connector=aiohttp.TCPConnector(ssl=channel),
             timeout=aiohttp.ClientTimeout(total=KNOCK_TIMEOUT),
         ) as session:
-            async with session.get(f"https://{host}/health") as r:
+            async with session.get(f"https://{host}/health", allow_redirects=False) as r:
                 data = await wire.read_json(r, KNOCK_HEALTH_CAP)
                 reachable = r.status == 200 and data.get("node_id") == client_pubkey
                 if not reachable:
@@ -192,14 +192,15 @@ async def voucher_holder(session, ip: str, port: int, client_pubkey: str,
     channel = peer_auth.pinned_ssl_context()
     at = addrs.fmt_addr(ip, port)
     try:
-        async with session.get(f"https://{at}/health", ssl=channel) as r:
+        async with session.get(f"https://{at}/health", ssl=channel, allow_redirects=False) as r:
             node_id = (await wire.read_json(r, VERIFY_CAP)).get("node_id", "")
         if (not isinstance(node_id, str) or not node_id
                 or node_id.lower() != peer_auth.pinned_pubkey(channel)
                 or node_id.lower() == client_pubkey.lower()):
             return None
         asked = f"invite={quote(invite)}" if invite else f"pubkey={client_pubkey.lower()}"
-        async with session.get(f"https://{at}/api/relay/voucher?{asked}", ssl=channel) as r:
+        async with session.get(f"https://{at}/api/relay/voucher?{asked}", ssl=channel,
+                               allow_redirects=False) as r:
             if r.status != 200:
                 return None
             v = await wire.read_json(r, VERIFY_CAP)

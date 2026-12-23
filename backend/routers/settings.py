@@ -2603,6 +2603,18 @@ def _notice_items() -> List[Dict[str, Any]]:
                          ("unserved", "pending", "pending_capped", "served",
                           "reason", "sources")},
             })
+    # The database's disk short of room: nothing is taken from other nodes
+    # until there is some. The process that asks peers says it (the row of
+    # desktop/p2p/intake), and is asked next at its next run: the disk read
+    # here ends it before that
+    from desktop.p2p import intake
+    from routers.sync import sharing_enabled
+    short = _read(intake.STATE_KEY) if sharing_enabled() else None
+    free = intake.free_bytes() if short else None
+    if free is not None and free < intake.REOPEN_BYTES:
+        items.append({"key": "network.no_room", "kind": "warning", "domain": "network",
+                      "since": short["since"], "until": None,
+                      "data": {"free_bytes": free, "needed_bytes": intake.REOPEN_BYTES}})
     # A folder of the library that does not answer (its disk pulled, a share
     # gone): a warning toast at its onset, and its row in Settings › Library
     # its standing state — never an error that stays for a friend's stick

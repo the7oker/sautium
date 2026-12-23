@@ -427,7 +427,7 @@ def _envelope(pull_result: dict) -> dict:
 
 
 def envelope_chunks(conn, track_ids: list[str], *,
-                    chunk: int = sq.SEGMENTS_MAX_UUIDS):
+                    chunk: int = sq.PULL_MAX_UUIDS):
     """Yield (category, envelope) — the VERBATIM output of the pull
     handlers in desktop/p2p/sync_queries.py, per chunk of `chunk` tracks,
     so the importer replays it through the ordinary verify-and-import gate.

@@ -15,6 +15,7 @@ import asyncio
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -271,7 +272,7 @@ def test_a_tokens_identity_gate_is_awaited_on_the_serving_loop(monkeypatch):
     monkeypatch.setattr(peer_chat.invite_tokens, "token_requires_cert", lambda conn, tid: True)
     monkeypatch.setattr(peer_chat.invite_tokens, "consume_token",
                         lambda conn, tid: pytest.fail("a use spent past a refusing gate"))
-    ts, tid = int(time.time()), "t-1"
+    ts, tid = int(time.time()), str(uuid.uuid4())
     body = {"public_key_hex": FRIEND.pub, "username": FRIEND.name, "invite_code": FRIEND.invite,
             "token_id": tid, "ts": ts,
             "signature": FRIEND.key.sign(f"token_handshake:{ts}:{tid}:{HOST.invite}".encode()).hex()}

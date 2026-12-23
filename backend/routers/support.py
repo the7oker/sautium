@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 
 from config import settings
 from db_pool import db_execute, db_query, db_query_one
-from desktop.p2p import diag_protocol
+from desktop.p2p import diag_protocol, wire
 from desktop.p2p.master_node import is_master
 from p2p_identity import load_signing_key
 
@@ -98,7 +98,8 @@ def _out(row: Dict[str, Any]) -> Dict[str, Any]:
 # Overview + reports
 # ---------------------------------------------------------------------------
 
-_NODES_SQL = """
+# `ts` is a node's word: it leaves as every reader can take it (wire.readable_sql)
+_NODES_SQL = f"""
 WITH nodes AS (
     SELECT node_pubkey FROM support_reports
     UNION
@@ -151,8 +152,8 @@ first_run AS (
 )
 SELECT n.node_pubkey AS pubkey,
        f.username, f.display_name, f.last_seen AS friend_last_seen, f.is_blocked,
-       st.ts AS last_started_at, st.detail AS started, fr.steps AS first_run,
-       lr.ts AS last_report_at, lr.kind AS last_report_kind,
+       {wire.readable_sql("st.ts")} AS last_started_at, st.detail AS started, fr.steps AS first_run,
+       {wire.readable_sql("lr.ts")} AS last_report_at, lr.kind AS last_report_kind,
        COALESCE(u.items, '[]'::jsonb) AS unresolved_signins,
        (SELECT count(*) FROM support_warrants w
          WHERE w.node_pubkey = n.node_pubkey AND w.fulfilled_at IS NULL
@@ -174,20 +175,27 @@ SELECT n.node_pubkey AS pubkey,
 
 
 def _started_summary(detail: Optional[dict]) -> Optional[dict]:
+    """The desk's lines out of a node's start-of-life note. The note is the
+    node's word: a part that is not the object this release writes reads as
+    none, and closes the list for no other node."""
     if not detail:
         return None
-    hardware = detail.get("hardware") or {}
+
+    def part(key: str) -> dict:
+        value = detail.get(key)
+        return value if isinstance(value, dict) else {}
+
     return {
         "commit": detail.get("commit"),
         "build": detail.get("build"),
         "app_version": detail.get("app_version"),
         "os": detail.get("os"),
-        "language": (detail.get("locale") or {}).get("effective"),
-        "profile": hardware.get("profile"),
-        "gpu": (detail.get("gpu") or {}).get("name"),
+        "language": part("locale").get("effective"),
+        "profile": part("hardware").get("profile"),
+        "gpu": part("gpu").get("name"),
         "agents": detail.get("agents"),
         "unclean_shutdown": detail.get("unclean_shutdown"),
-        "reachability": (detail.get("settings") or {}).get("p2p.reachability"),
+        "reachability": part("settings").get("p2p.reachability"),
         # A launcher, or a Docker node with or without its host agent: what a
         # bundle can carry. A node a release behind sends none — before
         # 2026-11-21 (B-99) only launchers reported at all.
@@ -226,9 +234,9 @@ def support_reports(node: str = "", kind: str = "", since: str = "",
     params["limit"] = max(1, min(int(limit), 500))
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     rows = db_query(f"""
-        SELECT id, node_pubkey, kind, ts, received_at, detail
+        SELECT id, node_pubkey, kind, {wire.readable_sql("ts")} AS ts, received_at, detail
           FROM support_reports{where}
-         ORDER BY ts DESC LIMIT %(limit)s
+         ORDER BY support_reports.ts DESC LIMIT %(limit)s
     """, params)
     return [_out(r) for r in rows]
 

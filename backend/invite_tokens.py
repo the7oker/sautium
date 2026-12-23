@@ -82,8 +82,8 @@ def verify_grant(grant: dict, issuer_pubkey_hex: str) -> bool:
                           grant["guest_pubkey"], int(grant["issued_at"]),
                           expires_at and int(expires_at)),
             bytes.fromhex(grant["sig"]), issuer_pubkey_hex)
-    except (KeyError, ValueError, TypeError):
-        return False
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return False      # a field that is not of its kind: nothing we signed
 
 
 # ---------------------------------------------------------------------------

@@ -43,23 +43,6 @@ MAX_ENCRYPTED_CHARS = 90_000
 MAX_PLAINTEXT_CHARS = 10_000
 
 
-def _sender_timestamp(timestamp_iso: str) -> datetime:
-    """The send time a peer claims, made safe to sort a thread by.
-
-    The thread is ordered by this value, so a peer whose clock runs fast —
-    or who simply lies — would otherwise pin its message above everything
-    that follows, forever. A future stamp collapses to now; running behind
-    is left alone, because that is exactly what delayed delivery and
-    history pulls legitimately look like."""
-    try:
-        ts = datetime.fromisoformat(timestamp_iso)
-    except ValueError:
-        return datetime.now(timezone.utc)
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return min(ts, datetime.now(timezone.utc))
-
-
 def ed25519_to_curve25519_private(ed25519_seed: bytes) -> "PrivateKey":
     """Convert Ed25519 seed (32 bytes) to Curve25519 private key."""
     signing_key = SigningKey(ed25519_seed)
@@ -492,39 +475,6 @@ class ChatService:
         finally:
             self._return_db(conn)
 
-    def get_messages(
-        self,
-        friend_id: int,
-        limit: int = 50,
-        before_id: Optional[int] = None,
-    ) -> list[dict]:
-        """Get chat messages with a friend, newest first."""
-        conn = self._get_db()
-        try:
-            with conn.cursor() as cur:
-                if before_id:
-                    cur.execute("""
-                        SELECT id, direction, content, timestamp, delivered,
-                               read, message_uuid
-                        FROM p2p_messages
-                        WHERE friend_id = %s AND id < %s
-                        ORDER BY id DESC LIMIT %s
-                    """, (friend_id, before_id, limit))
-                else:
-                    cur.execute("""
-                        SELECT id, direction, content, timestamp, delivered,
-                               read, message_uuid
-                        FROM p2p_messages
-                        WHERE friend_id = %s
-                        ORDER BY id DESC LIMIT %s
-                    """, (friend_id, limit))
-                cols = [d[0] for d in cur.description]
-                rows = [dict(zip(cols, row)) for row in cur.fetchall()]
-                rows.reverse()  # chronological order
-                return rows
-        finally:
-            self._return_db(conn)
-
     def mark_messages_read(self, friend_id: int):
         """Mark all unread incoming messages from a friend as read."""
         conn = self._get_db()
@@ -776,15 +726,17 @@ class ChatService:
         A line the export claims as ours is taken only under our own valid
         signature — a friend can write nothing into the thread as written
         by us; one claimed as theirs, under theirs when it carries one (a
-        row of theirs from before signatures carries none). Deduplicates by
-        message_uuid; marks our outgoing messages as delivered (the peer
-        has them).
+        row of theirs from before signatures carries none). A line whose time
+        no thread can keep is left out alone, said once a page: the rest
+        lands, and the cursor goes past it. Deduplicates by message_uuid;
+        marks our outgoing messages as delivered (the peer has them).
 
         Returns: {imported: int, skipped: int, delivered: int}
         """
         imported = 0
         skipped = 0
         delivered = 0
+        undated = 0
 
         conn = self._get_db()
         conn.autocommit = False
@@ -832,8 +784,8 @@ class ChatService:
                     our_dir = "out" if peer_dir == "in" else "in"
                     try:
                         sent_at = chat_wire.sent_time(msg["timestamp"])
-                    except (TypeError, ValueError):
-                        skipped += 1
+                    except ValueError:
+                        undated += 1
                         continue
                     sig = msg.get("sig")
                     if our_dir == "out":
@@ -845,7 +797,7 @@ class ChatService:
                     if not signed:
                         skipped += 1
                         continue
-                    ts = min(sent_at, datetime.now(timezone.utc))
+                    ts = chat_wire.thread_time(sent_at)
 
                     # Fallback dedup for old messages (pre-UUID migration):
                     # check by timestamp + direction + content
@@ -867,13 +819,19 @@ class ChatService:
                             (friend_id, direction, content, timestamp,
                              delivered, message_uuid, sender_sig, sent_at)
                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (message_uuid) WHERE message_uuid IS NOT NULL DO NOTHING
                     """, (friend_id, our_dir, msg["content"], ts,
                           is_delivered, msg_uuid, bytes.fromhex(sig) if kept else None,
                           sent_at if kept else None))
-                    imported += 1
+                    # a copy the peer pushed meanwhile landed first
+                    imported += cur.rowcount
+                    skipped += 1 - cur.rowcount
 
             conn.commit()
-            return {"imported": imported, "skipped": skipped,
+            if undated:
+                logger.warning(f"{undated} message(s) in the history of "
+                               f"{(theirs or ('?',))[0][:16]}... left out: a time no thread can keep")
+            return {"imported": imported, "skipped": skipped + undated,
                     "delivered": delivered}
         except Exception:
             conn.rollback()
@@ -1042,8 +1000,9 @@ class ChatService:
 
         try:
             env = self.decrypt_envelope(encrypted_b64, sender_public_key)
-        except (CryptoError, ValueError):
-            logger.error(f"Failed to open a message from {sender_public_key[:16]}...")
+            sent_at = chat_wire.sent_time(env["ts"])
+        except (CryptoError, ValueError) as e:
+            logger.warning(f"A message from {sender_public_key[:16]}... refused: {e}")
             return None
         content = env["text"]
         # The uuid and the time are the box's: the one the request names
@@ -1057,11 +1016,7 @@ class ChatService:
             return None
         # Its sender signed it, for this node, as boxed — what lets the row
         # go back to them in a history export and stand there as theirs.
-        try:
-            sent_at = chat_wire.sent_time(env["ts"])
-        except ValueError:
-            sent_at = None
-        if sent_at is None or not chat_wire.signed_by(
+        if not chat_wire.signed_by(
                 env["sig"], (sender_public_key,), self.own_keys, env["uuid"], sent_at, content):
             logger.warning(f"Message from {friend.get('username', '?')} without its sender's "
                            f"signature — rejected")
@@ -1070,7 +1025,7 @@ class ChatService:
         # One message per uuid in a thread: the same message again is a
         # duplicate (and answered so); anything else under its uuid — or a
         # uuid another thread holds — is refused.
-        ts = _sender_timestamp(env["ts"])
+        ts = chat_wire.thread_time(sent_at)
         stored = self._stored_message(env["uuid"])
         if stored is None:
             if self._store_incoming(friend["id"], content, ts, env["uuid"], env["sig"], sent_at):

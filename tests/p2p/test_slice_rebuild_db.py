@@ -467,7 +467,7 @@ def test_an_lb_author_convicted_before_the_import_transaction_lands_nothing(conn
     with conn.cursor() as cur:                            # the verdict, after the batch was verified
         cur.execute("INSERT INTO slice_penalties (pubkey, party) VALUES (%s, 'author')", (pub(author),))
     assert lb_slice_cycle.import_batch(scratch_dsn, "peer", None,
-                                       [(artist, core, blob_gz, entry, cert, proof)], pub(relay)) == 0
+                                       [(artist, core, blob_gz, entry, cert, proof)], pub(relay)) == (0, [])
     assert _count(conn, "lb_slice_blobs") == 0 and _count(conn, "lb_slice_fetches") == 0
 
 

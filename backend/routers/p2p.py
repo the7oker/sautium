@@ -1011,11 +1011,11 @@ async def get_messages(friend_id: int, limit: int = 50) -> List[Dict[str, Any]]:
     of conversation in one batch — reads as the conversation actually
     happened. Sorting by id told you when THIS node heard about a message,
     which is not what a thread is."""
-    from desktop.p2p import chat_wire
+    from desktop.p2p import chat_wire, wire
     limit = min(limit, 500)
-    rows = _db_query("""
-        SELECT id, direction, content, timestamp, delivered, read,
-               message_uuid,
+    rows = _db_query(f"""
+        SELECT id, direction, content, {wire.readable_sql("timestamp")} AS timestamp,
+               delivered, read, message_uuid,
                -- an outgoing message's state (B-92): delivered is the proof;
                -- kept = handed to the master's Worker mailbox, within the
                -- time it keeps mail; waiting = here
@@ -1025,7 +1025,7 @@ async def get_messages(friend_id: int, limit: int = 50) -> List[Dict[str, Any]]:
                     ELSE 'waiting' END AS state
         FROM p2p_messages
         WHERE friend_id = %s
-        ORDER BY timestamp DESC, id DESC LIMIT %s
+        ORDER BY p2p_messages.timestamp DESC, id DESC LIMIT %s
     """, (chat_wire.MAILBOX_TTL_S, friend_id, limit))
     rows.reverse()
     for row in rows:

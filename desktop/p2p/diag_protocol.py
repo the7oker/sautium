@@ -28,12 +28,13 @@ them. Depends on `cryptography` + PyNaCl.
 
 import ipaddress
 import json
+import math
 import re
 import time
 import uuid
-from datetime import datetime
 from typing import Callable, Iterable, Optional, Tuple
 
+from desktop.p2p import wire
 from desktop.p2p.master_node import MASTER_PUBKEY_HEX
 
 PROTOCOL_VERSION = 1
@@ -242,14 +243,16 @@ def encode_report(events: Iterable[dict]) -> bytes:
                       default=str).encode("utf-8")
 
 
-def decode_report(raw: bytes) -> list:
-    """Validate a decrypted report on the master; ValueError on anything
-    that is not a well-formed, size-bounded list of events. Each detail
-    comes back scrubbed (scrub_detail) — a node that records unscrubbed
-    text, a release behind, has it kept here without what names a person
-    or a place."""
+def decode_report(raw: bytes) -> Tuple[list, int]:
+    """Validate a decrypted report on the master: (its events, how many were
+    left out); ValueError on anything that is not a well-formed, size-bounded
+    list of events. An event whose time is not one a peer may name
+    (wire.peer_time) is left out alone: the node marks a report it sent as
+    told, so the others of it would never come again. Each detail comes back
+    scrubbed (scrub_detail) — a node that records unscrubbed text, a release
+    behind, has it kept here without what names a person or a place."""
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = wire.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
         raise ValueError(f"report is not JSON: {e}")
     if not isinstance(data, dict) or data.get("v") != PROTOCOL_VERSION:
@@ -257,7 +260,7 @@ def decode_report(raw: bytes) -> list:
     events = data.get("events")
     if not isinstance(events, list) or not events or len(events) > REPORT_MAX_EVENTS:
         raise ValueError("report event count out of range")
-    out = []
+    out, undated = [], 0
     for e in events:
         kind = e.get("kind") if isinstance(e, dict) else None
         if (not isinstance(kind, str) or len(kind) > KIND_MAX_CHARS
@@ -268,13 +271,18 @@ def decode_report(raw: bytes) -> list:
         if not isinstance(ts, str) or not isinstance(detail, dict):
             raise ValueError("malformed event")
         try:
-            datetime.fromisoformat(ts)
-        except ValueError:
-            raise ValueError("malformed event timestamp")
-        if len(json.dumps(detail, default=str)) > EVENT_DETAIL_MAX_CHARS:
-            raise ValueError("event detail too large")
-        out.append({"kind": e["kind"], "ts": ts, "detail": scrub_detail(strip_local_only(detail))})
-    return out
+            if len(json.dumps(detail, default=str)) > EVENT_DETAIL_MAX_CHARS:
+                raise ValueError("event detail too large")
+            detail = scrub_detail(strip_local_only(detail))
+        except RecursionError:
+            raise ValueError("event detail nested too deep") from None
+        try:
+            when = wire.peer_time(ts)
+        except wire.WireError:
+            undated += 1
+            continue
+        out.append({"kind": kind, "ts": when, "detail": detail})
+    return out, undated
 
 
 # ---------------------------------------------------------------------------
@@ -460,20 +468,30 @@ def scrub_personal(text: str) -> str:
     return _IPV6.sub(_address, text)
 
 
+def _kept_text(text: str) -> str:
+    """`text` with a `?` for a NUL and for a lone surrogate."""
+    return text.replace("\0", "?").encode("utf-8", "replace").decode("utf-8")
+
+
 def scrub_detail(value, key: str = ""):
     """scrub_personal over every string an event's detail holds, at any depth,
     keys included. A value under a key that names a path (`music_path`,
     `current_file`, `folder`…) is one path from its start to its end, spaces
     and all; every value then goes through scrub_personal whole. Two keys
-    that scrub alike (two folders' `x.flac`) keep both values."""
+    that scrub alike (two folders' `x.flac`) keep both values. What comes
+    out is JSON the database keeps (wire.storable): an error's text may hold
+    a NUL or a byte that was no character."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, str):
+        value = _kept_text(value)
         if _PATHISH_KEY.search(key) and _WHOLE_PATH.fullmatch(value):
             value = _cut_path(value)
         return scrub_personal(value)
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            name = base = scrub_personal(k) if isinstance(k, str) else k
+            name = base = scrub_personal(_kept_text(k)) if isinstance(k, str) else k
             n = 1
             while name in out:
                 n += 1

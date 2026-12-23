@@ -350,7 +350,7 @@ class DiagWorker:
             timeout=aiohttp.ClientTimeout(total=total_s, connect=10),
         ) as session:
             async with session.post(f"https://{fmt_addr(ip, port)}{target}",
-                                    data=body, headers=headers) as resp:
+                                    data=body, headers=headers, allow_redirects=False) as resp:
                 return resp.status, await resp.text()
 
     async def _upload(self, ident: DiagIdentity, warrant_id: str, stage: Path, addr) -> bool:

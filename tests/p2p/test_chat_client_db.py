@@ -229,7 +229,7 @@ class _Session:
     def __init__(self, answer):
         self.answer = answer
 
-    def post(self, url, json=None, ssl=None):
+    def post(self, url, json=None, ssl=None, allow_redirects=True):
         return self.answer(json)
 
 
@@ -310,7 +310,7 @@ class _Vantages:
     async def __aexit__(self, *_a):
         return False
 
-    def post(self, url, json=None):
+    def post(self, url, json=None, allow_redirects=True):
         self.asked.append(url)
         return _Answer(200, self.answer)
 
@@ -459,6 +459,73 @@ def test_a_message_kept_past_the_mailboxs_keep_is_waiting_again(conn, scratch_ds
     assert row["parked_at"] is not None              # kept again, from now
 
 
+def test_a_frame_that_raises_is_counted_against_its_relay_and_its_stream_goes_on(monkeypatch, scratch_dsn):
+    """A database that is away is no word on the frame: the stream ends, and
+    it comes again."""
+    import aiohttp
+
+    class Content:
+        def __aiter__(self):
+            async def lines():
+                for i in range(6 * cc.RELAY_REFUSALS_PER_WINDOW):
+                    yield b"data: %d\n" % i
+            return lines()
+
+    class Resp:
+        status, headers, content = 200, {}, Content()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Session:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def get(self, url, headers=None, allow_redirects=True):
+            return Resp()
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(aiohttp, "TCPConnector", lambda **k: None)
+    monkeypatch.setattr(cc, "pinned_ssl_context", lambda *a: None)
+    client = _client(scratch_dsn)
+    assert asyncio.run(client._vouch(RELAY.pub, "take", ("192.0.2.9", 1))) is not None
+    met, raised = [], [UnicodeError("label empty")]
+
+    async def frame(data, relay, relay_pubkey, ip, port):
+        met.append(int(data))
+        if data.strip() == "2":
+            return None
+        raise raised[0]
+    client._handle_relay_frame = frame
+
+    async def resolve():
+        return None, ("192.0.2.9", 1)
+    asyncio.run(asyncio.wait_for(client._relay_subscription_loop(RELAY.pub, resolve, False), 20))
+    # One past what a relay may have refused, the honest frame between them read
+    assert met == list(range(cc.RELAY_REFUSALS_PER_WINDOW + 2))
+    assert client._relay_refused_until[RELAY.pub] > time.time()
+
+    client._relay_refused_until.clear()
+    met.clear()
+    raised[0] = psycopg2.OperationalError("the database system is shutting down")
+
+    async def no_more(_seconds):
+        client.running = False
+    real = asyncio.sleep
+    monkeypatch.setattr(cc.asyncio, "sleep", lambda s: real(0) if s == 0 else no_more(s))
+    assert asyncio.run(client._vouch(RELAY.pub, "take", ("192.0.2.9", 1))) is not None
+    asyncio.run(asyncio.wait_for(client._relay_subscription_loop(RELAY.pub, resolve, False), 20))
+    assert met == [0] and client._relay_refused_until == {}
+
+
 def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch, scratch_dsn):
     """A stranger recruited as a peer relay streams frames without end: the
     client lets it go past its budget, and asks it again only in an hour."""
@@ -500,7 +567,7 @@ def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch, s
         async def __aexit__(self, *exc):
             return False
 
-        def get(self, url, headers=None):
+        def get(self, url, headers=None, allow_redirects=True):
             return Resp()
     monkeypatch.setattr(aiohttp, "ClientSession", Session)
     monkeypatch.setattr(aiohttp, "TCPConnector", lambda **k: None)
