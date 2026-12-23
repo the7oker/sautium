@@ -907,7 +907,9 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
     """The copy renamed into place, the live database renamed away to
     `<db>_failed_update` and KEPT (the next update drops it): at every step
     one of the two is whole under a name a next try finds, and nothing the
-    failed release wrote is lost unasked."""
+    failed release wrote is lost unasked. A `<db>_failed_update` is an earlier
+    update's only while the live name is held: with the name free, a try cut
+    between the renames has just moved this one's there."""
     name = _database(env)
     held = _databases(root, env)
     if copy not in held:
@@ -915,9 +917,10 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
             return                       # put back already, by a way back cut short after its renames
         raise Refusal("failed", f"neither {name} nor its copy {copy} is in the database server")
     failed = f"{name}_failed_update"
-    steps = [f'DROP DATABASE IF EXISTS "{failed}" WITH (FORCE)']
+    steps = []
     if name in held:
-        steps += [_close_sessions(name), f'ALTER DATABASE "{name}" RENAME TO "{failed}"']
+        steps += [f'DROP DATABASE IF EXISTS "{failed}" WITH (FORCE)', _close_sessions(name),
+                  f'ALTER DATABASE "{name}" RENAME TO "{failed}"']
     steps += [f'ALTER DATABASE "{copy}" RENAME TO "{name}"']
     _psql(root, env, *steps)
 

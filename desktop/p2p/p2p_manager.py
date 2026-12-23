@@ -69,7 +69,7 @@ def settled_port(config: dict) -> int:
     (service_manager._prune_stale_p2p_rules), a DHT entry at its TTL, a LAN
     peer's at its expiry — and nobody takes what answers there for this node:
     a peer knows it by its key, not its port."""
-    from desktop.config_manager import update_config
+    from desktop.config_manager import SettingsError, save_config
     p2p = config.setdefault("p2p", {})
     port, spare = p2p.get("listen_port", 19000), p2p.get("spare_port")
     if _opens(port):
@@ -81,8 +81,8 @@ def settled_port(config: dict) -> int:
             return port
         p2p["spare_port"] = spare
         try:
-            update_config({"p2p": {"spare_port": spare}})
-        except OSError as e:
+            save_config(config)
+        except SettingsError as e:
             logger.error(f"The spare peer port is not kept, the next start may draw another: {e}")
     logger.warning(f"The peer port {port} is refused on this machine — {spare} until a start finds it free")
     return spare

@@ -1390,11 +1390,9 @@ def remint_tracklists(artist_name: Optional[str] = None,
                       AND NOT EXISTS (SELECT 1 FROM album_tracks at2 WHERE at2.album_id = al.id)
                       AND NOT EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = al.id)
                 """, {"ids": declined})
-                cur.execute("""
+                cur.execute(f"""
                     DELETE FROM albums al
-                    WHERE al.id = ANY(%(ids)s::uuid[])
-                      AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
-                      AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id)
+                    WHERE al.id = ANY(%(ids)s::uuid[]) AND {ALBUM_UNLINKED}
                 """, {"ids": declined})
                 totals["retired"] = cur.rowcount
             conn.commit()
@@ -1406,6 +1404,13 @@ def remint_tracklists(artist_name: Optional[str] = None,
         db.close()
     logger.info(f"remint_tracklists done: {totals}")
     return totals
+
+
+# A phantom album its artists were unlinked from: no copy of it, nobody it is
+# by, and no pick of the seed's (an `albums` row aliased al).
+ALBUM_UNLINKED = """NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
+          AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id)
+          AND NOT EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = al.id)"""
 
 
 def _reconcile_phantoms(artist_id: str, missing_rgs: List[str]) -> None:
@@ -1471,11 +1476,7 @@ def _reconcile_phantoms(artist_id: str, missing_rgs: List[str]) -> None:
           {analyzed_guard}
     """, {"id": artist_id})
 
-    db_execute("""
-        DELETE FROM albums al
-        WHERE NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
-          AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id)
-    """)
+    db_execute(f"DELETE FROM albums al WHERE {ALBUM_UNLINKED}")
 
     # The external cover belongs to an album no file here carries art for —
     # a phantom, or a copy held only in an HQPlayer's library; once a file

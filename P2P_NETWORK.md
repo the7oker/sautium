@@ -413,11 +413,18 @@ KDF inputs, so either change is a new key; the old one is kept:
    the new key (derived in the background since SEC-S5 — the old identity
    stands and signs in with the old password until it lands — or random for an
    empty password), signs a canonical `key_rotation` notice with **both**
-   keys (old = continuity, new = possession), moves the old key, node_info,
+   keys (old = continuity, new = possession), puts the old key, node_info,
    certificate and proof into `node_identity/previous/<when>-<pubkey>/`
-   next to `rotation.json`, and writes the new identity with
+   next to `rotation.json`, and the new identity in their place with
    `email_verified: false` and a `previous` list; `account.json` takes the
-   new name, key and sign-in hash and keeps its id. Empty password = a random
+   new name, key and sign-in hash and keeps its id. All of it is written
+   whole into `rotating.new/` first and the folder renamed to `rotating/`,
+   the one point of no return (since 2026-12-23, OWNER-DATA-1: a full disk
+   or a power cut between the old files' moves and the new ones' writes
+   could leave a node with no key). A failure or a cut before it leaves the
+   old identity as it was; one after it is finished by the next start
+   (`node_identity.finish_rotation`, renames alone, safe to run again), which
+   moves the token epoch and clears the email's verification as well. Empty password = a random
    key (`anonymous: true`, the host's code stays the only door), as in the
    wizard.
 2. `POST /api/auth/change-identity` (signed; an account with a password has

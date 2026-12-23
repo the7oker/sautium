@@ -419,7 +419,42 @@ is written over with another key's (since 2026-11-22, B-113):
 `node_identity.write_identity_document` is their one writer on both
 runtimes — the worker, the email road, an identity file's import, a
 restore — and moves a document of another key whole to `replaced-<when>/`
-with an `error` naming both keys.
+with an `error` naming both keys. The files are written whole, beside and
+renamed over, and flushed to the disk (since 2026-12-23, OWNER-DATA-1):
+`node_info.json` used to be written in place, and a full disk or a power cut
+left an empty one, a node with no name, invite code or friends. One that is
+missing or damaged beside its key is made again at the start from the key,
+the account file and the retired identities' archives
+(`node_identity.mend_info`), the damaged one kept beside it; one that
+refuses to be read is left as it is, and a mend the disk refuses is the
+log's: the start goes on. A change of the identity takes its place by one
+rename (P2P_NETWORK.md § Key rotation).
+
+### The launcher's settings file
+
+`config.json` in the launcher's config folder holds the one copy of its
+cluster's password, so a file that is there and does not read is never
+replaced and never taken for a first run (since 2026-12-23, OWNER-DATA-1:
+until then it was overwritten with the defaults at that start, a new
+password among them, and the database refused its own launcher).
+`config_manager._read_config`, in order:
+
+- **It reads**: the settings, over the defaults.
+- **The system refuses it** (another program holds it, no permission): the
+  start stops with words, and nothing is written.
+- **Damaged, or lost beside a cluster that was made** (`global/pg_control` in
+  its data folder, `db_init.cluster_made`): the settings come back from the last
+  start's `backend.env`, which is written only once PostgreSQL took that
+  password; what the backend's own lines do not say rides its
+  `SAUTIUM_LAUNCHER_SETTINGS` line, with no secret in it. The damaged file is
+  kept beside the new one, dated, and the window says what came back.
+- **Neither of them left**: the start stops and says what to put back.
+
+A password the cluster refuses is held against the last start's the same way
+(`db_init.settle_password`). The file is saved whole and flushed, readable by
+its user alone; a save the disk refuses is said in the window that asked for
+it. Notes of a start wait in the file (`_start_notes`) until a window showed
+them.
 
 ### HQPlayer Desktop's data folder
 

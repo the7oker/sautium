@@ -21,17 +21,16 @@ import os
 import re
 import secrets
 import ssl
+import shutil
 import stat
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import psycopg2
 
-try:
-    import fcntl
-except ImportError:                  # Windows: os.fsync is its sync
-    fcntl = None
+from desktop.config_manager import keep_damaged, sync_file, write_whole
+from desktop import console_command
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +117,7 @@ def _move_info_aside(d: Path) -> Optional[Path]:
 
 
 CERT_FILENAME = "birth_certificate.json"
+INFO_FILENAME = "node_info.json"
 
 
 def _document_key(path: Path) -> Optional[str]:
@@ -141,22 +141,13 @@ def write_identity_document(d: Path, name: str, data: bytes, pubkey: str) -> Non
     with an error naming both keys, and `data` written as if no file had been
     there (B-113: a start under another key got its own certificate stored
     over the master's). This key's document, or a file that names no key, is
-    written over in place."""
+    written over."""
     held = _document_key(d / name)
     aside = _move_aside(d, name) if held is not None and held != pubkey.lower() else None
     if aside is not None:
         logger.error("The identity folder's %s was of the key %s…, not of this one (%s…): "
                      "moved whole to %s", name, held[:16], pubkey.lower()[:16], aside.name)
-    (d / name).write_bytes(data)
-
-
-def _sync(fd: int) -> None:
-    """A file's bytes onto the disk: F_FULLFSYNC where the platform has it —
-    macOS's fsync stops at the drive's cache."""
-    if hasattr(fcntl, "F_FULLFSYNC"):
-        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-    else:
-        os.fsync(fd)
+    write_whole(d / name, data, mode=0o644)
 
 
 def _write_exclusive(path: Path, pem: bytes) -> None:
@@ -167,7 +158,7 @@ def _write_exclusive(path: Path, pem: bytes) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(pem)
             f.flush()
-            _sync(f.fileno())
+            sync_file(f.fileno())
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -184,6 +175,18 @@ def _link_exclusive(tmp: Path, key: Path, pem: bytes) -> None:
         raise
     except OSError:
         _write_exclusive(key, pem)
+
+
+def _sync_folder(d: Path) -> None:
+    """The names in the folder `d` onto the disk, as their bytes are: a power
+    cut after this keeps them. Windows has no such call."""
+    if os.name != "posix":
+        return
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def place_key(d: Path, pem: bytes, *, keep_info: bool = False) -> None:
@@ -213,14 +216,7 @@ def place_key(d: Path, pem: bytes, *, keep_info: bool = False) -> None:
                 (aside / "node_info.json").rename(d / "node_info.json")
                 aside.rmdir()
             raise
-        if os.name == "posix":
-            # The new name onto the disk with the bytes: a power cut after
-            # this keeps the key that was placed
-            fd = os.open(d, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        _sync_folder(d)
     finally:
         try:
             tmp.unlink(missing_ok=True)
@@ -229,6 +225,12 @@ def place_key(d: Path, pem: bytes, *, keep_info: bool = False) -> None:
                            "sweeps it", tmp.name, e)
     if aside is not None:
         logger.warning("An identity's info without its key moved to %s", aside.name)
+
+
+def write_info(d: Path, info: dict) -> None:
+    """The one writer of the identity folder `d`'s node_info.json. It holds no
+    secret, and a Docker node's console reads it from the host."""
+    write_whole(d / INFO_FILENAME, json.dumps(info, indent=2).encode("utf-8"), mode=0o644)
 
 
 def _save_keypair(private_key, info: dict, identity_dir: Optional[Path] = None,
@@ -253,16 +255,10 @@ def _save_keypair(private_key, info: dict, identity_dir: Optional[Path] = None,
     if exclusive:
         place_key(d, priv_pem)
     else:
-        priv_path.write_bytes(priv_pem)
-    try:
-        os.chmod(priv_path, stat.S_IRUSR | stat.S_IWUSR)  # 600
-    except OSError:
-        pass  # Windows may not support full POSIX perms
+        write_whole(priv_path, priv_pem)
 
-    (d / "node_ed25519.pub").write_bytes(pub_pem)
-    (d / "node_info.json").write_text(
-        json.dumps(info, indent=2), encoding="utf-8"
-    )
+    write_whole(d / "node_ed25519.pub", pub_pem, mode=0o644)
+    write_info(d, info)
 
     # Remove old TLS cert so it gets regenerated with the new node_id in CN
     tls_cert = d / "tls_cert.pem"
@@ -399,28 +395,99 @@ def pubkey_on_disk(d: Path) -> str:
                                          format=serialization.PublicFormat.Raw).hex()
 
 
-def _rebuild_info(d: Path) -> None:
-    """A key left without its node_info.json: the info a random identity has
-    (node_id, public_key_hex, algorithm), from the key — P2P would run on an
-    empty node id, its TLS unbound. Never over an info that landed meanwhile."""
-    node_id = pubkey_on_disk(d)
+def _retired(d: Path) -> list:
+    """The identities the folder's archives hold (rotate_identity), oldest
+    first, as node_info.json's `previous` lists them."""
+    entries = []
+    for notice in sorted((d / PREVIOUS_DIRNAME).glob(f"*/{ROTATION_FILENAME}")):
+        try:
+            rotation = json.loads(notice.read_text(encoding="utf-8"))
+            info = json.loads((notice.parent / INFO_FILENAME).read_text(encoding="utf-8"))
+            entries.append({"public_key_hex": rotation["old_public_key"], "username": info.get("username", ""),
+                            "invite_code": info.get("invite_code", ""), "retired_at": rotation["rotated_at"],
+                            "dir": notice.parent.name})
+        except (OSError, ValueError, KeyError) as e:
+            logger.warning("The retired identity in %s cannot be read, and is not listed: %r", notice.parent, e)
+    return entries
+
+
+def mend_info(d: Path, dsn: str) -> Optional[str]:
+    """node_info.json, where the folder `d` holds the key and no record of it —
+    none, a file that does not read as one (a write a release before 0.3.20
+    made in place and a full disk or the power cut), or one with no name
+    beside an account that has it (such a file, made again from the key
+    alone) — made again from the key, the account file and the archives of
+    the identities it retired: without it the node has no name, no invite
+    code, no friends. The damaged file is kept beside it. An address changed
+    under a release before 0.3.20 is in that file alone and lost with it, so
+    the database (`dsn`) forgets that the account's was verified, and the mail
+    service is asked.
+    Returns what the person is told, None where nothing was damaged. A file
+    that refuses to be read raises (OSError): it is not damaged. A start
+    takes it by settle_info."""
+    if not (d / "node_ed25519.key").exists():
+        return None
+    path = d / INFO_FILENAME
     try:
-        with open(d / "node_info.json", "x", encoding="utf-8") as f:
-            json.dump({"node_id": node_id, "public_key_hex": node_id, "algorithm": "Ed25519"},
-                      f, indent=2)
-    except FileExistsError:
-        return
-    logger.warning("The identity folder held a key without its node_info.json: the info is made "
-                   "again from the key (%s…), with no account", node_id[:16])
+        data = path.read_bytes()
+    except FileNotFoundError:
+        data, info = None, None
+    else:
+        try:
+            info = json.loads(data.decode("utf-8"))
+        except ValueError:
+            info = None
+    whole = isinstance(info, dict) and bool(info.get("public_key_hex"))
+    if whole and info.get("username"):
+        return None
+    account = read_account(d)
+    key = serialization.load_pem_private_key((d / "node_ed25519.key").read_bytes(), password=None)
+    pubkey = public_hex(key)
+    named = account is not None and account.get("pubkey") in (pubkey, None)
+    if whole and not named:
+        return None                      # a random identity: it never had an account's name
+    made = (account_info(account["username"], key, email=account.get("email") or "",
+                         anonymous=bool(account.get("anonymous"))) if named else
+            {"node_id": pubkey, "public_key_hex": pubkey, "algorithm": "Ed25519"})
+    previous = _retired(d)
+    if previous:
+        made["previous"] = previous
+    conn = psycopg2.connect(dsn, connect_timeout=10)
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
+        kept = keep_damaged(path, data) if data is not None and not whole else None
+        write_info(d, made)
+        with conn, conn.cursor() as cur:
+            cur.execute("NOTIFY sautium_identity")
+    finally:
+        conn.close()
+    logger.warning("The identity's node_info.json was made again from its key (%s…), %s", pubkey[:16],
+                   "with its account's name" if named else "with no account")
+    return None if kept is None else ("This node's identity record was damaged and was made again from its key. "
+                                      f"The damaged file is kept: {kept}.")
 
 
-def ensure_identity(dsn: str) -> str:
+def settle_info(d: Path, dsn: str) -> Optional[str]:
+    """mend_info as a start takes it: one that cannot be made — a full disk,
+    a file held by another program, an account file that does not read — costs
+    the node its name until a start that can, never the start."""
+    try:
+        return mend_info(d, dsn)
+    except (OSError, ValueError) as e:
+        logger.error("The identity's node_info.json could not be read or made again, and the node runs "
+                     "without its name until a start that can: %s", e)
+        return None
+
+
+def ensure_identity(dsn: str, told: Callable[[str], None] = logger.warning) -> str:
     """This node's identity as a start finds it, before anything P2P runs:
     "present" — the identity folder holds its key, which is put on record
     as the node's signing key (a placement whose recording a crash cut
-    short heals here; a key left without its info gets the info again from
-    the key); "minted" — it holds none and nothing in the database says the
-    node had one (OWN_SEALS_SQL), so a new one is generated and recorded;
+    short heals here; an info that is missing or damaged is made again,
+    settle_info, and `told` is given the words of it); "minted" — it holds
+    none and nothing in the database says the node had one (OWN_SEALS_SQL),
+    so a new one is generated and recorded;
     "missing" — it holds none and the database does say so: nothing is
     generated, and only the owner's choice makes a new one
     (generate_identity), which makes the records the lost one signed another
@@ -432,8 +499,9 @@ def ensure_identity(dsn: str) -> str:
     (identity_birth); nothing is generated over an account."""
     d = _identity_dir()
     if has_identity():
-        if not (d / "node_info.json").exists():
-            _rebuild_info(d)
+        mended = settle_info(d, dsn)
+        if mended is not None:
+            told(mended)
         record_signing_key(dsn, pubkey_on_disk(d))
         return "present"
     if read_account(d) is not None:
@@ -513,12 +581,14 @@ class IdentitySettling:
     the database says the node had one; `unsettled(error)` — the check
     decided nothing (the database could not be read, or the check failed:
     re-raised for the thread's hook after the callback is handed back);
-    `failed(error)` — the owner's new identity could not be made."""
+    `failed(error)` — the owner's new identity could not be made;
+    `told(words)` — what the check mended, for the person."""
 
-    def __init__(self, dsn, run, ui, closing, *, ready, unborn, missing, unsettled, failed):
+    def __init__(self, dsn, run, ui, closing, *, ready, unborn, missing, unsettled, failed,
+                 told=logger.warning):
         self._dsn, self._run, self._ui, self._closing = dsn, run, ui, closing
         self._ready, self._unborn, self._missing = ready, unborn, missing
-        self._unsettled, self._failed = unsettled, failed
+        self._unsettled, self._failed, self._told = unsettled, failed, told
         self.busy = False
 
     def check(self) -> bool:
@@ -545,7 +615,7 @@ class IdentitySettling:
 
     def _checking(self) -> None:
         try:
-            state = ensure_identity(self._dsn())
+            state = ensure_identity(self._dsn(), lambda words: self._ui(lambda: self._told(words)))
         except psycopg2.Error as e:
             logger.error("The node identity could not be settled, the database neither read nor "
                          "written: %s — none made, P2P off until the next start", e)
@@ -756,21 +826,27 @@ def read_account(d: Path) -> Optional[dict]:
     return json.loads(text)
 
 
+def way_back(d: Path) -> Optional[str]:
+    """What brings the key of the folder `d` back once the folder is gone
+    (console_command.way_back), None where there is no key."""
+    if not (d / "node_ed25519.key").exists():
+        return None
+
+    def read(name: str) -> Optional[dict]:
+        try:
+            value = json.loads((d / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    return console_command.way_back(read(ACCOUNT_FILENAME), read(INFO_FILENAME))
+
+
 def write_account(d: Path, account: dict) -> None:
-    """The account file, replaced whole: written under a temporary name
-    readable by the node's user alone, synced, renamed over."""
+    """The account file, replaced whole, readable by the node's user alone."""
     d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f".{ACCOUNT_FILENAME}.{secrets.token_hex(6)}"
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(account, f, indent=2)
-            f.flush()
-            _sync(f.fileno())
-        os.replace(tmp, d / ACCOUNT_FILENAME)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    write_whole(d / ACCOUNT_FILENAME, json.dumps(account, indent=2).encode("utf-8"))
 
 
 def new_account(username: str, password: str, *, source: str, email: str = "",
@@ -837,7 +913,7 @@ def place_account_key(d: Path, private_key, account: dict) -> dict:
     else:
         info = account_info(account["username"], private_key, email=account.get("email") or "",
                             anonymous=bool(account.get("anonymous")))
-        (d / "node_info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+        write_info(d, info)
         logger.info("account's key placed: %s (invite %s)", info["username"], info["invite_code"])
     for name in ("tls_cert.pem", "tls_key.pem"):     # made again, bound to this key
         (d / name).unlink(missing_ok=True)
@@ -858,7 +934,7 @@ def anonymous_account(d: Path, username: str, *, source: str, email: str = "",
     info = place_account_key(d, key, account)
     if email_verified:
         info["email_verified"] = True
-        (d / "node_info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+        write_info(d, info)
     return info
 
 
@@ -894,6 +970,12 @@ def get_invite_code() -> Optional[str]:
 PREVIOUS_DIRNAME = "previous"
 ROTATION_FILENAME = "rotation.json"
 _PUBKEY_RE = re.compile(r"[0-9a-f]{64}")
+# A rotation's files, whole, before any of them takes its place: the new
+# identity's, and the old one's archive. Its folder is made under another name
+# and renamed to this one, which is the rotation's one point of no return: a
+# cut before it leaves the old identity as it was, one after it is finished by
+# the next start (finish_rotation).
+ROTATING_DIRNAME = "rotating"
 _ARCHIVED_FILES = ("node_ed25519.key", "node_ed25519.pub", "node_info.json",
                    "birth_certificate.json", "identity_proof.json")
 
@@ -944,6 +1026,46 @@ def check_rotation_name(identity_dir: Path, username: str) -> dict:
     return old_info
 
 
+def _drop_unmade_rotation(d: Path) -> Path:
+    """Where a rotation is made, empty: what a cut left there is of an
+    identity that never was, and a copy of the one that is."""
+    making = d / f"{ROTATING_DIRNAME}.new"
+    if making.exists():
+        shutil.rmtree(making)
+    return making
+
+
+def finish_rotation(d: Path) -> bool:
+    """The rotation the folder `d` holds past its point of no return
+    (ROTATING_DIRNAME) put in place: the old identity's archive first, then
+    the new key, its info and its account, and the old key's documents gone.
+    Renames alone, so a full disk stops none of it, and run again after a cut
+    at any of them it goes on with what is left. True where there was one."""
+    _drop_unmade_rotation(d)
+    rotating = d / ROTATING_DIRNAME
+    if not rotating.exists():
+        return False
+    previous = d / PREVIOUS_DIRNAME
+    for archive in (rotating / PREVIOUS_DIRNAME).glob("*"):
+        archive.rename(previous / archive.name)
+    _sync_folder(previous)
+    for name in ("node_ed25519.key", "node_ed25519.pub", INFO_FILENAME, ACCOUNT_FILENAME):
+        if (rotating / name).exists():
+            os.replace(rotating / name, d / name)
+    pubkey = pubkey_on_disk(d)
+    for name in (CERT_FILENAME, "identity_proof.json"):
+        if (d / name).exists() and _document_key(d / name) != pubkey:
+            (d / name).unlink()
+    for name in ("tls_cert.pem", "tls_key.pem"):        # made again, with the new node_id in its name
+        (d / name).unlink(missing_ok=True)
+    _sync_folder(d)
+    try:
+        shutil.rmtree(rotating)
+    except OSError as e:                 # nothing is left in it: the next start removes it
+        logger.warning("The folder of a finished identity change could not be removed: %s", e)
+    return True
+
+
 def rotate_identity(identity_dir: Path, username: str, new_private, anonymous: bool,
                     signin: Optional[str]) -> dict:
     """Replace the identity in `identity_dir` with `new_private` — the key
@@ -955,10 +1077,13 @@ def rotate_identity(identity_dir: Path, username: str, new_private, anonymous: b
     Returns {"info": new node_info, "rotation": the signed notice}. The
     notice is written into the archive too — delivery to friends happens
     later, from the P2P layer, and may need retrying across restarts.
-    Nothing is written before the new key and both signatures exist in
-    memory, so a crash mid-way leaves the old identity whole."""
+    Every new file and the old one's archive are written whole beside the
+    identity, and take their places by renames (finish_rotation): a full
+    disk or a cut before those leaves the old identity as it was, one among
+    them is finished by the next start."""
     if not HAS_CRYPTO:
         raise RuntimeError("cryptography package required")
+    finish_rotation(identity_dir)
     old_info = check_rotation_name(identity_dir, username)
     old_private = serialization.load_pem_private_key(
         (identity_dir / "node_ed25519.key").read_bytes(), password=None)
@@ -990,16 +1115,10 @@ def rotate_identity(identity_dir: Path, username: str, new_private, anonymous: b
         "new_signature": new_private.sign(message).hex(),
     }
 
-    archive = identity_dir / PREVIOUS_DIRNAME / (
+    account = read_account(identity_dir)
+    making = _drop_unmade_rotation(identity_dir)
+    archive = making / PREVIOUS_DIRNAME / (
         rotated_at.strftime("%Y%m%dT%H%M%SZ") + "-" + old_pub[:12])
-    archive.mkdir(parents=True, exist_ok=False)
-    for name in _ARCHIVED_FILES:
-        path = identity_dir / name
-        if path.exists():
-            path.rename(archive / name)
-    (archive / ROTATION_FILENAME).write_text(json.dumps(rotation, indent=2),
-                                             encoding="utf-8")
-
     new_info = {
         "node_id": new_pub,
         "public_key_hex": new_pub,
@@ -1020,10 +1139,25 @@ def rotate_identity(identity_dir: Path, username: str, new_private, anonymous: b
             "dir": archive.name,
         }],
     }
-    _save_keypair(new_private, new_info, identity_dir)
-    account = read_account(identity_dir)
-    write_account(identity_dir, {**account, "username": username, "signin": signin,
-                                 "pubkey": new_pub, "anonymous": anonymous})
+    try:
+        archive.mkdir(parents=True)
+        write_whole(archive / ROTATION_FILENAME, json.dumps(rotation, indent=2).encode("utf-8"), mode=0o644)
+        for name in _ARCHIVED_FILES:
+            path = identity_dir / name
+            if path.exists():
+                write_whole(archive / name, path.read_bytes(), mode=stat.S_IMODE(path.stat().st_mode))
+        _save_keypair(new_private, new_info, making)
+        write_account(making, {**account, "username": username, "signin": signin,
+                               "pubkey": new_pub, "anonymous": anonymous})
+        for folder in (archive, archive.parent, making):
+            _sync_folder(folder)
+        (identity_dir / PREVIOUS_DIRNAME).mkdir(exist_ok=True)      # here, where a full disk may still refuse
+        making.rename(identity_dir / ROTATING_DIRNAME)
+    except BaseException:
+        shutil.rmtree(making, ignore_errors=True)       # what stays is swept by the next start
+        raise
+    _sync_folder(identity_dir)
+    finish_rotation(identity_dir)
     logger.info("Identity rotated: %s… → %s… (%s)", old_pub[:16], new_pub[:16], username)
     return {"info": new_info, "rotation": rotation}
 

@@ -567,6 +567,8 @@ def test_the_email_moves_on_the_box_alone_is_said_and_its_code_needs_no_grant(no
     address = "owner-b93@example.org"
     r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
     assert r.status_code == 200 and _email(node) == address and "grant" not in saved
+    # and in the account's file, which a lost node_info.json is made again from
+    assert json.loads((node.dir / "account.json").read_text())["email"] == address
     said = _report(node, "change.email")
     assert said["data"]["email"] == address and said["data"]["act"] == _act("page-1") and said["domain"] == "account"
     assert node.client.get("/api/p2p/email/status").json()["changed_at"] == said["since"]

@@ -1,6 +1,9 @@
 """Pure-logic tests for the identity rotation core (desktop/node_identity)."""
 import base64
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,3 +116,133 @@ def test_same_pair_is_refused_and_nothing_moves(tmp_path):
     with pytest.raises(ValueError):
         _rotate(tmp_path, "first", "hunter2xx")
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+# ── A rotation cut on its way (OWNER-DATA-1) ───────────────────────────────
+
+def _whole(d: Path):
+    """The identity the folder holds, every file of it naming one key."""
+    key = ni.pubkey_on_disk(d)
+    info, account = json.loads((d / "node_info.json").read_text()), ni.read_account(d)
+    assert info["public_key_hex"] == key == account["pubkey"] and info["username"] == account["username"]
+    for name in ("birth_certificate.json", "identity_proof.json"):
+        assert not (d / name).exists() or ni._document_key(d / name) == key
+    assert not list(d.glob("rotating*"))
+    archives = sorted(p.name for p in (d / ni.PREVIOUS_DIRNAME).glob("*"))
+    assert archives == sorted(e["dir"] for e in info.get("previous", []))
+    return info["username"]
+
+
+def _files(d: Path) -> dict:
+    return {str(p.relative_to(d)): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+
+NEW_KEY = b"\x07" * 32
+
+
+def _turn(d: Path):
+    return ni.rotate_identity(d, "second", ni.key_from_seed(NEW_KEY), False, "$argon2id$the new one")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the cut is a child that dies")
+def test_a_rotation_cut_at_any_step_leaves_the_old_identity_or_is_finished(tmp_path):
+    """The power goes at the n-th change of a file or a name, for every n: the
+    start after it holds one whole identity — the old one, or the new one
+    with the old one's key and notice in the archive."""
+    minted = tmp_path / "minted"
+    minted.mkdir()
+    old = _mint(minted)
+    old_key = (minted / "node_ed25519.key").read_bytes()
+    seen, steps = set(), 0
+    for n in range(200):
+        d = tmp_path / f"cut{n}"
+        shutil.copytree(minted, d)
+        pid = os.fork()
+        if pid == 0:
+            left = [n]
+
+            def step(event, args):
+                changes = event in ("os.rename", "os.remove", "os.rmdir", "os.mkdir") or (
+                    event == "open" and isinstance(args[2], int) and args[2] & os.O_CREAT)
+                if changes and str(d) in str(args[0]):
+                    if left[0] == 0:
+                        os._exit(9)
+                    left[0] -= 1
+            sys.addaudithook(step)
+            _turn(d)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        ended = os.waitstatus_to_exitcode(status) == 0
+        # a start, which may itself be cut, and the one after it
+        for _ in range(2):
+            ni.finish_rotation(d)
+            who = _whole(d)
+        seen.add(who)
+        if who == "second":
+            info = json.loads((d / "node_info.json").read_text())
+            archive = d / ni.PREVIOUS_DIRNAME / info["previous"][0]["dir"]
+            assert (archive / "node_ed25519.key").read_bytes() == old_key
+            assert ni.rotation_record(old, d)["new_public_key"] == info["public_key_hex"]
+            assert len(ni.load_previous_seeds(d)) == 1
+        else:
+            assert _files(d) == _files(minted)
+            _turn(d)                                     # asked again, it is made
+            assert _whole(d) == "second"
+        if ended:
+            steps = n
+            break
+    assert seen == {"first", "second"} and steps > 15 and who == "second"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the cut is a child that dies")
+def test_the_start_that_finishes_a_rotation_may_be_cut_as_well(tmp_path, monkeypatch):
+    ready = tmp_path / "ready"
+    ready.mkdir()
+    _mint(ready)
+    with monkeypatch.context() as m:
+        m.setattr(ni, "finish_rotation", lambda d: False)
+        _turn(ready)
+    assert (ready / ni.ROTATING_DIRNAME).is_dir() and ni.read_account(ready)["username"] == "first"
+    for n in range(60):
+        d = tmp_path / f"cut{n}"
+        shutil.copytree(ready, d)
+        pid = os.fork()
+        if pid == 0:
+            left = [n]
+
+            def step(event, args):
+                if event in ("os.rename", "os.remove", "os.rmdir", "os.mkdir") and str(d) in str(args[0]):
+                    if left[0] == 0:
+                        os._exit(9)
+                    left[0] -= 1
+            sys.addaudithook(step)
+            ni.finish_rotation(d)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        ni.finish_rotation(d)
+        assert _whole(d) == "second"
+        if os.waitstatus_to_exitcode(status) == 0:
+            break
+    assert n > 8
+
+
+def test_a_full_disk_at_any_write_of_a_rotation_leaves_the_old_identity(tmp_path, monkeypatch):
+    from desktop import config_manager
+    _mint(tmp_path)
+    before = _files(tmp_path)
+    room = [0]
+
+    def sync(fd):
+        if room[0] == 0:
+            raise OSError(28, "No space left on device")
+        room[0] -= 1
+    monkeypatch.setattr(config_manager, "sync_file", sync)
+    for n in range(40):
+        room[0] = n
+        try:
+            _turn(tmp_path)
+        except OSError as e:
+            assert e.errno == 28 and _files(tmp_path) == before and _whole(tmp_path) == "first"
+        else:
+            break
+    assert n == 10 and _whole(tmp_path) == "second"      # the notice, five files kept, four made

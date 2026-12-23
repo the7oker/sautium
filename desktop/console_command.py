@@ -28,9 +28,16 @@ security rule 8): in a page's words and in the host agent's answers it
 shows. Never in a log line, on the peer surface or in a support bundle — a
 caller there passes None.
 
-Standard library alone: scripts/host_agent.py loads this file by path.
+Where a node's identity file is saved is a step of the same kind, said here
+too (`identity_export`), with the sentence that needs it: what a person whose
+node has no password is told wherever he makes a backup or removes the node
+(`way_back_words`).
+
+Standard library alone: scripts/host_agent.py and scripts/setup.py load this
+file by path.
 """
 
+import re
 import shlex
 from typing import NamedTuple, Optional
 
@@ -40,6 +47,11 @@ INSTALLED_FOLDER = "in the folder Sautium was installed in"
 # the backend's container so, and `docker exec` needs neither the clone's
 # folder nor its compose file
 PAIR_IN_CONTAINER = "docker exec sautium-backend python -m pairing"
+# The identity file's export where there is no `./sautium`
+IDENTITY_IN_WINDOW = "Settings & Tools › Backup & Restore"
+IDENTITY_IN_CONTAINER = 'see "Save the identity file" in docs/DOCKER.md'
+# The folder it is made of, on a Docker node: the checkout's
+IDENTITY_FOLDER = "data/node_identity"
 
 # What the node is, as its console steps are said
 LAUNCHER = "launcher"              # a launcher's clone: its own Check for Updates
@@ -75,3 +87,80 @@ def console_command(args: str, place: Optional[Place]) -> Optional[str]:
     if folder:
         return f"cd {shlex.quote(folder)} && {line}"
     return f"{line} {INSTALLED_FOLDER}"
+
+
+def identity_export(place: Optional[Place]) -> str:
+    """Where this node's identity file is saved: every kind of node has a
+    way to it."""
+    kind = place.kind if place else None
+    if kind in (LAUNCHER, LAUNCHER_COPY):
+        return IDENTITY_IN_WINDOW
+    if kind == BY_HAND:
+        return IDENTITY_IN_CONTAINER
+    return console_command("identity export", place)
+
+
+def identity_folder(place: Optional[Place], folder: str) -> str:
+    """Where this node's identity folder is, said to a person: a launcher's
+    is `folder` itself, a Docker node knows it by its container's path."""
+    if place and place.kind in (LAUNCHER, LAUNCHER_COPY):
+        return folder
+    return f"{IDENTITY_FOLDER} {INSTALLED_FOLDER}"
+
+
+# What brings a node's key back: its nickname and password, its identity file
+# alone, its identity folder alone (of an account with a password, or with
+# none), or not known
+BY_PASSWORD, BY_FILE, NOT_KNOWN = "password", "file", "not known"
+BY_FOLDER, BY_FOLDER_ALONE = "folder", "folder, no password"
+
+
+def nobody_knows_the_password(info: dict) -> bool:
+    """An identity with no account file whose password nobody was shown: the
+    flag of its node_info.json, or the name given it before the flag was
+    written."""
+    if "anonymous" in info:
+        return bool(info["anonymous"])
+    return bool(re.fullmatch(r"anonymous-[0-9a-f]{4}", str(info.get("username") or "")))
+
+
+def way_back(account: Optional[dict], info: Optional[dict]) -> str:
+    """What brings the key of an identity folder back once the folder is
+    gone, by its account.json and node_info.json: None for a file that is not
+    there, {} for one that does not read. By its identity file alone: an
+    account with no password, whose key is random. An account that is not
+    anonymous and holds no sign-in hash (an identity file with no passphrase
+    brought it) has its password, which makes its key again. With no account
+    file the key is of a Sautium before 2026-11-26: nothing makes it again —
+    today's derivation is another — and one with a nickname no identity file
+    is made of (identity_file.export), so its folder is all there is."""
+    if account is None:
+        if info == {}:
+            return NOT_KNOWN
+        if not info or not info.get("username"):
+            return BY_FILE
+        return BY_FOLDER_ALONE if nobody_knows_the_password(info) else BY_FOLDER
+    if not isinstance(account.get("anonymous"), bool):
+        return NOT_KNOWN
+    return BY_FILE if account["anonymous"] else BY_PASSWORD
+
+
+def way_back_words(way: Optional[str], where: str, folder: str, *, first: bool = False) -> Optional[str]:
+    """What a person is told beside a backup, and before his node is removed
+    (`first`), where a backup alone may be no way back: it opens with the
+    node's key. None on a node with a password, or with no identity. `where`
+    the identity file is saved (identity_export), `folder` the identity's
+    (identity_folder)."""
+    if way in (BY_FOLDER, BY_FOLDER_ALONE):
+        return ("This node's identity was made by an older Sautium: "
+                f"{'its password no longer opens its backups' if way == BY_FOLDER else 'it has no password'}, "
+                "and it cannot be saved as an identity file. "
+                f"{'Copy its identity folder first' if first else 'Keep a copy of its identity folder'} "
+                f"({folder}): without it nothing brings this node's backups back.")
+    if way == BY_FILE:
+        return ("This node has no password, so its backups open only with its identity file. Save that file "
+                f"{'first' if first else 'as well'} ({where}): without it nothing brings them back.")
+    if way == NOT_KNOWN:
+        return ("This node's identity file could not be read, so whether it has a password is not known. If it "
+                "has none, its backups open only with its exported identity file.")
+    return None

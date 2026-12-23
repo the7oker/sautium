@@ -141,7 +141,15 @@ plaintext inside the stream = a tar:
 - The failure domain is the identity: losing it (no folder, no identity
   file, no pair that derives it) loses the backups with it, so the backup
   adds no new thing to remember. Since v2 that holds for an anonymous
-  identity too — its identity file brings it back.
+  identity too — its identity file brings it back, and nothing else does, so
+  a node with no password says it wherever a backup is made or the node goes
+  (since 2026-12-23, OWNER-DATA-1): the Web UI's sheet, the launcher's
+  Backup & Restore, the end of `python -m backup create`, `./sautium remove
+  --data`. One rule tells such a node (`desktop/console_command.way_back`), one
+  place holds the words (`way_back_words` there), and a node with a password
+  never hears them — but for an identity made before 2026-11-26 with a nickname
+  and no `account.json`: its password makes another key since, and no identity
+  file is made of it, so it is told to keep a copy of its identity folder.
 
 ### Creating a backup (backend job)
 
@@ -510,6 +518,20 @@ from the sketch above, each for a reason found while building:
   is a damaged file).
 - **Restore is staged and reversible.** The dump lands in
   `<db>__restore`; only a complete, migrated restore is swapped in.
+  Before it is made, its room is asked (since 2026-12-23, OWNER-DATA-1 E8):
+  what the backup's tables take on a disk (the manifest's `database.bytes`), a
+  fifth more and 1 GB, against what is free where the server keeps its
+  databases, a cut restore's leftover counted as free. A backup made before
+  names no size: it is refused only where its own bytes would not fit, and
+  about 3.4 times them, the master's own measure, is a warning in the log. The
+  swap is the last act — the identity folder
+  is filled in before it — and a cut between its renames is settled by the
+  node's next start (`node_backup.settle_swap`, since the same day, E6): the
+  restored database carries a mark from the moment it is whole, so a start that
+  finds no database of the node's name puts a whole one in its place, else the
+  one renamed away goes back, before a launcher makes an empty one or the
+  Docker backend waits for one. A restore run again by hand puts back the one
+  renamed away first, so it is the one kept.
   Its index builds — the longest step — run in `pg_restore`'s own session
   at the memory and the parallel workers the machine carries
   (`machine_tier.restore_build`, since 2026-11-29: 2 GB and three workers
@@ -528,8 +550,9 @@ from the sketch above, each for a reason found while building:
   dump's own table of contents (`pg_restore -l`, fed the stream's head
   beside the restore) and the time since the start, an event a line. The
   terminal and the launcher's row read the one driver. A
-  database holding own data (owned files, listens, friends, chat, gear,
-  witness records) is
+  database holding own data (a row of any table of
+  `node_backup.OWN_DATA_TABLES`; every table of the schema is there or named
+  in `tests/test_own_data_db.py` with why a node can lose it) is
   replaced only on an explicit confirm / `--replace` and is kept as
   `<db>__previous` (one copy; the next restore drops the older one); a
   fresh database (schema, seed, settings only) is dropped. Other sessions

@@ -29,7 +29,8 @@ import psycopg2.extras
 from psycopg2 import sql
 
 from desktop import vc_runtime
-from desktop.config_manager import LOOPBACK
+from desktop.config_manager import (LOOPBACK, START_NOTES, SettingsError, get_config_path, last_start_env,
+                                    save_config, write_whole)
 from desktop.downloads import ARTIFACTS, MACOS_PG, Refused, fetch
 
 logger = logging.getLogger(__name__)
@@ -937,6 +938,12 @@ def get_pg_data_dir() -> Path:
     return get_data_dir() / "pgdata"
 
 
+def cluster_made() -> bool:
+    """Whether the data folder holds a cluster: pg_control is initdb's word
+    that it finished."""
+    return (get_pg_data_dir() / "global" / "pg_control").exists()
+
+
 def _which(name: str) -> Optional[str]:
     """Find executable in PATH, with .exe suffix on Windows."""
     if IS_WINDOWS and not name.endswith(".exe"):
@@ -1037,7 +1044,7 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
     refusal = data_folder_refusal()
     if refusal is not None:
         return refusal
-    if (data_dir / "global" / "pg_control").exists():
+    if cluster_made():
         _remove_leftover(staging)
         logger.info(f"PostgreSQL cluster already exists at {data_dir}")
         return None
@@ -1222,7 +1229,7 @@ jit = off
     if "hnsw.iterative_scan" not in existing:
         additions += "\n" + _PGVECTOR_SETTINGS
     if additions:
-        conf_path.write_text(existing + additions)
+        write_whole(conf_path, (existing + additions).encode("utf-8"))
         logger.info("postgresql.conf: appended missing Sautium settings")
 
 
@@ -1312,12 +1319,55 @@ def wait_until_accepting(port: int) -> bool:
             conn.close()
             return True
         except psycopg2.OperationalError as e:
-            err = str(e)
-            # Auth failure means server is up (just wrong password)
-            if "password authentication failed" in err or "authentication failed" in err:
+            if _login_refused(e):
                 return True
             time.sleep(1)
     return False
+
+
+def _login_refused(e: psycopg2.OperationalError) -> bool:
+    """The server is up and refuses the login. A failed connection carries no
+    SQLSTATE; the cluster's messages are English (initdb --locale=C)."""
+    return "authentication failed" in str(e)
+
+
+def _takes_password(password: str, port: int) -> bool:
+    try:
+        psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password=password,
+                         dbname="postgres").close()
+    except psycopg2.OperationalError as e:
+        if not _login_refused(e):
+            raise
+        return False
+    return True
+
+
+def settle_password(config: dict, port: int) -> Optional[str]:
+    """`config`'s password held against the server on `port`, which accepts
+    connections (wait_until_accepting): None once the cluster takes it,
+    otherwise why the start stops. One it refuses gives way to the last
+    start's (config_manager.last_start_env) where the cluster takes that:
+    until 0.3.20 a settings file that did not read was written over with a
+    password of its own."""
+    if _takes_password(config["postgres_password"], port):
+        return None
+    if not is_postgres_running():
+        return (f"Another PostgreSQL answers on port {port}, not Sautium's. Stop it, or change Sautium's "
+                "database port, and start again.")
+    try:
+        last = last_start_env().get("POSTGRES_PASSWORD")
+        if last and _takes_password(last, port):
+            config["postgres_password"] = last
+            config.setdefault(START_NOTES, []).append(
+                "The database did not take the password in the settings file. The one from the last start "
+                "fits and was put back.")
+            save_config(config)
+            logger.warning("PostgreSQL refused the settings' password and took the last start's: put back")
+            return None
+    except SettingsError as e:
+        return str(e)
+    return (f"PostgreSQL is running, but it refuses the password in {get_config_path()}. Your database is still "
+            "there and nothing was changed. Put back an earlier copy of that file if you have one.")
 
 
 def stop_postgres() -> bool:
@@ -1401,8 +1451,12 @@ def create_database(
     password: str,
     port: int = 5432,
     progress_cb: Optional[Callable] = None,
+    notes: Optional[list] = None,
 ) -> None:
-    """Create the sautium role, sautium database, and install pgvector."""
+    """Create the sautium role, sautium database, and install pgvector. A
+    database missing because a restore's swap was cut is put back, never made
+    empty (node_backup.settle_swap: its words go to `notes`)."""
+    from desktop import node_backup
     if progress_cb:
         progress_cb("Creating database and user...")
 
@@ -1430,9 +1484,17 @@ def create_database(
                 logger.info("Created role 'sautium'")
 
             # Create database if not exists
-            cur.execute(
-                "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
-            )
+            held = "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
+            cur.execute(held)
+            if not cur.fetchone():
+                settled = node_backup.settle_swap(node_backup.PgTarget(
+                    host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
+                    admin_user="postgres", admin_password=password))
+                if settled is not None:
+                    logger.warning(settled)
+                    if notes is not None:
+                        notes.append(settled)
+            cur.execute(held)
             if not cur.fetchone():
                 cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
                     launcher_locale(cur)))
@@ -1863,8 +1925,7 @@ def run_migrations(
 
 
 def full_init(
-    password: str,
-    port: int = 5432,
+    config: dict,
     progress_cb: Optional[Callable] = None,
     notes: Optional[list] = None,
 ) -> None:
@@ -1877,6 +1938,7 @@ def full_init(
     3. Create database/role/pgvector (if needed), fit it to the engine
     4. Run migrations
     """
+    password, port = config["postgres_password"], config["ports"]["postgres"]
     if IS_WINDOWS or IS_MACOS:
         failure = ensure_postgres(progress_cb)
         if failure is not None:
@@ -1895,23 +1957,14 @@ def full_init(
     if progress_cb:
         progress_cb("Waiting for PostgreSQL to be ready...")
 
-    for i in range(30):
-        try:
-            conn = psycopg2.connect(
-                host=LOOPBACK,
-                port=port,
-                user="postgres",
-                password=password,
-                dbname="postgres",
-            )
-            conn.close()
-            break
-        except psycopg2.OperationalError:
-            time.sleep(1)
-    else:
+    if not wait_until_accepting(port):
         raise RuntimeError("PostgreSQL did not start within 30 seconds")
+    failure = settle_password(config, port)
+    if failure is not None:
+        raise RuntimeError(failure)
+    password = config["postgres_password"]
 
-    create_database(password, port=port, progress_cb=progress_cb)
+    create_database(password, port=port, progress_cb=progress_cb, notes=notes)
     failure = settle_engine(password, port=port, progress_cb=progress_cb)
     if failure is not None:
         raise RuntimeError(failure)

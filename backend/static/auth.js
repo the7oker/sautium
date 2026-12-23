@@ -1234,7 +1234,8 @@
             "start it again; the first visit sets it up, and the same nickname and password make a " +
             "new key."
           : "This node's identity folder holds a key without its account. To start over, stop the " +
-            "node, empty that folder and start it again; the first visit then sets it up.";
+            "node, move that folder aside and start it again. Keep the folder: it opens this node's " +
+            "backups.";
         fields.innerHTML = "";
       } else {
         // Nothing to ask for but the PIN: this node's account was created

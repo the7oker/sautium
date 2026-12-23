@@ -541,6 +541,12 @@ ARTIST_UNCREDITED = """NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artis
               AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = {a}.id)
               AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = {a}.id)"""
 
+# The owner said nothing of the artist's photo: he set none and refused none.
+# Asked beside ARTIST_UNCREDITED by every sweep that is no act of his own (a
+# canon's pass, a derive), against an `artists` row aliased {a}.
+ARTIST_PHOTO_NOT_HIS = """NOT EXISTS (SELECT 1 FROM artist_photos op WHERE op.artist_id = {a}.id AND op.source = 'owner')
+              AND NOT EXISTS (SELECT 1 FROM artist_photo_refusals opr WHERE opr.artist_id = {a}.id)"""
+
 # Whether Last.fm is due to be asked for the text of a `genres` row aliased
 # `g`: none stored and no verdict within its window, or the stored one past the
 # Worker's word on it (LASTFM-WORKER-2). Asked only by an opened genre page

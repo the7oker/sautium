@@ -136,6 +136,7 @@ class ServiceManager:
             start_postgres, is_postgres_running, run_migrations,
             get_pg_bin_dir, ensure_postgres, initialize_cluster, moving_from_homebrew,
             create_database, ensure_pgvector_windows, wait_until_accepting, settle_engine,
+            settle_password,
         )
 
         port = self.ports.get("postgres", 5432)
@@ -188,12 +189,16 @@ class ServiceManager:
         if running and not wait_until_accepting(port):
             logger.error("PostgreSQL is running but does not accept connections")
             return "PostgreSQL does not accept connections"
+        failure = settle_password(self.config, port)
+        if failure is not None:
+            return failure
+        password = self.config["postgres_password"]
 
         # Create database/role if needed (first run)
         if progress_cb:
             progress_cb("Checking database...")
         try:
-            create_database(password, port=port, progress_cb=progress_cb)
+            create_database(password, port=port, progress_cb=progress_cb, notes=self.start_notes)
         except Exception as e:
             logger.error(f"create_database: {e}")
             return f"The database could not be set up: {str(e)[:200]}"
@@ -537,9 +542,9 @@ class ServiceManager:
         # The launcher's backend does not need the file found — backend_env
         # below puts every key into the child's real environment, which
         # pydantic prefers over any file anyway.
-        from desktop.config_manager import (generate_env_file, generate_mcp_config,
+        from desktop.config_manager import (backend_env_path, generate_env_file, generate_mcp_config,
                                             get_data_dir)
-        env_path = get_data_dir() / "backend.env"
+        env_path = backend_env_path()
         stale = self._backend_dir / ".env"
         if stale.exists():
             try:
@@ -1189,14 +1194,14 @@ class ServiceManager:
         stdout (backend.log is read as UTF-8; a Windows console code page
         turned every em dash into U+FFFD in support bundles), and the media
         tool dirs on PATH."""
-        from desktop.config_manager import get_data_dir, load_env_file
+        from desktop.config_manager import backend_env_path, load_env_file
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(
             [str(self._backend_dir), str(self._project_root)])
         env["PYTHONUTF8"] = "1"
         if tool_dirs:
             env["PATH"] = os.pathsep.join(list(tool_dirs) + [env.get("PATH", "")])
-        env.update(load_env_file(get_data_dir() / "backend.env"))
+        env.update(load_env_file(backend_env_path()))
         # CUDA caching-allocator: expandable segments curb the VRAM
         # fragmentation that otherwise balloons reserved memory over a
         # long-lived backend (measured −71% frag gap). setdefault so an

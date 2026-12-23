@@ -24,6 +24,7 @@ from canon.identity import (
 )
 from canon.split import detect_compound_type, normalize_compound_artist
 from credits import lock_credits
+from sql_queries import ARTIST_PHOTO_NOT_HIS, ARTIST_UNCREDITED
 
 logger = logging.getLogger(__name__)
 
@@ -343,16 +344,12 @@ def unsplit_pass2_compounds(db: Session, dry_run: bool = False) -> Dict:
 
     # GC member artists that existed only because of the split (nothing left now).
     for mid in member_ids - set(stale):
-        leftover = db.execute(text("""
-            SELECT (SELECT count(*) FROM track_artists WHERE artist_id = :m)
-                 + (SELECT count(*) FROM album_artists WHERE artist_id = :m)
-                 + (SELECT count(*) FROM artist_members WHERE member_artist_id = :m)
-                 + (SELECT count(*) FROM track_credits WHERE artist_id = :m)
-                 + (SELECT count(*) FROM album_credits WHERE artist_id = :m)
-        """), {"m": mid}).scalar()
-        if leftover == 0:
-            db.execute(text("DELETE FROM artists WHERE id = :m"), {"m": mid})
-            stats["members_removed"] += 1
+        stats["members_removed"] += db.execute(text(f"""
+            DELETE FROM artists a WHERE a.id = :m
+              AND {ARTIST_UNCREDITED.format(a='a')}
+              AND NOT EXISTS (SELECT 1 FROM artist_members am WHERE am.member_artist_id = a.id)
+              AND {ARTIST_PHOTO_NOT_HIS.format(a='a')}
+        """), {"m": mid}).rowcount
 
     db.commit()
     stats["albums_skipped"] = ambiguous_albums
