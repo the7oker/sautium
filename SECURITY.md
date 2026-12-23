@@ -240,8 +240,14 @@ title as data. Its other tools and its database queries return names,
 titles and biographies as they are — in a tool's answer, never in its
 instructions. That narrows what such text can make a model do; it does not
 make a model immune, which is why the assistant's tools are bounded as well:
-a fixed list per call, and a database role that reads the catalogue and
-nothing else.
+a fixed list per call, and a database role that writes nothing and reads the
+tables `desktop/db_init.ASSISTANT_READS` names. They hold the catalogue and its
+analysis, and of the owner's own: the paths of his files and folders, his
+listening history, the lyrics the node fetched, what Last.fm answered, his gear
+and his notes on it, HQPlayer's settings and measurements, and which tracks he
+auditioned. No key, password, setting beyond the output's, friend, message or
+conversation is among them. Whatever a tool returns goes to the AI provider the
+owner signed in with.
 
 ## Secrets
 

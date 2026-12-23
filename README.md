@@ -58,8 +58,8 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
 - **Your Last.fm history, imported** — connecting Last.fm walks the
   account's scrobbles into the node and places each on a canonical track,
   so Favourite artists, Listening history and Recommendations start from
-  the listener's own years rather than from nothing. Node-local: nothing of
-  it leaves the node but your own backup.
+  the listener's own years rather than from nothing. Other nodes never get
+  it as a history; the assistant can read it, as any listen.
 - **Audio outputs** — one canonical queue behind an output picker:
   **HQPlayer** (XML control over TCP 4321 — on this machine, or a Desktop or
   HQPlayer Embedded on another machine on the LAN; found by the network
@@ -136,7 +136,8 @@ later:
 git clone https://github.com/the7oker/sautium.git && cd sautium && ./sautium
 ```
 
-The console setup checks the machine, writes `.env`, builds the node's image, installs the host agent that
+The console setup checks the machine, writes `.env`, downloads the node's image the release names (or builds
+it), installs the host agent that
 moves the node to signed releases, starts it, and prints its address with the setup code and a QR. A machine with
 little memory, whose Docker data lies on a memory card or a USB stick, or with under 25 GB free for it, becomes a
 **Nano** node, which analyses
@@ -195,6 +196,7 @@ its core (under 1 GB, a few minutes); the AI models and the stack that runs them
 machine, then install in the background (none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
 offered under 8 GB of memory, or with the database on a memory card or a USB stick). On Windows and macOS a computer
 with under 8 GB of memory is set up with the AI models off; you can turn them on later in More › This machine.
+Audio analysis and sound search stay off on an Intel Mac. Library, player, streaming and text search work.
 Not supported: a hard disk instead of an SSD for the full node, 32-bit systems.
 
 On a hard disk the models' cold loads take minutes even on a fast one; the
@@ -202,30 +204,50 @@ database grows by about 3 GB per 10,000 analysed tracks.
 
 ## What leaves your machine
 
-Your files and their paths stay on the node, and so do your listening history and your friends' chats, except
-as a line below says. What leaves, and where:
+Your audio files stay on the node. So do their paths, your listening history and your friends' chats, except as a
+line below says. What leaves, and where:
 
-- **Other collectors' nodes** — the signed audio analysis of tracks your node holds, the catalogue facts that
-  say which tracks those are, and the MusicBrainz and ListenBrainz slices it passes on; once you accept the
-  network's terms, the signed lyric vectors of its tracks too — numbers a search compares, never the words, which
-  every node fetches for itself. What your node asks for
-  and passes on tells peers which artists it holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**. Whatever that switch says, a reachable node's address is announced on the public BitTorrent DHT,
-  under the network's key and one derived from its invite code, so friends and peers find it; under the key of
-  each dump it holds only while it passes on, and under the relay key only while **Relay for others** (same
-  screen) is on.
+- **Your AI provider** — with an assistant set up, the most of all. Your questions go there, and what the assistant
+  looks up to answer them. It can read the catalogue, the paths of your files and folders, your listening history,
+  the lyrics your node fetched, what Last.fm answered, your gear and your notes on it, HQPlayer's settings and
+  measurements, and which tracks you auditioned. It cannot read a key, a password, a friend, a message or another
+  conversation. Nothing goes without a provider.
+  **AI canonization** sends what the matcher could not settle: an artist's name with some of his album and track
+  titles, genres and one folder path below the library folder; an album's title, artist, year, folder paths below
+  the library folder, and its tracks' titles and lengths. It is on by default with a Claude Code sign-in, off with
+  an API key until you switch it on, in **More → AI assistant**; with Codex chosen it goes through Claude Code or an
+  Anthropic key.
+  **Gear research** sends Anthropic (through Claude Code or an Anthropic key) the brand and model of a device you add
+  in **More → My gear** that the catalogue does not know, and the web is searched for it.
+- **The public BitTorrent DHT** — nodes find each other through it. Whatever **P2P sharing** says, a reachable node's
+  address is announced there under the network's key and one derived from its invite code, so friends and peers find
+  it, and anyone can look it up; under the key of each dump it holds only while it passes on, and under the relay key
+  only while **Relay for others** (**More → Network**) is on. The Web UI has no switch for it.
+- **Other collectors' nodes** — the signed audio analysis your node holds, its own and what it took from others. With
+  each record go the track's id (made from its artist and title), its MusicBrainz recording id, its length, its
+  acoustic fingerprint, whether the file was lossless, and the notary's stamp with a coded form of the address it was
+  sent from; no title, album, year, genre or file format. Then the MusicBrainz and ListenBrainz slices it passes on;
+  once you accept the network's terms, the signed lyric vectors of its tracks too — numbers a search compares, never
+  the words, which every node fetches for itself. What your node asks for and passes on tells peers which artists it
+  holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**.
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
   hardware tier, GPU, the AI provider and model and whether they are signed in, the CLI versions, among other
   facts about the machine and the node), or a
-  service, a sign-in, a sync or an update failed; and, once each, when the node got its first music folder,
+  service, a sign-in, a sync, an update or the assistant's answer failed, with the error's text; and, once each, when
+  the node got its first music folder,
   finished its first scan (and whether it found any music files) and played its first track — nothing about your
   music, files or listening beyond those three moments. On a signed
   request it answers facts about the node (system, settings, network, jobs, events); your assistant
   conversations, logs and playback traces go only if you tick them on that request. Switch: **Share
   diagnostics with support**, in **More → Support**.
 - **The maintainer's Cloudflare Workers** — your node's public key for its birth certificate, timestamps for the
-  hash roots it signs, and, if your node is reachable, a directory entry so newcomers find a first peer; your
-  email and email invitations only if you verify an address; messages for the Support contact while it is
-  offline. And every request to Last.fm: your node's address and key, the artist or tag asked, and, once you
+  hash roots it signs, and, if your node is reachable, a directory entry with its address so newcomers find a first
+  peer. Of each certificate and stamp the Worker keeps the time, the network and codes made from the address, for 90
+  days; the certificate and the stamp themselves for good. When you add a friend by a plain invite code, both codes
+  and your node's key, for 30 days, so that they can add you back. Your email and email invitations only if you
+  verify an address; the mails go out through Resend, a mail service, which sees their addresses and text. Messages
+  for the Support contact while it is offline.
+  And every request to Last.fm: your node's address and key, the artist or tag asked, and, once you
   connect Last.fm, your account's session key, each play you scrobble, the now-playing if you turn it on, and
   your newest listens as your node imports them. It keeps no record of which node asked for what — only counts
   per key over 32 days, the network's per lane and day, and per address over seconds, for each node's share and
@@ -248,20 +270,21 @@ as a line below says. What leaves, and where:
   the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
   then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
-  Archive, Wikimedia Commons (artist photos: the node fetches the picture of an artist you look at, once; which
+  Archive (covers your files lack, covers of albums you do not own, and one in place of a missing artist photo),
+  Wikimedia Commons (artist photos: the node fetches the picture of an artist you look at, once; which
   artist has one it knows from a list it downloads whole, from this project's GitHub) and LRCLIB (the lyrics of
   each track you play, by its title, artist, album and length — of every track in your library once you switch
   **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
-- **Beyond your library** — music you do not own plays through the demo channel (YouTube: one full listen a
-  track, then it does not stream again). On by default (off on a Nano node); its switch, Discover new, is in
-  **More → Beyond your library**, with a switch for each place it shows.
-- **Your AI provider** — the assistant's questions and the rows it looks up, to the provider you signed in
-  with; nothing without one. **AI canonization**, on by default with a Claude Code sign-in, sends Anthropic
-  (through Claude Code or an Anthropic key, even when Codex answers the assistant) the artist names the matcher
-  could not settle, with their album titles, genres and an album's folder path below the library folder; its
-  switch is in **More → AI assistant**.
-- **GitHub and Hugging Face** — signed releases and the first start's seed bundle; the models, downloaded once.
+- **Beyond your library** — music you do not own plays through the demo channel, YouTube, a Google service: one full
+  listen a track, then it does not stream again. Opening the page of an album you do not own already searches YouTube
+  for its tracks by artist and title, before you press play. On by default (off on a Nano node); its switch,
+  **Discover new**, in **More → Beyond your library**, stops both.
+- **Where the software comes from** — GitHub (signed releases, asked for at each start of the desktop app; the first
+  start's seed bundle; the audio tools; yt-dlp), Hugging Face (the models, downloaded once), PyPI, and on Windows
+  python.org, enterprisedb.com, visualstudio.microsoft.com and pytorch.org; npm for Claude Code and Codex, and
+  nodejs.org for the Node.js they run on; on a Docker node, Docker Hub; spinorama.org for the loudspeaker registry
+  at **Check for Updates**.
 
 Every destination with its switch: https://sautium.net/privacy/
 

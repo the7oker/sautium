@@ -8,6 +8,7 @@ the module's scratch database, and connect as it."""
 
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -50,6 +51,32 @@ PRIVATE = {
     "user_settings", "withheld_records",
 }
 
+# Of what it may read, what is the owner's own and what Last.fm's terms or a
+# lyric's right hold back: by the words SECURITY.md and the README name it in
+# (each speaks of the owner its own way, \w+).
+OWN = {
+    r"the paths of \w+ files and folders": {"media_files", "album_variants", "owned_files", "hqp_library_files"},
+    r"\w+ listening history": {"listening_history", "listening_sessions", "session_tracks", "local_play_stats"},
+    r"the lyrics \w+ node fetched": {"track_lyrics", "lyrics_embeddings"},
+    r"what Last\.fm answered": {
+        "album_descriptions", "artist_bio_embeddings", "artist_bios", "artist_tags", "external_metadata",
+        "genre_desc_embeddings", "genre_descriptions", "similar_artists", "text_embeddings"},
+    r"\w+ gear and \w+ notes on it": {"user_gear"},
+    r"HQPlayer's settings and measurements": {
+        "assistant_settings", "hqp_ab_slow_starts", "hqp_benchmark_points", "hqp_benchmark_runs",
+        "hqp_dsp_samples", "hqp_dsp_speed", "hqp_endpoints"},
+    r"which tracks \w+ auditioned": {"demo_plays"},
+}
+# The rest: the catalogue, its analysis, MusicBrainz's and ListenBrainz's
+# tables (mb_, lb_) and the gear catalogue (gear_).
+CATALOGUE = {
+    "album_artists", "album_credits", "album_genres", "album_tracks", "albums", "artist_kin", "artist_mbids",
+    "artist_members", "artist_name_aliases", "artists", "audio_features", "embedding_models",
+    "embedding_segments", "embeddings", "genres", "library_stats", "seed_picks", "tags", "track_artists",
+    "track_credits", "track_instruments", "track_mbids", "track_zero_shot", "tracks", "zero_shot_labels",
+    "zero_shot_scores",
+}
+
 
 @pytest.fixture(scope="module")
 def owner(scratch_dsn):
@@ -90,6 +117,17 @@ def test_every_table_and_view_is_read_by_the_assistant_or_kept_from_it(owner):
     assert not readable & PRIVATE
     assert relations - readable - PRIVATE == set()
     assert readable - relations == set()
+
+
+@pytest.mark.parametrize("document, heading", [
+    ("SECURITY.md", "## Threat model"), ("README.md", "## What leaves your machine")])
+def test_the_documents_name_all_the_assistant_reads_of_the_owners(document, heading):
+    named = CATALOGUE.union(*OWN.values()) | {
+        t for t in db_init.ASSISTANT_READS if t.startswith(("mb_", "lb_", "gear_"))}
+    assert named == set(db_init.ASSISTANT_READS), "a table the documents do not know of: name it there, then here"
+    text = (BACKEND.parent / document).read_text(encoding="utf-8")
+    section = " ".join(text.partition(heading)[2].partition("\n## ")[0].split())
+    assert [words for words in OWN if not re.search(words, section)] == []
 
 
 def test_the_assistant_reads_the_catalogue(assistant):
