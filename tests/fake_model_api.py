@@ -8,7 +8,9 @@ per model request, in order — `{"text": ...}` answers in words,
 Codex MCP tool), `{"custom": name, "input": "..."}` calls a Codex freeform
 tool, and on the Messages API and Chat Completions `{"tools": [{"tool": ...,
 "input": ...}, ...]}` calls several in one answer, after the words of its
-`"text"` if it has one. Past the script the answer is the text "done". Every
+`"text"` if it has one. There a step's `"stop"` is the reason the model
+stopped for, in that API's words, and on the Messages API its `"thinking"`
+comes before its words, signed. Past the script the answer is the text "done". Every
 request body is kept, so a test reads what the client offered the model and
 what each tool call returned."""
 
@@ -62,10 +64,12 @@ class FakeModelApi:
 
             def _messages(self, n, step, body):
                 calls = _calls(step, f"toolu_{n}")
-                blocks = [{"type": "text", "text": step["text"]}] if "text" in step else []
+                blocks = ([{"type": "thinking", "thinking": step["thinking"], "signature": f"sig_{n}"}]
+                          if "thinking" in step else [])
+                blocks += [{"type": "text", "text": step["text"]}] if "text" in step else []
                 blocks += [{"type": "tool_use", "id": call_id, "name": call["tool"],
                             "input": call.get("input", {})} for call_id, call in calls]
-                stop = "tool_use" if calls else "end_turn"
+                stop = step.get("stop") or ("tool_use" if calls else "end_turn")
                 usage = {"input_tokens": 1, "output_tokens": 1}
                 if not body.get("stream"):
                     return self._send(200, "application/json", json.dumps({
@@ -79,17 +83,20 @@ class FakeModelApi:
                         "stop_sequence": None, "usage": usage}}),
                 ]
                 for index, block in enumerate(blocks):
-                    tool = block["type"] == "tool_use"
-                    start = dict(block, input={}) if tool else dict(block, text="")
-                    delta = ({"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
-                             if tool else {"type": "text_delta", "text": block["text"]})
-                    events += [
-                        ("content_block_start", {"type": "content_block_start", "index": index,
-                                                 "content_block": start}),
-                        ("content_block_delta", {"type": "content_block_delta", "index": index,
-                                                 "delta": delta}),
-                        ("content_block_stop", {"type": "content_block_stop", "index": index}),
-                    ]
+                    if block["type"] == "tool_use":
+                        start = dict(block, input={})
+                        deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
+                    elif block["type"] == "thinking":
+                        start = {"type": "thinking", "thinking": "", "signature": ""}
+                        deltas = [{"type": "thinking_delta", "thinking": block["thinking"]},
+                                  {"type": "signature_delta", "signature": block["signature"]}]
+                    else:
+                        start, deltas = dict(block, text=""), [{"type": "text_delta", "text": block["text"]}]
+                    events.append(("content_block_start", {"type": "content_block_start", "index": index,
+                                                           "content_block": start}))
+                    events += [("content_block_delta", {"type": "content_block_delta", "index": index,
+                                                        "delta": delta}) for delta in deltas]
+                    events.append(("content_block_stop", {"type": "content_block_stop", "index": index}))
                 events += [
                     ("message_delta", {"type": "message_delta", "usage": {"output_tokens": 1},
                                        "delta": {"stop_reason": stop, "stop_sequence": None}}),
@@ -127,7 +134,7 @@ class FakeModelApi:
                 calls = [{"id": call_id, "type": "function", "function": {
                     "name": call["tool"], "arguments": json.dumps(call.get("input", {}))}}
                     for call_id, call in _calls(step, f"call_{n}")]
-                finish = "tool_calls" if calls else "stop"
+                finish = step.get("stop") or ("tool_calls" if calls else "stop")
                 if calls:
                     message["tool_calls"] = calls
                 if body.get("stream"):

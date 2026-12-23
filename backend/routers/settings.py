@@ -777,9 +777,17 @@ def _codex_signin_changed(signed_in: bool) -> None:
     db_execute("NOTIFY sautium_notices")
 
 
+def _claude_fetch_moved() -> None:
+    """The image's fetch of Claude Code began, went on or ended: the AI
+    screen shows it, and at its end the gear queue has someone to ask."""
+    _tell_library_streams("claude")
+    if not agent_install.snapshot()["installing"]:
+        gear_research_worker.assistant_changed()
+
+
 claude_code.auth.on_change(_claude_signin_changed)
 codex_cli.auth.on_change(_codex_signin_changed)
-agent_install.on_change(lambda: _tell_library_streams("claude"))
+agent_install.on_change(_claude_fetch_moved)
 
 
 def _version_refused(agent: str):
@@ -3417,6 +3425,8 @@ def _apply_api_key_to_runtime(key: Optional[str]) -> None:
         _reset_providers()
     except Exception:
         pass
+    # The key is one of the two roads gear research has
+    gear_research_worker.assistant_changed()
 
 
 def _store_ai_key(key: Optional[str]) -> None:
@@ -3696,6 +3706,7 @@ def _install_agent(state: Dict[str, Any], word: str, name: str, install_runtime)
             state["running"] = False
             state["fetching_node"] = False
             _tell_library_streams(word)
+            gear_research_worker.assistant_changed()
 
     threading.Thread(target=_worker, daemon=True, name=f"{word}-install").start()
     return dict(state)

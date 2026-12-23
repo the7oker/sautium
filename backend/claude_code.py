@@ -346,8 +346,8 @@ def _cli_status() -> Optional[dict]:
     if claude is None:
         return None
     from claude_code_runner import spawn_kwargs
-    from desktop.agent_login import CANNOT_RUN_SIGNALS, signal_words
-    kwargs = spawn_kwargs(os.environ.copy())
+    from desktop.agent_login import CANNOT_RUN_SIGNALS, agent_env, signal_words
+    kwargs = spawn_kwargs(agent_env())
     kwargs.update(capture_output=True, text=True, encoding="utf-8",
                   errors="replace", timeout=STATUS_TIMEOUT_SECONDS)
     try:
@@ -494,7 +494,7 @@ def prepare_signin(on_change) -> Callable[[], dict]:
     running is returned as is. Its exit reaches the verdict
     (`auth.signin_finished`) before `on_change` hears it — while it is still
     this process's sign-in."""
-    from desktop.agent_login import AgentLogin, claude_login_command
+    from desktop.agent_login import AgentLogin, agent_env, claude_login_command
     from claude_code_runner import spawn_kwargs
     claude = claude_to_run()
     if claude is None:
@@ -532,7 +532,7 @@ def prepare_signin(on_change) -> Callable[[], dict]:
         on_change(snap)
 
     driver = AgentLogin("claude", claude_login_command(claude),
-                        spawn_kwargs(os.environ.copy()), on_change=changed, stored=stored)
+                        spawn_kwargs(agent_env()), on_change=changed, stored=stored)
 
     def start() -> dict:
         global _signin

@@ -18,6 +18,7 @@ the connection pool pointed at it.
 """
 
 import math
+import os
 import select
 import signal
 import stat
@@ -187,6 +188,9 @@ def cli(tmp_path, monkeypatch):
     exe = _script(tmp_path / "claude", FAKE_CLAUDE_BODY)
     log = tmp_path / "calls.log"
     log.touch()
+    from desktop import agent_login
+    # what the stand-in is told, past the list every agent CLI starts with
+    monkeypatch.setattr(agent_login, "_AGENT_ENV_FAMILIES", (*agent_login._AGENT_ENV_FAMILIES, "FAKE_"))
     monkeypatch.setenv("FAKE_CLI_LOG", str(log))
     monkeypatch.setenv("FAKE_LOGGED_IN", "1")
     monkeypatch.setenv("FAKE_CALL", "ok")
@@ -222,6 +226,9 @@ def codex(tmp_path, monkeypatch):
     # there, and its undo deletes the attribute for every later test
     monkeypatch.setitem(settings.__pydantic_private__, "_env_openai_api_key", None)
     monkeypatch.setenv("CODEX_HOME", str(home))
+    from desktop import agent_login
+    # what the stand-in is told, past the list every agent CLI starts with
+    monkeypatch.setattr(agent_login, "_AGENT_ENV_FAMILIES", (*agent_login._AGENT_ENV_FAMILIES, "FAKE_"))
     monkeypatch.setenv("FAKE_CODEX_LOGGED_IN", "1")
     monkeypatch.setenv("FAKE_CODEX_CALL", "ok")
     monkeypatch.setenv("FAKE_CODEX_LOGIN", "ok")
@@ -856,6 +863,54 @@ def test_the_result_event_is_read_where_the_runner_asks_for_it(cli, monkeypatch)
                                             "minimum": None, "words": "refused"}
     assert runner._version_refusal({"is_error": True, "result": "Claude AI usage limit reached"}) is None
     assert runner._version_refusal(None, "API Error: 401 please update your credentials") is None
+
+
+PASSES = {"PATH": "/usr/bin", "HOME": "/home/x", "LANG": "uk_UA.UTF-8", "LC_TIME": "de_DE.UTF-8", "TZ": "Europe/Kyiv",
+          "SystemRoot": "C:/Windows", "ProgramFiles(x86)": "C:/Program Files (x86)", "APPDATA": "C:/Users/x",
+          "https_proxy": "http://proxy:3128", "HTTPS_PROXY": "http://proxy:3128", "NO_PROXY": "localhost",
+          "SSL_CERT_FILE": "/ca.pem", "NODE_EXTRA_CA_CERTS": "/ca.pem", "NODE_OPTIONS": "--use-system-ca",
+          "CODEX_CA_CERTIFICATE": "/ca.pem", "CODEX_HOME": "/codex", "CLAUDE_CONFIG_DIR": "/claude",
+          "CLAUDE_CODE_OAUTH_TOKEN": "of the sign-in", "ANTHROPIC_BASE_URL": "http://gateway",
+          "ANTHROPIC_AUTH_TOKEN": "the gateway's", "XDG_CONFIG_HOME": "/config", "DISABLE_TELEMETRY": "1",
+          "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/bus"}
+STAYS = {"LOSSLESS_ACCOUNT_TOKEN": "a plugin's", "MY_PROVIDER_PASSWORD": "a plugin's", "POSTGRES_PASSWORD": "the node's",
+         "OPENAI_API_KEY": "the owner's", "ANTHROPIC_API_KEY": "the owner's", "CODEX_API_KEY": "the owner's",
+         "anthropic_api_key": "the owner's", "SAUTIUM_HOST_CHANNEL_KEY": "the node's", "AWS_SECRET_ACCESS_KEY": "x",
+         "MUSIC_HOST_PATH": "/music"}
+
+
+def test_an_agent_starts_with_a_listed_environment_and_no_credential_of_a_plugin(monkeypatch, tmp_path):
+    """Both runners copied the whole environment: a provider plugin reads
+    its account's credential from there, under a name of its own."""
+    import codex_runner
+    from desktop import agent_login
+    from providers.base import TurnEnd
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in {**PASSES, **STAYS}.items():
+        monkeypatch.setenv(name, value)
+    assert agent_login.agent_env() == PASSES
+    monkeypatch.setattr(runner, "agent_workdir", lambda name: tmp_path)
+    monkeypatch.setattr(runner, "spawn_kwargs", lambda env: {"env": env})
+    monkeypatch.setattr(codex_runner, "_spawn_kwargs", lambda env: {"env": env})
+    monkeypatch.setattr(codex_runner, "library_mcp_config", lambda: {"mcpServers": {"assistant": {
+        "env": {"DB_PASSWORD": "the assistant's", "DB_HOST": "db"}}}})
+    spawned = []
+    monkeypatch.setattr(codex_runner, "spawn_turn", lambda cmd, kwargs, turn, cli: spawned.append(kwargs["env"]))
+    codex_runner._spawn_codex(["codex"], TurnEnd())
+    assert spawned == [{**PASSES, "DB_PASSWORD": "the assistant's"}]
+    claude = runner._claude_env()
+    assert not set(STAYS) & set(claude) and PASSES.items() <= claude.items()
+
+
+def test_no_spawn_of_an_agent_takes_the_whole_environment():
+    """npm's run alone keeps the person's settings of it: it installs, and
+    runs no vendor script."""
+    root = Path(runner.__file__).resolve().parent.parent
+    whole = {f: (root / f).read_text(encoding="utf-8").count("os.environ.copy()") for f in (
+        "backend/claude_code.py", "backend/claude_code_runner.py", "backend/codex_cli.py", "backend/codex_runner.py",
+        "backend/agent_install.py", "desktop/wizard.py", "desktop/utils.py", "desktop/agent_login.py")}
+    assert {f for f, n in whole.items() if n} == {"desktop/agent_login.py"} and whole["desktop/agent_login.py"] == 1
 
 
 def test_every_spawn_of_either_cli_shuts_its_updates(monkeypatch):

@@ -10,7 +10,6 @@ A multi-step customtkinter wizard that collects:
 """
 
 import logging
-import os
 import queue
 import secrets
 import shutil
@@ -26,6 +25,7 @@ import customtkinter as ctk
 from desktop import password_strength, setup_words
 from desktop.agent_login import (
     AgentLogin,
+    agent_env,
     claude_login_command,
     codex_login_command,
     native_popen_kwargs,
@@ -1288,12 +1288,8 @@ class SetupWizard(ctk.CTkToplevel):
             self._claude_signin_status.configure(
                 text="Claude Code CLI not installed", text_color="red")
             return
-        env = os.environ.copy()
-        # The login must bind the subscription the chat turns bill, not a
-        # stray API key — the same drop the assistant runner makes.
-        env.pop("ANTHROPIC_API_KEY", None)
         login = AgentLogin(
-            "claude", claude_login_command(claude), native_popen_kwargs(env),
+            "claude", claude_login_command(claude), native_popen_kwargs(agent_env()),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_claude_login_change(snap)),
             # A run the Cancel or the deadline killed, its credential stored
@@ -1615,7 +1611,7 @@ class SetupWizard(ctk.CTkToplevel):
             return
         login = AgentLogin(
             "codex", codex_login_command(codex, device=False),
-            native_popen_kwargs(os.environ.copy()),
+            native_popen_kwargs(agent_env()),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_codex_login_change(snap)),
             # `codex login` removes auth.json first: one there after a kill

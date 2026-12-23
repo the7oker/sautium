@@ -142,8 +142,8 @@ def _cli_status() -> Optional[dict]:
         from config import settings
         return {"signed_in": bool(settings.codex_mint_key), "account": None}
     from codex_runner import _spawn_kwargs
-    from desktop.agent_login import CANNOT_RUN_SIGNALS, signal_words
-    kwargs = _spawn_kwargs(os.environ.copy())
+    from desktop.agent_login import CANNOT_RUN_SIGNALS, agent_env, signal_words
+    kwargs = _spawn_kwargs(agent_env())
     kwargs.update(capture_output=True, timeout=STATUS_TIMEOUT_SECONDS)
     try:
         out = subprocess.run([str(codex), "login", "status"], **kwargs)
@@ -283,7 +283,7 @@ def prepare_signin(on_change, device: bool) -> Callable[[], dict]:
     if not is_launcher_mode():
         device = True
     flow = "device" if device else "browser"
-    from desktop.agent_login import AgentLogin, codex_login_command
+    from desktop.agent_login import AgentLogin, agent_env, codex_login_command
     from codex_runner import _spawn_kwargs
     codex = get_codex_executable()
     if codex is None:
@@ -295,7 +295,7 @@ def prepare_signin(on_change, device: bool) -> Callable[[], dict]:
         on_change(snap)
 
     driver = AgentLogin("codex", codex_login_command(codex, device),
-                        _spawn_kwargs(os.environ.copy()), on_change=changed, flow=flow,
+                        _spawn_kwargs(agent_env()), on_change=changed, flow=flow,
                         stored=chatgpt_stored_since)
 
     def start() -> dict:

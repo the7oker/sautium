@@ -6,9 +6,12 @@ import time
 from typing import Any, Iterator, Optional
 
 from providers.base import (
+    TOO_MANY_STEPS,
+    TOOK_TOO_LONG,
     BaseProvider,
+    IncompleteReply,
     ProviderMessage,
-    ProviderResult,
+    ReplyEnd,
     StreamDone,
     StreamEvent,
     TextDelta,
@@ -20,6 +23,15 @@ logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = 15
 TIMEOUT_SECONDS = 120
+
+# What one answer may write, a model's reasoning counted in it: OpenAI's own
+# advice for a reasoning model. Not more: its rate limits count the number a
+# request asks for, not the one it uses.
+MAX_COMPLETION_TOKENS = 25000
+
+# How a finish reason ends a reply. A stream that names none (an endpoint
+# that speaks this API loosely) is taken as whole.
+_ENDS = {"length": ReplyEnd.CUT, "content_filter": ReplyEnd.DECLINED}
 
 
 def _humanize_error(exc: Exception) -> tuple[str, Optional[dict]]:
@@ -126,9 +138,15 @@ class OpenAIProvider(BaseProvider):
                 http_client=openai.DefaultHttpxClient(verify=tls_trust.context()), **kwargs)
         return self._client
 
-    def _tool_choice(self, iteration: int) -> str | None:
-        """Return tool_choice for API call. Override in subclasses."""
-        return None
+    def _bounds(self, tools: bool) -> dict[str, Any]:
+        """What bounds one request, in the words OpenAI's own models take:
+        they refuse `max_tokens` (a 400), and on Chat Completions a call that
+        offers tools takes no reasoning effort but "none" — left unsaid it is
+        the model's default, and refused."""
+        bounds: dict[str, Any] = {"max_completion_tokens": MAX_COMPLETION_TOKENS}
+        if tools:
+            bounds["reasoning_effort"] = "none"
+        return bounds
 
     def models(self) -> list[str]:
         # Order matters: models[0] is the chat default, models[-1] is
@@ -141,119 +159,17 @@ class OpenAIProvider(BaseProvider):
         use_model = model if model in self.models() else self.models()[0]
         response = self._get_client().chat.completions.create(
             model=use_model,
-            max_tokens=4096,
             timeout=timeout,
             messages=[{"role": "system", "content": system_prompt},
                       {"role": "user", "content": prompt}],
+            **self._bounds(tools=False),
         )
-        return response.choices[0].message.content or ""
-
-    def chat(
-        self,
-        message: str,
-        history: Optional[list[ProviderMessage]] = None,
-        system_prompt: str = "",
-        model: Optional[str] = None,
-    ) -> ProviderResult:
-        from tools.converters import to_openai_tools
-        from tools.executor import execute_tool
-        from tools import REGISTRY
-
-        client = self._get_client()
-        use_model = model if model in self.models() else self.models()[0]
-        tools = to_openai_tools(REGISTRY)
-
-        # Build messages
-        messages: list[dict[str, Any]] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        if history:
-            for m in history:
-                messages.append({"role": m.role, "content": m.content})
-        messages.append({"role": "user", "content": message})
-
-        tool_calls_count = 0
-        start_time = time.time()
-
-        for iteration in range(MAX_ITERATIONS):
-            if time.time() - start_time > TIMEOUT_SECONDS:
-                logger.warning("OpenAI provider timeout reached")
-                break
-
-            try:
-                create_kwargs: dict[str, Any] = {
-                    "model": use_model,
-                    "messages": messages,
-                    "tools": tools if tools else None,
-                    "max_tokens": 4096,
-                }
-                tc = self._tool_choice(iteration)
-                if tc:
-                    create_kwargs["tool_choice"] = tc
-                response = client.chat.completions.create(**create_kwargs)
-            except Exception as e:
-                logger.error(f"OpenAI API error: {e}")
-                return ProviderResult(
-                    answer=f"API error: {e}",
-                    provider=self.name,
-                    model=use_model,
-                )
-
-            choice = response.choices[0]
-            msg = choice.message
-
-            # No tool calls — return raw answer including any SAUTIUM_BLOCKS
-            # marker. The chat router parses + hydrates the marker
-            # centrally so providers stay format-agnostic.
-            if choice.finish_reason != "tool_calls" or not msg.tool_calls:
-                return ProviderResult(
-                    answer=msg.content or "",
-                    model=use_model,
-                    provider=self.name,
-                    tool_calls_count=tool_calls_count,
-                )
-
-            # Process tool calls — convert to plain dict for safe serialization
-            assistant_msg = {
-                "role": "assistant",
-                "content": msg.content,
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ],
-            }
-            messages.append(assistant_msg)
-
-            for tc in msg.tool_calls:
-                tool_calls_count += 1
-                fn_name = tc.function.name
-                try:
-                    fn_args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
-                    fn_args = {}
-
-                logger.info(f"Tool call [{iteration+1}]: {fn_name}({json.dumps(fn_args)[:200]})")
-                result = execute_tool(fn_name, fn_args)
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result,
-                })
-
-        return ProviderResult(
-            answer="Reached maximum tool call iterations.",
-            provider=self.name,
-            model=use_model,
-            tool_calls_count=tool_calls_count,
-        )
+        choice = response.choices[0]
+        text = choice.message.content or ""
+        if (choice.finish_reason in _ENDS or getattr(choice.message, "refusal", None)
+                or not text.strip()):
+            raise IncompleteReply(f"{use_model} gave no whole answer (finish reason: {choice.finish_reason})")
+        return text
 
     def chat_stream(
         self,
@@ -263,11 +179,11 @@ class OpenAIProvider(BaseProvider):
         model: Optional[str] = None,
         turn: Optional[TurnEnd] = None,
     ) -> Iterator[StreamEvent]:
-        """Streaming variant of `chat`. OpenAI's streaming API delivers
-        text and tool-call fragments interleaved across iterations of
-        the tool-use loop. We forward text fragments live and assemble
-        tool calls per iteration before executing them. Once `turn` has
-        ended it stops before its next model call and before each tool.
+        """OpenAI's streaming API delivers text and tool-call fragments
+        interleaved across iterations of the tool-use loop. We forward text
+        fragments live and assemble tool calls per iteration before
+        executing them. Once `turn` has ended it stops before its next model
+        call and before each tool.
         """
         from tools.converters import to_openai_tools
         from tools.executor import execute_tool
@@ -298,22 +214,14 @@ class OpenAIProvider(BaseProvider):
                 yield StreamDone(
                     model=use_model, provider=self.name,
                     tool_calls_count=tool_calls_count,
-                    error="timeout",
+                    error=TOOK_TOO_LONG,
                 )
                 return
 
             try:
-                create_kwargs: dict[str, Any] = {
-                    "model": use_model,
-                    "messages": messages,
-                    "tools": tools if tools else None,
-                    "max_tokens": 4096,
-                    "stream": True,
-                }
-                tc = self._tool_choice(iteration)
-                if tc:
-                    create_kwargs["tool_choice"] = tc
-                stream = client.chat.completions.create(**create_kwargs)
+                stream = client.chat.completions.create(
+                    model=use_model, messages=messages, tools=tools, stream=True,
+                    **self._bounds(tools=True))
             except Exception as e:
                 logger.error(f"OpenAI API error: {e}")
                 msg, action = _humanize_error(e)
@@ -331,6 +239,7 @@ class OpenAIProvider(BaseProvider):
             content_acc = ""
             tool_names_yielded: set[int] = set()
             finish_reason: Optional[str] = None
+            declined = False
 
             try:
                 for chunk in stream:
@@ -342,6 +251,10 @@ class OpenAIProvider(BaseProvider):
                     if getattr(delta, "content", None):
                         content_acc += delta.content
                         yield TextDelta(text=delta.content)
+
+                    if getattr(delta, "refusal", None):
+                        declined = True
+                        yield TextDelta(text=delta.refusal)
 
                     if getattr(delta, "tool_calls", None):
                         for tc_delta in delta.tool_calls:
@@ -379,11 +292,11 @@ class OpenAIProvider(BaseProvider):
                 yield StreamDone(
                     model=use_model, provider=self.name,
                     tool_calls_count=tool_calls_count,
+                    ended=ReplyEnd.DECLINED if declined else _ENDS.get(finish_reason, ReplyEnd.WHOLE),
                 )
                 return
 
-            # Assemble assistant message with tool calls and execute them
-            # — same shape as the non-streaming path in `chat()`.
+            # Assemble assistant message with tool calls and execute them.
             ordered_calls = [tool_call_acc[i] for i in sorted(tool_call_acc.keys())]
             assistant_msg = {
                 "role": "assistant",
@@ -423,5 +336,5 @@ class OpenAIProvider(BaseProvider):
         yield StreamDone(
             model=use_model, provider=self.name,
             tool_calls_count=tool_calls_count,
-            error="max_iterations",
+            error=TOO_MANY_STEPS,
         )

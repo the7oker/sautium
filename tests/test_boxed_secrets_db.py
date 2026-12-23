@@ -1930,7 +1930,10 @@ class _TurnProcesses:
 def turn_processes(tmp_path, monkeypatch):
     """The stand-in CLI's processes; any still running at the test's end is
     killed there, so no turn of a failed test speaks into the next one."""
+    from desktop import agent_login
     held = _TurnProcesses(tmp_path / "pids")
+    # what the stand-in is told, past the list every agent CLI starts with
+    monkeypatch.setattr(agent_login, "_AGENT_ENV_FAMILIES", (*agent_login._AGENT_ENV_FAMILIES, "FAKE_"))
     monkeypatch.setenv("FAKE_TURN_PIDS", str(held.path))
     monkeypatch.setenv("FAKE_SAID", SAID)
     yield held
@@ -2054,18 +2057,19 @@ def test_a_cli_turn_whose_token_is_signed_out_ends_with_every_process_it_started
 
 @pytest.mark.parametrize("node", ["password"], indirect=True)
 def test_a_provider_that_cannot_stop_midway_answers_its_one_step_whole(node, link_node, chat_turn, monkeypatch):
-    """The base chat_stream (one chat() call, the whole answer at once) has
-    no step at which to stop: a sign-out during its call ends nothing of
-    it, and its answer is the reply as any other, not said ended."""
-    from providers.base import BaseProvider, ProviderResult
+    """A provider that asks its model once, the whole answer at once, has no
+    step at which to stop: a sign-out during its call ends nothing of it,
+    and its answer is the reply as any other, not said ended."""
+    from providers.base import BaseProvider, StreamDone, TextDelta
 
     class OneStep(BaseProvider):
         name, display_name = "one-step", "One step"
 
-        def chat(self, message, history=None, system_prompt="", model=None):
+        def chat_stream(self, message, history=None, system_prompt="", model=None, turn=None):
             r, _ = _signed(link_node, "/api/auth/logout-all", {})
             assert r.status_code == 200
-            return ProviderResult(answer=SAID, model="m", provider=self.name)
+            yield TextDelta(text=SAID)
+            yield StreamDone(model="m", provider=self.name)
 
         def models(self):
             return ["m"]

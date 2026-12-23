@@ -31,8 +31,7 @@ NODE_USER = "agent"
 # it is root's and empty: what Docker made for it before the agent's install.
 # A tree or folder reached through a link is not handed (_real_dir), and
 # said, at each start.
-NODE_TREES = ("/app/data", "/var/lib/sautium/generated_eq", "/home/agent/.cache",
-              "/home/agent/.claude", "/home/agent/.codex")
+NODE_TREES = ("/app/data", "/home/agent/.cache", "/home/agent/.claude", "/home/agent/.codex")
 # The agents' folders are handed over only as the compose files mount them,
 # from the node's own data folders; a mount there from anywhere else — an
 # override that mounts a person's ~/.claude again, a link standing in for

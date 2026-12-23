@@ -62,7 +62,7 @@ from typing import Callable, NamedTuple, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from . import from_second, transcode
-from .base import (FetchCancelled, FetchContext, FetchedAudio, ProviderError, Refused,
+from .base import (CONVERT_S, FetchCancelled, FetchContext, FetchedAudio, ProviderError, Refused,
                    StreamProvider, TrackQuery, fetch_context)
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,7 @@ class _Entry:
     # The fetch under way: its cancel and its progress (contract 3)
     ctx: Optional[FetchContext] = None
     progress: Optional[float] = None
+    moved: float = 0.0              # when the provider last said how far it is
     # Why the links that refused said so — (provider id, Refused code, or
     # `heard` where the host refused a link whose one full listen is spent)
     # — and the reason the failure is shown with: the chain head's code, else
@@ -1072,7 +1073,10 @@ class MediaProxy:
 
     def wait_ready(self, token: str, timeout=_UNSET_TIMEOUT, *,
                    front: bool = False) -> _Entry:
-        """Block until a track is fetched. ``timeout=None`` waits indefinitely
+        """Block until a track is fetched, for as long as it moves: the
+        timeout is what it may take without a word of its progress, so a long
+        track on a slow link is waited for; past its last byte the wait is
+        CONVERT_S, which its provider has. ``timeout=None`` waits indefinitely
         — safe because every token reaches a terminal ready (fetch success,
         fetch failure, or the cancel's wake-up). ``front`` asks for it before
         anything the queue wants (an on-demand read); without it the lane
@@ -1141,8 +1145,11 @@ class MediaProxy:
             else:
                 self._prepare(job)
 
-    def _progress(self, e: _Entry, fraction: float) -> None:
+    def _progress(self, e: _Entry, fraction: Optional[float]) -> None:
         """A provider's progress (its fetch context): told at each tenth."""
+        e.moved = time.monotonic()
+        if fraction is None:
+            return
         before = e.progress
         e.progress = fraction
         if before is None or int(fraction / _PROGRESS_STEP) != int(before / _PROGRESS_STEP):
@@ -1281,8 +1288,13 @@ class MediaProxy:
             raise KeyError(token)
         if not e._claimed:
             self._submit(token, front=front)
-        if not e.ready.wait(timeout):
-            raise TimeoutError(f"preview {shown(token)} not ready")
+        asked = time.monotonic()
+        left = timeout
+        while not e.ready.wait(left):
+            silence = max(timeout, CONVERT_S) if e.progress == 1 else timeout
+            left = max(asked, e.moved) + silence - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"preview {shown(token)} not ready")
         if e.cancelled:
             raise KeyError(token)
         return e

@@ -42,7 +42,7 @@ import api_cooldown
 
 from . import video_title as vt
 from . import ytdlp_release
-from .base import (FetchCancelled, FetchedAudio, ProviderError, ProviderManifest,
+from .base import (CONVERT_S, FetchCancelled, FetchedAudio, ProviderError, ProviderManifest,
                    ProviderUnavailable, Refused, ResolvedSource, StreamProvider, TrackQuery,
                    attested_lengths, fetching, fits_length, length_offset, norm_key)
 
@@ -64,7 +64,7 @@ _REFUSED_RE = re.compile(r"HTTP Error (?:403|429)|not a bot|captcha|unusual traf
 # "NA" where it does not know
 _PROGRESS = "sautium-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s " \
             "%(progress.total_bytes_estimate)s"
-_PROGRESS_RE = re.compile(r"^sautium-progress (\S+) (\S+) (\S+)")
+_PROGRESS_RE = re.compile(r"^\s*sautium-progress (\S+) (\S+) (\S+)")
 
 
 def _progress_of(line: str):
@@ -574,22 +574,33 @@ class YouTubeProvider(StreamProvider):
 
     def _download_run(self, args: list):
         """Run the download: its progress lines reported to the fetch's
-        context, the child killed on its cancel (FetchCancelled) or past the
-        timeout. Returns None when it exited cleanly, else what it wrote on
-        stderr."""
+        context, the child killed on its cancel (FetchCancelled) or once it
+        has said nothing for the timeout — bytes that still come are never
+        cut off, however slow the link or long the track. Returns None when
+        it exited cleanly, else what it wrote on stderr."""
         ctx = fetching()
         proc = self._spawn(args)
         errors: list = []
+        silent_past = time.monotonic() + self._timeout
+
+        def heard(line: str) -> bool:
+            nonlocal silent_past
+            if _PROGRESS_RE.match(line) is None:
+                return False
+            fraction = _progress_of(line)
+            ctx.progress(fraction)
+            # the last byte is here: what is left is the conversion, which
+            # speaks to nobody and says nothing
+            silent_past = time.monotonic() + (CONVERT_S if (fraction or 0) >= 1 else self._timeout)
+            return True
 
         def read_out() -> None:
             for line in proc.stdout:
-                fraction = _progress_of(line)
-                if fraction is not None:
-                    ctx.progress(fraction)
+                heard(line)
 
         def read_err() -> None:
             for line in proc.stderr:
-                if _progress_of(line) is None:
+                if not heard(line):
                     errors.append(line)
         readers = [threading.Thread(target=fn, daemon=True, name="yt-dlp-pipe")
                    for fn in (read_out, read_err)]
@@ -597,12 +608,16 @@ class YouTubeProvider(StreamProvider):
             t.start()
         unhook = ctx.on_cancel(proc.kill)
         try:
-            try:
-                code = proc.wait(timeout=self._timeout)
-            except subprocess.TimeoutExpired as e:
-                proc.kill()
-                proc.wait()
-                raise ProviderError("youtube download timeout") from e
+            while True:
+                try:
+                    code = proc.wait(timeout=max(0.0, silent_past - time.monotonic()))
+                    break
+                except subprocess.TimeoutExpired as e:
+                    if time.monotonic() < silent_past:
+                        continue                    # it was heard meanwhile
+                    proc.kill()
+                    proc.wait()
+                    raise ProviderError("youtube download timeout") from e
         finally:
             unhook()
             for t in readers:

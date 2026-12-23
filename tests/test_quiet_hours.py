@@ -875,6 +875,7 @@ def test_the_gear_drain_says_why_it_waits_and_wakes_the_gear_pages_at_each_chang
     woke = []
     monkeypatch.setattr(gear_models, "wake_research_pages", lambda: woke.append(gear.held()))
     monkeypatch.setattr(gear, "_worker_running", True)
+    monkeypatch.setattr(gear, "nobody_researches", lambda: False)
     monkeypatch.setattr(gear, "waits_for_claude", lambda look=True: False)
     monkeypatch.setattr(gear, "_claim_next", lambda: None)
     monkeypatch.setattr(gear, "_claim_next_pair", lambda: None)
@@ -922,6 +923,7 @@ def test_a_queued_model_carries_the_drains_wait_and_no_other_row_does(scratch_ds
                             (models[state], brand, f"ARTA {state}", state))
                 cur.execute("INSERT INTO user_gear (gear_model_id) VALUES (%s)", (models[state],))
         waits = {"for": "quiet", "line": QUIET_LINE}
+        monkeypatch.setattr(gear, "nobody_researches", lambda: False)
         monkeypatch.setattr(gear, "_held", waits)
         listed = {r["gear_model_id"]: r["research_waits"] for r in profile._load_gear_rows()}
         assert listed == {models["queued"]: waits, models["researching"]: None,
@@ -990,6 +992,7 @@ console.log(JSON.stringify({
   canonGoes: held(_renderAiCanon(ai({ held: null }), true)),
   chipQuiet: text(researchChipHTML({ research_state: 'queued', research_waits: { for: 'quiet', line: 'x' } })),
   chipMusic: text(researchChipHTML({ research_state: 'queued', research_waits: { for: 'music', line: 'x' } })),
+  chipNobody: text(researchChipHTML({ research_state: 'queued', research_waits: { for: 'claude', line: 'x' } })),
   chipQueued: text(researchChipHTML({ research_state: 'queued', research_waits: null })),
 }));
 """
@@ -1008,7 +1011,7 @@ def test_the_strip_and_the_gear_chip_say_the_wait_while_it_lasts():
     assert json.loads(out.stdout) == {
         "canonHeld": "Waits for the quiet hours to end at 08:00", "canonGoes": None,
         "chipQuiet": "Waits out the quiet hours", "chipMusic": "Waits while HQPlayer plays",
-        "chipQueued": "Awaiting research",
+        "chipNobody": "Waits for Claude", "chipQueued": "Awaiting research",
     }
 
 

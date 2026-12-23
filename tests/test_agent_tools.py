@@ -103,7 +103,7 @@ def codex(shared, monkeypatch):
     home.chmod(0o777)
     (home / "auth.json").write_text("{}")
     monkeypatch.setenv("CODEX_HOME", str(home))
-    monkeypatch.setenv("SAUTIUM_TEST_MODEL_KEY", "test-key")
+    monkeypatch.setenv("CODEX_TEST_MODEL_KEY", "test-key")
     monkeypatch.setattr(codex_cli, "auth", claude_code.AgentAuth("Codex", codex_cli._cli_status))
     # the prompt's rule of music beyond the library, read off a switch: no database here
     from routers import settings as settings_router
@@ -128,7 +128,7 @@ def _fake_provider(api) -> list[str]:
     return ["-c", 'model_provider="fake"', "-c", 'model_providers.fake.name="fake"',
             "-c", f'model_providers.fake.base_url="{api.url}/v1"',
             "-c", 'model_providers.fake.wire_api="responses"',
-            "-c", 'model_providers.fake.env_key="SAUTIUM_TEST_MODEL_KEY"',
+            "-c", 'model_providers.fake.env_key="CODEX_TEST_MODEL_KEY"',
             "-c", "model_providers.fake.requires_openai_auth=false"]
 
 

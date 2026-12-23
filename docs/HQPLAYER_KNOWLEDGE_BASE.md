@@ -493,8 +493,10 @@ From the 6.2.0 manual, §7:
 - **Profiles:** saved by name and selectable remotely — what Sautium's
   matrix-profile picker and the assistant switch.
 - **Process:** an impulse response (WAV) for convolution, a parametric EQ in
-  Room EQ Wizard's text format, or plugin specifications. Sautium's
-  `generate_eq_preset` writes the REW text (`backend/eq_generator.py`).
+  Room EQ Wizard's text format, or plugin specifications, comma-separated.
+  Sautium's `generate_eq_preset` writes the plugin text
+  (`backend/eq_generator.py`): every kind it makes is one of the `iir`
+  plugin's (§7.3), the syntax case-sensitive.
 - **IIR to FIR:** parametric EQs converted to a convolution EQ — grayed, the
   original minimum phase kept; checked, linear phase, which adds pre-ringing
   the more the higher the EQ's Q and gain.

@@ -21,6 +21,10 @@ from typing import Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
+# What a download that has come may take to become FLAC without a word of its
+# progress: hours of music on a small computer's processor
+CONVERT_S = 900.0
+
 
 def norm_key(s: str) -> str:
     """Comparison key for names across catalogs: case-folded alphanumerics
@@ -319,9 +323,11 @@ class FetchContext:
         self._lock = threading.Lock()
         self._on_cancel: list = []
 
-    def progress(self, fraction: float) -> None:
+    def progress(self, fraction: Optional[float]) -> None:
+        """How far the fetch is; None where bytes come and nobody knows of
+        how many. Whoever waits for the track waits while this is told."""
         if self._on_progress is not None:
-            self._on_progress(min(1.0, max(0.0, float(fraction))))
+            self._on_progress(None if fraction is None else min(1.0, max(0.0, float(fraction))))
 
     def on_cancel(self, fn):
         """Call `fn` (no arguments) when the fetch is cancelled — at once if it

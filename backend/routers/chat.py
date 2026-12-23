@@ -17,15 +17,16 @@ import asyncio
 import json
 import logging
 import threading
-from typing import AsyncIterator, Iterator, Optional
+from typing import AsyncIterator, Iterator, NamedTuple, Optional
 
+import psycopg2
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 import device_auth
 from db_pool import db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute
 from entity_hydration import hydrate_artists, hydrate_albums, hydrate_tracks
-from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
+from providers.base import ReplyEnd, StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
 from routers.auth import signed_by, signed_out
 from serving import EventStream
 from tools.block_parser import (
@@ -645,7 +646,11 @@ def _build_provider_stream(
     if provider is None:
         raise HTTPException(status_code=503, detail=f"Provider '{provider_name}' is not available")
 
-    pm_history = [ProviderMessage(role=h["role"], content=h["content"]) for h in (history or [])]
+    # A question whose reply does not count is one turn with this one (_history)
+    if history and history[-1]["role"] == "user":
+        message = f"{history[-1]['content']}\n\n{message}"
+        history = history[:-1]
+    pm_history = [ProviderMessage(role=h["role"], content=h["content"]) for h in history]
     prompt = get_system_prompt(provider_name)
     return provider.chat_stream(
         message=message,
@@ -654,6 +659,137 @@ def _build_provider_stream(
         model=model,
         turn=turn,
     )
+
+
+# What is said of a reply that is not whole, under its words or in their place
+CUT_REPLY = "This reply reached its length limit and stops here. Ask it to go on."
+CUT_BEFORE_A_WORD = "The model reached its length limit before it wrote a word. Ask for less at once."
+DECLINED_REPLY = "The model declined to answer this."
+DECLINED_MIDWAY = "The model declined to go on from here."
+EMPTY_REPLY = "The model ended its turn without writing a reply. Ask again."
+LIST_LOST = "The list that belongs here could not be read."
+NOT_SAVED = "This reply could not be saved: reloading the page will lose it. Copy what you need from it."
+
+
+class _Kept(NamedTuple):
+    """An assistant's reply as the chat keeps it: `content`, what the person
+    reads now and after a reload; how it ended; and `note`, what `content`
+    says of that end beyond the model's own words."""
+    content: str
+    ended: ReplyEnd
+    note: Optional[str] = None
+
+
+def _reply_as_kept(said: str, listed: bool, final: StreamDone, signed_out: bool = False,
+                   list_lost: bool = False) -> _Kept:
+    """The one place that tells how a turn ended from what it left: the
+    model's words `said`, whether a list came with them, and its last event
+    or the sign-out that ended it."""
+    if signed_out:
+        note = SIGNED_OUT_REPLY
+        return _Kept(f"{said}\n\n— {note}" if said else note,
+                     ReplyEnd.CUT if said else ReplyEnd.FAILED, note)
+    link = ""
+    if final.error:
+        ended, note = ReplyEnd.CUT if said else ReplyEnd.FAILED, final.error
+        act = final.error_action
+        if isinstance(act, dict) and act.get("url") and act.get("label"):
+            link = f"\n\n[{act['label']}]({act['url']})"
+    elif final.ended is ReplyEnd.DECLINED:
+        ended, note = ReplyEnd.DECLINED, DECLINED_MIDWAY if said else DECLINED_REPLY
+    elif not said and (final.ended is ReplyEnd.CUT or not listed):
+        ended = ReplyEnd.EMPTY
+        note = LIST_LOST if list_lost else CUT_BEFORE_A_WORD if final.ended is ReplyEnd.CUT else EMPTY_REPLY
+    elif final.ended is ReplyEnd.CUT:
+        ended, note = ReplyEnd.CUT, CUT_REPLY
+    else:
+        ended, note = ReplyEnd.WHOLE, LIST_LOST if list_lost else None
+    if note is None:
+        return _Kept(said, ended)
+    return _Kept((f"{said}\n\n— {note}" if said else f"⚠️ {note}") + link, ended, note)
+
+
+def _history(session_id: int, before_id: int) -> list[dict]:
+    """The conversation an API provider is given with the message
+    `before_id`: the last ten messages that count. The one rule of what a
+    reply's end means for that. A whole reply goes back, and a cut one with
+    its words, which "go on" is asked about. One declined, empty or failed
+    does not: an empty turn is refused by the API, and the node's own words
+    are not the model's. A declined reply takes its question along, or every
+    question after it is declined with it; the question of an empty or failed
+    one stays, for "try again" is asked about it. The first turn is the
+    person's and the turns alternate, as the APIs ask (a local model's
+    template refuses two of one role): what follows its like is one turn
+    with it."""
+    rows = _db_query("""
+        SELECT role, content FROM (
+            SELECT id, role, content, ended,
+                   LEAD(ended) OVER (ORDER BY id) AS answered
+              FROM chat_messages
+             WHERE session_id = %(sid)s AND id < %(before)s) m
+         WHERE content ~ '\\S'
+           AND CASE role WHEN 'user' THEN answered IS DISTINCT FROM 'declined'
+                         ELSE ended IN ('whole', 'cut') END
+         ORDER BY id DESC LIMIT 10
+    """, {"sid": session_id, "before": before_id})
+    rows.reverse()
+    while rows and rows[0]["role"] == "assistant":
+        del rows[0]
+    turns: list[dict] = []
+    for r in rows:
+        if turns and turns[-1]["role"] == r["role"]:
+            turns[-1]["content"] += "\n\n" + r["content"]
+        else:
+            turns.append({"role": r["role"], "content": r["content"]})
+    return turns
+
+
+def _keep_reply(session_id: int, kept: _Kept, blocks: list[dict], tracks: list[dict],
+                model: str, retrieval_log: list[dict]) -> dict:
+    """The assistant's message written, with its list; without the list when
+    the database refuses the data in it, so the words the person read are
+    never lost with it. An emoji that came in two halves is one character
+    again, half of one and a NUL are none: PostgreSQL's text holds neither."""
+    tracks_data = [
+        {
+            "id": t.get("id"),                    # media_files.id, None when not owned
+            "track_id": t.get("track_id"),
+            "is_owned": t.get("is_owned"),
+            "title": t.get("title"),
+            "artist": t.get("artist"),
+            "album": t.get("album"),
+            "cover_id": t.get("cover_id"),
+            "cover_url": t.get("cover_url"),
+        }
+        for t in tracks
+    ]
+
+    def insert(content: str, tracks_data: list, blocks: list) -> dict:
+        return _db_execute("""
+            INSERT INTO chat_messages
+                (session_id, role, content, ended, tracks_data, blocks_data, model,
+                 retrieval_log, tracks_retrieved)
+            VALUES
+                (%(sid)s, 'assistant', %(content)s, %(ended)s::reply_end, %(tracks_data)s,
+                 %(blocks_data)s, %(model)s, %(rlog)s, %(tr)s)
+            RETURNING id, role, content, tracks_data, blocks_data, model, created_at
+        """, {
+            "sid": session_id,
+            "content": content.replace("\x00", "").encode("utf-16", "surrogatepass").decode("utf-16", "replace"),
+            "ended": kept.ended.value,
+            "tracks_data": json.dumps(tracks_data) if tracks_data else None,
+            "blocks_data": json.dumps(blocks) if blocks else None,
+            "model": model,
+            "rlog": json.dumps(retrieval_log) if retrieval_log else None,
+            "tr": len(tracks_data),
+        })
+    try:
+        return insert(kept.content, tracks_data, blocks)
+    except psycopg2.DataError as e:
+        if not blocks:
+            raise
+        logger.error(f"A reply's list was refused by the database, the reply kept without it: {e}")
+        return insert(f"{kept.content}\n\n— {LIST_LOST}" if kept.content else f"⚠️ {LIST_LOST}", [], [])
 
 
 def _record_chat_error(session_id: int, final: StreamDone) -> None:
@@ -689,10 +825,13 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
                    reply has no structured payload.
       - `done`   — final event with the persisted assistant message
                    and run metadata (model, provider, tool count).
-      - `error`  — sent in place of `done` on a fatal failure.
+      - `error`  — sent in place of `done` when the reply could not be
+                   saved.
 
-    The turn ends with the token that started it (_turns_follow_grant): its
-    `done` then carries the words of that end as `provider_error`.
+    A reply that did not end whole says so (_reply_as_kept): its `done`
+    carries the words as `provider_error`, and the message as it is kept
+    ends with them. A turn ends with the token that started it too
+    (_turns_follow_grant).
     """
     provider_name = _resolve_provider(req.provider)
     model_resolved = _resolve_model(provider_name, req.model)
@@ -744,13 +883,7 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
             {"id": session_id},
         )
 
-        history_rows = _db_query("""
-            SELECT role, content FROM chat_messages
-            WHERE session_id = %(sid)s AND id < %(uid)s
-            ORDER BY id DESC LIMIT 10
-        """, {"sid": session_id, "uid": user_row["id"]})
-        history_rows.reverse()
-        history = [{"role": r["role"], "content": r["content"]} for r in history_rows]
+        history = _history(session_id, user_row["id"])
 
         try:
             provider_stream = _build_provider_stream(
@@ -784,110 +917,77 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
         """
         blocks_filter = BlocksFilter()
         blocks: list[dict] = []
+        list_lost = False
         final: Optional[StreamDone] = None
 
-        def feed_filter(items) -> Iterator[str]:
-            nonlocal blocks
+        def show_list(raw: list[dict]) -> None:
+            """The model's list looked up and shown. A lookup that fails
+            costs the list, never the reply it came with."""
+            nonlocal blocks, list_lost
+            try:
+                hydrated = _hydrate_blocks(raw)
+            except Exception as e:
+                logger.error(f"The list of a reply could not be looked up: {e}", exc_info=True)
+                list_lost = True
+                return
+            if hydrated:
+                blocks = hydrated
+                run.publish(_format_sse("blocks", {"blocks": hydrated}))
+
+        def show(items) -> None:
             for kind, val in items:
                 if kind == "text" and val:
-                    yield _format_sse("delta", {"text": val})
+                    run.publish(_format_sse("delta", {"text": val}))
                 elif kind == "blocks_json":
-                    raw = parse_blocks_payload(val)
-                    hydrated = _hydrate_blocks(raw)
-                    if hydrated:
-                        blocks = hydrated
-                        yield _format_sse("blocks", {"blocks": hydrated})
+                    show_list(parse_blocks_payload(val))
 
         try:
-            for ev in provider_stream:
-                if isinstance(ev, TextDelta):
-                    for sse in feed_filter(blocks_filter.feed(ev.text)):
-                        run.publish(sse)
-                elif isinstance(ev, ToolStart):
-                    run.publish(_format_sse("tool", {"name": ev.name}))
-                elif isinstance(ev, StreamDone):
-                    final = ev
+            try:
+                for ev in provider_stream:
+                    if isinstance(ev, TextDelta):
+                        # PostgreSQL's text holds no NUL
+                        show(blocks_filter.feed(ev.text.replace("\x00", "")))
+                    elif isinstance(ev, ToolStart):
+                        run.publish(_format_sse("tool", {"name": ev.name}))
+                    elif isinstance(ev, StreamDone):
+                        final = ev
+            except Exception as e:
+                logger.error(f"Provider stream error: {e}", exc_info=True)
+                if final is None and run.turn.reason is None:
+                    final = StreamDone(model=model_resolved, provider=provider_name,
+                                       error=f"The assistant stopped on an error: {e}")
             # Ended from outside before its last word (TurnEnd: a provider
             # stopped so says none): what it said so far is the reply. One
             # whose last word came first ran to its end.
-            ended = run.turn.reason if final is None else None
+            signed_out_midway = final is None and run.turn.reason is not None
+            final = final or StreamDone(model=model_resolved, provider=provider_name)
 
-            for sse in feed_filter(blocks_filter.flush()):
-                run.publish(sse)
-
-            if not blocks:
+            show(blocks_filter.flush())
+            if not blocks and not list_lost:
                 raw_blocks, _ = extract_blocks_with_fallback(blocks_filter.full_text)
                 if raw_blocks:
-                    hydrated = _hydrate_blocks(raw_blocks)
-                    if hydrated:
-                        blocks = hydrated
-                        run.publish(_format_sse("blocks", {"blocks": hydrated}))
+                    show_list(raw_blocks)
 
-            clean_text = strip_tracks_marker(strip_blocks_marker(blocks_filter.full_text))
-            # When the provider failed before producing any tokens
-            # (quota / auth / rate limit) clean_text is empty. Persist
-            # the user-facing error as the assistant content so the
-            # message survives a reload — otherwise the chat bubble
-            # disappears as soon as the user switches sessions or
-            # refreshes. Embed the action link as inline markdown so
-            # the link is preserved through the markdown renderer on
-            # history reloads.
-            if ended is not None:
-                clean_text = f"{clean_text}\n\n— {SIGNED_OUT_REPLY}" if clean_text else SIGNED_OUT_REPLY
-            elif not clean_text and final and final.error:
-                clean_text = f"⚠️ {final.error}"
+            said = strip_tracks_marker(strip_blocks_marker(blocks_filter.full_text))
+            kept = _reply_as_kept(said, bool(blocks), final, signed_out_midway, list_lost)
+            if kept.ended is ReplyEnd.FAILED and final.error:
                 _record_chat_error(session_id, final)
-                act = getattr(final, "error_action", None)
-                if isinstance(act, dict) and act.get("url") and act.get("label"):
-                    clean_text += f"\n\n[{act['label']}]({act['url']})"
             tracks = _tracks_from_blocks(blocks)
-            tracks_data = [
-                {
-                    "id": t.get("id"),                    # media_files.id, None when not owned
-                    "track_id": t.get("track_id"),
-                    "is_owned": t.get("is_owned"),
-                    "title": t.get("title"),
-                    "artist": t.get("artist"),
-                    "album": t.get("album"),
-                    "cover_id": t.get("cover_id"),
-                    "cover_url": t.get("cover_url"),
-                }
-                for t in tracks
-            ] if tracks else None
-
-            model_name = final.model if final else model_resolved
-            provider_used = final.provider if final else provider_name
-            tool_calls_count = final.tool_calls_count if final else 0
             retrieval_log = (
-                [{"source": "tools", "description": f"{tool_calls_count} tool calls"}]
-                if tool_calls_count else []
+                [{"source": "tools", "description": f"{final.tool_calls_count} tool calls"}]
+                if final.tool_calls_count else []
             )
 
-            if final and final.agent_session_id:
+            if final.agent_session_id:
                 try:
                     _save_agent_session_id(
                         session_id, final.provider, final.agent_session_id)
                 except Exception as e:
                     logger.warning(f"Failed to save agent session id: {e}")
 
-            assistant_row = _db_execute("""
-                INSERT INTO chat_messages
-                    (session_id, role, content, tracks_data, blocks_data, model,
-                     filters_detected, retrieval_log, tracks_retrieved)
-                VALUES
-                    (%(sid)s, 'assistant', %(content)s, %(tracks_data)s, %(blocks_data)s,
-                     %(model)s, %(filters)s, %(rlog)s, %(tr)s)
-                RETURNING id, role, content, tracks_data, blocks_data, model, created_at
-            """, {
-                "sid": session_id,
-                "content": clean_text,
-                "tracks_data": json.dumps(tracks_data) if tracks_data else None,
-                "blocks_data": json.dumps(blocks) if blocks else None,
-                "model": f"{provider_used}:{model_name}" if provider_used else model_name,
-                "filters": None,
-                "rlog": json.dumps(retrieval_log) if retrieval_log else None,
-                "tr": len(tracks),
-            })
+            assistant_row = _keep_reply(
+                session_id, kept, blocks, tracks,
+                f"{final.provider}:{final.model}" if final.provider else final.model, retrieval_log)
 
             # First-exchange title refinement: when there was no prior
             # history at request time, we just persisted the user-msg
@@ -899,9 +999,10 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
             # Skip title generation on a provider error/timeout — it spawns
             # ANOTHER (slow) model call and would delay the error `done` past
             # the ~180s point where the client drops the stream.
-            if not history_rows and not (final and final.error) and ended is None:
+            if (not history and kept.ended in (ReplyEnd.WHOLE, ReplyEnd.CUT)
+                    and not final.error and not signed_out_midway):
                 ai_title = _generate_session_title(
-                    req.message, clean_text, provider_used or provider_name,
+                    req.message, said, final.provider or provider_name,
                 )
                 if ai_title:
                     try:
@@ -918,23 +1019,21 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
                 "assistant_msg": assistant_row,
                 "blocks": blocks,
                 "tracks": tracks,
-                "model": model_name,
-                "provider": provider_used,
+                "model": final.model,
+                "provider": final.provider,
                 "tracks_retrieved": len(tracks),
                 "retrieval_log": retrieval_log,
             }
             if ai_title:
                 done_payload["title"] = ai_title
-            if ended is not None:
-                done_payload["provider_error"] = SIGNED_OUT_REPLY
-            elif final and final.error:
-                done_payload["provider_error"] = final.error
-            if final and getattr(final, "error_action", None):
+            if kept.note is not None:
+                done_payload["provider_error"] = kept.note
+            if final.error_action:
                 done_payload["provider_error_action"] = final.error_action
             run.publish(_format_sse("done", done_payload))
         except Exception as e:
-            logger.error(f"Provider stream error: {e}", exc_info=True)
-            run.publish(_format_sse("error", {"message": str(e)}))
+            logger.error(f"A reply could not be kept: {e}", exc_info=True)
+            run.publish(_format_sse("error", {"message": NOT_SAVED}))
         finally:
             # Deregister before waking subscribers: a reattach arriving
             # after this point gets a 404 and refetches messages — the

@@ -495,7 +495,7 @@
   /* ---------- Lightweight markdown ----------
      Line-oriented parser sized for the prose the AI assistant emits in
      practice: headings, horizontal rules, bullet/numbered lists,
-     pipe tables, inline code, **bold**, *italic*. No external
+     pipe tables, fenced and inline code, **bold**, *italic*. No external
      library; escapeHtml runs first so angle brackets in the input
      can't break out of our generated HTML. Streaming-friendly —
      gets re-run on every delta, so partial markup like an
@@ -533,6 +533,7 @@
     let listMode = null;          // 'ol' | 'ul' | null
     let paragraphLines = [];      // raw lines, joined with <br>
     let tableLines = [];          // raw "| ... |" rows pending flush
+    let codeLines = null;         // a fenced block's lines while it is open
 
     const flushParagraph = () => {
       if (paragraphLines.length) {
@@ -585,9 +586,29 @@
       tableLines = [];
     };
 
+    const flushCode = () => {
+      if (codeLines) out.push('<pre><code>' + codeLines.join('\n') + '</code></pre>');
+      codeLines = null;
+    };
+
     for (const rawLine of lines) {
       const line = rawLine;
       const trimmed = line.trim();
+
+      // A fenced block is kept as written, for it is there to be copied;
+      // one still open mid-stream shows what it has so far.
+      if (codeLines) {
+        if (/^`{3,}$/.test(trimmed)) flushCode();
+        else codeLines.push(line);
+        continue;
+      }
+      if (/^`{3,}[^`]*$/.test(trimmed)) {
+        flushTable();
+        flushParagraph();
+        closeList();
+        codeLines = [];
+        continue;
+      }
 
       // Table row — buffer until the run breaks. We don't flush mid-
       // table, so a freshly-arriving header + separator + first row
@@ -650,6 +671,7 @@
       paragraphLines.push(applyInlineMd(line));
     }
 
+    flushCode();
     flushParagraph();
     closeList();
     if (tableLines.length > 0) flushTable();
@@ -14977,13 +14999,15 @@
       return '<span class="research-pending is-blocked">Waits for Claude sign-in</span>';
     }
     // The drain waits before its next claim (B-296): the chip's room holds
-    // the reason; the sheet says the hold's whole line, until when
+    // the reason; the sheet says the wait's whole line, until when
     if (gear.research_waits) {
       return `<span class="research-pending">${RESEARCH_WAITS[gear.research_waits.for]}</span>`;
     }
     return '<span class="research-pending">Awaiting research</span>';
   }
-  const RESEARCH_WAITS = { music: 'Waits while HQPlayer plays', quiet: 'Waits out the quiet hours' };
+  const RESEARCH_WAITS = {
+    claude: 'Waits for Claude', music: 'Waits while HQPlayer plays', quiet: 'Waits out the quiet hours',
+  };
 
   function emailRowHTML(account, emailStatus) {
     const email = (emailStatus && emailStatus.email) || (account && account.email) || '';
@@ -18372,6 +18396,18 @@
               <button class="refresh" data-open-ai>Sign in</button>
             </div>
           </div>`;
+      } else if (g.research_waits && g.research_waits.for === 'claude') {
+        researchHTML = `
+          <div class="research-card">
+            <div class="research-state-row">
+              <span class="research-state-label">${RESEARCH_WAITS.claude}</span>
+            </div>
+            <p class="research-prose empty">${escapeProfileHtml(g.research_waits.line)}</p>
+            <div class="research-meta">
+              <span></span>
+              <button class="refresh" data-open-ai>Set one up</button>
+            </div>
+          </div>`;
       } else if (g.research_waits) {
         researchHTML = `
           <div class="research-card">
@@ -18387,7 +18423,7 @@
               <span class="research-state-label is-awaiting">Awaiting research · queued</span>
             </div>
             <p class="research-prose empty">We don't have a community summary for this model yet. It's been added to the research queue.</p>
-            <p class="helper-prose">AI-on users trigger background research; results sync to everyone via P2P. You'll see specs and sentiment here once it lands.</p>
+            <p class="helper-prose">You'll see specs and sentiment here once it is researched.</p>
           </div>`;
       }
 

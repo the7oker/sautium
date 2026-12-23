@@ -1448,11 +1448,8 @@ for _tool in hqp_assistant.TOOLS:
 
 @mcp.tool()
 def generate_eq_preset(name: str, filters_json: str, description: str = "") -> str:
-    """Generate a parametric EQ preset file for HQPlayer Matrix Processor.
-
-    Creates a Room EQ Wizard (REW) format .txt file that can be loaded into
-    HQPlayer's Matrix Processor via the Browse button. Also provides inline
-    HQPlayer pipeline syntax.
+    """Make a parametric EQ for HQPlayer's Matrix Processor: the text the user
+    pastes into its Process field, with the steps to load it.
 
     Use this when the user asks for EQ adjustments (de-essing, warmth, bass boost, etc.)
     that HQPlayer cannot do natively through its filter/shaper settings.
@@ -1460,36 +1457,18 @@ def generate_eq_preset(name: str, filters_json: str, description: str = "") -> s
     Args:
         name: Preset name (e.g. "de-ess", "warm-vocal", "bass-boost")
         filters_json: JSON array of filter objects. Each filter has:
-            - type: "peak", "lowshelf"/"lshelf", "highshelf"/"hshelf", "highpass"/"hp", "lowpass"/"lp", "notch"
+            - type: "peak", "lshelf", "hshelf", "hp", "lp", "notch", "ap" (all-pass), "bp" (band-pass)
             - freq: Frequency in Hz
             - gain: Gain in dB (for peak and shelf types)
             - q: Q factor (higher = narrower band). Default 0.707
             Example: [{"type":"peak","freq":6500,"gain":-3,"q":4},{"type":"hshelf","freq":9000,"gain":-2,"q":0.7}]
         description: Human-readable description of what this EQ does
     """
+    from eq_generator import eq_preset              # the backend's, on sys.path
     try:
-        import json as _json
-        filters = _json.loads(filters_json)
-        if not isinstance(filters, list) or not filters:
-            return "Error: filters_json must be a non-empty JSON array of filter objects."
-
-        # Validate filters
-        for i, f in enumerate(filters):
-            if "type" not in f or "freq" not in f:
-                return f"Error: filter {i+1} must have 'type' and 'freq' fields."
-
-        # Import generator (backend path already in sys.path)
-        from eq_generator import save_eq_preset
-        result = save_eq_preset(
-            filters=filters,
-            name=name,
-            description=description,
-        )
-        return result["instructions"]
-    except _json.JSONDecodeError as e:
-        return f"Error parsing filters_json: {e}"
-    except Exception as e:
-        return f"Error generating EQ preset: {e}"
+        return eq_preset(name, filters_json, description)
+    except ValueError as e:
+        return f"Error: {e}"
 
 
 # =============================================================================
@@ -1526,9 +1505,10 @@ def gear_system_report() -> str:
 def gear_add_candidate(brand: str, model: str, category: str) -> str:
     """Add a gear model to the user's wishlist (status 'want') and kick off
     background research: specs, community sentiment, measured caveats, and
-    pair-synergy notes against the user's owned sources. Research lands in
-    ~2 minutes; results appear in the Upgrade advisor and via
-    gear_advisor_report. Use when the user asks to consider/compare gear
+    pair-synergy notes against the user's owned sources. The answer says
+    whether the research runs now (a few minutes a model) or what it waits
+    for; results appear in the Upgrade advisor and via gear_advisor_report.
+    Use when the user asks to consider/compare gear
     that is not in the catalog yet. category is one of: headphones, iems,
     dac, amp, player, streamer, speakers, power_amp, preamp,
     integrated_amp, turntable, cartridge, phono_stage (cables and power
@@ -1542,12 +1522,21 @@ def gear_add_candidate(brand: str, model: str, category: str) -> str:
         res = _backend_post("/api/profile/gear", {
             "brand": brand, "model": model, "category": category, "status": "want",
         })
-        return (f"Queued: {brand} {model} ({category}) added as 'want' "
-                f"(gear_model_id {res.get('gear_model_id')}). Background research "
-                "started — specs, sentiment and pair-synergy vs the user's sources "
-                "will be cached in ~2 minutes. Tell the user results will appear in "
-                "the Upgrade advisor, and re-check gear_advisor_report before giving "
-                "verdicts on this model.")
+        added = (f"{brand} {model} ({category}) is on the wishlist as 'want' "
+                 f"(gear_model_id {res['gear_model_id']}). ")
+        if res["research_state"] == "cached":
+            return added + "It is researched already: gear_advisor_report has it."
+        if res["research_state"] == "failed":
+            return added + ("Its last research failed: the user can start it again with Retry on "
+                            "its card. Until then there is no verdict to give on it.")
+        if res["research_waits"]:
+            return added + (f"Its research is queued and waits: {res['research_waits']['line']} "
+                            "Tell the user what it waits for, and give no verdict on this model "
+                            "until gear_advisor_report has it.")
+        return added + ("Its research is under way or next in line — specs, sentiment and "
+                        "pair-synergy vs the user's sources, a few minutes a model. Tell the user "
+                        "the results will appear in the Upgrade advisor, and re-check "
+                        "gear_advisor_report before giving verdicts on this model.")
     except Exception as e:
         return f"Error adding candidate: {e}"
 
