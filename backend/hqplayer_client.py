@@ -12,6 +12,7 @@ Default port: 4321
 import errno
 import ipaddress
 import logging
+import math
 import os
 import re
 import selectors
@@ -20,7 +21,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
-from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol, Tuple, Union
 from dataclasses import asdict, dataclass
 from enum import IntEnum
 from urllib.parse import unquote
@@ -32,6 +33,50 @@ logger = logging.getLogger(__name__)
 # a bare result="Error". Direct SDM fixes it (Desktop 6.2.3, seen live).
 VOLUME_FIXED = ("HQPlayer holds its volume fixed — Direct SDM or a fixed volume "
                 "is on in its settings. Turn your amplifier instead.")
+
+
+def volume_bounds(span: Optional[Dict[str, Any]]) -> Tuple[float, float]:
+    """The lowest and the highest level a volume may be set to, in dB: the
+    range HQPlayer gave (volume_range), or — it gave none — nothing above
+    0 dB: neither a tap nor a word may turn a pair of headphones past full
+    scale."""
+    return (span["min"], span["max"]) if span is not None else (-math.inf, 0.0)
+
+
+def volume_refused(level: float, span: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Why HQPlayer is not sent `level`, in words the assistant can pass on,
+    or None: it is a level of HQPlayer's. A number meant as a percentage is
+    never made one — what it was meant as is the person's to say."""
+    if span is not None and not span["enabled"]:
+        return VOLUME_FIXED
+    low, high = volume_bounds(span)
+    if low <= level <= high:
+        return None
+    allows = f"from {low:g} to {high:g} dB" if span is not None else f"up to {high:g} dB"
+    return (f"{level:g} dB is outside the volume HQPlayer allows here, {allows}. Its volume is in "
+            "decibels, not percent. Nothing was changed: say which level in dB you want.")
+
+
+# What XML 1.0 has no character for, as a tag may carry it: raw, or written
+# as a reference (&#1;), which the parser refuses just the same
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_CHAR_REFERENCE = re.compile("&#(?:x([0-9A-Fa-f]+)|([0-9]+));")
+
+
+def _reference(found: "re.Match") -> str:
+    code = int(found[1], 16) if found[1] else int(found[2])
+    whole = code in (0x9, 0xA, 0xD) or 0x20 <= code <= 0xD7FF or 0xE000 <= code <= 0xFFFD \
+        or 0x10000 <= code <= 0x10FFFF
+    return found[0] if whole else " "
+
+
+def read_xml(answer: Union[bytes, str]) -> ET.Element:
+    """An answer of HQPlayer's as an XML element, on every road it comes by.
+    It is declared UTF-8 and carries tags as the files hold them: a byte that
+    is no UTF-8 reads as U+FFFD, a character no XML has as a space — one
+    badly written tag never costs the answer, nor the connection."""
+    text = answer.decode("utf-8", "replace") if isinstance(answer, bytes) else answer
+    return ET.fromstring(_CHAR_REFERENCE.sub(_reference, _NOT_XML.sub(" ", text)).strip())
 
 
 def connect_address(host: str) -> str:
@@ -406,10 +451,33 @@ STATUS_READINGS = ("apod", "active_bits", "active_channels", "output_delay",
                    "correction", "filter_20k", "filter_junk", "display_position")
 
 
-def _optional(el: ET.Element, key: str, cast: Callable[[str], Any]) -> Any:
-    """An attribute a build may not report: None when it does not."""
+_unread_fields: set = set()
+
+
+def _optional(el: ET.Element, key: str, cast: Callable[[str], Any], unknown: Any = None) -> Any:
+    """An attribute as `cast` reads it, or `unknown`: one a build does not
+    report, or writes in a form not read here — said once a field, never the
+    loss of the answer it came in."""
     value = el.get(key)
-    return None if value is None or value == "" else cast(value)
+    if value is None or value == "":
+        return unknown
+    try:
+        return cast(value)
+    except ValueError:
+        with _unread_lock:
+            said = (el.tag, key) in _unread_fields
+            _unread_fields.add((el.tag, key))
+        if not said:
+            logger.warning("HQPlayer's %s gives %s as %r — not read, taken as unknown",
+                           el.tag, key, value[:80])
+        return unknown
+
+
+def _real(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(value)
+    return number
 
 
 def _flag(value: str) -> bool:
@@ -954,13 +1022,12 @@ class HQPlayerClient:
         line = self._read_line(wait, on_late, keep)
         if line is None:
             return None
-        try:
-            xml_str = line.decode('utf-8').strip()
-            if xml_str:
-                return ET.fromstring(xml_str)
+        if not line.strip():
             self._io_error = "empty answer"
             return None
-        except (ET.ParseError, UnicodeDecodeError) as e:
+        try:
+            return read_xml(line)
+        except ET.ParseError as e:
             logger.error(f"Failed to read response: {e}")
             self._io_error = f"unreadable answer: {e}"
             self.disconnect()
@@ -1243,7 +1310,8 @@ class HQPlayerClient:
         logger.debug(f"PlaylistGet response tag: {response.tag}, attrib: {response.attrib}")
 
         if response.tag != "PlaylistGet":
-            logger.warning(f"Unexpected response tag: {response.tag}")
+            # No playlist: an empty one is taken for one HQPlayer holds
+            self._outcome("PlaylistGet", None, "unparsed", f"answered <{response.tag}>")
             return []
 
         tracks = []
@@ -1291,58 +1359,49 @@ class HQPlayerClient:
             self._outcome("Status", None, "unparsed", f"answered <{response.tag}>")
             return None
 
-        try:
-            # Parse status
-            in_fill, out_fill = response.get("input_fill"), response.get("output_fill")
-            speed = response.get("process_speed")
-            clips = response.get("clips")
-            status = TrackStatus(
-                state=PlaybackState(int(response.get("state", 0))),
-                track_index=int(response.get("track", 0)),
-                track_id=response.get("track_id", ""),
-                position=float(response.get("position", 0.0)),
-                length=float(response.get("length", 0.0)),
-                volume=float(response.get("volume", 0.0)),
-                process_speed=float(speed) if speed is not None else None,
-                input_fill=float(in_fill) if in_fill is not None else None,
-                output_fill=float(out_fill) if out_fill is not None else None,
-                limited=int(clips) if clips is not None else None,
-                tracks_total=int(response.get("tracks_total", 0)),
-                active_mode=response.get("active_mode", ""),
-                active_filter=response.get("active_filter", ""),
-                active_shaper=response.get("active_shaper", ""),
-                active_rate=int(response.get("active_rate") or 0),
-                apod=_optional(response, "apod", int),
-                active_bits=_optional(response, "active_bits", int),
-                active_channels=_optional(response, "active_channels", int),
-                output_delay=_optional(response, "output_delay", lambda v: int(v) / 1e6),
-                correction=_optional(response, "correction", _flag),
-                filter_20k=_optional(response, "filter_20k", _flag),
-                filter_junk=_optional(response, "filter_junk", int),
-                display_position=_optional(response, "display_position", float),
-                track_serial=_optional(response, "track_serial", int),
-                at=time.time() - (time.monotonic() - self.sent_at),
-            )
+        status = TrackStatus(
+            # A state not read is one the SDK does not name: no verdict on it
+            state=PlaybackState(_optional(response, "state", int,
+                                          0 if response.get("state") is None else -1)),
+            track_index=_optional(response, "track", int, 0),
+            track_id=response.get("track_id", ""),
+            position=_optional(response, "position", _real, 0.0),
+            length=_optional(response, "length", _real, 0.0),
+            volume=_optional(response, "volume", _real, 0.0),
+            process_speed=_optional(response, "process_speed", _real),
+            input_fill=_optional(response, "input_fill", _real),
+            output_fill=_optional(response, "output_fill", _real),
+            limited=_optional(response, "clips", int),
+            tracks_total=_optional(response, "tracks_total", int, 0),
+            active_mode=response.get("active_mode", ""),
+            active_filter=response.get("active_filter", ""),
+            active_shaper=response.get("active_shaper", ""),
+            active_rate=_optional(response, "active_rate", int, 0),
+            apod=_optional(response, "apod", int),
+            active_bits=_optional(response, "active_bits", int),
+            active_channels=_optional(response, "active_channels", int),
+            output_delay=_optional(response, "output_delay", lambda v: int(v) / 1e6),
+            correction=_optional(response, "correction", _flag),
+            filter_20k=_optional(response, "filter_20k", _flag),
+            filter_junk=_optional(response, "filter_junk", int),
+            display_position=_optional(response, "display_position", _real),
+            track_serial=_optional(response, "track_serial", int),
+            at=time.time() - (time.monotonic() - self.sent_at),
+        )
 
-            # Parse metadata if present
-            metadata = response.find("metadata")
-            if metadata is not None:
-                status.artist = metadata.get("artist", "")
-                status.album = metadata.get("album", "")
-                status.song = metadata.get("song", "")
-                status.genre = metadata.get("genre", "")
-                status.uri = metadata.get("uri", "")
-                status.track_gain = float(metadata.get("gain") or 0.0)
-                if metadata.get("samplerate"):
-                    status.src_rate = int(metadata.get("samplerate"))
-                    status.src_bits = int(metadata.get("bits") or 0) or None
-                    status.src_channels = int(metadata.get("channels") or 0) or None
-                    status.src_sdm = metadata.get("sdm") == "1"
-
-        except Exception as e:
-            logger.error(f"Failed to parse status: {e}")
-            self._outcome("Status", None, "unparsed", str(e))
-            return None
+        metadata = response.find("metadata")
+        if metadata is not None:
+            status.artist = metadata.get("artist", "")
+            status.album = metadata.get("album", "")
+            status.song = metadata.get("song", "")
+            status.genre = metadata.get("genre", "")
+            status.uri = metadata.get("uri", "")
+            status.track_gain = _optional(metadata, "gain", _real, 0.0)
+            status.src_rate = _optional(metadata, "samplerate", int)
+            if status.src_rate is not None:
+                status.src_bits = _optional(metadata, "bits", int) or None
+                status.src_channels = _optional(metadata, "channels", int) or None
+                status.src_sdm = metadata.get("sdm") == "1"
         if self.reads is not None:
             self.reads(status)
         return status

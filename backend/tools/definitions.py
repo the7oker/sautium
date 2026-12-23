@@ -892,7 +892,9 @@ def register_all():
 
     REGISTRY.register(ToolDef(
         name="hqplayer_set_volume",
-        description="Set HQPlayer volume to an exact level (dB, typically -100 to 0).",
+        description="Set HQPlayer volume to an exact level in dB (0 is full level, lower is quieter). "
+                    "HQPlayer has no percentage: asked for one, or for a bare number like 30, "
+                    "ask the user which level in dB they mean.",
         parameters=[
             ToolParam("level", "number", "Volume level in dB (e.g. -10.0)", required=True),
         ],

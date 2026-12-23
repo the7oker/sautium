@@ -12495,6 +12495,10 @@
       </section></section>`;
   }
 
+  // A Benchmark and a comparison clear HQPlayer's playlist: the node's queue
+  // is put back, one the person made in HQPlayer's own window is not
+  const HQP_OWN_LIST_GOES = 'A playlist made in HQPlayer itself is cleared: save it there first.';
+
   // `entry`: one picker entry measured alone ({kind, name, src_rate,
   // src_channels} — the source its mark is read for), in the mode HQPlayer
   // is in: the owner's own setting, then that entry with the rest of it.
@@ -12518,7 +12522,7 @@
          'With the rate at Auto and Auto rate family on in HQPlayer\'s settings, each source plays in its own family and none of this is built.'];
     // What every run's own question says, as this one starts the run itself
     lines.push(`Sautium stops playback and plays test noise through ${escapeProfileHtml(s.label || 'HQPlayer')}${
-      b.volume_control ? ' at its lowest volume' : ''}. Your queue comes back when it is done.`);
+      b.volume_control ? ' at its lowest volume' : ''}. Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`);
     if (!b.volume_control) lines.push('<b>HQPlayer cannot turn the noise down below your level on this output — turn your amplifier down first.</b>');
     const ok = await window.confirmDestructive({
       title: 'Measure across rate families?', message: lines.join('<br><br>'),
@@ -12536,9 +12540,9 @@
       b.volume_control ? ' at its lowest volume' : ''}`;
     const lines = entry
       ? [`${through}: your own setting, then ${escapeHtml(entry.name)} with the rest of it.`,
-         'Your queue comes back when it is done.']
+         `Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`]
       : [`${through}${est ? ' for ' + fmtAbout(est.seconds) : ''}, through ${what}.`,
-         'The DAC may click its relays when the rate changes. Your queue comes back when it is done.'];
+         `The DAC may click its relays when the rate changes. Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`];
     if (!b.volume_control) lines.push('<b>HQPlayer cannot turn the noise down below your level on this output — turn your amplifier down first.</b>');
     if (!b.cuda) lines.push('CUDA offload is not known for this HQPlayer: what is measured now is kept apart from runs after you set it.');
     // Asked across families, the person has just said yes to what it may cost
@@ -14543,6 +14547,7 @@
             <p class="ab-ctx">${abContext(v.context.words)}</p>
             ${v.rate_note ? `<p class="ab-warn">${abContext(v.rate_note)}</p>` : ''}
             <p class="ab-warn">Keep HQPlayer's window and your DAC's display out of sight.</p>
+            <p class="ab-warn">${HQP_OWN_LIST_GOES}</p>
             ${v.form === 'pair' && form === 'pair' ? abOwnSlow(v) : '' /* never in the chain: it would name the side heard after the long pause */}
             ${v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : ''}
             ${abSay(ab)}
@@ -19806,6 +19811,14 @@
       : '';
     const cliReady = (isCli && cliState && cliState.state === 'ready');
     const cliBlocksAuth = (isCli && cliState && cliState.state !== 'ready');
+    // What goes to an AI provider with no word to the assistant, said once one
+    // is set up (TERMS-2). Gear research does not follow the pick
+    // (gear_research_worker._research), so the text is one for every provider.
+    const setUp = isCli ? cliReady : (hasProvider && !outside && !isUnauth);
+    const unaskedRow = setUp ? `
+        <div class="form-row stacked">
+          <div class="row-stack-sub">Naming your mixes uses this provider too. Looking up your gear uses Claude Code or an Anthropic key, whichever provider you chose. Neither asks each time.</div>
+        </div>` : '';
     return `
       <div class="form-group">
         <div class="form-row">
@@ -19839,6 +19852,7 @@
         </div>
         ${isCli ? cliBlock : (hasProvider && !outside ? authRow : '')}
         ${hasProvider && !isCli && !outside ? usageRow : ''}
+        ${unaskedRow}
       </div>
     `;
   }
@@ -21110,8 +21124,10 @@
     }
   });
 
-  /* Network's Terms group: the version accepted and when, or that none is,
-     and the row that opens the sheet. None where the node holds no text. */
+  /* Network's Terms group: the newest version, accepted and when, or that it
+     is not — with what the node does meanwhile: nothing of lyric vectors, or
+     what the newest version its owner did accept lets it (TERMS-2) — and the
+     row that opens the sheet. None where the node holds no text. */
   function _renderTermsGroup(terms) {
     if (!terms || !terms.version) return '';
     const accepted = (terms.accepted || []).find(a => a.version === terms.version);
@@ -21119,6 +21135,8 @@
       ? `accepted ${escapeHtml(new Date(accepted.at)
           .toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}`
       : 'not accepted';
+    const under = (terms.accepted || [])[0];                    // newest first
+    const old = under && `<span class="num">${under.version}</span>`;
     return settingsGroup({ label: 'Data terms', rows: `
         <div class="form-row is-clickable" data-action="open-terms" role="button" tabindex="0">
           <span class="form-label">Version <span class="num">${terms.version}</span></span>
@@ -21129,6 +21147,8 @@
         </div>
         <div class="form-row stacked"><div class="row-stack-sub">${accepted
           ? 'Lyric vectors travel between this node and the nodes whose owners accepted these terms.'
+          : under
+          ? `You accepted version ${old}. Until you accept this one, this node shares and receives only the lyric vectors published under version ${old}. Everything else works as before.`
           : 'Until you accept them, this node shares and receives no lyric vectors. Everything else works as before.'
         }</div></div>` });
   }

@@ -1006,15 +1006,19 @@ walk alone moves them.
 
 The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
 once its owner accepted the network's data terms (`terms_accepted`). Since
-2026-12-13 (TERMS-1) version 1 is the release's text:
-`desktop/p2p/TERMS.md`, in English (alone since 2026-12-14, the owner's
-word), its sha256 in `desktop/p2p/terms.TEXTS`, kept unconverted by git
-(`-text`) so every checkout hashes the same; the site's `/terms` is a copy
-its build checks against it. The owner accepts it once in the Web UI — a
-sheet at the first start that finds it unanswered, Network's Terms row
-later; Not now leaves the node as before, without lyric vectors, and only
-a newer version asks again — and the vectors computed before it are sealed
-at the notary's next wake, naming version 1. A pull carries the asker's
+2026-12-13 (TERMS-1) the release carries their text:
+`desktop/p2p/TERMS.md`, the newest version (version 2 since 2026-12-23,
+TERMS-2: only its clauses on what a signature names and on what waits for an
+acceptance changed), in English (alone since 2026-12-14, the owner's
+word), its sha256 in `desktop/p2p/terms.TEXTS` beside every older version's,
+kept unconverted by git (`-text`) so every checkout hashes the same; the
+site's `/terms` is a copy its build checks against it. The owner accepts each
+version once in the Web UI — a sheet at the first start that finds the newest
+unanswered, Network's Terms row later; Not now leaves the node as before,
+under the version it accepted or without lyric vectors, and only
+a newer version asks again — and the vectors computed before the first
+acceptance are sealed at the notary's next wake, each naming the newest
+version accepted when it is sealed. A pull carries the asker's
 statements in `X-Sautium-Terms` — per accepted
 version `sautium-terms:v1:<version>:<sha256 of the text>:<time>` signed by
 its node key, beside the wire v1 signature; the holder checks the newest it

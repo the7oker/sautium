@@ -759,7 +759,9 @@ too". Leaves whatever is already queued in front of them.
 HQPlayer is the selected output.
 - **hqplayer_get_status**: HQPlayer's own transport state. For the current track and the 
 active output, get_player_state answers on every output.
-- **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls.
+- **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls. The level is in dB \
+(0 is full level, lower is quieter), never percent: asked for a percentage or a bare number like \
+30, ask which level in dB they mean; never convert one.
 - **hqplayer_get_settings**: Get DSP settings (filters, dither/shapers, output modes, sample rates).
 - **hqplayer_set_filter(filter_name, slot)**: Set upsampling filter — in the slot the track playing \
 uses (1x for 44.1/48 kHz sources, Nx for 88.2 kHz and above) unless the user names one: \

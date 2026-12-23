@@ -383,7 +383,10 @@ def hqplayer_volume_down() -> str:
 
 @mcp.tool()
 def hqplayer_set_volume(level: float) -> str:
-    """Set HQPlayer volume to an exact level (dB, typically -100 to 0).
+    """Set HQPlayer volume to an exact level in dB (0 is full level, lower is quieter).
+
+    HQPlayer has no percentage: asked for one, or for a bare number like 30,
+    ask the user which level in dB they mean.
 
     Args:
         level: Volume level in dB (e.g. -10.0)

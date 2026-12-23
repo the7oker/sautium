@@ -108,7 +108,11 @@ no internet access ("not authenticated and no internet access").
   while stopped leaves the slot to the play press
 
 ### ✅ Volume Control
-- `set_volume(value)` - Set volume level
+- `set_volume(value)` - Set volume level, in dB as it stands. A number somebody
+  named (`POST /api/player/volume`: the assistant's `hqplayer_set_volume`) is held
+  against `volume_range()` first (since 2026-12-23, B-605): outside it — "volume 30"
+  went out as +30 dB — or above 0 dB where no range is given, it is refused in words
+  that name the range (`volume_refused`), nothing sent
 - `volume_up()` - Increase volume
 - `volume_down()` - Decrease volume
 - `volume_range()` - `{min, max, enabled, adaptive}`: `<VolumeRange min="-60" max="0"
@@ -456,6 +460,13 @@ command it carried), a `Status`/`State` that did not parse — lands in one ring
 of 50 shared by all client instances (`HQPlayerClient.last_errors()`, paths
 cut to their last two components). The DSP screen's `/config`, the
 assistant's HQPlayer tools and the playback backend's warnings quote it.
+An answer is read as leniently on this connection as the library's is
+(`hqplayer_client.read_xml`, the one parser of HQPlayer's XML, since
+2026-12-23): a tag's byte that is no UTF-8 reads as U+FFFD, a control
+character — raw or as a reference (`&#1;`) — as a space, and neither costs
+the answer or the connection. A `Status` field that does not read is that
+field unknown, the rest standing (a state that does not is one the SDK does
+not name: no verdict on it).
 HQPlayer logs the same reason on its side as `clControlThread::ParseMsg():
 <reason>`. A `PlaylistAdd` of a file HQPlayer cannot open may still answer OK
 and add nothing (seen on the Pi, 2026-09-27); its log then names the file in
@@ -1088,6 +1099,27 @@ comes after the control port answers again — so neither can end the wait.
     did not take: never reconciled on its own, and never edited by the
     queue's places — a remove, a reorder, a "play next" are the queue's
     alone until the play press re-mirrors. An attach that finds HQPlayer
+    **stopped** reads its playlist first (since 2026-12-23, B-605): what the
+    node did not put there is another's — somebody's own list from
+    HQPlayer's window, another controller's — and nothing is sent, not the
+    queue nor what is added to it meanwhile; the mirror drifts as at a
+    return, the slot the queue stood on is a spot, Now Playing names it, and
+    the person's first Play takes HQPlayer. Until then an attach handed a
+    stopped HQPlayer the queue whatever it held. The node's own, taken afresh
+    as before (`_left_here`): an empty playlist, or one whose every entry is a
+    stream at this node's media proxy (of any session), a file of the queue's
+    at an address the node had before (by its token), one the attachments
+    before left there in this process (an older queue, another output having
+    played since), or a file the restored queue names, in a list that starts
+    as the queue starts or ends as it ends — a queue of the whole library
+    names every file a person may pick. One foreign entry makes it another's;
+    so does an older queue by path after a restart, and a track by path that
+    left the queue while HQPlayer played it — those files cannot be told from
+    the person's own. It stays another's, whatever the queue takes and
+    HQPlayer plays of it, until a Play here, or until it is empty or the queue
+    itself. A playlist HQPlayer does not give at the attach leaves the mirror
+    lost: nothing goes to it until it is read, and judged as at a return.
+    An attach that finds HQPlayer
     playing or paused leaves its playlist alone and judges it at once, as
     the canary does (since 2026-10-13): another controller's, or one that is
     no longer the queue, is drifted before a tap can select into it — and so
@@ -2150,7 +2182,8 @@ playlist of the node's own that is not the queue drifts, a mirror lost by a
 refusal stays lost until the next press); read as a restart, it handed a
 mirror lost by a refusal to a stopped HQPlayer, no press asked. A
 playlist read back so that holds an entry the node never gave HQPlayer is no
-restart (since 2026-11-09): another controller's — Roon's
+restart (since 2026-11-09; at an attach to a stopped HQPlayer too, since
+2026-12-23): another controller's — Roon's
 cycle went on while HQPlayer answered nothing past the client's timeout, a
 heavy engine's Stop — so the mirror drifts and nothing is sent, a mirror lost
 in the silence (an add owed, an edit's hand-over) too, its reconverge given up;
@@ -2171,7 +2204,8 @@ Roon's playlist, no return at all): a stopped HQPlayer whose playlist holds an e
 the node never gave — in a mirror lost from anything but a tail, or while a slot
 of the queue is gone from it, or with the queue holding none — drifts and is sent
 nothing; a tail mirror's own entries beside all of ours are taken afresh as before.
-While HQPlayer rests on another controller's playlist so, the person's words for the
+While HQPlayer rests on another controller's playlist so — stopped, whichever entry
+it rests on and whatever spot stands — the person's words for the
 queue are the queue's alone, as while it plays (the mirror's state, above). The node never writes over
 another controller's playback without a person's word. An HQPlayer Embedded in trial mode
 stops every 30 minutes and must be restarted — its control port stays open
