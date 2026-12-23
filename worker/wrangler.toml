@@ -5,6 +5,19 @@ compatibility_date = "2024-01-01"
 # the owner's brake on every write route, is set there, never here.
 keep_vars = true
 
+# Workers Logs, invocation logs and traces off: an invocation's log would keep
+# the caller's address beside what it asked. The errors this Worker writes are
+# read live (`wrangler tail`) and kept nowhere.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
 # KV namespace: the Worker's records (certificates, stamps, verified email);
 # its binding keeps the historic name. No limit counts here.
 [[kv_namespaces]]

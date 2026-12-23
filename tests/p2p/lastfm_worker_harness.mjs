@@ -288,7 +288,7 @@ async function restartDesk() {
 // Every table the desk keeps — those it ought to as none when it has not
 // made them — a BLOB as its hex
 const DESK_TABLES = ["lane_calls", "node_spend", "nodes", "stops", "seen", "cache", "backoff",
-                     "cache_days", "sketch", "desk_meta", "buckets", "lane_flows"];
+                     "cache_days", "sketch", "desk_meta", "buckets", "lane_flows", "connect_networks", "connect_days"];
 const tables = () => {
   const made = deskDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
   return Object.fromEntries([...new Set([...DESK_TABLES, ...made])].map((t) => [t, made.includes(t)
@@ -354,9 +354,9 @@ function findImages(value, path = "$") {
   return found;
 }
 
-async function connect(node) {
+async function connect(node, opts = {}) {
   // The person's account through the Worker: the session and its ticket.
-  const r = await ask(node, "/v1/auth/session", { token: GOOD_TOKEN });
+  const r = await ask(node, "/v1/auth/session", { token: GOOD_TOKEN }, opts);
   return { username: r.body.data.username, sk: r.body.data.sk, ticket: r.body.data.ticket };
 }
 
@@ -922,6 +922,190 @@ const scenarios = {
              nowPlayingCalls: callsOf("track.updateNowPlaying").length };
   },
 
+  async networks() {
+    // Session exchanges, each of a key of its own. One address asks nine at
+    // once with tokens Last.fm refuses, then one it takes; newcomers from
+    // other addresses connect all the while; an IPv6 /48 is one network.
+    const today = () => newNode({ issuedAt: new Date(runNow() - 3_600_000) });
+    const exchange = async (ip, token = GOOD_TOKEN) => {
+      const r = await ask(await today(), "/v1/auth/session", { token }, { ip });
+      return [r.status, r.body.ok ?? null, r.body.why ?? null];
+    };
+    const calls = () => callsOf("auth.getSession").length;
+    const out = {};
+    const crowd = [];
+    for (let i = 0; i < 9; i++) crowd.push(today());
+    const nodes = await Promise.all(crowd);
+    const burst = await Promise.all(nodes.map((n, i) => ask(n, "/v1/auth/session", { token: `made-up ${i}` },
+                                                            { ip: "203.0.113.9" })));
+    out.burst = burst.map((r) => r.status);
+    out.burstCalls = calls();
+    // With the lane's own bucket empty too: a loan is no way round
+    drain("connect");
+    const sixth = await ask(await today(), "/v1/auth/session", { token: GOOD_TOKEN }, { ip: "203.0.113.9" });
+    out.sixth = { status: sixth.status, ...sixth.body, now: undefined };
+    out.midnight = new Date((Math.floor(Date.now() / DAY) + 1) * DAY).toISOString();
+    out.elsewhere = await exchange("198.51.100.7");
+    out.lent = tables().lane_flows.map((r) => [r.served, r.n]);
+    await restartDesk();
+    out.afterRestart = await exchange("203.0.113.9");
+    // Its other asks are nobody's concern here
+    out.lookup = (await ask(await today(), "/v1/artist/info", { artist: "Anyone" }, { ip: "203.0.113.9" })).status;
+    desk.obj.buckets.clear();
+    desk.obj.stored.clear();
+    out.v6 = [];
+    for (let i = 1; i <= 6; i++) out.v6.push((await exchange(`2001:db8:7:${i}::${i}`))[2]);
+    out.otherV6 = await exchange("2001:db8:8::1");
+    out.days = tables().connect_days.map((r) => [r.ended, r.n]);
+    out.networks = tables().connect_networks.map((r) => r.n).sort();
+    out.columns = [Object.keys(tables().connect_networks[0]).sort(), Object.keys(tables().connect_days[0]).sort()];
+    out.calls = [calls(), tables().lane_calls.reduce((sum, r) => sum + r.n, 0) - callsOf("artist.getInfo").length];
+    const yesterday = tables().connect_networks.map((r) => r.network);
+    clock.offset += DAY;
+    out.nextDay = await exchange("203.0.113.9");
+    out.sameToken = tables().connect_networks.filter((r) => r.day === Math.floor(Date.now() / DAY))
+      .some((r) => yesterday.includes(r.network));
+    await desk.fire();
+    out.swept = [tables().connect_networks.length, new Set(tables().connect_days.map((r) => r.day)).size];
+    return out;
+  },
+
+  async newcomers() {
+    // A day of ten newcomers, each at an address of their own, hours apart —
+    // and, with --stranger, one address asking every twenty seconds with keys
+    // it goes on making. How many connect.
+    const today = () => newNode({ issuedAt: new Date(runNow() - 3_600_000) });
+    const stranger = args.includes("--stranger");
+    const keys = [];
+    for (let i = 0; i < 20; i++) keys.push(await today());
+    let connected = 0;
+    let asked = 0;
+    for (let i = 0; i < 10; i++) {
+      for (let k = 0; stranger && k < 60; k++) {
+        clock.offset += 20_000;
+        await ask(keys[asked++ % keys.length], "/v1/auth/session", { token: `made-up ${asked}` }, { ip: "203.0.113.9" });
+      }
+      if (!stranger) clock.offset += 60 * 20_000;
+      const r = await ask(await today(), "/v1/auth/session", { token: GOOD_TOKEN }, { ip: `198.51.100.${i + 1}` });
+      if (r.status === 200) connected += 1;
+    }
+    return { connected, asked, calls: callsOf("auth.getSession").length,
+             days: Object.fromEntries(tables().connect_days.map((r) => [r.ended, r.n])) };
+  },
+
+  async networkGivenBack() {
+    // A stop between an exchange's turn and its call: the turn goes back, its
+    // network's count with it.
+    const node = await newNode();
+    const grant = desk.obj.grant;
+    desk.obj.grant = function (pick, now) {
+      grant.call(this, pick, now);
+      deskDb.prepare("INSERT INTO stops (kind, at, code) VALUES ('all', ?, 26)").run(Date.now());
+    };
+    const r = await ask(node, "/v1/auth/session", { token: GOOD_TOKEN });
+    delete desk.obj.grant;
+    return { answer: [r.status, r.body.error], calls: upstreamCount(), networks: tables().connect_networks.map((c) => c.n),
+             days: tables().connect_days.map((c) => [c.ended, c.n]) };
+  },
+
+  async networkFailures() {
+    // Last.fm failing the exchanges themselves: none of the network's five,
+    // and as many asks as one network has, however they end.
+    const exchange = async () => {
+      const r = await ask(await newNode(), "/v1/auth/session", { token: GOOD_TOKEN }, { ip: "203.0.113.9" });
+      return [r.status, r.body.why ?? null];
+    };
+    const row = () => tables().connect_networks.map((r) => [r.n, r.asks]);
+    const out = { failed: [] };
+    for (let i = 0; i < 5; i++) {
+      upstream.next.push({ status: 503, text: "<html>down</html>" });
+      out.failed.push(await exchange());
+    }
+    upstream.next.push({ status: 200, body: { error: 29, message: "Rate limit exceeded" } });
+    out.limited = await exchange();
+    clock.offset += 61_000;
+    out.after = row();
+    out.up = await exchange();
+    out.upRow = row();
+    for (let i = 0; i < 3; i++) {
+      upstream.next.push({ status: 503, text: "<html>down</html>" });
+      await exchange();
+    }
+    out.atTheAsks = row();
+    const calls = upstreamCount();
+    out.eleventh = await exchange();
+    out.eleventhCalls = upstreamCount() - calls;
+    return out;
+  },
+
+  async oddPage() {
+    // Last.fm answers one ask with a page that is not its API's.
+    const page = () => upstream.next.push({ status: 406, text: "<html>Not Acceptable</html>" });
+    const [a, b] = [await newNode(), await newNode()];
+    const told = (r) => [r.status, r.body.ok ?? null, r.body.lastfm?.error ?? r.body.error ?? null];
+    const info = (node, artist) => ask(node, "/v1/artist/info", { artist });
+    const out = {};
+    const session = await connect(b);
+    page();
+    out.first = told(await info(a, "Odd One"));
+    let calls = upstreamCount();
+    out.held = told(await info(b, "Odd One"));
+    out.heldCalls = upstreamCount() - calls;
+    out.others = [told(await info(b, "Plain One")), told(await info(a, "Plain Two")),
+                  (await ask(b, "/v1/scrobble", { session, scrobbles: [{ artist: "A", track: "T", timestamp: nowS() - 60 }] })).status];
+    out.backoff = tables().backoff;
+    // Held no more, asked again: odd again, held twice as long
+    clock.offset += 31_000;
+    page();
+    out.again = told(await info(b, "Odd One"));
+    clock.offset += 31_000;
+    calls = upstreamCount();
+    out.stillHeld = told(await info(a, "Odd One"));
+    out.stillHeldCalls = upstreamCount() - calls;
+    clock.offset += 31_000;
+    out.wellAtLast = told(await info(a, "Odd One"));
+    // A person's own ask waits, alone; another's goes on
+    page();
+    const scrobble = (node, s) => ask(node, "/v1/scrobble", { session: s, scrobbles: [{ artist: "A", track: "T", timestamp: nowS() - 60 }] });
+    const own = await connect(a, { ip: "198.51.100.7" }).catch(() => null);
+    out.ownExchange = own;
+    out.othersGoOn = (await scrobble(b, session)).status;
+    calls = upstreamCount();
+    out.ownStillHeld = told(await ask(a, "/v1/auth/session", { token: GOOD_TOKEN }, { ip: "198.51.100.7" }));
+    out.ownStillHeldCalls = upstreamCount() - calls;
+    // Two different asks, nothing answered well between them: everyone's
+    page();
+    page();
+    out.one = told(await info(a, "Blocked 1"));
+    const second = await info(b, "Blocked 2");
+    out.two = told(second);
+    out.wait = second.body.retry_after;
+    calls = upstreamCount();
+    out.everyone = told(await info(b, "Plain Three"));
+    out.everyoneCalls = upstreamCount() - calls;
+    out.kept = tables().backoff.map((r) => r.ms);
+    // The backoff over and the block still there: one ask more, twice as long
+    clock.offset += 31_000;
+    page();
+    out.three = told(await info(b, "Blocked 3"));
+    out.keptThen = tables().backoff.map((r) => r.ms);
+    clock.offset += 61_000;
+    out.over = told(await info(b, "Plain Four"));
+    out.backoffAfter = tables().backoff;
+    // Two odd names of one node: the second waits past everyone's wait, so
+    // that wait is not begun again by the ask that ends it
+    page();
+    page();
+    out.twice = [told(await info(a, "Twice 1")), told(await info(a, "Twice 2"))];
+    clock.offset += 31_000;
+    calls = upstreamCount();
+    out.afterTheWait = told(await info(a, "Twice 2"));
+    out.afterTheWaitCalls = upstreamCount() - calls;
+    out.goesOn = told(await info(a, "Plain Five"));
+    out.backoffAtLast = tables().backoff;
+    return out;
+  },
+
   async stops() {
     const node = await newNode();
     const session = await connect(node);
@@ -937,8 +1121,8 @@ const scenarios = {
     out.limited = { first: [limited.status, limited.body.retry_after], next: [afterLimit.status, afterLimit.body.retry_after],
                     afterRestart: afterRestart.status, calls: upstreamCount() - calls, kept: tables().backoff };
     clock.offset += 31_000;
-    // An HTML page instead of the API's answer is a refusal too: the backoff doubles.
-    upstream.next.push({ status: 403, text: "<html>blocked</html>" });
+    // The next refusal, with no good answer since, doubles the backoff.
+    upstream.next.push({ status: 200, body: { error: 29, message: "Rate Limit Exceeded" } });
     const challenged = await ask(node, "/v1/artist/info", { artist: "Challenged" });
     out.challenge = [challenged.status, challenged.body.retry_after];
     clock.offset += 61_000;
@@ -1382,7 +1566,7 @@ const scenarios = {
       else if (pick === 3) {
         r = await ask(node, "/v1/scrobble", { session, scrobbles: [{ artist: "A", track: `T${i}`, timestamp: nowS() - 60 }] });
       } else if (pick === 4) r = await ask(node, "/v1/nowplaying", { session, artist: "A", track: `T${i}` });
-      else r = await ask(node, "/v1/auth/session", { token: GOOD_TOKEN });
+      else r = await ask(node, "/v1/auth/session", { token: GOOD_TOKEN }, { ip: `198.18.${i >> 8}.${i & 255}` });
       statuses[r.status] = (statuses[r.status] ?? 0) + 1;
       check(counted(), Math.floor(Date.now() / DAY), i);
     }
@@ -1697,6 +1881,7 @@ const scenarios = {
     const needles = [session.sk, session.ticket, GOOD_TOKEN, USER, secretTitle, "Private Artist", "Private Album",
                      "Song 0", "203.0.113.9"];
     return { leakedInStore: needles.filter((n) => kept.includes(n)), consoleLines,
+             connects: [tables().connect_networks.map((r) => r.n), tables().connect_days.map((r) => [r.ended, r.n])],
              nodeRow: tables().node_spend.map((r) => Object.keys(r).sort()),
              source: { consoleCalls: (readFileSync(join(workerDir, "lastfm.js"), "utf-8").match(/console\./g) || []).length } };
   },

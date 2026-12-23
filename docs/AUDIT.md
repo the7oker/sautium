@@ -276,7 +276,9 @@ and by design; the report should list them as matches, not discrepancies:
   Cloudflare) receives every Last.fm request a node makes, signed by the
   node's key with its birth certificate: the artist or tag asked, and for a
   connected account its session key, the Worker's ticket for it and the
-  plays scrobbled. It keeps counts per key and lane, the stops Last.fm
+  plays scrobbled. It keeps counts per key and lane, for a day how many
+  connections to Last.fm each network made (under a keyed hash of its
+  address, never the address), the stops Last.fm
   caused, and Last.fm's catalogue answers for up to 30 days, tied to no
   node; never a session, a play or who asked for what. Workers Logs are off
   for it.
@@ -292,9 +294,11 @@ and by design; the report should list them as matches, not discrepancies:
   Merkle roots the notary timestamps, signed by the node's key (no content);
   a public key and its own signature for a birth certificate; invite mails
   the owner sends; a reachable node's public key, port and capabilities for
-  the directory (with the address the edge saw); boxed envelopes for the
-  master's mailbox; a peppered hash of the requesting address beside each
-  timestamped root.
+  the directory (with the address the edge saw, deleted at whatever is
+  asked of the directory once two hours have passed since the registration);
+  boxed envelopes for the master's mailbox; a peppered hash of the requesting
+  address beside each timestamped root. Workers Logs are off for it too
+  (`worker/wrangler.toml` of 2026-12-24, in force from its deploy).
 - The **cover routes take no signature** (`/api/covers/*`: an `<img>`
   cannot sign one), so anyone on the LAN can make the node fetch an outside
   cover: only a Cover Art Archive front or a YouTube thumbnail, each by

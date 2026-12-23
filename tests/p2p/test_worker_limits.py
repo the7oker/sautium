@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,25 @@ def test_an_invite_needs_a_certificate_and_a_verified_email():
     assert r["unverified"]["status"] == 403
     assert r["uncertified"]["status"] == 403
     assert r["mailsAfterRefusals"] == 0
+
+
+def test_no_mail_goes_to_a_domain_that_certainly_takes_none():
+    """A bounce counts against the network's one mail account. Where the DNS
+    names no server for the domain and no address in its place, or says it
+    takes no mail, the person is told at once and no counter is spent; any
+    doubt, a resolver that fails or keeps silent, is a mail sent."""
+    r = _run("mailDomains")
+    codes = list(r["codes"].items())
+    assert [(a["status"], a["body"]) for _, a in codes[:6]] == [(400, {"error": "invalid email"})] * 6
+    assert set(r["mailed"].values()) == {0}
+    assert {domain: a["status"] for domain, a in codes[6:]} == dict.fromkeys(
+        ["web.example", "six.example", "two.example", "broken.example", "page.example"], 200)
+    assert r["sixth"]["status"] == 429
+    assert r["inviteGone"]["body"] == {"error": "invalid email"}
+    assert r["inviteLost"]["status"] == r["inviteSilent"]["status"] == 200
+    assert 1900 <= r["waited"] < 5000
+    assert r["stranger"]["status"] == 403 and r["askedForStranger"] == []
+    assert r["asked"] == ["MX gone.example", "A gone.example", "AAAA gone.example"]
 
 
 def test_the_invite_text_is_short_plain_text_counted_in_characters():
@@ -741,6 +761,24 @@ def test_a_registration_without_an_address_is_refused_before_any_write():
     r = _run("directory")
     assert r["olderWorker"] == [503, {"error": "temporarily unavailable"}]
     assert r["olderWorkerWrote"] is False
+
+
+# --- the terms ---------------------------------------------------------------
+
+def test_a_row_past_its_term_goes_at_the_next_ask_of_any_kind():
+    """A volunteer's address two hours after it registered, a birth and a
+    stamp after ninety days, a letter in the mailbox after thirty: gone at a
+    read, with no new row of the kind to bring it, and handed to nobody."""
+    r = _run("terms")
+    assert r["hinted"] == r["nodes"] == ["fresh"]
+    assert r["births"] == r["stamps"] == ["fresh"]
+    assert r["drained"] == r["mail"] == ["fresh"] and r["held"] == [1]
+
+
+def test_workers_logs_are_off_for_this_worker_too():
+    config = tomllib.loads((HERE.parents[1] / "worker" / "wrangler.toml").read_text(encoding="utf-8"))
+    assert config["observability"] == {"enabled": False, "logs": {"enabled": False, "invocation_logs": False},
+                                       "traces": {"enabled": False}}
 
 
 # --- the birth ledger --------------------------------------------------------

@@ -32,7 +32,9 @@
  * lanes for lookups, history, scrobbles, the session exchange and
  * now-playing — each key's share, the one pace of 0.6 s, the stops
  * (Last.fm's error 26 or 10 stops everything, 33 everything but the
- * scrobbling methods, its 29 backs the pace off), and the cache. Each lane
+ * scrobbling methods, its 29 backs the pace off, a page that is not the
+ * API's holds its own ask back alone until a second, different ask meets one
+ * too), and the cache. Each lane
  * fills a bucket at the pace its 32 days allow, a day's worth at most; a lane
  * with no token takes one a full bucket would throw away, charged to that
  * lane's number. The turns go to the persons first — a node says a lookup is
@@ -47,8 +49,14 @@
  * take, held to a full bucket (never the instant of a take), the cache's answers (lookups only, nobody's in
  * particular, each under exactly what Last.fm was asked, with the day each
  * was last asked), the cache's figures by day, method and how an item was
- * asked, the sketch's counters (hashed, no name in them), and the signatures
- * of the last three minutes.
+ * asked, the sketch's counters (hashed, no name in them), the signatures of
+ * the last three minutes, and of the session exchange, which one network may
+ * make CONNECTS_PER_NETWORK a UTC day: how many each network made that day,
+ * and asked,
+ * under a keyed hash of its address and the day (never the address, gone
+ * within hours of the day's end), and the day's counts of how they ended,
+ * no key and no network in them (`connect_days`: what the owner reads to see
+ * whether people connect).
  * Workers Logs are off for this Worker (lastfm.toml), and nothing here logs a
  * request's contents. What an answer tells a node of the others is in its
  * share — the level their counts leave it and, once it has spent its share,
@@ -145,6 +153,15 @@ const PERSON_PER_DAY = 120;
 // them, claim no person's turn and cast no vote: a wave of fresh keys cannot
 // take the network's month, the persons' reserve or the cache.
 const YOUNG_MS = 7 * DAY;
+// The session exchanges one network may make in a UTC day: an exact IPv4
+// address, an IPv6 /48 (addressKey), as the notary counts its codes. The
+// lane is small, so no one network takes its day, loans from the other lanes
+// included. Five people behind one shared address connect in a day; the sixth
+// is told the next. An exchange Last.fm itself failed (a 5xx, a page not its
+// API's, its 29) is none of the five, but it is an ask of the lane's: as many
+// asks as CONNECT_ASKS_PER_NETWORK, however they end.
+const CONNECTS_PER_NETWORK = 5;
+const CONNECT_ASKS_PER_NETWORK = 10;
 const SCROBBLE_BATCH = 50;
 const HISTORY_PAGE = 200;
 const HISTORY_BOUND = 5_000;
@@ -180,6 +197,7 @@ const SIGNED_METHODS = new Set(["auth.getSession", "track.scrobble", "track.upda
 
 const TICKET_VERSION = "1";
 const TICKET_LABEL = "sautium-lastfm-ticket-v1";
+const NETWORK_LABEL = "sautium-lastfm-network-v1";
 
 const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -315,11 +333,15 @@ function historyBound(env) {
 // (a copied backup on a node of its own, a stolen key) signs nothing here. A
 // new API secret, or a node's new key, means connecting Last.fm again.
 
-async function ticketKey(env) {
+async function derivedKey(env, label) {
   const secret = await crypto.subtle.importKey("raw", utf8(env.LASTFM_API_SECRET), { name: "HMAC", hash: "SHA-256" },
                                                false, ["sign"]);
-  const derived = await crypto.subtle.sign("HMAC", secret, utf8(TICKET_LABEL));
+  const derived = await crypto.subtle.sign("HMAC", secret, utf8(label));
   return crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+function ticketKey(env) {
+  return derivedKey(env, TICKET_LABEL);
 }
 
 function ticketMessage(pubkey, username, sk) {
@@ -358,9 +380,8 @@ export default {
     const route = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
     if (route === null) return json({ error: "not_found" }, 404);
     if (request.method !== "POST") return json({ error: "method" }, 405);
-    if (!(await env.BRAKE_ADDRESS.limit({ key: addressKey(request.headers.get("CF-Connecting-IP") || "") })).success) {
-      return busy(60);
-    }
+    const address = addressKey(request.headers.get("CF-Connecting-IP") || "");
+    if (!(await env.BRAKE_ADDRESS.limit({ key: address })).success) return busy(60);
     if (paused(env)) return json({ error: "stopped" }, 503);
     const read = await readEnvelope(request);
     if (read.error) return json({ error: read.error }, read.status);
@@ -375,10 +396,11 @@ export default {
     // background.
     const person = ask.lane === "lookup"
       && (request.headers.get("X-Sautium-Ask") || "").trim().toLowerCase() === "person";
+    const network = ask.lane === "connect" ? await networkOf(address, env) : null;
     const desk = env.DESK.get(env.DESK.idFromName("desk"));
     return desk.fetch("https://desk/ask", {
       method: "POST",
-      body: JSON.stringify({ ...ask, person, pubkey: who.pubkey, born: who.born, sig: who.sig, until: who.until }),
+      body: JSON.stringify({ ...ask, person, network, pubkey: who.pubkey, born: who.born, sig: who.sig, until: who.until }),
     });
   },
 };
@@ -454,9 +476,20 @@ function paused(env) {
     || !env.LASTFM_API_KEY || !env.LASTFM_API_SECRET;
 }
 
+async function networkOf(address, env) {
+  // The network a session exchange came from, as the desk counts it for the
+  // UTC day under way: an HMAC of the day and the address under a key derived
+  // from the API secret, so the store names no address and one day's network
+  // cannot be told in another's.
+  const day = Math.floor(Date.now() / DAY);
+  const mac = await crypto.subtle.sign("HMAC", await derivedKey(env, NETWORK_LABEL), utf8(`${day}\n${address}`));
+  return { day, token: base64Url(new Uint8Array(mac)) };
+}
+
 function addressKey(ip) {
-  // The brake's bucket: the exact IPv4 address, an IPv6 address's /48 (one
-  // customer's allocation). Held by the binding for its minute, never here.
+  // A network, for the brake and for a session exchange's day: the exact IPv4
+  // address, an IPv6 address's /48 (one customer's allocation). Held by the
+  // binding for its minute, at the desk only as networkOf hashes it.
   if (!ip.includes(":")) return ip;
   const [head, tail = ""] = ip.split("::");
   const left = head ? head.split(":") : [];
@@ -483,6 +516,11 @@ export class LastfmDesk {
     this.lastStart = 0;
     this.backoffMs = 0;
     this.backoffUntil = 0;
+    // Asks Last.fm answered with a page that is not its API's (pageOf), each
+    // held back on its own, and the last of them until Last.fm answers any
+    // ask well: a second, different one is a refusal of everyone's.
+    this.held = new Map();
+    this.odd = null;
     // The window's counts, the network's, each lane's and each lane's by
     // day, in memory: read from storage once a day (the window moves by
     // days), kept with every turn given or given back in between — no
@@ -550,6 +588,13 @@ export class LastfmDesk {
         // A call one lane served on a token another lane lent it, by day
         `CREATE TABLE IF NOT EXISTS lane_flows (day INTEGER NOT NULL, served TEXT NOT NULL, charged TEXT NOT NULL,
                                                 n INTEGER NOT NULL, PRIMARY KEY (day, served, charged)) WITHOUT ROWID`,
+        // The session exchanges each network made in a UTC day (networkOf):
+        // `asks` every one, `n` those Last.fm did not fail,
+        // and how the day's ended, of nobody in particular
+        `CREATE TABLE IF NOT EXISTS connect_networks (day INTEGER NOT NULL, network TEXT NOT NULL, n INTEGER NOT NULL,
+                                                      asks INTEGER NOT NULL, PRIMARY KEY (day, network)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS connect_days (day INTEGER NOT NULL, ended TEXT NOT NULL, n INTEGER NOT NULL,
+                                                  PRIMARY KEY (day, ended)) WITHOUT ROWID`,
       ]) this.sql.exec(ddl);
       if (Number(this.meta("schema") ?? 1) < 2) {
         // A desk of before GDSF (LASTFM-WORKER-1's, stamped by none): its
@@ -573,7 +618,9 @@ export class LastfmDesk {
   }
 
   async fetch(request) {
-    const [status, body] = await this.ask(await request.json());
+    const ask = await request.json();
+    const [status, body] = await this.ask(ask);
+    if (ask.lane === "connect") this.countConnect(status, body);
     return json(body, status);
   }
 
@@ -619,7 +666,7 @@ export class LastfmDesk {
         return [status, { ...body, ...extra, cached: true, charged: false, share: this.shareOf(ask, now) }];
       }
     }
-    const refusal = this.admit(ask, now);
+    const refusal = this.heldBack(ask, now) ?? this.admit(ask, now);
     if (refusal) return refusal;
     // The item is in flight from the moment its asker joins the queue: a
     // second asker meanwhile waits for this turn's answer, and votes with it
@@ -642,9 +689,33 @@ export class LastfmDesk {
   }
 
   admit(ask, now) {
-    // The caps and the key's share (and the young keys' half of the
-    // lookups), before a request joins the queue. Read again at its turn.
-    return this.capped(ask.lane, now) ?? this.overShare(ask, now);
+    // The caps, the key's share (and the young keys' half of the lookups)
+    // and a session exchange's network, before a request joins the queue.
+    // Read again at its turn.
+    return this.capped(ask.lane, now) ?? this.overShare(ask, now) ?? this.overNetwork(ask, now);
+  }
+
+  overNetwork(ask, now) {
+    // A session exchange from a network that made its day's: come back
+    // later, `why` for the words, and when the day ends. A 429 as any wait,
+    // so a node that knows no `why` holds its connect lane alone.
+    if (!ask.network) return null;
+    const row = this.sql.exec("SELECT n, asks FROM connect_networks WHERE day = ? AND network = ?",
+                              ask.network.day, ask.network.token).toArray()[0];
+    if (row === undefined || (row.n < CONNECTS_PER_NETWORK && row.asks < CONNECT_ASKS_PER_NETWORK)) return null;
+    const frees = (ask.network.day + 1) * DAY;
+    const [status, body] = busy429(frees - now, now);
+    return [status, { ...body, why: "network", frees_at: new Date(frees).toISOString() }];
+  }
+
+  countConnect(status, body) {
+    // How a session exchange ended, for the day's figures: `connected`,
+    // `denied` (Last.fm's word on the token), `network` (its network's day
+    // made), or the refusal's own name. A copy of one already asked is none.
+    if (body.error === "replayed") return;
+    const ended = status === 200 ? (body.ok ? "connected" : "denied") : body.why ?? body.error;
+    this.sql.exec(`INSERT INTO connect_days (day, ended, n) VALUES (?, ?, 1)
+                   ON CONFLICT (day, ended) DO UPDATE SET n = n + 1`, Math.floor(Date.now() / DAY), ended);
   }
 
   capped(lane, now) {
@@ -824,7 +895,7 @@ export class LastfmDesk {
       this.answer(w, this.spent(source, totals));
       return;
     }
-    const refusal = this.overShare(ask, now);
+    const refusal = this.overShare(ask, now) ?? this.overNetwork(ask, now);
     if (refusal) {
       this.answer(w, refusal);
       return;
@@ -849,6 +920,10 @@ export class LastfmDesk {
       }
       this.storeBucket(source, now);
       if (ask.cacheKey !== null) this.countDay(ask.cacheKey, { misses: 1 }, now);
+      if (ask.network) {
+        this.sql.exec(`INSERT INTO connect_networks (day, network, n, asks) VALUES (?, ?, 1, 1)
+                       ON CONFLICT (day, network) DO UPDATE SET n = n + 1, asks = asks + 1`, ask.network.day, ask.network.token);
+      }
       this.sql.exec(`INSERT INTO nodes (pubkey, born) VALUES (?, ?)
                      ON CONFLICT (pubkey) DO UPDATE SET born = excluded.born`, ask.pubkey, ask.born);
       // The key's count, in the lane it asked in, or a new one once its 32 days have ended
@@ -869,7 +944,7 @@ export class LastfmDesk {
     // A turn given and not taken — a stop, or the backoff a 29 began, came
     // between the turn and its call: Last.fm was asked nothing, and nothing
     // is counted — on the day the turn counted it — the lent token, the
-    // bucket's and a person's claim included.
+    // bucket's, a person's claim and the network's exchange included.
     const bucket = this.buckets.get(ask.charged);
     bucket.tokens += 1;
     this.state.storage.transactionSync(() => {
@@ -882,6 +957,10 @@ export class LastfmDesk {
                     ask.lane, ask.pubkey, ask.started);
       // A count the turn began is no count: the key has none, as before it.
       this.sql.exec("DELETE FROM node_spend WHERE lane = ? AND pubkey = ? AND n = 0", ask.lane, ask.pubkey);
+      if (ask.network) {
+        this.sql.exec("UPDATE connect_networks SET n = n - 1, asks = asks - 1 WHERE day = ? AND network = ?",
+                      ask.network.day, ask.network.token);
+      }
       this.storeBucket(ask.charged, Date.now());
       if (ask.cacheKey !== null) this.countDay(ask.cacheKey, { misses: -1 }, ask.day * DAY);
     });
@@ -1152,11 +1231,33 @@ export class LastfmDesk {
         this.release(ask);
         return [...busy429(this.backoffUntil - now, now), false];
       }
+      const held = this.heldBack(ask, now);
+      if (held) {
+        this.release(ask);
+        return [...held, false];
+      }
       return await this.asked(ask, joiners);
     } finally {
       // What the answer changed — a stop, a backoff — answers the waiting now
       this.pump();
     }
+  }
+
+  heldBack(ask, now) {
+    // An ask whose last answer was not the API's, while it is held: the
+    // same word again, nothing asked.
+    const held = this.held.get(itemOf(ask));
+    return held !== undefined && held.until > now ? this.pageOf(ask, held, now) : null;
+  }
+
+  pageOf(ask, held, now) {
+    // What an ask is told of a page that is not the API's. A lookup's is a
+    // word on the item, under no code of Last.fm's (0): the node marks that
+    // artist or tag and goes on to the next, where a wait would stand its
+    // whole lane at the one name. A person's own ask waits: nothing of it is
+    // lost.
+    if (ask.cacheKey === null) return busy429(held.until - now, now);
+    return [200, { ok: false, lastfm: { error: 0, message: "Last.fm did not answer this one as its API does" } }];
   }
 
   async asked(ask, joiners) {
@@ -1174,8 +1275,28 @@ export class LastfmDesk {
                     answer.code === 33 ? "reads" : "all", now, answer.code);
       return [503, { error: "stopped", since: new Date(now).toISOString() }];
     }
-    if (answer.kind === "refused") {
-      if (fresh) this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
+    if (ask.network && ["refused", "page", "transient"].includes(answer.kind)) {
+      // Last.fm's own failure, not the network's exchange
+      this.sql.exec("UPDATE connect_networks SET n = n - 1 WHERE day = ? AND network = ?",
+                    ask.network.day, ask.network.token);
+    }
+    const item = itemOf(ask);
+    if (answer.kind === "page" && fresh) {
+      const ms = longer(this.held.get(item)?.ms ?? 0);
+      if (this.odd === null || this.odd === item) {
+        // One ask's: what it holds may be the cause, so it waits alone, twice
+        // as long each time. Nobody else's is held for it.
+        this.odd = item;
+        const held = { until: now + ms, ms };
+        this.held.set(item, held);
+        return this.pageOf(ask, held, now);
+      }
+      // A second, different one: everyone waits, and it twice as long as they
+      // do, or it would be the first ask after the wait and begin the next.
+      this.held.set(item, { until: now + 2 * longer(this.backoffMs), ms });
+    }
+    if (answer.kind === "refused" || answer.kind === "page") {
+      if (fresh) this.backoffMs = longer(this.backoffMs);
       this.backoffUntil = Math.max(this.backoffUntil, now + this.backoffMs);
       this.sql.exec(`INSERT INTO backoff (id, until, ms) VALUES (1, ?, ?)
                      ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`,
@@ -1183,6 +1304,10 @@ export class LastfmDesk {
       return busy429(this.backoffUntil - now, now);
     }
     if (answer.kind === "transient") return [502, { error: "upstream" }];
+    if (fresh) {
+      this.odd = null;
+      this.held.delete(item);
+    }
     if (this.backoffMs && fresh) {
       this.backoffMs = 0;
       this.backoffUntil = 0;
@@ -1486,11 +1611,26 @@ export class LastfmDesk {
     this.sql.exec("DELETE FROM node_spend WHERE started <= ?", day - WINDOW_DAYS);
     this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_spend)");
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
+    this.sql.exec("DELETE FROM connect_networks WHERE day < ?", day);
+    this.sql.exec("DELETE FROM connect_days WHERE day < ?", day - COUNTS_KEPT_DAYS);
+    for (const [item, held] of this.held) {
+      if (held.until + BACKOFF_LAST_MS < now) this.held.delete(item);
+    }
     // A key whose claim has refilled holds nothing a fresh one would not
     for (const [pubkey, p] of this.persons) {
       if (p.tokens + (now - p.at) * PERSON_PER_DAY / DAY >= PERSON_BURST) this.persons.delete(pubkey);
     }
   }
+}
+
+function longer(ms) {
+  // The next wait after one of `ms`: the first, then twice as long up to the last
+  return Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, ms * 2));
+}
+
+function itemOf(ask) {
+  // What an ask asks: a lookup's item, or one key's own of a method.
+  return ask.cacheKey ?? `${ask.method}|key:${ask.pubkey}`;
 }
 
 function midnight(ms) {
@@ -1539,7 +1679,7 @@ function sortedLevel(capacity, sorted) {
 // ---------------------------------------------------------------------------
 
 async function upstream(ask, env) {
-  // One call: {kind: ok | verdict | stop | refused | transient}. Every
+  // One call: {kind: ok | verdict | stop | refused | page | transient}. Every
   // request is a POST, its contents in the body, as Last.fm's clients send
   // them; only the scrobbling methods are signed.
   const params = { ...ask.params, method: ask.method, api_key: env.LASTFM_API_KEY };
@@ -1574,8 +1714,9 @@ async function upstream(ask, env) {
              lifeMs: cacheLife(response.headers) };
   }
   if (response.status >= 500) return { kind: "transient" };
-  // A page that is not the API's answer (a challenge, a block) is a refusal.
-  if (!response.ok || !isPlainObject(doc)) return { kind: "refused" };
+  // Not the API's answer: a block or a challenge meant for everyone, or what
+  // this one ask holds (asked tells the two apart).
+  if (!response.ok || !isPlainObject(doc)) return { kind: "page" };
   return { kind: "ok", doc, lifeMs: cacheLife(response.headers) };
 }
 

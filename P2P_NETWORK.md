@@ -470,6 +470,15 @@ Cloudflare Worker (`sautium-verify.sautium.workers.dev`) + Resend:
 - Invite emails go out only from a key with a certificate and a verified
   email, and name that address (since 2026-11-02); every mail is capped per
   key, per mailbox and per route, the email code is spent by five wrong tries
+- No code and no invite goes to a domain the DNS says for certain takes no
+  mail (no mail server and no address, or a null MX: `verify.js takesMail`,
+  Cloudflare's resolver asked about the domain alone; the Worker code of
+  2026-12-23, in force from its deploy): the person is told at once, and no
+  counter is spent. Any doubt is a mail sent. A mailbox that does not exist
+  at a domain that takes mail still bounces
+- A Worker's refusal reaches the person with its reason
+  (`routers/p2p._refused`, since 2026-12-23): a wrong code, an address that
+  takes no mail, a clock that is off
 - Each invite email carries a single-use token, which the Worker keeps only
   as its hash (the same Worker code): `/accept-invite` spends it once, and the
   inviter's node reads its accepted invites, each with its acceptor's signed
@@ -874,7 +883,9 @@ identity's event and at every move of the sharing or relay switch (a Docker
 node's `sharing_hooks` and `routers/settings.relay_hooks`, through one hook,
 `main._offer_follows`, that has the DHT read the offer too; a launcher's
 `NOTIFY sautium_sharing`, `sautium_relay_on` and `sautium_relay_off`), and
-renewed hourly. The Worker keeps an entry 2 h and has no withdrawal: a node
+renewed hourly. The Worker keeps an entry 2 h (past them the row, address
+included, is deleted at whatever is asked of the directory next, a client's
+question too: the Worker code of 2026-12-24) and has no withdrawal: a node
 gone, no longer reachable or with nothing left to offer drops out at its
 entry's end — up to 2 h after its last renewal — and one whose offer shrank
 is registered again at once with what is left. A registration the Worker

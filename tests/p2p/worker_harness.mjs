@@ -217,7 +217,21 @@ const fakeBrake = (limit) => ({
 // The mail provider: every mail the Worker sends, as the provider got it.
 const mails = [];
 const mailState = { down: false };
+// The DNS over HTTPS, asked what a mailed domain has: every domain names a
+// mail server but those `zones` says otherwise of — {MX: [...], A: [...],
+// AAAA: [...]}, or a function that answers in the resolver's place.
+const dns = { zones: {}, asked: [] };
+function lookUp(url, init) {
+  if (init.headers.Accept !== "application/dns-json") throw new Error("asked for no JSON");
+  const name = url.searchParams.get("name"), type = url.searchParams.get("type");
+  dns.asked.push(`${type} ${name}`);
+  const zone = dns.zones[name] ?? { MX: ["10 mx.example.net."] };
+  if (typeof zone === "function") return zone(init);
+  const answer = (zone[type] || []).map((data) => ({ name, type: { MX: 15, A: 1, AAAA: 28 }[type], TTL: 300, data }));
+  return Response.json({ Status: zone.status ?? 0, ...(answer.length ? { Answer: answer } : {}) });
+}
 globalThis.fetch = async (url, init) => {
+  if (String(url).startsWith("https://cloudflare-dns.com/dns-query?")) return lookUp(new URL(url), init);
   if (String(url) !== "https://api.resend.com/emails") throw new Error(`unexpected fetch ${url}`);
   if (mailState.down) throw new Error("connect ECONNREFUSED");
   const m = JSON.parse(init.body);
@@ -593,6 +607,52 @@ async function contract() {
 // -------------------------------------------------------------------------
 // mail: who may make the Worker send mail, and how much
 // -------------------------------------------------------------------------
+
+async function mailDomains() {
+  const key = await newKey(), sender = await newKey();
+  for (const k of [key, sender]) await issue(k);
+  await verifyEmail(sender, "sender", "sender@example.org", { ip: "198.51.100.9" });
+  Object.assign(dns.zones, {
+    "gone.example": { status: 3 },
+    "nomail.example": { MX: ["0 ."] },
+    "empty.example": {},
+    "web.example": { A: ["192.0.2.7"] },
+    "six.example": { AAAA: ["2001:db8::7"] },
+    "two.example": { MX: ["10 a.example.", "20 b.example."] },
+    "xn--e1aybc.example": { status: 3 },
+    "broken.example": { status: 2 },
+    "page.example": () => new Response("<html>", { status: 503 }),
+    "lost.example": () => { throw new Error("network connection lost"); },
+    "silent.example": (init) => new Promise((_, reject) => {
+      const open = setTimeout(() => reject(new Error("nobody hung up")), 10_000);   // Node waits for no signal's timer
+      init.signal.addEventListener("abort", () => { clearTimeout(open); reject(init.signal.reason); });
+    }),
+  });
+  const out = { codes: {}, mailed: {} };
+  let n = 0;
+  for (const domain of ["gone.example", "nomail.example", "empty.example", "\u0442\u0435\u0441\u0442.example",
+    "GONE.example", "gone.example"]) {
+    const sent = mails.length;
+    out.codes[`${n++} ${domain}`] = await sendCode(key, "key", `who@${domain}`, { ip: "198.51.100.8" });
+    out.mailed[domain] = mails.length - sent;
+  }
+  // six refused, and the key's five of the day are all still there
+  const goes = ["web.example", "six.example", "two.example", "broken.example", "page.example"];
+  for (const domain of goes) out.codes[domain] = await sendCode(key, "key", `who@${domain}`, { ip: "198.51.100.8" });
+  out.sixth = await sendCode(key, "key", "who@two.example", { ip: "198.51.100.8" });
+  out.inviteGone = await invite(sender, "sender", "friend@gone.example", { ip: "198.51.100.9" });
+  out.inviteLost = await invite(sender, "sender", "friend@lost.example", { ip: "198.51.100.9" });
+  const began = Date.now();
+  out.inviteSilent = await invite(sender, "sender", "friend@silent.example", { ip: "198.51.100.9" });
+  out.waited = Date.now() - began;
+  // a stranger to the code asks the resolver nothing
+  dns.asked.length = 0;
+  out.stranger = await sendCode(await newKey(), "key", "who@gone.example", { ip: "198.51.100.7" });
+  out.askedForStranger = [...dns.asked];
+  await sendCode(key, "key", "some.body+tag@gone.example", { ip: "198.51.100.8" });
+  out.asked = [...dns.asked];
+  return out;
+}
 
 async function mail() {
   const out = {};
@@ -1498,6 +1558,39 @@ async function directoryLimits() {
 }
 
 // -------------------------------------------------------------------------
+// terms: a row past its term goes at whatever is asked next, a read included
+// -------------------------------------------------------------------------
+
+async function terms() {
+  const now = Date.now(), hour = 3600 * 1000, day = 24 * hour;
+  const all = (d, sql) => d.prepare(sql).all().map((r) => Object.values(r)[0]);
+  const node = dirDb.prepare(`INSERT INTO nodes (pubkey, host4, port, caps, ts, net4)
+                              VALUES (?, '192.0.2.9', 20000, 'sync', ?, '192.0.2.0/24')`);
+  node.run("past", now - 2 * hour - 1000);
+  node.run("fresh", now - hour);
+  const birth = db.prepare(`INSERT INTO births (pubkey, ts, asn, cc, sub, method, m_shadow, n_sub24, n_asn1, n_asn24,
+                                                n_glob1, n_glob24) VALUES (?, ?, 1, 'UA', '', 'pow', 1, 0, 0, 0, 0, 0)`);
+  birth.run("past", now - 90 * day - 1000);
+  birth.run("fresh", now - 89 * day);
+  const stamp = db.prepare("INSERT INTO stamps (pubkey, ts, n_new, n_roots, m, budget, allowed) VALUES (?, ?, 1, 1, 1, 1, 1)");
+  stamp.run("past", now - 90 * day - 1000);
+  stamp.run("fresh", now - 89 * day);
+  const mail = mailDb.prepare(`INSERT INTO mail (uuid, sender, encrypted, ts, received_at, expires_at)
+                               VALUES (?, 'x', 'y', 't', ?, ?)`);
+  mail.run("past", now - 30 * day - 1000, now - 1000);
+  mail.run("fresh", now - 29 * day, now + day);
+  const out = { hinted: (await call("GET", "/node-hints?cap=sync")).body.nodes.map((n) => n.pubkey) };
+  out.nodes = all(dirDb, "SELECT pubkey FROM nodes");
+  await ledger.stub.fetch("https://ledger/stats");
+  out.births = all(db, "SELECT pubkey FROM births");
+  out.stamps = all(db, "SELECT pubkey FROM stamps");
+  out.drained = (await (await mailbox.stub.fetch("https://object/drain?after=0")).json()).messages.map((m) => m.message_uuid);
+  out.mail = all(mailDb, "SELECT uuid FROM mail");
+  out.held = all(mailDb, "SELECT n FROM held");
+  return out;
+}
+
+// -------------------------------------------------------------------------
 // ledger: births in one hour, spread over networks
 // -------------------------------------------------------------------------
 
@@ -2184,8 +2277,8 @@ async function issuanceHistory() {
 }
 
 const scenarios = {
-  contract, mail, codes, accepts, stamps, store: storeFaults,
-  directory: directoryLimits, ledger: ledgerWave, burst: birthBurst, paused: pausedWrites,
+  contract, mail, mailDomains, codes, accepts, stamps, store: storeFaults,
+  directory: directoryLimits, terms, ledger: ledgerWave, burst: birthBurst, paused: pausedWrites,
   names: nameRetention, mailbox: mailboxFull, shards: shardFailure, history: issuanceHistory,
   drops: mailboxDrops, armed: armedStamps, vectors: inviteVectors, owners: inviteOwners,
   reserve: reserveShare, smallorder: smallOrder, told: toldOnce, owed: owedClaims, owedhang: owedHang,
