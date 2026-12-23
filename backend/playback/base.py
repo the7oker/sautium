@@ -47,6 +47,33 @@ def not_opened(src: dict) -> str:
     return HQP_HELD if src["kind"] == "hqp" else HQP_ONLY
 
 
+class WalkedPast:
+    """The tracks in a row an output could not play and went on past: one
+    rule for every output that does, and its words. An album left playing
+    survives an odd file; an output none of them play on is not led through
+    the whole queue."""
+    LIMIT = 5
+
+    def __init__(self):
+        self._items: "list[QueueItem]" = []
+
+    def add(self, item: "QueueItem") -> bool:
+        """`item` did not play: whether to stop there."""
+        self._items.append(item)
+        return len(self._items) >= self.LIMIT
+
+    @property
+    def word(self) -> Optional[str]:
+        """What the page is told of them; None of none."""
+        if not self._items:
+            return None
+        if len(self._items) >= self.LIMIT:
+            return "too many unplayable tracks"
+        if len(self._items) > 1:
+            return f"{len(self._items)} tracks don't play here — skipped"
+        return f"“{self._items[0].title}” doesn't play here — skipped"
+
+
 def new_id() -> int:
     """An id for what an output says of itself once — a play attempt
     (playback.hqp_diagnostics), an event another controller caused

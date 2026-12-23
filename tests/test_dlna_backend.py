@@ -3985,13 +3985,85 @@ def test_an_edit_while_the_second_of_two_slots_plays_stays_on_it(tmp_path, proxy
     assert n.last.queue_index == 2
 
 
-def test_a_next_track_the_renderer_refuses_is_said_and_play_loads_it(tmp_path, proxy, renderers, nodes, quality):
-    """It stood "loading" for good, with no word."""
+@pytest.mark.parametrize("action", ["SetAVTransportURI", "Play"])
+def test_a_next_track_the_renderer_refuses_is_walked_past_and_said(tmp_path, proxy, renderers, nodes, quality, action):
+    """It stood "loading" for good, with no word. No listen of it, and no skip:
+    it is never said playing."""
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
-    r.faults["SetAVTransportURI"] = [716]
+    r.faults[action] = [714]
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=14, what="slot 3 playing")
+    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
+    plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
+    assert n.last.queue_index == 3
+
+
+@pytest.mark.parametrize("refused, asked, stands", [(1, 1, 2), (3, 3, 4), (5, 5, 6), (10, 5, 6)])
+def test_a_tail_the_renderer_refuses_ends_the_queue_with_a_word(tmp_path, proxy, renderers, nodes, quality,
+                                                                refused, asked, stands):
+    """Five in a row at most, by the built-in output's rule; the one it stands
+    on is what Play tries again."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=refused + 1)
+    r.faults["SetAVTransportURI"] = [704] * 20
+    before = len(r.called("SetAVTransportURI"))
+    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=12, what="the word")
+    assert len(r.called("SetAVTransportURI")) - before == asked
+    assert n.last.queue_index == stands
+    assert n.last.extra["error"] == {1: "“Track 2” doesn't play here — skipped",
+                                     3: "3 tracks don't play here — skipped"}.get(asked, "too many unplayable tracks")
+    r.faults["SetAVTransportURI"] = []
+    last = _file(r)
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
+    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+
+
+@pytest.mark.parametrize("code", [705, 402])
+def test_a_refusal_that_is_no_word_of_the_track_stops_there(tmp_path, proxy, renderers, nodes, quality, code):
+    """The renderer's own state, or a request it does not take: the next
+    track would meet the same."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.faults["SetAVTransportURI"] = [code]
     plays_until(r, lambda: n.last.extra.get("error"), seconds=12, what="the refusal said")
-    assert (n.last.state, n.last.queue_index) == ("stopped", 2)
+    assert (n.last.state, n.last.queue_index) == ("stopped", 2) and "failed" in n.last.extra["error"]
     refused = _file(r)
     assert n.backend.play()
     plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
     assert r.uri == refused and n.last.queue_index == 2 and "error" not in n.last.extra
+
+
+def test_a_walk_that_ends_at_a_slot_waiting_for_its_stream_is_said(tmp_path, proxy, renderers, nodes, quality):
+    r, q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    q.item_at(3).play = {"kind": "pending"}
+    r.faults["SetAVTransportURI"] = [716]
+    plays_until(r, lambda: n.last.queue_index == 3, seconds=12, what="the wait")
+    assert (n.last.state, n.last.extra["error"]) == ("loading", "“Track 2” doesn't play here — skipped")
+
+
+def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy, renderers, nodes, quality):
+    r, q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    waits = q.item_at(2)
+    waits.play = {"kind": "pending"}
+    plays_until(r, lambda: n.last.state == "loading" and n.last.queue_index == 2, seconds=12, what="the wait")
+    waits.play = None
+    r.faults["SetAVTransportURI"] = [716]
+    n.backend.slot_ready(2, waits)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=8, what="slot 3 playing")
+    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+
+
+@pytest.mark.parametrize("volume_too", [False, True])
+def test_a_stop_while_a_refusal_is_on_its_way_ends_the_walk(tmp_path, proxy, renderers, nodes, quality, volume_too):
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    release = r.hold("SetAVTransportURI")
+    before = len(r.called("SetAVTransportURI"))
+    plays_until(r, lambda: len(r.called("SetAVTransportURI")) > before, seconds=12, what="the next load")
+    r.faults["SetAVTransportURI"] = [716]
+    assert n.backend.stop()
+    if volume_too:
+        assert n.backend.set_volume(30)         # its status says the load again
+    release()
+    wait_for(lambda: n.last.extra.get("error"), what="the refusal said")
+    r.stage.rest()
+    assert len(r.called("SetAVTransportURI")) == before + 1
+    assert (n.last.state, n.last.queue_index) == ("stopped", 2)
