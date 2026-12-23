@@ -262,7 +262,7 @@ class LauncherApp(ctk.CTk):
             # rather than in __init__ because both handlers drive widgets this
             # method creates.
             self.createcommand("::tk::mac::ReopenApplication", self._show_from_tray)
-            self.createcommand("::tk::mac::Quit", self._quit)
+            self.createcommand("::tk::mac::Quit", lambda: self._quit_by("macOS' Quit (Cmd+Q, the Dock, a log-out)"))
 
         # Title
         ctk.CTkLabel(
@@ -377,7 +377,7 @@ class LauncherApp(ctk.CTk):
         # Quit button
         ctk.CTkButton(
             self, text="Quit", width=100,
-            command=self._quit,
+            command=lambda: self._quit_by("Quit in the window"),
             fg_color="#8B0000", hover_color="#A52A2A",
         ).pack(pady=(5, 15))
 
@@ -1942,7 +1942,7 @@ class LauncherApp(ctk.CTk):
                 on_show=lambda: self.ui_call(self._show_from_tray),
                 on_open_ui=lambda: self.ui_call(self._open_web_ui),
                 on_check_updates=lambda: self.ui_call(self._check_updates),
-                on_quit=lambda: self.ui_call(self._quit),
+                on_quit=lambda: self.ui_call(lambda: self._quit_by("Quit in the tray")),
             )
 
     def _show_from_tray(self):
@@ -1950,6 +1950,15 @@ class LauncherApp(ctk.CTk):
         self.deiconify()
         self.lift()
         self.focus_force()
+
+    def _quit_by(self, way: str) -> None:
+        """A person's quit, by the way it came: said in launcher.log before
+        anything stops — a node that went away with no line of why read as a
+        crash (2026-12-22). A signal says its own (utils.watch_signals), and
+        a second quit is the first one's (_quit)."""
+        if not self._quit_asked:
+            logger.info("%s: the launcher stops its services and ends", way)
+        self._quit()
 
     def _quit(self):
         """Full quit: stop services and exit. Every way in — the button,
@@ -2075,6 +2084,7 @@ class LauncherApp(ctk.CTk):
         if self._shutting_down:
             return      # Quit came during the update and wins; the next start shows the changelog
         self._shutting_down = True
+        logger.info("The update restarts the launcher: it stops its services first")
         self.service_manager.closing()      # as a quit does: see _quit
         self._cover("Restarting Sautium…")
         self.api_client.close_streams()
