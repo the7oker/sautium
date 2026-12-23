@@ -3843,3 +3843,155 @@ def test_a_start_the_renderer_takes_at_once_is_no_missed_start_however_late_its_
                     what="past the deadline after the answer")
     assert not _anything_said(n)
     assert abs(n.last.position - r.position()) <= 1.5
+
+
+# -- a track the renderer does not take, and one file in two slots (B-599) --------
+
+
+def _at_the_boundary(tmp_path, renderers, nodes, *, tracks: int = 3) -> tuple:
+    """Slot 1 of a queue of six-second tracks plays, on a renderer that takes
+    no next in advance: the node loads slot 2 as slot 1 ends."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    r.faults["SetNextAVTransportURI"] = [602] * 50
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=6.0) for k in range(1, tracks + 1)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=8, what="slot 1 playing")
+    return r, q, n
+
+
+def _file(r) -> str:
+    """The track the renderer was last handed, by its address's token."""
+    return r.called("SetAVTransportURI")[-1]["CurrentURI"]
+
+
+def test_a_next_track_that_gets_no_answer_is_said_and_its_slot_kept(tmp_path, proxy, renderers, nodes, quality,
+                                                                    monkeypatch):
+    """The renderer left the network as a track ended: the node said "loading"
+    of the next one for good, the renderer back or not. The next Play attaches
+    it again there (the manager's play gate)."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    meta = n.backend._transport_meta
+
+    async def leaves(*a):
+        await asyncio.to_thread(r.stop_answering)
+        return await meta(*a)
+    monkeypatch.setattr(n.backend, "_transport_meta", leaves)
+    plays_until(r, lambda: n.last.extra.get("error"), seconds=12, what="the failure said")
+    assert "did not respond" in n.last.extra["error"]
+    assert (n.last.state, n.last.queue_index, n.last.extra["resume"]["index"]) == ("stopped", 2, 2)
+
+
+def test_play_after_a_tap_the_renderer_refused_loads_the_track_shown(tmp_path, proxy, renderers, nodes, quality):
+    """Play sent the renderer's own Play: the track before started under the
+    refused one's name."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in (1, 2, 3)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 3, seconds=8, what="playing")
+    first = r.uri
+    r.faults["SetAVTransportURI"] = [716]
+    assert n.backend.select(3)
+    wait_for(lambda: n.last.extra.get("error"), what="the refusal said")
+    r.stage.rest()
+    assert (n.last.state, n.last.queue_index) == ("stopped", 3)
+    refused = _file(r)
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=10, what="playing again")
+    assert r.uri == refused != first and n.last.queue_index == 3 and "error" not in n.last.extra
+
+
+def test_a_queue_edit_after_a_refusal_moves_the_slot_with_its_track(tmp_path, proxy, renderers, nodes, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in (1, 2, 3)])
+    n = nodes(q, r)
+    r.faults["SetAVTransportURI"] = [716]
+    assert n.backend.select(3)
+    wait_for(lambda: n.last.extra.get("error"), what="the refusal said")
+    refused = _file(r)
+    q.remove(1)
+    n.backend.queue_changed("remove")
+    wait_for(lambda: n.last.queue_index == 2, what="the slot moved")
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
+    assert r.uri == refused and n.last.queue_index == 2
+
+
+def test_a_wait_after_a_refusal_holds_its_own_slot(tmp_path, proxy, renderers, nodes, quality):
+    """Paused, it was moved to the refused track's slot by the next edit."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in range(1, 7)])
+    n = nodes(q, r)
+    r.faults["SetAVTransportURI"] = [716]
+    assert n.backend.select(3)
+    wait_for(lambda: n.last.extra.get("error"), what="the refusal said")
+    q.item_at(5).play = {"kind": "pending"}
+    assert n.backend.select(5)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 5, what="the wait")
+    r.stage.rest()
+    assert n.backend.pause()
+    q.append([track(tmp_path, 7, seconds=60.0)])
+    n.backend.queue_changed("append")
+    assert (n.last.state, n.last.queue_index) == ("paused", 5)
+
+
+def test_a_file_queued_twice_plays_through_to_the_queues_end(tmp_path, proxy, renderers, nodes, quality):
+    """The second of its slots was found by its address, as the first: the
+    queue went back to it, over and over."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=8.0) for k in (1, 2, 1, 3)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "stopped" and n.last.queue_index == 4, seconds=50, what="the queue's end")
+    played = [s.queue_index for s in n.statuses if s.state == "playing"]
+    assert [i for i, before in zip(played, [None, *played]) if i != before] == [1, 2, 3, 4]
+
+
+def test_a_file_in_two_slots_in_a_row_plays_twice(tmp_path, proxy, renderers, nodes, quality):
+    """Armed as the next, it was the URI that plays: taken for the next one's
+    start at 0:00, and the second play of it was lost."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=8.0) for k in (1, 1, 2)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "stopped" and n.last.queue_index == 3, seconds=40, what="the queue's end")
+    furthest = {i: max(s.position for s in n.statuses if s.state == "playing" and s.queue_index == i) for i in (1, 2, 3)}
+    assert min(furthest.values()) >= 6, furthest
+
+
+def test_an_edit_while_the_second_of_two_slots_plays_stays_on_it(tmp_path, proxy, renderers, nodes, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in (1, 2, 1, 3)])
+    n = nodes(q, r)
+    assert n.backend.select(3)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=8, what="playing")
+    q.append([track(tmp_path, 4, seconds=60.0)])
+    n.backend.queue_changed("append")
+    r.stage.reads(1)
+    r.stage.rest()
+    assert n.last.queue_index == 3
+    q.remove(1)
+    n.backend.queue_changed("remove")
+    r.stage.reads(1)
+    r.stage.rest()
+    assert n.last.queue_index == 2
+
+
+def test_a_next_track_the_renderer_refuses_is_said_and_play_loads_it(tmp_path, proxy, renderers, nodes, quality):
+    """It stood "loading" for good, with no word."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.faults["SetAVTransportURI"] = [716]
+    plays_until(r, lambda: n.last.extra.get("error"), seconds=12, what="the refusal said")
+    assert (n.last.state, n.last.queue_index) == ("stopped", 2)
+    refused = _file(r)
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
+    assert r.uri == refused and n.last.queue_index == 2 and "error" not in n.last.extra

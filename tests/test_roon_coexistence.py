@@ -6783,3 +6783,20 @@ def test_while_a_start_waits_on_an_hqplayer_that_rests_on_another_controllers_pl
         prov.land("stream-1", "stream-2")
         b.shutdown()
         other.close()
+
+
+@pytest.mark.parametrize("word", ["stop", "pause"])
+def test_play_after_a_word_that_halted_a_take_back_takes_it_back(tmp_path, proxy, renderers, nodes, quality,
+                                                                 monkeypatch, word):
+    """Pressed while the halted load still waited for its stream, Play waited on
+    that load, and ended with it."""
+    r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("taken") and _said_spot(n.last) is not None, timeout=5, what="the spot")
+    gate = _gated_serve(n, monkeypatch)
+    assert n.backend.play()
+    wait_for(lambda: n.last.state == "loading", timeout=5, what="the load under way")
+    assert getattr(n.backend, word)() and n.backend.play()
+    gate.set()
+    plays_until(r, lambda: r.state == "PLAYING" and "raat://" not in r.uri and n.last.state == "playing",
+                seconds=10, what="taken back")

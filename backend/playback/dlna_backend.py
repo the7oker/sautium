@@ -656,6 +656,10 @@ class DlnaBackend(PlayerBackend):
         self._index = 0                          # 1-based canonical slot
         self._current_url: Optional[str] = None
         self._next_url: Optional[str] = None     # set via SetNextAVTransportURI
+        # The queue items those two are of: an edit moves their slots with
+        # them, and a file queued twice is one address at two slots
+        self._current_item: Optional[QueueItem] = None
+        self._next_item: Optional[QueueItem] = None
         # Every URI this attachment handed the renderer, each CurrentURI and
         # NextURI: one it names is ours however stale — a renderer names the
         # URI before ours for a tick after our own Stop, SetAVTransportURI
@@ -695,6 +699,9 @@ class DlnaBackend(PlayerBackend):
         # under way, our URI not handed over yet
         self._halts = 0
         self._taking_back = False
+        # `_halts` as the load under way was asked: halted since, it is no load
+        # for a Play to wait on
+        self._load_halts = 0
         # The track a load of ours under way adopted its slot for: a queue
         # edit meanwhile moves that slot with it (queue_changed)
         self._load_item: Optional[QueueItem] = None
@@ -724,9 +731,10 @@ class DlnaBackend(PlayerBackend):
         # a renderer that stopped answering was left at (_lose), or where
         # another controller cut the node's own listen (_taken_by_another).
         self._resume: Optional[float] = None
-        # The queue item the slot names while another controller holds the
-        # renderer (_taken_by_another): a queue edit moves the slot with it,
-        # and its spot goes with it (queue_changed)
+        # The queue item the slot names with nothing of ours loaded — while
+        # another controller holds the renderer (_taken_by_another), a spot
+        # carried over (resume_at), a load the renderer did not take: a queue
+        # edit moves the slot with it, and its spot goes with it (queue_changed)
         self._held_item: Optional[QueueItem] = None
         # A start mid-track the renderer seeks itself: sent once it is seen
         # playing our load (_confirmed) — a Seek in STOPPED is refused.
@@ -1013,7 +1021,7 @@ class DlnaBackend(PlayerBackend):
         if item is None:
             return
         self._index, self._held_item = index, item
-        self._current_url = None     # play() loads this slot fresh
+        self._current_url = self._current_item = None     # play() loads this slot fresh
         self._resume = position
         self._position = position
         self._length = item.duration_seconds or 0.0
@@ -1240,8 +1248,12 @@ class DlnaBackend(PlayerBackend):
                 value = getattr(self._dmr, attr, None)
                 if value:
                     extra[key] = value
-        elif state is None and self._current_url is None and self._resume is not None:
-            state = "paused"          # a spot carried over, nothing of it loaded yet
+        elif (state is None and self._current_url is None
+                and (self._resume is not None or self._held_item is not None)):
+            # Nothing of the slot loaded: a spot carried over is held paused;
+            # one whose load failed is stopped, whatever the renderer's last
+            # event said of the track before
+            state = "paused" if self._resume is not None else "stopped"
         if (not self._gone and self._external and self._cut is not None
                 and self._queue.index_of(self._cut) is not None):
             extra["taken"] = True       # the play tracker holds the cut listen
@@ -1787,7 +1799,7 @@ class DlnaBackend(PlayerBackend):
         self._takeover = new_id() if self._resume is not None else None
         self._held_item = self._queue.item_at(self._index)
         self._external, self._unslotted = True, None
-        self._current_url = self._next_url = None
+        self._current_url = self._next_url = self._current_item = None
         self._awaiting_play = False
         self._seek_on_start = self._seek_due = None
         if self._preload_task is not None:
@@ -1816,7 +1828,7 @@ class DlnaBackend(PlayerBackend):
               else self._pos_offset)
         self._external, self._cut = False, None
         self._resume = self._held_item = self._parked = None
-        self._current_url = uri
+        self._current_url, self._current_item = uri, item
         self._handed.add(uri)        # ours from here, an earlier attachment's too (H6)
         self._length = (item.duration_seconds or 0.0) if item is not None else self._length
         self._awaiting_play = False
@@ -1843,6 +1855,7 @@ class DlnaBackend(PlayerBackend):
         self._resume = self._parked = None
         self._held_item = self._queue.item_at(self._index)     # the slot Play loads follows its track
         self._current_url = self._unslotted = uri
+        self._current_item = None
         self._handed.add(uri)        # ours from here, an earlier attachment's too (H6)
         self._length = 0.0          # the poll's first reading adopts the renderer's
         self._awaiting_play = False
@@ -2048,6 +2061,8 @@ class DlnaBackend(PlayerBackend):
                     return
                 if self._loading:
                     continue   # the load sequence owns the status right now
+                if self._current_url is None:
+                    return     # a load that failed: no end of its track to look for
                 # Everything read across the awaits below is evidence about
                 # THIS load generation — a load landing mid-await (queue
                 # replace, manual jump) rewrites index/position/length, and
@@ -2473,7 +2488,7 @@ class DlnaBackend(PlayerBackend):
         # as it is asked — one queued behind another load ends too).
         halts = self._halts
         async with self._load_lock:
-            self._loading = True
+            self._loading, self._load_halts = True, halts
             taking_back = self._taking_back = self._external
             try:
                 return await self._load_seq(index, play=play, ss=ss,
@@ -2484,8 +2499,18 @@ class DlnaBackend(PlayerBackend):
                     self._restore_spot()
                 raise
             finally:
+                if self._load_item is not None and self._current_url is None and not self._external:
+                    self._spot_of(self._load_item)
                 self._loading = self._taking_back = False
                 self._load_item = None
+
+    def _spot_of(self, item: QueueItem) -> None:
+        """A load that took its slot and handed the renderer nothing — refused,
+        unanswered, cut by a Stop: the slot is held for its `item`, at the
+        second it was to start at, and Play loads it there. What the renderer
+        still holds is the track before, whose Play it would be."""
+        self._resume = self._position if self._position or self._held_item is item else None
+        self._held_item = item
 
     def _restore_spot(self) -> None:
         """The spot another controller's takeover left, said again after a
@@ -2618,14 +2643,14 @@ class DlnaBackend(PlayerBackend):
                 self._index = index
                 self._load_gen += 1
                 self._current_url = self._next_url = self._unslotted = None
+                self._current_item = self._load_item = None
                 self._awaiting_play = False
                 # The second it starts at stays the slot's: a Play or a seek
                 # meanwhile keeps or moves it — and, while another controller
                 # holds the renderer, is the spot a Stop or a Pause leaves
                 # (its track and second, as on HQPlayer), at 0 s too
                 self._resume = start_at if start_at > 0 or self._external else None
-                if self._external:
-                    self._held_item = item
+                self._held_item = item
                 self._parked = (item, start_at)
                 self._taking_back = False   # a wait, no load: its spot is its own
                 self._park_uris = frozenset(u for u in (getattr(self._dmr, "current_track_uri", None),
@@ -2672,6 +2697,7 @@ class DlnaBackend(PlayerBackend):
             # ("playing") or looking dead while the old audio rides on.
             self._out_over()
             self._index, self._load_item = index, item
+            self._current_url = self._current_item = None   # nothing of this slot loaded yet
             self._load_gen += 1     # in-flight poll evidence is now about a dead world
             self._pos_offset = ss   # 0 for a fresh track; the seek offset otherwise
             self._position = ss or start_at   # so the loading state shows the target
@@ -2726,7 +2752,8 @@ class DlnaBackend(PlayerBackend):
         self._taking_back = False
         self._handed.add(url)
         await self._avt_retry("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=meta)
-        self._current_url, self._unslotted = url, None     # a load of ours: a slot named again
+        self._current_url, self._current_item = url, item
+        self._unslotted = None      # a load of ours: a slot named again
         self._resume = self._held_item = None
         # Ours again; a hand-over refused raised above, theirs still
         self._external, self._cut = False, None
@@ -2736,7 +2763,8 @@ class DlnaBackend(PlayerBackend):
             # second, as a switch's spot is (resume_at), nothing more sent:
             # Play loads it there, and the listen goes on; a queue edit moves
             # its slot with its track
-            self._current_url, self._resume, self._held_item = None, self._position, item
+            self._current_url = self._current_item = None
+            self._resume, self._held_item = self._position, item
             self._emit_now("paused")
             return True
         if play:
@@ -2823,6 +2851,10 @@ class DlnaBackend(PlayerBackend):
         self._next_url = None
         nxt = self._queue.item_at(self._index + 1)
         url = self._url_for(nxt) if nxt is not None else None
+        if url is not None and url == self._current_url:
+            # The same file again: its URI named says nothing of which of the
+            # two plays. Loaded at this one's end
+            url = None
         mime = await self._serve_ready(nxt, url, front=False) if url is not None else None
         if mime is None:
             url = None      # a next the proxy cannot serve is disarmed, not handed over
@@ -2844,7 +2876,7 @@ class DlnaBackend(PlayerBackend):
             self._handed.add(url)
             await self._avt("SetNextAVTransportURI", NextURI=url,
                             NextURIMetaData=await self._transport_meta(url, nxt, mime))
-            self._next_url = url
+            self._next_url, self._next_item = url, nxt
         except Exception as e:
             logger.debug("SetNextAVTransportURI unsupported/failed: %s", e)
 
@@ -2859,21 +2891,17 @@ class DlnaBackend(PlayerBackend):
         return [i for i, it in enumerate(self._queue.snapshot(), start=1)
                 if (self._url_for(it, quality=quality) or "").split("?")[0] == base]
 
-    def _slot_of(self, url: Optional[str]) -> Optional[int]:
-        """The first queue slot `url` names (_slots_of)."""
-        named = self._slots_of(url)
-        return named[0] if named else None
-
     def _advanced_to_next(self, *, restart_poll: bool) -> None:
         """Renderer moved to the preloaded next URI by itself. The slot is
-        found by that URL, not assumed to be index+1: a queue edit between
-        arming SetNext and the boundary (insert-next, reorder) leaves the
-        renderer playing the track that WAS next, and the display must show
-        what plays — assuming index+1 showed the wrong track, one behind."""
-        played = self._next_url
-        self._next_url = None
-        self._current_url = played
-        self._index = self._slot_of(played) or self._index + 1
+        the one its item sits in, not assumed to be index+1: a queue edit
+        between arming SetNext and the boundary (insert-next, reorder) leaves
+        the renderer playing the track that WAS next, and the display must
+        show what plays — assuming index+1 showed the wrong track, one behind.
+        Nor is it found by the URL: a file queued twice has one, and the
+        first of its slots sent the queue back to it, over and over."""
+        self._current_url, self._next_url = self._next_url, None
+        self._current_item, self._next_item = self._next_item, None
+        self._index = self._queue.index_of(self._current_item) or self._index + 1
         item = self._queue.item_at(self._index)
         self._length = (item.duration_seconds or 0.0) if item else 0.0
         self._pos_offset = 0.0    # a gapless auto-advance is always a fresh track
@@ -2895,12 +2923,14 @@ class DlnaBackend(PlayerBackend):
 
     async def _advance(self) -> None:
         """Track finished (STOPPED near the end) → play the next queue slot.
-        One the instance was let go in the middle of ends there."""
+        One the renderer refuses or does not answer is said as a tap's is:
+        raised, it ended the poll that called, or a task no one reads, and
+        the slot stood `loading` for good."""
         if self._queue.item_at(self._index + 1) is not None:
             try:
                 await self._load_and_play(self._index + 1)
-            except Detached as e:
-                logger.info("DLNA: the advance to slot %d ends — %s", self._index + 1, e)
+            except Exception as e:
+                self._cmd_failed(e, "load and play")
         else:
             self._emit_now("stopped")
 
@@ -3007,7 +3037,7 @@ class DlnaBackend(PlayerBackend):
                 # Ours at no slot: the next Play loads the queue's slot (§6.1 P11)
                 await self._load_and_play(self._index if self._index >= 1 else 1)
                 return
-            if self._current_url is None:
+            if self._current_url is None and (not self._loading or self._halts != self._load_halts):
                 await self._load_and_play(self._index if self._index >= 1 else 1,
                                           start_at=self._resume or 0.0)
                 return
@@ -3016,9 +3046,10 @@ class DlnaBackend(PlayerBackend):
             # the new track took to buffer, then the load's Stop cut it off
             # (the "track 1 plays for a moment before track 2" report). Once
             # the load is through, its own Play is still pending and this
-            # intent is already met.
+            # intent is already met — or it failed, said so, and the slot is
+            # the next Play's to load.
             async with self._load_lock:
-                if self._awaiting_play:
+                if self._awaiting_play or self._current_url is None:
                     return
                 # From PAUSED the renderer holds the media and plays at once;
                 # from STOPPED (a finished or refused track, still loaded)
@@ -3058,7 +3089,7 @@ class DlnaBackend(PlayerBackend):
                 # play press starts it there — and only what the renderer
                 # still plays (the track tapped away from) is paused
                 self._out_over()
-                self._parked = None
+                self._parked, self._resume = None, self._position
                 if self._state_name() == "playing":
                     self._paused_by_node, self._pause_seen = True, False
                     await self._avt("Pause")
@@ -3251,13 +3282,13 @@ class DlnaBackend(PlayerBackend):
                 self._emit_now()
                 return
             # The queue mutated around the playing slot: re-locate the
-            # current index by media URL (file tokens are idempotent per
-            # path, preview tokens stable — URLs survive mutations), then
-            # refresh the preloaded next. A removed current item keeps
-            # playing on the renderer until its natural end. Nothing of ours
-            # loaded — another controller's playback among it — arms nothing:
-            # the renderer would roll from what it plays into our next
-            slot = self._slot_of(self._current_url)
+            # current index by its item — a file queued twice is one address
+            # at two slots — then refresh the preloaded next. A removed
+            # current item keeps playing on the renderer until its natural
+            # end. Nothing of ours loaded — another controller's playback
+            # among it — arms nothing: the renderer would roll from what it
+            # plays into our next
+            slot = self._queue.index_of(self._current_item) if self._current_item is not None else None
             if self._loading and self._load_item is not None:
                 # A load of ours under way says its own slot: it follows its
                 # track, never the spot's (a take-back says the spot again

@@ -302,7 +302,7 @@ class Engine:
         while True:
             item = self._queue.item_at(index)
             if item is None:
-                self._set_state("stopped")
+                self._set_state("stopped", error="too many unplayable tracks" if self._track_failures else None)
                 return
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
@@ -537,13 +537,15 @@ class Engine:
 
         if self._ring.closed and self._ring.available_read() == 0:
             self._teardown_pipeline()
-            self._set_state("stopped")
+            # Nothing past the last one opened, or five in a row did not
+            self._set_state("stopped", error="too many unplayable tracks" if self._track_failures else None)
 
     def _line_up_next(self) -> None:
         """After the current ffmpeg finished: find the next playable queue
         item; same format → gapless append into the live ring, different
         format, or a stream still to come → park a pending switch; end of
         queue → close the ring."""
+        self._track_failures = 0        # a tail walked before, the queue longer since
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
@@ -563,7 +565,6 @@ class Engine:
             self._track_failures += 1
             if self._track_failures >= _MAX_CONSECUTIVE_TRACK_FAILURES:
                 self._ring.closed = True
-                self._error = "too many unplayable tracks"
                 return
             index += 1
         rate, channels, duration = probed

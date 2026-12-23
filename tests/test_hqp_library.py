@@ -380,7 +380,7 @@ def test_native_plays_follow_the_output(db, monkeypatch):
         hqp_ids = [r[0] for r in cur.fetchall()]           # Break & Enter, Intro, Ketto
         cur.execute("SELECT mf.id FROM media_files mf JOIN tracks t ON t.id = mf.track_id ORDER BY t.title")
         media_ids = [r[0] for r in cur.fetchall()]         # Break & Enter, Intro
-    held = items_for_hqp_ids(hqp_ids)
+    held = list(map(items_for_hqp_ids(hqp_ids).get, hqp_ids))
     assert [it.source["kind"] for it in held] == ["hqp"] * 3
 
     # the browser: the Prodigy copies fall back to the rips here, Bonobo waits for a stream

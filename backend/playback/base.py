@@ -62,7 +62,7 @@ def new_id() -> int:
 class Sounding(NamedTuple):
     """What an output sounds while its status names a start that waits."""
     item: "QueueItem"
-    state: str                          # playing|paused
+    state: str                          # playing|paused, or stopped once out of hearing
     position: float
     length: float
 

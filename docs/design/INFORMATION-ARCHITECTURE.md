@@ -188,8 +188,12 @@ sections:
   the renderer (its tap doubles as the autoplay-unlock gesture); the
   tab a person picks displaces the old one via a `released` directive,
   and since 2026-12-22 (B-557) one that only comes back to an output
-  another tab holds is released itself; a closed renderer tab reports the output stopped after a
-  short grace, and the queue survives for any output to pick up. Since
+  another tab holds is released itself; a renderer tab closed, or out of
+  hearing (a phone in a pocket whose channel dropped plays on), leaves the
+  output stopped after a short grace at the last second heard, where Play
+  resumes, and the queue survives for any output to pick up; its listen is
+  held till the tab is heard again or something else plays (since
+  2026-12-23, B-599). Since
   2026-12-22 (B-552) the renderer tab's own Pause, Play and Seek act on its
   `<audio>` at the tap, node or no node, and it keeps its mini-player while
   the node is away; a Pause from any other page needs the node.
