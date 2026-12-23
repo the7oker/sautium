@@ -651,7 +651,16 @@ relations the authority). No reader of `track_artists` sees one, so no
 engagement gate and no per-artist fan-out does. `artist_id` is `ON DELETE
 RESTRICT`: every sweep and merge of artists names the table (the scanner's
 prune, the HQPlayer forget, the phantom discard, the un-split GC, the artist
-merges) or fails. A track merge is not guarded so: `track_id` cascades, so
+merges) or fails. What only cascades fails nothing, so a guard that does not
+ask it loses it in silence: until 2026-12-23 the phantom discard asked four
+tables and not `album_artists`, and on a node with the dump an owned
+compilation lost its selector (OWNER-DATA-1 E3; `album_artists_back_v1` gives
+him back once). Since then every delete of an artist, album or track is a sweep
+under one of the shared guards or a named merge, and
+`tests/test_delete_guards_db.py` reads the foreign keys: a new table is asked
+by the guard or said to go with the row. A sweep that is no act of the owner's
+asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A track merge is
+not guarded so: `track_id` cascades, so
 `_update_track_uuid`, the one track merge, copies the credits itself. The
 tag rows are DERIVED (since 2026-11-21, step 2b; `backend/credits.py`):
 each file keeps the composers its tags name (`raw_composers` on
@@ -717,8 +726,8 @@ MusicBrainz's), else the row holding MusicBrainz's name (`artists.name` is
 unique, a rename keeps the id), else one minted by the identity rule (12 on
 the master's copy); a special-purpose name (Various
 Artists) has no artist. `artist_id` RESTRICTs as `track_credits`'s does:
-the sweeps carry it in `ARTIST_UNCREDITED`, the phantom discard and the
-un-split GC name it, a merge carries it (`canon.identity.repoint_credits`).
+every sweep carries it in `ARTIST_UNCREDITED`, a merge carries it
+(`canon.identity.repoint_credits`).
 An artist it names is OWNED (`sql_queries.ARTIST_OWNED`) and his page
 lists the album — Composed holds it where he composed it — but he engages
 nothing: no gate reads the table (`ARTIST_UNPERFORMED`: no slice promised,

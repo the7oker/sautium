@@ -342,6 +342,15 @@ they bound or confirmed. Two cards of one album become one: a named step,
 on the owner's yes of 2026-12-20 ("once at start"), in one transaction,
 reading only the groups two rows or more hold.
 
+The album-artists step (`album_artists_back_v1`, 2026-12-23, OWNER-DATA-1 E3)
+gives back once the artist of an owned album that lost its own: the phantom
+canon's discard, on a node with the MusicBrainz dump, took an artist who
+performs on none of its tracks — a compilation's selector — with every album
+credit of his, where he was somebody's similar artist and MusicBrainz could
+not settle his name. The copy still names him (album_variants.raw_artist). It
+adds rows and removes none; an album whose copies name nobody stays as it is,
+counted (_album_artists_back).
+
 The letters step (`trigram_letters_v1`, 2026-12-22, LAUNCHER-LOCALE-1 KS-4)
 puts right once what the canon decided on a database a launcher made under
 LC_CTYPE C, where pg_trgm saw no letter outside ASCII and a fuzzy comparison
@@ -1701,6 +1710,14 @@ def apply_pending() -> dict:
             conn.commit()
             _mark(conn, "variant_raw_group_v1")
 
+        # After the copies' credits, which say who the artist was, and before
+        # every step that reads an album's artist
+        if not _marked(conn, "album_artists_back_v1"):
+            out["album_artists_back"] = _album_artists_back()
+            logger.info("owned albums left with no artist, given back the one their copies name, "
+                        "once: %s", out["album_artists_back"])
+            _mark(conn, "album_artists_back_v1")
+
         if not _marked(conn, "track_mbids_v2"):
             out["track_mbids_v2"] = _cut_over_bindings(conn)
             _mark(conn, "track_mbids_v2")
@@ -2280,6 +2297,44 @@ def _fold_group_rows() -> dict:
     with get_db_context() as db:
         out = fold_group_rows(db, into_copies=not checked)
         out["woken"] = wake_group_rows(db) if checked else 0
+        db.commit()
+    return out
+
+
+def _album_artists_back() -> dict:
+    """album_artists_back_v1 (the module docstring's ledger): each album with
+    a copy and no artist gets the one it was made under, whom the copy still
+    names (album_variants.raw_artist). Copies that name several: the one whose
+    name makes the album's id, else the oldest copy's."""
+    from canon.identity import _ensure_artist
+    from credits import NAME_MAX, lock_credits
+    from database import get_db_context
+    from sqlalchemy import text
+    from uuid_utils import album_uuid
+    out = {"healed": 0, "unnamed": 0}
+    with get_db_context() as db:
+        lock_credits(db)
+        copies: dict = {}
+        for r in db.execute(text("""
+            SELECT al.id::text AS album, al.title, al.loose, av.raw_title, av.raw_artist
+              FROM albums al JOIN album_variants av ON av.album_id = al.id
+             WHERE NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id)
+             ORDER BY al.id, av.id""")):
+            copies.setdefault(r.album, []).append(r)
+        for album, rows in copies.items():
+            named = [r for r in rows if r.raw_artist]
+            if not named:
+                out["unnamed"] += 1
+                continue
+            credit = next((r.raw_artist for r in named for title in (r.raw_title, r.title)
+                           if title and str(album_uuid(title, r.raw_artist, r.loose)) == album),
+                          named[0].raw_artist)[:NAME_MAX]
+            # A row that holds the name under another id is the artist (a rename keeps the id)
+            artist = (db.execute(text("SELECT id FROM artists WHERE name = :n"), {"n": credit}).scalar()
+                      or _ensure_artist(db, credit))
+            db.execute(text("""INSERT INTO album_artists (album_id, artist_id, role)
+                               VALUES (:a, :r, 'primary')"""), {"a": album, "r": str(artist)})
+            out["healed"] += 1
         db.commit()
     return out
 
