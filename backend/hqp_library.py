@@ -55,7 +55,7 @@ from sqlalchemy import text
 from caa import fill_held_album_covers
 from canon.identity import ORPHAN_TRACK_SQL
 from compare_key import fold
-from credits import derive_composers, lock_credits, split_names
+from credits import derive_composers, derive_left, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
 from hqplayer_client import connect_address
@@ -1128,10 +1128,10 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
             WHERE t.id = ANY(CAST(:tids AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}
         """), {"tids": part}).rowcount
     # what this library's copies named is no longer theirs to name: the
-    # tracks left keep the composers their other copies' tags give; a
-    # composer that leaves uncredited goes here, or — for an import being
+    # tracks left keep the composers and the guests their other copies give;
+    # an artist that leaves uncredited goes here, or — for an import being
     # undone — with the artists it minted, below
-    derive_composers(db, track_ids, sweep=since is None)
+    derive_left(db, track_ids, sweep=since is None)
     if since is not None:
         for part in id_batches(sorted(credited)):
             stats["orphan_artists"] += db.execute(text(f"""

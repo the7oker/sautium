@@ -384,6 +384,14 @@ CREATE TABLE IF NOT EXISTS track_artists (
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
     artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
     role credit_role DEFAULT 'primary',
+    -- Who says a featured credit of an owned track (136_track_artist_source.sql,
+    -- TAG-CREDITS-2): 'mb' MusicBrainz's credit of a recording its files are
+    -- bound to or of a slot it holds, 'tag' only a file's own artist tag or the
+    -- "(feat. X)" of its title. Set on the rows credits.derive_featured writes, and on no other:
+    -- NULL on a primary credit, and on the mint's, a share's and an earlier
+    -- release's featured rows. A 'tag' row is this node's own knowledge: never
+    -- in the share file or the seed.
+    source track_credit_source,
     PRIMARY KEY (track_id, role, artist_id)
 );
 

@@ -32,7 +32,8 @@ implementation details live in the code, DB and git history.
   sites reading or writing `track_artists`, 61 would change with a
   `composer` role, 25 of them the engagement gate and its fan-out (similars,
   slice pools, the announce tail, the rare search), which read every role on
-  purpose so that a featured artist engages. So a composer lives in a table
+  purpose so that a featured artist engages (the last two the first artist
+  alone since 2026-12-23, B-569). So a composer lives in a table
   of its own, `track_credits`, with its own role enum and a `source` (tag or
   MusicBrainz): the gate stays in the schema, not in every reader's memory.
   `artist_id` RESTRICTs rather than cascades — every `DELETE FROM artists`

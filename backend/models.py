@@ -74,6 +74,11 @@ CreditRoleEnum = ENUM(
     name="credit_role",
     create_type=False,
 )
+TrackCreditSourceEnum = ENUM(
+    "tag", "mb",
+    name="track_credit_source",
+    create_type=False,
+)
 MusicalKeyEnum = ENUM(
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     name="musical_key",
@@ -295,6 +300,7 @@ class TrackArtist(Base):
     track_id = Column(UUID(as_uuid=True), ForeignKey("tracks.id", ondelete="CASCADE", onupdate="CASCADE"), primary_key=True)
     artist_id = Column(UUID(as_uuid=True), ForeignKey("artists.id", ondelete="CASCADE", onupdate="CASCADE"), primary_key=True)
     role = Column(CreditRoleEnum, primary_key=True, default="primary")
+    source = Column(TrackCreditSourceEnum)      # set by credits.derive_featured alone (delta 136)
 
     track = relationship("Track", back_populates="artist_associations")
     artist = relationship("Artist", back_populates="track_associations")

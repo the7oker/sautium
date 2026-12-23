@@ -348,9 +348,11 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("""
-            INSERT INTO track_artists (track_id, artist_id, role)
-            SELECT :new, artist_id, role FROM track_artists WHERE track_id = :old
-            ON CONFLICT DO NOTHING"""), p)
+            INSERT INTO track_artists (track_id, artist_id, role, source)
+            SELECT :new, artist_id, role, source FROM track_artists WHERE track_id = :old
+            ON CONFLICT (track_id, role, artist_id) DO UPDATE
+                    SET source = GREATEST(track_artists.source, EXCLUDED.source)
+                  WHERE EXCLUDED.source IS NOT NULL"""), p)
         db.execute(text("""
             INSERT INTO track_credits (track_id, role, artist_id, source, position, written)
             SELECT :new, o.role, o.artist_id, o.source,
@@ -495,8 +497,9 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     rip, the HQPlayer's copy) only this file moves, with the analysis made
     from its material (_move_file_analysis); the listens stay — a listen is
     of the track. Either way the track's primary credit is the tags' artist;
-    the featured credits a renamed or merged track brings along are the
-    caller's settle's to keep or drop (occurrence.settle_featured).
+    the featured credits a renamed or merged track brings along, and those of
+    a track the file leaves to others, are the caller's settle's to derive
+    again (credits.derive_featured) and to drop (occurrence.settle_featured).
 
     `split` (the re-read batch moves every file of the track to tracks of
     two or more identities — TITLE's values joined, CANON-CLASSICAL-DESIGN
@@ -742,6 +745,21 @@ def delete_orphan_tracks(db: Session) -> int:
     return res.rowcount
 
 
+def repoint_track_artists(db: Session, source: str, target: str) -> None:
+    """An artist merging into another takes along the tracks it is on, in
+    every role. Where the target is on a track in the same role, the two rows
+    are one: whoever says either says it (track_artists.source, MusicBrainz
+    before a tag)."""
+    p = {"s": source, "t": target}
+    db.execute(text("""
+        INSERT INTO track_artists (track_id, artist_id, role, source)
+        SELECT track_id, CAST(:t AS uuid), role, source FROM track_artists WHERE artist_id = :s
+        ON CONFLICT (track_id, role, artist_id) DO UPDATE
+                SET source = GREATEST(track_artists.source, EXCLUDED.source)
+              WHERE EXCLUDED.source IS NOT NULL"""), p)
+    db.execute(text("DELETE FROM track_artists WHERE artist_id = :s"), p)
+
+
 def repoint_credits(db: Session, source: str, target: str) -> None:
     """An artist merging into another takes its credits along: a track's
     (track_credits) and an album's (album_credits, a name of the album's
@@ -848,13 +866,7 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
 
     # Repoint every association (any role) source → canonical, skipping
     # rows that would duplicate an existing (entity, canonical, role).
-    db.execute(text("""
-        UPDATE track_artists SET artist_id = :t WHERE artist_id = :s
-        AND NOT EXISTS (SELECT 1 FROM track_artists x
-            WHERE x.track_id = track_artists.track_id AND x.artist_id = :t
-              AND x.role = track_artists.role)
-    """), {"t": canonical_id, "s": source_str})
-    db.execute(text("DELETE FROM track_artists WHERE artist_id = :s"), {"s": source_str})
+    repoint_track_artists(db, source_str, canonical_id)
     db.execute(text("""
         UPDATE album_artists SET artist_id = :t WHERE artist_id = :s
         AND NOT EXISTS (SELECT 1 FROM album_artists x

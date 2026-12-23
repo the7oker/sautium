@@ -282,7 +282,9 @@ def collect_ids(conn, album_ids: list[str], copies: bool = False) -> tuple[list[
     """(track_ids, artist_ids) referenced by the albums, sorted: their
     tracklists' tracks, and with `copies` their copies' files' tracks too
     (the share export: an owned album's analysis is its files' tracks', with
-    or without MusicBrainz's places; the seed ships the picks' tracklists)."""
+    or without MusicBrainz's places; the seed ships the picks' tracklists).
+    Never an artist a file's own tag alone names on them: a guest's credit
+    from a tag or a title is this node's (track_artists.source, B-539)."""
     tracks = sq.db_query(
         conn,
         """SELECT track_id::text AS id FROM album_tracks
@@ -299,7 +301,8 @@ def collect_ids(conn, album_ids: list[str], copies: bool = False) -> tuple[list[
         """SELECT DISTINCT artist_id::text AS id FROM (
                SELECT artist_id FROM album_artists WHERE album_id = ANY(%(albums)s::uuid[])
                UNION
-               SELECT artist_id FROM track_artists WHERE track_id = ANY(%(tracks)s::uuid[])
+               SELECT artist_id FROM track_artists
+                WHERE track_id = ANY(%(tracks)s::uuid[]) AND source IS DISTINCT FROM 'tag'
            ) u ORDER BY 1""",
         {"albums": album_ids, "tracks": track_ids})
     return track_ids, [r["id"] for r in artists]
@@ -369,7 +372,7 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
     yield "track_artists", q(conn, """
         SELECT track_id::text AS track_id, artist_id::text AS artist_id,
                role::text AS role
-        FROM track_artists WHERE track_id = ANY(%s::uuid[])
+        FROM track_artists WHERE track_id = ANY(%s::uuid[]) AND source IS DISTINCT FROM 'tag'
         ORDER BY track_id, artist_id, role""", [track_ids])
     yield "album_artists", q(conn, """
         SELECT aa.album_id::text AS album_id, aa.artist_id::text AS artist_id,

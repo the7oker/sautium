@@ -408,14 +408,58 @@ not rid of the featured credits below) and `name_spellings_v1` (2026-12-23,
 NAME-SPELL-1: once, the copies whose tag artist the comparison above cuts
 otherwise than `lower()` alone did; the featured credits of the moved tracks
 only).
-**A move re-derives the primary credit and the composers; the settle takes
-off a featured credit only where today's reading contradicts it on
-MusicBrainz's evidence** (since 2026-12-21, CANON-WITH-3 and CANON-WITH-4,
-`occurrence.settle_featured`): a renamed or merged track brings the old
-track's rows along, and those named the old key — the rehearsal on the
-master's data left "Michael & Levan ; Levan [featured]", 0.3.14's cut. Each
-tag artist of the track's files is cut as the reading cuts it before MB is
-asked (the feat./vs./pres. cut, each segment at its separators); a row the
+
+**Who else is on an owned track is derived from its files**
+(`credits.derive_featured`, since 2026-12-23, TAG-CREDITS-2, B-539; until
+then the tag wrote no featured credit from 2026-12-02 on, when CANON-SYNC-1
+put a file on its head's track at the scan). Each file names its own, a
+track's featured credits are all its files':
+1. where MusicBrainz credits the recording the file is bound to to the file's
+   artist and others — the others, and a name of the tag's that exactly one
+   artist of MusicBrainz's bears and that credit lacks ("The Eastside Boyz");
+2. where that names nobody (no recording, a credit to the artist alone or to
+   others without him) — the names the reading cuts from the tag after its
+   first;
+3. where that names nobody too — the names of the title's bracketed
+   "(feat. X)" MusicBrainz knows.
+A guest is the row bound to his MBID, but for one named after him and another
+of the credit ("Jeff Golub With Brian Auger", bound to Brian Auger by a canon of
+June 2026; `credits._resolve`, the album credits' too), else the row of his
+name. Never the file's own artist, a composer (MusicBrainz's names before its
+";"), a special-purpose artist, "His Orchestra" and "Orchestra", nor the last
+name of a tag cut at ID3v1's 30 characters that MusicBrainz does not know. No
+MBID is written: one would make the canon derive a guest's whole discography.
+`track_artists.source` marks the derive's rows ('mb' where MusicBrainz's
+credit names the guest, a file's recording's or a slot's of the track, 'tag'
+where a file alone does; delta 136), and no
+other row carries one: the derive takes over a row it also names and lets its
+own go once no file names them — to the mint (source NULL) where a slot of
+the track names the guest, else off, with the artist nothing names any more.
+The mint and a slot's credit write and take off the rows with no source
+alone. It runs at the end of every settle, over each track of the settled
+copies and each a file left (the canon's pass settles the copies the
+positional tier bound too), and at each removal of files
+(`credits.derive_left`); a track that fails waits alone in `credits_due`, as
+the composers' batch does. On a node fed by slices the slice nominates and MusicBrainz
+decides: a recording with no answer is asked for, unless the slice credits it
+to one artist (it nominates no guest), and a guest's name counts as
+MusicBrainz's answer for its artist bears it out; the track keeps its rows
+until the answer's arrival wakes the artist. A slice's arrival wakes the
+artists whose titles name the name as it does those whose tags do. **A guest
+only a file names never leaves the node**: the share and the seed leave out a
+'tag' row and an artist only such a row names, an album is no guest's of a tag
+in the share's by-artist scope, and a file-less track takes no such guest from
+another's credit.
+`featured_credits_v1` (2026-12-23) derived every owned track once and took
+off the older rows nothing bears out (`credits.drop_unnamed_featured`).
+
+**Of the rows of no file's, the settle takes off a featured credit where
+today's reading contradicts it on MusicBrainz's evidence** (since 2026-12-21,
+CANON-WITH-3 and CANON-WITH-4, `occurrence.settle_featured`): a renamed or
+merged track brings the old track's rows along, and those named the old key —
+the rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
+0.3.14's cut. Each tag artist of the track's files is cut as the reading cuts
+it before MB is asked (the feat./vs./pres. cut, each segment at its separators); a row the
 tag spells as a span (a piece or a run of pieces, compared by the identity
 fold and the joining word's spellings) is contradicted where that span
 overlaps, without containing it, a part of today's cut MB registers whole —
@@ -433,9 +477,7 @@ of no slot on the track names it (the mint's key,
 undecided ("Archie Belov" of "John Noir & Archie Belov": MB knows no John
 Noir), a part read on its own
 ("Diplo"), a row no tag spells ("Wisdome" on Earth, Wind & Fire's "Let's
-Groove") — and a part the owner re-tagged away stays, as in 0.3.14, until
-the tag has a featured writer of its own that recomputes from today's tag
-(B-539). Until CANON-WITH-4 a row went for no reading naming it: of the 45
+Groove"). Until CANON-WITH-4 a row went for no reading naming it: of the 45
 the third rehearsal's step took off, nothing contradicts 25, right credits
 among them ("Munich Machine" on 8 tracks of "Fenati At Piano With Munich
 Machine, The", "Diplo", "Terry Hall"). A
@@ -443,12 +485,7 @@ track a contradicting part's answer waits for (a node fed by slices), or a
 slot of which the node holds no key for, keeps its rows until a later move
 or re-read reaches it.
 It runs on the tracks a settle's moves left or reached, and on every track
-of the copies a re-read or `compound_case_v1` settles. None is added: **the
-tag writes no featured credit since 2026-12-02** (CANON-SYNC-1 puts a file
-on its head's track at the scan, so the canon's split of a compound meets
-no track and writes its members only) — "3 Access & You with Ovnimoon"
-credits no Ovnimoon, on a fresh scan as after the move; whether the tag's
-other parts should be credited is B-539, the owner's to decide.
+of the copies a re-read or `compound_case_v1` settles.
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.
@@ -1768,11 +1805,13 @@ expansion. Last.fm similars (`lastfm.backfill_similar`, the background
 carry this gate — an imported Last.fm scrobble or ListenBrainz listen
 placed on a canonical track is such a listen; the DHT announce tail is gated differently — on
 held analysis ("serveability", `ANNOUNCE_TAIL_SQL`), which name-only
-stubs never enter, and on the SIZE of the network (`desktop/p2p/network_size.py`:
+stubs never enter, of the tracks an artist is the first on (since 2026-12-23,
+B-569: a guest unknown to Last.fm ranked among the rarest and pushed a rare
+first artist out — 58 of the 150 on the maintainer's copy), and on the SIZE of the network (`desktop/p2p/network_size.py`:
 per-artist keys are announced AND searched only past ~1000 reachable
 nodes — below that the node key lists everyone and a per-artist key can
 name nobody it doesn't; the rare search set is the ENGAGED artists with
-an audio gap, never the phantom layer). Tail announces and rare lookups
+an audio gap on a track they are the first on, never the phantom layer). Tail announces and rare lookups
 share one traversal lane in `dht_service` — one initiation per ≥3 s,
 alternating. Without a gate every hop multiplies by ~50 Last.fm entries
 and the pipeline walks all recorded music.

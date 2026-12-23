@@ -57,7 +57,7 @@ import logging
 import re
 import unicodedata
 from collections import defaultdict
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import psycopg2.extras
 from sqlalchemy import text
@@ -179,6 +179,18 @@ class _Wait(Exception):
     that is not here yet: the name read waits as its tag spells it."""
 
 
+class Named(NamedTuple):
+    """A name a file's tag or title gives, and whom MusicBrainz knows by it."""
+    spelt: str
+    name: str           # MusicBrainz's, where its artists of this name have one name between them; else as spelt
+    gids: frozenset     # every artist of MusicBrainz's the name names
+
+
+# The guests a title names: "Utopia (feat. Arca)". In brackets alone: after a
+# bare "feat." a title goes on with its own words ("… feat. Arca Extended Mix").
+_TITLE_GUESTS = re.compile(r"[\(\[]\s*(?:feat|ft|featuring)\.?\s+([^\)\]]+)", re.IGNORECASE)
+
+
 class _ArtistReading:
     """A file's primary artist, read at the artist layer by fixed rules over
     its tags and MusicBrainz's rows alone (the owner's word, CANON-SYNC-1 Q9):
@@ -222,6 +234,7 @@ class _ArtistReading:
         self._db = db
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._cuts: Dict[str, List[str]] = {}
+        self._whom: Dict[str, Named] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
         self._by_alias: Dict[tuple, Optional[str]] = {}
         self._albums: Dict[frozenset, set] = {}
@@ -533,6 +546,65 @@ class _ArtistReading:
             return _VA_NAME, {str(artist_uuid(_VA_NAME)): (_VA_NAME, [_VA_GID])}
         cleaned = self._cut(cleaned)[0]
         return cleaned, self._named(cleaned)
+
+    def head(self, tag: str) -> Optional[Named]:
+        """The artist a tag names first, as _read cuts it; None for a
+        placeholder ("Various"). _Wait as _cut."""
+        segments = _segments(tag)
+        if not segments:
+            return None
+        return self._people([segments[0] if len(segments) > 1 else self._cut(segments[0])[0]])[0]
+
+    def named_after(self, tag: str) -> List[Named]:
+        """The names a tag gives after its first, each segment of a feat./
+        vs./pres. cut at its own separators too ("A feat. B & C" names B and
+        C). _Wait as _cut."""
+        from canon.content import _COLLAB_RE
+        segments = _segments(tag)
+        if len(segments) == 1:
+            # no separator, no second name: nothing to ask MusicBrainz's rows
+            return self._people(self._cut(segments[0])[1:]) if _COLLAB_RE.search(segments[0]) else []
+        return self._people([p for s in segments[1:] for p in self._cut(s)])
+
+    def title_guests(self, title: str) -> List[Named]:
+        """The names a title gives in a bracketed "(feat. X)", those
+        MusicBrainz knows alone: a bracket holds more than names ("feat. OMNI
+        DARK dnb remix"). _Wait as _cut."""
+        found = _TITLE_GUESTS.search(title or "")
+        if not found:
+            return []
+        return [n for n in self._people([p for s in _segments(found.group(1)) for p in self._cut(s)])
+                if n.gids]
+
+    def _people(self, names: List[str]) -> List[Named]:
+        """Whom each of `names` names (_named), on a node fed by slices as
+        MusicBrainz's answers bear it out. _Wait once every name was read:
+        what they all lack is asked at once. Each cleaned as a whole tag is,
+        or the canon's pass would clean the row the name makes."""
+        from canon import confirm
+        from canon.identity import _clean_artist_name
+        names = [_clean_artist_name(n) or n for n in names]
+        waits = False
+        for name in names:
+            if name in self._whom:
+                continue
+            known_as, artists = name, self._named(name)
+            if not artists:
+                # nobody's in MusicBrainz: the AI's word on the name, as _choose takes it
+                known_as = self._verdict(name) or name
+                artists = self._named(known_as)
+            try:
+                if self.checked:
+                    artists = self._confirm(known_as, artists, confirm.phantom_premise)
+            except _Wait:
+                waits = True
+                continue
+            self._whom[name] = Named(
+                name, next(iter(artists.values()))[0] if len(artists) == 1 else known_as,
+                frozenset(self._targets.get(g, g) for _n, gids in artists.values() for g in gids))
+        if waits:
+            raise _Wait
+        return [self._whom[name] for name in names]
 
     def _named(self, cleaned: str) -> Dict[str, Tuple[str, list]]:
         """The MusicBrainz artists a name names: by name (&↔and↔+, MB's
@@ -969,11 +1041,10 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     the primary credit is the file's artist, the composers are derived again
     (derive_composers) and both tracks' artists' canon is woken. A renamed
     or merged track brings the old track's other credits along, which named
-    the old key: since 2026-12-21 (CANON-WITH-3, CANON-WITH-4) the settle
-    takes off, once every file is in its place, the featured credits
-    today's reading contradicts on MusicBrainz's evidence (settle_featured)
-    — until then 0.3.14's cut stayed ("Michael & Levan ; Levan
-    [featured]").
+    the old key: the settle derives who else is on both tracks by their files
+    once every one is in its place (credits.derive_featured), and takes off
+    the rows of no file's that today's reading contradicts on MusicBrainz's
+    evidence (settle_featured).
     A file leaving a track two positions of its copy shared carries no
     binding: one recording stood for both, wrong for all but one and
     arbitrary for that one, so the track's bindings and its files' stamps go
@@ -1208,12 +1279,14 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
 
 def _key_parts(db: Session, track: str) -> Optional[dict]:
     """A track's title, place and credit, as a slot's key reads them (None
-    without a primary credit)."""
+    without a primary credit) — its guests less those only a file's tag names,
+    who are on no other track than the file's."""
     t = db.execute(text("SELECT title, occurrence FROM tracks WHERE id = :t"), {"t": track}).mappings().one()
     credits = db.execute(text("""
         SELECT ta.role::text AS role, a.id::text AS id, a.name FROM track_artists ta
           JOIN artists a ON a.id = ta.artist_id
-         WHERE ta.track_id = :t ORDER BY ta.role, a.id"""), {"t": track}).mappings().all()
+         WHERE ta.track_id = :t AND ta.source IS DISTINCT FROM 'tag'
+         ORDER BY ta.role, a.id"""), {"t": track}).mappings().all()
     head = next((dict(c) for c in credits if c["role"] == "primary"), None)
     if head is None:
         return None
@@ -1238,7 +1311,7 @@ _SAME_RECORDING_NOT = """NOT (
 
 def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                   complete: bool = False, fresh: frozenset = frozenset(), recredit: bool = False,
-                  parted: frozenset = frozenset()) -> dict:
+                  parted: frozenset = frozenset(), vacated: Iterable[str] = ()) -> dict:
     """Every file of each copy (all, or those holding `variant_ids`) on the
     track its identity (file_identity) and its place name — a place shrunk
     only in a copy held whole (in part, the files alone may not see an
@@ -1261,15 +1334,21 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     album's, so it shrinks though the copy is held in part; and a file of
     theirs takes its own listens along from a track other files keep.
 
-    A move carries the credits of the track its file left (renamed, or
-    merged into the one it reaches): the tracks moves left or reached lose
-    the featured credits today's reading contradicts on MusicBrainz's
-    evidence (settle_featured) — with `recredit` (a re-read,
-    compound_case_v1) every track of the copies, moved or not."""
+    Once every file is in its place, who else is on each track of the copies
+    is derived from its files again (credits.derive_featured: their
+    recordings' credits, which the canon's pass before this settle bound, and
+    their tags), as on each a file left — `vacated` names those the caller's
+    own moves left (a re-read's). A move carries the credits of the track its
+    file left (renamed, or merged into the one it reaches): the tracks moves
+    left or reached lose the featured credits of no file's that today's
+    reading contradicts on MusicBrainz's evidence (settle_featured) — with
+    `recredit` (a re-read, compound_case_v1) every track of the copies, moved
+    or not."""
+    from credits import derive_featured
     st = {"copies": 0, "moved": 0}
     read = _ArtistReading(db)
     left: Dict[str, set] = defaultdict(set)     # an artist its files left → the artists they went to
-    moved_on: set = set()                       # the tracks files left or reached
+    moved_on: set = {str(t) for t in vacated}   # the tracks files left or reached
     vs = None if variant_ids is None else sorted({int(v) for v in variant_ids})
     if vs == []:
         return st
@@ -1367,21 +1446,24 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         slots_off_owned(db, sorted(moved_on | {str(f["track_id"]) for fs in copies.values() for f in fs}))
         st["slots_onto_copies"] = slots_onto_copies(
             db, sorted({str(f["album_id"]) for fs in copies.values() for f in fs}))["slots"]
-    # after the slots' merges, which bring MusicBrainz's credits along
-    st["featured_gone"] = settle_featured(
-        db, moved_on | ({f["new"] for fs in copies.values() for f in fs} if recredit else set()), read)
-    # the reading's asks, those of the parts settle_featured confirms too
+    # after the slots' merges, which bring MusicBrainz's credits along: the
+    # files' own rows first, which take over a row they also name, then what
+    # is left of no file's
+    of_copies = {f["new"] for fs in copies.values() for f in fs}
+    st["featured"] = derive_featured(db, moved_on | of_copies, read, waiting)
+    st["featured_gone"] = settle_featured(db, moved_on | (of_copies if recredit else set()), read)
+    # the reading's asks, those of the names a guest's credit waits for too
     _ask_musicbrainz(read.asks, waiting)
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
 
 
-# A track's featured credits, where an owned file is on it; its files' tag
-# artists; the slots it holds.
+# A track's featured credits of no file's (the mint's, a share's, an earlier
+# release's), where an owned file is on it; its files' tag artists.
 _FEATURED_SQL = """
     SELECT ta.track_id::text AS track, ta.artist_id::text AS artist FROM track_artists ta
-     WHERE ta.role = 'featured' AND ta.track_id = ANY(CAST(:t AS uuid[]))
+     WHERE ta.role = 'featured' AND ta.source IS NULL AND ta.track_id = ANY(CAST(:t AS uuid[]))
        AND EXISTS (SELECT 1 FROM owned_files o WHERE o.track_id = ta.track_id)"""
 _TAG_ARTISTS_SQL = """
     SELECT track_id::text AS track, coalesce(nullif(raw_artist, ''), raw_album_artist) AS artist
@@ -1389,17 +1471,15 @@ _TAG_ARTISTS_SQL = """
     UNION
     SELECT track_id::text, coalesce(nullif(raw_artist, ''), raw_album_artist)
       FROM hqp_library_files WHERE track_id = ANY(CAST(:t AS uuid[]))"""
-_TRACK_SLOTS_SQL = """
-    SELECT track_id::text AS track, album_id::text AS album, disc, position
-      FROM album_tracks WHERE track_id = ANY(CAST(:t AS uuid[]))"""
 
 
 def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistReading] = None) -> int:
-    """The featured credits of `tracks` today's reading contradicts on
-    MusicBrainz's evidence, gone; every other stays, and none is added (the
-    tag writes no featured credit since 2026-12-02, CANON-SYNC-1: the scan
-    puts a file on its head's track at once, so the canon's split of a
-    compound meets no track; B-539). The tag artist of each of a track's
+    """The featured credits of `tracks` with no source — the mint's, a
+    share's, an earlier release's — that today's reading contradicts on
+    MusicBrainz's evidence, gone; every other stays, and none is added: who a
+    file names beside its artist is credits.derive_featured's, which writes
+    and lets go its own rows alone (`track_artists.source`, TAG-CREDITS-2,
+    2026-12-23). The tag artist of each of a track's
     files is cut as the reading cuts it before MusicBrainz is asked
     (_segments: the feat./vs./pres. cut, each segment at its separators); a
     row is contradicted where the tag spells it as a span (_places) that
@@ -1413,8 +1493,7 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     goes where every span any tag of its track spells it as is contradicted
     so and MusicBrainz's credit of no slot on the track names it (the mint's
     key, discography.held_slot_keys). A row no tag spells stays ("Wisdome"
-    on Earth, Wind & Fire's "Let's Groove"; a part the owner re-tagged away,
-    until the tag has a featured writer of its own, B-539), and so does a
+    on Earth, Wind & Fire's "Let's Groove"), and so does a
     part a reading leaves undecided ("Archie Belov" of "John Noir & Archie
     Belov", John Noir unknown to MusicBrainz) or reads on its own
     ("Diplo"). A track a contradicting part's answer waits for (a node fed
@@ -1432,8 +1511,7 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     credits among them."""
     from canon.content import compound_runs
     from canon.match import registered_whole
-    from credits import lock_credits
-    from discography import held_slot_keys
+    from credits import lock_credits, slot_guests
     ids = sorted({str(t) for t in tracks if t})
     if not ids:
         return 0
@@ -1447,42 +1525,32 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
         return 0
     read = read or _ArtistReading(db)
     tags: Dict[str, set] = defaultdict(set)
-    slots: Dict[str, list] = defaultdict(list)
     for part in id_batches(sorted(featured)):
         for r in db.execute(text(_TAG_ARTISTS_SQL), {"t": part}):
             if r.artist:
                 tags[r.track].add(r.artist)
-        for r in db.execute(text(_TRACK_SLOTS_SQL), {"t": part}):
-            slots[r.track].append((r.album, r.disc, r.position))
     segments = {a: _segments(a) for a in set().union(*tags.values())}
     registered = registered_whole({r for ss in segments.values() for s in ss for r in compound_runs(s) | {s}})
     places = {s: _places(s, registered) for ss in segments.values() for s in ss}
-    keys: Dict[str, dict] = {}
+    crossed_on = {t: _crossed(featured[t], [places[s] for a in sorted(tags[t]) for s in segments[a]])
+                  for t in sorted(featured)}
+    crossed_on = {t: crossed for t, crossed in crossed_on.items() if crossed}
+    named, unkeyed = slot_guests(db, list(crossed_on))
     gone = []
-    for t in sorted(featured):
-        crossed = _crossed(featured[t], [places[s] for a in sorted(tags[t]) for s in segments[a]])
-        if not crossed:
+    for t, crossed in crossed_on.items():
+        if t in unkeyed:
             continue
-        named = set()
-        for album, disc, position in slots[t]:
-            if album not in keys:
-                keys[album] = held_slot_keys(album, db) or {}
-            key = keys[album].get((disc, position))
-            if key is None:
-                break
-            named |= {fid for fid, _name in key["featured"]}
-        else:
-            # every answer the track lacks asked at once; it keeps its rows
-            # while one is not here
-            held: Dict[str, Optional[bool]] = {}
-            for p, gids in sorted({(p, tuple(g)) for a in crossed.keys() - named for c in crossed[a] for p, g in c}):
-                try:
-                    held[p] = read.registers(p, list(gids))
-                except _Wait:
-                    held[p] = None
-            if None not in held.values():
-                gone += [(t, a) for a in sorted(crossed.keys() - named)
-                         if all(any(held[p] for p, _g in c) for c in crossed[a])]
+        rows = sorted(crossed.keys() - named[t])
+        # every answer the track lacks asked at once; it keeps its rows while
+        # one is not here
+        held: Dict[str, Optional[bool]] = {}
+        for p, gids in sorted({(p, tuple(g)) for a in rows for c in crossed[a] for p, g in c}):
+            try:
+                held[p] = read.registers(p, list(gids))
+            except _Wait:
+                held[p] = None
+        if None not in held.values():
+            gone += [(t, a) for a in rows if all(any(held[p] for p, _g in c) for c in crossed[a])]
     if gone:
         db.execute(text("""
             DELETE FROM track_artists ta
@@ -1736,6 +1804,7 @@ def _settle_slots(cur, ids, st: dict) -> dict:
         INSERT INTO track_artists (track_id, artist_id, role)
         SELECT x.new, ta.artist_id, ta.role
           FROM (VALUES %s) AS x(new, old) JOIN track_artists ta ON ta.track_id = x.old
+         WHERE ta.source IS DISTINCT FROM 'tag'      -- a tag's guest is on its file's track alone
         ON CONFLICT DO NOTHING""",
         [(t, old) for t, (old, _title, _k) in new_tracks.items()],
         template="(%s::uuid, %s::uuid)", page_size=500)
