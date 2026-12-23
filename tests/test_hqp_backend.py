@@ -1466,6 +1466,24 @@ def test_an_older_queue_by_path_is_the_nodes_while_it_runs_and_nobodys_after(fak
         b.shutdown()
 
 
+def test_an_older_queue_by_path_is_the_nodes_after_another_hqplayer_was_driven(fake, fake_b):
+    """Another HQPlayer is picked and this one picked again: its link closed
+    meanwhile, and the one made afresh knows what the node left here."""
+    b = _attach(_album(3))
+    before = _link()
+    b.shutdown()
+    hl.choose("127.0.0.1", fake_b.port)
+    assert before.state == "closed" and len(fake.playlist) == 3
+    assert hl.choose("127.0.0.1", fake.port) is not before
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/B/01.flac", 21)])
+    b = _attach(mgr)
+    try:
+        assert fake.playlist == ["file:///E:/Music/B/01.flac"] and not b.drift
+    finally:
+        b.shutdown()
+
+
 def test_an_empty_hqplayer_takes_the_queue_at_the_attach(fake):
     b = _attach(_album(3))
     try:

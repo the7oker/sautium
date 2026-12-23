@@ -1007,7 +1007,9 @@ class HqpLink:
         # Every URI the attachments over since this HQPlayer's playlist was
         # last cleared for a queue handed it (HqpBackend._given): the next
         # attach knows by them a stopped HQPlayer's playlist for the node's
-        # own (HqpBackend._left_here)
+        # own (HqpBackend._left_here). A closed link hands them to the one made
+        # after it (link_for): another HQPlayer was chosen meanwhile, and this
+        # one keeps its playlist all the while
         self.left: frozenset = frozenset()
         self._state_lock = threading.Lock()
         self._late_stop: Optional[_LateStop] = None
@@ -2167,7 +2169,10 @@ def link_for(host: str, port: int) -> HqpLink:
     with _registry_lock:
         link = _links.get(key)
         if link is None or link.state == "closed":
-            link = _links[key] = HqpLink(key, host, port)
+            closed, link = link, HqpLink(key, host, port)
+            _links[key] = link
+            if closed is not None:
+                link.left = closed.left
             if _closed_why is not None:
                 link.close(_closed_why)
         return link
