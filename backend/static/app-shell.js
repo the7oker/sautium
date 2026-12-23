@@ -10851,6 +10851,7 @@
     ['gear',             (root, id) => (id ? renderGearDetail(root, id) : renderGear(root))],
     ['library',          root => renderLibrary(root)],
     ['picture-credits',  root => renderPictureCredits(root)],
+    ['files-not-added',  root => renderFilesNotAdded(root)],
     ['phantoms',         root => renderPhantoms(root)],
     ['databases',        root => renderDatabases(root)],
     ['ai',               root => renderAI(root)],
@@ -16419,6 +16420,65 @@
     title: 'Media tools missing',
     text: `${escapeHtml(((n.data && n.data.tools) || []).join(', '))} not found — audio analysis and fingerprinting are skipped until they are installed.`,
   });
+  // The files the scans met and did not add (backend/left_out.py): a warning
+  // at the scan that found new ones, counting those, with the row in Settings
+  // › Library (NOTICE_STATES['left-out']) and its page as the standing state.
+  const LEFT_OUT = {
+    no_title: { label: 'No title tag', said: n => `${n === 1 ? 'has' : 'have'} no title tag`,
+      why: 'A track is known by its title and artist, so a file without a title is left out. '
+        + 'Write the title with a tag editor, such as MusicBrainz Picard or Mp3tag.' },
+    no_artist: { label: 'No artist tag', said: n => `${n === 1 ? 'has' : 'have'} no artist tag`,
+      why: 'The file names neither an artist nor an album artist. Write one with a tag editor, '
+        + 'such as MusicBrainz Picard or Mp3tag.' },
+    too_long: { label: 'A title or artist too long',
+      said: n => `${n === 1 ? 'has' : 'have'} a title or an artist that is too long`,
+      why: 'The title or the artist in the file is longer than 500 characters, so it is no name. '
+        + 'Write a shorter one with a tag editor.' },
+    unreadable: { label: 'Could not be read', said: () => 'could not be read',
+      why: 'The file is damaged, or it is not what its name says. Copy it again from where you got it.' },
+    sheet: { label: 'A cue sheet could not be read',
+      said: n => `${n === 1 ? 'is a cue sheet' : 'are cue sheets'} that could not be read`,
+      why: 'This sheet (.cue) cuts one long file into tracks. Tracks already in your library stay as they are; '
+        + 'a new file waits until the sheet opens. Copy the sheet again from where you got it.' },
+    format: { label: 'A format Sautium does not read', said: n => `${n === 1 ? 'is' : 'are'} in a format Sautium does not read`,
+      why: 'Sautium reads FLAC, APE, WAV, AIFF, WavPack, TTA, DSF, DFF, MP3, Ogg Vorbis and M4A. '
+        + 'Convert the file to one of them.' },
+    name: { label: 'A name in an unknown encoding', said: n => `${n === 1 ? 'has a name' : 'have names'} in an unknown encoding`,
+      why: 'The name of the file, or of its folder, was written in an old encoding, so it cannot be kept in the '
+        + 'library. Rename it. What could not be read of it is shown as \uFFFD.' },
+    failed: { label: 'Could not be saved', said: () => 'could not be saved',
+      why: 'The file was read, but adding it to the library failed. The next scan tries again.' },
+  };
+  // Said where one of the sheets opens (`empty`): only the owner settles that
+  const LEFT_OUT_EMPTY_SHEET = 'Rescan asks about a sheet that opens and names no track.';
+  const leftOutTotal = counts => Object.values(counts).reduce((sum, n) => sum + n, 0);
+  // Every reason with its count; `most` of them, the most frequent, and the
+  // rest as one sum
+  function leftOutWords(counts, most = Infinity) {
+    let told = Object.entries(counts).map(([reason, n]) => [n, LEFT_OUT[reason].said(n)]);
+    if (told.length > most) {
+      told.sort((a, b) => b[0] - a[0]);
+      const rest = told.slice(most).reduce((sum, [n]) => sum + n, 0);
+      told = [...told.slice(0, most), [rest, rest === 1 ? 'for another reason' : 'for other reasons']];
+    }
+    return told.map(([n, why]) => `<span class="num">${fmtNum(n)}</span> ${why}`).join(', ');
+  }
+  // `after`: the instant the page has told up to — the files of each later
+  // one are news. Older than every instant the notice carries, all are.
+  NOTICE_COPY['library.left_out'] = (n, after) => {
+    const { files, news } = n.data;
+    const fresh = {};
+    if (after && Object.keys(news).some(at => at <= after)) {
+      Object.entries(news).filter(([at]) => at > after).forEach(([, counts]) =>
+        Object.entries(counts).forEach(([reason, count]) => { fresh[reason] = (fresh[reason] || 0) + count; }));
+    }
+    const told = Object.keys(fresh).length ? fresh : files;
+    const count = leftOutTotal(told);
+    const more = count < leftOutTotal(files) ? ' more' : '';
+    return { title: `${fmtNum(count)}${more} file${count === 1 ? ' was' : 's were'} not added`,
+             text: `${leftOutWords(told, 2)}.`,
+             action: { label: 'See which', run: () => navigate('more/files-not-added') } };
+  };
   // fpcalc is there but failed its self-test on the shipped probe signal
   // (backend/provenance.py fingerprinter): analysis refuses while it lasts.
   NOTICE_COPY['tools.fingerprint'] = n => {
@@ -16871,9 +16931,9 @@
     const c = asideNoticeCopy({ data: { ...res.aside, provider: id, name: res.name } });
     notices.toast({ kind: 'warning', title: c.title, text: c.text, action: c.action, key });
   }
-  function noticeCopy(n) {
+  function noticeCopy(n, after = null) {
     const fn = NOTICE_COPY[n.key];
-    if (fn) return fn(n);
+    if (fn) return fn(n, after);
     if (n.key.startsWith('streaming.aside.')) return asideNoticeCopy(n);
     if (n.key.startsWith('cooldown.')) {
       return { title: `${escapeHtml((n.data && n.data.source) || n.key.slice(9))} paused`,
@@ -16937,12 +16997,21 @@
     // carries them over a reload; where it is refused (a private window,
     // blocked site data) memory alone does.
     _known: null,
+    // key → the onset this tab knew before the lasting toast now up under it
+    // rose: a state that grows meanwhile is told from there, not by its last
+    // step alone (its words' `after`).
+    _toldTo: new Map(),
 
     get(key) { return this.items.get(key) || null; },
     list() { return [...this.items.values()]; },
 
     apply(snapshot) {
       const next = new Map((snapshot.items || []).map(n => [n.key, n]));
+      next.forEach((n, key) => {
+        const prev = this.items.get(key);
+        if (!prev || !this.has(key, prev.since)) this._toldTo.set(key, this._onsets()[key] || null);
+      });
+      const copyOf = n => noticeCopy(n, this._toldTo.get(n.key));
       // A lasting toast goes with its condition: the key left the set, or it
       // stands again at another onset (a toast of its own, below). A
       // connect-time snapshot that names another onset of a state still
@@ -16955,7 +17024,7 @@
         if (prev.domain === 'network') return;
         if (n && n.since === prev.since) {
           if (!n.report) {
-            const c = noticeCopy(n);
+            const c = copyOf(n);
             this.amend(key, n.since, { kind: n.kind, title: c.title, text: c.text, why: c.why || null,
                                        action: c.action || null });
           }
@@ -16963,7 +17032,7 @@
         }
         if (n && snapshot.initial && !n.report) {
           // its words too: a re-arm made while the stream was down
-          const c = noticeCopy(n);
+          const c = copyOf(n);
           this.restate(key, prev.since, { kind: n.kind, title: c.title, text: c.text, why: c.why || null,
                                           action: c.action || null, tag: n.since });
           return;
@@ -16977,7 +17046,7 @@
         // The connect-time snapshot paints state only: its onsets, older than
         // this connection, become known without a toast
         if (!this._news(key, n.since) || snapshot.initial) return;
-        const c = noticeCopy(n);
+        const c = copyOf(n);
         this.toast({ kind: n.kind, title: c.title, text: c.text, why: c.why || null,
                      action: c.action || null, key,
                      ...(n.domain === 'network' ? {} : { lasting: true, tag: n.since }) });
@@ -17093,6 +17162,14 @@
        knows it. A notice without an onset is news whenever it appears. */
     _news(key, since) {
       if (since == null) return true;
+      const known = this._onsets();
+      if (known[key] === since) return false;
+      known[key] = since;
+      try { sessionStorage.setItem('sautiumNoticeOnsets', JSON.stringify(known)); }
+      catch (_) { /* memory alone: after a reload this onset may toast once more */ }
+      return true;
+    },
+    _onsets() {
       if (this._known === null) {
         let kept = null;
         try { kept = JSON.parse(sessionStorage.getItem('sautiumNoticeOnsets')); }
@@ -17100,11 +17177,7 @@
         // only an object of onsets is ours: anything else starts afresh
         this._known = kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
       }
-      if (this._known[key] === since) return false;
-      this._known[key] = since;
-      try { sessionStorage.setItem('sautiumNoticeOnsets', JSON.stringify(this._known)); }
-      catch (_) { /* memory alone: after a reload this onset may toast once more */ }
-      return true;
+      return this._known;
     },
 
     /* kind: info | warning | error | success. At most two buttons, in one
@@ -17345,6 +17418,17 @@
       </div>`;
       }).join('');
       return rows ? `<div class="form-group disks-unread">${rows}</div>` : '';
+    },
+    // Settings › Library, under the last scan: the files it did not add, and
+    // the way to their page
+    'left-out': () => {
+      const n = notices.get('library.left_out');
+      return !n ? '' : settingsGroup({ rows: `
+        <div class="form-row stacked is-clickable notice-row" data-action="files-not-added" role="button" tabindex="0">
+          <div class="row-stack"><span class="row-stack-label">Files not added</span>
+            <span class="form-actions"><span class="form-value">${fmtNum(leftOutTotal(n.data.files))}</span><span class="link-chev">${PROFILE_ICONS.chev}</span></span></div>
+          <div class="row-stack-sub">${leftOutWords(n.data.files)}.</div>
+        </div>` });
     },
     // Settings › Library, under Analyse library: why no analysis runs here
     tools: () => {
@@ -24104,7 +24188,8 @@
     ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
   // A plan's words. "rescan": the files a Rescan did not find, and the copies
   // of albums it found again elsewhere — counted apart, since a copy that
-  // goes is not music that goes. "away": the owner's removal of the copies
+  // goes is not music that goes — and the images whose cue sheet gives no
+  // track any more (`uncut`): their files are there. "away": the owner's removal of the copies
   // that are away, which takes their albums when nothing else holds them.
   // "folder": "Forget this disk (folder) and its albums" — what it alone
   // holds, its disk out or in (LIBRARY-FOLDERS-1 §4.4), or the copies under
@@ -24118,7 +24203,8 @@
     if (p.kind === 'folder') return p.elsewhere ? 'Forget the albums elsewhere?'
       : `Forget ${_planPlace(p)} and its albums?`;
     if (p.kind === 'away') return 'Remove albums that are away?';
-    return p.files ? 'Remove missing files?' : 'Remove the old copies?';
+    return p.files ? 'Remove missing files?' : p.copies ? 'Remove the old copies?'
+      : 'Remove tracks their cue sheet no longer names?';
   }
   function _prunePlanMessage(p) {
     if (p.kind === 'folder') {
@@ -24159,6 +24245,10 @@
     const lines = [];
     if (p.files)  lines.push(`Rescan did not find ${_count(p.files, 'file', 'files')} in ${p.name ? _planPlace(p) : 'your music folder'}.`);
     if (p.copies) lines.push(`${_count(p.copies, 'album copy was', 'album copies were')} not found where ${p.copies === 1 ? 'it was' : 'they were'}, but each album has another copy — here or in an HQPlayer's library: the old entries go, the albums stay.`);
+    if (p.uncut)  lines.push((p.uncut === 1
+      ? 'The cue sheet of 1 audio file names no tracks any more. Its tracks would leave your library, and the file would come back as one track.'
+      : `The cue sheets of ${fmtNum(p.uncut)} audio files name no tracks any more. Their tracks would leave your library, and each file would come back as one track.`)
+      + ' If the sheet is damaged, keep everything and put a good copy in its place.');
     if (also.length) lines.push(`Removing them also deletes ${_listed(also)} that nothing else holds.`);
     if (p.away)   lines.push(`${_count(p.away, 'album copy whose files were all missing was', 'album copies whose files were all missing were')} set aside as away; they stay.`);
     lines.push('Tracks you have played or analysed stay.');
@@ -24636,6 +24726,58 @@
       : `${lead}<div class="placeholder">None is shown yet.</div>`);
   }
 
+  /* Files not added — #more/files-not-added: what the scans met and did not
+     take (GET /api/settings/library/left-out), by reason and folder, a
+     folder opened by its row. Read again as the notice moves, the folders a
+     person opened open still. */
+  async function renderFilesNotAdded(root) {
+    const body = sectionFrame(root, 'Files not added', { back: 'more/library' });
+    const subs = sectionSubs('files-not-added', body);
+    const standing = () => JSON.stringify(notices.get('library.left_out'));
+    let drawn = null;
+    const paint = said => {
+      const open = new Set([...body.querySelectorAll('details[open]')].map(el => el.dataset.folder));
+      const places = new Set(said.reasons.flatMap(g => g.folders.map(f => f.place)));
+      const folderRow = (g, f) => {
+        const key = JSON.stringify([g.reason, f.place, f.folder]);
+        const where = places.size > 1 && f.folder ? `${f.place} › ${f.folder}` : f.folder || f.place;
+        const rest = f.files - f.names.length;
+        return `
+          <details class="left-out-folder" data-folder="${escapeHtml(key)}"${open.has(key) ? ' open' : ''}>
+            <summary class="form-row"><span class="form-label">${escapeHtml(where)}</span>
+              <span class="form-actions"><span class="form-value muted">${fmtNum(f.files)}</span><span class="link-chev">${PROFILE_ICONS.chev}</span></span></summary>
+            <ul>${f.names.map(name => `<li>${escapeHtml(name)}</li>`).join('')}${rest > 0 ? `<li>and ${fmtNum(rest)} more</li>` : ''}</ul>
+          </details>`;
+      };
+      const group = g => settingsGroup({
+        label: `${LEFT_OUT[g.reason].label} · ${fmtNum(g.files)}`,
+        rows: `<div class="form-row stacked"><div class="row-stack-sub">${LEFT_OUT[g.reason].why}${g.empty ? ` ${LEFT_OUT_EMPTY_SHEET}` : ''}</div></div>`
+          + g.folders.map(f => folderRow(g, f)).join(''),
+        line: g.more_folders ? `<div class="helper-line">and ${fmtNum(g.more_folders)} more folder${g.more_folders === 1 ? '' : 's'}</div>` : '' });
+      paintBody(body, said.reasons.length
+        ? '<div class="helper-line">These files are in your music folders and not in your library. Put right what is said '
+          + 'here, and the next scan adds them.</div>' + said.reasons.map(group).join('')
+        : '<div class="placeholder">Every music file the scans found is in your library.</div>');
+    };
+    const read = async () => {
+      const at = standing();
+      if (at === drawn) return;
+      drawn = at;
+      let said = null;
+      try {
+        const r = await fetch('/api/settings/library/left-out');
+        if (r.ok) said = await r.json();
+      } catch (e) { console.warn('Files not added: not read', e); }
+      if (subs.aborted || at !== drawn) return;      // the list moved while this was read
+      if (said) paint(said);
+      else paintBody(body, '<div class="placeholder">Could not load the list.</div>');
+    };
+    const moved = subs.live(read);
+    window.addEventListener('sautium:notices-changed', moved);
+    subs.add({ abort: () => window.removeEventListener('sautium:notices-changed', moved) });
+    await read();
+  }
+
   async function renderLibrary(root) {
     const body = sectionFrame(root, 'Library');
     let lib = null;
@@ -24832,6 +24974,7 @@
                 : ''}
             </div>
           </div></section>`}
+        ${noticeState('left-out')}
 
         ${libraryStats}
         ${emptyState}
@@ -24848,6 +24991,9 @@
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onAction('[data-action="picture-credits"]', () => navigate('more/picture-credits'));
+    onAction('[data-notice-state="left-out"]', e => {
+      if (e.target.closest('[data-action="files-not-added"]')) navigate('more/files-not-added');
+    });
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
     onAction('[data-action="choose-on-disk"]', e => openMusicFolderSheet(() => render(), e.currentTarget.dataset.path));
     onAction('[data-action="add-disk"]', e => onceInFlight(e.currentTarget, async () => {

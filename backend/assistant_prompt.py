@@ -191,6 +191,12 @@ is_lossless BOOLEAN, sample_rate, bit_depth, bitrate, channels, duration_seconds
 track_number, disc_number, is_analysis_source BOOLEAN, play_count)
   - A physical audio file on THIS node's disk. `id` is the id of the FILE — never a playback id.
 
+**library_left_out** (folder, name, reason, since)
+  - A file the scans met in the user's music folders and did NOT add, and why: no_title, no_artist, \
+too_long (title or artist over 500 characters), unreadable, sheet / sheet_empty (a cue sheet that does \
+not open / names no track), format, name (its file name is no Unicode), failed. "Why is this album \
+missing" may be answered here; the user sees the list in More › Library › Files not added.
+
 **hqp_library_files** (id SERIAL, track_id UUID, album_variant_id INT, hqp_path, file_format, \
 is_lossless BOOLEAN, sample_rate, bit_depth, duration_seconds, track_number, disc_number)
   - A file held in an HQPlayer's own library (its variant has location = 'hqplayer'); no bytes here. \

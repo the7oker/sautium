@@ -7746,6 +7746,25 @@ html { -webkit-tap-highlight-color: transparent; }
   color: var(--color-text-dim);
   line-height: 1.4;
 }
+/* Files not added: a folder's row opens the names in it. A path wraps
+   anywhere — a folder's name may be one long word. */
+.left-out-folder { border-bottom: 1px solid var(--color-divider); }
+.left-out-folder:last-child { border-bottom: none; }
+.left-out-folder > summary { list-style: none; cursor: pointer; border-bottom: none; }
+.left-out-folder > summary::-webkit-details-marker { display: none; }
+.left-out-folder .form-label,
+.left-out-folder li { overflow-wrap: anywhere; min-width: 0; }
+.left-out-folder .link-chev { transition: transform var(--dur-fast); }
+.left-out-folder[open] .link-chev { transform: rotate(90deg); }
+.left-out-folder > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 calc(14 * var(--px)) calc(12 * var(--px));
+  font-size: calc(12 * var(--px));
+  line-height: 1.4;
+  color: var(--color-text-dim);
+}
+.left-out-folder li + li { margin-top: calc(4 * var(--px)); }
 /* a numeric readout in a helper line: This machine's floor countdown */
 .helper-line .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 

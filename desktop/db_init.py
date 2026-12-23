@@ -73,7 +73,7 @@ ASSISTANT_READS = (
     "gear_technologies", "genre_desc_embeddings", "genre_descriptions",
     "genres", "hqp_ab_slow_starts", "hqp_benchmark_points", "hqp_benchmark_runs", "hqp_dsp_samples",
     "hqp_dsp_speed", "hqp_endpoints", "hqp_library_files", "lb_artist",
-    "lb_recording", "library_stats", "listening_history", "listening_sessions",
+    "lb_recording", "library_left_out", "library_stats", "listening_history", "listening_sessions",
     "local_play_stats", "lyrics_embeddings", "mb_area", "mb_artist",
     "mb_artist_alias", "mb_artist_credit", "mb_artist_credit_name",
     "mb_artist_tag", "mb_genre", "mb_l_artist_artist", "mb_l_artist_recording",

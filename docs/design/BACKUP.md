@@ -58,6 +58,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 | **Text vectors** (derived) | `text_embeddings`, `lyrics_embeddings`, `artist_bio_embeddings`, `genre_desc_embeddings` | yes | no — a BGE-M3 vector is a deterministic function of text the file already carries and of the local metadata composed around it; every node encodes its own in background enrichment, on every profile (`lite` on the CPU, smaller slices). Lyric vectors travel without their text through the walk since 2026-12-12 (LYRICS-VEC-1, B-401), never in the seed or the share file | — |
 | **Local ledgers** | `external_metadata` (which source was asked for what and whether it answered — `not_found` included, so a step never re-asks), `covers` (fetched art) | yes | no — a record of this node's own fetches | — |
 | **Artist photos** (node-local, since 2026-12-22, migration 131) | `artist_photos`, `artist_photo_refusals` (what the owner set and refused, and the pictures brought), `library_pictures` (the pictures a scan met; derived), `commons_pictures`, `commons_licences` (the published list, read again when its pin moves) | yes (in the dump, the pictures as `covers`) | no, never — the pictures are the owner's or their authors' | not merged: the photos set by hand stay with the node they were set on |
+| **Files not added** (since 2026-12-23, migration 137) | `library_left_out` (the owner's file names with why a scan left each out) | no: the next scan makes it again | no, never | no |
 | **MusicBrainz answers and slice provenance** (node-local, migrations 051–052, 2026-11-08) | `mbws_*` (the web service's answers kept by MBID, and the queue that asks), `slice_*` (which author's slice said what, the evidence, penalties and clashes), `mb_refuted_bindings` (the bindings the answers refuted) | yes (in the dump — the backup's `mb_*` exclusion does not match `mbws_*`, and names `mb_refuted_bindings` as riding since 2026-11-28, RESTORE-FIT-1: without it a slice still carrying a refuted claim binds the pair again) | no | no |
 | **Zero-shot values** (derived, since 2026-11-10, migration 054) | `zero_shot_labels`, `zero_shot_scores` — kept by triggers on `embedding_segments` against the release's label set | yes (in the dump) | no — never sealed, never travels; every node derives its own | no |
 | **Seal counts** (derived, since 2026-12-11, migration 108) | `embedding_seals` — each bundle's segments, unsigned and stamped, kept by triggers on `embedding_segments` | yes (in the dump) | no — never sealed, never travels | no |
@@ -475,7 +476,8 @@ from the sketch above, each for a reason found while building:
   snapshot — so a restore is checked against the counts exactly, on a node
   that keeps writing (listens, sync imports) throughout.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
-  table by name), the slice ledgers and caches included: MusicBrainz facts
+  table by name; `library_left_out`, which a scan makes again, with them since
+  2026-12-23), the slice ledgers and caches included: MusicBrainz facts
   and ListenBrainz counts are network-replicated, the loaders / slice cycles
   refill them, and a ledger over tables that came back empty would keep
   every name closed against rows that are gone. Two tables of the prefix

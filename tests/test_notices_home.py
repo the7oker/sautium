@@ -78,6 +78,8 @@ ONE_OF_EACH = [
     {"key": "disk.unread.sdb1", "domain": "library", "kind": "warning", "since": "a",
      "data": {"label": "STICK", "format": "HFS+", "mounts": False}},
     {"key": "tools.missing", "domain": "library", "kind": "warning", "since": "a", "data": {"tools": ["fpcalc"]}},
+    {"key": "library.left_out", "domain": "library", "kind": "warning", "since": "a",
+     "data": {"files": {"no_title": 253, "unreadable": 1}, "news": {}}},
     {"key": "streaming.silent.yt", "domain": "streaming", "kind": "warning", "since": "a",
      "data": {"provider": "yt", "name": "Demo channel", "reason": "timeout"}},
     {"key": "streaming.aside.byo", "domain": "streaming", "kind": "warning", "since": "a",
@@ -163,7 +165,7 @@ const notices = { list: () => ITEMS, get: k => ITEMS.find(n => n.key === k) || n
 const noticeCopy = n => n.key === 'hqplayer.run_unchecked'
   ? { text: 'The PCM settings are not checked yet.', action: { label: 'Leave it as it is', run() {} } }
   : { title: '', text: '' };
-const fmtNum = String;
+const fmtNum = String, PROFILE_ICONS = { chev: '' };
 %s
 process.stdout.write(JSON.stringify(Object.fromEntries(Object.keys(NOTICE_STATES).map(k => [k, NOTICE_STATES[k]()]))));
 """
@@ -172,19 +174,24 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.keys(NOTICE_STATES
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_each_state_shows_on_its_own_screen():
     """The states that had no screen of their own: an unread disk beside the
-    Library's folders, the media tools under Analyse library, the stream
+    Library's folders, the files no scan could add under the last scan's
+    row, the media tools under Analyse library, the stream
     providers on the Streaming library with their Check again, the curated
     albums' import cut off there with its Load again, a benchmark mark on
     HQPlayer's Benchmark with its Leave — each drawn from the channel, and
     nothing where the channel holds none."""
     src = SHELL.read_text(encoding="utf-8")
     states = src[src.index("  const NOTICE_STATES = {"):src.index("  function noticeState(name)")]
-    js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup", "_renderNoticeRows")
+    left_out = src[src.index("  const LEFT_OUT = {"):src.index("  function leftOutWords(counts, most")]
+    js = (_functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup", "_renderNoticeRows",
+                     "leftOutWords") + left_out)
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % (json.dumps(ONE_OF_EACH), states)],
                                     capture_output=True, text=True, check=True).stdout)
     text = {k: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v)).strip() for k, v in out.items()}
     assert "STICK" in text["unread-disks"] and "Sautium reads FAT, exFAT, NTFS and ext4 disks." in text["unread-disks"]
     assert text["tools"].startswith("fpcalc not found — audio analysis and fingerprinting are skipped")
+    assert text["left-out"] == "Files not added 254 253 have no title tag, 1 could not be read."
+    assert 'data-action="files-not-added"' in out["left-out"]
     assert "Providers" in text["providers"] and "Demo channel not answering" in text["providers"]
     assert "BYO stepped aside" in text["providers"] and "Its key &lt;expired&gt;" in out["providers"]
     assert 'data-action="provider-check" data-provider="byo"' in out["providers"]
@@ -193,6 +200,35 @@ def test_each_state_shows_on_its_own_screen():
     empty = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % ("[]", states)],
                                       capture_output=True, text=True, check=True).stdout)
     assert empty == {k: "" for k in out}
+
+
+_GROWS = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
+const literal = src.slice(src.indexOf('  const notices = {'), src.indexOf('  window.notices = notices;'));
+const context = { sessionStorage: { getItem: () => null, setItem() {} }, window: { dispatchEvent() {} },
+                  CustomEvent: class {}, console, noticeCopy: (n, after) => ({ title: `${n.since} from ${after}`, text: '' }) };
+vm.runInNewContext(`'use strict';\n${literal}\nthis.notices = notices;`, context);
+const n = context.notices, said = [];
+n._pump = function () { this._shown.push(...this._queue.splice(0)); said.push(this._shown.map(t => t.title)); };
+n._close = n._remove = function (t) { this._shown = this._shown.filter(x => x !== t); };
+n.resolve = function (key, tag) { this._shown = this._shown.filter(t => !(t.key === key && t.tag === tag)); };
+const at = since => n.apply({ items: [{ key: 'library.left_out', domain: 'library', since }] });
+n.apply({ items: [{ key: 'library.left_out', domain: 'library', since: '1' }], initial: true });
+at('2'); at('3'); at('4');          // the toast stays up: one tale, from 1
+n._shown.length = 0;                // the person closed it
+at('4'); at('5'); at('6');
+process.stdout.write(JSON.stringify(said));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_state_that_grows_under_its_open_toast_is_told_from_where_the_toast_began():
+    """Files copied in with a pause between them are several bursts: each
+    counted its own, over one nobody had read yet (SCAN-LEFT-1)."""
+    out = subprocess.run([NODE, "-e", _GROWS, "--", str(SHELL)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [["2 from 1"], ["3 from 1"], ["4 from 1"], ["5 from 4"], ["6 from 4"]]
 
 
 _APPLY = r"""

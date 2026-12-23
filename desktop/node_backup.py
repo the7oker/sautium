@@ -141,8 +141,9 @@ ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
 # node's own verdict, which neither re-makes — a binding MusicBrainz's
 # answers refuted (without it a slice still carrying the claim binds it
 # again) — and the vocal attribute tree, which the migrations alone write (no dump
-# load nor slice brings it, and a restore runs no migration again).
-EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]
+# load nor slice brings it, and a restore runs no migration again). The files
+# a scan left out (backend/left_out.py) are out too: a scan names them again.
+EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%", "library\\_left\\_out"]
 RIDING_TABLES = ["mb_refuted_bindings", "mb_link_attribute_type"]
 # What a restore says of what did not come: a dump's completion marker
 # (its loader's), and the ledgers of the slices a node without it took

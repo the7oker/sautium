@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -376,7 +377,7 @@ def test_a_folder_out_is_a_warning_with_its_albums_and_a_new_disk_offers_its_one
         {"key": "disk.new.4A21-0000", "data": {"path": "/media/sautium/4A21-0000", "label": "Archive <x>",
                                                "audio_files": 4812, "capped": False}},
     ]
-    copy = _block("  function noticeCopy(n) {", "\n  }\n")
+    copy = _block("  function noticeCopy(n, after = null) {", "\n  }\n")
     script = NOTICES % {"copy": copy, "items": json.dumps(items)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
@@ -532,6 +533,8 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
         {"kind": "rescan", "name": "FLASH SG · Music", "disk": True, "files": 2, "copies": 0, "away": 0,
          "tracks": 0, "albums": 0, "artists": 0},
         {"kind": "rescan", "files": 2, "copies": 0, "away": 0, "tracks": 0, "albums": 0, "artists": 0},
+        {"kind": "rescan", "files": 0, "copies": 0, "uncut": 1, "away": 0, "tracks": 2, "albums": 1, "artists": 0},
+        {"kind": "rescan", "files": 0, "copies": 0, "uncut": 3, "away": 0, "tracks": 0, "albums": 0, "artists": 0},
     ]
     out = subprocess.run([NODE, "-e", PLAN_WORDS % {"src": src, "cases": json.dumps(cases)}],
                          capture_output=True, text=True, timeout=30)
@@ -551,6 +554,119 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
                          "and add it again — they come back at its first scan.")
     assert got[4][1].startswith("Rescan did not find 2 files in FLASH SG · Music.")
     assert got[5][1].startswith("Rescan did not find 2 files in your music folder.")
+    # an image whose cue sheet names no track any more (SCAN-LEFT-1): its file is there
+    assert got[6] == ["Remove tracks their cue sheet no longer names?",
+                      "The cue sheet of 1 audio file names no tracks any more. Its tracks would leave your library, "
+                      "and the file would come back as one track. If the sheet is damaged, keep everything and put a "
+                      "good copy in its place. Removing them also deletes 2 tracks with no analysis and no listens and 1 album that "
+                      "nothing else holds. Tracks you have played or analysed stay."]
+    assert got[7][1].startswith("The cue sheets of 3 audio files name no tracks any more. Their tracks would leave "
+                                "your library, and each file would come back as one track. If the sheet")
+
+
+LEFT_OUT = r"""
+'use strict';
+const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const fmtNum = String, PROFILE_ICONS = { chev: '' }, NOTICE_COPY = {}, went = [];
+const navigate = hash => went.push(hash);
+%(src)s
+const copy = NOTICE_COPY['library.left_out'];
+const toast = (files, fresh, after = '1') => { const c = copy({ data: { files, news: Array.isArray(fresh) ? Object.fromEntries(fresh) : { 1: {}, 2: fresh } } }, after); c.action.run(); return [c.title, c.text.replace(/<[^>]+>/g, '')]; };
+const out = { toasts: [
+  toast({ no_title: 253, unreadable: 31 }, { no_title: 253, unreadable: 31 }),
+  toast({ no_title: 253, format: 1 }, { format: 1 }),
+  toast({ no_title: 1 }, { no_title: 1 }),
+  toast({ no_title: 7, name: 1 }, {}),
+  toast({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2, format: 3 }, { no_title: 5, too_long: 1, unreadable: 20, sheet: 2, format: 3 }),
+  toast({ no_title: 2, sheet: 2, failed: 1 }, { no_title: 2, sheet: 2, failed: 1 }),
+  toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 4 }], ['3', { no_title: 3 }]]),
+  toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 7 }]], null),
+  toast({ no_title: 90 }, [['5', { no_title: 2 }], ['6', { no_title: 7 }]], '4'),
+], went, row: leftOutWords({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2 }).replace(/<[^>]+>/g, '') };
+
+let held = { since: 'a' }, asked = 0, answer = null, moved = null;
+const drawn = [], open = [];
+const notices = { get: () => held };
+const window = { addEventListener: (_e, fn) => { moved = fn; }, removeEventListener() {} };
+const body = { querySelectorAll: () => open.map(folder => ({ dataset: { folder } })) };
+const sectionFrame = () => body, paintBody = (_b, html) => drawn.push(html);
+const sectionSubs = () => ({ aborted: false, add() {}, live: fn => fn });
+const fetch = async () => { asked++; return { ok: answer !== null, json: async () => answer }; };
+const folder = (place, folder, files, names) => ({ place, folder, files, names });
+(async () => {
+  answer = { reasons: [
+    { reason: 'no_title', files: 260, more_folders: 2, folders: [
+      folder('Music', 'A <b>/CD 1', 250, ['01 "x".flac', '02.flac']), folder('Music', '', 1, ['loose.flac'])] },
+    { reason: 'sheet', files: 1, empty: %(empty)s, more_folders: 0, folders: [folder('STICK', 'Live', 1, ['image.cue'])] }] };
+  await renderFilesNotAdded({});
+  await moved();                                   // a snapshot with the same notice: nothing is read
+  out.readOnce = asked;
+  open.push(JSON.stringify(['no_title', 'Music', '']));
+  held = { since: 'b' };
+  await moved();
+  held = null; answer = { reasons: [] };
+  await moved();
+  held = { since: 'c' }; answer = null;
+  await moved();
+  out.pages = drawn.map(html => html.replace(/\s+/g, ' '));
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.parametrize("empty", ["true", "false"])
+def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_page(empty):
+    """SCAN-LEFT-1: the toast counts what is new and opens the page; the page
+    names the reason once and each folder's files, whatever a name holds.
+    The look and the words: approved by the owner 2026-12-23."""
+    page = SOURCE[SOURCE.index("  async function renderFilesNotAdded(root) {"):]
+    src = "\n".join([_block("  const LEFT_OUT = {", "\n  };\n"), _block("  const LEFT_OUT_EMPTY_SHEET = ", ";\n"),
+                     _block("  const leftOutTotal = ", ";\n"), _function("leftOutWords(counts, most = Infinity)"),
+                     _block("  NOTICE_COPY['library.left_out'] = ", "\n  };\n"),
+                     _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', "
+                               "attrs = '', cardAttrs = '' } = {})"),
+                     page[:page.index("\n  }\n") + 4]])
+    out = subprocess.run([NODE, "-e", LEFT_OUT % {"src": src, "empty": empty}], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got["toasts"] == [
+        ["284 files were not added", "253 have no title tag, 31 could not be read."],
+        ["1 more file was not added", "1 is in a format Sautium does not read."],
+        ["1 file was not added", "1 has no title tag."],
+        ["8 files were not added", "7 have no title tag, 1 has a name in an unknown encoding."],
+        ["31 files were not added", "20 could not be read, 5 have no title tag, 6 for other reasons."],
+        ["5 files were not added", "2 have no title tag, 2 are cue sheets that could not be read, 1 for another reason."],
+        ["7 more files were not added", "7 have no title tag."],       # of two bursts, after what was told
+        ["9 files were not added", "9 have no title tag."],            # nothing was told yet
+        ["90 files were not added", "90 have no title tag."]]          # told longer ago than the notice carries
+    assert got["row"] == ("5 have no title tag, 1 has a title or an artist that is too long, 20 could not be read, "
+                          "2 are cue sheets that could not be read")
+    assert set(got["went"]) == {"more/files-not-added"}
+
+    assert got["readOnce"] == 1
+    first, again, none, refused = got["pages"]
+    assert "No title tag · 260" in first and "and 2 more folders" in first
+    # two places hold some: a folder is said with its place, and a place's own files by its name
+    assert "Music › A &lt;b>/CD 1" in first and "STICK › Live" in first and "<b>" not in first
+    assert "<li>01 &quot;x&quot;.flac</li><li>02.flac</li><li>and 248 more</li>" in first
+    assert "A cue sheet could not be read · 1" in first
+    assert first.count("Copy the sheet again from where you got it.") == 1
+    assert first.count("Rescan asks about a sheet that opens and names no track.") == (empty == "true")
+    assert " open>" not in first and again.count(" open>") == 1       # the folder a person opened stays open
+    assert "Every music file the scans found is in your library." in none
+    assert "Could not load the list." in refused
+
+
+def test_the_formats_the_page_says_are_the_ones_the_scan_takes():
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+    pytest.importorskip("mutagen")
+    from scanner import AUDIO_EXTENSIONS, audio_format
+    said = re.search(r"'Sautium reads (.*?)\. '", SOURCE).group(1)
+    named = {{"WavPack": "WV", "Ogg Vorbis": "OGG"}.get(x, x) for x in re.split(r", | and ", said)}
+    assert named == {audio_format(suffix) for suffix in AUDIO_EXTENSIONS}
+    import left_out
+    assert set(re.findall(r"^    (\w+): \{ label:", SOURCE[SOURCE.index("  const LEFT_OUT = {"):], re.M)[:8]) \
+        == set(left_out._SAID)
 
 
 ASK = r"""

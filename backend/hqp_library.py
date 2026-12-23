@@ -59,8 +59,8 @@ from credits import derive_composers, derive_left, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
 from hqplayer_client import connect_address
-from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, folder_stripes, import_metadata,
-                     without_rights_societies)
+from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, audio_format, fit_tags, folder_stripes,
+                     import_metadata, without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import is_lossless
 
@@ -300,8 +300,8 @@ def parse_library(xml_text: str) -> Tuple[List[Entry], Dict[str, int]]:
                 "track_number": _int(f.get("number")) or _leading_digits(name),
                 "disc_number": disc or 1,
                 "duration_seconds": _float(f.get("length")),
-                "file_format": ext[1:].upper(),
-                "is_lossless": is_lossless(ext),
+                "file_format": audio_format(ext),
+                "is_lossless": is_lossless(audio_format(ext)),
                 # the attribute's values split as a tag's (credits.split_names)
                 "composers": split_names(
                     [c for c in [without_rights_societies(f.get("composer") or None)] if c]),
@@ -309,6 +309,8 @@ def parse_library(xml_text: str) -> Tuple[List[Entry], Dict[str, int]]:
                 "hqp_dir_hash": d.get("hash"),
                 **specs,
             }
+            metadata = fit_tags(metadata)
+            metadata["title"] = metadata["title"] or stem
             entries.append((dir_path, metadata))
     return entries, counts
 

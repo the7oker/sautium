@@ -2204,18 +2204,20 @@ def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
             for r in db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (part,))]
     folders = sorted({f for f in (library_root.folder_of(r["file_path"], known) for r in rows) if f})
     return {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
+            "uncut_ids": stats.pop("uncut_ids", []),
             "counts": prune_counts(stats), "folders": folders, "folder": folder, "elsewhere": elsewhere,
             "name": library_root.folder_name(folder) if folder else None}
 
 
 def _plan_said(plan: Dict[str, Any]) -> str:
-    """A plan in a progress line: the missing files and the old copies,
-    named apart as the question names them."""
+    """A plan in a progress line: the missing files, the old copies and the
+    images their sheet cuts no more, named apart as the question names them."""
     if plan["kind"] == "folder":
         return f"the {len(plan['file_ids'])} file(s) of {plan['name'] or 'the albums elsewhere'}"
     c = plan["counts"]
     parts = ([f"{c['files']} missing file(s)"] if c["files"] else []) + \
-            ([f"{c['copies']} old album cop(ies)"] if c["copies"] else [])
+            ([f"{c['copies']} old album cop(ies)"] if c["copies"] else []) + \
+            ([f"the tracks of {c['uncut']} audio file(s) whose cue sheet names none"] if c["uncut"] else [])
     return " and ".join(parts) or f"{len(plan['file_ids'])} file(s)"
 
 
@@ -2294,19 +2296,22 @@ def _merge_scopes(into: Dict[str, bool], scopes: Dict[str, bool]) -> None:
 
 
 def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = False,
-                 reread: bool = False, explicit: bool = True, by_person: bool = False) -> bool:
+                 reread: bool = False, explicit: bool = True, by_person: bool = False,
+                 removal: Optional[Dict[str, Any]] = None) -> bool:
     """Queue a scan. `scopes` maps folders (stored paths) to whether each is
     walked whole; None is every folder of the library. `explicit` is a
     person's or the start's: the canon then takes albums still arriving
     (canon.content.arriving_albums). `by_person`: a person asked for it now
     (Scan, a folder added) — it runs while HQPlayer plays here, where the
     watcher's and the start's wait for the stop (LISTEN-YIELD-1 Q6).
+    `removal`: the outcome of the removal that asks for this round — the
+    round's own outcome holds it, or its figures would be gone in a second.
     Returns True when it waits behind a running job, which takes it when
     done."""
     global _scan_pending, _scan_thread
     with _scan_lock:
         p = _scan_pending or {"scopes": {}, "prune": False, "reread": False, "explicit": False,
-                              "by_person": False}
+                              "by_person": False, "removal": None}
         _merge_scopes(p["scopes"], scopes if scopes is not None else {"": True})
         p["prune"] = p["prune"] or prune
         if p["prune"] and len(p["scopes"]) > 1:
@@ -2315,6 +2320,7 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
         p["reread"] = p["reread"] or reread
         p["explicit"] = p["explicit"] or explicit
         p["by_person"] = p["by_person"] or by_person
+        p["removal"] = p["removal"] or removal
         _scan_pending = p
         if _scan_state["running"]:
             return True
@@ -2371,6 +2377,8 @@ def _scan_loop() -> None:
     state = _scan_state
     burst_started = datetime.now(timezone.utc)  # AI-canon `since`: only this burst's new files
     imported = take_arriving = by_person = False
+    import left_out
+    unsaid = True               # what the watcher's rounds left out, this worker's or the last one's
     owed = _scan_canon_owed
     if owed is not None:
         # The canon of a burst that ended while HQPlayer played: owed to it
@@ -2394,7 +2402,11 @@ def _scan_loop() -> None:
                     req = None
                 elif req is not None:
                     _scan_pending = None
-                if req is None and (not imported or listening):
+                # The burst is over: what its rounds left out is said once
+                # (left_out.Landed), then the canon — asked again under this
+                # lock, for what came in meanwhile
+                saying = unsaid and req is None and _scan_pending is None
+                if req is None and not saying and (not imported or listening):
                     # A person's Cancel ends the burst: its canon is not owed
                     owes = imported and not state["cancel_requested"]
                     if owes:
@@ -2404,6 +2416,10 @@ def _scan_loop() -> None:
                         state["progress"] = load_meter.LISTENING_WAIT
                     state["running"] = False
                     break
+            if saying:
+                left_out.landed.say()
+                unsaid = False
+                continue
             if req is None:
                 if not state["cancel_requested"]:
                     from canon import post_import
@@ -2419,6 +2435,7 @@ def _scan_loop() -> None:
             state["cancel_requested"] = False
             by_person = by_person or req["by_person"]
             result = _scan_round(req, burst_started)
+            unsaid = True
             # The canon follows a round that changed the catalogue, and every
             # round a person (or the start) asked for, as a scan always ran it:
             # its relink looks at the state, not at this round's files. A
@@ -2489,10 +2506,23 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         result = scanner.scan_and_import(
             skip_existing=not req["reread"],
             scopes=None if whole else sorted(scopes.items()),
-            # a person's or the start's walk reads every file it meets
-            leave=frozenset() if req["explicit"] else library_watch.being_written(),
+            leave=library_watch.being_written(),
+            watched=not req["explicit"],
             progress_cb=progress_cb, cancel_check=cancel_check,
         )
+
+        # The files it met and did not add, kept with the reason (left_out):
+        # a round cut short says and forgets none
+        import left_out
+        if state["cancel_requested"]:
+            from database import get_db_context
+            with get_db_context() as db:
+                left_out.taken(db)
+                db.commit()
+        else:
+            result["left_out"] = scanner.keep_left_out(says=req["explicit"])
+        left_note = left_out.said(result.get("left_out") or {})
+        left_note = f" — {left_note}" if left_note else ""
 
         # Paths the walk could not read are named in the log; the outcome says
         # how many, and a prune keeps what lies under them.
@@ -2510,7 +2540,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # a catalog that knows files it is the folders gone mid-run,
             # refused like ones gone before the walk.
             refuse_if_unreachable()
-            state["progress"] = "No audio files found" + unread_note + out_note
+            state["progress"] = "No audio files found" + left_note + unread_note + out_note
             with transaction() as cur:
                 _scan_reached(cur, scanner, result)
         else:
@@ -2529,6 +2559,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                         cancel_check=lambda: state["cancel_requested"],
                         disk_paths=scanner.last_disk_paths,
                         unread=scanner.last_unread,
+                        uncut=scanner.last_uncut,
                     )
                     file_ids = prune_stats.pop("file_ids")
                     result["prune"] = prune_stats
@@ -2549,7 +2580,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
 
             kept = (result.get("prune") or {}).get("kept_unread")
             away = (result.get("prune") or {}).get("away") or result.get("away")
-            state["progress"] = ("Scan complete" + unread_note + out_note
+            state["progress"] = ("Scan complete" + left_note + unread_note + out_note
                                  + (f"; the prune keeps {kept} file(s) there" if kept else "")
                                  + (f" — {away} album cop(ies) set aside as away, their files "
                                     "not found" if away else "")
@@ -2579,6 +2610,9 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # fetch from Last.fm. A Docker node has no listener: harmless.
             if result.get("added"):
                 db_execute("NOTIFY sautium_sync_request")
+        if req["removal"]:
+            result.update({k: v for k, v in req["removal"].items() if k != "said"})
+            state["progress"] = f"{req['removal']['said']}. {state['progress']}"
         state["result"] = result
         return result
     except LibraryUnreachable as e:
@@ -2624,6 +2658,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
     from routers.settings import notify_library_subscribers
     state = _scan_state
     again = None
+    removal: Dict[str, Any] = {}        # its outcome, for the round it asks after itself
 
     def progress(msg):
         state["progress"] = msg
@@ -2649,8 +2684,11 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
                     library_root.offer_again()      # its disk, still plugged in, is offered again
         else:
             stats = prune_missing_files(
-                plan["file_ids"], plan["counts"], progress_cb=progress,
+                plan["file_ids"], plan["counts"], plan["uncut_ids"], progress_cb=progress,
                 cancel_check=lambda: state["cancel_requested"],
+                # queued behind this job, which starts it at its end
+                read_again=lambda folders: request_scan(dict.fromkeys(folders, False), by_person=True,
+                                                        removal=removal),
             )
         # The result names the plan it answers: the page that said yes says
         # a refusal (`prune.refused`) once
@@ -2671,6 +2709,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
             state["progress"] = (f"Forgotten — {stats['pruned']} file(s) removed from the library"
                                  if plan["kind"] == "folder" else
                                  f"Removal complete — {stats['pruned']} file(s) removed")
+            removal.update(state["result"], said=state["progress"])
         logger.info(f"Prune results: {stats}")
     except Exception as e:
         if folder is not None:
