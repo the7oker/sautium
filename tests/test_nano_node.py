@@ -290,6 +290,16 @@ MODEL_STACK = sorted({re.match(r"[\w.-]+", line).group(0).lower().replace("-", "
                       for line in (BACKEND / "requirements-ml.txt").read_text().splitlines()
                       if line.strip() and not line.startswith("#")} | {"huggingface_hub"})
 
+
+def _answer(out: subprocess.CompletedProcess, path: Path) -> tuple:
+    """A child node's answer and all it said. The answer has a file of its
+    own: the node logs to its stdout, from the start's background threads too,
+    and a line of theirs lands inside one the child prints there (B-565)."""
+    said = out.stdout + out.stderr
+    assert out.returncode == 0 and path.exists(), said[-4000:]
+    return json.loads(path.read_text(encoding="utf-8")), said
+
+
 # The node's first start and its stop as uvicorn runs them (main.lifespan),
 # a Sound query between. Nothing of the machine it runs on is reached: the
 # peer surface, the network and the streaming preview off (no port is bound),
@@ -305,7 +315,7 @@ MODEL_STACK = sorted({re.match(r"[\w.-]+", line).group(0).lower().replace("-", "
 # (LAB-FLAKES-3 § 2.3, B-526). Not `None` in sys.modules: libraries the
 # image has (scipy's array API) take a "torch" key there for torch itself.
 _NO_MODEL_PROBE = r"""
-import asyncio, importlib._bootstrap, importlib.machinery, json, sys, traceback
+import asyncio, importlib._bootstrap, importlib.machinery, json, pathlib, sys, traceback
 models, stack, role, mcp = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
 asked = []
 if models == "absent":
@@ -341,12 +351,10 @@ async def start():
         answer = await asyncio.to_thread(run_search, "track", sound="calm piano at night")
         assert answer["unavailable"] and not answer["warming"] and answer["results"] == [], answer
         assert hardware_profile.cap_torch_threads() is None
-        print("STARTED", flush=True)
 
 asyncio.run(start())
-print("LOADED", sorted(m for m in stack if sys.modules.get(m) is not None))
-print("ASKED", len(asked))
-print("\n".join(asked))
+pathlib.Path(sys.argv[5]).write_text(json.dumps(
+    {"loaded": sorted(m for m in stack if sys.modules.get(m) is not None), "asked": asked}), encoding="utf-8")
 """
 
 
@@ -376,13 +384,12 @@ def test_a_node_with_no_model_starts_and_stops_without_the_model_stack(models, t
         env.pop(variable, None)
     try:
         out = subprocess.run([sys.executable, "-c", _NO_MODEL_PROBE, models, json.dumps(MODEL_STACK),
-                              ASSISTANT_ROLE, str(tmp_path / "mcp.json")],
+                              ASSISTANT_ROLE, str(tmp_path / "mcp.json"), str(tmp_path / "answer.json")],
                              capture_output=True, text=True, env=env, cwd=BACKEND, timeout=300)
     finally:
         _recreate(name, create=False)
-    said = out.stdout + out.stderr
-    assert out.returncode == 0 and "STARTED" in out.stdout, said[-4000:]
-    assert "LOADED []" in out.stdout and "ASKED 0" in out.stdout, said[-4000:]
+    got, said = _answer(out, tmp_path / "answer.json")
+    assert got == {"loaded": [], "asked": []}, "\n".join([*got["asked"], said[-4000:]])
     # an import of the stack a start step caught and logged
     assert not re.search(r"No module named '(%s)\b" % "|".join(MODEL_STACK), said), said[-4000:]
 
@@ -394,7 +401,7 @@ def test_a_node_with_no_model_starts_and_stops_without_the_model_stack(models, t
 # pre-warm, the streaming enrichers and the background loop's counts are
 # written down rather than run.
 _ATTACH_PROBE = r"""
-import asyncio, importlib.machinery, json, sys
+import asyncio, importlib.machinery, json, pathlib, sys
 stack, role, mcp, folder = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 class _Absent(importlib.machinery.PathFinder):
     # The stack is found in its folder alone, and only once that folder is
@@ -430,7 +437,6 @@ async def start():
         assert "torch" not in sys.modules
         meter = load_meter.current()
         said["capped"].clear()                    # the start's own, of the Nano profile
-        import pathlib
         await asyncio.to_thread(ml_stack._take, pathlib.Path(folder))
         await asyncio.to_thread(ml_stack.join)    # the pre-warm, on a thread of its own
         import torch
@@ -450,7 +456,7 @@ async def start():
             out["second"] = "attached"
         except RuntimeError as e:
             out["second"] = str(e)
-        print("ATTACHED " + json.dumps(out), flush=True)
+        pathlib.Path(sys.argv[5]).write_text(json.dumps(out), encoding="utf-8")
 
 asyncio.run(start())
 """
@@ -498,13 +504,11 @@ def test_a_node_born_without_its_stack_takes_it_live_when_it_lands(tmp_path):
         env.pop(variable, None)
     try:
         out = subprocess.run([sys.executable, "-c", _ATTACH_PROBE, json.dumps(MODEL_STACK), ASSISTANT_ROLE,
-                              str(tmp_path / "mcp.json"), str(tmp_path / "stack")],
+                              str(tmp_path / "mcp.json"), str(tmp_path / "stack"), str(tmp_path / "answer.json")],
                              capture_output=True, text=True, env=env, cwd=BACKEND, timeout=600)
     finally:
         _recreate(name, create=False)
-    said = out.stdout + out.stderr
-    assert out.returncode == 0 and "ATTACHED " in out.stdout, said[-4000:]
-    got = json.loads(out.stdout.split("ATTACHED ", 1)[1].splitlines()[0])
+    got, _ = _answer(out, tmp_path / "answer.json")
     assert got["models"] == "on" and got["state_models"] == "on" and got["path"], got
     assert got["torch_from"] and (got["phase"], got["attached"]) == ("done", True), got
     assert got["torch_seen"] and got["meter"] and got["said"]["capped"] == [got["name"]], got
@@ -838,7 +842,8 @@ out["version"], out["held"] = after["musicbrainz"]["version"], after["musicbrain
 out["loaded"] = sorted(m for m in stack if sys.modules.get(m) is not None)
 from db_pool import db_query_one
 out["artist"] = db_query_one("SELECT name FROM mb_artist")["name"]
-print("LOADED " + json.dumps(out), flush=True)
+with open(sys.argv[4], "w", encoding="utf-8") as f:
+    json.dump(out, f)
 os._exit(0)
 """
 
@@ -870,13 +875,11 @@ def test_a_catalogue_loads_whole_while_the_models_are_on_their_way(tmp_path):
         conn.commit()
         conn.close()
         out = subprocess.run([sys.executable, "-c", _DUMP_PROBE, json.dumps(MODEL_STACK), ASSISTANT_ROLE,
-                              str(tmp_path / "dump")],
+                              str(tmp_path / "dump"), str(tmp_path / "answer.json")],
                              capture_output=True, text=True, env=env, cwd=BACKEND, timeout=400)
     finally:
         _recreate(name, create=False)
-    said = out.stdout + out.stderr
-    assert out.returncode == 0 and "LOADED " in out.stdout, said[-4000:]
-    got = json.loads(out.stdout.split("LOADED ", 1)[1].splitlines()[0])
+    got, said = _answer(out, tmp_path / "answer.json")
     assert got["before"] == ["absent", True, True] and got["asked"] == {"success": True}, got
     assert (got["error"], got["phase"], got["held"]) == (None, "done", True), (got, said[-3000:])
     assert got["artist"] == "Sade" and got["loaded"] == [], got
@@ -907,6 +910,7 @@ def streaming(monkeypatch):
     monkeypatch.setattr(service, "demo_runtime", lambda: False)
     observers = []
     from playback.manager import manager
+    import routers.player                     # noqa: F401 — subscribes its own observer at import, not streaming's
     monkeypatch.setattr(manager, "subscribe_status", observers.append)
     switch = {"on": True}
     from routers import settings as settings_router
