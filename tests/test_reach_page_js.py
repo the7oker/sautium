@@ -349,7 +349,9 @@ def test_a_sessions_rows_draw_his_track_with_no_file_here_as_the_album_page_does
     assert "trackParts.push(sessionTrackRow(t, n, out," in SOURCE
 
 
-TOAST = WORDS + "\n" + _block("async function reportPlaybackResult(resp, body, word) {") + r"""
+REPORTER = "\n".join(_block(head) for head in ("function cameTooLate(resp) {",
+                                               "async function reportPlaybackResult(resp, body, word) {"))
+TOAST = WORDS + "\n" + REPORTER + r"""
 const toasts = [];
 const notices = { toast: t => toasts.push(t) };
 const escapeProfileHtml = s => String(s).replace(/</g, '&lt;');
@@ -391,7 +393,7 @@ def test_a_refused_tap_says_the_albums_words_as_a_toast():
     ]
 
 
-UNAVAILABLE = WORDS + "\n" + _block("async function reportPlaybackResult(resp, body, word) {") + r"""
+UNAVAILABLE = WORDS + "\n" + REPORTER + r"""
 const toasts = [], unavailable = [];
 const notices = { toast: t => toasts.push(t) };
 const reportOutputUnavailable = async d => { unavailable.push(d); };

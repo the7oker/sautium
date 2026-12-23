@@ -243,7 +243,13 @@
   function unreachableCopy(err, notFound) {
     if (err && err.status === 404) return notFound;
     if (err && err.status) return `The node answered with an error (HTTP ${err.status}).`;
-    return 'The node is not answering right now — reconnecting…';
+    return unansweredWords('The node is not answering right now — reconnecting…');
+  }
+  // A screen's own words for a request that brought no answer — unless the
+  // node does answer and refuses this page over the two clocks (auth.js,
+  // ClocksApart): then its words are said everywhere, the strip's among them.
+  function unansweredWords(words) {
+    return window.Sautium.auth.clocksApart() || words;
   }
 
   function escapeHtml(s) {
@@ -1717,9 +1723,7 @@
           onceInFlight(this.radioBtn, async () => {
           const isOn = this.radioBtn.getAttribute('data-state') === 'on';
             if (isOn) {
-              try {
-                await fetch('/api/player/radio/stop', { method: 'POST' });
-              } catch (err) { console.warn('radio stop failed', err); }
+              await fetch('/api/player/radio/stop', { method: 'POST' });
               return;
             }
             // Off → On. Radio replaces the queue, so warn the user if
@@ -1739,22 +1743,20 @@
               if (!ok) return;
             }
             window.maybeClaimRenderer();
-            try {
-              const resp = await fetch('/api/player/radio/start', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(seedMf ? { track_id: seedMf } : { track_uuid: seedTid }),
-              });
-              if (!resp.ok) {
-                let msg = 'Could not start radio.';
-                try { const b = await resp.json(); if (b && b.detail) msg = b.detail; } catch (_) {}
-                if (resp.status === 503) {
-                  await reportOutputUnavailable(msg);
-                } else {
-                  notices.toast({ kind: 'error', title: 'Radio', text: escapeProfileHtml(msg) });
-                }
+            const resp = await fetch('/api/player/radio/start', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(seedMf ? { track_id: seedMf } : { track_uuid: seedTid }),
+            });
+            if (!resp.ok) {
+              let msg = 'Could not start radio.';
+              try { const b = await resp.json(); if (b && b.detail) msg = b.detail; } catch (_) {}
+              if (resp.status === 503) {
+                await reportOutputUnavailable(msg);
+              } else {
+                notices.toast({ kind: 'error', title: 'Radio', text: escapeProfileHtml(msg) });
               }
-            } catch (err) { console.warn('radio start failed', err); }
+            }
           });
         });
       }
@@ -2875,34 +2877,46 @@
       const newTracks = this.tracks.slice();
       const [moved] = newTracks.splice(fromIdx, 1);
       newTracks.splice(insertIdx, 0, moved);
-      this.tracks = newTracks;
-      this.render();
+      const back = this._drawAhead(newTracks);
 
       // Universal track UUIDs — media ids are null for phantom (radio)
       // rows and made the permutation check reject the whole reorder.
       const order = newTracks.map(t => t.track_id);
-      try {
-        const resp = await fetch('/api/player/reorder', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({order}),
-        });
-        // A new order the output did not take (503: HQPlayer refused a
-        // step) says why; the refresh below puts the queue's order back.
-        if (resp.status === 503) {
-          const out = await resp.json().catch(() => ({}));
-          notices.toast({ kind: 'error', key: 'queue.edit', title: 'Order not changed',
-                          text: escapeProfileHtml(out.detail || 'The output did not take it.') });
-        } else if (!resp.ok) {
-          const err = await resp.json().catch(() => ({}));
-          console.warn('reorder rejected:', err.detail || resp.status);
-        }
-      } catch (err) {
-        console.warn('reorder failed', err);
+      const resp = await drawnAhead(back, () => fetch('/api/player/reorder', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({order}),
+      }));
+      // A new order the output did not take (503: HQPlayer refused a
+      // step) says why.
+      if (resp.status === 503) {
+        const out = await resp.json().catch(() => ({}));
+        notices.toast({ kind: 'error', key: 'queue.edit', title: 'Order not changed',
+                        text: escapeProfileHtml(out.detail || 'The output did not take it.') });
+      } else if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        console.warn('reorder rejected:', err.detail || resp.status);
       }
       // Either way, sync with HQP so any drift between optimistic
       // local state and authoritative playlist is corrected.
       if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
+    },
+
+    // The queue as an edit would leave it, drawn at the tap; gives back what
+    // draws it as it was — unless the node's own word of it came meanwhile.
+    // An edit made over one still out goes back past it, if that one fails.
+    _drawAhead(tracks) {
+      const edit = { tracks, before: this.tracks, over: null };
+      if (this._edit && this._edit.tracks === this.tracks) this._edit.over = edit;
+      this._edit = edit;
+      this.tracks = tracks;
+      this.render();
+      return () => {
+        if (edit.over) edit.over.before = edit.before;
+        if (this.tracks !== tracks) return;
+        this.tracks = edit.before;
+        this.render();
+      };
     },
 
     async removeAt(index) {
@@ -2912,34 +2926,26 @@
       // overwrite our optimistic copy with the authoritative HQP
       // state.
       const victim = this.tracks[index - 1];
-      const optimistic = this.tracks.slice(0, index - 1)
-        .concat(this.tracks.slice(index));
-      this.tracks = optimistic;
-      this.render();
-      try {
-        // The slot's identity rides along: a queue that moved under us
-        // (radio refill, another device) makes the server refuse rather
-        // than remove whatever now sits at that index — the refresh below
-        // shows it. A removal the output did not take (503: HQPlayer
-        // refused it) comes back with the refresh too, and says why.
-        const resp = await fetch('/api/player/remove', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({index, track_id: (victim && victim.track_id) || null}),
-        });
-        if (resp.status === 503) {
-          const out = await resp.json().catch(() => ({}));
-          notices.toast({ kind: 'error', key: 'queue.edit', title: 'Not removed',
-                          text: escapeProfileHtml(out.detail || 'The output did not take it.') });
-        }
-        // Force a refresh — the SSE poller picks up the change
-        // within ~1s but tapping refresh removes the visible delay.
-        if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
-      } catch (err) {
-        console.warn('remove failed', err);
-        // Revert optimistic change on failure.
-        if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
+      const back = this._drawAhead(this.tracks.slice(0, index - 1)
+        .concat(this.tracks.slice(index)));
+      // The slot's identity rides along: a queue that moved under us
+      // (radio refill, another device) makes the server refuse rather
+      // than remove whatever now sits at that index — the refresh below
+      // shows it. A removal the output did not take (503: HQPlayer
+      // refused it) comes back too, and says why.
+      const resp = await drawnAhead(back, () => fetch('/api/player/remove', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({index, track_id: (victim && victim.track_id) || null}),
+      }));
+      if (resp.status === 503) {
+        const out = await resp.json().catch(() => ({}));
+        notices.toast({ kind: 'error', key: 'queue.edit', title: 'Not removed',
+                        text: escapeProfileHtml(out.detail || 'The output did not take it.') });
       }
+      // Force a refresh — the SSE poller picks up the change
+      // within ~1s but tapping refresh removes the visible delay.
+      if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
     },
   };
 
@@ -3239,30 +3245,26 @@
     },
 
     async _newSession() {
-      try {
-        const resp = await fetch('/api/chat/sessions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        if (!resp.ok) throw httpError(resp);
-        const session = await resp.json();
-        this._detachStream(session.id);
-        this.activeSessionId = session.id;
-        this.chatTitle.textContent = 'New chat';
-        this.thread.innerHTML = '';
-        this.renderEmpty('Ask the AI for recommendations, analysis or context.');
-        // Sessions list cache is now stale; refresh on next list-view
-        // open. Don't refetch eagerly — the user is in chat-view and
-        // doesn't need the list rebuilt right now.
-        this.sessions.unshift({
-          id: session.id, title: null, updated_at: session.created_at,
-          preview: null, last_model: null,
-        });
-        this.openChatView();
-      } catch (err) {
-        console.warn('new session failed:', err);
-      }
+      const resp = await fetch('/api/chat/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!resp.ok) throw httpError(resp);
+      const session = await resp.json();
+      this._detachStream(session.id);
+      this.activeSessionId = session.id;
+      this.chatTitle.textContent = 'New chat';
+      this.thread.innerHTML = '';
+      this.renderEmpty('Ask the AI for recommendations, analysis or context.');
+      // Sessions list cache is now stale; refresh on next list-view
+      // open. Don't refetch eagerly — the user is in chat-view and
+      // doesn't need the list rebuilt right now.
+      this.sessions.unshift({
+        id: session.id, title: null, updated_at: session.created_at,
+        preview: null, last_model: null,
+      });
+      this.openChatView();
     },
 
     // A reply streams into the thread of the session it was sent from.
@@ -3392,7 +3394,6 @@
         this.sendBtn.disabled = true;
         try { await this.newSession(); }
         finally { this.sending = false; this.sendBtn.disabled = false; }
-        if (this.activeSessionId === null) return;
       }
       const sessionId = this.activeSessionId;
       this.sending = true;
@@ -3440,7 +3441,7 @@
         errRow.className = 'ai-msg-row';
         errRow.innerHTML =
           '<div class="ai-msg-ai" style="color:var(--color-text-muted);">' +
-          escapeHtml(String(err.message || err)) + '</div>';
+          escapeHtml(err.message) + '</div>';
         this.thread.appendChild(errRow);
         this.scrollToBottom();
       } finally {
@@ -3723,14 +3724,14 @@
             // so partial output stays visible.
             const errP = document.createElement('p');
             errP.style.color = 'var(--color-text-muted)';
-            errP.innerHTML = '— ' + escapeHtml(String(err.message || err)) + actionHtml;
+            errP.innerHTML = '— ' + escapeHtml(err.message) + actionHtml;
             proseDiv.appendChild(errP);
           } else if (live()) {
             const errRow = document.createElement('div');
             errRow.className = 'ai-msg-row';
             errRow.innerHTML =
               '<div class="ai-msg-ai" style="color:var(--color-text-muted);">' +
-              escapeHtml(String(err.message || err)) + actionHtml + '</div>';
+              escapeHtml(err.message) + actionHtml + '</div>';
             ai.thread.appendChild(errRow);
           }
           ai.scrollToBottom();
@@ -3869,10 +3870,8 @@
     },
 
     async deleteSession(id) {
-      try {
-        await fetch('/api/chat/sessions/' + id, { method: 'DELETE' });
-      } catch (err) { console.warn('delete failed:', err); }
-      // Drop locally first so the row disappears even if the next
+      await fetch('/api/chat/sessions/' + id, { method: 'DELETE' });
+      // Dropped here too, so the row disappears even if the next
       // fetch hiccups. Stay in whatever view the user is currently
       // in — deleting from the list shouldn't yank them into a
       // different chat. If the active chat is the one deleted, just
@@ -5618,6 +5617,7 @@
         else if (out.artist_id) navigateToEntity('artist', out.artist_id);
       })
       .catch(err => {
+        if (err.nodeSilent) throw err;
         console.warn('mb mint failed:', err);
         // A 503 carries the honest reason (the catalog nodes are rate-
         // limited, retry in N s); anything else is the generic failure.
@@ -6108,7 +6108,7 @@
       const said = await r.json().catch(() => null);
       return photoRefused(said && typeof said.detail === 'string' ? said.detail : 'Your Sautium refused it.');
     } catch (_) {
-      return photoRefused('Your Sautium did not answer.');
+      return photoRefused(unansweredWords('Your Sautium did not answer.'));
     }
   }
 
@@ -6890,13 +6890,11 @@
       sortBtn.addEventListener('click', () => {
         openAlbumsSortPicker(d.albums_sort || 'release_year', async (picked) => {
           if (!picked || picked === d.albums_sort) return;
-          try {
-            await fetch('/api/settings/albums-sort', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ sort: picked }),
-            });
-          } catch (_) {}
+          await fetch('/api/settings/albums-sort', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sort: picked }),
+          });
           // Re-fetch the whole artist payload so the tiles get the
           // metric formatted server-side for the new sort.
           renderArtist(root, artistId, selectedMbid);
@@ -8030,25 +8028,101 @@
   // while it's in flight are ignored (kills the double-[Stream all] / double-queue
   // / double-play races where a 2nd click fires before the 1st settles). The
   // faded-button visual is the caller's, where a button stays on screen.
+  // What the node did not answer here, a read too, a person asked for:
+  // `tapped`, for the listener that says it (beside `notices`).
   async function onceInFlight(el, fn) {
     if (!el || el.dataset.busy) return;
     el.dataset.busy = '1';
     try { await fn(); }
-    finally { delete el.dataset.busy; }
+    catch (err) {
+      if (err && err.nodeSilent) err.tapped = true;
+      throw err;
+    } finally { delete el.dataset.busy; }
   }
 
   /* Per-key write chain: rapid writes to one setting land in tap order, so
      the last tap is the last write and the server ends where the user
-     left the switch — two PUTs in flight at once could land either way. */
+     left the switch — two PUTs in flight at once could land either way.
+     The promise given back is nobody's until the caller takes it: a write
+     that failed and was not caught is heard as any other (beside `notices`),
+     where a catch of this function's own would have hidden it. */
   const _writeChains = new Map();
   function serialized(key, fn) {
     const prev = _writeChains.get(key) || Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
     _writeChains.set(key, next);
-    next.catch(() => {}).then(() => {
+    return next.finally(() => {
       if (_writeChains.get(key) === next) _writeChains.delete(key);
     });
-    return next;
+  }
+
+  /* A switch flips at the tap, ahead of the node's answer, and shows the
+     wish while its writes are in flight (chained under `key`). When the
+     last of them has settled it shows what the node last said: the wish
+     where that was taken; where a write was refused or never answered, the
+     last one that was taken, or the state the switch was in before the first
+     tap — never the opposite of the wish, which after two quick taps is the
+     wish before it. A refusal is said here, in the node's words; a node that
+     did not answer, by the listener beside `notices`.
+     `write(want)` sends it and gives the answer; `on` and `paint` are for a
+     switch whose state is not its `on` class alone; `landed` runs, inside
+     the chain, after a write the node took; `id` names a switch whose button
+     may be drawn anew between two taps. */
+  const _flips = new Map();    // a switch with writes in flight → { said, writes }
+  function flipSwitch(el, key, write, { on = el.classList.contains('on'), id = el,
+                                        paint = now => _paintSwitch(el, now), landed = null } = {}) {
+    const want = !on;
+    const flip = _flips.get(id) || { said: on, writes: 0 };
+    _flips.set(id, flip);
+    flip.writes += 1;
+    paint(want);
+    return serialized(key, async () => {
+      let taken = false;
+      try {
+        const r = await write(want);
+        taken = r.ok;
+        if (taken) flip.said = want;
+        else {
+          const data = await r.json().catch(() => ({}));
+          notices.toast({ kind: 'error', key, title: 'Not changed',
+                          text: escapeHtml(cameTooLate(r) ? CAME_TOO_LATE
+                            : typeof data.detail === 'string' ? data.detail : `HTTP ${r.status}`) });
+        }
+      } finally {
+        flip.writes -= 1;
+        if (!flip.writes) {
+          _flips.delete(id);
+          if (flip.said !== want) paint(flip.said);
+        }
+      }
+      if (taken && landed) await landed();
+    });
+  }
+
+  /* An act drawn at the tap, ahead of the node's answer (a row that became
+     its progress, a button that reads "Queued…"): one the node refused or
+     did not answer is undrawn by `back`, and the screen says no more than
+     the node did. Why is the caller's to say, from the answer given back.
+     `standing`: refusals what is drawn holds for ("already running"). */
+  async function drawnAhead(back, send, standing = []) {
+    let r = null;
+    try { r = await send(); }
+    finally { if (!r || !(r.ok || standing.includes(r.status))) back(); }
+    return r;
+  }
+  // What it draws, each giving its `back`: a button that says the act is on
+  // its way, and a row of buttons — kept, listeners and all — that turned
+  // into its progress
+  function drawLabel(btn, text) {
+    const was = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = text;
+    return () => { btn.disabled = false; btn.textContent = was; };
+  }
+  function drawProgress(wrap, html) {
+    const buttons = [...wrap.childNodes];
+    wrap.innerHTML = html;
+    return () => wrap.replaceChildren(...buttons);
   }
 
   /* Per-key freshness for refreshers: a response paints only if no newer
@@ -8522,6 +8596,15 @@
   // true on success so callers can skip follow-up work.
   const TRANSPORT_WORDS = { play: 'Play', pause: 'Pause', stop: 'Stop', next: 'Next',
                             previous: 'Previous', seek: 'Seek' };
+  // A tap the phone held while the page was in the background, sent as it
+  // came back: the node refused it as older than its window, and a change is
+  // never sent again on its own (auth.js) — done minutes after the tap, it
+  // would be a surprise. Nothing happened, and the person is told so.
+  function cameTooLate(resp) {
+    return !!resp && resp.status === 401 && resp.headers.get('X-Sautium-Auth-Error') === 'stale-ts';
+  }
+  const CAME_TOO_LATE = 'This browser held it while the page was in the background and sent it only now, so the '
+    + 'node refused it as too old. Press it again if you still want it.';
   async function reportPlaybackResult(resp, body, word) {
     if (resp && resp.ok) {
       if (!body || body.ok !== false) return true;
@@ -8534,17 +8617,9 @@
                       text: escapeProfileHtml(body.refusal) });
       return false;
     }
-    // A tap the phone held while the page was in the background, sent as it
-    // came back: the node refused it as older than its window, and a change
-    // is never sent again on its own (auth.js) — done minutes after the tap,
-    // it would be a surprise. Nothing happened, and the person is told so.
-    if (resp && resp.status === 401 && resp.headers.get('X-Sautium-Auth-Error') === 'stale-ts') {
+    if (cameTooLate(resp)) {
       notices.toast({ kind: 'info', key: 'player.stale',
-                      title: `${TRANSPORT_WORDS[word] || 'The command'} came too late`,
-                      text: 'This browser held it while the page was in the background and sent it '
-                        + 'only now, so the node refused it as too old. Press it again if you still '
-                        + 'want it. If this keeps happening, check that the clocks of this device and '
-                        + 'of the node are right.' });
+                      title: `${TRANSPORT_WORDS[word] || 'The command'} came too late`, text: CAME_TOO_LATE });
       return false;
     }
     // A Response body is one-shot: callers that already read resp.json() must
@@ -8613,7 +8688,7 @@
     notices.toast({ kind: 'error', key: 'player.error', title: 'Playback unavailable',
                     text: escapeProfileHtml(detail || (resp
                       ? `The node answered with an error (HTTP ${resp.status}).`
-                      : 'The node is not answering right now. Check the connection, then try again.')) });
+                      : unansweredWords('The node is not answering right now. Check the connection, then try again.'))) });
     return false;
   }
   window.reportPlaybackResult = reportPlaybackResult;
@@ -10165,7 +10240,7 @@
         } catch (err) {
           console.warn('friend request action failed', err);
           notices.toast({ kind: 'error', key: 'friends.request', title: add ? 'Not added back' : 'Not dismissed',
-                          text: 'The node is not answering right now. Try again.' });
+                          text: unansweredWords('The node is not answering right now. Try again.') });
         }
       });
     });
@@ -10222,7 +10297,7 @@
         else showHint('Friend added.');
         refreshFriends();
       } catch (err) {
-        showHint('The node is not answering right now. Try again.');
+        showHint(unansweredWords('The node is not answering right now. Try again.'));
       }
       });
     });
@@ -10252,7 +10327,7 @@
         emailInput.value = '';
         showHint('Invite sent.');
       } catch (err) {
-        showHint('The node is not answering right now. Try again.');
+        showHint(unansweredWords('The node is not answering right now. Try again.'));
       } finally {
         emailInput.disabled = false;
         if (sendBtn) sendBtn.disabled = false;
@@ -10412,11 +10487,12 @@
       if (!row) return;
       const token = tokens.find(t => t.id === row.dataset.id);
       if (!token) return;
-      if (e.target.closest('[data-copy]')) {
-        const acct = await (await fetch('/api/p2p/account')).json();
-        if (await copyText(`${acct.share_code || acct.invite_code}#${token.id}`)) {
-          e.target.closest('[data-copy]').classList.add('copied');
-        }
+      const copy = e.target.closest('[data-copy]');
+      if (copy) {
+        await onceInFlight(copy, async () => {
+          const acct = await (await fetch('/api/p2p/account')).json();
+          if (await copyText(`${acct.share_code || acct.invite_code}#${token.id}`)) copy.classList.add('copied');
+        });
         return;
       }
       openTokenEditor(token, async () => { await reload(); });
@@ -10542,7 +10618,7 @@
         }
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     }));
 
@@ -10789,7 +10865,10 @@
         nodeIdentity.wroteWhileWaiting(friend.source === 'master');
         // SSE will refresh; refetch immediately for snappy feel.
         loadMessages();
-      } catch (err) { console.warn('Send failed', err); }
+      } catch (err) {
+        if (!inputEl.value) inputEl.value = text;     // to send again: nothing typed since
+        throw err;
+      }
     });
 
     await loadFriend();
@@ -11565,7 +11644,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       container.innerHTML = hqpLogHtml(await r.json());
     } catch (err) {
-      container.innerHTML = `<p class="hqp-diag-note">Could not read HQPlayer's log (${escapeHtml(String(err.message || err))}).</p>`;
+      container.innerHTML = `<p class="hqp-diag-note">Could not read HQPlayer's log (${escapeHtml(err.message)}).</p>`;
     }
   }
 
@@ -11576,6 +11655,11 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       a = await r.json();
     } catch (err) {
+      if (err.nodeSilent) {
+        notices.toast({ kind: 'error', key: 'hqplayer.diagnosis', title: 'Details unavailable',
+                        text: escapeHtml(err.message) });
+        return;
+      }
       notices.toast({ kind: 'error', key: 'hqplayer.diagnosis', title: 'That play is no longer on record',
                       text: 'The node keeps its last 20 plays on HQPlayer, and none from before it restarted.' });
       return;
@@ -11760,7 +11844,8 @@
       }
       card = await r.json();
     } catch (err) {
-      notices.toast({ kind: 'error', key: 'hqp.card', title: 'Details unavailable', text: escapeHtml(why) });
+      notices.toast({ kind: 'error', key: 'hqp.card', title: 'Details unavailable',
+                      text: escapeHtml(unansweredWords(why)) });
       return;
     }
     const pairDoor = (it) => {
@@ -12029,7 +12114,7 @@
       out = await r.json();
     } catch (err) {
       notices.toast({ kind: 'error', key: 'hqp.bench', title: 'The benchmark did not start',
-                      text: 'The node is not answering right now.' });
+                      text: unansweredWords('The node is not answering right now.') });
       return;
     }
     if (!r.ok) {
@@ -12104,7 +12189,7 @@
       b = await r.json();
     } catch (err) {
       notices.toast({ kind: 'error', key: 'hqp.bench', title: 'Results unavailable',
-                      text: escapeHtml(why) });
+                      text: escapeHtml(unansweredWords(why)) });
       return;
     }
     const ctx = b.context || {};
@@ -12167,7 +12252,7 @@
       out = await r.json();
     } catch (err) {
       notices.toast({ kind: 'error', key: 'hqp.config', title,
-                      text: 'The node is not answering right now.' });
+                      text: unansweredWords('The node is not answering right now.') });
       return null;
     }
     const reasons = r.ok ? Object.values(out.failed || {}) : [out.detail || `HTTP ${r.status}`];
@@ -12293,7 +12378,7 @@
       const out = await r.json().catch(() => ({}));
       return typeof out.detail === 'string' ? out.detail : `HTTP ${r.status}`;
     } catch (err) {
-      return 'The node is not answering right now.';
+      return unansweredWords('The node is not answering right now.');
     }
   }
 
@@ -12695,7 +12780,7 @@
           volumeRefusal = !out ? ''
             : (typeof out.detail === 'string' ? out.detail : `HTTP ${r.status}`);
         } catch (err) {
-          volumeRefusal = 'The node is not answering right now.';
+          volumeRefusal = unansweredWords('The node is not answering right now.');
         }
         await load();
         return volumeRefusal;
@@ -13380,22 +13465,21 @@
         btn.addEventListener('click', () => onceInFlight(btn, () => openHqpCard(kind, btn.dataset.info, { yours })));
       });
       body.querySelectorAll('[data-fav]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
+        btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const name = btn.dataset.fav;
-          const action = favs.has(name) ? 'remove' : 'add';
-          if (action === 'add') favs.add(name); else favs.delete(name);
-          btn.classList.toggle('is-on');
-          await serialized('hqp.fav', async () => {
-            try {
-              await fetch('/api/hqplayer/favorites/filter', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({name, action}),
-              });
-            } catch (err) {
-              console.warn('favourite update failed', err);
-            }
+          return flipSwitch(btn, 'hqp.fav', want => fetch('/api/hqplayer/favorites/filter', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({name, action: want ? 'add' : 'remove'}),
+          }), {
+            on: favs.has(name),
+            id: 'hqp.fav ' + name,
+            paint: now => {
+              if (now) favs.add(name); else favs.delete(name);
+              // by name: a search may have drawn the list anew since the tap
+              body.querySelectorAll('[data-fav]').forEach(b => b.classList.toggle('is-on', favs.has(b.dataset.fav)));
+            },
           });
         });
       });
@@ -13470,7 +13554,7 @@
       });
       out = await r.json().catch(() => ({}));
     } catch (err) {
-      return { ok: false, message: 'The node is not answering right now.' };
+      return { ok: false, message: unansweredWords('The node is not answering right now.') };
     }
     if (r.ok) return { ok: true, view: out };
     const d = out.detail;
@@ -14309,7 +14393,7 @@
       r = await fetch('/api/hqplayer/ab/adopt', { method: 'POST' });
       out = await r.json().catch(() => ({}));
     } catch (err) {
-      ab.line = 'The node is not answering right now.';
+      ab.line = unansweredWords('The node is not answering right now.');
       abPaint(ab);
       return;
     }
@@ -15364,12 +15448,8 @@
       el.addEventListener('click', () => navigate('more/gear/' + el.dataset.gearNav)));
     root.querySelectorAll('[data-registry-want]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        btn.textContent = 'Queued…';
-        try {
-          await fetch('/api/profile/gear/registry/' + btn.dataset.registryWant + '/want',
-                      { method: 'POST' });
-        } catch (_) { /* research-state SSE repaints the true state */ }
+        await drawnAhead(drawLabel(btn, 'Queued…'), () => fetch('/api/profile/gear/registry/' + btn.dataset.registryWant + '/want',
+                                                      { method: 'POST' }));
         renderGearAdvisor(root, opts);
       });
     });
@@ -15864,62 +15944,32 @@
 
     const scrobBtn = root.querySelector('[data-action="scrobble-toggle"]');
     if (scrobBtn) {
-      scrobBtn.addEventListener('click', () => {
-        const next = !scrobBtn.classList.contains('on');
-        scrobBtn.classList.toggle('on', next); // optimistic
-        serialized('profile.scrobbling', async () => {
-          try {
-            const r = await fetch('/api/profile/scrobbling', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: next }),
-            });
-            if (!r.ok) scrobBtn.classList.toggle('on', !next); // rollback
-          } catch (_) {
-            scrobBtn.classList.toggle('on', !next);
-          }
-        });
-      });
+      scrobBtn.addEventListener('click', () => flipSwitch(scrobBtn, 'profile.scrobbling', want =>
+        fetch('/api/profile/scrobbling', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: want }),
+        })));
     }
 
     const nowBtn = root.querySelector('[data-action="now-playing-toggle"]');
     if (nowBtn) {
-      nowBtn.addEventListener('click', () => {
-        const next = !nowBtn.classList.contains('on');
-        nowBtn.classList.toggle('on', next); // optimistic
-        serialized('profile.now_playing', async () => {
-          try {
-            const r = await fetch('/api/profile/scrobbling/now-playing', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: next }),
-            });
-            if (!r.ok) nowBtn.classList.toggle('on', !next); // rollback
-          } catch (_) {
-            nowBtn.classList.toggle('on', !next);
-          }
-        });
-      });
+      nowBtn.addEventListener('click', () => flipSwitch(nowBtn, 'profile.now_playing', want =>
+        fetch('/api/profile/scrobbling/now-playing', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: want }),
+        })));
     }
 
     const lbSubmit = root.querySelector('[data-action="lb-submit-toggle"]');
     if (lbSubmit) {
-      lbSubmit.addEventListener('click', () => {
-        const next = !lbSubmit.classList.contains('on');
-        lbSubmit.classList.toggle('on', next); // optimistic
-        serialized('profile.listenbrainz.submit', async () => {
-          try {
-            const r = await fetch('/api/profile/listenbrainz/submit', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: next }),
-            });
-            if (!r.ok) lbSubmit.classList.toggle('on', !next); // rollback
-          } catch (_) {
-            lbSubmit.classList.toggle('on', !next);
-          }
-        });
-      });
+      lbSubmit.addEventListener('click', () => flipSwitch(lbSubmit, 'profile.listenbrainz.submit', want =>
+        fetch('/api/profile/listenbrainz/submit', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: want }),
+        })));
     }
 
     const fileInput = root.querySelector('#avatarFile');
@@ -15936,10 +15986,9 @@
         });
         if (r.ok) render();
         else console.error('avatar upload failed', r.status, await r.text());
-      } catch (err) {
-        console.error('avatar upload error', err);
+      } finally {
+        fileInput.value = '';        // the same file picked again is a pick
       }
-      fileInput.value = '';
     });
   }
 
@@ -16376,7 +16425,7 @@
         said(escapeProfileHtml(out.detail || 'The node did not take it.'));
       } catch (err) {
         console.warn('leave as it is failed', err);
-        said('The node is not answering right now. Try again.');
+        said(unansweredWords('The node is not answering right now. Try again.'));
       }
     } } };
   }
@@ -16686,6 +16735,9 @@
     down: null,       // the page's clock when the link went down; null while it is up
     timer: null,
     said: null,       // the strip's words as last put: a snapshot that changes none redraws none
+    // The one place that says what the link's strip reads: the clocks, where
+    // the node answers and refuses this page over them (it is back, then,
+    // whatever was expected of it); the update it is away for; or a link lost.
     // A snapshot: the update as the node says it now (none: no update, or it ended)
     take() {
       const n = notices.get('update.running');
@@ -16731,8 +16783,11 @@
       clearTimeout(this.timer);
       this.timer = null;
       const away = this.away();
+      const clocks = window.Sautium.auth.clocksApart();
       let strip = null;
-      if (away) {
+      if (clocks) {
+        strip = escapeHtml(clocks);
+      } else if (away) {
         const w = updateWords(this.heard.n.data || {}, away, this.since());
         strip = `${w.title}. ${w.text}`;
         if (!away.over && away.left !== null && !document.hidden) {
@@ -16752,6 +16807,7 @@
   };
   window.addEventListener('sautium:notices-changed', () => updateWatch.take());
   window.addEventListener('sautium:link', e => updateWatch.link(!!(e.detail && e.detail.up)));
+  window.addEventListener('sautium:clocks', () => updateWatch.paint());
   // Its one timer: none while the page is hidden, judged again as it shows
   document.addEventListener('visibilitychange', () => updateWatch.paint());
   /* ---------- end of the update under way ---------- */
@@ -17298,6 +17354,18 @@
   };
   window.notices = notices;
 
+  /* What the node did not answer and no screen said (auth.js, NodeSilent): a
+     change, or anything a person's tap asked for (onceInFlight), is said
+     here — one listener, one toast under one key, whatever sent it. A read
+     the page makes by itself stays quiet: the strip says the link is lost.
+     So does a change the page makes by itself, which catches its own. An act
+     that has words of its own for a silent node catches it and says them. */
+  window.addEventListener('unhandledrejection', (e) => {
+    const err = e.reason;
+    if (!err || !err.nodeSilent || !(err.change || err.tapped)) return;
+    notices.toast({ kind: 'error', key: 'node.silent', text: escapeHtml(err.message) });
+  });
+
   /* The network's lines, Network's first group — its own background conditions
      (the slices, MusicBrainz's confirmations), needing no attention. Every
      other domain's notice is a toast and its state on its own screen, never
@@ -17477,7 +17545,7 @@
     try {
       sent = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
     } catch (err) {
-      sent = { ok: false, error: String(err) };
+      sent = { ok: false, error: err.message };
     }
     if (!sent.ok) {
       notices.toast({ kind: 'error', key: 'email.verify', title: 'Verification code not sent',
@@ -17547,7 +17615,7 @@
         }
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     };
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
@@ -17562,7 +17630,7 @@
       try {
         r = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
       } catch (err) {
-        r = { ok: false, error: String(err) };
+        r = { ok: false, error: err.message };
       }
       if (!r.ok) {
         msg.style.color = 'var(--color-negative)';
@@ -17643,7 +17711,7 @@
         render();
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     };
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
@@ -17751,7 +17819,7 @@
       try {
         result = await window.Sautium.auth.changeIdentity(username, password, currentPassword, newPass.keep());
       } catch (err) {
-        result = { ok: false, error: 'Could not reach the node — try again.' };
+        result = { ok: false, error: unansweredWords('Could not reach the node — try again.') };
       }
       if (result.weak) {
         // Nothing changed: the door's words where the time is shown
@@ -17891,7 +17959,7 @@
         say('Allow access in the Last.fm tab — this sheet finishes by itself when the browser comes back.', 'var(--color-text-muted)');
         if (!wake) wake = window.sseStream('/lastfm/auth/stream', onWake, () => {});
       } catch (err) {
-        say(String(err), 'var(--color-negative)');
+        say(err.message, 'var(--color-negative)');
       }
     }));
   }
@@ -17962,7 +18030,7 @@
         close();
         render();
       } catch (err) {
-        say(String(err), 'var(--color-negative)');
+        say(err.message, 'var(--color-negative)');
       }
     });
     save.addEventListener('click', submit);
@@ -18019,13 +18087,11 @@
         country: overlay.querySelector('#editCountry').value || null,
         bio: overlay.querySelector('#editBio').value,
       };
-      try {
-        await fetch('/api/profile', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-      } catch (_) {}
+      await fetch('/api/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
       close();
       render();
     });
@@ -18197,7 +18263,7 @@
         if (parseHash() === 'more/gear') render();
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     },
   };
@@ -18460,14 +18526,12 @@
         () => openGearRenameForm(g, () => renderGearDetail(root, modelId)));
       root.querySelectorAll('[data-status]').forEach(btn => {
         btn.addEventListener('click', async () => {
-          try {
-            await fetch('/api/profile/gear/' + g.id, {
-              method: 'PUT', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ status: btn.dataset.status }),
-            });
-            g.status = btn.dataset.status;
-            paintGearDetail(root, modelId, g);
-          } catch (_) {}
+          await fetch('/api/profile/gear/' + g.id, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: btn.dataset.status }),
+          });
+          g.status = btn.dataset.status;
+          paintGearDetail(root, modelId, g);
         });
       });
       const notes = root.querySelector('#gearNotes');
@@ -18478,13 +18542,11 @@
           notesTimer = setTimeout(() => {
             const value = notes.value;
             serialized('gear.notes', async () => {
-              try {
-                await fetch('/api/profile/gear/' + g.id, {
-                  method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ notes: value }),
-                });
-                g.notes = value;
-              } catch (_) {}
+              await fetch('/api/profile/gear/' + g.id, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ notes: value }),
+              });
+              g.notes = value;
             });
           }, 600);
         });
@@ -18497,17 +18559,13 @@
           confirmText: 'Remove',
         });
         if (!ok) return;
-        try {
-          const r = await fetch('/api/profile/gear/' + g.id, { method: 'DELETE' });
-          if (!r.ok) { console.error('delete gear failed', r.status, await r.text()); return; }
-        } catch (err) { console.error('delete gear error', err); return; }
+        const r = await fetch('/api/profile/gear/' + g.id, { method: 'DELETE' });
+        if (!r.ok) { console.error('delete gear failed', r.status, await r.text()); return; }
         goBack('more/gear');
       }));
       const retryBtn = root.querySelector('[data-retry-research]');
       if (retryBtn) retryBtn.addEventListener('click', async () => {
-        retryBtn.disabled = true;
-        retryBtn.textContent = 'Queued…';
-        try { await fetch('/api/gear-models/' + modelId + '/retry-research', { method: 'POST' }); } catch (_) {}
+        await drawnAhead(drawLabel(retryBtn, 'Queued…'), () => fetch('/api/gear-models/' + modelId + '/retry-research', { method: 'POST' }));
         renderGearDetail(root, modelId);
       });
       const signinBtn = root.querySelector('[data-open-ai]');
@@ -18606,7 +18664,7 @@
           onSaved();
         } catch (err) {
           msg.style.color = 'var(--color-negative)';
-          msg.textContent = String(err);
+          msg.textContent = err.message;
         }
       };
       overlay.querySelector('[data-save]').addEventListener('click', submit);
@@ -18931,7 +18989,7 @@
         if (typeof onSaved === 'function') onSaved();
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     };
     overlay.querySelector('[data-save]').addEventListener('click', submit);
@@ -19047,7 +19105,8 @@
   }
   /* The switch's state is the library payload's: a tap paints it at once,
      and the payload repaints it once no write of this tab is in flight —
-     another tab's change, or a write that failed, lands there too. */
+     another tab's change lands there too. A write that failed is put back
+     by flipSwitch. */
   let _instrumentsWrites = 0;
   // every tap's number: a payload asked for before a tap says nothing of it
   let _instrumentsTaps = 0;
@@ -19510,6 +19569,7 @@
       canonSay('info', picks.length === 1 ? `${canonFrom(picks[0])} is as it was, and its pick is back in the list.`
                                           : `The ${picks.length} picks are back in the list, and their names as they were.`);
     } catch (e) {
+      if (e.nodeSilent) throw e;
       canonSay('error', `The undo did not go through: ${e.message}`);
     }
   }
@@ -19519,6 +19579,7 @@
     try {
       results = (await canonPost('apply', { picks: picks.map(canonPickRef) })).results;
     } catch (e) {
+      if (e.nodeSilent) throw e;      // unanswered: the node may have applied them
       canonSay('error', `Nothing was applied: ${e.message}`);
       return;
     }
@@ -19552,6 +19613,7 @@
       res = await canonPost('refuse', canonPickRef(p));
       if (res.error) throw new Error(res.error);
     } catch (e) {
+      if (e.nodeSilent) throw e;
       canonSay('error', `Nothing was changed: ${e.message}`);
       return;
     }
@@ -19563,6 +19625,7 @@
         await canonUndo('refuse', [p]);
         canonSay('info', `The pick ${canonTo(p)} is back in the list.`);
       } catch (e) {
+        if (e.nodeSilent) throw e;
         canonSay('error', `The undo did not go through: ${e.message}`);
       }
     } : null);
@@ -20319,7 +20382,7 @@
         msg.textContent = typeof data.detail === 'string' ? data.detail : 'Not sent.';
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     }));
   }
@@ -20359,7 +20422,7 @@
     if (document.querySelector('[data-terms-sheet]')) return;
     if (!t) {
       if (fromRow) notices.toast({ kind: 'error', key: 'terms.read', title: 'Terms not shown',
-                                   text: 'The node did not hand over the terms. Try again.' });
+                                   text: unansweredWords('The node did not hand over the terms. Try again.') });
       return;
     }
     if (!fromRow && !(t.ask && fresh())) return;
@@ -20426,7 +20489,7 @@
         const data = await r.json().catch(() => ({}));
         msg.textContent = typeof data.detail === 'string' ? data.detail : 'The node did not take the answer. Try again.';
       } catch (_) {
-        msg.textContent = 'The node did not answer. Try again.';
+        msg.textContent = unansweredWords('The node did not answer. Try again.');
       } finally {
         btn.classList.remove('is-loading');
         buttons.forEach(b => { b.disabled = false; });
@@ -20674,8 +20737,8 @@
                                 + 'a time).' : '.'),
             { about: 'the sign-in link' }))
         + p(PAIRED_DEVICE);
-    }).catch(() => {
-      shown.innerHTML = p('No sign-in link was made.');
+    }).catch((err) => {
+      shown.innerHTML = p(err.nodeSilent ? escapeHtml(err.message) : 'No sign-in link was made.');
     });
   }
 
@@ -20819,8 +20882,9 @@
     const act = async (button, call) => {
       if (!noPassword && !pass.value) { line.textContent = "Type the account's password."; return; }
       button.disabled = true;
-      const r = await call(noPassword ? '' : pass.value);
-      button.disabled = false;
+      let r;
+      try { r = await call(noPassword ? '' : pass.value); }
+      finally { button.disabled = false; }
       if (!r.ok) { line.textContent = r.error || 'That did not go through — try again.'; return; }
       if (r.data && r.data.password) {
         // The door's refusal, the phrase it drew with it; under a year, the
@@ -21067,8 +21131,9 @@
   // node's single flight joins a scan under way, never runs a second. What
   // the scan does is drawn from its course (above), not from this request,
   // which answers only at the scan's end — a phone that sleeps meanwhile
-  // drops it, and the scan goes on. A refusal (no scan can run here) is said
-  // to the tap that asked.
+  // drops it, and the scan goes on: with a scan under way as the node last
+  // said, no answer is no news. A refusal (no scan can run here), and a node
+  // that did not hear of the scan at all, are said to the tap that asked.
   function _startOutputScan(tapped) {
     return fetch('/api/player/outputs/scan', { method: 'POST' })
       .then(async (r) => {
@@ -21077,7 +21142,10 @@
         notices.toast({ kind: 'error', key: 'output.scan', title: 'Rescan network',
                         text: escapeProfileHtml(err.detail || 'The scan did not run.') });
       })
-      .catch(err => console.debug('the scan request was not answered; its course says how it went:', err));
+      .catch(err => {
+        if (tapped && !(_outputScan && _outputScan.running)) throw err;
+        console.debug('the scan request was not answered; its course says how it went:', err);
+      });
   }
 
   const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -21239,7 +21307,7 @@
         const detail = typeof err.detail === 'string' ? err.detail : '';
         notices.toast({ kind: 'error', key: 'output.forget.' + udn, title: 'Renderer not forgotten',
                         text: escapeProfileHtml(detail || (r ? 'Could not forget it.'
-                          : 'The node is not answering right now. Try again.')) });
+                          : unansweredWords('The node is not answering right now. Try again.'))) });
         held.state = 'asking';
       }
       if (ours()) _outputForgets.delete(udn);
@@ -21668,7 +21736,7 @@
         // the list below shows the output the node uses
         console.error('output switch', e);
         notices.toast({ kind: 'error', key: 'output.switch', title: 'Audio output',
-                        text: 'The switch was not confirmed — the list shows the output in use.' });
+                        text: unansweredWords('The switch was not confirmed — the list shows the output in use.') });
       }
       await renderOutputSettings(root);
     });
@@ -21882,7 +21950,7 @@
         if (onAdded) await onAdded(info);
       } catch (err) {
         console.warn('add device failed', err);
-        msg.textContent = 'The node is not answering right now. Try again.';
+        msg.textContent = unansweredWords('The node is not answering right now. Try again.');
         btn.disabled = false;
         btn.textContent = 'Add';
       }
@@ -22232,9 +22300,9 @@
     const onA = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onA(`[data-action="${family}-update"]`, async () => {
       // Button → progress UI in place; SSE animates from here. No render().
-      const wrap = root.querySelector(`[data-${family}-actions]`);
-      if (wrap) wrap.innerHTML = `<div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`;
-      await fetch(`${base}/update`, { method: 'POST' });
+      await drawnAhead(drawProgress(root.querySelector(`[data-${family}-actions]`),
+        `<div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
+        () => fetch(`${base}/update`, { method: 'POST' }));
     });
     onA(`[data-action="${family}-delete"]`, (e) => onceInFlight(e.currentTarget, async () => {
       const ok = await window.confirmDestructive({
@@ -22252,14 +22320,9 @@
       }
       render();
     }));
-    onA(`[data-action="${family}-auto"]`, (e) => {
-      const btn = e.currentTarget;
-      const want = !btn.classList.contains('on');
-      btn.classList.toggle('on', want);                 // optimistic flip, no render
-      btn.setAttribute('aria-pressed', want ? 'true' : 'false');
-      // The browser's zone rides along: a window never set is read in it
-      serialized(`${family}.auto`, () => fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want, zone: _browserZone() }) }));
-    });
+    // The browser's zone rides along: a window never set is read in it
+    onA(`[data-action="${family}-auto"]`, (e) => flipSwitch(e.currentTarget, `${family}.auto`, want =>
+      fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want, zone: _browserZone() }) })));
   }
 
   function _wireDumpWindow(root, w) {
@@ -22460,10 +22523,12 @@
           check.innerHTML = checkHTML;
           check.dataset.drawn = checkHTML;
         }
-        // A progress line on screen with the job gone = it just finished:
-        // re-render the block so the counts and the action row catch up.
+        // A progress line on screen with the job gone = it just finished; a
+        // job with no line = one started elsewhere, or here by a tap whose
+        // answer was lost: re-render the block so the counts and the action
+        // row catch up.
         const block = root.querySelector(`[data-${family}-block]`);
-        if (block && line && !running) {
+        if (block && !!line !== running) {
           block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
         }
@@ -23478,18 +23543,9 @@
       }
       await readHw();
     });
-    // Background enrichment: the switch reads its own state and its writes
-    // are chained, so rapid on-off-on ends where the finger left it
-    const toggleBackground = (el) => {
-      const want = !el.classList.contains('on');
-      el.classList.toggle('on', want);
-      el.setAttribute('aria-pressed', String(want));
-      return serialized('sync.settings', async () => {
-        await fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type': 'application/json'},
-                                             body: JSON.stringify({ background_enrichment: want }) });
-        await readSync();
-      });
-    };
+    const toggleBackground = (el) => flipSwitch(el, 'sync.settings', want =>
+      fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type': 'application/json'},
+                                    body: JSON.stringify({ background_enrichment: want }) }), { landed: readSync });
     // One listener for every group (a property: a redraw of the section
     // keeps its body); a group drawn again keeps it
     body.onclick = (e) => {
@@ -23961,18 +24017,15 @@
       } else if (action === 'seed-load-again') {
         onceInFlight(el, loadSeedAgain);
       } else if (action === 'phantom-toggle') {
-        const want = !el.classList.contains('on');
-        el.classList.toggle('on', want);                 // optimistic flip, no render
-        el.setAttribute('aria-pressed', want ? 'true' : 'false');
-        _paintPlaces(block, want);
-        await serialized('phantom.layer', () => put({ enabled: want }));
+        await flipSwitch(el, 'phantom.layer', want => put({ enabled: want }),
+                         { paint: on => { _paintSwitch(el, on); _paintPlaces(block, on); } });
       } else if (action === 'place-toggle') {
         const place = el.dataset.place;
-        const want = !el.classList.contains('on');
-        el.dataset.want = want ? '1' : '';
-        el.classList.toggle('on', want);                 // optimistic flip, no render
-        el.setAttribute('aria-pressed', want ? 'true' : 'false');
-        await serialized(_placeKey(place), () => put(_placeBody(place, want)));
+        // Its wish, shown as Discover new lets it be: that may have been
+        // turned off, or drawn anew, while the write was out
+        const layer = () => block.querySelector('[data-action="phantom-toggle"]').classList.contains('on');
+        await flipSwitch(el, _placeKey(place), want => put(_placeBody(place, want)), {
+          paint: on => { el.dataset.want = on ? '1' : ''; _paintPlaces(block, layer()); } });
       } else if (action === 'phantom-prune') {
         await onceInFlight(el, async () => {
         const ph = _phantomsLast || {};
@@ -23984,22 +24037,19 @@
           confirmText: 'Remove',
         });
         if (!ok) return;
-        const wrap = block.querySelector('[data-phantom-actions]');
-        if (wrap) wrap.innerHTML = `<div class="btn-row single"><button class="btn btn-danger" data-action="phantom-cancel">Cancel</button></div><div class="action-progress" data-progress-for="phantoms">Starting…</div><div class="enrich-bar indeterminate" data-phantom-bar><div class="fill"></div></div>`;
-        const r = await fetch('/api/settings/phantoms/prune', { method: 'POST' });
+        const back = drawProgress(block.querySelector('[data-phantom-actions]'),
+          `<div class="btn-row single"><button class="btn btn-danger" data-action="phantom-cancel">Cancel</button></div><div class="action-progress" data-progress-for="phantoms">Starting…</div><div class="enrich-bar indeterminate" data-phantom-bar><div class="fill"></div></div>`);
+        // 409 = already running: the progress UI just painted is right,
+        // and the wake refresh keeps it current.
+        const r = await drawnAhead(back, () => fetch('/api/settings/phantoms/prune', { method: 'POST' }), [409]);
         if (!r.ok && r.status !== 409) {
-          // 409 = already running: the progress UI just painted is right,
-          // and the wake refresh keeps it current.
           const d = await r.json().catch(() => ({}));
           notices.toast({ kind: 'error', title: 'Could not start',
                           text: escapeProfileHtml(d.detail || 'Unknown error') });
-          block.innerHTML = _phantomBlockHTML(ph);
         }
         });
       } else if (action === 'phantom-cancel') {
-        el.disabled = true;
-        el.textContent = 'Cancelling…';
-        await fetch('/api/settings/phantoms/prune/cancel', { method: 'POST' });
+        await drawnAhead(drawLabel(el, 'Cancelling…'), () => fetch('/api/settings/phantoms/prune/cancel', { method: 'POST' }));
       }
     });
   }
@@ -24065,13 +24115,13 @@
         if (pct == null) { bar.classList.add('indeterminate'); if (fill) fill.style.width = ''; }
         else { bar.classList.remove('indeterminate'); if (fill) fill.style.width = pct + '%'; }
       }
-      // Prune finished, or the library emptied or filled → re-render the
-      // block IN PLACE, so the counts and the action row catch up without
-      // scrolling the page back to the top.
+      // Prune finished (or runs with no line here: started elsewhere, or by a
+      // tap whose answer was lost), or the library emptied or filled →
+      // re-render the block IN PLACE, so the counts and the action row catch
+      // up without scrolling the page back to the top.
       const block = root.querySelector('[data-phantom-block]');
       const drawnEmpty = !root.querySelector('[data-phantom-stats]');
-      if (block && !running && (root.querySelector('[data-progress-for="phantoms"]')
-                                || drawnEmpty !== _phantomEmpty(ph))) {
+      if (block && (!!line !== running || (!running && drawnEmpty !== _phantomEmpty(ph)))) {
         block.innerHTML = _phantomBlockHTML(ph);   // delegated listener survives the swap
         return;
       }
@@ -24219,7 +24269,7 @@
         waiting = r.status !== 410;
       }
     } catch (e) {
-      detail = 'The node did not answer.';
+      detail = unansweredWords('The node did not answer.');
       waiting = true;
     }
     if (detail) {
@@ -24397,7 +24447,7 @@
       const d = await r.json().catch(() => ({}));
       return typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`;
     } catch (err) {
-      return 'The node did not answer.';
+      return unansweredWords('The node did not answer.');
     }
   }
 
@@ -24550,7 +24600,7 @@
           return;
         }
       } catch (err) {
-        if (mine === seq) msg.textContent = String(err);
+        if (mine === seq) msg.textContent = err.message;
         return;
       }
       at = data.under;
@@ -24605,7 +24655,7 @@
         msg.textContent = refused;
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = String(err);
+        msg.textContent = err.message;
       }
     }));
     show(startAt || null);
@@ -24893,91 +24943,32 @@
       startScan(`?prune=true&folder_id=${encodeURIComponent(el.dataset.folderId)}`)));
     onAction('[data-action="enrich"]',     async () => { await fetch('/api/settings/library/enrich',        { method: 'POST' }); render(); });
     // Re-analyze synced audio (a sharing setting, drawn here beside the
-    // analysis it governs): the switch reads its own state and its writes
-    // are chained; one the node refused puts it back
-    onAction('[data-action="toggle-reanalyze"]', e => {
-      const el = e.currentTarget;
-      const want = !el.classList.contains('on');
-      el.classList.toggle('on', want);
-      el.setAttribute('aria-pressed', String(want));
-      return serialized('sync.settings', async () => {
-        const r = await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                                                      body: JSON.stringify({ reanalyze_imported: want }) })
-          .catch(err => { console.warn('Re-analyze synced audio: not written', err); return null; });
-        if (r && r.ok) return;
-        el.classList.toggle('on', !want);
-        el.setAttribute('aria-pressed', String(!want));
-      });
-    });
-    // Lyrics for the whole library: the same shape as Re-analyze synced audio
-    onAction('[data-action="toggle-lyrics-library"]', e => {
-      const el = e.currentTarget;
-      const want = !el.classList.contains('on');
-      el.classList.toggle('on', want);
-      el.setAttribute('aria-pressed', String(want));
-      return serialized('library.lyrics', async () => {
-        const r = await fetch('/api/settings/library/lyrics', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                                                               body: JSON.stringify({ whole_library: want }) })
-          .catch(err => { console.warn('Lyrics for the whole library: not written', err); return null; });
-        if (r && r.ok) return;
-        el.classList.toggle('on', !want);
-        el.setAttribute('aria-pressed', String(!want));
-      });
-    });
+    // analysis it governs)
+    onAction('[data-action="toggle-reanalyze"]', e => flipSwitch(e.currentTarget, 'sync.settings', want =>
+      fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ reanalyze_imported: want }) })));
+    onAction('[data-action="toggle-lyrics-library"]', e => flipSwitch(e.currentTarget, 'library.lyrics', want =>
+      fetch('/api/settings/library/lyrics', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                              body: JSON.stringify({ whole_library: want }) })));
     // The re-read of old tracks: on starts it, off stops it at its next track
     onAction('[data-action="toggle-reread"]', e => {
-      const el = e.currentTarget;
-      const want = !el.classList.contains('on');
-      _paintSwitch(el, want);
       _rereadWrites += 1;
       _rereadTaps += 1;
-      return serialized('library.reread', async () => {
-        const r = await fetch('/api/settings/library/reread', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                                                                body: JSON.stringify({ on: want }) })
-          .catch(err => { console.warn('Read key and tempo again: not written', err); return null; });
-        _rereadWrites -= 1;
-        if ((r && r.ok) || _rereadWrites) return;
-        // as Recognise instruments': back to what the node says
-        const taps = _rereadTaps;
-        await fetch('/api/settings/library').then(a => a.json())
-          .then(lib => _refreshReread(root, lib.reread, localAnalysis, taps))
-          .catch(err => console.warn('Read key and tempo again: the node\'s state could not be read again', err));
-      });
+      return flipSwitch(e.currentTarget, 'library.reread', want =>
+        fetch('/api/settings/library/reread', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({ on: want }) })
+          .finally(() => { _rereadWrites -= 1; }));
     });
     onAction('[data-action="go-background"]', () => navigate('more/machine'));
-    // The switch reads its own state, and its writes are chained, so rapid
-    // on-off-on ends where the finger left it; the line under it follows
-    // with the library event the write sends.
+    // The line under it follows with the library event the write sends
     onAction('[data-action="toggle-instruments"]', e => {
-      const want = !e.currentTarget.classList.contains('on');
-      _paintInstrumentsToggle(root, want);
       _instrumentsWrites += 1;
       _instrumentsTaps += 1;
-      return serialized('library.instruments', async () => {
-        let ok = false;
-        try {
-          const r = await fetch('/api/settings/library/instruments', {
-            method: 'PUT', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: want }) });
-          ok = r.ok;
-        } catch (err) {
-          console.warn('Recognise instruments: the switch could not be written', err);
-        }
-        _instrumentsWrites -= 1;
-        // a write that landed sends the library event; one that failed does
-        // not, so the switch goes back to what the node says
-        if (!ok && !_instrumentsWrites) {
-          const taps = _instrumentsTaps;
-          try {
-            const lib = await (await fetch('/api/settings/library')).json();
-            if (lib.instruments && _instrumentsPaintable(taps)) {
-              _paintInstrumentsToggle(root, lib.instruments.enabled);
-            }
-          } catch (err) {
-            console.warn('Recognise instruments: the node\'s state could not be read again', err);
-          }
-        }
-      });
+      return flipSwitch(e.currentTarget, 'library.instruments', want =>
+        fetch('/api/settings/library/instruments', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                     body: JSON.stringify({ enabled: want }) })
+          .finally(() => { _instrumentsWrites -= 1; }),
+        { paint: on => _paintInstrumentsToggle(root, on) });
     });
     onAction('[data-cancel-scan]',         async () => { await fetch('/api/settings/library/scan/cancel',   { method: 'POST' }); render(); });
     onAction('[data-cancel-enrich]',       async () => { await fetch('/api/settings/library/enrich/cancel', { method: 'POST' }); render(); });
@@ -25175,7 +25166,7 @@
     try {
       res = await window.Sautium.auth.boxed(`/api/settings/ai/${agent}/signin`, { ...payload, act: notices.ownChange() });
     } catch (err) {
-      res = { ok: false, error: 'Could not reach the node — try again.' };
+      res = { ok: false, error: unansweredWords('Could not reach the node — try again.') };
     }
     if (!res.ok) {
       await notifyDialog({ title, message: escapeProfileHtml(res.error), kind: 'error' });
@@ -25298,14 +25289,8 @@
     // A pick the node refused is said: the screen would otherwise show the
     // one before it as though the tap had not been made
     const putPick = async (what, path, body) => {
-      let r;
-      try {
-        r = await fetch(path, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-      } catch (err) {
-        notices.toast({ kind: 'error', key: 'ai.pick', title: `${what} not changed`, text: escapeProfileHtml(String(err.message || err)) });
-        return;
-      }
-      if (r.status === 401 && r.headers.get('X-Sautium-Auth-Error') === 'stale-ts') {
+      const r = await fetch(path, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      if (cameTooLate(r)) {
         notices.toast({ kind: 'info', key: 'ai.pick', title: `${what} not changed`,
                         text: 'This browser held the choice and sent it only now, so the node refused it as '
                           + 'too old. Pick it again if you still want it.' });
@@ -25339,15 +25324,12 @@
     onAction('[data-action="cc-refresh"]', () => render());
     // What an install or a sign-in's start did not do is what happened: a
     // toast, one key for the agents' setup
-    const _ccError = async (title, r, err) => {
-      const msg = err ? String(err) : await _errorMessage(r);
-      notices.toast({ kind: 'error', key: 'ai.setup', title: escapeProfileHtml(title), text: escapeProfileHtml(msg) });
+    const _ccError = async (title, r) => {
+      notices.toast({ kind: 'error', key: 'ai.setup', title: escapeProfileHtml(title), text: escapeProfileHtml(await _errorMessage(r)) });
     };
     onAction('[data-action="cc-install"]', async () => {
-      try {
-        const r = await fetch('/api/settings/ai/claude/install', { method: 'POST' });
-        if (!r.ok) { await _ccError('Claude Code install failed', r); return; }
-      } catch (err) { await _ccError('Claude Code install failed', null, err); return; }
+      const r = await fetch('/api/settings/ai/claude/install', { method: 'POST' });
+      if (!r.ok) { await _ccError('Claude Code install failed', r); return; }
       // The install's transitions come as the Library's word `claude`
       render();
     });
@@ -25355,11 +25337,8 @@
     // driver snapshot and the stream wakes on every later change, so a
     // single render() after the call is all the client does.
     const _signinCall = async (title, url, opts) => {
-      try {
-        const r = await fetch(url, opts);
-        if (!r.ok) { await _ccError(title, r); return false; }
-      } catch (err) { await _ccError(title, null, err); return false; }
-      return true;
+      const r = await fetch(url, opts);
+      if (!r.ok) await _ccError(title, r);
     };
     onAction('[data-action="cc-signin"]', async () => {
       if (await _startSignin('claude', 'Sign in to Claude', {})) render();
@@ -25380,7 +25359,7 @@
         try {
           res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
         } catch (err) {
-          res = { ok: false, error: 'Could not reach the node — try again.' };
+          res = { ok: false, error: unansweredWords('Could not reach the node — try again.') };
         }
         if (!res.ok) {
           // The pasted code's result, under its field
@@ -25413,10 +25392,8 @@
     // Codex state actions — same shapes as the cc-* trio above.
     onAction('[data-action="cx-refresh"]', () => render());
     onAction('[data-action="cx-install"]', async () => {
-      try {
-        const r = await fetch('/api/settings/ai/codex/install', { method: 'POST' });
-        if (!r.ok) { await _ccError('Codex install failed', r); return; }
-      } catch (err) { await _ccError('Codex install failed', null, err); return; }
+      const r = await fetch('/api/settings/ai/codex/install', { method: 'POST' });
+      if (!r.ok) { await _ccError('Codex install failed', r); return; }
       render();
     });
     const cxSignin = async (device) => {
@@ -25430,18 +25407,11 @@
     });
 
     // AI canonization toggle + "Run now"
-    onAction('[data-action="toggle-canon"]', (e) => {
-      const btn = e.currentTarget;
-      const want = !btn.classList.contains('on');
-      btn.classList.toggle('on', want);
-      btn.setAttribute('aria-pressed', want ? 'true' : 'false');
-      return serialized('ai.canon', async () => {
-        await fetch('/api/settings/ai/canonization', {
-          method: 'PUT', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ enabled: want }) });
-        renderAI(root, { look: false });
-      });
-    });
+    onAction('[data-action="toggle-canon"]', (e) => flipSwitch(e.currentTarget, 'ai.canon', want =>
+      fetch('/api/settings/ai/canonization', {
+        method: 'PUT', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ enabled: want }) }),
+      { landed: () => { renderAI(root, { look: false }); } }));
     const runCanon = async () => {
       try {
         const r = await fetch('/api/settings/ai/canonization/run', { method: 'POST' });
@@ -25451,6 +25421,7 @@
                           text: 'A run is going; this one starts when it ends.' });
         }
       } catch (e) {
+        if (e.nodeSilent) throw e;
         notices.toast({ kind: 'error', key: 'ai.canon.run', title: 'AI canonization',
                         text: escapeProfileHtml(`The run did not start: ${e.message}`) });
       }
@@ -25523,21 +25494,15 @@
 
   function _wireSyncActions(root, sync) {
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
-    const putSync = async (body) => {
-      await fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-      render();
-    };
+    const writeSync = (body) =>
+      fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const putSync = async (body) => { await writeSync(body); render(); };
 
     // The value comes from the switch itself, not from the state captured
     // at render: a second tap before the re-render used to send the same
-    // value again and be silently dropped. Writes are chained so rapid
-    // on-off-on ends where the finger left it.
-    const toggle = (sel, key) => onAction(sel, (e) => {
-      const el = e.currentTarget;
-      const want = !el.classList.contains('on');
-      el.classList.toggle('on', want);
-      return serialized('sync.settings', () => putSync({ [key]: want }));
-    });
+    // value again and be silently dropped.
+    const toggle = (sel, key) => onAction(sel, (e) =>
+      flipSwitch(e.currentTarget, 'sync.settings', want => writeSync({ [key]: want }), { landed: () => { render(); } }));
     toggle('[data-action="toggle-p2p"]',       'p2p_enabled');
     toggle('[data-action="toggle-relay"]',     'relay_enabled');
     toggle('[data-action="toggle-pass-on"]',   'pass_on');
@@ -25762,14 +25727,9 @@
       const el = e.target.closest('[data-action]');
       if (!el) return;
       if (el.dataset.action === 'toggle-support') {
-        const want = !el.classList.contains('on');
-        el.classList.toggle('on', want);
-        el.setAttribute('aria-pressed', String(want));
-        serialized('sync.settings', async () => {
-          await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                                              body: JSON.stringify({ diagnostics_enabled: want }) });
-          await readSync();
-        });
+        flipSwitch(el, 'sync.settings', want =>
+          fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ diagnostics_enabled: want }) }), { landed: readSync });
         return;
       }
       const run = ACTIONS[el.dataset.action];

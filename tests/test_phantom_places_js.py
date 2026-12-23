@@ -37,8 +37,8 @@ def _function(head: str) -> str:
 
 
 CODE = "\n".join([
-    "const _writeChains = new Map();",
-    _function("serialized"),
+    _between("  const _writeChains = new Map();", "  /* Per-key freshness for refreshers"),
+    _function("_paintSwitch"),
     _function("settingsGroup"),
     _function("_statCell"),
     _between("  function _phantomEmpty(ph) {", "  async function _fetchPhantoms() {"),

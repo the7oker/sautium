@@ -175,7 +175,9 @@ Rules:
 - **Document scroll stays.** The frame is fixed chrome plus variables,
   not a grid with an inner scroller.
 - **Tablet layers, bottom up:** mini-player 49, rail 50, More card 52,
-  section window 55, then the task overlays a section opens — add-gear
+  section window 55, the status strip 56 (since 2026-12-23, B-576: beneath
+  the window's scrim it could not be read; the More card and the window
+  start under it), then the task overlays a section opens — add-gear
   sheets 60, the three cards 100/110, the HQPlayer filter and modulator
   picker 200, a name's detail card over it 210 (since 2026-10-17), the
   comparison by ear over both 220 (since 2026-11-17), `<dialog>` in the
@@ -562,7 +564,10 @@ second activation impossible while the first is in flight — never
 - **`serialized(key, fn)`** — a per-key write chain for settings and
   toggles, so rapid on-off-on lands in tap order and the server ends
   where the finger left the switch. A toggle reads its own DOM state
-  (`el.classList.contains('on')`), never the value captured at render.
+  (`el.classList.contains('on')`), never the value captured at render —
+  `flipSwitch`, the one a switch that flips at the tap goes through
+  (§ "Notices", since 2026-12-23). A write that fails is its caller's: the
+  promise it gives back is never caught inside.
 - **`claimFresh(key)`** — a freshness token for refreshers (`const fresh
   = claimFresh('hqp.load'); … if (!fresh()) return;`): a slow earlier
   response never repaints over a newer one. Same idea as Discovery's
@@ -749,12 +754,38 @@ and stop for the design session.
 - **`notices.strip(key, html | null)`** — a long-lived condition
   (the link is down). Fixed to the top of the viewport so it stays in
   view at any scroll position (a phone waking mid-page must still see
-  it); `#app`, the toast lane and programmatic scrolls start beneath it
+  it); `#app`, the toast lane, programmatic scrolls and, on the tablet,
+  the More card and a section's window start beneath it
   through `--strip-h`, the one measurement (a `ResizeObserver` in
   `init`), so it covers nothing. Gone the moment the party that raised
   it clears its key. The link's strip names an update under way while
   the node is away (since 2026-12-12, `updateWatch`): the node's last
-  word and the page's own clock, never a read.
+  word and the page's own clock, never a read. `updateWatch.paint` alone
+  says what it reads: the clocks (next), the update, or a link lost.
+- **A request the node did not answer is said in one place** (since
+  2026-12-23, NODE-AWAY-1, B-576: a tap in More while the node was stopped
+  did nothing, silently). `auth.js` throws `NodeSilent` for it, in the
+  page's words; where nobody catches it and it was a change, or came of a
+  tap (`onceInFlight` marks it), the one `unhandledrejection` listener
+  beside `notices` raises one toast under one key. So a handler of a tap
+  **catches nothing it has no words for**: no `catch` that logs and goes on,
+  none that repaints. One with words of its own for a silent node keeps
+  them. A new word never says that nothing was done: an answer lost on its
+  way back looks the same (some older titles still do — "The benchmark did
+  not start", "Renderer not forgotten"). A change the page sends **by
+  itself** catches its own, or it would speak with no tap. What was drawn
+  ahead of the answer goes back:
+  a switch through **`flipSwitch(el, key, write, …)`** (to what the node
+  last said, never to the opposite of the last tap; a refusal is said as
+  "Not changed"), a row or a button through **`drawnAhead(back, send)`**.
+  **Two clocks more than a minute apart are not silence** (since 2026-12-23,
+  PRECHECK-1 B3: the door refuses every signed request as `stale-ts`, and
+  the page called the link lost). A request refused as old while this
+  device's clock still calls it young throws `ClocksApart`, a `NodeSilent`
+  with words of its own; `Sautium.auth.clocksApart()` holds them until the
+  node takes a request again, and the strip, the toast and every screen's
+  own text for a silent node (`unansweredWords(words)`) say them. The page
+  never signs by a time the node gives. `tests/test_node_silent_js.py`.
 - **Each notice in its own domain** (since 2026-11-27, NOTICES-HOME-1;
   the owner's find of 2026-11-26: a disk and "Updated to 0.2.20" among
   Sync & P2P's rows — Network since 2026-12-08). Every derived notice names its `domain` where the
