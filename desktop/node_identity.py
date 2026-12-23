@@ -862,6 +862,17 @@ def anonymous_account(d: Path, username: str, *, source: str, email: str = "",
     return info
 
 
+def correct_email(d: Path, email: str) -> None:
+    """The address of the account in the folder `d`, typed anew in a set-up
+    gone through again: its account file, and its info where its key is placed
+    already (place_account_key takes it from the account file)."""
+    write_account(d, {**read_account(d), "email": email})
+    info = d / "node_info.json"
+    if info.exists():
+        said = {**json.loads(info.read_text(encoding="utf-8")), "email": email, "email_verified": False}
+        info.write_text(json.dumps(said, indent=2), encoding="utf-8")
+
+
 def get_account_info() -> Optional[dict]:
     """Get account info or None if no account exists."""
     info_path = _identity_dir() / "node_info.json"
