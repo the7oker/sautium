@@ -216,13 +216,17 @@ line below says. What leaves, and where:
   titles, genres and one folder path below the library folder; an album's title, artist, year, folder paths below
   the library folder, and its tracks' titles and lengths. It is on by default with a Claude Code sign-in, off with
   an API key until you switch it on, in **More → AI assistant**; with Codex chosen it goes through Claude Code or an
-  Anthropic key.
-  **Gear research** sends Anthropic (through Claude Code or an Anthropic key) the brand and model of a device you add
-  in **More → My gear** that the catalogue does not know, and the web is searched for it.
-- **The public BitTorrent DHT** — nodes find each other through it. Whatever **P2P sharing** says, a reachable node's
-  address is announced there under the network's key and one derived from its invite code, so friends and peers find
-  it, and anyone can look it up; under the key of each dump it holds only while it passes on, and under the relay key
-  only while **Relay for others** (**More → Network**) is on. The Web UI has no switch for it.
+  Anthropic key, and only while Claude Code is signed in.
+  **A mix's name**: when a queue that is not one album, track or radio ends or is replaced, the artists and titles of up
+  to 30 of its tracks go there, for the name in Listening history. It has no switch.
+  **Gear research** sends Anthropic (through Claude Code or an Anthropic key) the brand, model and kind of a device in
+  **More → My gear** that the catalogue does not know, and the web is searched for it; a headphone or an in-ear you add
+  as wanted goes together with each amplifier and player you own. It has no switch either.
+- **The public BitTorrent DHT** — nodes find each other through it. Whatever **P2P sharing** says, a node's address is
+  announced there, until it finds that it cannot be reached, under the network's key and one derived from its invite
+  code, so friends and peers find it, and anyone can look it up; under the key of each dump it holds only while it
+  passes on, and under the relay key only while **Relay for others** (**More → Network**) is on. The Web UI has no
+  switch for it.
 - **Other collectors' nodes** — the signed audio analysis your node holds, its own and what it took from others. With
   each record go the track's id (made from its artist and title), its MusicBrainz recording id, its length, its
   acoustic fingerprint, whether the file was lossless, and the notary's stamp with a coded form of the address it was
@@ -232,18 +236,18 @@ line below says. What leaves, and where:
   holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**.
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
   hardware tier, GPU, the AI provider and model and whether they are signed in, the CLI versions, among other
-  facts about the machine and the node), or a
-  service, a sign-in, a sync, an update or the assistant's answer failed, with the error's text; and, once each, when
-  the node got its first music folder,
-  finished its first scan (and whether it found any music files) and played its first track — nothing about your
-  music, files or listening beyond those three moments. On a signed
+  facts about the machine and the node); a service, the assistant's sign-in or its answer, a sync, an update or a
+  database step failed or changed, or another node was caught passing on wrong data, with the error's text; and, once
+  each, when the node got its first music folder, finished its first scan (and whether it found any music files) and
+  played its first track — nothing about your music, files or listening beyond those three moments. On a signed
   request it answers facts about the node (system, settings, network, jobs, events); your assistant
   conversations, logs and playback traces go only if you tick them on that request. Switch: **Share
   diagnostics with support**, in **More → Support**.
 - **The maintainer's Cloudflare Workers** — your node's public key for its birth certificate, timestamps for the
   hash roots it signs, and, if your node is reachable, a directory entry with its address so newcomers find a first
-  peer. Of each certificate and stamp the Worker keeps the time, the network and codes made from the address, for 90
-  days; the certificate and the stamp themselves for good. When you add a friend by a plain invite code, both codes
+  peer. Of each certificate and stamp the Worker keeps the key, the time, the network, for a certificate the country,
+  and codes made from the address, for 90 days; the certificate and the stamp themselves, and how much of its
+  allowance of stamps a key has left, for good. When you add a friend by a plain invite code, both codes
   and your node's key, for 30 days, so that they can add you back. Your email and email invitations only if you
   verify an address; the mails go out through Resend, a mail service, which sees their addresses and text. Messages
   for the Support contact while it is offline.
@@ -278,8 +282,8 @@ line below says. What leaves, and where:
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
 - **Beyond your library** — music you do not own plays through the demo channel, YouTube, a Google service: one full
   listen a track, then it does not stream again. Opening the page of an album you do not own already searches YouTube
-  for its tracks by artist and title, before you press play. On by default (off on a Nano node); its switch,
-  **Discover new**, in **More → Beyond your library**, stops both.
+  for its tracks by artist and title, before you press play; radio asks it too, while **Radio and Play similar** is on.
+  On by default (off on a Nano node); its switch, **Discover new**, in **More → Beyond your library**, stops all of it.
 - **Where the software comes from** — GitHub (signed releases, asked for at each start of the desktop app; the first
   start's seed bundle; the audio tools; yt-dlp), Hugging Face (the models, downloaded once), PyPI, and on Windows
   python.org, enterprisedb.com, visualstudio.microsoft.com and pytorch.org; npm for Claude Code and Codex, and

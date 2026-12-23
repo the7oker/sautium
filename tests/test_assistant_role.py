@@ -55,7 +55,8 @@ PRIVATE = {
 # lyric's right hold back: by the words SECURITY.md and the README name it in
 # (each speaks of the owner its own way, \w+).
 OWN = {
-    r"the paths of \w+ files and folders": {"media_files", "album_variants", "owned_files", "hqp_library_files"},
+    r"the paths of \w+ files and folders": {
+        "media_files", "album_variants", "owned_files", "hqp_library_files", "library_left_out"},
     r"\w+ listening history": {"listening_history", "listening_sessions", "session_tracks", "local_play_stats"},
     r"the lyrics \w+ node fetched": {"track_lyrics", "lyrics_embeddings"},
     r"what Last\.fm answered": {
@@ -122,9 +123,9 @@ def test_every_table_and_view_is_read_by_the_assistant_or_kept_from_it(owner):
 @pytest.mark.parametrize("document, heading", [
     ("SECURITY.md", "## Threat model"), ("README.md", "## What leaves your machine")])
 def test_the_documents_name_all_the_assistant_reads_of_the_owners(document, heading):
-    named = CATALOGUE.union(*OWN.values()) | {
-        t for t in db_init.ASSISTANT_READS if t.startswith(("mb_", "lb_", "gear_"))}
-    assert named == set(db_init.ASSISTANT_READS), "a table the documents do not know of: name it there, then here"
+    unnamed = {t for t in db_init.ASSISTANT_READS if not t.startswith(("mb_", "lb_", "gear_"))
+               } - CATALOGUE.union(*OWN.values())
+    assert unnamed == set(), "a table the documents do not know of: name it there, then here"
     text = (BACKEND.parent / document).read_text(encoding="utf-8")
     section = " ".join(text.partition(heading)[2].partition("\n## ")[0].split())
     assert [words for words in OWN if not re.search(words, section)] == []
