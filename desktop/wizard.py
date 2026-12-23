@@ -30,7 +30,7 @@ from desktop.agent_login import (
     codex_login_command,
     native_popen_kwargs,
 )
-from desktop.config_manager import get_data_dir, load_config, save_config
+from desktop.config_manager import SettingsError, get_data_dir, load_config, save_config
 from desktop.utils import (
     PROFILE_DISPLAY_NAMES,
     SITE_URL,
@@ -1877,7 +1877,14 @@ class SetupWizard(ctk.CTkToplevel):
 
         self.config["birth_preset"] = self._birth_preset or ""
         self.config["first_run_complete"] = True
-        save_config(self.config)
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            self.config["first_run_complete"] = False
+            if account_data is not None:
+                self.config["_account"] = account_data
+            self._say_error(str(e))
+            return
 
         # Show progress, in the status row: never scrolled out of sight
         self._say_error("")
@@ -1916,10 +1923,7 @@ class SetupWizard(ctk.CTkToplevel):
                 # Initialize database
                 from desktop.db_init import full_init
 
-                password = self.config.get("postgres_password", "changeme")
-                port = self.config.get("ports", {}).get("postgres", 5432)
-
-                full_init(password, port=port, progress_cb=progress, notes=self.start_notes)
+                full_init(self.config, progress_cb=progress, notes=self.start_notes)
 
                 if account_data and account_data.get("restore"):
                     if self._restore.get("path"):

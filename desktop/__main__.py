@@ -16,7 +16,9 @@ logger = logging.getLogger("desktop")
 
 
 def cannot_start(error: Exception) -> None:
-    detail = f"{type(error).__name__}: {error}"
+    # Words written for the person (config_manager.SettingsError) are said as
+    # they are; anything else names what broke
+    detail = str(error) if getattr(error, "plain_words", False) else f"{type(error).__name__}: {error}"
     data_dir = None
     try:
         from desktop.config_manager import get_data_dir

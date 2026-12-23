@@ -18,8 +18,9 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
+from desktop import console_command, node_identity
 from desktop.api_client import BackendAPIClient
-from desktop.config_manager import save_config
+from desktop.config_manager import SettingsError, save_config
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,8 @@ class SettingsDialog(ctk.CTkToplevel):
         self._hint(tab, "Save restarts the backend on the new ports.")
         ctk.CTkButton(tab, text="Save", width=100, command=self._save).pack(
             anchor="w", padx=10, pady=(8, 0))
+        self._save_error = ctk.CTkLabel(tab, text="", text_color=_RED, wraplength=470, justify="left")
+        self._save_error.pack(anchor="w", padx=10, pady=(6, 0))
 
     # ================================================================
     # Backup & Restore — actions on this node
@@ -385,8 +388,10 @@ class SettingsDialog(ctk.CTkToplevel):
     def _save(self):
         """Persist port changes and notify the parent launcher (which restarts
         the backend); the dialog closes so the progress line is in view."""
+        before = self.config["ports"]
         try:
             self.config["ports"] = {
+                **before,
                 "postgres": int(self._pg_port_var.get()),
                 "web": int(self._web_port_var.get()),
                 "tracker": int(self._tracker_port_var.get()),
@@ -394,7 +399,12 @@ class SettingsDialog(ctk.CTkToplevel):
         except ValueError:
             pass
 
-        save_config(self.config)
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            self.config["ports"] = before
+            self._save_error.configure(text=str(e))
+            return
         logger.info("Settings saved")
 
         if self.on_save:

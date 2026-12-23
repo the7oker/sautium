@@ -90,6 +90,7 @@ def start(tmp_path, monkeypatch):
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "settle_password", lambda config, port: None)
     monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
     monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
@@ -97,7 +98,7 @@ def start(tmp_path, monkeypatch):
 
     def run(server: StandInServer, progress: list):
         servers.append(server)
-        sm = ServiceManager({"ports": {"web": 18999, "postgres": server.port}})
+        sm = ServiceManager({"ports": {"web": 18999, "postgres": server.port}, "postgres_password": "pw"})
         run.managers.append(sm)
         return sm._start_postgres(progress.append)
 
@@ -204,6 +205,7 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: reached.append("cluster"))
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "wait_until_accepting", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "settle_password", lambda config, port: None)
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: reached.append("database"))
     monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
@@ -215,7 +217,7 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
         raise urllib.error.URLError("getaddrinfo failed")
 
     monkeypatch.setattr(db_init, "fetch", offline)
-    sm = ServiceManager({"ports": {"web": 18999, "postgres": 5999}})
+    sm = ServiceManager({"ports": {"web": 18999, "postgres": 5999}, "postgres_password": "pw"})
 
     said = sm._start_postgres(None)
     assert said.startswith("pgvector, the database's search extension, did not download (")

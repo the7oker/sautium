@@ -22,7 +22,7 @@ import customtkinter as ctk
 
 from desktop import vc_runtime
 from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
-from desktop.config_manager import load_config, save_config, update_config
+from desktop.config_manager import START_NOTES, SettingsError, load_config, save_config
 from desktop.node_identity import IdentitySettling
 from desktop.service_manager import ServiceManager
 from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
@@ -418,6 +418,14 @@ class LauncherApp(ctk.CTk):
         or Explorer does not have: the log keeps it, and with it the report."""
         logger.error("Tk callback failed", exc_info=(exc, val, tb))
 
+    def _keep_config(self) -> None:
+        """The launcher's own bookkeeping onto the disk. A save the disk
+        refuses costs that note, never the start or the update it is part of."""
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            logger.warning("Kept in this session alone: %s", e)
+
     def _show_pending_changelog(self):
         """An update that restarted the launcher left its changelog behind
         (_restart_self) — this process is the one with a window to show it
@@ -425,7 +433,8 @@ class LauncherApp(ctk.CTk):
         changelog = self.config.get("_pending_changelog")
         if not changelog:
             return
-        self.config = update_config({"_pending_changelog": None})
+        self.config["_pending_changelog"] = None
+        self._keep_config()
         self._show_changelog(changelog)
 
     def _startup_sequence(self):
@@ -579,7 +588,10 @@ class LauncherApp(ctk.CTk):
         # What the start did that is said once (the database's move, a data
         # folder moved aside): in a window of its own, as a restore's notes —
         # the line here is the models' (_on_models_stage)
-        self._show_notes("Sautium", self.service_manager.take_start_notes())
+        kept = self.config.pop(START_NOTES, [])
+        if kept:
+            self._keep_config()
+        self._show_notes("Sautium", kept + self.service_manager.take_start_notes())
 
         # Connect API client to the right port
         self.api_client.set_port(port)
@@ -619,7 +631,7 @@ class LauncherApp(ctk.CTk):
         if not self.config.get("mb_slice", {}).get("download_dump"):
             return
         self.config.setdefault("mb_slice", {})["download_dump"] = False
-        save_config(self.config)
+        self._keep_config()
         result = self.api_client.mb_dump_start()
         if result and result.get("success"):
             self._progress_text.configure(
@@ -634,7 +646,7 @@ class LauncherApp(ctk.CTk):
         if not self.config.get("lb_slice", {}).get("download_dump"):
             return
         self.config.setdefault("lb_slice", {})["download_dump"] = False
-        save_config(self.config)
+        self._keep_config()
         result = self.api_client.lb_dump_start()
         if result and result.get("success"):
             self._progress_text.configure(
@@ -1323,8 +1335,8 @@ class LauncherApp(ctk.CTk):
                 self.api_client.add_folder(old)
                 folders = self.api_client.library_folders() or folders
             if listed():                  # forgotten only once the node holds it
-                self.config = update_config({"music_path": ""})
-                self.service_manager.config = self.config
+                self.config["music_path"] = ""
+                self._keep_config()
         self._folders = folders
         self.ui_call(lambda: (self._btn_scan.configure(text=self._scan_button_label())
                               if not self._scan_active else None,
@@ -1887,7 +1899,8 @@ class LauncherApp(ctk.CTk):
             else:
                 def keep_changelog():
                     # Installed but not running: the next start shows it.
-                    self.config = update_config({"_pending_changelog": changelog})
+                    self.config["_pending_changelog"] = changelog
+                    self._keep_config()
                 self.ui_call(keep_changelog)
             self.ui_call(self._update_flow_idle)
 
@@ -2071,7 +2084,8 @@ class LauncherApp(ctk.CTk):
             # The successor is the one that can show it: a dialog here would
             # hold the node down — services already stopped — until somebody
             # walked back and clicked OK.
-            self.config = update_config({"_pending_changelog": changelog})
+            self.config["_pending_changelog"] = changelog
+            self._keep_config()
         if self._shutting_down:
             return      # Quit came during the update and wins; the next start shows the changelog
         self._shutting_down = True
