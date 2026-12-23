@@ -669,8 +669,8 @@ class AudioAnalyzer:
             if attempted is not None:
                 attempted.update(beyond)
             if stats["too_long"]:
-                logger.info(f"Instrument pass: {stats['too_long']} track(s) longer than this machine "
-                            f"can hold now ({params['longest'] / 60:.0f} min) are left to the network")
+                logger.info(f"Instrument pass: {stats['too_long']} track(s) wait for free memory — this "
+                            f"machine can hold one of {params['longest'] / 60:.0f} min now")
             query_sql += analysis_pace.within_reach_sql()
 
             # Gaps first — coverage before recomputation (as the sonic pass)

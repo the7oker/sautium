@@ -206,6 +206,32 @@ def _ask_commit(megabytes: float, what: str) -> None:
         raise MemoryError(f"Windows has no {megabytes:.0f} MB of memory left to commit for {what}: {e}") from e
 
 
+# What a load takes on Linux for as long as it lasts, in MB: memory of the
+# process, which nothing can drop — the weights a checkpoint maps are pages of
+# its file, and on a card they are the card's. Measured 2026-12-23 in the
+# release image on a CPU: 53 for CLAP and 302 for BGE-M3 at their loads' peaks;
+# the tagger's is what a node's peak rose by with it (analysis_pace.
+# MODEL_RAM_GB), the translator's its 3 GB and the 2.3 GB of heap its load
+# frees only at its end (2026-11-28).
+LOAD_ROOM_MB = {"clap": 60, "text": 320, "tagger": 1000, "translate": 5300}
+
+
+def ask_room(model: str) -> None:
+    """MemoryError where this machine has not the memory `model`'s load takes
+    (LOAD_ROOM_MB), on Linux: it promises more than it has, and ends the
+    process that touches what is not there — the backend, for one search made
+    while a pass holds a long track. Asked here, the load fails alone: the
+    search says its model could not be loaded, and the pass goes on. macOS
+    swaps instead, and Windows is asked for its commit (_ask_commit)."""
+    if sys.platform != "linux":
+        return
+    import analysis_pace
+    room = analysis_pace.grantable_memory_gb() * 1e9 / 1024 ** 2
+    if room < LOAD_ROOM_MB[model]:
+        raise MemoryError(f"this machine has {max(0.0, room):.0f} MB of memory left, and the load of "
+                          f"{_NAMES[model]} takes {LOAD_ROOM_MB[model]} MB")
+
+
 def commit_for_forward(model: str, device: str, units: int) -> None:
     """Before a forward of `model` over `units` (FORWARD_COMMIT_MB) on a
     processor. On a card nothing is asked: a refusal there came as an error
@@ -278,10 +304,12 @@ def from_hub(load, name: str, **kwargs):
     sentence-transformers' processor lookups drop the revision and the
     cache-only flag they are given, and would ask the Hub for the files at
     `main` on every load. A model with no pinned commit or no file list is
-    refused (KeyError), one there is no memory to commit for a MemoryError."""
+    refused (KeyError), one there is no memory for a MemoryError (_ask_commit,
+    ask_room)."""
     folder = _snapshot(name, HUB_REVISIONS[name])
     if name in _CHECKPOINTS:
         _ask_commit(LOAD_COMMIT_MB[_CHECKPOINTS[name]], f"the load of {name}")
+        ask_room(_CHECKPOINTS[name])
     with _weights_read_only():
         return load(folder, local_files_only=True, **kwargs)
 

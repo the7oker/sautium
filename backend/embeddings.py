@@ -27,7 +27,10 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
 from tqdm import tqdm
 
+import analysis_pace
+import model_cache
 import provenance
+from analysis_pace import PENDING_SQL, SOURCE_FILES_SQL
 from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, decode_as_read,
                             load_full_track_48k, refuse, still_as_read)
 from config import settings
@@ -108,44 +111,6 @@ def _padded_to_rung(inputs, pad_token_id: int) -> dict:
             for k, v in inputs.items()}
 
 
-
-# The sonic pass's queue, driven from media_files (is_analysis_source) — the
-# OWNED set. tracks holds millions of trackless phantom rows; driving from
-# tracks would scan them all to find owned ones needing analysis. Material
-# under one grid window is never queued: no fingerprint, no address, no
-# analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file of a copy that is
-# away (album_variants.absent_since): nothing can read it until it is back,
-# nor a file whose decode was refused (provenance.analysable_file_sql).
-# Each row says which of the pass's two records it lacks, so one decode makes
-# exactly those — by provenance.pending_sql, the one rule the Library's
-# coverage rows read too. A file that returned after a prune is linked back
-# to its analysis (provenance.relink_returned_files) after the import's canon
-# and again before each pass reads this queue, so it is not pending here.
-_SONIC_ROWS_SQL = f"""
-    SELECT mf.track_id, mf.id AS media_file_id,
-           mf.file_path, mf.bit_depth,
-           mf.sample_rate, mf.is_lossless,
-           mf.duration_seconds,
-           mf.cue_start_seconds, mf.cue_end_seconds, mf.file_modified_at,
-           mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
-           (e.id IS NULL OR af.id IS NULL) AS gap,
-           {provenance.pending_sql("embeddings", "e", "easrc")} AS embedding_pending,
-           {provenance.pending_sql("audio_features", "af", "fasrc")} AS features_pending
-    FROM media_files mf
-    JOIN album_variants av ON av.id = mf.album_variant_id
-    LEFT JOIN embeddings e ON e.track_id = mf.track_id
-    LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
-    LEFT JOIN audio_features af ON af.track_id = mf.track_id
-    LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-    WHERE {provenance.analysable_file_sql()}
-"""
-
-SOURCE_FILES_SQL = f"SELECT * FROM ({_SONIC_ROWS_SQL}) q WHERE true"
-
-PENDING_SQL = (f"SELECT * FROM ({_SONIC_ROWS_SQL}) q"
-               " WHERE (q.embedding_pending OR q.features_pending)")
-
-
 def newest_file_id(db: Session) -> int:
     """The newest media_files row: what a sonic pass that reads its queue
     now has seen."""
@@ -161,7 +126,6 @@ def sonic_work_since(db: Session, file_id: int, track_ids: Optional[list] = None
     any track. A file the pass has seen and could not analyse stays pending
     without calling it back, nor does one longer than the pass may take
     (`longest`)."""
-    import analysis_pace
     scope = "" if track_ids is None else " AND p.track_id = ANY(:track_ids)"
     return bool(db.execute(sa_text(
         f"SELECT EXISTS (SELECT 1 FROM ({PENDING_SQL}) p WHERE p.media_file_id > :since{scope}"
@@ -203,7 +167,6 @@ class AudioEmbeddingGenerator:
     # the cache, which loads the model again after a give-back.
     def clap(self):
         """(processor, model): the process-wide CLAP, loaded if it is not."""
-        import model_cache
         get_clap_model = model_cache.model_module("clap_model").get_clap_model
         return get_clap_model(self.model_name, self.device)
 
@@ -211,7 +174,6 @@ class AudioEmbeddingGenerator:
         self.clap()
 
     def model_loaded(self) -> bool:
-        import model_cache
         return model_cache.model_module("clap_model").loaded(self.model_name, self.device)
 
     def text_to_embedding(self, text: str) -> np.ndarray:
@@ -227,7 +189,6 @@ class AudioEmbeddingGenerator:
         Returns:
             L2-normalized numpy array of shape (512,).
         """
-        import model_cache
         from device import autocast, cast_inputs
         processor, model = self.clap()
         model_cache.commit_for_forward("clap", self.device, 0)
@@ -309,7 +270,6 @@ class AudioEmbeddingGenerator:
         here); (None, why) when the device ran out of memory. The words only:
         the exception's traceback holds the tensors the try allocated, which
         a retry needs freed."""
-        import model_cache
         from device import autocast, cast_inputs, out_of_memory
         try:
             processor, model = self.clap()
@@ -528,7 +488,6 @@ class AudioEmbeddingGenerator:
         """
         import time
         import notary
-        import analysis_pace
         from audio_analysis import AudioAnalyzer, save_features
 
         provenance.require_fingerprinter()
@@ -559,14 +518,16 @@ class AudioEmbeddingGenerator:
 
             # A track longer than this machine can hold now is left out by
             # its known duration (analysis_pace.longest_track_seconds), and
-            # counted: the decode and its resample grow with its length
+            # counted: the decode and its resample grow with its length. It
+            # waits for free memory; what it needs, the run and the Library
+            # screen say (analysis_pace.waiting)
             params["longest"] = analysis_pace.longest_track_seconds([analysis_pace.SONIC])
             stats["too_long"] = db.execute(sa_text(
                 f"SELECT count(*) FROM ({query_sql}{analysis_pace.beyond_reach_sql('q')}) b"),
                 params).scalar()
             if stats["too_long"]:
-                logger.info(f"Sonic pass: {stats['too_long']} track(s) longer than this machine "
-                            f"can hold now ({params['longest'] / 60:.0f} min) are left to the network")
+                logger.info(f"Sonic pass: {stats['too_long']} track(s) wait for free memory — this "
+                            f"machine can hold one of {params['longest'] / 60:.0f} min now")
             query_sql += analysis_pace.within_reach_sql("q")
 
             # Gaps first: a track missing a record beats an upgrade
@@ -611,7 +572,9 @@ class AudioEmbeddingGenerator:
                 again here: a model loaded beside the pass since the queue was
                 read (a search's text encoder, the translator) leaves less
                 room, and CLAP, once loaded, is resident and no more to
-                reserve."""
+                reserve. Planned beside a batch at work, a track has the room
+                that batch leaves: one past it is no outcome yet, the batch is
+                planned again once the other's audio is gone (`crowded`)."""
                 longest = analysis_pace.longest_track_seconds([analysis_pace.SONIC])
                 todo, outcomes = [], []
                 for row in batch_rows:
@@ -795,9 +758,13 @@ class AudioEmbeddingGenerator:
                     # Register the NEXT batch and start loading it (runs while
                     # the accelerator works)
                     nxt = pending.popleft() if pending else None
+                    crowded = False
+                    prefetch_future = None
                     if nxt is not None:
                         planned, outcomes, longest = _plan(nxt)
-                        prefetch_future, prefetch_abandon = _decode(planned, longest)
+                        crowded = "too_long" in outcomes
+                        if not crowded:
+                            prefetch_future, prefetch_abandon = _decode(planned, longest)
 
                     analysed, wrote_any, rest = 0.0, False, []
                     for worked, (item, audio, features) in enumerate(loaded):
@@ -864,12 +831,11 @@ class AudioEmbeddingGenerator:
                         # its turn
                         stats["processed"] -= len(again)
                         if nxt is not None:
-                            prefetch_abandon.set()
-                            prefetch_future.cancel()
+                            if prefetch_future is not None:
+                                prefetch_abandon.set()
+                                prefetch_future.cancel()
                             pending.appendleft(nxt)
                         nxt = again
-                        planned, outcomes, longest = _plan(again)
-                        prefetch_future, prefetch_abandon = _decode(planned, longest)
                     # The batch's audio goes now, not at the next seam's end:
                     # that seam may wait as long as a listening
                     loaded = item = audio = features = rest = None
@@ -883,6 +849,14 @@ class AudioEmbeddingGenerator:
                         if on_batch:
                             on_batch(stats["processed"], total)
                         break
+
+                    if again or crowded:
+                        if crowded:
+                            # What the batch freed goes back first: the C
+                            # library keeps it for the process
+                            model_cache.trim()
+                        planned, outcomes, longest = _plan(nxt)
+                        prefetch_future, prefetch_abandon = _decode(planned, longest)
 
                     # A batch's wall time runs from the end of the one before:
                     # the batches overlap, and their walls add up to the pass's

@@ -285,7 +285,7 @@ def sonic_pass(limit, batch_size, newest_first, max_duration,
             click.echo(f"   • New embedding not saved: {stats['not_unit']} tracks — this node's own "
                        "analysis made vectors that are not unit vectors; the log has the details")
         if stats.get("too_long"):
-            click.echo(f"   • Too long for this machine now: {stats['too_long']} tracks")
+            click.echo(f"   • Waiting for free memory: {stats['too_long']} tracks")
 
         if stats['failed'] > 0:
             click.echo(f"\n⚠️  Check logs for error details")
@@ -702,7 +702,7 @@ def instrument_pass(limit, force, newest_first, max_duration,
             click.echo(f"   • Stopped (out of memory), the rest left for the next run: "
                        f"{stats['stopped']}")
         if stats.get("too_long"):
-            click.echo(f"   • Too long for this machine now: {stats['too_long']}")
+            click.echo(f"   • Waiting for free memory: {stats['too_long']} tracks")
 
         # Show sample results: the instruments the pass just recognised
         if stats['success'] > 0:
@@ -858,15 +858,16 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic,
                        + (f"{refused_said(sonic)} (this node's own analysis made vectors that "
                           "are not unit vectors; the log has the details)"
                           if sonic.get("not_unit") else "")
-                       + (f", {sonic['too_long']} too long for this machine now" if sonic.get("too_long") else "")
                        + (", stopped (out of memory), the rest left for the next run"
                           if sonic.get("stopped") else ""))
         if instruments is not None:
             click.echo(f"   • Instruments: {instruments.get('success', 0)} success, {instruments.get('failed', 0)} failed"
-                       + (f", {instruments['too_long']} too long for this machine now"
-                          if instruments.get("too_long") else "")
                        + (", stopped (out of memory), the rest left for the next run"
                           if instruments.get("stopped") else ""))
+
+        import analysis_pace
+        for part, wait in result.get("waiting", {}).items():
+            click.echo(f"   • {part.capitalize()}: {analysis_pace.waiting_said(wait)}")
 
         # Lyrics stats
         lyrics = result.get("lyrics", {})

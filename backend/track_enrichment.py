@@ -402,6 +402,7 @@ def run_parallel_enrichment(
             result_parts["gpu"] = {"error": str(e)}
         # Each pass wakes the sealing owner after every batch it commits,
         # so a mid-run stop has sealed what it saved.
+        result_parts["waiting"] = _waiting_for_memory(result_parts["gpu"])
 
         for future in as_completed(futures):
             name = futures[future]
@@ -481,6 +482,23 @@ def run_parallel_enrichment(
             result_parts["enrichment_embeddings"] = {"error": str(e)}
 
     return result_parts
+
+
+def _waiting_for_memory(gpu: Dict) -> Dict:
+    """By pass, the tracks of the queues the run's audio half read that this
+    machine still cannot hold (analysis_pace.waiting): what the run left, and
+    no failure of it. Asked after the half, its models given back or kept, so
+    it says what the next run would meet."""
+    import analysis_pace
+    import provenance
+    waits = {}
+    with get_db_context() as db:
+        for part, kind in (("sonic", analysis_pace.SONIC), ("instruments", analysis_pace.INSTRUMENTS)):
+            if gpu.get(part, {}).get("too_long"):
+                wait = analysis_pace.waiting(db, kind, provenance.reanalyze_imported())
+                if wait["tracks"]:
+                    waits[part] = wait
+    return waits
 
 
 def _release_pair_when_idle() -> None:

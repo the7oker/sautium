@@ -29,6 +29,7 @@ DRIVER = r"""
 'use strict';
 const fmtNum = n => String(n);
 %(time)s
+%(needs)s
 %(line)s
 const cases = %(cases)s;
 process.stdout.write(JSON.stringify(cases.map(([ins, owned]) => _instrumentsLine(ins, owned))));
@@ -45,18 +46,20 @@ CASES = [
     ({"enabled": False, "tracks": 93, "seconds": None},
      "Off: instruments come only from peers that recognised them."),
     ({"enabled": True, "tracks": None, "seconds": None}, ""),
-    ({"enabled": True, "tracks": 3, "seconds": 7200, "too_long": 2},
-     "3 tracks to go: about 2 hours of analysis on this machine. 2 longer tracks are past what "
-     "this machine can hold now: their instruments can come from peers."),
-    ({"enabled": False, "tracks": 0, "seconds": 0, "too_long": 1},
-     "1 longer track is past what this machine can hold now: their instruments can come from peers."),
+    ({"enabled": True, "tracks": 3, "seconds": 7200, "waiting": {"tracks": 2, "needs_gb": [4, 5.1], "free_gb": 3.2}},
+     "3 tracks to go: about 2 hours of analysis on this machine. 2 tracks need 4 to 5.1 GB of free "
+     "memory here, and 3.2 GB is free now: their instruments can also come from peers."),
+    ({"enabled": False, "tracks": 0, "seconds": 0, "waiting": {"tracks": 1, "needs_gb": [5.1, 5.1], "free_gb": 3.2}},
+     "1 track needs 5.1 GB of free memory here, and 3.2 GB is free now: its instruments can also come from peers."),
+    ({"enabled": True, "tracks": 0, "seconds": 0, "waiting": {"tracks": 0, "needs_gb": [], "free_gb": 3.2}},
+     "Every track has its instruments."),
 ]
 NO_TRACKS = ({"enabled": True, "tracks": 0, "seconds": 0},
              "No tracks of your own yet. The switch also decides whether streamed tracks are tagged.")
 
 
 def test_the_line_says_what_the_instrument_pass_has_left_here():
-    driver = DRIVER % {"time": _function("_analysisTime(seconds)"),
+    driver = DRIVER % {"time": _function("_analysisTime(seconds)"), "needs": _function("_memoryNeeds(w)"),
                        "line": _function("_instrumentsLine(ins, owned)"),
                        "cases": json.dumps([[c, 93] for c, _ in CASES] + [[NO_TRACKS[0], 0]])}
     proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)

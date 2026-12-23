@@ -26,14 +26,16 @@ has run neither pass takes the tagger's own measured pace at its threads
 (CPU_TAGGER_PACE_POINTS). On MPS nothing was measured, nor on a CUDA node
 before its first sonic batch, so the row says it is measuring until a batch
 records a pace. A track longer than this machine can hold now
-(longest_track_seconds) is in no queue and in no estimate; the estimate
-counts such tracks apart. Nothing here loads a model or imports the ML
-stack: the screen asks on every library event, a lite Pi included.
+(longest_track_seconds) is in no queue and in no estimate: it waits for free
+memory, and is counted apart with what it needs (waiting). Nothing here loads
+a model or imports the ML stack: the screen asks on every library event, a
+lite Pi included.
 """
 
 import math
 import os
-from typing import Any, Dict, Optional
+import sys
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
@@ -68,6 +70,44 @@ CPU_TAGGER_PACE_POINTS = ((2, 18.9), (16, 2.89))
 
 # A file of unknown length counts as five minutes, as the passes' batches do.
 UNKNOWN_SECONDS = 300.0
+
+# The sonic pass's queue, driven from media_files (is_analysis_source) — the
+# OWNED set. tracks holds millions of trackless phantom rows; driving from
+# tracks would scan them all to find owned ones needing analysis. Material
+# under one grid window is never queued: no fingerprint, no address, no
+# analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file of a copy that is
+# away (album_variants.absent_since): nothing can read it until it is back,
+# nor a file whose decode was refused (provenance.analysable_file_sql).
+# Each row says which of the pass's two records it lacks, so one decode makes
+# exactly those — by provenance.pending_sql, the one rule the Library's
+# coverage rows read too. A file that returned after a prune is linked back
+# to its analysis (provenance.relink_returned_files) after the import's canon
+# and again before each pass reads this queue, so it is not pending here.
+# Kept here, not with the pass (embeddings.py), so the screens read it without
+# the ML stack.
+_SONIC_ROWS_SQL = f"""
+    SELECT mf.track_id, mf.id AS media_file_id,
+           mf.file_path, mf.bit_depth,
+           mf.sample_rate, mf.is_lossless,
+           mf.duration_seconds,
+           mf.cue_start_seconds, mf.cue_end_seconds, mf.file_modified_at,
+           mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
+           (e.id IS NULL OR af.id IS NULL) AS gap,
+           {provenance.pending_sql("embeddings", "e", "easrc")} AS embedding_pending,
+           {provenance.pending_sql("audio_features", "af", "fasrc")} AS features_pending
+    FROM media_files mf
+    JOIN album_variants av ON av.id = mf.album_variant_id
+    LEFT JOIN embeddings e ON e.track_id = mf.track_id
+    LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
+    LEFT JOIN audio_features af ON af.track_id = mf.track_id
+    LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
+    WHERE {provenance.analysable_file_sql()}
+"""
+
+SOURCE_FILES_SQL = f"SELECT * FROM ({_SONIC_ROWS_SQL}) q WHERE true"
+
+PENDING_SQL = (f"SELECT * FROM ({_SONIC_ROWS_SQL}) q"
+               " WHERE (q.embedding_pending OR q.features_pending)")
 
 # The instrument pass's queue, from the analysis-source files whose
 # instruments are pending by provenance.pending_sql — the one rule the
@@ -120,32 +160,35 @@ def _machine():
 # track's windows (FORWARD_MB, measured on x86 the same day, the release image
 # and the pinned models in fp32, 2 and 16 torch threads): CLAP's peak above
 # its loaded size was 407-467 MiB for 12 windows and 542-619 for 24, the most
-# a track has; the tagger's grows with the windows of its batch of 12 (one
+# a track has, so it is counted by the track's length, as the grid's windows
+# are (embeddings.balanced_k); the tagger's grows with the windows of its batch of 12 (one
 # every 30 s) and was 1 720-1 790 MiB for a full batch (an 8-minute track,
 # 1 865-1 933 with its resamples). On a CPU and in unified memory (MPS) that
 # is RAM; on CUDA it sits in the card's memory, and the host keeps a little.
 TRACK_MB_PER_MINUTE = {SONIC: 22.0, INSTRUMENTS: 30.0, FEATURES: 22.0}
 TRACK_FIXED_MB = 96.0
-FORWARD_MB = {SONIC: {"cpu": 620.0, "mps": 620.0, "cuda": 64.0},
-              INSTRUMENTS: {"cpu": 1800.0, "mps": 1800.0, "cuda": 64.0},
-              FEATURES: {"cpu": 0.0, "mps": 0.0, "cuda": 0.0}}
+# (a track of up to so many seconds, the forward's MiB), shortest first
+_CLAP_FORWARD = ((480.0, 470.0), (1200.0, 520.0), (math.inf, 620.0))
+FORWARD_MB = {SONIC: {"cpu": _CLAP_FORWARD, "mps": _CLAP_FORWARD, "cuda": ((math.inf, 64.0),)},
+              INSTRUMENTS: {"cpu": ((math.inf, 1800.0),), "mps": ((math.inf, 1800.0),),
+                            "cuda": ((math.inf, 64.0),)},
+              FEATURES: {device: ((math.inf, 0.0),) for device in ("cpu", "mps", "cuda")}}
 
-# The memory a model takes from what a track may hold, in GB, while it is not
-# resident: its weights and runtime in RAM on a CPU and in unified memory
-# (MPS) — the AST+PaSST pair's ~0.9 GiB a lite x86 node's peak rose by with
-# it, CLAP's 0.6 GB of fp32 weights with its runtime, BGE-M3's 2.1 GiB on a
-# Pi 5's CPU, the translator's ~3 GB (CTranslate2 int8, on the CPU on every
-# device) — and only the host side of the torch models on CUDA, where their
-# weights sit in the card's memory.
-MODEL_RAM_GB = {"clap": {"cpu": 1.0, "mps": 1.0, "cuda": 0.3},
-                "tagger": {"cpu": 1.0, "mps": 1.0, "cuda": 0.3},
-                "text": {"cpu": 2.1, "mps": 1.2, "cuda": 0.3},
-                "translate": {"cpu": 3.0, "mps": 3.0, "cuda": 3.0}}
+# The memory a pass's own model takes from what a track may hold, in GB, while
+# it is not resident: its weights and runtime in RAM on a CPU and in unified
+# memory (MPS), only the host side on CUDA, where the weights sit in the
+# card's memory. The AST+PaSST pair's is the ~0.9 GiB a lite x86 node's peak
+# rose by with it; CLAP's on a CPU its 0.6 GB of fp32 weights and the 0.2 GB
+# the process keeps after its first track (the libraries' code, librosa's
+# compiled loops; 2026-12-23).
+MODEL_RAM_GB = {"clap": {"cpu": 0.8, "mps": 1.0, "cuda": 0.3},
+                "tagger": {"cpu": 1.0, "mps": 1.0, "cuda": 0.3}}
 
-# Each pass's own model; and what may load beside any pass while a batch
-# runs: the text encoder, which a search or the text half loads lazily, and
-# the translator where the profile loads it lazily (standard: on the first
-# non-English Sound query; full pre-warms it; lite never loads it).
+# Of it, the weights that stay pages of their file on a CPU (CLAP's, AST's:
+# fp32, never copied). Linux counts such pages as available though they are
+# mapped: it can drop them, and a forward then reads them again.
+MAPPED_GB = {"clap": 0.6, "tagger": 0.35}
+
 PASS_MODEL = {SONIC: "clap", INSTRUMENTS: "tagger"}
 
 
@@ -163,33 +206,34 @@ def model_gb(model: str) -> float:
 
 
 def reserve_gb(kinds) -> float:
-    """What the models the passes `kinds` will still load, and those that may
-    load beside them, take from what a track may hold: every one of them not
-    resident now, at its MODEL_RAM_GB on this device. Nothing for the
-    re-read alone: it loads none, holds a track for seconds and asks before
-    each, so a model that loads meanwhile is counted at the next."""
-    from hardware_profile import resolve
-    models = {PASS_MODEL[k] for k in kinds if k in PASS_MODEL}
-    if not models:
-        return 0.0
-    models.add("text")
-    if resolve().translation_available:
-        models.add("translate")
-    return sum(model_gb(m) for m in models if not resident(m))
+    """What the passes `kinds` take for their own models from what a track may
+    hold: each one's while it is not resident, and once it is, on Linux, the
+    weights a forward reads that the system still counts as available
+    (MAPPED_GB). Nothing is set aside for a model that is not theirs: one
+    already loaded is gone from what is available, read again as each batch
+    is planned, and one that comes while a batch runs — a search's text
+    encoder, the translator — asks for its own room before it loads
+    (model_cache.ask_room). Until 2026-12-23 both were set aside always, 2.1
+    and 3 GB, and a computer of 8 GB analysed nothing."""
+    counted_free = sys.platform == "linux" and _machine()[0] == "cpu"
+    return sum(model_gb(m) if not resident(m) else MAPPED_GB[m] if counted_free else 0.0
+               for m in {PASS_MODEL[k] for k in kinds if k in PASS_MODEL})
 
 
-# Per hierarchy version: the group's use, its statistics, the statistic that
-# counts the page cache it may drop
-_CGROUP_USE = {2: ("memory.current", "memory.stat", "inactive_file"),
-               1: ("memory.usage_in_bytes", "memory.stat", "total_inactive_file")}
+# Per hierarchy version: the group's use, its statistics, the statistics that
+# count the page cache it may drop
+_CGROUP_USE = {2: ("memory.current", "memory.stat", ("inactive_file", "active_file")),
+               1: ("memory.usage_in_bytes", "memory.stat", ("total_inactive_file", "total_active_file"))}
 
 
 def _cgroup_room_bytes() -> Optional[int]:
     """What the process's control group still allows — the tightest memory
     limit on it or above it, less that group's use, the page cache it may
-    drop not counted as use — or None where no limit is set. Only the
-    inactive cache counts as droppable: the active cache can be dropped too,
-    so this errs on the side of less room."""
+    drop not counted as use — or None where no limit is set. The active cache
+    counts as droppable too, as in the system's own MemAvailable: the 2.1 GB
+    of a search's text encoder on a CPU are pages of its file, read by every
+    query, and in a container of 2 GB they left a pass no room at all, where
+    both went on together (measured 2026-12-23)."""
     from desktop.machine_tier import cgroup_memory_limit
     found = cgroup_memory_limit()
     if found is None:
@@ -202,7 +246,7 @@ def _cgroup_room_bytes() -> Optional[int]:
         return None
     try:
         stat = dict(line.split() for line in open(os.path.join(directory, stat_name)))
-        used -= int(stat.get(reclaimable, 0))
+        used -= sum(int(stat.get(name, 0)) for name in reclaimable)
     except (OSError, ValueError):
         pass
     return limit - used
@@ -230,14 +274,44 @@ def available_memory_gb() -> float:
     return available / 1e9
 
 
-def room_mb(kinds) -> float:
-    """What one track may hold on this machine now, in MiB, for the passes
-    `kinds`: what is available, less the usual headroom (as the batch budget
-    leaves 15 %), the models still to load (reserve_gb) and what a pass
-    holds whatever the length (TRACK_FIXED_MB, the forward)."""
+def grantable_memory_gb() -> float:
+    """What this machine can give before the system ends a process for the
+    want of it, in GB: what is available, and the free swap where no
+    container's limit stands under it."""
+    available = available_memory_gb()
+    if _cgroup_room_bytes() is not None:
+        return available
+    try:
+        import psutil
+        return available + psutil.swap_memory().free / 1e9
+    except ImportError:
+        return available
+
+
+# The share of what is available a track may take: the rest is left, as the
+# batch budget leaves it
+HEADROOM = 0.85
+
+
+def _overhead_mb(kinds, seconds: float) -> float:
+    """What a pass holds beside what grows with the track, for one of
+    `seconds`, in MiB."""
     device = _machine()[0]
-    return ((available_memory_gb() * 0.85 - reserve_gb(kinds)) * 1e3 / 1.048576
-            - TRACK_FIXED_MB - max(FORWARD_MB[k][device] for k in kinds))
+    return TRACK_FIXED_MB + max(next(mb for upto, mb in FORWARD_MB[k][device] if seconds <= upto)
+                                for k in kinds)
+
+
+def _left_mb(kinds) -> float:
+    """What is available now less the headroom and the passes' own models
+    (reserve_gb), in MiB."""
+    return (available_memory_gb() * HEADROOM - reserve_gb(kinds)) * 1e3 / 1.048576
+
+
+def room_mb(kinds, seconds: float) -> float:
+    """What a track of `seconds` may hold on this machine now, in MiB, for the
+    passes `kinds`: what is left (_left_mb) less what a pass holds beside it
+    (_overhead_mb)."""
+    return _left_mb(kinds) - _overhead_mb(kinds, seconds)
 
 
 def longest_track_seconds(kinds) -> float:
@@ -248,9 +322,26 @@ def longest_track_seconds(kinds) -> float:
     left out — by its known duration where the queue reads it, at each
     batch's planning where what is available moved since, and by the decode
     itself where a duration under-stated it (audio_analysis.TrackTooLong) —
-    never deleted; its analysis can come from the network."""
+    never deleted; it waits for the memory (needed_gb, waiting), and its
+    analysis can come from the network."""
     per_minute = max(TRACK_MB_PER_MINUTE[k] for k in kinds)
-    return max(0.0, room_mb(kinds) / per_minute * 60.0)
+    left, device = _left_mb(kinds), _machine()[0]
+    # by the forward's steps, the shortest tracks first: past a step the
+    # forward takes more, so the longest held may stand at the step itself
+    longest = 0.0
+    for upto in sorted({upto for k in kinds for upto, _ in FORWARD_MB[k][device]}):
+        held = min(upto, (left - _overhead_mb(kinds, upto)) / per_minute * 60.0)
+        longest = max(longest, held)
+        if held < upto:
+            break
+    return longest
+
+
+def needed_gb(kinds, seconds: float) -> float:
+    """The memory that has to be available for the passes `kinds` to take a
+    track of `seconds`, in GB: longest_track_seconds the other way round."""
+    held = _overhead_mb(kinds, seconds) + max(TRACK_MB_PER_MINUTE[k] for k in kinds) * seconds / 60.0
+    return (held * 1.048576 / 1e3 + reserve_gb(kinds)) / HEADROOM
 
 
 def stream_fits(data: bytes, lengths, kinds) -> tuple:
@@ -279,7 +370,7 @@ def stream_fits(data: bytes, lengths, kinds) -> tuple:
     minutes = seconds / 60.0
     analysis = max(TRACK_MB_PER_MINUTE[k] for k in kinds) * minutes
     need = len(data) / 2 ** 20 + max(decode, analysis)
-    room = room_mb(kinds)
+    room = room_mb(kinds, seconds)
     return need <= room, need, room
 
 
@@ -354,18 +445,68 @@ def beyond_reach_sql(alias: str = "mf") -> str:
     return f" AND {alias}.duration_seconds > :longest"
 
 
+_QUEUES = {SONIC: PENDING_SQL, INSTRUMENTS: INSTRUMENTS_PENDING_SQL}
+
+
+def _wait(kind: str, tracks: int, shortest, longest) -> Dict[str, Any]:
+    """`tracks` of a pass's queue that wait for free memory, the shortest and
+    the longest of them in seconds, as the screens and the run say it:
+    `needs_gb`, what the shortest and the longest need, rounded up, and
+    `free_gb`, what is available now, rounded down — so the two never read
+    alike while a track waits."""
+    needs: List[float] = [] if not tracks else [
+        math.ceil(needed_gb([kind], float(s)) * 10) / 10 for s in (shortest, longest)]
+    return {"tracks": int(tracks), "needs_gb": needs,
+            "free_gb": math.floor(available_memory_gb() * 10) / 10}
+
+
+def waiting(db: Session, kind: str, reanalyze: bool) -> Dict[str, Any]:
+    """The tracks of a pass's queue this machine cannot hold now, and what
+    they need (_wait)."""
+    row = db.execute(sa_text(f"""
+        SELECT count(*), min(q.duration_seconds), max(q.duration_seconds)
+          FROM ({_QUEUES[kind]}) q WHERE true{beyond_reach_sql("q")}"""),
+        {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
+         "longest": longest_track_seconds([kind])}).one()
+    return _wait(kind, *row)
+
+
+def waiting_said(wait: Dict[str, Any]) -> str:
+    """waiting()'s answer in a run's outcome; nothing where no track waits.
+    The Library screen says the same in its own words (_memoryWaitLine)."""
+    n = wait["tracks"]
+    if not n:
+        return ""
+    low, high = wait["needs_gb"]
+    needs = f"{low} GB" if low == high else f"{low} to {high} GB"
+    return (f"{n} track{'' if n == 1 else 's'} wait{'s' if n == 1 else ''} for free memory: "
+            f"{'it needs' if n == 1 else 'they need'} {needs}, {wait['free_gb']} GB is free now")
+
+
+def sonic_work_now(db: Session, reanalyze: bool) -> bool:
+    """Whether the sonic pass has a track to take on this machine now: its
+    queue less the tracks that wait for memory. EXISTS, not a count: it stops
+    at the first hit."""
+    return bool(db.execute(sa_text(
+        f"SELECT EXISTS (SELECT 1 FROM ({PENDING_SQL}) q WHERE true{within_reach_sql('q')})"),
+        {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
+         "longest": longest_track_seconds([SONIC])}).scalar())
+
+
 def instruments_pending(db: Session, reanalyze: bool, longest: float) -> tuple:
     """(tracks, seconds of audio) in the instrument pass's queue that this
-    machine can hold (`longest`), and the tracks past it."""
+    machine can hold (`longest`), and the tracks past it (_wait)."""
     params = {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
               "unknown": UNKNOWN_SECONDS, "longest": longest}
     within = "(q.duration_seconds IS NULL OR q.duration_seconds <= :longest)"
     row = db.execute(sa_text(f"""
         SELECT count(*) FILTER (WHERE {within}),
                COALESCE(sum(COALESCE(q.duration_seconds, :unknown)) FILTER (WHERE {within}), 0),
-               count(*) FILTER (WHERE NOT {within})
+               count(*) FILTER (WHERE NOT {within}),
+               min(q.duration_seconds) FILTER (WHERE NOT {within}),
+               max(q.duration_seconds) FILTER (WHERE NOT {within})
           FROM ({INSTRUMENTS_PENDING_SQL}) q"""), params).one()
-    return int(row[0]), float(row[1]), int(row[2])
+    return int(row[0]), float(row[1]), _wait(INSTRUMENTS, *row[2:])
 
 
 def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
@@ -376,7 +517,7 @@ def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
     sonic pace × the device class's ratio), 'reference' (the tagger's
     measured CPU pace at this machine's threads) or 'measuring' (no pace to
     start from — MPS, or a CUDA node before its first sonic batch: the first
-    batch says); `too_long`, the pending tracks this machine cannot hold now,
+    batch says); `waiting`, the pending tracks this machine cannot hold now (_wait),
     left out of the rest."""
     tracks, audio, beyond = instruments_pending(
         db, reanalyze, longest_track_seconds([INSTRUMENTS]))
@@ -394,4 +535,4 @@ def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
         per_minute, basis = None, "measuring"
     return {"tracks": tracks, "audio_seconds": audio, "pace": per_minute, "basis": basis,
             "seconds": audio / 60.0 * per_minute if per_minute is not None else None,
-            "too_long": beyond}
+            "waiting": beyond}

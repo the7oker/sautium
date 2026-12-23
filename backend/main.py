@@ -3429,10 +3429,20 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
                       if part.get("stopped") or part.get("error")]
         if unfinished:
             parts.append("not finished: " + ", ".join(unfinished))
+        # Tracks this machine could not hold are no failure of the run, but a
+        # run that only met those did nothing: no success either
+        import analysis_pace
+        waiting = result.get("waiting", {})
+        parts += [f"{name}: {analysis_pace.waiting_said(wait)}" for name, wait in waiting.items()]
+        passes = [part for part in (sonic_s, instr_s or {}) if part]
+        nothing_done = (any(part.get("too_long") for part in passes)
+                        and not any(part.get("success") for part in passes))
+        if nothing_done and not waiting:
+            parts.append("tracks waited for free memory, and it is free now: start the analysis again")
         if result.get("note"):
             parts.append(result["note"])
         state["progress"] = " | ".join(parts)
-        state["result"] = {"success": not unfinished, "statistics": result}
+        state["result"] = {"success": not (unfinished or nothing_done), "statistics": result}
         # The passes wake the notary after every batch they commit, so a
         # cancelled or failed run has sealed what it saved.
 

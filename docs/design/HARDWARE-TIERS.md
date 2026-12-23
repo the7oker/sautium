@@ -405,22 +405,57 @@ decode and the tagger's two resamples, 18.3 MiB more. Beside what grows
 with the length, a model's forward over one track's windows holds a
 constant (measured on x86 the same day, fp32, 2 and 16 torch threads):
 CLAP's peak above its loaded size 407-467 MiB for 12 windows and 542-619
-for 24, the most a track has (620 counted); the tagger's 1 720-1 790 MiB
-for a full batch of its 12 windows (1 800 counted) — on CUDA both sit in
-the card's memory. So a pass takes a track only up to the longest this
-machine can hold now (`analysis_pace.longest_track_seconds`): what is
-available (within a container's limit, its droppable page cache counted
-free) less 15 %, less every model not resident in the process that the
-pass loads or that may load beside it while a batch runs — CLAP or the
-tagger (1 GB each in RAM, 0.3 on CUDA), the text encoder (2.1 GB on a CPU),
-and on standard the translator (3 GB), which full pre-warms and lite never
-loads; residency is read off the process-wide model caches — less 64 MiB
-and the forward, at 22 MiB a minute for the sonic pass and 30 for the
+for 24, the most a track has (470, 520 or 620 counted, by the track's
+length); the tagger's 1 720-1 790 MiB for a full batch of its 12 windows
+(1 800 counted) — on CUDA both sit in the card's memory. So a pass takes a
+track only up to the longest this machine can hold now
+(`analysis_pace.longest_track_seconds`): what is available (within a
+container's limit, its page cache counted free, as the system's own
+`MemAvailable` counts it) less 15 %, less the pass's own model, less
+96 MiB and the forward, at 22 MiB a minute for the sonic pass and 30 for the
 instruments. The bound is read when the queue is read and again as each
-batch is planned, and the decode itself stops past it (a duration a tag
-under-states): a longer track is left out — never deleted, counted in the
-run's statistics and its log, its analysis left to the network. A stream
-is decoded whole at its native rate and channels before its resample
+batch is planned — a batch that finds no room beside the one at work is
+planned again once that one is done —, and the decode itself stops past it
+(a duration a tag under-states).
+
+**A pass sets aside its own model and nothing else** (since 2026-12-24,
+BACKGROUND-1). CLAP is 0.8 GB on a CPU while it is not loaded (0.6 GB of
+weights, 0.2 the process keeps after its first track), the tagger 1 GB, both
+0.3 on CUDA; loaded, on Linux, 0.6 and 0.35 of them stay counted, for on a CPU
+in fp32 the weights are pages of their file and the system calls them free. A
+model that is loaded beside it is already gone from what is available. One
+that is not — a search's text encoder, the translator — asks for its own room
+before it loads: on Windows the commit below, on Linux
+`model_cache.ask_room`, which refuses a load the system would end the process
+for, and the search says that the model could not be loaded. Until then the
+pass set 2.1 GB aside for the text encoder at all times, and 3 GB for the
+translator on standard: a computer of 8 GB with 2-4.5 GB free analysed not
+one song and called the run a success.
+
+Measured 2026-12-24 with the real CLAP on made songs, 4 CPUs, the process's
+peak over its start (what it holds itself, file pages aside); all songs were
+analysed, and beside each pass a search by sound and by text loaded its
+encoder anew and ran 9-18 times (73 in all: 1.4 s at the median, 11.5 the
+first of a process):
+
+| Memory allowed | Songs | Pass alone | Beside searches |
+|---|---|---|---|
+| 6 GB | 4 of 4 min | 1.04 GiB | 1.24 GiB |
+| 6 GB | 3 of 12 min | 1.23 | 1.34 |
+| 6 GB | 2 of 40 min | 1.70 | 1.63 |
+| 4 GB | 4 of 4 min | 1.07 | 1.36 |
+| 4 GB | 3 of 12 min | 1.18 | 1.57 |
+| 4 GB | 2 of 40 min | 1.96 | 1.81 |
+
+A track longer than that waits — never deleted, taken by the first run that
+finds the memory; its analysis can come from the network meanwhile. The page
+says so (Library › Enrichment, `analysis_pace.waiting`): how many tracks
+wait, what they need (`needed_gb`) and what is free now; so do the run's
+outcome and its log, and a run that left tracks for the memory and analysed
+none is no success. Nothing tells a program that memory came free, and the
+node does not ask over and over: the next run is the owner's tap.
+
+A stream is decoded whole at its native rate and channels before its resample
 (`librosa.load`), so its own header bounds it (`analysis_pace.stream_fits`):
 41 MiB a minute for 44.1 kHz/16-bit stereo and 77 for 96/24 in the model,
 where a decode held 33-34 and 66.
@@ -434,17 +469,13 @@ goes as on a full device — the texts or the windows one at a time, then the
 pass's end at that track —, a load refused ends the pass. The asking is given
 back at once and reserves nothing.
 
-Worked from that formula, not measured on a Pi:
-an 8 GB Pi 5 with ~3 GB available and CLAP and the text encoder resident
-holds a track of about 1 h 19 min in its sonic pass, and 19 min in its
-instrument pass with the tagger resident too; with the text encoder not
-yet loaded it holds none — a lite node needs ~4.8 GB available, nothing
-resident, for a 10-minute track's sonic pass and ~6.4 GB for its
-instruments. A 16 GB one with ~10 GB available holds about 3 h 23 min and
-1 h 50 min with nothing resident (5 h 37 min and 3 h 28 min with its
-models resident). A 32 GB desktop with ~20 GB available, standard on a
-CPU, nothing resident: about 7 h 21 min and 4 h 44 min; on CUDA, 9 h 35
-min and 7 h 2 min.
+Worked from that formula on a CPU, not measured on a Pi: a 10-minute track
+needs 2.0 GB available for its sonic pass and 3.9 GB for its instruments with
+nothing loaded, 1.7 and 3.1 with the pass's model loaded. With 3 GB available
+and nothing loaded a machine holds a track of 43 min in its sonic pass and
+none in its instrument pass (6 min with the tagger loaded); with 10 GB, about
+5 h and 2 h 55 min; with 20 GB, 11 h and 7 h 25 min. On CUDA a 10-minute
+track needs 0.8 and 0.9 GB of the computer's own memory.
 
 ## 6. Prioritized backlog
 

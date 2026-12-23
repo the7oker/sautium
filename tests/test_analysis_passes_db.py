@@ -2275,7 +2275,7 @@ def test_a_track_longer_than_this_machine_holds_is_left_out_and_counted(cur, pri
     assert [c for c in models.calls if c[1] == "long.flac"] == []
     with database.get_db_context() as db:
         e = analysis_pace.estimate(db, reanalyze=False)
-    assert (e["tracks"], e["too_long"]) == (0, 1)
+    assert (e["tracks"], e["waiting"]["tracks"]) == (0, 1)
 
 
 def _room(available, reserve, forward):
@@ -2283,17 +2283,19 @@ def _room(available, reserve, forward):
 
 
 @pytest.mark.parametrize("name,available,resident,kind,minutes", [
-    ("lite", 8.0, {"clap", "text"}, "sonic", _room(8.0, 0.0, 620) / 22.0),
-    # the tagger and the text encoder still to load
-    ("lite", 6.0, {"clap"}, "instruments", _room(6.0, 1.0 + 2.1, 1800) / 30.0),
-    # standard lazy-loads the translator too
-    ("standard", 10.0, set(), "sonic", _room(10.0, 1.0 + 2.1 + 3.0, 620) / 22.0),
+    # CLAP's weights, mapped, are among what Linux says is available
+    ("lite", 8.0, {"clap", "text"}, "sonic", _room(8.0, 0.6, 620) / 22.0),
+    # the tagger still to load; the text encoder, not the pass's, is no matter
+    ("lite", 6.0, {"clap"}, "instruments", _room(6.0, 1.0, 1800) / 30.0),
+    # nor the translator, which standard loads lazily
+    ("standard", 10.0, set(), "sonic", _room(10.0, 0.8, 620) / 22.0),
     ("lite", 1.0, {"clap", "tagger", "text"}, "instruments", 0.0),     # no room: no track
     # the re-read loads no model and reserves for none
     ("standard", 1.0, set(), "features", _room(1.0, 0.0, 0) / 22.0),
 ])
 def test_the_longest_track_follows_what_is_available(monkeypatch, name, available, resident,
                                                      kind, minutes):
+    monkeypatch.setattr(analysis_pace.sys, "platform", "linux")
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(name))
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: available)
     monkeypatch.setattr(analysis_pace, "resident", lambda model: model in resident)
@@ -2306,7 +2308,7 @@ def test_a_containers_limit_bounds_what_is_available(monkeypatch, tmp_path):
     from desktop import machine_tier
     (tmp_path / "memory.max").write_text("4294967296\n")
     (tmp_path / "memory.current").write_text("3221225472\n")
-    (tmp_path / "memory.stat").write_text("anon 1\ninactive_file 1073741824\n")
+    (tmp_path / "memory.stat").write_text("anon 1\ninactive_file 673741824\nactive_file 400000000\n")
     (tmp_path / "membership").write_text("0::/\n")
     monkeypatch.setattr(machine_tier, "CGROUP_ROOT", str(tmp_path))
     monkeypatch.setattr(machine_tier, "CGROUP_MEMBERSHIP", str(tmp_path / "membership"))
@@ -2349,11 +2351,11 @@ def _flac(seconds, rate, subtype, channels=2) -> bytes:
 def test_a_stream_longer_than_this_machine_holds_is_not_analysed(cur, models, stream, monkeypatch,
                                                                  data, length, decoded):
     """Round 3's R3.L8: at 1.2 GB the bound was 0 and the test passed
-    whatever the bound said. At 2 GB, every model resident, the sonic pass
-    has room for 937 MiB; a stream whose header cannot be read counts as
+    whatever the bound said. At 2 GB, nothing taken for a model, the sonic
+    pass has room for 905 MiB; a stream whose header cannot be read counts as
     stereo at 48 kHz, 43.9 MiB a minute: 20 minutes fit, 25 do not."""
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 2.0)
-    monkeypatch.setattr(analysis_pace, "resident", lambda model: True)
+    monkeypatch.setattr(analysis_pace, "reserve_gb", lambda kinds: 0.0)
     track = _track(cur)
     stream.switch["on"] = False
     stream.run(track, lengths=(float(length),), data=data or _flac(10, 44100, "PCM_16"))
@@ -2439,45 +2441,154 @@ def test_a_resident_model_is_not_reserved(monkeypatch):
     import sys
     import clap_model
     import instrument_tagger
-    import model_cache
-    text_embedder = pytest.importorskip("text_embedder")
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("standard"))
     monkeypatch.setattr(analysis_pace, "_machine", lambda: ("cpu", 4, 2))
     sonic, instruments = [analysis_pace.SONIC], [analysis_pace.INSTRUMENTS]
-    assert analysis_pace.reserve_gb(sonic) == pytest.approx(1.0 + 2.1 + 3.0)
+    monkeypatch.setattr(analysis_pace.sys, "platform", "win32")
+    assert analysis_pace.reserve_gb(sonic) == pytest.approx(0.8)
+    assert analysis_pace.reserve_gb(sonic + instruments) == pytest.approx(0.8 + 1.0)
     monkeypatch.setitem(clap_model._cache, ("clap", "cpu"), (None, None))
-    monkeypatch.setitem(text_embedder._cache, ("bge", "cpu"), None)
-    assert analysis_pace.reserve_gb(sonic) == pytest.approx(3.0)
-    monkeypatch.setitem(model_cache._cache, "translate", None)
     assert analysis_pace.reserve_gb(sonic) == 0.0
+    # Linux counts the pages of a mapped file as available: the weights are not
+    monkeypatch.setattr(analysis_pace.sys, "platform", "linux")
+    assert analysis_pace.reserve_gb(sonic) == pytest.approx(0.6)
+    monkeypatch.setattr(analysis_pace, "_machine", lambda: ("cuda", 4, 2))
+    assert analysis_pace.reserve_gb(sonic) == 0.0               # the card holds them
+    monkeypatch.setattr(analysis_pace, "_machine", lambda: ("cpu", 4, 2))
+    monkeypatch.setattr(analysis_pace.sys, "platform", "win32")
     assert analysis_pace.reserve_gb(instruments) == pytest.approx(1.0)
     monkeypatch.setitem(instrument_tagger._cache, "cpu", None)
     assert analysis_pace.reserve_gb(instruments) == 0.0
     monkeypatch.delitem(sys.modules, "instrument_tagger")      # never imported: nothing held
     assert not analysis_pace.resident("tagger")
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite"))
-    monkeypatch.delitem(model_cache._cache, "translate")
-    assert analysis_pace.reserve_gb(sonic) == 0.0               # lite never loads the translator
 
 
 @pytest.mark.parametrize("clap_resident", [True, False])
 def test_with_clap_resident_a_small_machine_analyses_a_four_minute_track(
         cur, prints, models, monkeypatch, clap_resident):
-    """The reviewer's P8: at 1.2 GB available with CLAP (and the text
-    encoder) resident, a 4-minute track was left out — CLAP reserved again
-    by the pass's new instance. Resident, it is not reserved: room for 13
-    minutes; still to load, no room at all."""
+    """The reviewer's P8: CLAP, resident, was reserved again by the pass's new
+    instance and a 4-minute track left out. At 1.6 GB available: room for 7
+    minutes with it resident, for none with it still to load."""
     import clap_model
-    text_embedder = pytest.importorskip("text_embedder")
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite"))
-    monkeypatch.setitem(text_embedder._cache, ("bge", "cpu"), None)
     if clap_resident:
         monkeypatch.setitem(clap_model._cache, ("clap", "cpu"), (None, None))
-    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 1.2)
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 1.6)
     _file(cur, _track(cur, "a"), "/music/a.flac", duration=240)
     prints["/music/a.flac"] = FP
     stats = models.sonic()
     assert (stats["success"], stats["too_long"]) == ((1, 0) if clap_resident else (0, 1))
+
+
+def _ten_songs(cur, prints, run, monkeypatch, free):
+    """A node of lite's profile with `free` GB available, no model loaded and
+    ten songs of 4 minutes; main, its run not started."""
+    monkeypatch.chdir(BACKEND)
+    import main
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite"))
+    monkeypatch.setattr(analysis_pace, "resident", lambda model: False)
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: free)
+    monkeypatch.setattr(main, "_notify_library_subs_safe", lambda: None)
+    monkeypatch.setattr(main, "_enrich_state", {**main._enrich_state, "running": True})
+    run.switch["on"] = False
+    for i in range(10):
+        prints[f"/music/s{i}.flac"] = encode(noise(950, 100 + i))
+        _file(cur, _track(cur, f"song {i}"), f"/music/s{i}.flac", duration=240)
+    return main
+
+
+@pytest.mark.parametrize("free", [2.0, 2.5, 3.5, 4.5])
+def test_a_computer_of_8_gb_analyses_its_ordinary_songs(cur, prints, models, run, monkeypatch, free):
+    """H1 of PRECHECK-1: the pass set aside the text encoder's 2.1 GB beside
+    its own model, and up to 4.5 GB free the bound was nothing — "Analyse
+    library" analysed nothing and called it a success."""
+    main = _ten_songs(cur, prints, run, monkeypatch, free)
+    assert settings_router._analysis_pending() is True
+    assert settings_router._memory_wait() is None
+    main._enrich_worker(None, True)
+    result = main._enrich_state["result"]
+    assert result["success"] is True
+    assert result["statistics"]["gpu"]["sonic"]["success"] == 10
+    assert result["statistics"]["waiting"] == {}
+    assert settings_router._analysis_pending() is False
+
+
+def test_a_run_that_only_met_songs_past_its_memory_says_so_and_is_no_success(
+        cur, prints, models, run, monkeypatch):
+    main = _ten_songs(cur, prints, run, monkeypatch, 1.23)
+    _file(cur, _track(cur, "a mix"), "/music/mix.flac", duration=4800)
+    prints["/music/mix.flac"] = OTHER
+    # the screen by the button, before any tap: what they need, what is free
+    wait = settings_router._memory_wait()
+    assert wait == {"tracks": 11, "needs_gb": [1.8, 4.0], "free_gb": 1.2}
+    assert settings_router._analysis_pending() is False     # no tap would do anything
+    main._enrich_worker(None, True)
+    state = main._enrich_state
+    assert state["result"]["success"] is False
+    assert state["result"]["statistics"]["waiting"] == {"sonic": wait}
+    assert ("sonic: 11 tracks wait for free memory: they need 1.8 to 4.0 GB, 1.2 GB is free now"
+            in state["progress"])
+    assert models.calls == []
+    # what it needs is what it takes
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 2.0)
+    assert settings_router._memory_wait()["tracks"] == 1
+    assert settings_router._analysis_pending() is True
+    main._enrich_worker(None, True)
+    result = main._enrich_state["result"]
+    # the songs were analysed, the mix waits: a success, and it says so
+    assert result["success"] is True and result["statistics"]["gpu"]["sonic"]["success"] == 10
+    assert ("sonic: 1 track waits for free memory: it needs 4.0 GB, 2.0 GB is free now"
+            in main._enrich_state["progress"])
+
+
+def test_memory_that_came_free_during_a_run_that_did_nothing_is_no_success_either(
+        cur, prints, models, run, monkeypatch):
+    main = _ten_songs(cur, prints, run, monkeypatch, 1.2)
+    real = settings_router.instruments_on
+
+    def after_the_sonic_pass():
+        monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 8.0)
+        return real()
+    monkeypatch.setattr(settings_router, "instruments_on", after_the_sonic_pass)
+    main._enrich_worker(None, True)
+    state = main._enrich_state
+    assert state["result"]["success"] is False and state["result"]["statistics"]["waiting"] == {}
+    assert "it is free now: start the analysis again" in state["progress"]
+
+
+@pytest.mark.parametrize("kinds", [["sonic"], ["instruments"], ["sonic", "instruments"]])
+@pytest.mark.parametrize("seconds", [240.0, 480.0, 500.0, 1200.0, 4800.0])      # over CLAP's steps too
+def test_what_a_track_needs_is_what_admits_it(monkeypatch, kinds, seconds):
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite"))
+    monkeypatch.setattr(analysis_pace, "resident", lambda model: False)
+    needs = analysis_pace.needed_gb(kinds, seconds)
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: needs)
+    assert analysis_pace.longest_track_seconds(kinds) == pytest.approx(seconds)
+
+
+def test_a_track_with_no_room_beside_the_batch_at_work_is_taken_after_it(cur, prints, models, one_a_batch,
+                                                                         monkeypatch):
+    """The batch decoded ahead is planned while another's audio and forward
+    are in memory: what that leaves is no bound on a track of its own. It was
+    counted out of the run (one song in six of 4 minutes, measured in 2 GB)."""
+    _three(cur, prints)
+    monkeypatch.setattr(analysis_pace, "resident", lambda model: True)
+    real = embeddings.AudioEmbeddingGenerator._plan_track
+    at_work = []
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 0.8 if at_work else 8.0)
+    forward = embeddings.AudioEmbeddingGenerator._sonic_track
+
+    def plan(self, *args):
+        at_work.append(1)           # planned, its audio on its way in
+        return real(self, *args)
+
+    def track(self, *args):
+        made = forward(self, *args)
+        at_work.clear()             # done, its audio gone
+        return made
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_plan_track", plan)
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_sonic_track", track)
+    stats = models.sonic()
+    assert (stats["processed"], stats["success"], stats["too_long"]) == (3, 3, 0)
 
 
 @pytest.mark.parametrize("which,available", [("sonic", 3.0), ("instruments", 3.0)])

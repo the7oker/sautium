@@ -18987,6 +18987,20 @@
       ? '1 track has an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.'
       : `${fmtNum(n)} tracks have an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.`;
   }
+  /* What tracks that wait for free memory need, the shortest and the longest
+     of them (analysis_pace.waiting: rounded up, what is free rounded down). */
+  function _memoryNeeds(w) {
+    const [low, high] = w.needs_gb;
+    return low === high ? `${low} GB` : `${low} to ${high} GB`;
+  }
+  /* The line under the Features row for the tracks this machine cannot hold
+     now (GET /api/settings/library → memory_wait): Analyse library leaves
+     them, so it is said here, by the button. */
+  function _memoryWaitLine(w) {
+    if (!w) return '';
+    const one = w.tracks === 1;
+    return `${fmtNum(w.tracks)} ${one ? 'track waits' : 'tracks wait'} for free memory: ${one ? 'its' : 'their'} analysis needs ${_memoryNeeds(w)}, and ${w.free_gb} GB is free now. Free some, then tap Analyse library.`;
+  }
   /* The re-read of old tracks (backend/reread.py; GET /api/settings/library →
      reread): shown while the node analyses and a track is left whose key and
      tempo an earlier version of it read, or while it runs. */
@@ -19032,8 +19046,9 @@
     if (!owned) return 'No tracks of your own yet. The switch also decides whether streamed tracks are tagged.';
     const count = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;
     const tracks = count(ins.tracks, 'track', 'tracks');
-    // tracks longer than this machine can hold now are in no queue
-    const beyond = !ins.too_long ? '' : `${count(ins.too_long, 'longer track is', 'longer tracks are')} past what this machine can hold now: their instruments can come from peers.`;
+    // tracks this machine cannot hold now are in no queue
+    const w = ins.waiting;
+    const beyond = !w || !w.tracks ? '' : `${count(w.tracks, 'track needs', 'tracks need')} ${_memoryNeeds(w)} of free memory here, and ${w.free_gb} GB is free now: ${w.tracks === 1 ? 'its' : 'their'} instruments can also come from peers.`;
     const withBeyond = text => beyond ? `${text} ${beyond}` : text;
     if (!ins.tracks) return beyond || 'Every track has its instruments.';
     if (ins.enabled) {
@@ -24740,6 +24755,7 @@
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
         ${_enrichRow('features',   'Features',   lib.features_done,   lib.analysable_tracks)}
         <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again, localAnalysis))}</div></div>
+        <div class="form-row stacked" data-memory-row ${lib.memory_wait ? '' : 'hidden'}><div class="row-stack-sub" data-memory-line>${escapeProfileHtml(_memoryWaitLine(lib.memory_wait))}</div></div>
         <div class="form-row" data-reread ${_rereadShown(lib.reread, localAnalysis) ? '' : 'hidden'}>
           <span class="form-label">Read key and tempo again</span>
           <button class="toggle ${lib.reread && lib.reread.on ? 'on' : ''}" data-action="toggle-reread" aria-pressed="${lib.reread && lib.reread.on ? 'true' : 'false'}"><span class="knob"></span></button>
@@ -25103,6 +25119,13 @@
         const againLine = againRow.querySelector('[data-again-line]');
         if (againLine.textContent !== line) againLine.textContent = line;
         againRow.hidden = !line;
+      }
+      const memoryRow = root.querySelector('[data-memory-row]');
+      if (memoryRow) {
+        const line = _memoryWaitLine(lib.memory_wait);
+        const memoryLine = memoryRow.querySelector('[data-memory-line]');
+        if (memoryLine.textContent !== line) memoryLine.textContent = line;
+        memoryRow.hidden = !line;
       }
       _refreshReread(root, lib.reread, !!(lib.local_analysis || lib.models_coming), rereadTapsAtAsk);
       _refreshEnrichRow(root, 'instruments', lib.instruments_done, lib.analysable_tracks);

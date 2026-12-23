@@ -238,6 +238,8 @@ def test_the_translator_takes_one_thread_on_one_core():
         sys.modules["ctranslate2"] = fake
         import translation
         translation.ensure_ct2_model = lambda: "/nonexistent"
+        import model_cache
+        model_cache.ask_room = lambda model: None       # whatever this machine has
         translation.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda *a, **kw: None)
         try:
             translation.QueryTranslator().load_model()

@@ -1383,8 +1383,10 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
 @pytest.fixture
 def models_kept(monkeypatch):
     """model_cache's registries of the test's own, the models kept: nothing
-    is given back meanwhile."""
+    is given back meanwhile. What this machine has left is no matter to a
+    stand-in's load."""
     import model_cache
+    monkeypatch.setattr(model_cache, "ask_room", lambda model: None)
     for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}),
                         ("_owed", set()), ("_holds", {m: [] for m in model_cache.MODELS}),
                         ("_kept", True), ("_listeners", [])):
