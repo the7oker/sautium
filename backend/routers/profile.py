@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -229,24 +230,27 @@ async def upload_avatar(request: Request) -> Dict[str, Any]:
     # Reuse the canonical cover-ingest pipeline so the avatar gets
     # the same BLAKE2 dedup + WebP encoding + max-1024 resize all
     # album / artist covers go through.
-    with get_db_context() as db:
-        cover_id = ingest_cover(
-            db=db,
-            data=data,
-            # `external` is the catch-all for non-embedded sources in
-            # the covers table CHECK constraint (matches album-cover
-            # files on disk and Last.fm artist photos).
-            source_type="external",
-            source_path="user_profile:avatar",
-        )
-        if cover_id is None:
-            db.rollback()
-            raise HTTPException(status_code=500, detail="failed to encode image")
-        db.execute(
-            text("UPDATE user_profile SET avatar_cover_id = :id WHERE id = 1"),
-            {"id": str(cover_id)},
-        )
-        db.commit()
+    def keep():
+        with get_db_context() as db:
+            cover_id = ingest_cover(
+                db=db,
+                data=data,
+                # `external` is the catch-all for non-embedded sources in
+                # the covers table CHECK constraint (matches album-cover
+                # files on disk and Wikimedia's artist photos).
+                source_type="external",
+                source_path="user_profile:avatar",
+            )
+            if cover_id is not None:
+                db.execute(
+                    text("UPDATE user_profile SET avatar_cover_id = :id WHERE id = 1"),
+                    {"id": str(cover_id)},
+                )
+        return cover_id
+    # A phone's photo takes a small board seconds to encode
+    cover_id = await run_in_threadpool(keep)
+    if cover_id is None:
+        raise HTTPException(status_code=500, detail="failed to encode image")
     return {"avatar_cover_id": str(cover_id)}
 
 

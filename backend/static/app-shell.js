@@ -315,11 +315,11 @@
 
   /* ---------- Cover URL builder ----------
      Two cover sources, picked in priority order:
-       1) cover_id (UUID, already resolved)  → /api/covers/<uuid>
-       2) media_file_id (int, lazy resolution) → /api/covers/by-media/<int>
-     The lazy endpoint extracts from disk / Last.fm on first request and
-     caches the result in covers.id. Returns "" when neither is available
-     so callers fall back to a gradient placeholder. */
+       1) cover_id (UUID, a picture the node has)  → /api/covers/<uuid>
+       2) media_file_id (int, what the file wears) → /api/covers/by-media/<int>
+     The second looks on the file's disk at its first request, and asks the
+     Cover Art Archive where the disk has none. Returns "" when neither is
+     available so callers fall back to a gradient placeholder. */
 
   // A cover from outside the node — a phantom album's Cover Art Archive
   // front, a streamed track's provider art — is the node's to fetch and
@@ -342,13 +342,19 @@
   }
   window.artSrc = artSrc;   // player.js: the Media Session's artwork
 
+  // The cover id of a file whose disk has none (covers.SENTINEL_COVER_ID): no
+  // picture, and its album may have one at the Cover Art Archive.
+  const NO_COVER = '00000000-0000-0000-0000-000000000000';
+
   function coverUrl(item) {
     if (!item) return '';
     // External cover (Cover Art Archive) for phantom albums with no local file.
     if (item.cover_url) return artSrc(item.cover_url);
-    if (item.cover_id) return '/api/covers/' + encodeURIComponent(item.cover_id);
+    if (item.cover_id && item.cover_id !== NO_COVER) return '/api/covers/' + encodeURIComponent(item.cover_id);
+    // `v`: up to 0.3.19 a browser kept the answer for a year, whatever the
+    // file wore since; under this address it has none of those.
     if (item.media_file_id != null) {
-      return '/api/covers/by-media/' + encodeURIComponent(item.media_file_id);
+      return '/api/covers/by-media/' + encodeURIComponent(item.media_file_id) + '?v=2';
     }
     return '';
   }
@@ -379,10 +385,11 @@
   /* An artist's photo: the node's route (covers/photo) answers with the one
      he wears (artist_photo.py: the owner's own, one of his folders', one from
      Wikimedia Commons) or a 404 for none. One the node has still to read or
-     fetch is a 404 at once too, and comes by itself: the node brings what the
-     pages show and says each photo that came, or went, among the Library's
-     words (`photos`: the artist and the picture's name, null where he wears
-     none now, "sleeve" where what stands in for it came; PHOTO-FILL-1). `page`: the person opened this artist. */
+     fetch is a 404 at once too: the page asks for him (wantPhoto), and the
+     node says each photo that came, or went, among the Library's words
+     (`photos`: the artist and the picture's name, null where he wears none
+     now, "sleeve" where what stands in for it came; PHOTO-FILL-1). `page`: the
+     person opened this artist. */
   // artist id -> the picture the node last said is his, 'none' for none. It
   // goes into the address: another picture is another address, so the page's
   // own copy of the one before is not shown for it.
@@ -406,10 +413,44 @@
     else img.hidden = true;
     img.dataset.away = '';
   }
-  // An image's error does not bubble: heard on its way down.
+  // An image's error does not bubble: heard on its way down. Of an <img> that
+  // is away already it is the cover's.
   document.addEventListener('error', e => {
-    if (e.target.dataset && e.target.dataset.photo) photoAway(e.target);
+    const img = e.target;
+    if (!img.dataset || !img.dataset.photo) return;
+    if (!img.hasAttribute('data-away')) wantPhoto(img.dataset.photo, img.hasAttribute('data-page'));
+    photoAway(img);
   }, true);
+
+  // The artists shown with no photo, asked for by a signed request: an <img>
+  // cannot sign, and the node asks Wikimedia Commons for nobody else. One
+  // request at a time — what gathers meanwhile goes with the next.
+  const _photoWants = new Map();        // artist id -> his own page shows him
+  let _photoAsking = false;
+  function wantPhoto(artistId, page) {
+    _photoWants.set(artistId, page || _photoWants.get(artistId) || false);
+    if (!_photoAsking) askForPhotos();
+  }
+  async function askForPhotos() {
+    _photoAsking = true;
+    try {
+      while (_photoWants.size) {
+        const shown = [..._photoWants].slice(0, 200).map(([artist, page]) => ({ artist, page }));
+        shown.forEach(s => _photoWants.delete(s.artist));
+        const r = await fetch('/api/artists/photos', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shown }),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+      }
+    } catch (e) {
+      // what is missing is asked for again as the stream reconnects
+      console.warn('[photos] not asked for:', e);
+      _photoWants.clear();
+    } finally {
+      _photoAsking = false;
+    }
+  }
   const photoPlaces = artistId => [...document.querySelectorAll(`img[data-photo="${artistId}"]`)];
   // The artist's photo asked again for every <img> of it on the page. It is
   // loaded out of sight first and then put in its places, so what shows there
@@ -428,6 +469,7 @@
         img.hidden = false;
       });
     };
+    probe.onerror = () => wantPhoto(artistId, page);
     probe.src = src;
   }
 

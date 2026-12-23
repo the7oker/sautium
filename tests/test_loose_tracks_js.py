@@ -35,6 +35,7 @@ def _line(head: str) -> str:
 
 CODE = "\n".join([
     _line("  const CAA_FRONT = "),
+    _line("  const NO_COVER = "),
     _function("artSrc"),
     SHELL[SHELL.index("  const _photoSaid = new Map();"):SHELL.index("  // An album tile's <img>")],
     _function("coverUrl"),
@@ -63,6 +64,7 @@ const ctx = {
   coverPlaceholderColors: () => ({ bg1: '#111', bg2: '#222' }),
   notHereWords: () => ({ mark: 'out' }),
   navigateToEntity() {},
+  fetch: async () => ({ ok: true }),
 };
 vm.createContext(ctx);
 vm.runInContext(input.code + `
@@ -141,7 +143,7 @@ def drawn():
 
 def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7"],
+        assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7?v=2"],
                                         "hidden": True, "title": "Other tracks"}, kind
 
 

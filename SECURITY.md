@@ -128,7 +128,15 @@ styles, typefaces, images, media and API calls — and allows no frame around
 the page; the browser is also told not to look up the hosts of the page's
 links before one is followed. Enforced since 2026-11-03, after a
 report-only stage from 2026-10-25: a browser refuses a load from elsewhere, or a frame around the
-page, and reports it to the node's log.
+page, and reports it to the node's log. Every answer of the port also says
+`Cross-Origin-Resource-Policy: same-origin` (since 2026-12-23): a browser
+shows none of its pictures inside a page of another site.
+
+The cover pictures take no signature, since an image tag cannot make one.
+Whoever is on the LAN can ask for them, and gets pictures alone: they are read
+on a few threads of their own, however many are asked for, and nothing is
+looked up at Wikimedia for them (both since 2026-12-23) — a page asks for an
+artist's photo by a signed request.
 
 There is no TLS on the Web UI, by design: a certificate a stock phone trusts
 cannot exist for a private address (public CAs may not issue one, and a

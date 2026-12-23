@@ -1871,7 +1871,7 @@ def unbox(eph: str, client: str, nonce: str, box: str
         raise ChannelError("box does not open")
     try:
         payload = json.loads(plain.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):        # nested deeper than the parser goes
         raise ChannelError("payload is not JSON")
     if not isinstance(payload, dict):
         raise ChannelError("payload is not an object")

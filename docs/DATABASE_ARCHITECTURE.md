@@ -1272,8 +1272,8 @@ binding is display-only: it shapes no id, gives no recording stamp,
 carries no export and no carry anchor, and no derived data outlives it.**
 The print never reads it (`occurrence._FILES_SQL`), nor the track layer's
 stamp, the carry offer's anchor (`sync_queries.get_pushable_tracks`), the
-Cover Art Archive fills (`caa.fill_held_album_covers`, a file's fallback in
-`covers.resolve_cover_for_folder`), MusicBrainz's genres
+Cover Art Archive fills (`caa.fill_held_album_covers`, a file's fallback,
+`covers.standing`'s group), MusicBrainz's genres
 (`canon.genres`) or the album credit (`credits._OWNED_BOUND_SQL`: it would
 mint and own artists); the bind writes no copy's release (the evidence a
 node fed by slices re-checks its artist's binding on,
@@ -1725,9 +1725,9 @@ LASTFM-WORKER-1's shipped in `backend/app_keys.py` stay valid until the
 owner deletes them, once the Worker is live and its release out: a node
 that never updated loses Last.fm then (LASTFM-WORKER-1's record).
 Last.fm's album images are asked no more: its terms forbid storing them
-(4.1, 5.1.8), and a folder's outside cover is the Cover Art Archive's front
-of its release group (`covers.resolve_cover_for_folder`: embedded, folder
-image, Cover Art Archive, sentinel), fetched through the phantom covers' own
+(4.1, 5.1.8), and an album's outside cover is the Cover Art Archive's front
+of its release group, where its disk has none ("An album's cover", below),
+fetched through the phantom covers' own
 cache and breaker (`routers/covers._art_lookup`). A share spent is said once
 in the log (info) and on This machine's Background work group (since
 2026-12-11, BG-ROWS-1: "Last.fm allowance · N of M used", what counts against
@@ -1777,6 +1777,30 @@ library's ahead only under the owner's switch "Lyrics for the whole library"
 lyrics step, which waits while HQPlayer plays as every self-initiated pass
 does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
+**An album's cover** (`covers.py`; as below since 2026-12-23, DOORS-1). A file
+wears the picture embedded in it, else the best sleeve of its folder
+(`cover`, `folder`, `front`, `albumart`, `album`, in that order), else the Cover
+Art Archive's front of its album's release group. It is looked for when a page
+first shows it, a copy of the album at a time (`look_on_disk`): short reads and
+writes, no connection held while a disk or the archive is waited for. A disk
+that cannot be read now — away, stalled, one file of it — says nothing, and
+nothing is kept (`NotNow`); until then it was read as "none", for good. Where a
+better source could not be read and the next one could, that one is shown and
+not kept. `media_files.cover_id` is NULL while it is to look for, and the
+sentinel where the disk has none: only then is the archive asked, at each
+showing, a miss known for a day.
+
+The cover follows its disk. A file whose stat moved is to look for again as
+the scan reads it (`scanner._REREAD_SQL`); so are the files of a folder whose
+sleeve came, changed or went, as the walk hands it in
+(`folder_pictures.saw`, over `library_pictures`). A look that ends after a scan
+met something newer keeps nothing (`covers._keep`). The first walk to hand in
+the sleeves (`SEEN_REV` 2) finds all of them new, and marks only the files that
+wear something else. Delta 139 marked what the older rule may have got wrong:
+every "none", every front of the archive's, every file written since its
+picture was kept. The look itself is each album's next showing. The picture a
+file wore before stays in `covers`, as a removed file's always did.
+
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner
 set, a picture in the owner's own folders, one from Wikimedia Commons, the
@@ -1800,7 +1824,8 @@ below its folder, nobody's where there are two; `cover.*`, `folder.*`,
 are one) with no music below, a picture named as the artist is that album's
 sleeve; one whose image is a cover of his
 (the same bytes, or a perceptual hash within 10 bits of 64) is a sleeve
-wherever it lies. The walk hands in names, sizes and times
+wherever it lies. The walk hands in names, sizes and times — the sleeves'
+too, for the albums' covers —
 (`library_pictures`), never a byte; whose they are is derived again
 (`artist_photo.recheck`) at a scan's end, files removed, each start's connect
 sweep, a canon run's end and a dump load, so an alias that comes later needs
@@ -1830,7 +1855,11 @@ the phantom layer never decides it, and with neither there is none.
 *The one worker* (PHOTO-FILL-1, 2026-12-22, `routers/covers._fill_photos`): no
 showing waits. The route answers with what he wears, or 404, and leaves the
 artist to the worker, in memory, each once, at most 200 (`_PHOTO_ASKS_MAX`):
-the artist page's own photo first, then what was shown last. What comes, or
+the artist page's own photo first, then what was shown last. The route takes no
+signature (an `<img>` cannot sign), so it has only the owner's own pictures
+read; the page asks for whom it shows with none by a signed request
+(`POST /api/artists/photos`, since 2026-12-23), and for those alone is Commons
+asked. What comes, or
 goes, is said to every page as the Library's word `photos`; an empty one says
 that more may be had than before (the list came). A page asks again for what
 it misses at each connect of its stream. A photo is served `private, no-cache`

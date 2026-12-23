@@ -423,8 +423,8 @@ def test_the_pages_show_last_fms_notices_under_its_text(cur, sent):
 
 @pytest.fixture
 def coverless(cur, monkeypatch):
-    """An owned folder no file of which carries art, its album bound to a
-    release group, resolved through its route (/api/covers/by-media): every
+    """An owned folder a look found no art in, its album bound to a release
+    group, resolved through its route (/api/covers/by-media): every
     outside image the node fetched (`urls`), the Cover Art Archive
     answering `caa` ("art", "none" or "down"); the route's outside-art
     breaker closed and its cache empty."""
@@ -441,10 +441,10 @@ def coverless(cur, monkeypatch):
     cur.execute("UPDATE albums SET musicbrainz_id = %s", (folder.rg,))
     cur.execute("SELECT id FROM media_files")
     folder.media_file = cur.fetchone()[0]
-    monkeypatch.setattr(covers, "resolve_cover_for_media_file", lambda db, mid: None)
+    cur.execute("UPDATE media_files SET cover_id = %s", (str(covers.SENTINEL_COVER_ID),))
     for name, fresh in (("_art_cache", OrderedDict()), ("_art_misses", OrderedDict()),
                         ("_art_inflight", {}), ("_art_failures", {}), ("_art_open", set()),
-                        ("_folder_locks", {})):
+                        ("_looks", {})):
         monkeypatch.setattr(covers_route, name, fresh)
 
     async def fetch_art(source, url, quiet=False):
@@ -481,7 +481,7 @@ def test_a_folder_cover_comes_from_the_cover_art_archive_and_never_last_fm(cur, 
     coverless.caa = "none"
     coverless.rg = str(uuid.uuid4())
     cur.execute("UPDATE albums SET musicbrainz_id = %s", (coverless.rg,))
-    cur.execute("UPDATE media_files SET cover_id = NULL")
+    cur.execute("UPDATE media_files SET cover_id = %s", (str(covers.SENTINEL_COVER_ID),))
     assert _resolve(coverless) == 404
     assert _cover_id(cur) == str(covers.SENTINEL_COVER_ID)
     assert sent.log == [] and _ledger(cur) == {}
@@ -492,15 +492,17 @@ def test_a_cover_art_archive_that_does_not_answer_pins_nothing_and_trips_the_bre
     """A folder's fetch is the phantom covers' own (routers/covers
     ._art_lookup): failures pin nothing, and once the breaker is open with
     its probe out a folder defers at once, no worker held on a timeout."""
+    from covers import SENTINEL_COVER_ID
     from routers import covers as covers_route
+    none = str(SENTINEL_COVER_ID)
     coverless.caa = "down"
     for _ in range(covers_route._ART_TRIP_FAILURES):
-        assert _resolve(coverless) == 404 and _cover_id(cur) is None
+        assert _resolve(coverless) == 404 and _cover_id(cur) == none
     assert "caa" in covers_route._art_open
     asked = len(coverless.urls)
 
     covers_route._art_inflight["probe"] = ("caa", None)
-    assert _resolve(coverless) == 404 and _cover_id(cur) is None
+    assert _resolve(coverless) == 404 and _cover_id(cur) == none
     assert len(coverless.urls) == asked
 
 

@@ -155,12 +155,13 @@ def replaying(body: bytes, receive):
     return replay
 
 
-async def refuse(send, status: int, detail: str, headers: tuple = ()) -> None:
-    """A JSON refusal that closes the connection: the request's body may
-    still be on its way, unread."""
-    payload = json.dumps({"detail": detail}).encode()
+async def refuse(send, status: int, detail: str, headers: tuple = (), page: str | None = None) -> None:
+    """A refusal that closes the connection: the request's body may still be
+    on its way, unread. JSON, or `page`, the HTML a person reads."""
+    kind, payload = ((b"application/json", json.dumps({"detail": detail}).encode()) if page is None
+                     else (b"text/html; charset=utf-8", page.encode()))
     await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"application/json"),
+                "headers": [(b"content-type", kind),
                             (b"content-length", str(len(payload)).encode()),
                             (b"connection", b"close"), *headers]})
     await send({"type": "http.response.body", "body": payload})

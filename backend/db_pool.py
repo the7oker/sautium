@@ -22,6 +22,20 @@ act's write, and never in the Web UI's threads or pool, which a device with
 a live token can keep full: "All other devices" is the owner's way to end
 that device.
 
+The cover lanes (since 2026-12-23, DOORS-1): the cover routes take no
+signature (an <img> cannot sign), so nothing here says how many of them run
+at once. In `in_covers_lane` what the database answers at once —
+a cover by its id, a file's, the photo an artist wears; in `in_looks_lane`
+what takes a disk, an encoder or the network — a look for an album's cover,
+a photo read or fetched. A page of covers, however long, waits in its own
+line, and holds no more of any pool than the lanes have threads: the
+player, the tracker and every signed route have the rest, and the threads
+they had.
+
+The listen lane: the one writer of finished listens (playback/tracker) keeps
+a pool of its own, whatever fills the others — a listen that found every
+connection in use was lost.
+
 And Listener, the one way a backend module hears NOTIFY: a thread of its
 own on a connection of its own, stopped at once.
 """
@@ -44,6 +58,7 @@ import psycopg2.extras
 import psycopg2.pool
 
 from config import settings
+from desktop.machine_tier import usable_cores
 
 logger = logging.getLogger(__name__)
 # A LISTEN connection's own loss, or a handler's: the database is away or
@@ -65,8 +80,15 @@ MAX_CONNECTIONS = 20
 
 # The lanes' threads; each lane's pool holds two connections per thread —
 # a job may take a second inside its first (a helper that opens its own) —
-# so a job never waits for a connection, only for a thread.
-LANES = {"peer": 6, "chat": 4, "grant": 1}
+# so a job never waits for a connection, only for a thread. A look for a cover
+# reads a disk and encodes a picture: six, a browser's connections to the
+# node, where there is a core for each (measured with four on eight cores: a
+# page of new covers a quarter slower), four on a small board.
+LANES = {"peer": 6, "chat": 4, "grant": 1, "covers": 3, "looks": max(4, min(6, usable_cores())), "listen": 1}
+# The connections a lane keeps open between its jobs, where not one: a page
+# asks for tens of covers in a burst, and a connection past these is closed
+# at its return and opened again for the next.
+_LANE_IDLE = {"covers": LANES["covers"]}
 _lane_pools: dict = {}
 _pool_lock = threading.Lock()
 _lane = threading.local()
@@ -105,10 +127,10 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
             pool = _lane_pools.get(lane)
             if pool is None or pool.closed:
                 pool = _lane_pools[lane] = psycopg2.pool.ThreadedConnectionPool(
-                    minconn=1, maxconn=2 * LANES[lane],
+                    minconn=_LANE_IDLE.get(lane, 1), maxconn=2 * LANES[lane],
                     dsn=settings.database_url, options="-c timezone=UTC")
-                logger.info("%s-lane connection pool initialized (1-%d connections)",
-                            lane, 2 * LANES[lane])
+                logger.info("%s-lane connection pool initialized (%d-%d connections)",
+                            lane, _LANE_IDLE.get(lane, 1), 2 * LANES[lane])
             return pool
         if _pool is None or _pool.closed:
             _pool = psycopg2.pool.ThreadedConnectionPool(
@@ -162,18 +184,55 @@ async def in_grant_lane(fn, *args, **kwargs):
     return await _in_lane("grant", fn, args, kwargs)
 
 
+async def in_covers_lane(fn, *args, **kwargs):
+    """`fn(*args, **kwargs)` on the covers lane — what the database answers a
+    cover route at once."""
+    return await _in_lane("covers", fn, args, kwargs)
+
+
+async def in_looks_lane(fn, *args, **kwargs):
+    """`fn(*args, **kwargs)` on the looks lane — a cover or a photo looked
+    for on a disk, encoded, fetched."""
+    return await _in_lane("looks", fn, args, kwargs)
+
+
+def run_on_lane(name: str, fn) -> None:
+    """`fn()` on the calling thread, which is the lane's for its life: a
+    thread its module starts itself (the tracker's writer)."""
+    _lane.name = name
+    fn()
+
+
 def on_chat_lane(fn, *args, **kwargs):
     """`fn(*args, **kwargs)` on the chat lane, waited for by a thread that
     is not the loop's (a Listener's): in_chat_lane for a blocking caller."""
     return _lane_executors["chat"].submit(functools.partial(fn, *args, **kwargs)).result()
 
 
+def _answering(pool, conn):
+    """`conn`, or a new one where the server holds it no more. The listen
+    lane's connection rests from one listen to the next with nobody else to
+    find it dead (a database restarted meanwhile), and the first to find out
+    would be a listen."""
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        return conn
+    except LOST_CONNECTION as e:
+        logger.info("listen-lane connection lost since its last write (%s): another is opened", type(e).__name__)
+        pool.putconn(conn, close=True)
+        return pool.getconn()
+
+
 @contextmanager
 def get_conn():
-    """Get a connection from the pool — a peer lane's own on one of its
-    threads. Returns to pool on exit."""
+    """Get a connection from the pool — a lane's own on one of its threads.
+    Returns to pool on exit."""
     pool = _get_pool()
     conn = pool.getconn()
+    if getattr(_lane, "name", None) == "listen":
+        conn = _answering(pool, conn)
     try:
         conn.autocommit = True
         yield conn

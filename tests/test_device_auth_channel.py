@@ -97,6 +97,15 @@ def test_payload_must_be_an_object():
                           _b64(sealed.nonce), _b64(sealed.ciphertext))
 
 
+def test_a_payload_nested_past_the_parser_is_a_malformed_one():
+    hs = device_auth.open_channel()
+    client_key = PrivateKey.generate()
+    sealed = Box(client_key, PublicKey(base64.b64decode(hs["eph"]))).encrypt(b"[" * 200_000)
+    with pytest.raises(device_auth.ChannelError, match="not JSON"):
+        device_auth.unbox(hs["eph"], _b64(bytes(client_key.public_key)),
+                          _b64(sealed.nonce), _b64(sealed.ciphertext))
+
+
 def test_cap_evicts_oldest():
     first = device_auth.open_channel()
     for _ in range(device_auth.CHANNEL_CAP):

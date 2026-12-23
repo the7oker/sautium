@@ -1,42 +1,57 @@
 """
-Cover art ingestion (lazy on-demand).
+Cover art: a file's cover, looked for when it is first shown.
 
 Resolution order for a single media_file:
-  1. embedded FLAC PICTURE type 3 (front cover) — preferred source
-  2. external file in album directory (priority: cover > folder > front > ...)
-  3. the Cover Art Archive's front of the album's release group (a folder's
-     fallback, where the canon bound one)
+  1. the picture embedded in the file (FLAC PICTURE type 3, ID3's APIC, MP4's
+     covr) — preferred source
+  2. a sleeve in its folder (cover > folder > front > ...)
+  3. the Cover Art Archive's front of the album's release group, where the
+     canon bound one
 
 Each source is hashed (BLAKE2b-256) for dedup, resized to 1024px WebP q=85 and
 stored as a blob. Perceptual hash (imagehash.phash) is computed for future
 near-duplicate detection (different encodings / re-rips of same art).
 
-When a folder is being resolved and yields a cover, all media_files in that
-folder get the same cover_id assigned in one pass — visiting one track of an
-album warms covers for the whole album.
+THREE ANSWERS OF A DISK (since 2026-12-23, DOORS-1). A picture; none; and
+"not now": a file, a folder or a picture that could not be read — a disk that
+is away for a moment, a share that stalls — says nothing of what it holds
+(NotNow), so nothing is kept and the next showing looks again; the next best
+picture that can be read is shown meanwhile. "None" is the
+SENTINEL_COVER_ID, a singleton row of `covers` (`00000000-…`), and means the
+disk alone: the archive is asked apart from it, at the showing, under the
+policy every outside cover has (routers/covers._art_lookup), so an album the
+canon binds later, or a front that is added later, is found.
 
-When all sources fail, every media_file in the folder is pinned to
-SENTINEL_COVER_ID — a singleton row in `covers` whose UUID is
-`00000000-0000-0000-0000-000000000000`. The HTTP endpoint sees the sentinel
-and returns a 404 with a short Cache-Control, blocking further extraction
-attempts but allowing manual retry after a re-scan / metadata fix.
+A COVER FOLLOWS ITS DISK. `media_files.cover_id` NULL is "to look for": a file
+whose bytes changed is there again as the scan reads it (scanner._REREAD_SQL),
+and so is every file of a folder whose sleeve came, changed or went as the
+walk hands it in (folder_pictures.saw). A look keeps what it found only while
+both stand as it read them (_keep). No cover of an album is chosen by hand:
+the owner's own pictures are an artist's photo and his avatar, elsewhere.
+
+A look is of one copy of an album — the files of an album in one folder — so
+showing one of its tracks warms the covers of the whole album, and a folder of
+a thousand loose files is not read for one of them.
 
 Public entry points:
-  resolve_cover_for_media_file(db, media_file_id) -> Optional[UUID]
-  resolve_cover_for_folder(db, media_file_id, ask_art) -> Optional[UUID]
-  process_pending(db, media_file_id) -> Optional[UUID]   # + marks row processed
+  standing(media_file_id, gone) -> Optional[Standing]      # what it wears now
+  look_on_disk(sessions, media_file_id) -> {media_file_id: cover_id or None}
+  keep_front(db, group[, image]) -> Optional[UUID]         # the archive's
   art_source(url) / fetch_art(source, url)   # outside art, by ART_SOURCES only
 """
 
 import asyncio
+import errno
 import hashlib
+import io
 import logging
+import os
 import re
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from typing import Callable, ContextManager, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import httpx
 import imagehash
@@ -47,7 +62,9 @@ from sqlalchemy.orm import Session
 
 from caa import CAA_FRONT_URL
 from config import settings
+from db_pool import db_query_one
 from desktop import tls_trust
+from sql_queries import HERE
 from uuid_utils import NAMESPACE
 
 
@@ -100,37 +117,63 @@ def _phash_to_signed_int64(unsigned: int) -> int:
     return unsigned
 
 
-def find_external_cover(album_dir: Path) -> Optional[Path]:
-    """Return best-ranked cover file in the directory, or None.
+class NotNow(Exception):
+    """A file, its folder or a picture could not be read now: it says nothing
+    of whether there is a cover."""
 
-    Name rank dominates extension rank: a `front.png` beats `cover.jpg` only if
-    `cover` is absent. TIFF/PNG beats JPEG at equal name rank.
-    """
-    best: Optional[Path] = None
-    best_score = -1
+
+def sleeve_rank(name: str) -> int:
+    """How good a sleeve a file of this name is, 0 for none. The name's rank
+    before the extension's: a `front.png` beats `cover.jpg` only where `cover`
+    is absent; TIFF/PNG beats JPEG at equal name rank."""
+    stem, dot, ext = name.lower().rpartition(".")
+    ext_rank = _EXT_PRIORITY.get(dot + ext)
+    if not stem or ext_rank is None:
+        return 0
+    return next(((len(_NAME_PRIORITY) - i) * 10 + ext_rank
+                 for i, start in enumerate(_NAME_PRIORITY) if stem.startswith(start)), 0)
+
+
+def sleeve_order(name: str) -> tuple:
+    """What sorts sleeves of one folder, the best first; of two alike the
+    shorter name (`cover.jpg`, not `cover-back.jpg`)."""
+    return (-sleeve_rank(name), len(name), name)
+
+
+def sleeves_in(folder: Path) -> List[Path]:
+    """The sleeves lying in the folder, the best first."""
     try:
-        entries = list(album_dir.iterdir())
-    except (PermissionError, OSError, FileNotFoundError) as e:
-        logger.debug(f"find_external_cover({album_dir}): {e}")
-        return None
+        with os.scandir(folder) as entries:
+            found = [entry.name for entry in entries if sleeve_rank(entry.name) and entry.is_file()]
+    except OSError as e:
+        raise NotNow(f"{folder}: {e}") from e
+    return [folder / name for name in sorted(found, key=sleeve_order)]
 
-    for entry in entries:
-        if not entry.is_file():
-            continue
-        ext = entry.suffix.lower()
-        ext_rank = _EXT_PRIORITY.get(ext)
-        if ext_rank is None:
-            continue
-        stem = entry.stem.lower()
-        for name_idx, name in enumerate(_NAME_PRIORITY):
-            if stem == name or stem.startswith(name):
-                name_rank = len(_NAME_PRIORITY) - name_idx
-                score = name_rank * 10 + ext_rank
-                if score > best_score:
-                    best_score = score
-                    best = entry
-                break
-    return best
+
+class _File(io.FileIO):
+    """An audio file as mutagen reads it. A read or a seek that failed is kept
+    here: mutagen takes one for the file's end or for a damaged tag, and goes
+    on. EINVAL is no failure of the disk's: a short file has no place so far
+    before its end."""
+
+    failed: Optional[OSError] = None
+
+    def _noted(self, act, *args):
+        try:
+            return act(*args)
+        except OSError as e:
+            if e.errno != errno.EINVAL:
+                self.failed = e
+            raise
+
+    def readinto(self, buffer):
+        return self._noted(super().readinto, buffer)
+
+    def readall(self):
+        return self._noted(super().readall)
+
+    def seek(self, *where):
+        return self._noted(super().seek, *where)
 
 
 def extract_embedded_cover(audio_path: Path) -> Optional[bytes]:
@@ -141,16 +184,23 @@ def extract_embedded_cover(audio_path: Path) -> Optional[bytes]:
       - MP3 ID3v2 APIC frames     (type 3 preferred, else first)
       - MP4 / M4A 'covr' atom     (first cover)
 
-    Returns None when the file is unreadable, has no tags, or stores
-    no embedded picture. Picture type 3 is "Cover (front)" per the
-    ID3v2/FLAC spec; we fall back to whatever picture exists when the
-    encoder didn't tag a type, which is common in older rips.
+    None where the file has no tags, tags no reader takes, or no embedded
+    picture; NotNow where the file itself could not be read. Picture type 3 is
+    "Cover (front)" per the ID3v2/FLAC spec; we fall back to whatever picture
+    exists when the encoder didn't tag a type, which is common in older rips.
     """
     try:
-        audio = MutagenFile(str(audio_path))
-    except Exception as e:
-        logger.debug(f"audio read failed {audio_path}: {e}")
-        return None
+        raw = _File(str(audio_path))
+    except OSError as e:
+        raise NotNow(f"{audio_path}: {e}") from e
+    with io.BufferedReader(raw) as f:
+        try:
+            audio = MutagenFile(f)
+        except Exception as e:
+            logger.debug(f"audio read failed {audio_path}: {e}")
+            audio = None
+        if raw.failed is not None:
+            raise NotNow(f"{audio_path}: {raw.failed}") from raw.failed
     if audio is None:
         return None
 
@@ -298,7 +348,9 @@ def ingest_cover(
         return None
     webp_bytes, w, h, orig_w, orig_h, orig_format, phash_int = encoded
 
-    if phash_int is not None:
+    # A picture of the disk (`source_mtime`) that has other bytes is another
+    # one, however alike: a larger scan of the same sleeve put in its place
+    if phash_int is not None and source_mtime is None:
         # Byte-identical dedup does not survive a round trip through a CDN
         # that re-encodes on the fly: the same picture came back 194,650
         # bytes one minute and 196,274 the next — a fresh row every refetch,
@@ -386,106 +438,6 @@ def let_go(db: Session, cover_ids) -> int:
         return 0
     return db.execute(text(f"DELETE FROM covers WHERE id = ANY(CAST(:ids AS uuid[])) AND {UNWORN_SQL}"),
                       {"ids": ids}).rowcount
-
-
-def resolve_cover_for_media_file(db: Session, media_file_id: int) -> Optional[uuid.UUID]:
-    """Locate the cover for one media_file and ingest it. Returns cover_id or None."""
-    row = db.execute(
-        text("SELECT file_path FROM media_files WHERE id = :id"),
-        {"id": media_file_id},
-    ).first()
-    if not row:
-        return None
-    db_path = row[0]
-    local_path = Path(settings.translate_to_local_path(db_path))
-
-    if not local_path.exists():
-        logger.debug(f"media_file {media_file_id}: path missing {local_path}")
-        return None
-
-    # 1. Embedded front cover — format-agnostic (FLAC PICTURE, ID3v2
-    #    APIC, MP4 'covr'). extract_embedded_cover returns None on
-    #    formats without embedded art so we silently fall through.
-    data = extract_embedded_cover(local_path)
-    if data:
-        suffix = local_path.suffix.lower().lstrip('.') or 'audio'
-        return ingest_cover(
-            db,
-            data,
-            source_type="embedded",
-            source_path=f"{suffix}:{db_path}#0",
-            source_mtime=local_path.stat().st_mtime,
-        )
-
-    # 2. External file in the album directory
-    ext = find_external_cover(local_path.parent)
-    if ext is None:
-        return None
-    try:
-        data = ext.read_bytes()
-    except (OSError, PermissionError) as e:
-        logger.debug(f"read external cover failed {ext}: {e}")
-        return None
-    return ingest_cover(
-        db,
-        data,
-        source_type="external",
-        source_path=settings.translate_to_host_path(str(ext)),
-        source_mtime=ext.stat().st_mtime,
-    )
-
-
-def process_pending(db: Session, media_file_id: int) -> Optional[uuid.UUID]:
-    """Resolve cover for one pending media_file and mark it processed.
-
-    Caller is responsible for the outer transaction (commit/rollback).
-    """
-    cover_id = resolve_cover_for_media_file(db, media_file_id)
-    db.execute(
-        text(
-            """
-            UPDATE media_files
-            SET cover_id = :cid, cover_processed_at = now()
-            WHERE id = :mid
-            """
-        ),
-        {"cid": cover_id, "mid": media_file_id},
-    )
-    return cover_id
-
-
-# -- Lazy on-demand resolution -----------------------------------------------
-
-def _split_folder(file_path: str) -> tuple[str, str]:
-    """Split a path into (parent_with_separator, basename), separator-agnostic.
-
-    `os.path.dirname` is platform-bound: it can't parse Windows paths on a
-    Linux container. We rfind both separators ourselves so a Windows-style
-    file_path (`E:\\Music\\Album\\track.flac`) parses correctly inside the
-    Linux backend. Returns the folder prefix WITH trailing separator.
-    """
-    idx = max(file_path.rfind('/'), file_path.rfind('\\'))
-    if idx < 0:
-        return ('', file_path)
-    return (file_path[:idx + 1], file_path[idx + 1:])
-
-
-def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
-    """All media_files whose file_path is a direct child of the same folder."""
-    folder_prefix, _ = _split_folder(file_path)
-    if not folder_prefix:
-        return []
-    rows = db.execute(
-        text("SELECT id, file_path FROM media_files WHERE file_path LIKE :p"),
-        {"p": folder_prefix + "%"},
-    ).all()
-    out: list[tuple[int, str]] = []
-    for mid, fp in rows:
-        rest = fp[len(folder_prefix):]
-        if '/' in rest or '\\' in rest:
-            continue  # nested subfolder, not a direct sibling
-        out.append((mid, fp))
-    return out
 
 
 # Outside art, fetched by the node for whichever client shows it — the Web UI
@@ -576,113 +528,207 @@ async def fetch_art(source: str, url: str, quiet: bool = False,
     return 404, "", b""
 
 
-def resolve_cover_for_folder(
-    db: Session,
-    media_file_id: int,
-    ask_art: Callable[[str, str], Tuple[int, str, bytes]],
-) -> Optional[uuid.UUID]:
-    """Resolve cover for a media_file's whole folder.
+# ── a file's cover ───────────────────────────────────────────────────────────
 
-    Strategy:
-      1. For every media_file in the same directory: run the standard
-         per-file resolution (embedded → external) and persist cover_id.
-      2. For files still without a cover, fall back to the Cover Art
-         Archive's front of the album's release group. One fetch covers
-         the whole folder — same album, same image. `ask_art(source, url)`
-         is the caller's outside-art policy, (status, mime, body) as
-         fetch_art answers: the route's cache, single flight and per-source
-         breaker (routers/covers._art_lookup), so an archive.org outage
-         costs no folder a stalled fetch.
-      3. For files that still have nothing, pin SENTINEL_COVER_ID so we
-         never re-scan them. The /api/covers endpoint maps the sentinel
-         to a 404 with short Cache-Control so a manual rescan can clear
-         the marker.
+class Standing(NamedTuple):
+    """What a file wears now."""
+    cover_id: Optional[str]     # None: to look for; the sentinel: its disk has none
+    etag: Optional[str]         # its picture's
+    copy: int                   # the album's copy it is of (album_variants)
+    here: bool                  # it opens now (sql_queries.HERE)
+    group: Optional[str]        # the release group whose front the archive may have
 
-    Returns the resolved cover_id for the requested media_file (may be
-    SENTINEL_COVER_ID).
-    """
-    src_row = db.execute(
-        text("SELECT mf.file_path, av.absent_since FROM media_files mf "
-             "JOIN album_variants av ON av.id = mf.album_variant_id WHERE mf.id = :id"),
-        {"id": media_file_id},
-    ).first()
-    if not src_row:
-        return None
-    if src_row[1] is not None:
-        # A copy that is away (a Rescan found none of its files): its files
-        # cannot be read now, and an answer pinned now — an outside image, the
-        # sentinel — would outlive its return. Nothing is written; the
-        # endpoint serves the deferred 404 until the copy is back.
-        return None
 
-    siblings = _siblings_in_folder(db, src_row[0]) or [(media_file_id, src_row[0])]
-    # A folder two copies share (a box set, a loose mix): the files of a copy
-    # that is away are left as they are, for the same reason.
-    away = set(db.execute(
-        text("SELECT mf.id FROM media_files mf JOIN album_variants av "
-             "ON av.id = mf.album_variant_id "
-             "WHERE mf.id = ANY(:ids) AND av.absent_since IS NOT NULL"),
-        {"ids": [mid for mid, _fp in siblings]}).scalars())
-    siblings = [(mid, fp) for mid, fp in siblings if mid not in away]
+# Never a group the AI canon gave: a judgment nothing derives from
+_GROUP = "al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai'"
 
-    requested_cover: Optional[uuid.UUID] = None
-    still_unresolved: list[int] = []
 
-    for mid, _fp in siblings:
-        cid = resolve_cover_for_media_file(db, mid)
-        if cid is not None:
-            db.execute(
-                text("UPDATE media_files SET cover_id = :c WHERE id = :m"),
-                {"c": cid, "m": mid},
-            )
-            if mid == media_file_id:
-                requested_cover = cid
-        else:
-            still_unresolved.append(mid)
+def standing(media_file_id: int, gone: Sequence[str]) -> Optional[Standing]:
+    """What the file wears, None for no such file. `gone`: the folders this
+    node knows unreachable (scanner.gone_prefixes)."""
+    row = db_query_one(f"""
+        SELECT mf.cover_id::text, left(encode(c.content_hash, 'hex'), 16) AS etag, mf.album_variant_id AS copy,
+               {HERE} AS here, CASE WHEN {_GROUP} THEN al.musicbrainz_id::text END AS "group"
+          FROM media_files mf
+          JOIN album_variants av ON av.id = mf.album_variant_id
+          JOIN albums al ON al.id = av.album_id
+          LEFT JOIN covers c ON c.id = mf.cover_id
+         WHERE mf.id = %(id)s""", {"id": media_file_id, "gone": list(gone)})
+    return Standing(**row) if row else None
 
-    # Fallback, one fetch shared by the siblings: the Cover Art Archive's
-    # front of the album's release group, where the canon bound one — never
-    # a group the AI canon gave, a judgment nothing derives from. Until
-    # LASTFM-LAZY-1 (2026-12-09) Last.fm's album.getInfo image came here;
-    # Last.fm's terms forbid storing its images (4.1, 5.1.8), so it is
-    # asked no more.
-    if still_unresolved:
-        outside_cover_id: Optional[uuid.UUID] = None
-        transient = False
-        rg = db.execute(
-            text("SELECT al.musicbrainz_id::text FROM media_files mf "
-                 "JOIN album_variants av ON av.id = mf.album_variant_id "
-                 "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id "
-                 "AND al.mb_match_confidence IS DISTINCT FROM 'ai'"),
-            {"id": media_file_id}).scalar()
-        if rg:
-            status, _mime, body = ask_art("caa", CAA_FRONT_URL.format(rg=rg))
-            if status == 200:
-                outside_cover_id = ingest_cover(db, body, source_type="external",
-                                                source_path=f"caa:{rg}")
-            elif status != 404:
-                transient = True
 
-        if outside_cover_id is not None:
-            for mid in still_unresolved:
-                db.execute(
-                    text("UPDATE media_files SET cover_id = :c WHERE id = :m"),
-                    {"c": outside_cover_id, "m": mid},
-                )
-                if mid == media_file_id:
-                    requested_cover = outside_cover_id
-        elif transient:
-            # Transient failure — leave cover_id NULL so a later
-            # request retries, instead of pinning SENTINEL permanently.
-            # requested_cover stays None → endpoint serves a deferred 404.
-            pass
-        else:
-            for mid in still_unresolved:
-                db.execute(
-                    text("UPDATE media_files SET cover_id = :c WHERE id = :m"),
-                    {"c": SENTINEL_COVER_ID, "m": mid},
-                )
-                if mid == media_file_id:
-                    requested_cover = SENTINEL_COVER_ID
+# One look reads this many files at most, the one that was asked for first:
+# the rest of a copy of thousands (somebody's loose tracks in one folder) is
+# looked for as it is shown
+LOOK_FILES_MAX = 200
 
-    return requested_cover
+# The copy the asked file is of, but for one a Rescan set aside: its files
+# cannot be read now. The asked file also where a look that ended meanwhile
+# found its cover
+_TO_LOOK_FOR = text("""
+    SELECT mf.id, mf.file_path, mf.stat_mtime_ns, mf.stat_ctime_ns, mf.file_size_bytes, mf.cover_id
+      FROM media_files asked
+      JOIN album_variants av ON av.id = asked.album_variant_id AND av.absent_since IS NULL
+      JOIN media_files mf ON mf.album_variant_id = av.id AND (mf.cover_id IS NULL OR mf.id = asked.id)
+     WHERE asked.id = :id
+     ORDER BY mf.file_path <> asked.file_path, mf.file_path, mf.id LIMIT :n""")
+
+# The scan's word on the folder's sleeves, as it stands: folder_pictures.saw
+# writes it, and has the folder's files looked for again, under this same lock
+_SLEEVES_KNOWN = text("""
+    SELECT path, bytes, mtime_ns FROM library_pictures
+     WHERE EXISTS (SELECT 1 FROM unnest(CAST(:folders AS text[])) f
+                    WHERE starts_with(path, f) AND strpos(substr(path, length(f) + 1), '/') = 0)
+     ORDER BY path""")
+_NO_WALK_NOW = text("SELECT pg_try_advisory_xact_lock_shared(hashtext('sautium.library_pictures'))")
+
+_KEEP = text("""
+    WITH found AS (
+        SELECT * FROM unnest(CAST(:ids AS int[]), CAST(:covers AS uuid[]), CAST(:mtimes AS bigint[]),
+                             CAST(:ctimes AS bigint[]), CAST(:sizes AS bigint[])) AS f(id, cover_id, mtime, ctime, size)
+    ), held AS MATERIALIZED (
+        SELECT mf.id, f.cover_id FROM media_files mf JOIN found f USING (id) JOIN covers c ON c.id = f.cover_id
+         WHERE mf.cover_id IS NULL
+           AND (mf.stat_mtime_ns, mf.stat_ctime_ns, mf.file_size_bytes) IS NOT DISTINCT FROM (f.mtime, f.ctime, f.size)
+         ORDER BY mf.id FOR NO KEY UPDATE OF mf SKIP LOCKED FOR KEY SHARE OF c SKIP LOCKED)
+    UPDATE media_files mf SET cover_id = held.cover_id FROM held WHERE held.id = mf.id""")
+
+
+def _folders(files) -> List[str]:
+    return sorted({f.file_path.rpartition("/")[0] + "/" for f in files})
+
+
+def _sleeves_known(db: Session, files) -> list:
+    return [r for r in db.execute(_SLEEVES_KNOWN, {"folders": _folders(files)}).fetchall()
+            if sleeve_rank(r.path.rpartition("/")[2])]
+
+
+def _keep(db: Session, files, found: Dict[int, uuid.UUID], sleeves: list) -> None:
+    """What the look found is each file's cover from now on — of a file that
+    is still the one that was read, in a folder whose sleeves are still the
+    ones the scan knew then: a scan that met another meanwhile has the file
+    looked for again, and an answer read before it would stand in its way.
+    Nobody is waited for (the scan's hand, a row being written): what is not
+    kept now is looked for at the next showing."""
+    if not db.execute(_NO_WALK_NOW).scalar() or _sleeves_known(db, files) != sleeves:
+        return
+    read = [f for f in files if f.id in found]
+    db.execute(_KEEP, {"ids": [f.id for f in read], "covers": [str(found[f.id]) for f in read],
+                       "mtimes": [f.stat_mtime_ns for f in read], "ctimes": [f.stat_ctime_ns for f in read],
+                       "sizes": [f.file_size_bytes for f in read]})
+
+
+class _Found(NamedTuple):
+    """The best picture of those that could be read, and what could not be
+    read of the better ones: with that, `cover` None is no "none"."""
+    cover: Optional[uuid.UUID]
+    unread: Optional[Exception]
+
+
+def _missing(unread: Exception) -> bool:
+    return isinstance(unread.__cause__ if isinstance(unread, NotNow) else unread, FileNotFoundError)
+
+
+def look_on_disk(sessions: Callable[[], ContextManager[Session]],
+                 media_file_id: int) -> Dict[int, Optional[uuid.UUID]]:
+    """The covers of the copy the file is of, as its disk has them now: the
+    sentinel for none, None where it cannot be read now. A file past
+    LOOK_FILES_MAX is not in the answer; the one asked for always is. What is
+    found is kept (_keep), but where a better source could not be read: the
+    next best is shown this once, and the next showing looks again.
+    `sessions`: each read and write is a transaction of its own — none is held
+    while a disk is waited for."""
+    with sessions() as db:
+        files = db.execute(_TO_LOOK_FOR, {"id": media_file_id, "n": LOOK_FILES_MAX}).fetchall()
+        known = _sleeves_known(db, files)
+    pictures: Dict[bytes, Optional[uuid.UUID]] = {}      # by content: an album's tracks embed one picture
+    sleeves: Dict[Path, _Found] = {}                     # by folder
+
+    def ingested(data: bytes, source_type: str, source_path: str, mtime: float) -> Optional[uuid.UUID]:
+        digest = hashlib.blake2b(data, digest_size=32).digest()
+        if digest not in pictures:
+            with sessions() as db:
+                pictures[digest] = ingest_cover(db, data, source_type=source_type, source_path=source_path,
+                                                source_mtime=mtime)
+        return pictures[digest]
+
+    def sleeve_of(folder: Path) -> _Found:
+        unread = None
+        try:
+            names = sleeves_in(folder)
+        except NotNow as e:
+            return _Found(None, e)
+        for sleeve in names:
+            try:
+                data, mtime = sleeve.read_bytes(), sleeve.stat().st_mtime
+            except OSError as e:
+                unread = e
+                continue
+            cover = ingested(data, "external", settings.translate_to_host_path(str(sleeve)), mtime)
+            if cover is not None:
+                return _Found(cover, unread)
+        return _Found(None, unread)
+
+    def cover_of(file_path: str) -> _Found:
+        local = Path(settings.translate_to_local_path(file_path))
+        unread = None
+        try:
+            data = extract_embedded_cover(local)
+            mtime = local.stat().st_mtime if data else None
+        except (NotNow, OSError) as e:
+            data, unread = None, e
+        if data:
+            suffix = local.suffix.lower().lstrip(".") or "audio"
+            cover = ingested(data, "embedded", f"{suffix}:{file_path}#0", mtime)
+            if cover is not None:
+                return _Found(cover, None)
+        if local.parent not in sleeves:
+            sleeves[local.parent] = sleeve_of(local.parent)
+        sleeve = sleeves[local.parent]
+        return _Found(sleeve.cover, unread or sleeve.unread)
+
+    shown: Dict[int, Optional[uuid.UUID]] = {f.id: None for f in files} or {media_file_id: None}
+    keep: Dict[int, uuid.UUID] = {}
+    by_path: Dict[str, _Found] = {}         # an image's slices are one file
+    for f in files:
+        if f.cover_id is not None:
+            return {f.id: f.cover_id}
+        if f.file_path not in by_path:
+            by_path[f.file_path] = cover_of(f.file_path)
+        cover, unread = by_path[f.file_path]
+        if unread is None:
+            shown[f.id] = keep[f.id] = cover or SENTINEL_COVER_ID
+            continue
+        logger.debug("no cover kept for %s: %s", f.file_path, unread)
+        shown[f.id] = cover
+        if cover is None and not _missing(unread):
+            break               # a disk that fails or stalls would do so for each of them
+    if keep:
+        with sessions() as db:
+            _keep(db, files, keep, known)
+    return shown
+
+
+_KEEP_FRONT = text(f"""
+    WITH held AS MATERIALIZED (
+        SELECT mf.id FROM media_files mf
+          JOIN album_variants av ON av.id = mf.album_variant_id
+          JOIN albums al ON al.id = av.album_id
+         WHERE al.musicbrainz_id = CAST(:group AS uuid) AND {_GROUP}
+           AND mf.cover_id = CAST(:none AS uuid)
+         ORDER BY mf.id FOR NO KEY UPDATE OF mf SKIP LOCKED)
+    UPDATE media_files mf SET cover_id = CAST(:cover AS uuid) FROM held WHERE held.id = mf.id""")
+
+
+def keep_front(db: Session, group: str, image: Optional[bytes] = None) -> Optional[uuid.UUID]:
+    """The Cover Art Archive's front of a release group is worn by every file
+    of its albums whose disk has none. Without `image` the front this node has
+    from before. None: it has none, or the image is no cover."""
+    source = f"caa:{group}"
+    if image is None:
+        cover_id = db.execute(text("SELECT id FROM covers WHERE source_path = :s LIMIT 1"), {"s": source}).scalar()
+    else:
+        cover_id = ingest_cover(db, image, source_type="external", source_path=source)
+    if cover_id is not None:
+        db.execute(_KEEP_FRONT, {"group": group, "none": str(SENTINEL_COVER_ID), "cover": str(cover_id)})
+    return cover_id

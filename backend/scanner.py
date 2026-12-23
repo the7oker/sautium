@@ -1170,10 +1170,11 @@ _REREAD_SQL = text(f"""
         raw_track_name = :raw_track_name, raw_artist = :raw_artist,
         raw_album_artist = :raw_album_artist, raw_album = :raw_album, raw_year = :raw_year,
         raw_genre = :raw_genre, raw_composers = CAST(:raw_composers AS text[]),
-        -- a file that changed is decoded and read for art again; a file read
-        -- again only because the reader sees more (tags_read_rev) keeps both
+        -- a file that changed is decoded again and its cover looked for again;
+        -- a file read again only because the reader sees more (tags_read_rev)
+        -- keeps both
         decode_refused = CASE WHEN {_SAME_STAT} THEN decode_refused ELSE false END,
-        cover_processed_at = CASE WHEN {_SAME_STAT} THEN cover_processed_at END,
+        cover_id = CASE WHEN {_SAME_STAT} THEN cover_id END,
         -- the canon reads the file again when what it decides on moved: a
         -- name, a number, a total (the right-hand columns are the old row's)
         content_at = CASE WHEN stat_mtime_ns IS NOT NULL AND (
@@ -2054,8 +2055,9 @@ class LibraryScanner:
             gone: filled with the scopes whose folder no longer exists —
                   every file the catalogue holds under it is missing.
             pictures: filled with the size and time of each picture that may
-                  be an artist's photo (folder_pictures.candidate), by its
-                  walk path. None is opened.
+                  be an artist's photo or is an album's sleeve
+                  (folder_pictures.candidate), by its walk path. None is
+                  opened.
             not_taken: filled with each audio file no scan can take, by its
                   walk path, and why: a format this node does not read, or a
                   path that is no Unicode, which no text column holds.
@@ -2189,7 +2191,7 @@ class LibraryScanner:
                 whole=not self.last_out and set(self.folders) <= {s for s, r in judged if r})
             db.commit()
         if met["changed"] or met["gone"]:
-            logger.info("Pictures in the library's folders that may be artists' photos: %s", met)
+            logger.info("Pictures in the library's folders, artists' photos and sleeves: %s", met)
 
     def keep_left_out(self, says: bool) -> Dict[str, int]:
         """The last scan's word on the files it did not add, kept

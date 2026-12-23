@@ -147,7 +147,8 @@ def _view(artist_id, shown="tile", **headers):
     from routers import covers as covers_route
 
     async def go():
-        await covers_route.get_artist_photo(_Request(), artist_id, shown=shown)
+        if (await covers_route.get_artist_photo(_Request(), artist_id, shown=shown)).status_code == 404:
+            await covers_route.want_photos([(artist_id, shown == "page")])
         await _worked()
         return await covers_route.get_artist_photo(_Request(**headers), artist_id, shown=shown)
     return asyncio.run(go())
@@ -255,11 +256,8 @@ def test_a_self_titled_album_s_sleeve_is_no_photo(node):
     node.execute("SELECT id FROM media_files WHERE file_path LIKE '%%/Clark/CD1/%%' ORDER BY id LIMIT 1")
     file_id = node.fetchone()[0]
     _touch_files(node)
-    from covers import resolve_cover_for_media_file
-    with get_db_context() as db:
-        from sqlalchemy import text
-        db.execute(text("UPDATE media_files SET cover_id = :c WHERE id = :i"),
-                   {"c": resolve_cover_for_media_file(db, file_id), "i": file_id})
+    from covers import SENTINEL_COVER_ID, look_on_disk
+    assert look_on_disk(get_db_context, file_id)[file_id] != SENTINEL_COVER_ID
     assert _view(clark.id).status_code == 404
     _put(node, "Clark/Clark.jpg", picture("his face"))
     _walk(node)
@@ -336,11 +334,11 @@ def test_of_several_pictures_the_exact_name_first_then_the_larger_file(node):
 def test_a_picture_added_changed_or_removed_is_followed_at_the_next_walk(node):
     lib = _lib(node, "Sade", ("Sade/Promise", "Promise"))
     path = _put(node, "Sade/Sade.jpg")
-    assert _walk(node) == {"seen": 1, "changed": 1, "gone": 0}
+    assert _walk(node) == {"seen": 1, "changed": 1, "gone": 0, "covers": 0}
     assert node.words == [{lib.id: node.words[0][lib.id]}] and node.words[0][lib.id]    # the pages are told
     first = _view(lib.id)
     assert first.status_code == 200
-    assert _walk(node) == {"seen": 1, "changed": 0, "gone": 0}      # nothing read, nothing told
+    assert _walk(node) == {"seen": 1, "changed": 0, "gone": 0, "covers": 0}      # nothing read, nothing told
     assert len(node.words) == 2                                     # the walk's word and the picture's
 
     path.write_bytes(picture("another"))
@@ -421,7 +419,7 @@ def test_the_walk_meets_pictures_and_opens_none(node):
     met = {}
     audio, cues, unread = LibraryScanner(str(node.root)).find_audio_files(pictures=met)
     assert (audio, cues, unread) == ([], [], [])
-    assert {Path(p).name for p in met} == {"A.jpg", "b.webp"}
+    assert {Path(p).name for p in met} == {"A.jpg", "b.webp", "cover.jpg", "Front.png"}
     assert met[str(node.root / "A/A.jpg")].bytes == (node.root / "A/A.jpg").stat().st_size
 
 

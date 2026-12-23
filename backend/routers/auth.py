@@ -119,7 +119,7 @@ def boxed(model):
     async def opened(request: Request):
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):        # nested deeper than the parser goes
             body = None
         if not isinstance(body, dict) or set(body) != _ENVELOPE:
             raise HTTPException(status_code=400,

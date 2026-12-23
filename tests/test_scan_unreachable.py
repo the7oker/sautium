@@ -1716,15 +1716,19 @@ def test_a_cover_asked_for_a_copy_away_is_deferred_and_nothing_pinned(
         cur, library, main_module, monkeypatch, tmp_path, scanned_library):
     import covers
     from database import get_db_context
+    from routers import covers as covers_route
     _move(library / "Ostrava Unit", tmp_path / "card" / "Ostrava Unit")
     _rescan(main_module, monkeypatch)
     cur.execute("SELECT id FROM media_files WHERE file_path LIKE '%/Pulse Archive/01.flac'")
     mf = cur.fetchone()[0]
 
-    with get_db_context() as db:
-        def no_outside_art(source, url):
-            raise AssertionError(f"a copy away asked {source} for {url}")
-        assert covers.resolve_cover_for_folder(db, mf, no_outside_art) is None
+    async def no_outside_art(source, url):
+        raise AssertionError(f"a copy away asked {source} for {url}")
+    monkeypatch.setattr(covers_route, "fetch_art", no_outside_art)
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid()")
+    assert covers.look_on_disk(get_db_context, mf) == {mf: None}
+    answer = asyncio.run(covers_route.get_cover_by_media(mf))
+    assert (answer.status_code, answer.headers["cache-control"]) == (404, "public, max-age=60")
 
     cur.execute("SELECT count(*) FROM media_files WHERE cover_id IS NOT NULL")
     assert cur.fetchone()[0] == 0

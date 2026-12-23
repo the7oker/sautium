@@ -57,4 +57,5 @@ def verify(kind: str, ident: str, exp: Optional[str], sig: Optional[str]) -> boo
         return False
     if exp_i < time.time():
         return False
-    return hmac.compare_digest(_sign(kind, str(ident), exp_i), sig)
+    # As bytes: text that is not ASCII is no signature, and compare_digest raises on it
+    return hmac.compare_digest(_sign(kind, str(ident), exp_i).encode(), sig.encode())

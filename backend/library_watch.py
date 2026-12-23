@@ -47,7 +47,8 @@ _WATCHED_SUFFIXES = None     # the scanner's audio extensions, ".cue" and left_o
 
 def _watched(name: str) -> bool:
     """A file a scan has a word on: music, a cue sheet, audio in a format it
-    does not read (left_out), a picture that may be an artist's photo."""
+    does not read (left_out), a picture that may be an artist's photo, an
+    album's sleeve."""
     from folder_pictures import candidate
     from scanner import hidden_name
     return ((os.path.splitext(name)[1].lower() in _WATCHED_SUFFIXES or candidate(name))

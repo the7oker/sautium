@@ -635,24 +635,26 @@ def test_a_scan_hands_in_the_pictures_and_opens_no_music_again(cur, library, tem
     assert not scanner.reread_due()                 # its pictures are handed in, though it has none
     photo = library / "Sade" / "Sade.jpg"
     photo.write_bytes(b"any bytes: no scan opens it")
-    (library / "Sade" / "Promise" / "cover.jpg").write_bytes(b"a sleeve by its name")
+    sleeve = library / "Sade" / "Promise" / "cover.jpg"
+    sleeve.write_bytes(b"a sleeve by its name")
     monkeypatch.setattr(scanner.LibraryScanner, "extract_metadata",
                         lambda path: pytest.fail(f"{path} was read again"))
     assert _scan()["skipped"] == 1
 
     def listed():
-        cur.execute("SELECT path, bytes FROM library_pictures")
+        cur.execute("SELECT path, bytes FROM library_pictures ORDER BY path DESC")
         return cur.fetchall()
     from config import settings
     stored = settings.translate_to_host_path(str(photo))
-    assert listed() == [(stored, photo.stat().st_size)]
+    beside = (settings.translate_to_host_path(str(sleeve)), sleeve.stat().st_size)
+    assert listed() == [(stored, photo.stat().st_size), beside]
     with get_db_context() as db:
         folder_pictures.settle(db)
     cur.execute("SELECT a.name, p.path FROM artist_photos p JOIN artists a ON a.id = p.artist_id")
     assert cur.fetchall() == [("Sade", stored)]
     photo.unlink()
     _scan(scopes=[(settings.translate_to_host_path(str(library / "Sade")), False)])
-    assert listed() == []
+    assert listed() == [beside]
 
 
 def _shelf(cur):

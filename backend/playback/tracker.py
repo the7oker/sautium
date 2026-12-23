@@ -23,7 +23,7 @@ from typing import Callable, Optional, Union
 
 from psycopg2.extras import RealDictCursor
 
-from db_pool import transaction as _transaction
+from db_pool import run_on_lane, transaction as _transaction
 from desktop.p2p import diag_events
 from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
 
@@ -588,7 +588,10 @@ def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)
     if _writer is None:
-        _writer = threading.Thread(target=_write_ended, name="listen-writer", daemon=True)
+        # On a lane of its own (db_pool, since 2026-12-23): the shared pool
+        # refuses at once where every connection is in use, and the listen
+        # was lost
+        _writer = threading.Thread(target=run_on_lane, args=("listen", _write_ended), name="listen-writer", daemon=True)
         _writer.start()
 
 
