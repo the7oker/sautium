@@ -11,7 +11,6 @@ and playback pushed file:// URIs straight at HQPlayer, bypassing both the queue
 and the output choice.
 """
 
-import json
 import logging
 from contextlib import contextmanager
 
@@ -602,17 +601,10 @@ def _h_hqplayer_get_dsp_state() -> str:
 
 
 def _h_generate_eq_preset(name: str, filters_json: str, description: str = "") -> str:
+    from eq_generator import eq_preset
     try:
-        filters = json.loads(filters_json)
-        if not isinstance(filters, list) or not filters:
-            return "Error: filters_json must be a non-empty JSON array."
-        for i, f in enumerate(filters):
-            if "type" not in f or "freq" not in f:
-                return f"Error: filter {i+1} must have 'type' and 'freq'."
-        from eq_generator import save_eq_preset
-        result = save_eq_preset(filters=filters, name=name, description=description)
-        return result["instructions"]
-    except Exception as e:
+        return eq_preset(name, filters_json, description)
+    except ValueError as e:
         return f"Error: {e}"
 
 
@@ -627,7 +619,7 @@ def register_all():
         name="execute_query",
         description="Execute a read-only SQL SELECT query against the music database. "
                     "Use this to answer questions that require custom queries not covered by other tools. "
-                    "Only SELECT and WITH queries are allowed. Results limited to 100 rows.",
+                    "One SELECT or WITH query a call; 100 rows come back, or up to 500 where the query names a LIMIT.",
         parameters=[
             ToolParam("sql", "string", "SQL SELECT query to execute", required=True),
         ],
@@ -988,13 +980,13 @@ def register_all():
 
     REGISTRY.register(ToolDef(
         name="generate_eq_preset",
-        description="Generate a parametric EQ preset file (REW format) for HQPlayer Matrix Processor. "
-                    "Use when user asks for EQ adjustments (de-essing, warmth, bass boost, etc.). "
-                    "Returns download link and instructions for loading into HQPlayer.",
+        description="Make a parametric EQ for HQPlayer's Matrix Processor: the text the user pastes into its "
+                    "Process field, with the steps to load it. Use when the user asks for EQ adjustments "
+                    "(de-essing, warmth, bass boost, etc.).",
         parameters=[
             ToolParam("name", "string", "Preset name (e.g. 'de-ess', 'warm-vocal')", required=True),
             ToolParam("filters_json", "string",
-                      'JSON array of filters. Each: {"type":"peak|lshelf|hshelf|hp|lp|notch","freq":Hz,"gain":dB,"q":Q}. '
+                      'JSON array of filters. Each: {"type":"peak|lshelf|hshelf|hp|lp|notch|ap|bp","freq":Hz,"gain":dB,"q":Q}. '
                       'Example: [{"type":"peak","freq":6500,"gain":-3,"q":4}]',
                       required=True),
             ToolParam("description", "string", "Human-readable description", required=False, default=""),

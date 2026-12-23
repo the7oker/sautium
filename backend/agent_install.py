@@ -482,7 +482,8 @@ def _download(pin: dict, into: Path) -> None:
 
 def _version(binary: Path) -> str:
     from claude_code_runner import spawn_kwargs
-    kwargs = spawn_kwargs(os.environ.copy())
+    from desktop.agent_login import agent_env
+    kwargs = spawn_kwargs(agent_env())
     kwargs.update(capture_output=True, text=True, encoding="utf-8", errors="replace",
                   timeout=_VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
     return subprocess.run([str(binary), "--version"], **kwargs).stdout.strip()

@@ -587,8 +587,7 @@ def advisor(target_variant: str = "harman", speaker_type: Optional[str] = None,
         "speaker_filters": {"type": speaker_type, "shape": speaker_shape},
         "pool_note": (
             "Candidate pool = your want-list plus this node's researched catalog "
-            f"({len(candidates)} model(s)). Measurement-registry imports (squig/ASR "
-            "indexes) and the P2P network catalog widen it later — additions you "
-            "make with status 'want' are researched automatically."
+            f"({len(candidates)} model(s)). Models you add with status 'want' join it "
+            "once they are researched."
         ),
     }

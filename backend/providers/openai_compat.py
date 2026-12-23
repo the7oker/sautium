@@ -1,6 +1,13 @@
 """Generic OpenAI-compatible provider for custom endpoints."""
 
+from typing import Any
+
 from providers.openai_provider import OpenAIProvider
+
+# The most tokens one answer may take, in the older parameter: the one every
+# server that speaks this API knows, and a number a local model's context
+# has room for.
+MAX_TOKENS = 4096
 
 
 class OpenAICompatProvider(OpenAIProvider):
@@ -16,3 +23,6 @@ class OpenAICompatProvider(OpenAIProvider):
 
     def models(self) -> list[str]:
         return [self._custom_model]
+
+    def _bounds(self, tools: bool) -> dict[str, Any]:
+        return {"max_tokens": MAX_TOKENS}

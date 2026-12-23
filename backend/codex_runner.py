@@ -59,8 +59,7 @@ Differences from the Claude runner, all forced by the CLI surface
 - Auth is auth.json-only: a bare OPENAI_API_KEY env var is ignored by
   the CLI (measured, 0.149), so when auth.json is missing and a key is
   present the runner mints auth.json via `codex login --with-api-key`
-  once. No key reaches the CLI's environment (the backend drops the
-  node's credentials before any child starts, serving.hold_secrets):
+  once. No key reaches the CLI's environment (desktop/agent_login.agent_env):
   billing must not silently migrate from the ChatGPT subscription to the
   pay-as-you-go API account.
 - In Docker the home is the node's own folder (B-94), and codex 0.166
@@ -92,6 +91,7 @@ if sys.platform not in ("win32", "darwin"):
 
 import claude_code_runner
 import codex_cli
+from desktop.agent_login import agent_env
 from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
 from claude_code_runner import (AGENT_USER, library_mcp_config, library_turn, spawn_failure,
                                 spawn_kwargs, spawn_turn)
@@ -288,8 +288,7 @@ def _resolve_codex_executable() -> Optional[str]:
 def _spawn_kwargs(env: dict) -> dict:
     """Popen setup shared by every codex spawn — every agent spawn's
     (claude_code_runner.spawn_kwargs: never root, no console flash on
-    Windows; the process has dropped the node's credentials from its
-    environment first), plus cwd pinned to the Sautium workdir (`exec
+    Windows), plus cwd pinned to the Sautium workdir (`exec
     resume` takes no `--cd`; without this the process inherits the backend's
     cwd, which on the launcher is the repo) and stdin closed (the CLI reads
     piped stdin as extra prompt context otherwise)."""
@@ -314,7 +313,7 @@ def _ensure_auth(codex_exe: str) -> Optional[str]:
         # (a cancelled `codex login` deletes auth.json behind any reader).
         codex_cli.auth.signed_in(fresh=True)
         return CODEX_LOGIN_MSG
-    kwargs = _spawn_kwargs(os.environ.copy())
+    kwargs = _spawn_kwargs(agent_env())
     kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                   stderr=subprocess.STDOUT)
     try:
@@ -498,7 +497,7 @@ def _mcp_env() -> dict:
 def _spawn_codex(cmd: List[str], turn: TurnEnd):
     """A chat turn's subprocess, its MCP servers' forwarded variables in its
     environment, ended by `turn` (claude_code_runner.spawn_turn)."""
-    env = os.environ.copy()
+    env = agent_env()
     env.update(_mcp_env())
     kwargs = _spawn_kwargs(env)
     kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -837,7 +836,7 @@ def call_codex_oneshot(
     cmd += _base_flags(model, "low", with_mcp=False, instructions=instructions)
     cmd += ["--", prompt]
     try:
-        kwargs = _spawn_kwargs(os.environ.copy())
+        kwargs = _spawn_kwargs(agent_env())
         result = subprocess.run(
             cmd, capture_output=True, timeout=timeout_seconds, **kwargs)
     except subprocess.TimeoutExpired:

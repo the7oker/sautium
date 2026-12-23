@@ -1025,6 +1025,21 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   border-radius: calc(3 * var(--px));
 }
 
+/* A fenced block — the same readout on a panel of its own. A long line
+   wraps: what stands here is copied, and a copy takes no line break of it. */
+.ai-msg-prose pre {
+  margin: calc(8 * var(--px)) 0;
+  padding: calc(8 * var(--px)) calc(10 * var(--px));
+  background: var(--color-surface);
+  border-radius: calc(6 * var(--px));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-msg-prose pre code {
+  padding: 0;
+  background: none;
+}
+
 /* Tables — small, dense, scrollable horizontally on narrow widths so
    wide tag/criterion tables don't blow out the bubble. */
 .ai-msg-prose table {

@@ -1,9 +1,9 @@
 """Claude Code provider — wraps existing subprocess-based Claude Code runner."""
 
 import logging
-from typing import Optional
+from typing import Iterator, Optional
 
-from providers.base import BaseProvider, ProviderMessage, ProviderResult
+from providers.base import BaseProvider, ProviderMessage, StreamEvent, TurnEnd
 
 logger = logging.getLogger(__name__)
 
@@ -17,20 +17,21 @@ class ClaudeCodeProvider(BaseProvider):
     def models(self) -> list[str]:
         return ["sonnet", "haiku"]
 
-    def chat(
+    def chat_stream(
         self,
         message: str,
         history: Optional[list[ProviderMessage]] = None,
         system_prompt: str = "",
         model: Optional[str] = None,
-    ) -> ProviderResult:
+        turn: Optional[TurnEnd] = None,
+    ) -> Iterator[StreamEvent]:
         # Sentinel: this provider is registered for `available_providers()`
         # but the chat router routes its work through the subprocess
         # streamer (`call_claude_code_stream`) directly — Claude Code
         # tracks its own session id, which the registry has no way to
         # carry. The router special-cases `claude_code` for this reason.
         raise NotImplementedError(
-            "ClaudeCodeProvider.chat() is not used. The chat router "
+            "ClaudeCodeProvider.chat_stream() is not used. The chat router "
             "dispatches Claude Code via call_claude_code_stream()."
         )
 

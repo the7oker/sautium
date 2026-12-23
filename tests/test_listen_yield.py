@@ -648,6 +648,7 @@ def test_gear_research_claims_its_next_row_at_the_stop_and_its_stop_ends_the_wai
     import gear_research_worker as gear
     claimed = []
     monkeypatch.setattr(gear, "_worker_running", True)
+    monkeypatch.setattr(gear, "nobody_researches", lambda: False)
     monkeypatch.setattr(gear, "waits_for_claude", lambda look=True: False)
 
     def claim():

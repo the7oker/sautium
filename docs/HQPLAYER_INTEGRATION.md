@@ -261,10 +261,10 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
   - HQPlayer's saved Matrix Processor profiles, by name: picked on the
   HQPlayer screen and by the assistant (`hqplayer_list_matrix_profiles`,
   `hqplayer_get_matrix_profile`, `hqplayer_set_matrix_profile`). Sautium also
-  writes matrix material: `backend/eq_generator.py` emits parametric-EQ files
-  in Room EQ Wizard's text format (and HQPlayer's inline `iir:` plugin
-  syntax) for the Matrix Processor's Process field — the assistant's
-  `generate_eq_preset`
+  writes matrix material: `backend/eq_generator.py` gives a parametric EQ as
+  HQPlayer's inline `iir:` plugin text, pasted into the Matrix Processor's
+  Process field — the assistant's `generate_eq_preset` (until 2026-12-23 a
+  file in Room EQ Wizard's format, which no chat could hand over)
 - Mode and rate change only from the HQPlayer screen (`POST
   /api/hqplayer/config`): no assistant tool sets them (as of 2026-12-05)
 - `apply_settings(mode, rate, filter, filter1x, shaper, matrix_profile, convolution)` - any

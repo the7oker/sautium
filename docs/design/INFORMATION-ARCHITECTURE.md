@@ -1204,9 +1204,9 @@ and 13 stayed optional.
 11. ✅ **Background research worker** (`backend/gear_research_worker.py`) — picks up `gear_models` rows with
     `research_state = 'queued'`, performs WebSearch + WebFetch on
     audiophile sources, runs Claude synthesis, writes back specs +
-    summary + sentiment. Triggered only when an AI-on user adds the
-    gear; no-AI users read what their own node has cached (sharing it
-    between nodes is item 12, not built).
+    summary + sentiment. On a node with nobody to research it the row waits
+    for Claude Code or an Anthropic key (GEAR-ADVISOR § Research worker, since 2026-12-23);
+    sharing results between nodes is item 12, not built.
 12. ⏳ **P2P sync extension** — `gear_models` joins the sync inventory;
     not built (the sync carries no gear category). The blueprint modelled
     it on artist bios, which left the wire on 2026-09-19. User-specific

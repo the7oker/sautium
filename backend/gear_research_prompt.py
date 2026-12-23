@@ -254,9 +254,9 @@ technologies and community sentiment for a single audio product:
   model:    {model}
   category: {category}
 
-The output feeds a P2P-synchronised catalog shared across many user
-installations of the Sautium app. To be mergeable across nodes, your
-output MUST be canonical and stable for identical inputs.
+The output feeds a catalog whose ids are made from the names in it. To be
+mergeable with another installation's, your output MUST be canonical and
+stable for identical inputs.
 
 {_LANG_AND_KEY_RULES}
 

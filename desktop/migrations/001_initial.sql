@@ -243,6 +243,10 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
+    CREATE TYPE reply_end AS ENUM ('whole', 'cut', 'declined', 'empty', 'failed');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
     CREATE TYPE message_direction AS ENUM ('in', 'out');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
@@ -2708,7 +2712,11 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     is_not_relevant BOOLEAN DEFAULT FALSE,
     feedback_comment TEXT,
     feedback_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ DEFAULT now()
+    created_at TIMESTAMPTZ DEFAULT now(),
+    -- How an assistant's reply ended (backend/providers/base.ReplyEnd): the
+    -- fact alone — which replies go back to the model as history is
+    -- routers/chat._history's rule. A user's message is always 'whole'.
+    ended reply_end NOT NULL DEFAULT 'whole'
 );
 
 -- Idempotent column-add for existing installs that pre-date blocks_data.

@@ -619,7 +619,11 @@ def add_gear(req: GearAddRequest) -> Dict[str, Any]:
         )
         for src in own_sources:
             enqueue_pair(gm_id, src["id"])
-    return {"id": inserted["id"], "gear_model_id": gm_id}
+    from gear_research_worker import waits_now
+    state = db_query_one("SELECT research_state::text AS s FROM gear_models WHERE id = %(id)s::uuid",
+                         {"id": gm_id})["s"]
+    return {"id": inserted["id"], "gear_model_id": gm_id, "research_state": state,
+            "research_waits": waits_now() if state == "queued" else None}
 
 
 @router.put("/gear/{gear_id}")

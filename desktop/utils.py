@@ -18,7 +18,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
-from desktop.agent_login import UPDATES_SHUT, native_binary
+from desktop.agent_login import UPDATES_SHUT, agent_env, native_binary
 
 logger = logging.getLogger(__name__)
 
@@ -242,10 +242,8 @@ def claude_authenticated() -> bool:
     claude = get_claude_executable()
     if claude is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # Judged on the subscription the assistant bills, not a stray API key.
-    env.pop("ANTHROPIC_API_KEY", None)
+    # Judged on the subscription the assistant bills: agent_env carries no API key
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {"capture_output": True, "text": True, "encoding": "utf-8",
               "errors": "replace", "timeout": 30, "env": env}
     if sys.platform == "win32":
@@ -274,11 +272,9 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
     claude = get_claude_executable()
     if claude is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # The assistant runner drops ANTHROPIC_API_KEY so the CLI bills the OAuth
-    # subscription — the probe must test the same path, not a stray key.
-    env.pop("ANTHROPIC_API_KEY", None)
+    # The runner's own: no API key, so the CLI bills the OAuth subscription —
+    # the probe must test the same path, not a stray key.
+    env = {**agent_env(), **UPDATES_SHUT}
     # Like every Claude Code spawn, it names what it may use: no tool, no
     # MCP server (not the user's own either), one turn — in the temp
     # directory, stdin closed.
@@ -405,10 +401,7 @@ def codex_authenticated() -> bool:
     codex = get_codex_executable()
     if codex is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    env.pop("OPENAI_API_KEY", None)
-    env.pop("CODEX_API_KEY", None)
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {"capture_output": True, "timeout": 30, "env": env}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -431,12 +424,8 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
     codex = get_codex_executable()
     if codex is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # Mirror the runner: with auth.json present the env keys are dropped
-    # so the probe tests the stored credential, not a stray API key.
-    env.pop("OPENAI_API_KEY", None)
-    env.pop("CODEX_API_KEY", None)
+    # The runner's own: no API key, so the probe tests the stored credential
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {
         "capture_output": True, "text": True,
         "encoding": "utf-8", "errors": "replace",

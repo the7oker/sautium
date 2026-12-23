@@ -992,7 +992,7 @@ implementation details live in the code, DB and git history.
     2026-07-28.
   - Auth is auth.json only — a bare `OPENAI_API_KEY` is ignored (measured,
     0.149) — minted by `codex login --with-api-key`; no key reaches the
-    CLI's environment (`serving.hold_secrets`): billing must not silently
+    CLI's environment (`agent_login.agent_env`): billing must not silently
     leave the subscription.
   - No sub-mount of `~/.codex/sessions`: codex indexes threads in sqlite
     at the root, and a split would desync index from rollouts.

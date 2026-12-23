@@ -6,9 +6,12 @@ import time
 from typing import Any, Iterator, Optional
 
 from providers.base import (
+    TOO_MANY_STEPS,
+    TOOK_TOO_LONG,
     BaseProvider,
+    IncompleteReply,
     ProviderMessage,
-    ProviderResult,
+    ReplyEnd,
     StreamDone,
     StreamEvent,
     TextDelta,
@@ -20,6 +23,32 @@ logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = 15
 TIMEOUT_SECONDS = 120
+
+# What one answer may write, the model's thinking counted in it: Sonnet 5
+# thinks unless it is told not to, so a limit sized for the words alone cuts
+# them. A bound on a run-away answer, far above a real one; both models take
+# twice as much and more. A streamed request may ask for it; the SDK refuses
+# one that is not streamed above ~21,000 (it could run past ten minutes).
+MAX_TOKENS = 32000
+MAX_TOKENS_ONE_SHOT = 16000
+
+# How the model's own stop reasons end a reply. `tool_use` is not among them:
+# the turn goes on.
+_ENDS = {
+    "end_turn": ReplyEnd.WHOLE,
+    "stop_sequence": ReplyEnd.WHOLE,
+    "max_tokens": ReplyEnd.CUT,
+    "model_context_window_exceeded": ReplyEnd.CUT,
+    "refusal": ReplyEnd.DECLINED,
+}
+
+
+def _reply_end(stop_reason: Optional[str]) -> ReplyEnd:
+    end = _ENDS.get(stop_reason)
+    if end is None:
+        logger.warning(f"Anthropic ended a reply for a reason unknown here: {stop_reason!r}")
+        return ReplyEnd.WHOLE
+    return end
 
 
 def _humanize_error(exc: Exception) -> tuple[str, Optional[dict]]:
@@ -111,126 +140,15 @@ class AnthropicProvider(BaseProvider):
         use_model = model if model in self.models() else self.models()[0]
         response = self._get_client().messages.create(
             model=use_model,
-            max_tokens=4096,
+            max_tokens=MAX_TOKENS_ONE_SHOT,
             timeout=timeout,
             system=system_prompt,
             messages=[{"role": "user", "content": prompt}],
         )
-        return "".join(block.text for block in response.content if block.type == "text")
-
-    def chat(
-        self,
-        message: str,
-        history: Optional[list[ProviderMessage]] = None,
-        system_prompt: str = "",
-        model: Optional[str] = None,
-    ) -> ProviderResult:
-        from tools.converters import to_anthropic_tools
-        from tools.executor import execute_tool
-        from tools import REGISTRY
-
-        client = self._get_client()
-        use_model = model if model in self.models() else self.models()[0]
-        tools = to_anthropic_tools(REGISTRY)
-
-        # Build messages
-        messages: list[dict[str, Any]] = []
-        if history:
-            for m in history:
-                messages.append({"role": m.role, "content": m.content})
-        messages.append({"role": "user", "content": message})
-
-        tool_calls_count = 0
-        start_time = time.time()
-        last_text = ""  # accumulate text across iterations
-
-        for iteration in range(MAX_ITERATIONS):
-            if time.time() - start_time > TIMEOUT_SECONDS:
-                logger.warning("Anthropic provider timeout reached")
-                break
-
-            try:
-                response = client.messages.create(
-                    model=use_model,
-                    max_tokens=4096,
-                    system=system_prompt,
-                    tools=tools,
-                    messages=messages,
-                )
-            except Exception as e:
-                logger.error(f"Anthropic API error: {e}")
-                return ProviderResult(
-                    answer=f"Anthropic API error: {e}",
-                    provider=self.name,
-                    model=use_model,
-                )
-
-            # Collect text from this response
-            text_parts = []
-            for block in response.content:
-                if block.type == "text":
-                    text_parts.append(block.text)
-            if text_parts:
-                last_text = "\n".join(text_parts)
-
-            # Check if model wants to use tools
-            # stop_reason == "tool_use" means: process tools and call me again
-            # stop_reason == "end_turn" means: I'm done
-            if response.stop_reason != "tool_use":
-                # Model is done — return raw text including any SAUTIUM_BLOCKS
-                # marker. The chat router parses + hydrates the marker
-                # centrally so providers stay format-agnostic.
-                return ProviderResult(
-                    answer=last_text,
-                    model=use_model,
-                    provider=self.name,
-                    tool_calls_count=tool_calls_count,
-                )
-
-            # Process tool calls
-            # Convert content blocks to plain dicts (avoids Pydantic serialization issues)
-            content_dicts = []
-            for block in response.content:
-                if block.type == "text":
-                    content_dicts.append({"type": "text", "text": block.text})
-                elif block.type == "tool_use":
-                    content_dicts.append({
-                        "type": "tool_use",
-                        "id": block.id,
-                        "name": block.name,
-                        "input": block.input,
-                    })
-            messages.append({"role": "assistant", "content": content_dicts})
-
-            tool_results = []
-            for block in response.content:
-                if block.type == "tool_use":
-                    tool_calls_count += 1
-                    logger.info(f"Tool call [{iteration+1}]: {block.name}({json.dumps(block.input)[:200]})")
-                    result = execute_tool(block.name, block.input)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": result,
-                    })
-
-            messages.append({"role": "user", "content": tool_results})
-
-        # Exceeded iterations — return whatever text we collected
-        if last_text:
-            return ProviderResult(
-                answer=last_text,
-                model=use_model,
-                provider=self.name,
-                tool_calls_count=tool_calls_count,
-            )
-
-        return ProviderResult(
-            answer="Reached maximum tool call iterations without a final response.",
-            provider=self.name,
-            model=use_model,
-            tool_calls_count=tool_calls_count,
-        )
+        text = "".join(block.text for block in response.content if block.type == "text")
+        if _reply_end(response.stop_reason) is not ReplyEnd.WHOLE or not text.strip():
+            raise IncompleteReply(f"{use_model} gave no whole answer (stop reason: {response.stop_reason})")
+        return text
 
     def chat_stream(
         self,
@@ -240,12 +158,11 @@ class AnthropicProvider(BaseProvider):
         model: Optional[str] = None,
         turn: Optional[TurnEnd] = None,
     ) -> Iterator[StreamEvent]:
-        """Streaming variant of `chat`. Yields `TextDelta`s as the model
-        produces tokens, `ToolStart` whenever the model invokes a tool,
-        and ends with `StreamDone`. Tool execution still happens
-        synchronously between iterations — only token generation is
-        streamed. Once `turn` has ended it stops before its next model call
-        and before each tool."""
+        """Yields `TextDelta`s as the model produces tokens, `ToolStart`
+        whenever the model invokes a tool, and ends with `StreamDone`. Tools
+        run synchronously between the model's calls — only token generation
+        is streamed. Once `turn` has ended it stops before its next model
+        call and before each tool."""
         from tools.converters import to_anthropic_tools
         from tools.executor import execute_tool
         from tools import REGISTRY
@@ -273,14 +190,14 @@ class AnthropicProvider(BaseProvider):
                 yield StreamDone(
                     model=use_model, provider=self.name,
                     tool_calls_count=tool_calls_count,
-                    error="timeout",
+                    error=TOOK_TOO_LONG,
                 )
                 return
 
             try:
                 stream_ctx = client.messages.stream(
                     model=use_model,
-                    max_tokens=4096,
+                    max_tokens=MAX_TOKENS,
                     system=system_prompt,
                     tools=tools,
                     messages=messages,
@@ -329,24 +246,13 @@ class AnthropicProvider(BaseProvider):
                 yield StreamDone(
                     model=use_model, provider=self.name,
                     tool_calls_count=tool_calls_count,
+                    ended=_reply_end(final_msg.stop_reason),
                 )
                 return
 
-            # Round-trip tool calls. Same logic as `chat()` but split out
-            # so streaming and non-streaming paths share neither
-            # transient state nor a buffered "last_text".
-            content_dicts = []
-            for block in final_msg.content:
-                if block.type == "text":
-                    content_dicts.append({"type": "text", "text": block.text})
-                elif block.type == "tool_use":
-                    content_dicts.append({
-                        "type": "tool_use",
-                        "id": block.id,
-                        "name": block.name,
-                        "input": block.input,
-                    })
-            messages.append({"role": "assistant", "content": content_dicts})
+            # The answer goes back as it came, its thinking blocks included:
+            # the model works on from them, and the API takes them unchanged.
+            messages.append({"role": "assistant", "content": final_msg.content})
 
             tool_results = []
             for block in final_msg.content:
@@ -367,5 +273,5 @@ class AnthropicProvider(BaseProvider):
         yield StreamDone(
             model=use_model, provider=self.name,
             tool_calls_count=tool_calls_count,
-            error="max_iterations",
+            error=TOO_MANY_STEPS,
         )

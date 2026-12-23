@@ -189,11 +189,9 @@ def _auth_failure(evt: dict) -> Optional[str]:
 def _claude_env() -> dict:
     """Env for the Claude Code subprocess.
 
-    No ANTHROPIC_API_KEY reaches it — the process that starts it dropped the
-    node's credentials from its environment (serving.hold_secrets) — so the
-    CLI uses OAuth credentials (Claude subscription) rather than the
-    pay-as-you-go API account, which it silently bills when the variable is
-    set.
+    No ANTHROPIC_API_KEY reaches it (agent_login.agent_env), so the CLI uses
+    OAuth credentials (Claude subscription) rather than the pay-as-you-go
+    API account, which it silently bills when the variable is set.
 
     ENABLE_TOOL_SEARCH=false inlines every MCP tool schema upfront
     instead of deferring them behind a ToolSearch call — with deferral
@@ -202,7 +200,8 @@ def _claude_env() -> dict:
     same task). The schemas land in the prompt cache, so the extra
     input tokens are cheap.
     """
-    env = os.environ.copy()
+    from desktop.agent_login import agent_env
+    env = agent_env()
     env["MAX_THINKING_TOKENS"] = _MAX_THINKING_TOKENS
     env["ENABLE_TOOL_SEARCH"] = "false"
     # A start the CLI refuses ends in a result event saying why (above)
@@ -629,9 +628,9 @@ def write_docker_mcp_config() -> None:
 
 def spawn_kwargs(env: dict) -> dict:
     """Popen setup shared by every agent CLI spawn — Claude's and Codex's
-    chat turns, their one-shots, the sign-ins and status looks — from a
-    process that has dropped the node's credentials from its environment
-    (serving.hold_secrets; the agent reaches the database through its MCP
+    chat turns, their one-shots, the sign-ins and status looks. `env` starts
+    from agent_login.agent_env, which holds none of the node's credentials
+    nor a plugin's (the agent reaches the database through its MCP
     servers' own config and the backend through the API secret file): never
     root — a backend that still runs as root (a Docker image from before the
     node's own user) starts the child as the node's user, with no group but
