@@ -191,9 +191,9 @@ class _ArtistReading:
     compound's first part (feat./vs./pres., canon.split), a name MusicBrainz
     registers whole kept whole, else the first part of a compound every part
     of which MusicBrainz knows, a run of parts it registers whole one part
-    (canon.content.name_parts). That name is then
-    resolved to one MusicBrainz artist and written as its name: by name
-    (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
+    (canon.content.name_parts) — each compared as spelt, then with accents,
+    apostrophes and hyphens aside. That name is then resolved to one
+    MusicBrainz artist and written as its name: by name (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
     no compound (a compound's alias is a credit's redirect onto a member),
     an inverted "Last, First" by sort name — and where none of these names
     anyone, by an alias that is the name but for its marks (name_key: ВИА
@@ -536,24 +536,26 @@ class _ArtistReading:
 
     def _named(self, cleaned: str) -> Dict[str, Tuple[str, list]]:
         """The MusicBrainz artists a name names: by name (&↔and↔+, MB's
-        punctuation, the unaccent fold), by alias where the name is no
-        compound, an inverted "Last, First" by sort name — {row id: (MB
-        name, gids)}, Various Artists never."""
+        punctuation, the unaccent fold of each: every whole registered_whole
+        finds is named here too), by alias where the name is no compound, an
+        inverted "Last, First" by sort name — {row id: (MB name, gids)},
+        Various Artists never."""
         from canon.match import _PHANTOM_SEP, _own_spellings
         from canon.content import _VA_GID
         from db_pool import db_query
         from desktop.p2p.mb_slice_queries import name_spellings
-        spellings = list(dict.fromkeys(v.lower() for v in name_spellings(cleaned)))
         rows = db_query("""
             SELECT a.gid::text AS gid, a.name FROM mb_artist a
-             WHERE lower(a.name) = ANY(%(s)s) OR f_unaccent(a.name) = f_unaccent(%(q)s)""",
-                        {"s": spellings, "q": cleaned})
+             WHERE lower(a.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
+                OR f_unaccent(a.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(s)s::text[]) x))""",
+                        {"s": name_spellings(cleaned)})
         if not re.search(_PHANTOM_SEP, cleaned, re.IGNORECASE):
             rows += db_query("""
                 SELECT a.gid::text AS gid, a.name FROM mb_artist a
                   JOIN mb_artist_alias al ON al.artist = a.id
-                 WHERE lower(al.name) = ANY(%(s)s) OR f_unaccent(al.name) = f_unaccent(%(q)s)""",
-                             {"s": [v.lower() for v in _own_spellings(cleaned)], "q": cleaned})
+                 WHERE lower(al.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
+                    OR f_unaccent(al.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(s)s::text[]) x))""",
+                             {"s": _own_spellings(cleaned)})
         if not rows and ", " in cleaned:
             rows = db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)",
                             {"q": cleaned})
@@ -1413,8 +1415,8 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     key, discography.held_slot_keys). A row no tag spells stays ("Wisdome"
     on Earth, Wind & Fire's "Let's Groove"; a part the owner re-tagged away,
     until the tag has a featured writer of its own, B-539), and so does a
-    part a reading leaves undecided ("Terry Hall" of "Sinéad O'Connor &
-    Terry Hall", MusicBrainz's "O’Connor" unmatched) or reads on its own
+    part a reading leaves undecided ("Archie Belov" of "John Noir & Archie
+    Belov", John Noir unknown to MusicBrainz) or reads on its own
     ("Diplo"). A track a contradicting part's answer waits for (a node fed
     by slices), or a slot of which this node holds no key for, keeps its
     rows until a later move or re-read reaches it. Only a track an owned

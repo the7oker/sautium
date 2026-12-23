@@ -118,8 +118,8 @@ def _spelled(a: dict, name_eq: Sequence[str] = (), both_eq: Sequence[str] = (),
              trigram: Optional[str] = None) -> bool:
     """MusicBrainz's strings for `a` against the spellings a nomination
     probed, in the plan's own SQL forms (canon.match): its name equal (case
-    aside) to one of `name_eq`; its name or an alias equal to one of
-    `both_eq`, or unaccent-equal to one of `unaccent_eq`, or scoring
+    aside) or unaccent-equal to one of `name_eq`; its name or an alias equal
+    to one of `both_eq`, or unaccent-equal to one of `unaccent_eq`, or scoring
     `trigram` at the search's candidate floor; its sort name equal to
     `sort_eq`."""
     from canon.match import _CAND_SCORE
@@ -130,7 +130,7 @@ def _spelled(a: dict, name_eq: Sequence[str] = (), both_eq: Sequence[str] = (),
     row = db_query_one("""
         SELECT EXISTS (SELECT 1 FROM unnest(CAST(%(names)s AS text[])) n,
                                      unnest(CAST(%(name_eq)s AS text[])) v
-                        WHERE lower(n) = lower(v))
+                        WHERE lower(n) = lower(v) OR public.f_unaccent(n) = public.f_unaccent(v))
             OR EXISTS (SELECT 1 FROM unnest(CAST(%(both)s AS text[])) b,
                                      unnest(CAST(%(both_eq)s AS text[])) v
                         WHERE lower(b) = lower(v))
@@ -159,13 +159,13 @@ def name_premise(local_name: str, a: dict) -> bool:
     by it (canon.match._candidates), for no name of MusicBrainz's would
     confirm it."""
     from canon.match import _probe_variants
-    from desktop.p2p.mb_slice_queries import joiner_spellings
+    from desktop.p2p.mb_slice_queries import name_spellings
     q = (local_name or "").strip()
     if not q or not _mb_strings(a):
         return False
     if any(normalize(s) == normalize(q) for s in _mb_strings(a)):
         return True
-    return _spelled(a, name_eq=joiner_spellings(q), both_eq=[q] + list(_probe_variants(q)),
+    return _spelled(a, name_eq=name_spellings(q), both_eq=[q] + list(_probe_variants(q)),
                     unaccent_eq=[local_name], sort_eq=q if "," in q else None, trigram=q)
 
 
@@ -187,31 +187,33 @@ def phantom_premise(name: str, a: dict) -> bool:
     if re.search(_PHANTOM_SEP, name, re.IGNORECASE):
         return _spelled(a, name_eq=forms, both_eq=probes, sort_eq=sort_eq)
     return _spelled(a, name_eq=forms, both_eq=_own_spellings(name) + [name] + probes,
-                    unaccent_eq=[name], sort_eq=sort_eq)
+                    unaccent_eq=[name, *_own_spellings(name)], sort_eq=sort_eq)
 
 
 def exact_premise(name: str, a: dict) -> bool:
     """MusicBrainz's own strings for `a` spell `name` the way the unique-name
     tier nominates (canon.match._name_exact_gids): the name or an alias,
     exactly, in MusicBrainz's punctuation, or unaccented."""
-    from canon.match import _mb_spelling
+    from desktop.p2p.mb_slice_queries import mb_spelling
     if not (name or "").strip():
         return False
-    return _spelled(a, both_eq=[name, _mb_spelling(name)], unaccent_eq=[name])
+    return _spelled(a, both_eq=[name, mb_spelling(name)], unaccent_eq=[name])
 
 
 def part_premise(part: str, a: dict) -> bool:
     """`part` of a compound name is MusicBrainz's name or an alias of `a`, as
-    the name path of a collaboration split nominates its members — a run of
-    parts (a separator inside it, canon.content.compound_parts) by its name
-    alone, its joining word in any spelling, as the whole is."""
+    the name path of a collaboration split nominates its members
+    (canon.match.part_mbids: accents and punctuation aside) — a run of parts
+    (a separator inside it, canon.content.compound_parts) by its name alone,
+    its joining word in any spelling, as the whole is (registered_whole)."""
     from canon.content import _COLLAB_RE
-    from desktop.p2p.mb_slice_queries import joiner_spellings
+    from canon.match import _own_spellings
+    from desktop.p2p.mb_slice_queries import name_spellings
     if not (part or "").strip():
         return False
     if _COLLAB_RE.search(part):
-        return _spelled(a, name_eq=joiner_spellings(part))
-    return _spelled(a, both_eq=[part])
+        return _spelled(a, name_eq=name_spellings(part))
+    return _spelled(a, both_eq=[part], unaccent_eq=_own_spellings(part))
 
 
 def credit_premise(local_name: str, credit: Sequence[dict]) -> bool:

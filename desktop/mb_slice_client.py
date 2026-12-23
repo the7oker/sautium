@@ -651,8 +651,11 @@ class MBSliceClient:
 # name registered whole, a spelling, a bound recording's credit), so the
 # canon's pass of the artist its track is on, which ends by putting every
 # file of its copies where its identity says, is due again. A name matched
-# as a word, not a substring ("Air" wakes no "Fair").
-_WAKE_FILES_NAMING = """
+# as a word, not a substring ("Air" wakes no "Fair"), accents and punctuation
+# aside on both sides, as the reading looks it up: the name asked is often
+# MusicBrainz's ("Sinéad O’Connor"), the tag's "U2 & Sinéad O'Connor".
+_FOLDED = "f_unaccent(translate(normalize({}), '`´', ''''''))"
+_WAKE_FILES_NAMING = f"""
     UPDATE artists a SET last_mb_sync = NULL
      WHERE a.last_mb_sync IS NOT NULL AND a.id IN (
            SELECT ta.artist_id
@@ -660,12 +663,13 @@ _WAKE_FILES_NAMING = """
                    UNION ALL
                    SELECT track_id, raw_artist, raw_album_artist FROM hqp_library_files) f
              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-            WHERE lower(coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)) ~ %s)"""
+            WHERE {_FOLDED.format("coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)")} ~ %s)"""
 
 
 def _wake_files_naming(conn, name_key: str) -> None:
-    word = "(^|[^[:alnum:]])" + re.escape(name_key) + "($|[^[:alnum:]])"
     with conn.cursor() as cur:
+        cur.execute("SELECT " + _FOLDED.format("%s"), (name_key,))
+        word = "(^|[^[:alnum:]])" + re.escape(cur.fetchone()[0]) + "($|[^[:alnum:]])"
         cur.execute(_WAKE_FILES_NAMING, (word,))
 
 

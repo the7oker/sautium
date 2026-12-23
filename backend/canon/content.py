@@ -34,8 +34,9 @@ from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
-from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids, registered_whole
-from desktop.p2p.mb_slice_queries import joiner_spellings
+from canon.match import (_candidates, _exact_mbids, match_whole_gids, _name_exact_gids, _own_spellings, part_mbids,
+                         registered_whole, respelt_whole)
+from desktop.p2p.mb_slice_queries import name_spellings
 from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
 from canon.split import normalize_compound_artist
@@ -2863,10 +2864,10 @@ def compound_parts(name: str, registered: dict = None) -> list:
     (_COLLAB_RE), where a run of two or more parts that MusicBrainz
     registers whole is one part, with the MBIDs it is registered under —
     compared as the whole is (match.registered_whole: by name, its joining
-    word spelt "&", "and" or "+" in any case, never an alias) — and any other
-    part's gids None. From the head, the longest such run; the whole name is
-    never one, for a whole is its callers' own rule (match_whole_gids, asked
-    first). "Flowers And Sea Creatures & Da" is the band "Flowers and Sea
+    word spelt "&", "and" or "+" in any case, accents and punctuation aside,
+    never an alias) — and any other part's gids None. From the head, the
+    longest such run; the whole name is never one, for a whole is its
+    callers' own rule (match_whole_gids, asked first). "Flowers And Sea Creatures & Da" is the band "Flowers and Sea
     Creatures" and "Da", never "Flowers", though "Flowers", "Sea Creatures"
     and "Da" are artists too (CANON-WITH-2, 2026-12-21: the parts were cut at
     every separator at once, the lowercase ones before 2026-12-20 too).
@@ -2917,7 +2918,8 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     # names (CANON-COST-2 D1, D2 — a composer's track, the performers' recording)
     # says who performed, not who this artist is.
     # A multi-artist credit testifies only when it names every part of the
-    # compound that is an MB artist (by its name, as credited, or an alias):
+    # compound that is an MB artist (by its name, as credited, or an alias,
+    # accents and punctuation aside):
     # "Hans Zimmer and Lisa Gerrard" is not "Lisa Gerrard & Klaus Badelt",
     # however many of Gladiator's recordings that pair carries — the credit
     # most often met would drop Hans Zimmer (CANON-SYNC-1 Q7). The credit
@@ -2927,7 +2929,7 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     recs = [r for alb in plan["albums"] for r in alb["recordings"].values()]
     parts = compound_parts(name)
     forms = [(i, v, whole is None) for i, (p, whole) in enumerate(parts)
-             for v in ([p] if whole is None else joiner_spellings(p))]
+             for v in (_own_spellings(p) if whole is None else name_spellings(p))]
     credits = db_query("""
         WITH c AS (
             SELECT rec.artist_credit AS cid, ac.artist_count AS n, count(*) AS k
@@ -2937,12 +2939,12 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
                            WHERE acn.artist_credit = rec.artist_credit AND a.gid = ANY(%(voted)s::uuid[]))
             GROUP BY rec.artist_credit, ac.artist_count),
         f AS (
-            SELECT f.i, lower(f.p) AS p, f.alias
+            SELECT f.i, f_unaccent(f.p) AS p, f.alias
               FROM unnest(%(idx)s::int[], %(forms)s::text[], %(alias)s::bool[]) f(i, p, alias)),
         known AS (
             SELECT DISTINCT f.i FROM f
-             WHERE EXISTS (SELECT 1 FROM mb_artist a WHERE lower(a.name) = f.p)
-                OR (f.alias AND EXISTS (SELECT 1 FROM mb_artist_alias al WHERE lower(al.name) = f.p)))
+             WHERE EXISTS (SELECT 1 FROM mb_artist a WHERE f_unaccent(a.name) = f.p)
+                OR (f.alias AND EXISTS (SELECT 1 FROM mb_artist_alias al WHERE f_unaccent(al.name) = f.p)))
         SELECT c.cid, c.n,
                NOT EXISTS (
                    SELECT 1 FROM known
@@ -2950,9 +2952,9 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
                         SELECT 1 FROM f JOIN mb_artist_credit_name acn ON acn.artist_credit = c.cid
                           JOIN mb_artist a ON a.id = acn.artist
                          WHERE f.i = known.i
-                           AND (lower(acn.name) = f.p OR lower(a.name) = f.p
+                           AND (f_unaccent(acn.name) = f.p OR f_unaccent(a.name) = f.p
                                 OR (f.alias AND EXISTS (SELECT 1 FROM mb_artist_alias al
-                                                         WHERE al.artist = a.id AND lower(al.name) = f.p))))) AS names_parts
+                                                         WHERE al.artist = a.id AND f_unaccent(al.name) = f.p))))) AS names_parts
         FROM c ORDER BY c.k DESC, c.cid
     """, {"recs": recs, "voted": plan["artist_mbids"], "idx": [i for i, _v, _a in forms],
           "forms": [v for _i, v, _a in forms], "alias": [a for _i, _v, a in forms]}) if recs else []
@@ -2978,7 +2980,12 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
         return []
     if confirm.required():
         return _confirmed_name_members(artist_id, members)
-    return [(p, gids[0] if len(gids) == 1 else None) for p, gids in members]
+    # the one artist a part names, as MusicBrainz names him (the content path
+    # does): his MBID stays on that row, never moves to the tag's spelling
+    named = {r["gid"]: r["name"] for r in db_query(
+        "SELECT gid::text AS gid, name FROM mb_artist WHERE gid = ANY(%(g)s::uuid[])",
+        {"g": [gids[0] for _p, gids in members if len(gids) == 1]})}
+    return [(named[gids[0]], gids[0]) if len(gids) == 1 else (p, None) for p, gids in members]
 
 
 def name_parts(name: str, parts: list = None) -> list:
@@ -2986,8 +2993,9 @@ def name_parts(name: str, parts: list = None) -> list:
     bear it [(part, gids)], or [] — deterministic name evidence: the whole is
     NOT an mb_artist (a caller that reads no recording asks match_whole_gids
     first) AND every part (compound_parts) IS one: a run MusicBrainz
-    registers whole, or a part's exact name or alias. Source order =
-    credit order (position 0 = primary). A part whose exact name is ambiguous
+    registers whole, or a part's name or alias (canon.match.part_mbids:
+    accents and punctuation aside where none is spelt so). Source order =
+    credit order (position 0 = primary). A part whose name is ambiguous
     (several MB namesakes) still splits, its MBID left to content evidence.
     `; ` is MusicBrainz's own separator of a classical release's performer
     list, and no band name carries one (CANON-CLASSICAL-DESIGN §4.1, D3).
@@ -3002,24 +3010,18 @@ def name_parts(name: str, parts: list = None) -> list:
     # split (梶芽衣子 carries "Meiko Kaji" only as an alias, not the name).
     if (len(parts) == 2 and "," in name
             and not re.search(r" & | and | with | / |;", name, re.IGNORECASE)
-            and db_query("""
-                SELECT 1 FROM mb_artist WHERE lower(name) = lower(%(s)s)
-                UNION ALL
-                SELECT 1 FROM mb_artist_alias WHERE lower(name) = lower(%(s)s)
-                LIMIT 1""", {"s": f"{parts[1][0]} {parts[0][0]}"})):
+            and part_mbids(f"{parts[1][0]} {parts[0][0]}")):
         return []
     members = []
     for p, whole in parts:
-        gids = whole or sorted({r["gid"] for r in db_query("""
-            SELECT a.gid::text AS gid FROM mb_artist a WHERE lower(a.name) = lower(%(p)s)
-            UNION
-            SELECT a.gid::text FROM mb_artist a
-            JOIN mb_artist_alias al ON al.artist = a.id WHERE lower(al.name) = lower(%(p)s)
-        """, {"p": p})})
+        gids = whole or part_mbids(p)
         if not gids:
             return []   # any unknown part → don't split on name evidence
         members.append((p, gids))
+    if respelt_whole(name, members) and not all(whole or _exact_mbids(p) for p, whole in parts):
+        return []
     return members
+
 
 def _confirmed_credit_members(artist_id, name: str, credit_id: int, tracks: dict) -> list:
     """The content path re-made on MusicBrainz's answers: the recordings that
@@ -3061,7 +3063,7 @@ _NAMESAKES_ASKED = 5
 
 def _confirmed_name_members(artist_id, members: list) -> list:
     """The name path re-made on MusicBrainz's answers: each part is exactly
-    one artist MusicBrainz names by that part — its namesakes in the slice
+    one artist MusicBrainz names by that part, the member under his own name — its namesakes in the slice
     asked, a part MusicBrainz leaves ambiguous splits nothing (on a node
     without the dump an unconfirmed part would skip every check below) — and
     no two parts are members of one group (nor one a member of another): a
@@ -3096,7 +3098,7 @@ def _confirmed_name_members(artist_id, members: list) -> list:
         if in_groups & seen or in_groups & set(groups) - {gid}:
             return []
         seen |= in_groups
-    return [(part, next(iter(named))) for part, named in found]
+    return [(data["name"], mbid) for _part, named in found for mbid, data in named.items()]
 
 
 def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:

@@ -305,6 +305,18 @@ move, so it is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays
 2: `normalize` and `album_uuid` did not change, only which title a file's
 folder gives them.
 
+The name-spellings step (`name_spellings_v1`, 2026-12-23, NAME-SPELL-1 B-540)
+reads once more the copies whose tag artist the reading cuts otherwise now
+that it looks a name up with accents, apostrophes and hyphens aside: "U2 &
+Sinéad O'Connor" was read whole, MusicBrainz's artist being "Sinéad
+O’Connor", and is "U2" and her (canon.match.part_mbids, registered_whole).
+Each of their files goes to the track its identity names through the one
+settle, its listens and analysis with it, and wakes both artists' canon
+(_replay_name_spellings); the featured credits of the tracks a file left or
+reached are settled with it, as at any move. Rows the owner sees move, so it
+is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays 2:
+`normalize` did not change.
+
 The group-rows step (`group_rows_v1`, 2026-12-20, CANON-COLLAB-ROW-1 B-519)
 folds once every row of this node's own with no copy into the row that
 stands for its release group (discography.fold_group_rows over every group,
@@ -1846,6 +1858,14 @@ def apply_pending() -> dict:
                         "once: %s", out["album_titles"])
             _mark(conn, "album_titles_v1")
 
+        # After the albums' titles, which part the copies it settles; before
+        # the seed, as every step that settles copies
+        if not _marked(conn, "name_spellings_v1"):
+            out["name_spellings"] = _replay_name_spellings(conn)
+            logger.info("copies whose tag artist was read whole for an accent, an apostrophe or a "
+                        "hyphen, at the track their identity names, once: %s", out["name_spellings"])
+            _mark(conn, "name_spellings_v1")
+
         # After the compound-case settle, before the seed (whose import
         # folds its own groups)
         if not _marked(conn, "group_rows_v1"):
@@ -2012,6 +2032,71 @@ def _replay_compound_case(conn) -> dict:
         logger.info("compound_case_v1: settling %d copies of %d tag artists", len(variants), len(names))
         with get_db_context() as db:
             out.update(settle_copies(db, sorted(variants), complete=True, recredit=True))
+            db.commit()
+    return out
+
+
+def _replay_name_spellings(conn) -> dict:
+    """name_spellings_v1 (NAME-SPELL-1, B-540): the copies holding a file
+    whose tag artist the reading cuts otherwise than it did while it compared
+    names by lower() alone — "Peter Gabriel & Sinéad O'Connor", whose parts
+    MusicBrainz knew but for her apostrophe — or finds registered whole now
+    ("Andre Kostelanetz & His Orchestra", MusicBrainz's "André … and His
+    Orchestra": an accent and a joining word at once), settled by the one
+    writer, each file on the track its identity names, a moved file waking its
+    artists' canon. A name with a feat./vs./pres. is no compound of these (the reading
+    cuts it before it asks MusicBrainz). On a node fed by slices the settle
+    waits for MusicBrainz's answers where it needs them, and a part whose
+    slice comes later is read then (mb_slice_client._wake_files_naming). Idempotent: a copy whose
+    files are where their identity says moves nothing."""
+    from canon.content import compound_parts, compound_runs, name_parts
+    from canon.match import _by_spelling, _exact_mbids, registered_whole
+    from canon.occurrence import _segments, settle_copies
+    from database import get_db_context
+    from desktop.p2p.mb_slice_queries import joiner_spellings, name_spellings
+
+    with conn.cursor() as cur:
+        tags = {}
+        for t in ("media_files", "hqp_library_files"):
+            cur.execute(_TAG_ARTISTS_SQL.format(t=t))
+            tags.update({r[0]: _segments(r[0]) for r in cur.fetchall()})
+    tags = {tag: cut[0] for tag, cut in tags.items() if len(cut) == 1}
+    asked = set(tags.values()).union(*map(compound_runs, tags.values()))
+    registered = registered_whole(asked)
+    # the comparisons of before, kept here alone: the cut's, and the one the
+    # name was resolved by after it, which found a whole the cut did not know
+    spelt = _by_spelling({n: joiner_spellings(n) for n in asked}, "lower")
+    named_before = (_by_spelling({n: name_spellings(n) for n in tags.values()}, "lower").keys()
+                    | _by_spelling({n: [n] for n in tags.values()}, "f_unaccent").keys())
+
+    def cut(name: str) -> list:
+        parts = [] if name in registered else name_parts(name, compound_parts(name, registered))
+        return [p for p, _gids in parts] or [name]
+
+    def cut_before(name: str) -> list:
+        parts = [] if name in spelt else compound_parts(name, spelt)
+        known = len(parts) > 1 and all(whole or _exact_mbids(p) for p, whole in parts)
+        reordered = (known and len(parts) == 2 and "," in name
+                     and not re.search(r" & | and | with | / |;", name, re.IGNORECASE)
+                     and _exact_mbids(f"{parts[1][0]} {parts[0][0]}"))
+        return [p for p, _whole in parts] if known and not reordered else [name]
+
+    def read_otherwise(name: str) -> bool:
+        return (cut(name) != cut_before(name)
+                or name in registered and name not in named_before)
+
+    names = sorted(tag for tag, name in tags.items() if read_otherwise(name))
+    variants = set()
+    with conn.cursor() as cur:
+        for t in ("media_files", "hqp_library_files"):
+            cur.execute(_COPIES_OF_SQL.format(t=t), (names,))
+            variants |= {r[0] for r in cur.fetchall()}
+    conn.commit()
+    out = {"names": len(names), "asked": len(variants)}
+    if variants:
+        logger.info("name_spellings_v1: settling %d copies of %d tag artists", len(variants), len(names))
+        with get_db_context() as db:
+            out.update(settle_copies(db, sorted(variants), complete=True))
             db.commit()
     return out
 

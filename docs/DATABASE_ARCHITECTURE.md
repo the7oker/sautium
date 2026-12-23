@@ -274,16 +274,25 @@ Brian Auger" — and was read whole while "with" read as Jeff Golub; a run
 of its parts MB registers whole, compared as the whole is, one part — from
 the head, the longest — since 2026-12-21, CANON-WITH-2: the parts were cut
 at every separator at once, so "Flowers And Sea Creatures & Da" read as
-"Flowers", in lowercase before 2026-12-20 too, `content.compound_parts`); then
-ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
-unaccent fold), by alias where the name is no compound and by its own
-spelling (never its joining word respelt: MB keeps a collaboration's "X and
-Y" as an alias redirected onto a member), an inverted "Last, First" by sort
-name. The spellings are one copy, `mb_slice_queries.joiner_spellings`, which
-the slice server probes too (`name_spellings`). Several candidates: the one whose
-discography holds the copy's album, else whose recording of the file's
-title is of its length (2 s), or two of the copy's titles, while no title
-is another's; a name that is one candidate's own MB name is that artist.
+"Flowers", in lowercase before 2026-12-20 too, `content.compound_parts`).
+The whole, a run and a part are each compared as spelt (case aside) and,
+where no MB artist is spelt so, by `f_unaccent` over the tag's spelling and
+MB's own punctuation (`match.registered_whole`, `match.part_mbids`; since
+2026-12-23, NAME-SPELL-1 B-540: by `lower()` alone until then, so "U2 &
+Sinéad O'Connor" was read whole for MB's "O’Connor", "E-Mantra & XOA" for its
+U+2010 hyphen). The spelling decides first, so a part one artist bears never
+turns ambiguous for another's accent; and parts known but for an accent do not
+cut a name MB holds as an alias of an artist who is none of them ("Lil' Jon &
+The East Side Boyz", `match.respelt_whole`). Then ONE MB artist, written as
+its name — by name (&↔and↔+, MB's punctuation, the unaccent fold), by alias
+where the name is no compound and by its own spelling (never its joining word
+respelt: MB keeps a collaboration's "X and Y" as an alias redirected onto a
+member), an inverted "Last, First" by sort name. The spellings are one copy,
+`mb_slice_queries.name_spellings`, which the slice server probes too. Several
+candidates: the one whose discography holds the copy's album, else whose
+recording of the file's title is of its length (2 s), or two of the copy's
+titles, while no title is another's; a name that is one candidate's own MB
+name is that artist.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
 `MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
@@ -387,14 +396,18 @@ split again every pass); the AI canon writes a verdict and
 settles. `occurrence.settle_copies` is the one replay: the scanner's import
 and re-read, the end of a canon pass (after an own cascade binding of an
 older matcher the pass did not state again is dropped), a slice import
-that names a file's artist (it wakes that artist's pass), an AI verdict,
+that names a file's artist, accents and punctuation aside (it wakes that
+artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
 its names in a case other than lowercase, or whose `+` spelling MB registers
 whole; since 2026-12-21, CANON-WITH-2, before a release carried it, also
 those with a run of parts MB registers whole; and since 2026-12-21,
 CANON-WITH-3, before a release carried it, each of their tracks moved or
-not rid of the featured credits below).
+not rid of the featured credits below) and `name_spellings_v1` (2026-12-23,
+NAME-SPELL-1: once, the copies whose tag artist the comparison above cuts
+otherwise than `lower()` alone did; the featured credits of the moved tracks
+only).
 **A move re-derives the primary credit and the composers; the settle takes
 off a featured credit only where today's reading contradicts it on
 MusicBrainz's evidence** (since 2026-12-21, CANON-WITH-3 and CANON-WITH-4,
@@ -417,8 +430,8 @@ cut are no evidence against either). A row goes where
 every span the track's tags spell it as is contradicted so and MB's credit
 of no slot on the track names it (the mint's key,
 `discography.held_slot_keys`). Every other row stays: one a reading leaves
-undecided ("Terry Hall" of "Sinéad O'Connor & Terry Hall": `name_parts`
-folds no apostrophe, MB writes "O’Connor"), a part read on its own
+undecided ("Archie Belov" of "John Noir & Archie Belov": MB knows no John
+Noir), a part read on its own
 ("Diplo"), a row no tag spells ("Wisdome" on Earth, Wind & Fire's "Let's
 Groove") — and a part the owner re-tagged away stays, as in 0.3.14, until
 the tag has a featured writer of its own that recomputes from today's tag

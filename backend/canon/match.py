@@ -2,17 +2,18 @@
 
 Name → MusicBrainz candidate MBIDs: exact name/alias probe, fuzzy search
 score-gate, and name-variant (surname reorder / prefix strip / diacritic /
-mojibake) probes. The one place future match-whole improvements (alias-aware,
-unaccent) should land — every specialized canon algorithm (content, phantom)
-draws its candidates from here; a joining word's spellings (&↔and↔+) are the
-one copy the slice server shares, desktop/p2p/mb_slice_queries.joiner_spellings.
+mojibake) probes; and the comparison of a whole and of a compound's part, as
+spelt, then but for accents and punctuation (registered_whole, part_mbids).
+Every specialized canon algorithm (content, phantom) draws its candidates from
+here; the spellings of a name (its joining word &↔and↔+, MB's punctuation) are
+the one copy the slice server shares, desktop/p2p/mb_slice_queries.name_spellings.
 """
 import re
 import unicodedata
 
 import mb_backend as mb
 from db_pool import db_query
-from desktop.p2p.mb_slice_queries import MB_PUNCT, joiner_spellings
+from desktop.p2p.mb_slice_queries import joiner_spellings, mb_spelling, name_spellings
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
 
@@ -43,18 +44,27 @@ def match_whole_gids(name: str) -> list:
 
 
 def registered_whole(names) -> dict:
-    """match_whole_gids for many names in one query: each name MusicBrainz
+    """match_whole_gids for many names at once: each name MusicBrainz
     registers whole → its MBIDs, a name it does not absent. The one
     comparison of a whole, for the whole name and for a run of a compound's
-    parts (canon.content.compound_parts)."""
-    spellings = {n: joiner_spellings(n) for n in names}
+    parts (canon.content.compound_parts): as spelt, else but for accents and
+    punctuation (part_mbids, whose rule this is for a whole)."""
+    out = _by_spelling({n: joiner_spellings(n) for n in names}, "lower")
+    out.update(_by_spelling({n: name_spellings(n) for n in names if n not in out}, "f_unaccent"))
+    return out
+
+
+def _by_spelling(spellings: dict, fold: str) -> dict:
+    """Of {name: its spellings}, the names an MB artist bears one of by NAME,
+    both sides under the SQL function `fold` (indexed) → the MBIDs, those of
+    its first spelling first."""
     probes = sorted({v for vs in spellings.values() for v in vs})
     if not probes:
         return {}
     by_spelling: dict = {}
-    for r in db_query("""
+    for r in db_query(f"""
             SELECT v.s, a.gid::text AS gid FROM unnest(%(v)s::text[]) v(s)
-              JOIN mb_artist a ON lower(a.name) = lower(v.s)
+              JOIN mb_artist a ON {fold}(a.name) = {fold}(v.s)
              ORDER BY a.gid""", {"v": probes}):
         by_spelling.setdefault(r["s"], []).append(r["gid"])
     out = {}
@@ -63,6 +73,34 @@ def registered_whole(names) -> dict:
         if gids:
             out[n] = gids
     return out
+
+
+def part_mbids(part: str) -> list:
+    """The MB artists one part of a compound names, by name or alias: those
+    that bear it as it is spelt (case aside), else those that bear it but for
+    accents, apostrophes and hyphens — a tag's "Sinéad O'Connor" is MB's
+    "Sinéad O’Connor" (B-540, NAME-SPELL-1). The spelling first, so a part
+    one artist bears never turns ambiguous for another's accent. On a node fed
+    by slices "nobody bears it as spelt" is the slices' word, as every absence
+    there is."""
+    return sorted(_exact_mbids(part) or _unaccent_gids(*_own_spellings(part)))
+
+
+def respelt_whole(name: str, members: list) -> bool:
+    """Whether `name` is an alias, accents and punctuation aside, of an MB
+    artist that is none of its parts `members` [(part, gids)]: the whole
+    under another name ("Lil' Jon & The East Side Boyz" of "Lil Jon & The East
+    Side Boyz", "Antonio Carlos & Jocafi" of "Antônio Carlos e Jocáfi"),
+    where a collaboration's alias is redirected onto a member. It outweighs
+    parts known but for an accent alone (canon.content.name_parts); parts
+    known as they are spelt are cut whatever it says. On a node fed by slices
+    the slice's row is enough: it only leaves the name as it was read."""
+    held = {r["gid"] for r in db_query("""
+        SELECT a.gid::text AS gid FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
+         WHERE f_unaccent(al.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(q)s::text[]) x))""",
+        {"q": _own_spellings(name)})}
+    return bool(held) and bool(held - {g for part, gids in members
+                                       for g in [*gids, *_unaccent_gids(*_own_spellings(part))]})
 
 
 def _probe_variants(name: str) -> list:
@@ -139,19 +177,15 @@ def _candidates(name: str) -> list:
 # MB's style guide stores apostrophes as U+2019 and hyphens as U+2010, while
 # library/Last.fm names use ASCII (and assorted apostrophe stand-ins: backtick,
 # acute accent) — so 'Anita O'Day' / 'Lab`s Cloud' / 'Aphrodite´s Child' / 'VC-118A'
-# miss the exact index against the MB spelling. _mb_spelling re-spells to MB's form
-# (+ collapses whitespace) so they match off the existing lower(name) index — no
-# fuzzy, no new index. Oracle-justified (canon.eval punct-bucket misses).
-def _mb_spelling(name: str) -> str:
-    return " ".join(name.translate(MB_PUNCT).split())
-
-
+# miss the exact index against the MB spelling. mb_spelling re-spells to MB's form
+# so they match off the existing lower(name) index — no fuzzy, no new index.
+# Oracle-justified (canon.eval punct-bucket misses).
 def _own_spellings(name: str) -> list:
     """`name` as it is spelt and in MB's punctuation — the spellings an alias
     is probed by. Never its joining word respelt (joiner_spellings): MB keeps
     a collaboration's "X and Y" as an alias redirected onto a member, so the
     respellings are probed by NAME alone (CANON-WITH-1, 2026-12-20)."""
-    return list(dict.fromkeys((" ".join(name.split()), _mb_spelling(name))))
+    return list(dict.fromkeys((" ".join(name.split()), mb_spelling(name))))
 
 
 def _name_exact_gids(name: str) -> list:
@@ -162,26 +196,28 @@ def _name_exact_gids(name: str) -> list:
     collision or an accent-collapse onto two entities is skipped, not guessed
     (André Sobota, Basil O'Glue → 1 each; Tomas Dvorak → several Dvořáks → skip)."""
     gids = set(_exact_mbids(name))
-    gids |= set(_exact_mbids(_mb_spelling(name)))
+    gids |= set(_exact_mbids(mb_spelling(name)))
     gids |= set(_unaccent_gids(name))
     return list(gids)
 
 
-def _unaccent_gids(name: str) -> list:
-    """MBIDs whose name or alias unaccent-folds equal to `name` — bridges an
-    ASCII-tagged owned/Last.fm name to MB's accented canonical ('Tomas Dvorak' →
+def _unaccent_gids(*names: str) -> list:
+    """MBIDs whose name or alias unaccent-folds equal to one of `names` — bridges
+    an ASCII-tagged owned/Last.fm name to MB's accented canonical ('Tomas Dvorak' →
     'Tomáš Dvořák', 'Manuel Gottsching' → 'Göttsching') where there is no ASCII
     alias and a query-side NFKD fold can't help (the accents are on the MB side).
     Indexed via f_unaccent. Latin-only — CJK/Cyrillic pass through unchanged and
     are served by the alias path instead."""
     return [r["gid"] for r in db_query("""
         SELECT a.gid::text AS gid FROM mb_artist a
-        WHERE f_unaccent(a.name) = f_unaccent(%(q)s)
+        WHERE f_unaccent(a.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(q)s::text[]) x))
         UNION
         SELECT a.gid::text FROM mb_artist a
         JOIN mb_artist_alias al ON al.artist = a.id
-        WHERE f_unaccent(al.name) = f_unaccent(%(q)s)
-    """, {"q": name})]
+        WHERE f_unaccent(al.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(q)s::text[]) x))
+    """, {"q": list(names)})]
+
+
 def release_title_keys(gids: list) -> dict:
     """gid → the release_match_keys of every release group and release the MB
     artist is credited on. The album channel of a name decision: an album the
@@ -238,7 +274,7 @@ def phantom_candidate_gids(name: str) -> list:
                 out.append(g)
 
     own = [] if compound else _own_spellings(name)
-    for v in set(joiner_spellings(name)) | {_mb_spelling(name)}:
+    for v in set(joiner_spellings(name)) | {mb_spelling(name)}:
         if v not in own:   # name-only: a compound's alias is a member credit-redirect
             add(r["gid"] for r in db_query(
                 "SELECT gid::text AS gid FROM mb_artist WHERE lower(name) = lower(%(q)s)",
