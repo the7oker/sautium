@@ -156,7 +156,8 @@ class LauncherApp(ctk.CTk):
             lambda work: threading.Thread(target=work, daemon=True, name="node-identity").start(),
             self.ui_call, lambda: self._shutting_down,
             ready=self._identity_ready, unborn=self._identity_unborn, missing=self._identity_missing,
-            unsettled=self._identity_unsettled, failed=self._identity_failed)
+            unsettled=self._identity_unsettled, failed=self._identity_failed,
+            told=lambda words: self._show_notes("Sautium", [words]))
         # The account's key, made in this process (desktop/identity_birth):
         # by the wizard's account step, or by this window when a stop came
         # before it was made. One process makes a node's key — in launcher

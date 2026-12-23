@@ -673,12 +673,45 @@ def _record_signing_key(pubkey: str) -> None:
     _write(SIGNING_KEY_SETTING, pubkey.lower())
 
 
+def _finish_rotation(d) -> None:
+    """A rotation the last run was cut in, finished (node_identity.
+    finish_rotation). One the system refuses is the log's, and the next
+    start's: the node starts on what it holds."""
+    import p2p_identity
+    from db_pool import db_execute
+    from desktop.node_identity import finish_rotation
+    try:
+        finished = finish_rotation(d)
+    except OSError as e:
+        logger.error("A change of the node's identity was cut off and could not be finished: %s", e)
+        return
+    if finished:
+        logger.warning("A change of the node's identity was cut off: it is finished now")
+        p2p_identity.forget_cached()
+        bump_epoch()
+        db_execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
+
+
 def record_identity_state() -> None:
     """At start, after the migrations: the key this node signs with, when one
-    resolves (the identity folder's or the environment's), as its signing key
-    of record; with none, whether the database says the node had one
-    (OWN_SEALS_SQL), for the status to say once per start."""
+    resolves, as its signing key of record; with none, whether the database
+    says the node had one (OWN_SEALS_SQL), for the status to say once per
+    start. A rotation cut on its way is finished first, with what follows one
+    (_after_rotation): the epoch that signs every browser out, the address
+    to verify again. Next an info of the key that is missing or damaged is
+    made again (node_identity.settle_info) — in launcher mode by the
+    launcher's own check (ensure_identity), which has a window to say it
+    in."""
     global _identity_missing, _followed
+    d = _identity_dir()
+    if d is not None:
+        _finish_rotation(d)
+    if d is not None and not launcher_mode():
+        from config import settings
+        from desktop.node_identity import settle_info
+        said = settle_info(d, settings.database_url)
+        if said is not None:
+            logger.warning(said)
     pubkey = _expected_pubkey()
     _followed = pubkey
     if pubkey is not None:
