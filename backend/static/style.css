@@ -320,9 +320,11 @@ body.sautium-base {
 /* His album with no file that opens here now (its disk out, its copy
    away): the tile keeps its place, its cover dimmed under the one word. */
 .album-tile.is-not-here .album-cover img,
+.album-tile.is-not-here .album-cover .placeholder-badge > span,
 .album-tile.is-not-here .album-title,
 .album-tile.is-not-here .album-artist,
 .mosaic-tile.is-not-here .mosaic-cover img,
+.mosaic-tile.is-not-here .mosaic-cover .placeholder-badge > span,
 .mosaic-tile.is-not-here .mosaic-title,
 .mosaic-tile.is-not-here .mosaic-artist {
   opacity: 0.45;
@@ -348,7 +350,9 @@ body.sautium-base {
   box-shadow: calc(2 * var(--px)) calc(-2 * var(--px)) 0 calc(-1 * var(--px)) rgba(0, 0, 0, 0.45);
   pointer-events: none;
 }
-.album-cover .placeholder-badge {
+/* The title in the square of an album with no cover (albumTileCover), on every
+   shelf: hidden while the picture before it stands, loading or loaded. */
+.placeholder-badge {
   position: absolute;
   inset: 0;
   display: grid;
@@ -358,12 +362,22 @@ body.sautium-base {
   font-size: var(--text-caption);
   text-transform: uppercase;
   letter-spacing: var(--tracking-caption);
+  line-height: var(--lh-snug);
   color: var(--color-text-muted);
   text-align: center;
   background: linear-gradient(135deg,
     var(--cover-bg-1, #2A2420),
     var(--cover-bg-2, #1B1714));
 }
+.placeholder-badge > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+img:not([hidden]) + .placeholder-badge { display: none; }
 
 .album-title {
   font-size: var(--text-label);

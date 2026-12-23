@@ -1,13 +1,14 @@
 """An artist's loose tracks on an album tile, in the Web UI (SINGLES-1 §3.5),
 run under Node on a page that runs app-shell's code as written
 (tests/dom_page.js): the tile wears the artist's photo, and where the node
-has none, the first file's art; where neither loads the tile's gradient
-shows. Any other album's tile is drawn as before. On an artist page's
+has none, the first file's art; where neither loads its title shows, as on
+the tile of any album without a cover (B-575). On an artist page's
 Albums scroll one dashed gap stands wherever the group changes — his
 releases, the ones he is featured on, his loose tracks — and none for a
 group that is empty. Skipped where Node is not."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -38,9 +39,12 @@ CODE = "\n".join([
     SHELL[SHELL.index("  const _photoSaid = new Map();"):SHELL.index("  // An album tile's <img>")],
     _function("coverUrl"),
     _function("albumCoverImg"),
+    _function("albumTileCover"),
     _function("renderAlbumTile"),
     _function("renderAlbumRow"),
     _function("renderMosaicTile"),
+    _function("renderSessionTile"),
+    _function("renderMbAlbumRow"),
     _function("albumGroup"),
     _function("groupedAlbumsHtml"),
 ])
@@ -62,7 +66,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(input.code + `
-  this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile, groupedAlbumsHtml };`, ctx);
+  this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile, renderSessionTile, renderMbAlbumRow, groupedAlbumsHtml };`, ctx);
 const api = ctx.__api;
 
 // an <img>'s src reflects its attribute
@@ -83,7 +87,8 @@ function chain(el) {
     fail(img);
     if (!gone(img)) seen.push(img.src);
   }
-  return { seen, hidden: gone(img) };
+  const [, title] = img.parentNode.children;
+  return { seen, hidden: img.hidden, title: title.className === 'placeholder-badge' && title.textContent };
 }
 const wrap = html => { const d = document.createElement('div'); d.innerHTML = html; return d; };
 
@@ -100,6 +105,14 @@ for (const [name, item] of Object.entries({ loose, bare, release })) {
     row: chain(wrap(api.renderAlbumRow([item]))),
   };
 }
+// an album with no address of a cover: its square's children, on every shelf
+const none = { id: 'n1', album_id: 'n1', title: 'No Sleeve', album: 'No Sleeve', artist: 'A' };
+const square = el => [...el.querySelector('.album-cover, .mosaic-cover').children].map(c => [c.className, c.textContent]);
+out.none = {
+  mosaic: square(api.renderMosaicTile(none)), tile: square(api.renderAlbumTile(none)),
+  session: square(api.renderSessionTile(none)), row: square(wrap(api.renderAlbumRow([none]))),
+  mb: square(wrap(api.renderMbAlbumRow([none]))),
+};
 // the scroll as the page reads it: each tile's title, a gap as '|'
 const scroll = albums => [...wrap(api.groupedAlbumsHtml(albums, a => `<b>${a.title}</b>`)).children]
   .map(el => el.classList.contains('group-gap') ? '|' : el.textContent).join(' ');
@@ -129,17 +142,39 @@ def drawn():
 def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
     for kind in ("mosaic", "tile", "row"):
         assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7"],
-                                        "hidden": True}, kind
+                                        "hidden": True, "title": "Other tracks"}, kind
 
 
-def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
+def test_with_no_file_art_the_photo_alone_and_then_the_title(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True}, kind
+        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True,
+                                       "title": "Other tracks"}, kind
 
 
-def test_any_other_album_wears_its_own_cover_as_before(drawn):
+def test_any_other_album_wears_its_own_cover_and_then_its_title(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True}, kind
+        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True,
+                                          "title": "Surface"}, kind
+
+
+def test_an_album_without_a_cover_shows_its_title_on_every_shelf(drawn):
+    """B-575: a square with the title and a bare one stood side by side."""
+    for kind, square in drawn["none"].items():
+        assert square == [["placeholder-badge", "No Sleeve"]], kind
+
+
+def test_every_album_tile_draws_its_square_the_one_way():
+    """The artist page's shelves and the editions are drawn inside their
+    screens: they too name the one helper, and no tile spells its own."""
+    assert SHELL.count('class="placeholder-badge"') == 1
+    assert SHELL.count("${albumTileCover(") == 8
+    drawn_squares = re.findall(r'<div class="(?:mosaic|album)-cover"\s+style=.*', SHELL)
+    assert len(drawn_squares) == 8
+
+
+def test_the_title_stands_only_where_no_picture_does():
+    css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
+    assert "\nimg:not([hidden]) + .placeholder-badge { display: none; }\n" in css
 
 
 def test_one_gap_stands_wherever_the_albums_group_changes(drawn):

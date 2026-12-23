@@ -443,16 +443,23 @@
     });
   }
 
-  // An album tile's <img>, hidden when nothing loads (the tile's gradient
-  // shows): an artist's loose tracks (`loose_artist_id`, SINGLES-1) have no
-  // sleeve of their own and wear the artist's photo, else their first file's
-  // art; any other album its own cover. `attrs`:
-  // the renderer's own attributes.
+  // An album tile's <img>, hidden when nothing loads: an artist's loose
+  // tracks (`loose_artist_id`, SINGLES-1) have no sleeve of their own and wear
+  // the artist's photo, else their first file's art; any other album its own
+  // cover. `attrs`: the renderer's own attributes.
   function albumCoverImg(item, attrs = '') {
     const own = coverUrl(item);
     if (item && item.loose_artist_id) return photoImg(item.loose_artist_id, { cover: own, attrs });
     if (!own) return '';
-    return `<img src="${own}" alt="" ${attrs} onerror="this.onerror=null;this.style.display='none'">`;
+    return `<img src="${own}" alt="" ${attrs} onerror="this.onerror=null;this.hidden=true">`;
+  }
+
+  // An album tile's square, the one way on every shelf: the cover, else the
+  // title. The title is there from the start and shows once no picture comes —
+  // no address, or nothing loaded from it (style.css, .placeholder-badge) —
+  // never under one still loading.
+  function albumTileCover(item, title) {
+    return `${albumCoverImg(item, 'loading="lazy"')}<div class="placeholder-badge"><span>${escapeHtml(title || '')}</span></div>`;
   }
 
   // An artist page's Albums scroll holds its groups in the order the server
@@ -3982,10 +3989,6 @@
     // is of an owned album's files (album_away is NULL for one with none).
     if (item.is_owned === false) tile.classList.add('is-phantom');
     const c = coverPlaceholderColors(title || artist || 'x');
-    // a hidden <img> reveals the parent's gradient + label
-    const cover = albumCoverImg(item, `loading="lazy"
-              style="width:100%;height:100%;object-fit:cover;display:block;"`)
-      || `<div class="placeholder-badge">${escapeHtml(title || '')}</div>`;
     const sim = (similarity != null)
       ? `<div class="album-similarity">${similarity.toFixed(2)}</div>`
       : '';
@@ -4001,7 +4004,7 @@
     if (id) tile.dataset.albumId = id;
     tile.innerHTML = `
       <div class="album-cover" style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">
-        ${cover}${held}${out}
+        ${albumTileCover(item, title)}${held}${out}
       </div>
       <div class="album-title">${escapeHtml(title || '')}</div>
       <div class="album-artist">${escapeHtml(artist || '')}</div>
@@ -4105,12 +4108,6 @@
     tile.type = 'button';
     tile.className = 'album-tile';
     const c = coverPlaceholderColors(title || subtitle || 'x');
-    const url = coverUrl(item);
-    const cover = url
-      ? `<img src="${url}" alt="" loading="lazy"
-              onerror="this.style.display='none'"
-              style="width:100%;height:100%;object-fit:cover;display:block;">`
-      : `<div class="placeholder-badge">${escapeHtml(title || '')}</div>`;
     const stack = (item.album_count > 1 && item.origin !== 'radio')
       ? `<span class="album-tile-editions">${Number(item.album_count)}</span>` : '';
     const repeat = (item.repeat_count > 1)
@@ -4126,7 +4123,7 @@
     if (item.album_id) tile.dataset.albumId = item.album_id;
     tile.innerHTML = `
       <div class="album-cover" style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">
-        ${cover}${repeat}${stack}${out}
+        ${albumTileCover(item, title)}${repeat}${stack}${out}
       </div>
       <div class="album-title">${escapeHtml(title || '')}</div>
       <div class="album-artist">${escapeHtml(subtitle || '')}${source}</div>
@@ -5576,9 +5573,6 @@
     return `<div class="shuffle-row d-album-row">${
       items.map(a => {
         const c = coverPlaceholderColors(a.title || '');
-        const cover = a.cover_url
-          ? `<img src="${escapeHtml(artSrc(a.cover_url))}" alt="" loading="lazy" onerror="this.style.display='none'">`
-          : '';
         const yr = a.year ? ` · ${a.year}` : '';
         return `
           <button class="mosaic-tile is-phantom" type="button"
@@ -5587,7 +5581,7 @@
                   data-mb-rg-gid="${escapeHtml(a.gid)}"
                   data-local-album-id="${escapeHtml(a.local_album_id || '')}">
             <div class="mosaic-cover"
-                 style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${cover}</div>
+                 style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${albumTileCover(a, a.title)}</div>
             <div class="mosaic-title">${escapeHtml(a.title || '')}</div>
             <div class="mosaic-artist">${escapeHtml((a.artist || '') + yr)}</div>
           </button>`;
@@ -5781,9 +5775,6 @@
       items.map(a => {
         const c = coverPlaceholderColors(a.album || a.title || a.album_id || '');
         const phantom = a.is_owned === false ? ' is-phantom' : '';
-        const cover = albumCoverImg({cover_url: a.cover_url, cover_id: a.cover_id,
-                                     media_file_id: a.media_file_id,
-                                     loose_artist_id: a.loose_artist_id}, 'loading="lazy"');
         // Relevance score (cosine), shown when the item carries one — e.g. the
         // album page's "Similar albums" shelf. Mono+blue per the DS token for
         // cosine-similarity readouts. Absent on Discovery shelves.
@@ -5797,7 +5788,7 @@
           <button class="mosaic-tile${phantom}${out ? ' is-not-here' : ''}" type="button"
                   data-album-id="${escapeHtml(a.album_id || '')}">
             <div class="mosaic-cover"
-                 style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${cover}${score}${out}</div>
+                 style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${albumTileCover(a, a.album || a.title)}${score}${out}</div>
             <div class="mosaic-title">${escapeHtml(a.album || a.title || '')}</div>
             <div class="mosaic-artist">${escapeHtml(a.artist || '')}</div>
           </button>`;
@@ -5872,13 +5863,12 @@
     tile.type = 'button';
     tile.className = 'mosaic-tile';
     if (item.id) tile.dataset.albumId = item.id;
-    const cover = albumCoverImg(item, 'loading="lazy"');
     const out = item.not_here
       ? `<span class="album-tile-feat album-tile-out">${escapeHtml(notHereWords(item.not_here).mark)}</span>` : '';
     if (out) tile.classList.add('is-not-here');
     tile.innerHTML = `
       <div class="mosaic-cover"
-           style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${cover}${out}</div>
+           style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${albumTileCover(item, item.title)}${out}</div>
       <div class="mosaic-title">${escapeHtml(item.title || '')}</div>
       <div class="mosaic-artist">${escapeHtml(item.artist || '')}</div>
     `;
@@ -6580,10 +6570,6 @@
     const albumsList = d.albums || [];
     function ownedAlbumTileHtml(a) {
       const c = coverPlaceholderColors(a.title || a.id);
-      const inner = albumCoverImg(a, 'loading="lazy"')
-        || `<div class="placeholder-badge"
-              style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${
-                escapeHtml(a.title || '')}</div>`;
       // is_primary === false = artist appears only as featured /
       // collaborator on this album; mark with a small "feat." badge
       // so the discography is honest without splitting into sections.
@@ -6610,7 +6596,7 @@
                 data-group-id="${escapeHtml(a.group_id || a.id)}"
                 data-edition-count="${a.edition_count || 1}">
           <div class="album-cover"
-               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${inner}${featBadge}${heldBadge}${editionsBadge}${outBadge}</div>
+               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${albumTileCover(a, a.title)}${featBadge}${heldBadge}${editionsBadge}${outBadge}</div>
           <div class="album-tile-title">${escapeHtml(a.title || '')}</div>
           <div class="album-tile-year${hasMetric ? '' : ' unavailable'}">${metricLine}</div>
         </button>`;
@@ -6690,12 +6676,6 @@
     const phantomGlyphHtml = phantomGlyphSvg ? `<span class="ic">${phantomGlyphSvg}</span>` : '';
     function newAlbumTileHtml(a) {
       const c = coverPlaceholderColors(a.title || a.id);
-      const url = coverUrl(a);
-      const inner = url
-        ? `<img src="${url}" alt="" loading="lazy" onerror="this.style.display='none'">`
-        : `<div class="placeholder-badge"
-              style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${
-                escapeHtml(a.title || '')}</div>`;
       const metricRaw = (a.metric || '').toString();
       const hasMetric = !!metricRaw;
       const metricLine = hasMetric
@@ -6707,7 +6687,7 @@
         <button class="album-tile is-unowned" type="button"
                 data-album-id="${escapeHtml(a.id)}">
           <div class="album-cover"
-               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${inner}</div>
+               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${albumTileCover(a, a.title)}</div>
           <div class="album-tile-title">${escapeHtml(a.title || '')}</div>
           <div class="album-tile-year${hasMetric ? '' : ' unavailable'}">${metricLine}</div>
         </button>`;
@@ -7561,11 +7541,6 @@
     // matches that screen exactly — both render under .detail-screen .h-scroll.
     const editionsHtml = editions.map(e => {
       const ec = coverPlaceholderColors(e.edition_name || e.album_id);
-      const eurl = coverUrl(e);
-      const inner = eurl
-        ? `<img src="${eurl}" alt="" loading="lazy" onerror="this.style.display='none'">`
-        : `<div class="placeholder-badge"
-              style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${escapeHtml(e.edition_name || '')}</div>`;
       const tc = e.track_count === 1 ? '1 track' : `${e.track_count} tracks`;
       // an edition none of whose files opens here now: the album tile's mark (B-152)
       const out = e.not_here
@@ -7573,7 +7548,7 @@
       return `
         <button class="album-tile${out ? ' is-not-here' : ''}" type="button" data-album-id="${escapeHtml(e.album_id)}">
           <div class="album-cover"
-               style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${inner}${out}</div>
+               style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${albumTileCover(e, e.edition_name)}${out}</div>
           <div class="album-tile-title">${escapeHtml(e.edition_name || '')}</div>
           <div class="album-tile-year">${escapeHtml(tc)}</div>
         </button>`;
