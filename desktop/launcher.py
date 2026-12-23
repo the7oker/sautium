@@ -1585,6 +1585,7 @@ class LauncherApp(ctk.CTk):
             self.ui_call(lambda: self._progress_text.configure(text=msg))
 
         def _run():
+            from desktop import node_backup
             from desktop.restore import restore_launcher_node
             if self.p2p_manager:
                 try:
@@ -1600,7 +1601,7 @@ class LauncherApp(ctk.CTk):
                                                progress=progress)
             except Exception as e:
                 logger.error(f"Restore failed: {e}", exc_info=True)
-                failure = str(e)[:200]
+                failure = node_backup.said_failure(e, "read", path)[:200]
                 self.ui_call(lambda: self._set_status("error", "Restore failed"))
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
             else:

@@ -595,3 +595,93 @@ def _wait_for(cond, timeout=15):
     while not cond():
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.01)
+
+
+# ── Why a command ended (OWNER-DATA-1, E9) ─────────────────────────────────
+
+import errno  # noqa: E402
+import os  # noqa: E402
+
+import psycopg2  # noqa: E402
+
+NO_ROOM = OSError(errno.ENOSPC, "No space left on device")
+
+
+def _raises(e):
+    def run(*_a, **_k):
+        raise e
+    return run
+
+
+def _at(where: str) -> OSError:
+    return PermissionError(errno.EACCES, "Permission denied", where)
+
+
+@pytest.fixture
+def commands(backup_mod, monkeypatch, tmp_path):
+    """Each command as it ends when its work raises: (its arguments, where to
+    make its work raise, what it was doing to which path)."""
+    import life_merge
+    import share
+    monkeypatch.setattr(backup_mod, "held_seeds", lambda to: [b"s" * 32])
+    monkeypatch.setattr(backup_mod, "_share_exporter", lambda: ({}, None))
+    monkeypatch.setattr(backup_mod.settings, "backup_dir", str(tmp_path / "backups"))
+    monkeypatch.setattr(backup_mod.settings, "export_dir", str(tmp_path / "exports"))
+
+    class Target:
+        def connect(self): return self
+        def close(self): pass
+    monkeypatch.setattr(backup_mod, "pg_target", lambda *_a: Target())
+    given = str(tmp_path / "a.sbk")
+    return {
+        "create": (["create"], backup_mod, "create", "written", str(tmp_path / "backups")),
+        "create into a folder": (["create", "--out", str(tmp_path)], backup_mod, "create", "written", str(tmp_path)),
+        "export": (["export"], share, "export_file", "written", str(tmp_path / "exports")),
+        "import": (["import", given], share, "apply_import", "read", given),
+        "import's plan": (["import", given, "--dry-run"], share, "plan_import", "read", given),
+        "merge": (["merge", given], life_merge, "merge_backup", "read", given),
+    }
+
+
+COMMANDS = ("create", "create into a folder", "export", "import", "import's plan", "merge")
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_a_command_the_system_refuses_says_why_and_which_file(backup_mod, commands, monkeypatch, capsys, name):
+    """A full disk or a folder it may not write was a traceback in the log and
+    "the backup did not finish" on the page."""
+    argv, module, work, act, path = commands[name]
+    beside = os.path.join(path, "x.part") if act == "written" else path
+    for e, said in ((NO_ROOM, f"The backup file could not be {act}: No space left on device: {path}"),
+                    (_at(beside), f"The backup file could not be {act}: Permission denied: {path}"),
+                    # another file is named, never taken for the backup
+                    (_at("/etc/other"), "Permission denied: /etc/other"),
+                    (psycopg2.OperationalError("connection refused\nIs the server running?"),
+                     "database: connection refused"),
+                    (backup_mod.nb.Refused("not this one"), "not this one")):
+        monkeypatch.setattr(module, work, _raises(e))
+        args = backup_mod.parser().parse_args([*argv, "--progress-json"])
+        run = {"create": backup_mod._cmd_create, "export": backup_mod._cmd_export,
+               "import": backup_mod._cmd_import, "merge": backup_mod._cmd_merge}[args.cmd]
+        assert run(args) == 1
+        assert json.loads(capsys.readouterr().out.strip()) == {"phase": "error", "message": said}
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_a_command_that_was_cancelled_says_so_and_no_failure(backup_mod, commands, monkeypatch, capsys, name):
+    argv, module, work, _act, _path = commands[name]
+    monkeypatch.setattr(module, work, _raises(backup_mod.nb.Cancelled("cancelled")))
+    args = backup_mod.parser().parse_args([*argv, "--progress-json"])
+    assert {"create": backup_mod._cmd_create, "export": backup_mod._cmd_export,
+            "import": backup_mod._cmd_import, "merge": backup_mod._cmd_merge}[args.cmd](args) == 1
+    assert json.loads(capsys.readouterr().out.strip()) == {"phase": "cancelled"}
+
+
+@pytest.mark.parametrize("argv", [["restore"], ["inspect"]])
+def test_a_file_that_is_not_there_ends_a_restore_with_words(backup_mod, monkeypatch, tmp_path, argv):
+    monkeypatch.setattr("serving.hold_secrets", lambda: set())
+    monkeypatch.setattr(backup_mod, "held_seeds", lambda to: [b"s" * 32])
+    missing = tmp_path / "gone.sbk"
+    with pytest.raises(SystemExit) as end:
+        backup_mod.main([*argv, str(missing)])
+    assert end.value.code == f"error: The backup file could not be read: No such file or directory: {missing}"

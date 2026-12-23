@@ -127,21 +127,21 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
         reader = nb.BackupReader(fp)
         reader.unlock_with_seeds(seeds)
         manifest = reader.read_manifest()
+        filled: Dict[str, object] = {}
+
+        def fill_identity() -> None:
+            progress("Completing the identity folder…")
+            filled.update(nb.write_identity(identity_dir(), identity_files,
+                                            backup_key=reader.node["pubkey"],
+                                            live_key=nb.seed_pubkey(seeds[0])))
         result = nb.restore_database(reader, target, manifest=manifest, replace=replace,
                                      progress=show, file_size=total,
-                                     identity_sink=identity_files.__setitem__,
+                                     identity_sink=identity_files.__setitem__, before_swap=fill_identity,
                                      machine=nb.machine_facts(get_data_dir()))
-    progress("Completing the identity folder…")
-    result["identity"] = nb.write_identity(identity_dir(), identity_files,
-                                           backup_key=reader.node["pubkey"],
-                                           live_key=nb.seed_pubkey(seeds[0]))
+    result["identity"] = filled
     for line in result["fit"]["notes"]:
         logger.info("restore: %s", line)
     return result
-
-
-def _said(e: Exception) -> str:
-    return str(e) if isinstance(e, nb.BackupError) else f"Cannot read the file: {e}"
 
 
 class RestoreDialog(ctk.CTkToplevel):
@@ -210,14 +210,14 @@ class RestoreDialog(ctk.CTkToplevel):
             with open(path, "rb") as fp:
                 header, _ = nb.read_header(fp)
         except (nb.BackupError, OSError) as e:
-            self._status.configure(text=_said(e), text_color="#ef4444")
+            self._status.configure(text=nb.said_failure(e, "read", path), text_color="#ef4444")
             return
         facts = (f"Backup of {header['node']['username']} from "
                  f"{header.get('created_at', '')[:10]}, key {header['node']['pubkey'][:12]}…")
         try:
             manifest = open_backup(path)
         except (nb.BackupError, OSError) as e:
-            self._status.configure(text=f"{facts}\n\n{_said(e)}", text_color="#ef4444")
+            self._status.configure(text=f"{facts}\n\n{nb.said_failure(e, 'read', path)}", text_color="#ef4444")
             return
         self._manifest = manifest
         text = f"{facts}\nContents: " + describe(manifest)

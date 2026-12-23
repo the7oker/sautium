@@ -1451,8 +1451,12 @@ def create_database(
     password: str,
     port: int = 5432,
     progress_cb: Optional[Callable] = None,
+    notes: Optional[list] = None,
 ) -> None:
-    """Create the sautium role, sautium database, and install pgvector."""
+    """Create the sautium role, sautium database, and install pgvector. A
+    database missing because a restore's swap was cut is put back, never made
+    empty (node_backup.settle_swap: its words go to `notes`)."""
+    from desktop import node_backup
     if progress_cb:
         progress_cb("Creating database and user...")
 
@@ -1480,9 +1484,17 @@ def create_database(
                 logger.info("Created role 'sautium'")
 
             # Create database if not exists
-            cur.execute(
-                "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
-            )
+            held = "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
+            cur.execute(held)
+            if not cur.fetchone():
+                settled = node_backup.settle_swap(node_backup.PgTarget(
+                    host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
+                    admin_user="postgres", admin_password=password))
+                if settled is not None:
+                    logger.warning(settled)
+                    if notes is not None:
+                        notes.append(settled)
+            cur.execute(held)
             if not cur.fetchone():
                 cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
                     launcher_locale(cur)))
@@ -1952,7 +1964,7 @@ def full_init(
         raise RuntimeError(failure)
     password = config["postgres_password"]
 
-    create_database(password, port=port, progress_cb=progress_cb)
+    create_database(password, port=port, progress_cb=progress_cb, notes=notes)
     failure = settle_engine(password, port=port, progress_cb=progress_cb)
     if failure is not None:
         raise RuntimeError(failure)

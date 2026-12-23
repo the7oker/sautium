@@ -1160,6 +1160,78 @@ def test_a_way_back_cut_short_after_its_renames_renames_nothing_more(monkeypatch
     ha._restore(Path("/x"), {"POSTGRES_DB": "music_ai"}, "music_ai_pre_update")
     assert len(ran) == 1
 
+
+@pytest.mark.parametrize("statements", [0, 1, 2, 3, 4], ids=["before it", "older dropped", "sessions closed",
+                                                             "live renamed away", "copy in place"])
+def test_a_way_back_cut_after_each_statement_keeps_what_the_failed_release_wrote(monkeypatch, statements):
+    """OWNER-DATA-1, E7, on a real PostgreSQL. The first try is cut after so
+    many statements; the agent's next one ends in the same place wherever
+    that was: the copy under the node's name, the failed release's database
+    kept beside it. Cut between the renames, the second try dropped it."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    from tests.conftest import PG, _admin
+    admin = _admin()
+    if not shutil.which("psql") or admin is None:
+        pytest.skip("no PostgreSQL and psql for the way back")
+    name = "sautium_test_way_back"
+    copy, failed = f"{name}_pre_update", f"{name}_failed_update"
+    left = [statements]
+
+    class Cut(Exception):
+        pass
+
+    def psql(args, **kw):
+        at, first = args.index("psql"), args.index("-c")
+        for statement in args[first + 1::2]:
+            if statement.startswith("SELECT datname"):
+                pass                                    # what is there: asked before the first of them
+            elif left[0] == 0:
+                raise Cut
+            else:
+                left[0] -= 1
+            done = subprocess.run(["psql", "-h", PG["host"], "-p", str(PG["port"]), *args[at + 1:first],
+                                   "-c", statement], capture_output=True, timeout=60, check=True,
+                                  env={**os.environ, "PGPASSWORD": PG["password"]})
+        return done
+
+    def says() -> dict:
+        out = {}
+        for db in (name, copy, failed):
+            try:
+                conn = psycopg2.connect(dbname=db, **PG)
+            except psycopg2.OperationalError:
+                continue
+            with conn.cursor() as cur:
+                cur.execute("SELECT v FROM which")
+                out[db] = cur.fetchone()[0]
+            conn.close()
+        return out
+    monkeypatch.setattr(ha, "_run", psql)
+    env = {"POSTGRES_DB": name, "POSTGRES_USER": PG["user"]}
+    try:
+        with admin.cursor() as cur:
+            for db, which in ((name, "the failed release's"), (copy, "before the update"),
+                              (failed, "an earlier update's")):
+                cur.execute(f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)')
+                cur.execute(f'CREATE DATABASE "{db}"')
+                conn = psycopg2.connect(dbname=db, **PG)
+                with conn, conn.cursor() as c:
+                    c.execute("CREATE TABLE which AS SELECT %s::text AS v", (which,))
+                conn.close()
+        if statements < 4:
+            with pytest.raises(Cut):
+                ha._restore(Path("/x"), env, copy)
+        left[0] = 99
+        for _ in range(2):              # the next try, and one more
+            ha._restore(Path("/x"), env, copy)
+            assert says() == {name: "before the update", failed: "the failed release's"}
+    finally:
+        with admin.cursor() as cur:
+            for db in (name, copy, failed):
+                cur.execute(f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)')
+        admin.close()
+
+
 def test_an_answer_the_node_did_not_take_is_said_first_at_the_next_run(checkout, node, monkeypatch):
     handler, api = node
     monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
