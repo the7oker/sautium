@@ -64,6 +64,16 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
 - **A rewrite.** A newer signed release that does not descend from HEAD (a
   rewritten history) is refused. The dialog says that reinstalling moves to
   it, and nothing is purged.
+- **A move that is cut** (since 2026-12-23, INSTALL-1). The move of the tree is
+  written down in `.git/sautium-move` before it begins and struck off once it
+  is whole. One the power, a kill or git's own time cut is finished by whoever
+  comes next (the updater, the launcher's start, an installer's bootstrap), or
+  undone where it cannot be finished, with what is already fetched
+  (`updater.settle`); the tree's own edits are set aside as at any update.
+  Where neither works nothing starts, and the window says so with Try Again.
+  An installed bootstrap gains this with a newer installer only: under one
+  from before 0.3.20, a cut that leaves a new `launcher.py` without a module
+  it needs ends in "Sautium could not start", and a newer installer mends it.
 - **The floor.** `v0.1.0` and `v0.1.1` are lightweight and unsigned, made
   before releases were signed. Nothing at or below `0.1.1` is ever a release.
 
@@ -1063,8 +1073,9 @@ re-downloads every asset over the public URL and verifies it.
    backend and its core packages from the release's lock, ffmpeg,
    fpcalc and deno beside the tree — ~0.7 GB; the app opens then, and the AI
    models install in the background (HARDWARE-TIERS § 7, "A launcher is Nano
-   until its model stack lands"). Windows asks for administrator permission once per
-   firewall rule the launcher opens (web player, media surfaces, P2P).
+   until its model stack lands"). Windows asks for administrator permission once, for
+   all the firewall rules the launcher opens (web player, media surfaces, P2P,
+   LAN discovery); a No is kept and not asked again.
 3. The setup wizard creates the account and the database, as on macOS below.
    Node.js is downloaded from nodejs.org when an AI agent is picked.
 4. Uninstalling (Apps & Features) removes the program and asks whether to
