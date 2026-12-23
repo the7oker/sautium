@@ -1497,25 +1497,145 @@ def test_the_nodes_own_streams_are_known_at_an_address_it_had_before(fake, monke
         b.shutdown()
 
 
-def test_a_playlist_unread_at_the_attach_is_judged_at_the_next_answer(fake):
-    """Never written over into the silence: the poller reads it and judges
-    it as a return's."""
-    fake.playlist, fake.track = list(_THEIRS), 1
+@pytest.mark.parametrize("own", [False, True], ids=["theirs", "ours"])
+def test_a_playlist_unread_at_the_attach_is_judged_at_the_next_answer(fake, monkeypatch, own):
+    """Never written over into the silence, nor added to meanwhile: the
+    poller reads it and judges it as a return's. The node's own takes the
+    queue then, the place an output switch kept standing."""
+    from playback import manager as manager_mod
+    fake.playlist, fake.track = (["file:///E:/Music/A/01.flac"] if own else list(_THEIRS)), 1
+    held = list(fake.playlist)
     fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">busy</PlaylistGet>'
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    b.resume_at(2, 31.0)
+    try:
+        mgr.append([_item("E:/Music/N/09.flac", 9)])
+        _polls(fake, 2)
+        assert fake.playlist == held and not _edits(fake)
+        del fake.replies["PlaylistGet"]
+        if own:
+            assert _wait(lambda: len(fake.playlist) == 4 and not b.drift)
+        else:
+            assert _wait(lambda: b.drift)
+            assert fake.playlist == _THEIRS and not _edits(fake)
+        _polls(fake, 1)
+        assert mgr._latest_status.get("resume") == {"index": 2, "position": 31}
+        assert b.play()
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2
+                     and len(fake.playlist) == 4)
+    finally:
+        b.shutdown()
+
+
+def test_somebodys_playlist_stays_theirs_once_the_queue_takes_its_files(fake, monkeypatch):
+    """The files of the person's own list are the library's too: queued here
+    after the attach, they made it the node's — the next track went into it,
+    and a radio's start emptied it."""
+    from playback import manager as manager_mod
+    held = ["file:///E:/Music/L/01.flac", "file:///E:/Music/L/02.flac"]
+    fake.playlist, fake.track = list(held), 1
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        mgr.append([_item("E:/Music/L/01.flac", 51), _item("E:/Music/L/02.flac", 52)])
+        _polls(fake, 2 * hb.DRIFT_CHECK_EVERY)
+        mgr.append([_item("E:/Music/N/09.flac", 9)])
+        assert b.queue_clear_after_current(lambda: None)
+        _polls(fake, 2)
+        assert b.drift and fake.playlist == held and not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+def test_somebodys_playlist_stays_theirs_while_it_plays_a_file_of_the_queues(fake, monkeypatch):
+    """They play their own list in HQPlayer's window, on a track the queue
+    names too: what is added to the queue meanwhile is no part of it."""
+    from playback import manager as manager_mod
+    held = [_THEIRS[0], "file:///E:/Music/A/02.flac", _THEIRS[1]]
+    fake.playlist, fake.track = list(held), 1
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 2, 5.0
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
+        mgr.append([_item("E:/Music/N/09.flac", 9)])
+        _polls(fake, 2)
+        assert fake.playlist == held and not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("held, ours", [
+    ([1, 2, 3, 4, 5, 6], True),                     # as it was left
+    ([1, 2, 3], True),                              # the queue has grown since
+    ([4, 2, 5, 6], True),                           # a tail behind entries of before
+    ([4, 2], False), ([2, 3, 5], False),            # a choice of their own from the same library
+], ids=["whole", "grown", "tail", "resorted", "picked"])
+def test_a_choice_from_the_queues_own_files_is_not_taken_for_the_queue(fake, held, ours):
+    """A queue of the whole library names every file a person may put into
+    HQPlayer: a list of the node's own starts or ends as the queue does."""
+    fake.playlist = [f"file:///E:/Music/A/0{i}.flac" for i in held]
+    b = _attach(_album(6))
+    try:
+        assert b.drift != ours and len(fake.playlist) == (6 if ours else len(held))
+        assert ours or not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+def test_the_nodes_own_playlist_is_known_though_a_file_of_it_is_away_now(fake, monkeypatch):
+    """One of the queue's files is gone at the restart (a disk away): a gap
+    of the queue, and an entry of the node's own all the same."""
+    fake.playlist = [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
+    gap = HqpBackend.gap
+    monkeypatch.setattr(HqpBackend, "gap", lambda self, it: (
+        "its file is away" if it.media_file_id == 3 else gap(self, it)))
     b = _attach(_album(3))
     try:
-        _polls(fake, 2)
-        assert not b.drift
-        del fake.replies["PlaylistGet"]
-        assert _wait(lambda: b.drift)
-        assert fake.playlist == _THEIRS and not _edits(fake)
+        assert not b.drift and len(fake.playlist) == 2
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("playing_through_a_restart", [False, True])
+def test_a_queue_left_in_hqplayer_is_known_whichever_attachment_gave_it(
+        fake, monkeypatch, playing_through_a_restart):
+    """Handed over by one attachment, played on and added to under the next:
+    all of it is the node's at the one after."""
+    from playback import manager as manager_mod
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    b.shutdown()
+    if playing_through_a_restart:
+        _restarted(monkeypatch)
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 5.0
+    b = _attach(mgr)
+    mgr.append([_item("E:/Music/N/09.flac", 9)])
+    assert _wait(lambda: len(fake.playlist) == 4)
+    b.shutdown()
+    with fake._lock:
+        fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
+    other = PlaybackManager()
+    other.queue.replace([_item("E:/Music/B/01.flac", 21)])
+    monkeypatch.setattr(manager_mod, "manager", other)
+    b = _attach(other)
+    try:
+        assert not b.drift and fake.playlist == ["file:///E:/Music/B/01.flac"]
     finally:
         b.shutdown()
 
 
 def test_a_playlist_of_thousands_is_judged_by_each_name_once(fake, monkeypatch):
-    """Five thousand entries against a queue as long, entry against slot,
-    held the attach — and every canary after it — for a minute."""
+    """Entry against slot, a playlist of five thousand and a queue as long
+    would hold the attach — and each canary after it — for some twenty
+    seconds (0.9 s at a thousand)."""
     n = 5000
     asked = []
     names = hb._names_of
@@ -1548,12 +1668,14 @@ def test_drift_is_read_through_hqplayers_escapes(fake):
     assert b.drift
 
 
-def test_adopt_resolves_paths_tokens_and_foreign_uris(fake, monkeypatch):
+@pytest.mark.parametrize("state", [PlaybackState.PLAYING, PlaybackState.STOPPED])
+def test_adopt_resolves_paths_tokens_and_foreign_uris(fake, monkeypatch, state):
     proxy = streaming_service.get_proxy()
     tok = proxy.register_file("/music/A/02.flac", "audio/flac")
     fake.playlist = ["file:///E:/Music/A/01.flac", f"http://127.0.0.1:0/file/{tok}",
                      "file:///X:/foreign.flac"]
-    fake.state = int(PlaybackState.PLAYING)
+    held = list(fake.playlist)
+    fake.state = int(state)
     fake.track = 2
 
     def spans(spans_):
@@ -1572,7 +1694,7 @@ def test_adopt_resolves_paths_tokens_and_foreign_uris(fake, monkeypatch):
         items = mgr.queue.snapshot()
         assert [it.media_file_id for it in items] == [1, 2, None]
         assert items[2].source == {"kind": "uri", "uri": "file:///X:/foreign.flac"}
-        assert not [c for c, _ in fake.commands if c == "PlaylistAdd"]
+        assert fake.playlist == held and not _edits(fake)
     finally:
         b.shutdown()
 

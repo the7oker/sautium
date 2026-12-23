@@ -1004,10 +1004,10 @@ class HqpLink:
         # until its next full mirror — kept by the link, which every backend
         # attached to this HQPlayer shares, never by one of them
         self.refusals: list = []
-        # Every URI the last attachment that handed this HQPlayer anything
-        # handed it since its last full mirror (HqpBackend._given), left as it
-        # detached: the next attach knows by them a stopped HQPlayer's
-        # playlist for the node's own (HqpBackend._left_here)
+        # Every URI the attachments over since this HQPlayer's playlist was
+        # last cleared for a queue handed it (HqpBackend._given): the next
+        # attach knows by them a stopped HQPlayer's playlist for the node's
+        # own (HqpBackend._left_here)
         self.left: frozenset = frozenset()
         self._state_lock = threading.Lock()
         self._late_stop: Optional[_LateStop] = None

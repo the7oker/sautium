@@ -1107,12 +1107,18 @@ comes after the control port answers again — so neither can end the wait.
     the person's first Play takes HQPlayer. Until then an attach handed a
     stopped HQPlayer the queue whatever it held. The node's own, taken afresh
     as before (`_left_here`): an empty playlist, or one whose every entry is a
-    stream at this node's media proxy (of any session), a file the restored
-    queue names (in any order, a part of it too), a file of the queue's at an
-    address the node had before (by its token), or one the attachment before
-    handed it in this process (an older queue, another output having played
-    since). One foreign entry makes it another's; so does an older queue by
-    path after a restart — those files cannot be told from the person's own.
+    stream at this node's media proxy (of any session), a file of the queue's
+    at an address the node had before (by its token), one the attachments
+    before left there in this process (an older queue, another output having
+    played since), or a file the restored queue names, in a list that starts
+    as the queue starts or ends as it ends — a queue of the whole library
+    names every file a person may pick. One foreign entry makes it another's;
+    so does an older queue by path after a restart, and a track by path that
+    left the queue while HQPlayer played it — those files cannot be told from
+    the person's own. It stays another's, whatever the queue takes and
+    HQPlayer plays of it, until a Play here, or until it is empty or the queue
+    itself. A playlist HQPlayer does not give at the attach leaves the mirror
+    lost: nothing goes to it until it is read, and judged as at a return.
     An attach that finds HQPlayer
     playing or paused leaves its playlist alone and judges it at once, as
     the canary does (since 2026-10-13): another controller's, or one that is
