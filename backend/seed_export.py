@@ -43,8 +43,9 @@ for any other.
 Reliability over coverage: a pick with any integrity gap — a slot without
 a catalog length, a tracklist with position gaps (a partial mint), no
 tracklist, no cover, no description, unsealed track bindings of its own
-(the notary behind), unsealed or missing
-analysis — is EXCLUDED from the bundle and named in the output, never
+(the notary behind), analysis unsealed, missing or
+withheld from serving (withheld_records; the coverage reads what the bundle
+would carry) — is EXCLUDED from the bundle and named in the output, never
 shipped half-right. The exit status is 1 while anything is excluded, so
 the bundle is complete only when the run ends with 0. The one curatorial
 exception is explicit in the manifest: `analysis_waiver` ships a pick
@@ -117,6 +118,31 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
             "_row": row[0] if row else None,
         })
     return picks
+
+
+def _analysis_gaps(conn, album_id: str) -> dict:
+    """{kind: what is said of it, "" for none} — the slots of an album whose
+    track the bundle would carry no record of that kind for. Read off the very
+    envelopes the bundle is made of (envelope_chunks), never off a rule of its
+    own: a record the owner withheld from serving is left out of both, and is
+    named, since the row is here and sealed."""
+    slots = [r["id"] for r in sq.db_query(
+        conn, "SELECT track_id::text AS id FROM album_tracks WHERE album_id = %s::uuid", [album_id])]
+    carried = {kind: set() for kind in ("segments", "audio_features", "instruments")}
+    for category, envelope in envelope_chunks(conn, sorted(set(slots))):
+        if category in carried:
+            carried[category].update(i["track_uuid"] for i in envelope["items"])
+    withheld = {(r["id"], r["kind"]) for r in sq.db_query(
+        conn, """SELECT track_id::text AS id, kind::text AS kind FROM withheld_records
+                  WHERE track_id = ANY(%s::uuid[])""", [slots])}
+    said = {}
+    for kind, tracks in carried.items():
+        missing = [t for t in slots if t not in tracks]
+        stopped = sum((t, kind) in withheld for t in missing)
+        said[kind] = (f"{len(missing)}/{len(slots)} tracks without sealed {kind}"
+                      + (f", {stopped} of them withheld from serving" if stopped else "")
+                      ) if missing else ""
+    return said
 
 
 def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]]:
@@ -205,41 +231,16 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             warns.append(f"{label}: {len(unlike)}/{len(printed)} slot titles differ from "
                          f"MusicBrainz's print beyond the fold, e.g. {eg} (informational)")
         waivable = warns if p["analysis_waiver"] else fatal
-        # the grid the export ships (pull_segments): the served model's
-        analysis = sq.db_query(
-            conn,
-            f"""SELECT COUNT(*) AS n,
-                      COUNT(*) FILTER (WHERE NOT EXISTS (
-                          SELECT 1 FROM embeddings e
-                          JOIN embedding_segments es ON es.embedding_id = e.id
-                          WHERE e.track_id = at2.track_id AND {sq.served_model("e")}
-                            AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
-                      )) AS no_segments,
-                      COUNT(*) FILTER (WHERE NOT EXISTS (
-                          SELECT 1 FROM audio_features af
-                          WHERE af.track_id = at2.track_id
-                            AND af.signature IS NOT NULL AND af.batch_root IS NOT NULL
-                      )) AS no_features,
-                      COUNT(*) FILTER (WHERE NOT EXISTS (
-                          SELECT 1 FROM track_instruments ti
-                          WHERE ti.track_id = at2.track_id
-                            AND ti.signature IS NOT NULL AND ti.batch_root IS NOT NULL
-                      )) AS no_instruments
-               FROM album_tracks at2 WHERE at2.album_id = %s::uuid""",
-            [p["album_id"]])[0]
-        if analysis["no_segments"]:
-            waivable.append(f"{label}: {analysis['no_segments']}/{analysis['n']} tracks "
-                            "without sealed segments"
-                            + (" (waived)" if p["analysis_waiver"] else ""))
-        if analysis["no_features"]:
-            waivable.append(f"{label}: {analysis['no_features']}/{analysis['n']} tracks "
-                            "without sealed audio_features"
-                            + (" (waived)" if p["analysis_waiver"] else ""))
+        waived = " (waived)" if p["analysis_waiver"] else ""
+        unshipped = _analysis_gaps(conn, p["album_id"])
+        if unshipped["segments"]:
+            waivable.append(f"{label}: {unshipped['segments']}{waived}")
+        if unshipped["audio_features"]:
+            waivable.append(f"{label}: {unshipped['audio_features']}{waived}")
         # The instruments are no pick's requirement: a track the master's
         # instrument pass has not reached ships without them, said.
-        if analysis["no_instruments"]:
-            warns.append(f"{label}: {analysis['no_instruments']}/{analysis['n']} tracks "
-                         "without sealed instruments (informational)")
+        if unshipped["instruments"]:
+            warns.append(f"{label}: {unshipped['instruments']} (informational)")
 
         # Nor is a binding (a track the matcher bound to no recording has
         # none), but one the master holds unsealed would be left out of the

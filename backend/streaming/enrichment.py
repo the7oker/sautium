@@ -26,7 +26,10 @@ i.e. local album_tracks.length_ms) are enriched. Without it the provider match
 isn't length-verified, so the audio may be the wrong recording and its features
 would poison similarity search. The test is base.same_recording — the one the
 host's resolve() already applied to the provider's listing, now applied to the
-audio that actually arrived.
+audio that actually arrived. A length does not tell two songs of one length
+apart, so where a search chose the stream its print is held to the artist's
+other titles held here too (provenance.create_stream_source): one that is another
+title's is not analysed, and is remembered by the item the provider served.
 
 Full-track methodology, same as owned scans (balanced-grid segments, whole-track
 amplitude block), so vectors land in the same embedding space.
@@ -222,13 +225,16 @@ class PreviewEnricher(_StreamWorker):
 
     def submit(self, track_id: Optional[str], data: Optional[bytes],
                lengths: tuple, lossless: bool, provider_id: str,
-               mime: str = "") -> None:
+               mime: str = "", source_ref: Optional[str] = None,
+               matcher_rev: Optional[int] = None) -> None:
         """Spool a fetched stream for its analysis. No-ops without an fpcalc
         that passed the fingerprint self-test, a track_id, catalog lengths
         (unverified match — see GATE) or audio. ``lossless`` is the ACTUAL
         fetch quality (lossless provider fetch=True, degraded tiers/YouTube=
         False); ``provider_id`` is the serving provider's manifest id — the
-        row's provenance. Never an excerpt: the host serves none
+        row's provenance — with ``source_ref``, the provider's own id of the
+        item it served, and ``matcher_rev``, the revision that chose it, where
+        it names them. Never an excerpt: the host serves none
         (streaming/base.py, contract 4)."""
         if not track_id or not lengths or not data:
             return
@@ -242,7 +248,9 @@ class PreviewEnricher(_StreamWorker):
             return
         record = {"track_id": str(uuid.UUID(str(track_id))), "provider_id": provider_id,
                   "lossless": bool(lossless), "lengths": [float(n) for n in lengths],
-                  "mime": mime}
+                  "mime": mime,
+                  "source_ref": None if source_ref is None else str(source_ref),
+                  "matcher_rev": matcher_rev}
         with self._lock:
             if not self._stopped:
                 self._writer.submit(_logged, self._write, record, data)
@@ -445,8 +453,9 @@ class PreviewEnricher(_StreamWorker):
         except (ValueError, OSError) as e:
             logger.warning("stream spool: %s does not read (%s): not analysed", track_id, e)
             return
+        # A pair the release before spooled names neither the item nor the revision
         self._enrich(track_id, data, audio, tuple(record["lengths"]), bool(record["lossless"]),
-                     record["provider_id"])
+                     record["provider_id"], record.get("source_ref"), record.get("matcher_rev"))
 
     def _drained(self) -> None:
         if self._idle_unload and not self._stopped:
@@ -483,11 +492,13 @@ class PreviewEnricher(_StreamWorker):
         self._writer.shutdown(wait=False)
 
     def _enrich(self, track_id: str, data: bytes, audio_path: Path, lengths: tuple,
-                lossless: bool, provider_id: str) -> None:
+                lossless: bool, provider_id: str, source_ref: Optional[str] = None,
+                matcher_rev: Optional[int] = None) -> None:
         """The analysis of the spooled stream `audio_path`, whose bytes
         `data` were read for its decode; its address is fingerprinted where
         the file lies."""
         import librosa
+        import provenance
         from config import settings
         from database import SessionLocal
 
@@ -514,6 +525,7 @@ class PreviewEnricher(_StreamWorker):
                        EXISTS (SELECT 1 FROM audio_features WHERE track_id = CAST(:t AS uuid)),
                        EXISTS (SELECT 1 FROM track_instruments WHERE track_id = CAST(:t AS uuid))
             """), {"t": str(track_id)}).one()
+            refused = provenance.refused_stream(db, track_id, provider_id, source_ref)
         if not held[0]:
             # The canon rewrote the track meanwhile (a merge, a rename): as a
             # streamed listen of a rewritten track is not written
@@ -523,6 +535,10 @@ class PreviewEnricher(_StreamWorker):
             ("embeddings", not held[1]), ("audio_features", not held[2]),
             ("track_instruments", not held[3] and instruments_on())) if lacking)
         if not kinds:
+            return
+        if refused:
+            logger.debug("preview enrich SKIP %s: this very item was found to be another title's "
+                         "audio", track_id)
             return
         # A stream longer than this machine can hold now is not analysed: its
         # own decode bounds it (native rate and channels as float32, then
@@ -556,8 +572,6 @@ class PreviewEnricher(_StreamWorker):
                 track_id, actual, "/".join(f"{w:.0f}s" for w in lengths))
             return
 
-        import provenance
-
         if actual < provenance.MIN_MATERIAL_SECONDS:
             logger.info("preview enrich SKIP %s: %.0fs of audio is under one grid window",
                         track_id, actual)
@@ -565,17 +579,19 @@ class PreviewEnricher(_StreamWorker):
 
         # Content-address the STREAMED bytes — the spool's file, as fetched —
         # before any model work: no fingerprint, or every kind it would make
-        # already held here at a higher rank, means nothing to save — and
-        # nothing to spend GPU on.
+        # already held here at a higher rank, or the audio of another title
+        # held here (a refusal, kept with the commit), means nothing to save —
+        # and nothing to spend GPU on.
         # Then each kind its material group already holds at a rank no lower
         # is not made (held_in_group, as the passes skip). The row commits on
         # its own; an analysis that then fails leaves a source nothing links
         # to, which the next registration reuses.
         with SessionLocal() as db:
             src_id = provenance.create_stream_source(
-                db, track_id, audio_path, provider_id, lossless, kinds)
+                db, track_id, audio_path, provider_id, lossless, kinds,
+                lengths, source_ref, matcher_rev)
             if src_id is None:
-                db.rollback()
+                db.commit()
                 return
             make = {k for k in kinds if not provenance.held_in_group(db, src_id, k)}
             db.commit()

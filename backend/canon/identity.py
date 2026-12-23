@@ -393,6 +393,11 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason, refused_at)
             SELECT :new, seal_digest, gate_rev, reason, refused_at FROM sync_refusals WHERE track_id = :old
             ON CONFLICT (track_id, seal_digest) DO NOTHING"""), p)
+        db.execute(text("""
+            INSERT INTO stream_refusals (track_id, provider_id, provider_ref, heard_source_id, refused_at)
+            SELECT :new, provider_id, provider_ref, heard_source_id, refused_at
+              FROM stream_refusals WHERE track_id = :old
+            ON CONFLICT (track_id, provider_id, provider_ref) DO NOTHING"""), p)
         # the kinds the owner withheld (TERMS-1): a rightholder's stop holds
         # for the survivor, which now carries the old track's records
         db.execute(text("""

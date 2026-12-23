@@ -750,6 +750,11 @@ class AnalysisSource(Base):
         "+ CASE WHEN is_lossless AND bit_depth = 16 THEN 100 WHEN is_lossless THEN 50 ELSE 10 END "
         "END", persisted=True))
     computed_at = Column(DateTime(timezone=True), server_default=func.now())
+    # The provider's own id of the item it served and the revision of the
+    # matcher that chose it; NULL for a file, an imported row and a stream
+    # before 2026-12-23. Never leaves this node.
+    provider_ref = Column(Text)
+    matcher_rev = Column(SmallInteger)
 
     __table_args__ = (
         UniqueConstraint("track_id", "chromaprint_key", "duration_seconds", "imported",
@@ -758,6 +763,8 @@ class AnalysisSource(Base):
         Index("idx_analysis_sources_media_file", "media_file_id"),
         Index("idx_analysis_sources_material", "material_of",
               postgresql_where=text("material_of IS NOT NULL")),
+        CheckConstraint("provider_id IS NOT NULL OR (provider_ref IS NULL AND matcher_rev IS NULL)",
+                        name="chk_asrc_ref_streamed"),
         CheckConstraint("provider_id IS NULL OR media_file_id IS NULL",
                         name="chk_asrc_stream_no_file"),
         CheckConstraint("NOT (imported AND provider_id IS NOT NULL)",

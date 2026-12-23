@@ -258,6 +258,30 @@ def test_a_fetch_that_returns_an_excerpt_is_a_failed_link():
     assert e2.audio is None and "excerpt" in e2.error and e2.code is None
 
 
+def test_the_bytes_name_the_item_they_are_by_the_id_they_were_asked_by_or_the_providers_own():
+    """Contract 5: an item fetched by its id is that item, whatever the
+    provider says; one the provider chose inside fetch() is the one it names,
+    and one it names none for has none."""
+    class _Names(_Instant):
+        def _resolve(self, query):
+            return "resolved"
+
+        def _download(self, source_id):
+            return FetchedAudio(data=b"x" * 16, mime="audio/mpeg")
+
+        def fetch(self, query):
+            audio = super().fetch(query)
+            audio.source_id = "chosen"
+            return audio
+    names = _Names("p")
+    proxy = _proxy()
+    asked = proxy.mint(_q("a1"), [(names, "resolved")])
+    lazy = proxy.mint(_q("a2"), [(names, None)])
+    silent = proxy.mint(_q("a3"), [(_Instant("q"), None)])
+    assert [proxy.wait_ready(t, timeout=5).audio.source_id for t in (asked, lazy, silent)] == [
+        "resolved", "chosen", None]
+
+
 def test_the_link_gate_skips_refused_links_and_the_chain_cascades():
     demo, full = _Instant("demo", demo_limited=True), _Instant("full")
     proxy = _proxy()

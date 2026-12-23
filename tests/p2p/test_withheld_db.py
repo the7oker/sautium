@@ -172,6 +172,48 @@ def test_all_withholds_every_kind_and_the_seed_ships_none_of_it(conn, cli):
         assert cur.fetchall() == [(k, None) for k in sorted(KINDS)]
 
 
+@pytest.mark.parametrize("kind, waiver", [
+    ("segments", False), ("audio_features", False), ("segments", True), ("instruments", False)])
+def test_the_seeds_coverage_says_what_its_bundle_leaves_out(conn, cli, monkeypatch, kind, waiver):
+    """W0 of WRONG-REC-1: the coverage counted the sealed rows while the bundle
+    left the withheld out, so a report said green of a bundle with a hole. Both
+    are read off one thing now, kind by kind: what is missing of a pick is a
+    gap (or waived, or for the instruments a word), and it is said to be
+    withheld — the rows are here and sealed."""
+    seed_export = pytest.importorskip("seed_export")
+    album = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        kept, stopped = _track(cur), _track(cur, "Stopped", "Another Artist")
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Pick')", (album,))
+        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'test', 'A pick')",
+                    (album,))
+        for position, track in enumerate((kept, stopped), 1):
+            cur.execute("INSERT INTO album_tracks (album_id, track_id, position, length_ms) "
+                        "VALUES (%s, %s, %s, 95000)", (album, track, position))
+    pick = {"rank": 1, "tier": 1, "artist": "a", "title": "Pick", "analysis_waiver": waiver, "album_id": album,
+            "owned_on_master": False, "_found": True,
+            "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}}
+    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [{"rank": 1, "owned_on_master": False}]})
+
+    def said() -> tuple:
+        fatal, warns, [row] = seed_export._coverage(conn, [pick])
+        bundle = seed_export.build_bundle(conn, [pick])
+        return fatal, warns, row["status"], {i["track_uuid"] for i in bundle["analysis"][kind]["items"]}
+
+    assert said() == ([], [], "ok", {kept, stopped})
+    assert cli(["add", stopped, kind]) == 0
+    line = f"# 1 a — Pick: 1/2 tracks without sealed {kind}, 1 of them withheld from serving"
+    if kind == "instruments":
+        assert said() == ([], [f"{line} (informational)"], "ok", {kept})
+    elif waiver:
+        assert said() == ([], [f"{line} (waived)"], "ok", {kept})
+    else:
+        assert said() == ([line], [], "EXCLUDED (1)", {kept})
+        assert pick["_problems"] == [line]
+    assert cli(["remove", stopped, kind]) == 0
+    assert said() == ([], [], "ok", {kept, stopped})
+
+
 def test_the_cli_says_what_it_did(conn, cli, capsys):
     with conn.cursor() as cur:
         track = _track(cur, "Findable Song")

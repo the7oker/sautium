@@ -156,10 +156,13 @@ def tokens_shared(a: str, b: str) -> float:
 # gone, and with them the host's own excerpt provider and Deezer catalog
 # resolve (streaming/deezer_preview.py, deezer_catalog.py): a version 3
 # module that is no excerpt provider and imports neither is served unchanged;
-# one that imports them fails to load, said in the log.
+# one that imports them fails to load, said in the log. 5 (WRONG-REC-1,
+# 2026-12-23) lets a provider say which item it served and by which rule it
+# chose it — FetchedAudio.source_id, ProviderManifest.matcher_rev —, both
+# optional: a version 4 module is served unchanged.
 # A breaking change to TrackQuery / FetchedAudio / fetch() bumps it too, and
 # then names the oldest version still served.
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -183,6 +186,13 @@ class ProviderManifest:
     # the same host): its cooldown demotes every provider naming it, and its
     # silence is reported once. None = the provider's own id.
     cooldown_source: Optional[str] = None
+    # The revision of the rule the provider picks an item by, for one that
+    # picks it out of a search (contract 5): kept beside the item's id on what
+    # is analysed from it, so a later rule knows what an earlier one chose, and
+    # what it chose is not analysed where its audio is another title's held here
+    # (provenance.create_stream_source). A whole number the provider raises with
+    # every change of what it accepts; None = it has none to say.
+    matcher_rev: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -240,6 +250,11 @@ class FetchedAudio:
     # a fetch that returns one is a failed link, and the next provider in the
     # track's chain is asked (streaming.proxy).
     excerpt: bool = False
+    # The provider's own id of the item these bytes are (a video's), as
+    # ResolvedSource.source_id names it (contract 5). The host sets it where it
+    # asked for an item by its id; a provider that chose one inside fetch()
+    # says it here. It stays on this node (analysis_sources.provider_ref).
+    source_id: Optional[str] = None
 
 
 @dataclass(frozen=True)

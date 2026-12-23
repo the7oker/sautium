@@ -387,6 +387,45 @@ against 579 for the seed); a tap on one track of an album not yet seen costs
 more, 4.8 on the seed against 2.3. `tests/test_youtube_match.py` replays nine of
 the albums.
 
+### A stream that is another title's audio
+
+The matcher reads words and a length, so a wrong upload can still pass it, and
+before 2026-12-22 more did. Since 2026-12-23 (WRONG-REC-1) the audio itself is
+asked, before anything is computed from it (`provenance.create_stream_source`).
+A stream is refused when all of this holds:
+
+- a search chose it: its provider states a matcher's revision. An item of a
+  catalogue is that catalogue's word for the title, and one recording goes by
+  several names (a translation, the venue in place of "live");
+- its print and that of a source held under another track of the same primary
+  artist are one material (`desktop/p2p/material.py`), and that source was made
+  here: a peer's word of what a title sounds like stops nothing;
+- the two titles cannot be read as each other (`video_title.one_title`: a take,
+  a part left out, another script), and the two tracks share no MusicBrainz
+  recording;
+- the other title fits its own nearest catalogue length better by more than a
+  second (`FITS_BETTER_S`). The print says that the two are one audio, never
+  whose; the lengths say whose. An own file is its title's whatever a catalogue
+  lists, and a stream within a second of its own length is never refused.
+
+A refused stream gets no source row and no analysis, and one `info` line names
+both titles. The item the provider served is kept in `stream_refusals`, so the
+same video is not decoded for that track again; a refusal goes with the source
+it was found to be. It writes nothing of the listener's: the play counts as any
+play does. The wrong title that came first is not found this way, nor a stream
+whose true title is not held here. On a copy of the master of 2026-11-30 the
+rule meets 12 of the 806 streams from YouTube, and in 4 of them the other title
+was here first: those it would have stopped (read by titles and lengths, none
+listened to). Asked of the catalogue providers' streams too, it would have
+stopped two more, both right.
+
+A stream's source row names its item and the matcher's revision
+(`analysis_sources.provider_ref`, `matcher_rev`; provider contract 5:
+`FetchedAudio.source_id`, `ProviderManifest.matcher_rev`, both optional), so a
+later matcher can judge what an earlier one took. `youtube.MATCHER_REV` is
+raised with every change of what the matcher accepts. Rows from before name
+neither. Both columns stay on this node (P2P-SYNC-INTEGRITY, tier 3).
+
 ### Key modules
 
 - `backend/streaming/youtube.py` — The demo channel's provider: the resolve (above) and the download, by yt-dlp's own build (`ytdlp_release.py`)

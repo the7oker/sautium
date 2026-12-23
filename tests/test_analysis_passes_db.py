@@ -981,6 +981,83 @@ def test_a_streamed_tracks_analysis_is_made_from_the_spool_after_the_musics_stop
     assert _until(lambda: stream.enricher._hold is None)
 
 
+def _by(cur, artist, title, length=None) -> str:
+    """A track of `artist`'s, its catalogue length on an album of its own."""
+    track, album = str(uuid.uuid4()), str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Band') ON CONFLICT DO NOTHING", (artist,))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, title))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (track, artist))
+    if length is not None:
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, title))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, position, length_ms) "
+                    "VALUES (%s, %s, 1, %s)", (album, track, int(length * 1000)))
+    return track
+
+
+def _listeners(cur) -> dict:
+    """What a listener spends or is told: the demo ledger, the listens and
+    what they add up to, the scrobbles that wait."""
+    said = {}
+    for table in ("demo_plays", "listening_history", "local_play_stats", "lastfm_outbox",
+                  "listenbrainz_outbox"):
+        cur.execute(f"SELECT coalesce(json_agg(x ORDER BY x::text)::text, '') FROM {table} x")
+        said[table] = cur.fetchone()[0]
+    return said
+
+
+def test_a_streams_row_names_the_item_and_the_revision_that_chose_it(cur, models, stream):
+    """WRONG-REC-1 W1: through the spool onto the source row; a stream whose
+    provider names neither has neither."""
+    named, plain = _track(cur), _track(cur)
+    stream.enricher.submit(named, b"stream", (60.0,), True, "lossless-test", source_ref="a-video", matcher_rev=3)
+    stream.enricher.submit(plain, b"stream", (60.0,), True, "lossless-test")
+    stream.enricher._writer.submit(lambda: None).result(10)
+    assert _until(lambda: not any(stream.spool.iterdir()))
+    cur.execute("SELECT track_id::text, provider_ref, matcher_rev FROM analysis_sources")
+    assert {t: (ref, rev) for t, ref, rev in cur.fetchall()} == {named: ("a-video", 3), plain: (None, None)}
+
+
+def test_a_stream_that_is_another_titles_audio_is_not_analysed_nor_looked_at_again(
+        cur, prints, models, stream, caplog):
+    """WRONG-REC-1 W1: the audio is that of another title by the same artist,
+    analysed here, which fits its own length while this one is four seconds
+    off. Nothing is saved, no model loads, one line says both titles; the
+    same item is not decoded again, another one is; and none of it costs the
+    listener anything."""
+    artist = str(uuid.uuid4())
+    held = _by(cur, artist, "Taller", 60.0)
+    _sonic(cur, held, _source(cur, held, FP, provider="lossless-test", duration=60))
+    track = _by(cur, artist, "Paper Streets", 64.0)
+    cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'lossless-test')", (track,))
+    before, records = _listeners(cur), _records(cur, held)
+    prints.update(stream=NEAR)
+
+    def play(ref):
+        models.calls.clear()
+        stream.enricher._enrich(track, b"stream", stream.spool / f"{track}.audio", (64.0,), False,
+                                "lossless-test", ref, 1)
+        return [c[0] for c in models.calls]
+
+    with caplog.at_level("INFO"):
+        assert play("the-video") == ["stream decode"]
+    said = [r.getMessage() for r in caplog.records if "not analysed" in r.getMessage()]
+    assert said == ["stream of “Paper Streets” by Band not analysed: its audio is that of “Taller”, "
+                    "held here (60 s; the catalogue lists 64 s)"]
+    assert _records(cur, track) == {} and _records(cur, held) == records and stream.loads == []
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE track_id = %s", (track,))
+    assert cur.fetchone() == (0,)
+
+    assert play("the-video") == []                       # the same item: not even decoded
+    assert play("another-video") == ["stream decode"]    # another: judged by its own audio
+    assert _listeners(cur) == before
+    prints.update(stream=OTHER)
+    play("the-right-video")
+    assert set(_records(cur, track)) == {"embeddings", "features", "instruments"}
+    cur.execute("SELECT provider_ref FROM analysis_sources WHERE track_id = %s", (track,))
+    assert cur.fetchall() == [("the-right-video",)]
+
+
 def test_a_play_inside_a_streams_analysis_keeps_its_pair_and_analyses_it_after_the_stop(
         cur, models, stream, playing):
     """B-417: a play that comes while a stream's job runs cuts its forward at

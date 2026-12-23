@@ -1203,6 +1203,8 @@ class MediaProxy:
                     if audio.excerpt:
                         raise ProviderError(f"{prov.manifest.id}: an excerpt, "
                                             "which this host does not serve")
+                    if sid:
+                        audio.source_id = sid
                     e.audio = audio
                     e.provider = prov                     # the one that actually served
                     e.fetch_seconds = time.monotonic() - started

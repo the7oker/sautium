@@ -49,13 +49,14 @@ def spool(tmp_path, monkeypatch):
     from desktop.p2p import load_meter
     monkeypatch.setattr(provenance, "fingerprinter",
                         lambda: provenance.Fingerprinter("ok", "/usr/bin/fpcalc"))
-    ns = types.SimpleNamespace(dir=tmp_path, analysed=[], made=[])
+    ns = types.SimpleNamespace(dir=tmp_path, analysed=[], items=[], made=[])
 
     def make():
         enricher = enrichment.PreviewEnricher(tmp_path)
 
-        def enrich(track_id, data, audio_path, lengths, lossless, provider_id):
+        def enrich(track_id, data, audio_path, lengths, lossless, provider_id, source_ref, matcher_rev):
             ns.analysed.append((track_id, data, lengths, lossless, provider_id))
+            ns.items.append((source_ref, matcher_rev))
             return True
         enricher._enrich = enrich
         ns.made.append(enricher)
@@ -80,15 +81,32 @@ def _track():
 def test_a_stream_is_spooled_as_its_bytes_and_a_record_of_what_they_do_not_say(spool):
     enricher = spool.make()
     track = _track()
-    enricher.submit(track, b"the stream", (181.0, 182.0), False, "youtube", mime="audio/flac")
+    enricher.submit(track, b"the stream", (181.0, 182.0), False, "youtube", mime="audio/flac",
+                    source_ref="a-video", matcher_rev=1)
     spool.written(enricher)
     assert spool.files() == [f"{track}.audio", f"{track}.json"]
     assert (spool.dir / f"{track}.audio").read_bytes() == b"the stream"
     record = json.loads((spool.dir / f"{track}.json").read_bytes())
     assert {k: v for k, v in record.items() if k != "spooled_at"} == {
         "track_id": track, "provider_id": "youtube", "lossless": False,
-        "lengths": [181.0, 182.0], "mime": "audio/flac"}
+        "lengths": [181.0, 182.0], "mime": "audio/flac",
+        "source_ref": "a-video", "matcher_rev": 1}
     assert spool.analysed == []                     # HQPlayer plays: it waits
+
+
+def test_a_pair_the_release_before_spooled_is_analysed_with_no_item_named(spool):
+    from desktop.p2p import load_meter
+    old, new = _track(), _track()
+    enricher = spool.make()
+    enricher.submit(old, b"old", (181.0,), False, "youtube", source_ref="a-video", matcher_rev=1)
+    enricher.submit(new, b"new", (181.0,), False, "youtube", source_ref="a-video", matcher_rev=1)
+    spool.written(enricher)
+    record = json.loads((spool.dir / f"{old}.json").read_bytes())
+    del record["source_ref"], record["matcher_rev"]
+    (spool.dir / f"{old}.json").write_text(json.dumps(record))
+    load_meter.listening.set(False)
+    assert _until(lambda: len(spool.items) == 2)
+    assert dict(zip((t for t, *_ in spool.analysed), spool.items)) == {old: (None, None), new: ("a-video", 1)}
 
 
 def test_a_job_ends_without_its_analysis_when_the_switch_closes_during_the_music(spool, monkeypatch):
@@ -261,3 +279,22 @@ def test_a_spooled_stream_is_never_a_way_in_of_playback():
     for served in (transcode._CACHE_DIR.resolve(), (BACKEND / "static").resolve()):
         assert served not in spool.parents and spool != served
     assert spool.parent == transcode._CACHE_DIR.resolve().parent       # beside it
+
+
+def test_a_landed_stream_is_handed_over_with_its_item_and_its_matcher(monkeypatch):
+    """The proxy's hook is where a stream's origin is said or lost: the item
+    off the bytes, the revision off the manifest of the provider that served."""
+    from streaming import service
+    from streaming.base import FetchedAudio, ProviderManifest, TrackQuery
+    seen = []
+    monkeypatch.setattr(service, "_lyrics_enricher", None)
+    monkeypatch.setattr(service, "_enricher", types.SimpleNamespace(
+        submit=lambda *a, **kw: seen.append((a, kw))))
+    query = TrackQuery(artist="A", title="T", album="LP", duration=181.0, track_id="t")
+    manifest = ProviderManifest(id="searches", name="S", kind="direct_url", lossless=False, matcher_rev=7)
+    service._on_track_ready(types.SimpleNamespace(
+        query=query, provider=types.SimpleNamespace(manifest=manifest),
+        audio=FetchedAudio(data=b"x", mime="audio/flac", lossless=False, source_id="an-item")))
+    [(args, named)] = seen
+    assert args == ("t", b"x", (181.0,), False, "searches")
+    assert named == {"mime": "audio/flac", "source_ref": "an-item", "matcher_rev": 7}

@@ -480,3 +480,11 @@ class Track:
         if not more:
             return self.may_go.issuperset(less)
         return len(more) == len(less) == 1 and _a_slip(less[0], more[0])
+
+
+def one_title(a: str, b: str, artist: str) -> bool:
+    """Whether either of two titles of `artist`'s can be read as the other's: a
+    take or a slip apart, a part left out, or in a script that says nothing of
+    the other. "Harbour Nine ii" is another title than "Harbour Nine"."""
+    return any(Track(q, Context(q)).against(theirs, artist).how != ANOTHER
+               for ours, theirs in ((a, b), (b, a)) for q in (TrackQuery(artist=artist, title=ours),))
