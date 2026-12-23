@@ -12,6 +12,7 @@ import re
 import subprocess
 import types
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from packaging.requirements import Requirement
@@ -638,6 +639,24 @@ def test_every_first_run_download_is_a_version_with_its_digest():
         assert artifact.url.startswith("https://"), name
         assert not re.search(r"latest|release-essentials", artifact.url), name
         assert re.fullmatch(r"[0-9a-f]{64}", artifact.sha256), name
+
+
+def test_the_readme_names_every_place_a_release_downloads_from():
+    """"What leaves your machine" is a whole list: the hosts the pinned
+    downloads, the locks' wheels and the agents' packages come from, each by
+    the name the README gives it."""
+    from desktop.downloads import ARTIFACTS
+    urls = [a.url for a in ARTIFACTS.values()]
+    for lock in (REPO / "backend/locks").glob("*.json"):
+        urls += [e["url"] for e in json.loads(lock.read_text(encoding="utf-8"))["packages"]]
+    for lock in REPO.glob("backend/agents/*/package-lock.json"):
+        urls += [e["resolved"] for e in json.loads(lock.read_text(encoding="utf-8"))["packages"].values()
+                 if "resolved" in e]
+    called = {"github.com": "GitHub", "pythonhosted.org": "PyPI", "npmjs.org": "npm"}
+    domains = {re.search(r"([^.]+\.[^.]+)$", urlsplit(url).hostname)[1] for url in urls}
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme.partition("## What leaves your machine")[2].partition("\n## ")[0]
+    assert {d for d in domains if called.get(d, d) not in section} == set()
 
 
 def test_a_download_that_matches_lands_whole(tmp_path, monkeypatch):
