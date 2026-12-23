@@ -103,7 +103,17 @@ def cooldown_active() -> bool:
     return api_cooldown.cooling_down(COOLDOWN_SOURCE) is not None
 
 
-def _unreachable(reason: str) -> Unavailable:
+def _unreachable(e: httpx.HTTPError) -> Unavailable:
+    """No connection: the first window alone, however often (api_cooldown.arm)
+    — MusicBrainz refused nothing, and a day offline is not one to wait out."""
+    reason = f"MusicBrainz unreachable: {type(e).__name__}"
+    api_cooldown.arm(COOLDOWN_SOURCE, reason, escalate=False)
+    return Unavailable(reason)
+
+
+def _turned_away(reason: str) -> Unavailable:
+    """An answer, and not the one asked for: a refusal, or something that
+    stands in MusicBrainz's place. Each in a row doubles the window."""
     api_cooldown.arm(COOLDOWN_SOURCE, reason)
     return Unavailable(reason)
 
@@ -141,11 +151,11 @@ def _get(path: str, params: Dict[str, str], shaped: Callable, fmt: str = "json")
                              timeout=TIMEOUT, follow_redirects=True,
                              verify=tls_trust.context())
         except _UNREACHABLE as e:
-            raise _unreachable(f"MusicBrainz unreachable: {type(e).__name__}") from e
+            raise _unreachable(e) from e
         except httpx.TransportError as e:
             raise Failed(f"{type(e).__name__}") from e
         except httpx.HTTPError as e:
-            raise _unreachable(f"MusicBrainz unreachable: {type(e).__name__}") from e
+            raise _unreachable(e) from e
         finally:
             _last_call = time.monotonic()
         if resp.status_code in (503, 429):
@@ -158,20 +168,20 @@ def _get(path: str, params: Dict[str, str], shaped: Callable, fmt: str = "json")
         except ValueError:
             error = None
         if fmt != "json" or not (isinstance(error, dict) and "error" in error):
-            raise _unreachable("a 404 that is not MusicBrainz's")
+            raise _turned_away("a 404 that is not MusicBrainz's")
         _refusals = 0
         api_cooldown.clear(COOLDOWN_SOURCE)
         raise NotFound(path)
     if resp.status_code == 200:
         _refusals = 0
     if resp.status_code in (401, 403):
-        raise _unreachable(f"MusicBrainz refused this client: HTTP {resp.status_code}")
+        raise _turned_away(f"MusicBrainz refused this client: HTTP {resp.status_code}")
     if resp.status_code != 200:
         raise Failed(f"HTTP {resp.status_code}")
     if fmt != "json":
         body = resp.text
         if not shaped(body):
-            raise _unreachable("an answer that is not MusicBrainz's text")
+            raise _turned_away("an answer that is not MusicBrainz's text")
         api_cooldown.clear(COOLDOWN_SOURCE)
         return body
     try:
@@ -179,7 +189,7 @@ def _get(path: str, params: Dict[str, str], shaped: Callable, fmt: str = "json")
     except ValueError:
         body = None
     if not isinstance(body, dict) or not shaped(body):
-        raise _unreachable("an answer that is not MusicBrainz's JSON")
+        raise _turned_away("an answer that is not MusicBrainz's JSON")
     api_cooldown.clear(COOLDOWN_SOURCE)
     return body
 
