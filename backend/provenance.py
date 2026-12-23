@@ -62,6 +62,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from desktop.machine_tier import usable_cores
 from desktop.p2p import material
+from record_sig import FEATURES_ANALYSIS_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,20 @@ def pending_sql(kind: str, record: str, source: str, file: str = "mf",
     if kind not in ("audio_features", "track_instruments"):
         raise ValueError(f"no pending rule for {kind!r}")
     return rule
+
+
+def older_features_sql(record: str, source: str, file: str = "mf") -> str:
+    """Whether the track's features record `record`, of the source row
+    `source`, was made here from the analysis-source file `file` by an older
+    method than this release's (record_sig.FEATURES_ANALYSIS_VERSION): what
+    the re-read makes anew once the owner starts it (reread.py). Never
+    pending: the record is as valid as it was, and the passes ask only for
+    what is missing or of another copy. A source row names a file only where
+    this node made the record from it, so neither a stream's record nor a
+    peer's is one."""
+    return (f"({record}.analysis_version < {FEATURES_ANALYSIS_VERSION}"
+            f" AND {source}.media_file_id = {file}.id)")
+
 
 # An embedding holds its kind only with its segments: a portrait without them
 # is the legacy mean of before 2026-07-05, which nothing derives scores from

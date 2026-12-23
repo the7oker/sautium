@@ -1801,11 +1801,14 @@ _FEATURES = {"bpm": 120.5, "key": "A", "mode": "minor", "key_confidence": 0.81, 
              "zero_crossing_rate": 0.051234}
 
 
-def _record_payload(kind, track, duration, values):
+_VERSIONS = {"instruments": rs.INSTRUMENTS_ANALYSIS_VERSION, "features": rs.FEATURES_ANALYSIS_VERSION}
+
+
+def _record_payload(kind, track, duration, values, version=2):
     if kind == "instruments":
-        return rs.instruments_payload(pub(NODE), track, FP, duration, 2, rs.blake2b_hex(
+        return rs.instruments_payload(pub(NODE), track, FP, duration, version, rs.blake2b_hex(
             rs.canonical_instruments_blob(values)))
-    return rs.features_payload(pub(NODE), track, FP, duration, 2, rs.blake2b_hex(
+    return rs.features_payload(pub(NODE), track, FP, duration, version, rs.blake2b_hex(
         rs.canonical_features_blob(values)))
 
 
@@ -1825,18 +1828,19 @@ def test_a_record_saved_unchanged_from_another_copy_takes_a_seal_of_its_new_row(
         track = _track(cur)
         stream = _source(cur, track, FP, provider="lossless-test", duration=240)
         owned = _source(cur, track, FP, duration=241)
-        sig = rs.sign(_record_payload(kind, track, 240, values), NODE)
+        version = _VERSIONS[kind]                   # the save's: the link alone is another
+        sig = rs.sign(_record_payload(kind, track, 240, values, version), NODE)
         if kind == "instruments":
             cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
                                                           analysis_version, author_pubkey, signature)
-                           VALUES (%s, %s, %s, 2, %s, %s)""",
-                        (track, psycopg2.extras.Json(values), stream, pub(NODE), sig))
+                           VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (track, psycopg2.extras.Json(values), stream, version, pub(NODE), sig))
         else:
             cur.execute(f"""INSERT INTO audio_features (track_id, {", ".join(rs.FEATURE_ORDER)},
                                                         analysis_source_id, analysis_version,
                                                         author_pubkey, signature)
-                            VALUES (%s, {", ".join(["%s"] * len(rs.FEATURE_ORDER))}, %s, 2, %s, %s)""",
-                        (track, *(values[k] for k in rs.FEATURE_ORDER), stream, pub(NODE), sig))
+                            VALUES (%s, {", ".join(["%s"] * len(rs.FEATURE_ORDER))}, %s, %s, %s, %s)""",
+                        (track, *(values[k] for k in rs.FEATURE_ORDER), stream, version, pub(NODE), sig))
     save = audio_analysis.save_instruments if kind == "instruments" else audio_analysis.save_features
     assert save(session, track, dict(values), owned)
     session.commit()
@@ -1850,7 +1854,8 @@ def test_a_record_saved_unchanged_from_another_copy_takes_a_seal_of_its_new_row(
     with conn.cursor() as cur:
         cur.execute(f"SELECT author_pubkey, signature FROM {table} WHERE track_id = %s", (track,))
         author, signed = cur.fetchone()
-    assert author == pub(NODE) and rs.verify(_record_payload(kind, track, 241, values), signed, author)
+    assert author == pub(NODE) and rs.verify(
+        _record_payload(kind, track, 241, values, version), signed, author)
 
 
 class _Tagger:

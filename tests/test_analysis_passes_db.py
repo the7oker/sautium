@@ -2279,7 +2279,7 @@ def test_a_track_longer_than_this_machine_holds_is_left_out_and_counted(cur, pri
 
 
 def _room(available, reserve, forward):
-    return (available * 0.85 - reserve) * 1e3 / 1.048576 - 64 - forward
+    return (available * 0.85 - reserve) * 1e3 / 1.048576 - 96 - forward
 
 
 @pytest.mark.parametrize("name,available,resident,kind,minutes", [
@@ -2289,6 +2289,8 @@ def _room(available, reserve, forward):
     # standard lazy-loads the translator too
     ("standard", 10.0, set(), "sonic", _room(10.0, 1.0 + 2.1 + 3.0, 620) / 22.0),
     ("lite", 1.0, {"clap", "tagger", "text"}, "instruments", 0.0),     # no room: no track
+    # the re-read loads no model and reserves for none
+    ("standard", 1.0, set(), "features", _room(1.0, 0.0, 0) / 22.0),
 ])
 def test_the_longest_track_follows_what_is_available(monkeypatch, name, available, resident,
                                                      kind, minutes):

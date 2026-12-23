@@ -106,9 +106,9 @@ def test_carry_waits_between_two_parts_while_hqplayer_plays_here(monkeypatch):
     pushed, stopped = [], {}
     monkeypatch.setattr(sync_walk, "_connect", lambda dsn: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(sync_walk.sync_queries, "get_pushable_tracks",
-                        lambda conn, limit, carrier=None: [{"recordings": ["r1"]}])
+                        lambda conn, limit, carrier=None, features=None: [{"recordings": ["r1"]}])
     monkeypatch.setattr(sync_walk.sync_queries, "PULL_HANDLERS",
-                        {c: (lambda conn, uuids: {"items": list(uuids)})
+                        {c: (lambda conn, uuids: {"items": [{"analysis_version": 1} for _ in uuids]})
                          for c in ("segments", "audio_features", "instruments", "track_mbids")})
     monkeypatch.setattr(sync_walk, "push_parts", lambda payload: [payload])
 

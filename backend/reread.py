@@ -1,0 +1,337 @@
+"""The re-read of old tracks: each owned file whose key, tempo and other
+features this node made by an older method than this release's is decoded once
+more, and its features record made anew, whole (KEY-TEMPO-2, the owner's
+decision of 2026-12-23: whole files, as background work, a step of its own).
+
+It starts by the owner's word alone (Library › Enrichment), never with a
+release: until it has read a track again that track's record is the old one,
+as valid as it was. His word is kept (`enrichment.reread`) until the queue is
+through or he stops it, so a restart goes on with it.
+
+What is left is the queue itself (provenance.older_features_sql): a record made
+anew leaves it by its version. So a stop, a kill or a second start loses and
+repeats nothing. The record is made whole, not its key and tempo beside the old
+loudness: one signature stands under one measurement. Embeddings and instruments
+are no part of it: no model is loaded and the accelerator is never held.
+"""
+
+import logging
+import threading
+from collections import Counter
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, ThreadPoolExecutor, wait
+from typing import Any, Callable, Dict, Optional
+
+from sqlalchemy import text as sa_text
+
+import device
+import library_counts
+import provenance
+from desktop.p2p import load_meter
+
+logger = logging.getLogger(__name__)
+
+SETTING = "enrichment.reread"
+# What it says while another pass analyses music here
+OTHERS_WAIT = "Waits for the other analysis under way"
+# Tracks between two words of its progress: the notary's wake and the
+# Library's figures, which are counted again at each (library_counts)
+SAID_EVERY = 10
+
+_QUEUE_SQL = f"""
+    SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.duration_seconds,
+           mf.cue_start_seconds, mf.cue_end_seconds,
+           mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
+           fasrc.id AS source_id
+      FROM media_files mf
+      JOIN album_variants av ON av.id = mf.album_variant_id
+      JOIN audio_features af ON af.track_id = mf.track_id
+      JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
+     WHERE {provenance.analysable_file_sql()} AND {provenance.older_features_sql("af", "fasrc")}
+     ORDER BY mf.track_id"""
+
+
+class Reread:
+    """The pass and its one thread, which lives while there is something the
+    owner asked it to read."""
+
+    def __init__(self) -> None:
+        # Over his stored word, the thread and the two flags together: each of
+        # his taps, the library's word and the run's own end sees them agree
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self._cancelled = False         # his Stop: this run ends at its next track
+        self._asked = False             # a start or the library's word since this pass began
+        self._closing = False           # the node stops
+        self._woken = threading.Event()     # the accelerator fell idle, or a stop
+        self._off_idle: Optional[Callable[[], None]] = None
+        self._state: Dict[str, Any] = {}
+
+    # -- the node's start and stop, the owner's word ------------------------
+
+    def start(self) -> None:
+        """The node's start: his word of before goes on. It goes on too when
+        the library says its files changed or the database is back
+        (library_counts.OWNED_CHANGED): a run that ended on a folder that was
+        not connected, or on a fault, left his word standing."""
+        self._off_idle = device.on_idle(self._woken.set)
+        library_counts.subscribe(self.resume, library_counts.OWNED_CHANGED)
+        self.resume()
+
+    def resume(self) -> None:
+        import hardware_profile
+        from routers.settings import _read
+        try:
+            with self._lock:
+                if hardware_profile.resolve().local_analysis and _read(SETTING):
+                    self._launch()
+        except Exception as e:
+            # On the listener's thread, which a raise would end for every screen
+            logger.error(f"The re-read of old tracks was not taken up: {e}")
+
+    def begin(self) -> None:
+        from routers.settings import _write
+        with self._lock:
+            _write(SETTING, True)
+            self._cancelled = False
+            self._launch()
+
+    def cancel(self) -> None:
+        """His Stop: the tracks being read are finished and saved, no other
+        begins."""
+        from routers.settings import _write
+        with self._lock:
+            _write(SETTING, False)
+            self._cancelled = True
+        self._interrupt()
+
+    def stop(self) -> None:
+        """The node's stop: told to end at its track; join() waits for it."""
+        if self._off_idle is None:
+            return
+        library_counts.unsubscribe(self.resume)
+        self._off_idle()
+        self._off_idle = None
+        self._closing = True
+        self._interrupt()
+
+    def join(self) -> None:
+        thread = self._thread
+        if thread is not None:
+            logger.info("Stopping: waiting for the re-read to finish the tracks it is on")
+            thread.join()
+
+    def state(self) -> Dict[str, Any]:
+        """For the Library's payload: `running`, `stopping`; of this run, or
+        the last, `done` and `total`, `line` (why it waits) and `failed`, the
+        tracks it could not read, which stay in the queue."""
+        with self._lock:
+            running = self._thread is not None
+            return {"running": running, "stopping": running and self._ends(),
+                    "done": 0, "total": 0, "failed": 0, "line": None, **self._state}
+
+    def _launch(self) -> None:
+        """Under the lock, his word standing."""
+        if self._closing:
+            return
+        self._asked = True
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True, name="reread")
+            self._thread.start()
+
+    def _interrupt(self) -> None:
+        self._woken.set()
+        load_meter.listening.interrupt()
+        self._tell()
+
+    def _ends(self) -> bool:
+        return self._closing or self._cancelled
+
+    # -- when it works ------------------------------------------------------
+
+    def _rests(self, waits: bool = False) -> bool:
+        """Whether it rests now — with `waits`, once that is over. The one
+        place that says when the pass works: never while HQPlayer plays on
+        this machine, in the quiet hours or in the wait after the music."""
+        if waits:
+            load_meter.listening.hold(quiet=True, tail=True, stop=self._ends, on_line=self._says)
+            self._says(None)
+        return load_meter.listening.holds(quiet=True, tail=True)
+
+    def _may_go(self, finish: Callable[[], None]) -> bool:
+        """Asked before each track; False: the run ends. It works between the
+        other passes, never beside one: it is the least urgent of them, and
+        holds nothing they would wait for. Before a wait the tracks under way
+        are finished and saved (`finish`)."""
+        import hardware_profile
+        while not self._ends():
+            if self._rests():
+                finish()
+                self._rests(waits=True)
+            elif not device.idle():
+                finish()
+                self._woken.clear()
+                if not device.idle() and not self._ends():
+                    self._says(OTHERS_WAIT)
+                    self._woken.wait()
+                    self._says(None)
+            else:
+                hardware_profile.reshare()
+                return True
+        return False
+
+    # -- the pass -----------------------------------------------------------
+
+    def _run(self) -> None:
+        """Passes while one is asked for: what was asked while a pass ran is
+        the next one's, which a queue read through makes a short one."""
+        import hardware_profile
+        from routers.settings import _write
+        hardware_profile.into_the_share()
+        while True:
+            with self._lock:
+                self._asked = False
+            through = False
+            try:
+                through = self._pass()
+            except Exception:
+                # The database went, or the like: his word stands, and the
+                # library's next word (the database's return is one) or the
+                # node's next start takes it up
+                logger.exception("The re-read of old tracks failed; it goes on at the library's next word")
+            with self._lock:
+                if self._asked and not self._ends():
+                    continue
+                self._thread = None
+                if through and not self._ends():
+                    try:
+                        _write(SETTING, False)
+                    except Exception as e:
+                        # The next start finds the queue empty and clears it
+                        logger.warning(f"The re-read is through; its switch was not cleared: {e}")
+            break
+        self._tell()
+
+    def _pass(self) -> bool:
+        """The queue once; whether nothing of it is left to try again."""
+        import analysis_pace
+        import hardware_profile
+        import notary
+        from database import get_db_context
+
+        counts: Counter = Counter()
+        under_way: Dict[Any, Any] = {}
+        workers = hardware_profile.resolve().prefetch_workers
+        longest_now = lambda: analysis_pace.longest_track_seconds([analysis_pace.FEATURES])
+
+        with get_db_context() as db, ThreadPoolExecutor(workers, "reread") as pool:
+            rows = db.execute(sa_text(_QUEUE_SQL),
+                              {"min_seconds": provenance.MIN_MATERIAL_SECONDS}).fetchall()
+            db.commit()
+            self._state = {"total": len(rows)}
+            logger.info(f"The re-read of old tracks: {len(rows)} to read")
+
+            def tell() -> None:
+                notary.wake("re-read")
+                library_counts.moved()
+                self._tell()
+
+            def count(outcome: str) -> None:
+                counts[outcome] += 1
+                self._state.update(
+                    done=counts["read"], failed=counts["failed"] + counts["away"] + counts["too_long"])
+
+            def land(all_of_them: bool) -> None:
+                """The tracks read since are saved — with `all_of_them`, every
+                one under way is waited for."""
+                if not under_way:
+                    return
+                for read in wait(under_way, return_when=ALL_COMPLETED if all_of_them else FIRST_COMPLETED).done:
+                    row = under_way.pop(read)
+                    outcome = self._save(db, row, read)
+                    db.commit()
+                    count(outcome)
+                    if sum(counts.values()) % SAID_EVERY == 0:
+                        tell()
+
+            def finish() -> None:
+                land(True)
+                tell()
+
+            broken_off = True
+            try:
+                for row in rows:
+                    seconds = float(row.duration_seconds or analysis_pace.UNKNOWN_SECONDS)
+                    # As many at once as fit the machine's memory now, one at
+                    # least: a track longer than it holds alone is left
+                    while under_way and (len(under_way) == workers or seconds + sum(
+                            float(r.duration_seconds or analysis_pace.UNKNOWN_SECONDS)
+                            for r in under_way.values())
+                            > longest_now()):
+                        land(False)
+                    if not self._may_go(finish):
+                        break
+                    longest = longest_now()
+                    if not under_way and seconds > longest:
+                        count("too_long")
+                        continue
+                    under_way[pool.submit(self._read, row, longest)] = row
+                else:
+                    broken_off = False
+            finally:
+                finish()
+        logger.info(f"The re-read of old tracks ended: {dict(counts)} of {len(rows)}")
+        return not (broken_off or counts["away"] or counts["too_long"])
+
+    @staticmethod
+    def _read(row, longest: float) -> Optional[Dict[str, Any]]:
+        """The file's features, on a thread of the pool; None for a file that
+        is not there to read now."""
+        from audio_analysis import AudioAnalyzer, decode_as_read, load_full_track_48k
+        from config import settings
+        path = settings.translate_to_local_path(row.file_path)
+        audio = decode_as_read(row, path, lambda: load_full_track_48k(
+            path, row.cue_start_seconds, row.cue_end_seconds, row.duration_seconds, longest))
+        return None if audio is None else AudioAnalyzer(device="cpu").features_from_array(audio)
+
+    @staticmethod
+    def _save(db, row, read) -> str:
+        """The outcome of one track: "read" (its record made anew),
+        "skipped" (its file or record is another one since), "refused",
+        "too_long", "away" or "failed". The database gone is no track's
+        failure: it ends the run."""
+        from sqlalchemy.exc import InterfaceError, OperationalError
+        from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, refuse,
+                                    save_features, still_as_read)
+        try:
+            features = read.result()
+            if features is None:
+                return "away"
+            with db.begin_nested():
+                if still_as_read(db, row) and save_features(db, row.track_id, features, row.source_id):
+                    return "read"
+            return "skipped"
+        except TrackTooLong as e:
+            logger.info(f"The re-read: {e} — its record stays as it is")
+            return "too_long"
+        except (ShortDecode, ChangedUnderDecode) as e:
+            refuse(db, row, e, row.source_id)
+            return "refused"
+        except (OperationalError, InterfaceError):
+            raise
+        except Exception as e:
+            logger.error(f"The re-read of track {row.track_id} failed: {e}")
+            return "failed"
+
+    # -- what it says -------------------------------------------------------
+
+    def _says(self, line: Optional[str]) -> None:
+        self._state["line"] = line
+        self._tell()
+
+    @staticmethod
+    def _tell() -> None:
+        from routers.settings import notify_library_subscribers
+        notify_library_subscribers()
+
+
+reread = Reread()

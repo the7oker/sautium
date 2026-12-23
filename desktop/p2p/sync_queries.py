@@ -8,6 +8,7 @@ Used by both the aiohttp P2P sync server and the FastAPI backend.
 import base64
 import hashlib
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,7 +28,23 @@ logger = logging.getLogger(__name__)
 # analysis travels: the unsealed mean-vector pull is gone (2026-11-03), so a
 # peer without the capability is asked for no audio at all. Mirrored by the
 # FastAPI backend (backend/routers/sync.py SYNC_CAPABILITIES) — keep in step.
-CAPABILITIES = ["segments", "carry", "holdings", "carry-filters", "lyrics-vectors"]
+# `features-<N>` names the newest features method this node takes (its import
+# gate refuses a later one, sync_client._NEWEST_ANALYSIS): a pusher sends no
+# later one (features_taken; since 2026-12-23, KEY-TEMPO-2).
+_FEATURES_TAKEN = "features-"
+FEATURES_CAPABILITY = f"{_FEATURES_TAKEN}{record_sig.FEATURES_ANALYSIS_VERSION}"
+CAPABILITIES = ["segments", "carry", "holdings", "carry-filters", "lyrics-vectors", FEATURES_CAPABILITY]
+
+
+def features_taken(capabilities) -> int:
+    """The newest features method a carrier of these /health capabilities
+    takes: the one its `features-<N>` names, 2 where it names none (every
+    release before the capability computes 2). What the offer counts as given
+    and what the push sends both read this, so a carrier a release behind is
+    neither offered a track for features it would refuse nor sent them."""
+    named = (re.fullmatch(_FEATURES_TAKEN + r"([0-9]{1,4})", c) for c in capabilities)
+    return max((int(m[1]) for m in named if m), default=2)
+
 
 # A track bundle is K=12..24 vectors, each ~2.7KB base64 + ~1.3KB proof —
 # segments pulls get a tighter per-request cap than plain-row categories.
@@ -910,7 +927,8 @@ AI_MINTED = """(NOT EXISTS (SELECT 1 FROM album_variants av JOIN owned_files mf 
                           WHERE aa.album_id = {a}.id AND aa.role = 'primary' AND am.confidence = 'ai'))"""
 
 
-def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> list[dict]:
+def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None,
+                        features: int = record_sig.FEATURES_ANALYSIS_VERSION) -> list[dict]:
     """Tracks whose FIRST-HAND, sealed audio analysis this node can
     contribute, rarest first — {track_uuid, recordings} rows; the offer
     round speaks the recordings (v4).
@@ -963,7 +981,12 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
     both, rarest first. Until then the cut came first: a carrier holding or
     not knowing those `limit` answered nothing, every round, and the rest of
     the list was never offered to anyone. The rows come sorted from the
-    query and are only tested here — a Bloom filter is no SQL predicate."""
+    query and are only tested here — a Bloom filter is no SQL predicate.
+
+    `features`: the newest features method the carrier takes
+    (features_taken). A record of a later one is none this node can give it:
+    counted as given, a carrier a release behind, which refuses it, would
+    lack it for good, and the same rarest tracks would fill every offer."""
     if limit <= 0:
         return []
     sql = f"""WITH mine AS ({_FIRST_HAND_SEALED}),
@@ -990,7 +1013,8 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
                            SELECT unnest(sn.slot_recordings)) u) AS recordings,
                   -- what the pull handlers would serve of it beside its segments
                   EXISTS (SELECT 1 FROM audio_features a
-                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")})
+                           WHERE a.track_id = t.id AND a.analysis_version <= {features:d}
+                             {_SEALED_ONLY.format(t="a")})
                      AND {not_withheld("audio_features", "t.id")} AS gives_features,
                   EXISTS (SELECT 1 FROM track_instruments a
                            WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")})

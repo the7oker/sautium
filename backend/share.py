@@ -104,12 +104,12 @@ class ExportWriter:
     """Lines into an open text stream; every byte before the trailer goes into
     the digest the trailer signs."""
 
-    def __init__(self, fp, header: dict, sign: Callable[[bytes], bytes]):
+    def __init__(self, fp, header: dict, sign: Callable[[bytes], bytes], form: str = FORMAT):
         self._fp = fp
         self._sign = sign
         self._hash = hashlib.sha256()
         self.lines = 0
-        self._write({**header, "format": FORMAT, "version": VERSION,
+        self._write({**header, "format": form, "version": VERSION,
                      "identity_rule": IDENTITY_RULE})
 
     def _write(self, obj) -> None:
@@ -145,7 +145,7 @@ def _verify_signature(pubkey_hex: str, digest: bytes, signature_hex: str) -> boo
         return False
 
 
-def read_export(path: Path) -> Iterator[dict]:
+def read_export(path: Path, form: str = FORMAT) -> Iterator[dict]:
     """Yield the header, every body line, then the summary; verify the
     trailer against the running digest and the header's key before the
     summary is handed out. Raises ShareError on any defect — a file that
@@ -163,8 +163,8 @@ def read_export(path: Path) -> Iterator[dict]:
             except ValueError:
                 raise ShareError("not a Sautium export (a line is not JSON)")
             if header is None:
-                if obj.get("format") != FORMAT:
-                    raise ShareError("not a Sautium export file")
+                if obj.get("format") != form:
+                    raise ShareError("not a Sautium export file" if form == FORMAT else f"not a {form} file")
                 if obj.get("version") != VERSION:
                     raise ShareError(f"export format v{obj.get('version')} — this Sautium "
                                      f"reads v{VERSION}; update first")

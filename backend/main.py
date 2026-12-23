@@ -1569,6 +1569,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Background enrichment autostart failed: {e}")
 
+    # The re-read of old tracks: goes on where the owner started it
+    from reread import reread
+    await asyncio.to_thread(reread.start)
+
     # A launcher's model stack, where it is missing: installed in the
     # background and attached at its end, without a restart (FIRST-RUN-1)
     import ml_stack
@@ -1631,6 +1635,7 @@ async def lifespan(app: FastAPI):
     if ml_stack is not None:
         ml_stack.close()
     _cancel_analysis_run()
+    reread.stop()
     # Imported at the start unless that failed (said there): never again here
     streaming_service = sys.modules.get("streaming.service")
     if streaming_service is not None:
@@ -2036,7 +2041,7 @@ def library_figures() -> Dict[str, Any]:
         "total_file_size_bytes": 0, "unique_genres": 0,
         # Enrichment coverage
         "tracks_with_features": 0, "tracks_with_instruments": 0, "analysable_tracks": 0,
-        "tracks_to_analyse_again": 0,
+        "tracks_to_analyse_again": 0, "tracks_read_older": 0,
         "present_tracks": 0,
         "library_artists": 0, "artists_with_lastfm": 0,
         "library_albums": 0,
@@ -2089,6 +2094,8 @@ def library_figures() -> Dict[str, Any]:
         -- node can replace where it does not — not a legacy record linked
         -- to no source, nor a first-hand portrait without its segments
         -- (pending, but of this copy).
+        -- `older`: features this node made from this file by an older method,
+        -- done all the same, what the owner may have read again (reread.py).
         -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
         -- `again` would evaluate two of them a second time.
         pending AS MATERIALIZED (
@@ -2099,7 +2106,8 @@ def library_figures() -> Dict[str, Any]:
                                         WHERE g.embedding_id = e.id)) AS of_a_copy_e,
                    af.analysis_source_id IS NOT NULL AS of_a_copy_f,
                    {embedding} AS embedding, {features} AS features,
-                   {instruments} AS instruments
+                   {instruments} AS instruments,
+                   {provenance.older_features_sql("af", "fasrc")} AS older
               FROM analysable mf
               LEFT JOIN embeddings e ON e.track_id = mf.track_id
               LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
@@ -2111,7 +2119,8 @@ def library_figures() -> Dict[str, Any]:
         coverage AS (
             SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
                    bool_or(instruments) AS instruments,
-                   bool_or((of_a_copy_e AND embedding) OR (of_a_copy_f AND features)) AS again
+                   bool_or((of_a_copy_e AND embedding) OR (of_a_copy_f AND features)) AS again,
+                   bool_or(older) AS older
               FROM pending
              GROUP BY id
         ),
@@ -2142,6 +2151,7 @@ def library_figures() -> Dict[str, Any]:
             (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
             (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
             (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
+            (SELECT COUNT(*) FILTER (WHERE older) FROM coverage) as tracks_read_older,
             (SELECT COUNT(*) FROM top) as library_artists,
             (SELECT COUNT(*) FROM top
               WHERE EXISTS (SELECT 1 FROM artist_bios ab
@@ -3331,9 +3341,9 @@ def _cancel_analysis_run() -> bool:
 
 
 def _join_passes() -> None:
-    """The node's stop: the analysis run's thread and the background loop's,
-    told to stop, ended at their seam — waited for with no timeout, each said
-    first with what it is on."""
+    """The node's stop: the analysis run's thread, the background loop's and
+    the re-read's, told to stop, ended at their seam — waited for with no
+    timeout, each said first with what it is on."""
     thread = _enrich_thread
     if thread is not None and thread.is_alive():
         logger.info("Stopping: waiting for the analysis run to finish the track it is on (%s)",
@@ -3342,6 +3352,8 @@ def _join_passes() -> None:
     background_enrichment = sys.modules.get("background_enrichment")
     if background_enrichment is not None:
         background_enrichment.join()
+    from reread import reread
+    reread.join()
     # A launcher's model stack on its way in: a step that imports torch (the
     # attach) is waited for as a pass is (B-293)
     ml_stack = sys.modules.get("ml_stack")

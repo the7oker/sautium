@@ -1020,6 +1020,28 @@ reaches the switch at once (`settings.tail_changed` → `set_tail`, which
 wakes every hold and the background loop); a life merge's, at its `NOTIFY
 sautium_hours` (`quiet_changed`).
 
+### The re-read of old tracks
+
+**The re-read of old tracks** (since 2026-12-23, KEY-TEMPO-2; `reread.py`):
+each owned file whose features this node made by an older method
+(`provenance.older_features_sql`) is decoded once more and its record made
+anew. It starts at the owner's switch alone (`enrichment.reread`, Library ›
+Enrichment), never with a release, and goes on over restarts until its queue
+is through, which clears the switch. The queue is what is left: a track read
+again leaves it by its version. It holds as the similar artists' rounds do —
+the music, the quiet hours, the wait after the music —, in one place
+(`Reread._rests`), before each track, the tracks under way finished and saved
+first. It loads no model and never holds the accelerator's lane: it works only
+while no other pass does (`device.idle`, woken by `on_idle`), so neither the
+analysis run nor a stream nor the text half waits for more than those tracks.
+At once: the profile's prefetch workers, as many as fit the machine's memory,
+in the share on a CPU node; it reserves nothing for a model
+(`analysis_pace.FEATURES`). A file that fails keeps its record and is tried
+at the switch's next turn on; tracks whose file is not there, or that this
+machine has no memory for now, keep the switch on, as the database gone does,
+and the library's word that its files changed or the database is back
+(`library_counts.OWNED_CHANGED`) goes on with them.
+
 ### A dump's automatic update runs at night
 
 **A dump's automatic update runs at night** (since 2026-11-30,

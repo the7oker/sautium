@@ -1442,7 +1442,10 @@ class SyncWalk:
         Read only when this node may have more to offer than one offer takes
         (offer_is_cut). A carrier that speaks no `carry-filters` is offered
         the rarest as they stand; one that gives no readable word on them is
-        offered nothing this round."""
+        offered nothing this round. Features of a later method than the
+        carrier takes (sync_queries.features_taken) are neither counted in
+        its offer nor sent it."""
+        features = sync_queries.features_taken(capabilities)
         conn = _connect(self.db_dsn)
         try:
             filters = None
@@ -1456,7 +1459,7 @@ class SyncWalk:
             candidates = sync_queries.get_pushable_tracks(
                 conn, sync_queries.CARRY_MAX_TRACKS,
                 filters and {"known": filters["known"]["filter"],
-                             "held": filters["held"]["filters"]})
+                             "held": filters["held"]["filters"]}, features)
             # rarest first, as the candidates come: an older carrier still
             # reads no further than its cut
             recordings = list(dict.fromkeys(r for c in candidates for r in c["recordings"]))
@@ -1512,7 +1515,11 @@ class SyncWalk:
                         limited["stop"] = True          # the process stops: no further part
                     if limited["stop"]:
                         break
-                    took = push(category, handler(conn, uuids[i:i + batch]))
+                    payload = handler(conn, uuids[i:i + batch])
+                    if category == "audio_features":
+                        payload["items"] = [item for item in payload["items"]
+                                            if item["analysis_version"] <= features]
+                    took = push(category, payload)
                     pushed += took
                     if took:
                         _progress(

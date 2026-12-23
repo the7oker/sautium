@@ -302,6 +302,50 @@ def test_a_carrier_without_carry_filters_is_offered_the_rarest_whatever_it_holds
     assert peer.offers == [_recordings(library[:CAP])] and peer.asked == []
 
 
+@pytest.mark.parametrize("named, takes", [
+    (set(), 2), ({"carry"}, 2), ({"features-3"}, 3), ({"features-3", "features-12"}, 12),
+    ({"features-", "features-x", "features-3.5", "features-99999", "my-features-9"}, 2)])
+def test_the_features_a_carrier_takes_are_the_method_its_health_names(named, takes):
+    assert sync_queries.features_taken(named) == takes
+
+
+def test_this_node_names_the_method_its_gate_takes_on_both_surfaces():
+    from desktop import sync_client
+    from routers import sync
+    newest = sync_client._NEWEST_ANALYSIS["features"]
+    for listed in (sync_queries.CAPABILITIES, sync.SYNC_CAPABILITIES):
+        assert sync_queries.features_taken(listed) == newest
+        assert f"features-{newest}" in listed
+
+
+def test_a_carrier_a_release_behind_is_offered_past_the_features_it_refuses(scratch_dsn, library, carrier):
+    """KEY-TEMPO-2: the carrier's release takes the features method before the
+    one the pusher's records are of (its /health says so). It holds
+    everything else of the rarest and will never hold their features: they
+    fill no offer of its, and no part of a push brings it features. The
+    carrier that takes them is offered the same tracks and sent them."""
+    _hold(carrier, library[:CAP])
+    with carrier.cursor() as cur:
+        cur.execute("DELETE FROM audio_features")
+    behind, abreast = _Carrier(carrier), _Carrier(carrier)
+    _walk(scratch_dsn)._push_to_carrier(behind, CAPS | {"features-1"}, lambda msg: None)
+    # (the filters' own false positives aside: _expected's 1 %)
+    assert len(behind.offers[0]) == CAP and not behind.offers[0] & _recordings(library[:CAP])
+    assert set(behind.pushes) == {"segments", "track-mbids"}
+    _walk(scratch_dsn)._push_to_carrier(abreast, CAPS | {"features-2"}, lambda msg: None)
+    assert abreast.offers == [_recordings(library[:CAP])]
+    assert set(abreast.pushes) == {"audio-features"}
+
+
+def test_a_carrier_offered_with_no_filters_is_sent_no_features_it_refuses(scratch_dsn, library, carrier):
+    """Offered the rarest as they stand, it asks for their features: what it
+    would refuse is not sent it."""
+    peer = _Carrier(carrier)
+    _walk(scratch_dsn)._push_to_carrier(peer, {"carry", "holdings", "features-1"}, lambda msg: None)
+    assert peer.offers == [_recordings(library[:CAP])]
+    assert set(peer.pushes) == {"segments", "track-mbids"}
+
+
 def test_with_no_cut_the_carrier_s_filters_are_never_asked(scratch_dsn, library, carrier, monkeypatch):
     """A node with no more to offer than one offer takes: what the carrier
     knows and holds changes nothing offered, so its filters are not fetched."""

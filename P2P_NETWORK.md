@@ -961,9 +961,23 @@ the newest a record may carry is the methodology this release computes
 (`record_sig.FEATURES_ANALYSIS_VERSION`, `INSTRUMENTS_ANALYSIS_VERSION`), and
 the gate refuses a newer one — a seal over a version no release makes would
 replace every imported record of its kind and keep the honest ones out. A
-newer release's records reach a node when the node updates; until then a
-node of that release still offers and pushes them to this one through carry,
-which refuses them at the gate as a pull's would be.
+newer release's records reach a node when the node updates. Until then a pull
+asks for none of them (`_compute_needed` counts a newer one in an inventory
+as none, so it is not asked again), and since 2026-12-23 (KEY-TEMPO-2) neither
+does the carry send them: `/health` names the newest features method a node
+takes (`features-<N>` among its capabilities; none named is 2), and the pusher
+reads it in one function (`sync_queries.features_taken`) — for what counts as
+given in the offer and for what it sends. Before, the features a carrier a
+release behind refuses would have counted as lacking at every walk, and the
+same 500 rarest recordings filled every offer to it. The method of the
+features has been 3 since 2026-12-23 (key over the whole track, a finer tempo:
+DATABASE_ARCHITECTURE § A record version per kind): a node of an earlier
+release takes such a track's segments, instruments and binding and keeps the
+features it holds; updated, it takes the new ones when a walk asks about the
+track — while the artist has a track that lacks something (`gap_tracks_sql`: a
+record of an older method is held, so an artist whose every track is complete
+is asked about no more). A carrier takes no 3 over a 2 it holds, by the same
+rule. A 2 is still taken, served and carried by every release.
 The Docker peer surface serves the inventory and every pull category from
 the same shared handlers as the launcher's sync server.
 
@@ -1600,7 +1614,8 @@ test holds the filters to the answer, state by state
 - **Older carriers are unchanged.** A carrier that does not speak
   `carry-filters` is offered the rarest as they stand, cut at 500
   recordings. One that does and gives no readable answer (a 503 while its
-  first build runs included) is offered nothing that round.
+  first build runs included) is offered nothing that round. Neither is sent
+  features of a method it does not name (§ the record versions above).
 - **Exposure (2026-12-08).** The `known` part tells which recordings a
   carrier would take, and through `held` what it holds of them. A carrier
   that carries nothing publishes empty filters. This is no new class of

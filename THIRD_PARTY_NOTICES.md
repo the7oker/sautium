@@ -226,6 +226,11 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   voted for by items whose top 14 bits agree, within 80 items of each other,
   and the bit error rate at the winning offset. Written from the method; no
   AcoustID code is included.
+- **Key profiles** — the 24 numbers a track's key is told by
+  (`backend/audio_analysis.py`) are those Joshua Albrecht and Daniel Shanahan
+  published in "The Use of Large Corpora to Train a New Type of Key-Finding
+  Algorithm: An Improved Treatment of the Minor Mode", Music Perception 31(1),
+  2013. No code or corpus of theirs is included.
 
 ## Services and data
 

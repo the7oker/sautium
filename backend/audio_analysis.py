@@ -5,9 +5,10 @@ track, from its whole decoded audio.
 - librosa amplitude block (energy, brightness, dynamic range, ZCR): the
   WHOLE track — the middle 30s systematically overstates energy and
   understates dynamic range on quiet-intro/loud-climax pieces
-- librosa BPM + key/mode: the middle 30s — a scalar can't express a
-  multi-act piece, and the middle is the most representative sample of
-  the "main body"
+- key and mode: the WHOLE track (since version 3; the middle 30s before) —
+  the opening and the ending are where a piece states its key
+- BPM: the middle 30s — reading more of the track was measured and is no
+  more often right
 - AST + PaSST ensemble instruments: 10s windows tiled across the WHOLE
   track, max per label (ensemble_instruments.tag_full_track)
 
@@ -37,7 +38,6 @@ from typing import Any, Dict, Optional
 
 import librosa
 import numpy as np
-from scipy.stats import pearsonr
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
 from tqdm import tqdm
@@ -57,7 +57,9 @@ logger = logging.getLogger(__name__)
 #   1 — middle-30s everything
 #   2 — whole-track amplitude block, tempo and key from the middle 30 s
 #       (2026-07-03)
-ANALYSIS_VERSION = 2
+#   3 — key and mode from the whole track (_key), the tempo of the same middle
+#       30 s read between the grid's steps (_tempo) (2026-12-23, KEY-TEMPO-2)
+ANALYSIS_VERSION = 3
 
 # The rate every track is decoded at: the instrument tagger resamples from it
 # to each model's own, librosa to its 22050 Hz.
@@ -67,11 +69,13 @@ DECODE_SR = 48000
 # process, at a warning
 _one_window_a_forward: set = set()
 
-# Krumhansl-Schmuckler key profiles
-_MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
-                            2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
-_MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
-                            2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+# How often each degree of the scale is heard in a key, from the tonic up:
+# the profiles of J. Albrecht and D. Shanahan, "The Use of Large Corpora to
+# Train a New Type of Key-Finding Algorithm", Music Perception 31(1), 2013
+_MAJOR_PROFILE = np.array([0.238, 0.006, 0.111, 0.006, 0.137, 0.094,
+                           0.016, 0.214, 0.009, 0.080, 0.008, 0.081])
+_MINOR_PROFILE = np.array([0.220, 0.006, 0.104, 0.123, 0.019, 0.103,
+                           0.012, 0.214, 0.062, 0.022, 0.061, 0.052])
 _KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 
@@ -302,10 +306,9 @@ HOP = 512
 CHUNK_FRAMES = 2048
 
 
-def _padded_slice(y: np.ndarray, start: int, stop: int, mode: str) -> np.ndarray:
-    """Samples [start, stop) of `y` padded by FRAME // 2 at either end — the
+def _padded_slice(y: np.ndarray, start: int, stop: int, mode: str, pad: int = FRAME // 2) -> np.ndarray:
+    """Samples [start, stop) of `y` padded by `pad` at either end — the
     centred signal librosa frames — without copying the whole of it."""
-    pad = FRAME // 2
     lo, hi = max(0, start - pad), min(len(y), stop - pad)
     part = y[lo:hi] if hi > lo else y[:0]
     before, after = max(0, pad - start), max(0, stop - pad - len(y))
@@ -371,6 +374,95 @@ def amplitude_features(y: np.ndarray, sr: int) -> Dict[str, Any]:
 
     return features
 
+
+# The key's frames: an FFT of 8192 points tells the semitones of the lower
+# octaves apart, where the bass and the tonic are, and the chroma's filter
+# bank is centred there. A minute of frames at a time.
+KEY_FRAME = 8192
+KEY_HOP = 4096
+KEY_CHUNK_FRAMES = 323
+KEY_CENTRE_OCTAVE = 4.0
+# The tuning is read from the middle: the opening is often silence, which
+# tunes the bank to nothing
+KEY_TUNING_SECONDS = 60
+
+
+def _correlation(chroma: np.ndarray, profile: np.ndarray) -> np.ndarray:
+    """The chroma's Pearson correlation with the profile on each tonic, C to B."""
+    x = chroma - chroma.mean()
+    keys = np.array([np.roll(profile, tonic) for tonic in range(12)]) - profile.mean()
+    return keys @ x / (np.linalg.norm(keys[0]) * np.linalg.norm(x))
+
+
+def _key(y: np.ndarray, sr: int) -> Dict[str, Any]:
+    """The key of the whole signal: the tonic and mode whose profile its
+    chroma, summed over every frame, correlates with best; the confidence is
+    that correlation, -1..1, as 0..1. None of them for a signal with no pitch
+    in it (silence)."""
+    tuning = librosa.estimate_tuning(y=middle_segment(y, sr, KEY_TUNING_SECONDS), sr=sr)
+    chroma = np.zeros(12)
+    n_frames = 1 + len(y) // KEY_HOP
+    for first in range(0, n_frames, KEY_CHUNK_FRAMES):
+        last = min(first + KEY_CHUNK_FRAMES, n_frames)
+        part = _padded_slice(y, first * KEY_HOP, (last - 1) * KEY_HOP + KEY_FRAME, "constant",
+                             pad=KEY_FRAME // 2)
+        spectrum = np.abs(librosa.stft(part, n_fft=KEY_FRAME, hop_length=KEY_HOP, center=False))
+        chroma += librosa.feature.chroma_stft(S=spectrum, sr=sr, n_fft=KEY_FRAME, hop_length=KEY_HOP,
+                                              tuning=tuning, ctroct=KEY_CENTRE_OCTAVE).sum(axis=1)
+    if np.ptp(chroma) == 0:
+        return {"key": None, "mode": None, "key_confidence": None}
+    fits = np.concatenate([_correlation(chroma, _MAJOR_PROFILE), _correlation(chroma, _MINOR_PROFILE)])
+    best = int(np.argmax(fits))
+    return {
+        "key": _KEY_NAMES[best % 12],
+        "mode": "major" if best < 12 else "minor",
+        "key_confidence": round(float(np.clip((fits[best] + 1.0) / 2.0, 0.0, 1.0)), 3),
+    }
+
+
+# The tempo's search, as librosa.feature.tempo makes it: the onsets'
+# autocorrelation over 8 s, a listener's preference for 120 BPM an octave
+# wide, nothing from 320 BPM up
+TEMPO_WINDOW_SECONDS = 8.0
+TEMPO_PRIOR_BPM = 120.0
+TEMPO_MAX_BPM = 320.0
+
+
+def _finer_lag(strength: np.ndarray, lag: int) -> float:
+    """A beat's lag between the frames `strength` is sampled at: the peak's
+    top by the parabola through its three points, then the same peak looked
+    for at 2, 4 and 8 beats, where a frame is that many times finer a step.
+    It stops at the first multiple that is no peak or past the window."""
+    fine = float(lag)
+    for beats in (1, 2, 4, 8):
+        centre, reach = fine * beats, max(1.0, 0.6 * beats)
+        lo, hi = max(1, round(centre - reach)), round(centre + reach)
+        if hi >= len(strength) - 2:
+            break
+        at = lo + int(np.argmax(strength[lo:hi + 1]))
+        before, top, after = strength[at - 1:at + 2]
+        if top < before or top < after:
+            break
+        bend = before - 2 * top + after
+        fine = (at + (0.5 * (before - after) / bend if bend else 0.0)) / beats
+    return fine
+
+
+def _tempo(y: np.ndarray, sr: int) -> Optional[float]:
+    """The signal's tempo, BPM: librosa's estimate, whose steps are 5 BPM
+    apart at 120, read between them (_finer_lag). None with no onset in it."""
+    onsets = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP, aggregate=np.median)
+    if not onsets.any():
+        return None
+    window = int(librosa.time_to_frames(TEMPO_WINDOW_SECONDS, sr=sr, hop_length=HOP))
+    strength = librosa.feature.tempogram(onset_envelope=onsets, sr=sr, hop_length=HOP,
+                                         win_length=window).mean(axis=1)
+    bpm = librosa.tempo_frequencies(len(strength), hop_length=HOP, sr=sr)
+    prior = np.full(len(bpm), -np.inf)
+    heard = bpm < TEMPO_MAX_BPM         # lag 0 reads as an infinite tempo
+    prior[heard] = -0.5 * np.log2(bpm[heard] / TEMPO_PRIOR_BPM) ** 2
+    lag = int(np.argmax(np.log1p(1e6 * np.maximum(strength, 0)) + prior))
+    return 60.0 * sr / HOP / _finer_lag(strength, lag)
 
 
 def save_features(db: Session, track_id, features: Dict[str, Any], src_id: int) -> bool:
@@ -449,60 +541,14 @@ class AudioAnalyzer:
 
     # --- librosa DSP features ---
 
-    def _detect_key(self, y: np.ndarray, sr: int) -> Dict[str, Any]:
-        """Detect musical key using Krumhansl-Schmuckler algorithm."""
-        chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
-        chroma_mean = np.mean(chroma, axis=1)
-
-        best_corr = -2.0
-        best_key = 0
-        best_mode = "major"
-
-        for shift in range(12):
-            rolled = np.roll(chroma_mean, -shift)
-
-            corr_major, _ = pearsonr(rolled, _MAJOR_PROFILE)
-            if corr_major > best_corr:
-                best_corr = corr_major
-                best_key = shift
-                best_mode = "major"
-
-            corr_minor, _ = pearsonr(rolled, _MINOR_PROFILE)
-            if corr_minor > best_corr:
-                best_corr = corr_minor
-                best_key = shift
-                best_mode = "minor"
-
-        # Normalize confidence to 0-1 range (pearson is -1 to 1, typical range 0.3-0.9)
-        confidence = max(0.0, min(1.0, (best_corr + 1.0) / 2.0))
-
-        return {
-            "key": _KEY_NAMES[best_key],
-            "mode": best_mode,
-            "key_confidence": round(float(confidence), 3),
-        }
-
-    def _extract_tempo_key(self, y: np.ndarray, sr: int) -> Dict[str, Any]:
-        """BPM + key/mode — callers pass the middle segment, not the whole
-        track (see the module docstring)."""
-        features = {}
-
-        tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-        # librosa may return an array; extract scalar
-        if hasattr(tempo, '__len__'):
-            tempo = float(tempo[0]) if len(tempo) > 0 else 0.0
-        features["bpm"] = round(float(tempo), 2) if tempo > 0 else None
-
-        features.update(self._detect_key(y, sr))
-        return features
-
     def _librosa_features(self, y22_full: np.ndarray) -> Dict[str, Any]:
-        """Tempo/key from the middle segment + amplitude block from the whole
-        given 22050Hz signal."""
-        y_mid = middle_segment(y22_full, self.librosa_sr, self.duration)
-        features = self._extract_tempo_key(y_mid, self.librosa_sr)
-        features.update(amplitude_features(y22_full, self.librosa_sr))
-        return features
+        """The tempo of the middle segment, the key and the amplitude block of
+        the whole given 22050Hz signal."""
+        tempo = _tempo(middle_segment(y22_full, self.librosa_sr, self.duration), self.librosa_sr)
+        # a Python float: psycopg2 writes a numpy one out as `np.float64(…)`
+        return {"bpm": None if tempo is None else round(float(tempo), 2),
+                **_key(y22_full, self.librosa_sr),
+                **amplitude_features(y22_full, self.librosa_sr)}
 
     # --- The two passes' parts ---
 
