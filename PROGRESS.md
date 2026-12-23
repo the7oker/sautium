@@ -4126,6 +4126,13 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
   letters reach the maintainer, not a node's owner. The life-data merge
   carries it by track and kind, and never the acceptance: a node set up
   anew asks for the terms again (the owner's answers of 2026-12-14).
+- **Version 2** (2026-12-23, TERMS-2, B-607 a; the owner's yes on its
+  words): clause 6 says that a lyric vector's signature names the version
+  of the terms and an audio analysis's names none, clause 10 that only
+  lyric vectors wait for an acceptance — version 1 said both of every
+  record, and audio analysis was never held back by the terms. Every owner
+  is asked once more; an owner of version 1 who answers "Not now" goes on
+  under version 1, and vectors sealed under it stay good.
 
 ### A reachable node lists itself in the directory, on either runtime (2026-12-14)
 
