@@ -1652,7 +1652,7 @@ ANNOUNCE_TAIL_SQL = f"""
     )
     SELECT ta.artist_id::text AS artist_uuid
       FROM analyzed x
-      JOIN track_artists ta ON ta.track_id = x.track_id
+      JOIN track_artists ta ON ta.track_id = x.track_id AND ta.role = 'primary'
       LEFT JOIN artist_bios ab ON ab.artist_id = ta.artist_id
      WHERE NOT EXISTS (
          SELECT 1 FROM seed_picks sp
@@ -1674,7 +1674,11 @@ ANNOUNCE_TAIL_SQL = f"""
 def get_announce_tail_uuids(conn, limit: int) -> list[str]:
     """The rare-artist tail to announce by exact key (see dht_service).
 
-    One test: does this node HOLD analysis for the artist's tracks.
+    One test: does this node HOLD analysis for the artist's tracks — those
+    he is the first artist of. A guest has no key of his own (since
+    2026-12-23, B-569): every track has a first artist, whose key finds it,
+    and a guest unknown to Last.fm would rank among the rarest and push a
+    rare first artist out of the tail (58 of the maintainer's 150 were such).
     Analysis is what a peer can actually pull, so the announce mirrors
     serveability, not file ownership — the announce used to require
     media_files, which silently dropped everything servable-but-fileless:
@@ -1762,13 +1766,14 @@ def _done_cte(lyrics: bool) -> str:
 # pulled up into a semi-join, and from a CTE's default estimate the planner
 # hashes all of track_artists for it (3.9 M rows to answer for 4 734 artists,
 # measured on the master's copy, WALK-GAPS-1).
+# The first artists alone, as the tail announces them (B-569).
 RARE_SEARCH_SQL = f"""
     WITH {_ENGAGED_CTES}
     SELECT e.artist_id::text AS artist_uuid
       FROM engaged e
       LEFT JOIN artist_bios ab ON ab.artist_id = e.artist_id AND ab.source = 'lastfm'
      WHERE (SELECT true FROM track_artists ta              -- a probe per artist (above RARE_SEARCH_SQL)
-             WHERE ta.artist_id = e.artist_id
+             WHERE ta.artist_id = e.artist_id AND ta.role = 'primary'
                AND NOT {_ANALYSED}
                AND NOT {_FEATURED}
              LIMIT 1)
@@ -1779,7 +1784,7 @@ RARE_SEARCH_SQL = f"""
 def get_rare_search_uuids(conn) -> list[str]:
     """The artists worth an exact DHT key: ENGAGED (an owned file or a
     completed, unskipped listen — the same gate as the gap set's core and
-    the similars pull) with a track this node holds no analysis for, rarest
+    the similars pull) and the first on a track this node holds no analysis for, rarest
     first (the announce tail's order — the popular ones are found through
     the node key, the rare ones are what a per-artist key is for).
 

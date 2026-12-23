@@ -321,12 +321,12 @@ def scope_albums(conn, kind: str, *, artists: Optional[List[str]] = None,
                 UNION
                 SELECT at2.album_id FROM album_tracks at2
                   JOIN track_artists ta ON ta.track_id = at2.track_id
-                 WHERE ta.artist_id = ANY(%(a)s::uuid[])
+                 WHERE ta.artist_id = ANY(%(a)s::uuid[]) AND ta.source IS DISTINCT FROM 'tag'
                 UNION
                 SELECT av.album_id FROM album_variants av
                   JOIN owned_files mf ON mf.album_variant_id = av.id
                   JOIN track_artists ta ON ta.track_id = mf.track_id
-                 WHERE ta.artist_id = ANY(%(a)s::uuid[])
+                 WHERE ta.artist_id = ANY(%(a)s::uuid[]) AND ta.source IS DISTINCT FROM 'tag'
             ) u""") + " ORDER BY 1", {"a": ids})
         return [r["id"] for r in rows], {"kind": "artists",
                                           "artists": sorted({a["name"] for a in found})}

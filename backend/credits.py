@@ -1,5 +1,8 @@
-"""Who wrote a track's music: the composers its files' own tags name
-(CREDITS-1-DESIGN §2, the design session's answers §12).
+"""A track's credits beyond its first artist: who wrote it and who else plays
+on it, and what MusicBrainz credits an owned album to.
+
+The composers its files' own tags name (CREDITS-1-DESIGN §2, the design
+session's answers §12).
 
 A composer is a credit (`track_credits`), never a `track_artists` role, so no
 reader of track_artists — the engagement gate among them — sees one. Each
@@ -8,12 +11,19 @@ naming); a track's tag credits are DERIVED from its owned files' rows, best
 copy first, never written in place: a re-read, a second copy with other tags
 and a file moved to another track are then one rule, and a second derive of
 the same files is a no-op. MusicBrainz's credits (source 'mb', from its work
-relations) are CREDITS-MB's; nothing here touches them."""
+relations) are CREDITS-MB's; nothing here touches them.
+
+The others on a track (`track_artists`, role featured: TAG-CREDITS-2, B-539)
+are derived from its owned files the same way (derive_featured): whom
+MusicBrainz credits the recording a file is bound to beside the file's artist,
+and where it names nobody, whom the file's own artist tag or its title's
+"(feat. X)" does."""
 
 import logging
 import re
 import threading
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set
+from collections import defaultdict
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import psycopg2
 from psycopg2.extras import RealDictCursor, execute_values
@@ -21,7 +31,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from db_pool import db_query, id_batches, transaction
+from name_key import name_key
 from sql_queries import ARTIST_UNCREDITED
+from streaming.base import norm_key
 from transliterate import latinize
 from uuid_utils import artist_uuid, normalize
 
@@ -332,7 +344,9 @@ def derive_composers(db: Session, track_ids: Iterable, *, sweep: bool = True) ->
     tracks wait in credits_due, logged with them. Each derive then also takes
     a few tracks that waited (DUE_RETRY_AFTER at least), each in a
     savepoint of its own and swept: one that keeps failing stays alone and
-    is tried again at that pace, never failing another's derive."""
+    is tried again at that pace, never failing another's derive. A track that
+    waited has its featured credits derived too, whichever of the two derives
+    left it there (derive_featured): its row says that one failed, not which."""
     lock_credits(db)
     tids = sorted({str(t) for t in track_ids})
     dropped = _derive_alone(db, tids, sweep) if tids else set()
@@ -354,6 +368,35 @@ DUE_RETRY_AFTER = "10 minutes"
 DUE_PER_DERIVE = 20
 
 
+def derive_left(db: Session, track_ids: Iterable, *, sweep: bool = True) -> None:
+    """Every credit of the tracks a removal took files from, by the files left
+    (none: derive_composers keeps the composers, derive_featured lets a tag's
+    guests go)."""
+    tids = {str(t) for t in track_ids}
+    derive_composers(db, tids, sweep=sweep)
+    derive_featured(db, tids, sweep=sweep)
+
+
+def _taken(db: Session, part: List[str]) -> List[str]:
+    """Those of `part` that waited in credits_due, taken out of it."""
+    return sorted(db.execute(text(
+        "DELETE FROM credits_due WHERE track_id = ANY(CAST(:t AS uuid[])) RETURNING track_id::text"),
+        {"t": part}).scalars())
+
+
+def _to_due(db: Session, tids: List[str]) -> None:
+    """`tids`, whose derive failed, wait in credits_due for a later one: in a
+    savepoint of its own, the tracks key-locked — one a writer that takes no
+    credits lock deleted meanwhile is skipped, and nothing here can fail the
+    transaction the derive rides."""
+    with db.begin_nested():
+        for part in id_batches(tids):
+            db.execute(text("""
+                INSERT INTO credits_due (track_id)
+                SELECT id FROM tracks WHERE id = ANY(CAST(:t AS uuid[])) FOR KEY SHARE
+                ON CONFLICT (track_id) DO UPDATE SET failed_at = now()"""), {"t": part})
+
+
 def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
     # The tracks are written id_batches at a time and the sweep follows them
     # all: an artist one part's tracks no longer name, which a later part's
@@ -363,10 +406,17 @@ def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
         with db.begin_nested():
             before: Set[str] = set()
             after: Set[str] = set()
+            waited: List[str] = []
             for part in id_batches(tids):
-                db.execute(text("DELETE FROM credits_due WHERE track_id = ANY(CAST(:t AS uuid[]))"),
-                           {"t": part})
+                waited += _taken(db, part)
                 _derive(db, part, before, after)
+            if waited:
+                from canon.occurrence import _ArtistReading
+                read = _ArtistReading(db)
+                waiting: Dict[str, set] = defaultdict(set)
+                for part in id_batches(waited):
+                    _derive_guests(db, part, read, waiting, before, after)
+                _ask(read, waiting)
             dropped = before - after
             if sweep:
                 _sweep(db, dropped)
@@ -374,15 +424,7 @@ def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
     except Exception:
         logger.error("composer credits: the derive of %d track(s) failed; a later derive takes "
                      "them again: %s", len(tids), tids[:20], exc_info=True)
-    # its own savepoint, the tracks key-locked: one a writer that takes no
-    # credits lock deleted meanwhile is skipped, and nothing here can fail
-    # the transaction the derive rides
-    with db.begin_nested():
-        for part in id_batches(tids):
-            db.execute(text("""
-                INSERT INTO credits_due (track_id)
-                SELECT id FROM tracks WHERE id = ANY(CAST(:t AS uuid[])) FOR KEY SHARE
-                ON CONFLICT (track_id) DO UPDATE SET failed_at = now()"""), {"t": part})
+    _to_due(db, tids)
     return set()
 
 
@@ -477,7 +519,7 @@ def _derive(db: Session, tids: List[str], before: Set[str], after: Set[str]) -> 
 
 
 def _sweep(db: Session, dropped: Set[str]) -> None:
-    """The artists of `dropped` nothing names any more, removed. The derive
+    """The artists of `dropped` nothing names any more, removed. A derive
     is no confirmed act of the owner — it follows every re-read: it removes
     only what its own credit alone made, never a row an MBID or a Last.fm
     similar edge names (a stub the tag happened to name keeps its row, with
@@ -489,7 +531,7 @@ def _sweep(db: Session, dropped: Set[str]) -> None:
             DELETE FROM artists a WHERE a.id = ANY(CAST(:a AS uuid[])) AND {ARTIST_UNCREDITED.format(a='a')}
               AND {_KNOWN_BEYOND_CREDITS}"""), {"a": part}).rowcount
     if gone:
-        logger.info("composer credits: %d composer(s) no file names any more removed", gone)
+        logger.info("track credits: %d artist(s) no file names any more removed", gone)
 
 
 def rederive_commas(db: Session) -> int:
@@ -588,6 +630,435 @@ def _same(order: List[tuple], row: List[tuple], folded: Dict[str, str]) -> bool:
     """Position by position the same artist, or a name the same folded."""
     return len(order) == len(row) and all(
         a == i or folded[n] == folded[s] for (a, n), (i, s) in zip(order, row))
+
+
+# ─── The others on a track (TAG-CREDITS-2, B-539) ────────────────────────
+#
+# A track's first artist is its files' identity (canon.occurrence); whoever
+# else plays on it is a featured credit, which this derive alone writes on an
+# owned track: whom MusicBrainz credits the recording a file is bound to
+# beside the file's artist, else whom the file's tag names after its first
+# name, else whom its title's "(feat. X)" does — a name of the tag's or the
+# title's shown here and never sent on. `track_artists.source` marks its rows:
+# 'mb' where MusicBrainz's credit says so, 'tag' where a file alone does. A
+# row with no source is the mint's (a slot's credit), a share's or an earlier
+# release's, and stays another's to take off. No MBID is written: one makes
+# the canon derive an artist's whole discography, and a guest must not.
+
+# Names no artist is: MusicBrainz holds "His Orchestra" by accident.
+_NOBODY = frozenset({"his orchestra", "orchestra"})
+# ID3v1's artist field: a tag this long ends where the field did.
+_ID3V1_ARTIST = 30
+
+_OWNED_TEXTS_SQL = """
+    SELECT DISTINCT f.track_id::text AS track, coalesce(nullif(f.raw_artist, ''), f.raw_album_artist) AS artist,
+           f.raw_track_name AS title, f.recording_mbid::text AS rec
+      FROM (SELECT track_id, raw_artist, raw_album_artist, raw_track_name, recording_mbid FROM media_files
+             WHERE track_id = ANY(CAST(%(t)s AS uuid[]))
+            UNION ALL
+            SELECT track_id, raw_artist, raw_album_artist, raw_track_name, recording_mbid FROM hqp_library_files
+             WHERE track_id = ANY(CAST(%(t)s AS uuid[]))) f
+     ORDER BY 1, 2, 3, 4"""
+
+_TRACK_CREDITS_SQL = """
+    SELECT ta.track_id::text AS track, ta.artist_id::text AS artist, ta.role::text AS role,
+           ta.source::text AS source, a.name,
+           ARRAY(SELECT am.mbid::text FROM artist_mbids am
+                  WHERE ta.role = 'primary' AND am.artist_id = a.id) AS mbids
+      FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+     WHERE ta.track_id = ANY(CAST(%(t)s AS uuid[]))
+     ORDER BY 1, 2, 3"""
+
+_RECS = "unnest(CAST(%(r)s AS uuid[])) AS x(rec)"
+
+# The dump's credit of each recording; a gid MusicBrainz merged reads the
+# recording it went into (B-265).
+_DUMP_RECORDING_SQL = f"""
+    SELECT x.rec::text AS rec, acn.name, COALESCE(acn.join_phrase, '') AS join_phrase,
+           ma.gid::text AS mbid, ma.name AS mb_name
+      FROM {_RECS}
+      JOIN mb_recording r ON r.id = COALESCE(
+           (SELECT r0.id FROM mb_recording r0 WHERE r0.gid = x.rec),
+           (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = x.rec))
+      JOIN mb_artist_credit_name acn ON acn.artist_credit = r.artist_credit
+      JOIN mb_artist ma ON ma.id = acn.artist
+     ORDER BY 1, acn.position"""
+
+# MusicBrainz's answer for the recording, any age, as an album's credit is
+# read (_read_credits); a merged one's under the recording it leads to.
+_ANSWER_RECORDING_SQL = f"""
+    SELECT x.rec::text AS rec, c.credited_as AS name, c.join_phrase, c.artist::text AS mbid,
+           c.artist_name AS mb_name
+      FROM {_RECS}
+      JOIN mbws_answers an ON an.kind = 'recording' AND an.mbid = x.rec AND an.status <> 'unknown'
+      JOIN mbws_credits c ON c.owner_kind = 'recording' AND c.owner = an.target
+     ORDER BY 1, c.position"""
+
+# What MusicBrainz must be asked: a recording with no answer, but where the
+# slice credits it to one artist — it nominates no guest, so the answer would
+# decide nothing (as a title the slice spells as the tag does is asked nothing,
+# canon.occurrence recording_name): an owned library is asked its guests'
+# recordings, not every one.
+_UNANSWERED_RECORDING_SQL = f"""
+    SELECT x.rec::text AS rec FROM {_RECS}
+     WHERE NOT EXISTS (SELECT 1 FROM mbws_answers an WHERE an.kind = 'recording' AND an.mbid = x.rec)
+       AND NOT EXISTS (SELECT 1 FROM mb_recording r JOIN mb_artist_credit ac ON ac.id = r.artist_credit
+                        WHERE r.gid = x.rec AND ac.artist_count = 1)"""
+
+
+def _key(name: str) -> str:
+    """A name as two writings of one person are compared inside one credit:
+    its letters and digits (norm_key), a name of marks alone its own text."""
+    return norm_key(name) or name_key(name)
+
+
+def _within(name: str, text: str) -> bool:
+    """Whether `text` holds the name as whole words, case and accents aside."""
+    return f" {name_key(name)} " in f" {name_key(text)} "
+
+
+class _Guest(NamedTuple):
+    mbid: Optional[str]     # MusicBrainz's artist, where the evidence names exactly one
+    name: str               # as credited, or as the tag spells it
+    mb_name: str            # MusicBrainz's name for him, else the same
+    source: str             # 'mb', or 'tag' (the title too)
+
+
+class _Said(NamedTuple):
+    """What the owned files of some tracks say of who else is on them."""
+    guests: Dict[str, List[_Guest]]     # track → every guest a file of it names; [] none; a waiting track absent
+    spoken: Set[str]                    # the tracks MusicBrainz credits to a file's artist and others
+    texts: Dict[str, Set[str]]          # track → what its files write: their artist tags and titles, and the
+                                        # names MusicBrainz credits their recordings to
+
+
+def derive_featured(db: Session, track_ids: Iterable, read=None, waiting: Optional[Dict[str, set]] = None,
+                    *, sweep: bool = True) -> Dict[str, int]:
+    """Rewrite who else is on each of `track_ids` by its owned files (_said):
+    the rows a file names written or taken over (`source`), the derive's own
+    rows none names any more let go — a row a slot of the track still names is
+    the mint's again (source NULL), any other leaves, swept with `sweep` as a
+    composer is. Never a row with no source that no file names. A track no
+    owned file is on keeps MusicBrainz's word as the mint would have written
+    it, and no tag's. Idempotent: a second run writes nothing.
+
+    `read` is the settle's reading of names (canon.occurrence._ArtistReading)
+    and `waiting` its {artist: MusicBrainz's answers awaited}, which it asks
+    for itself; without them the derive reads and asks on its own. On a node
+    fed by slices a track one of whose files needs an answer that is not here
+    (_UNANSWERED_RECORDING_SQL, or the reading's own) keeps its rows until the
+    answer's wake.
+
+    A part of the tracks whose derive fails rolls back alone and waits in
+    credits_due, as the composers' does; a track that waited there has its
+    composers derived too. Returns the counts."""
+    from canon.occurrence import _ArtistReading
+    st = {"written": 0, "let_go": 0, "tracks": 0}
+    tids = sorted({str(t) for t in track_ids})
+    if not tids:
+        return st
+    # the credits' lock before the read: the order every writer of credits takes
+    lock_credits(db)
+    own_reading = read is None
+    read = read or _ArtistReading(db)
+    waiting = waiting if waiting is not None else defaultdict(set)
+    before: Set[str] = set()
+    after: Set[str] = set()
+    for part in id_batches(tids):
+        try:
+            with db.begin_nested():
+                waited = _taken(db, part)
+                if waited:
+                    _derive(db, waited, before, after)
+                done = _derive_guests(db, part, read, waiting, before, after)
+        except Exception:
+            logger.error("featured credits: the derive of %d track(s) failed; a later derive takes "
+                         "them again: %s", len(part), part[:20], exc_info=True)
+            _to_due(db, part)
+            continue
+        for k, n in done.items():
+            st[k] += n
+    if own_reading:
+        _ask(read, waiting)
+    if sweep:
+        try:
+            with db.begin_nested():
+                _sweep(db, before - after)
+        except Exception:
+            # the credits stand; an artist nothing names stays a row
+            logger.error("featured credits: %d artist(s) no file names any more were not removed",
+                         len(before - after), exc_info=True)
+    if st["tracks"]:
+        logger.info("who else is on a track, by its files: %s", st)
+    return st
+
+
+def _ask(read, waiting: Dict[str, set]) -> None:
+    from canon.occurrence import _ask_musicbrainz
+    _ask_musicbrainz(read.asks, waiting)
+
+
+def _dict_cursor(db: Session):
+    """A cursor of dict rows on the session's own transaction."""
+    return db.connection().connection.driver_connection.cursor(cursor_factory=RealDictCursor)
+
+
+def _said(cur, tids: List[str], held: Dict[str, List[dict]], read, waiting: Dict[str, set]) -> _Said:
+    """Who else is on `tids` by their owned files (`held`: their credits as
+    they stand). Each file names its own, a track all its files' (_named_by)."""
+    from canon.occurrence import _Wait
+    files = defaultdict(list)
+    for f in _rows(cur, _OWNED_TEXTS_SQL, {"t": tids}):
+        files[f["track"]].append(f)
+    recs = sorted({f["rec"] for fs in files.values() for f in fs if f["rec"]})
+    credits: Dict[str, List[dict]] = defaultdict(list)
+    for c in _rows(cur, _ANSWER_RECORDING_SQL if read.checked else _DUMP_RECORDING_SQL, {"r": recs}) if recs else []:
+        credits[c["rec"]].append(c)
+    unanswered = ({r["rec"] for r in _rows(cur, _UNANSWERED_RECORDING_SQL, {"r": recs})}
+                  if recs and read.checked else set())
+    out = _Said({}, set(), defaultdict(set))
+    for t in tids:
+        firsts = [c for c in held.get(t, ()) if c["role"] == "primary"]
+        guests: List[_Guest] = []
+        asks, waits = set(), False
+        for f in files.get(t, ()):
+            credit = credits.get(f["rec"], [])
+            out.texts[t] |= {f["artist"] or "", f["title"] or ""} | {n for c in credit for n in (c["name"], c["mb_name"])}
+            if f["rec"] in unanswered:
+                asks.add(("recording", f["rec"]))
+            read.call_asks = set()
+            try:
+                speaks, named = _named_by(f, credit, firsts, read)
+            except _Wait:
+                waits = True
+                asks |= read.call_asks
+            else:
+                guests += named
+                if speaks:
+                    out.spoken.add(t)
+        if waits or asks:
+            read.asks |= asks
+            for c in firsts[:1]:
+                waiting[c["artist"]] |= asks
+        else:
+            out.guests[t] = guests
+    return out
+
+
+def _named_by(f: dict, credit: List[dict], firsts: List[dict], read) -> Tuple[bool, List[_Guest]]:
+    """Whether MusicBrainz credits the file's recording to the file's artist
+    and others, and whom the file names beside its artist:
+
+    1. MusicBrainz's others, where it so speaks — the file's artist by an MBID
+       or a name of the track's first artist, or as the tag's own name is known
+       to MusicBrainz; or all of its names, where the track's artist is one row
+       of several of them ("Lauge & Baba Gnohm") — and a name of the tag's that
+       exactly one artist of MusicBrainz's bears and its credit lacks (Q4).
+    2. Where that is nobody — no recording, a credit to the artist alone, a
+       credit to others without him (a composer as the artist, a DJ mix) — the
+       tag's names after its first.
+    3. Where that is nobody too, the title's "(feat. X)", MusicBrainz's names
+       alone (Q3).
+
+    Never the file's own artist, a composer MusicBrainz writes before its ";",
+    a special-purpose artist, a name no artist is (_NOBODY), nor the last name
+    of a tag cut at ID3v1's 30 characters that MusicBrainz does not know."""
+    tag, title = f["artist"] or "", f["title"] or ""
+    after = read.named_after(tag) if tag else []
+    keys = {_key(c["name"]) for c in firsts}
+    gids = {g for c in firsts for g in c["mbids"]}
+
+    def borne(m: dict, keys: Set[str], gids: Iterable[str]) -> bool:
+        return m["mbid"] in gids or not keys.isdisjoint((_key(m["name"]), _key(m["mb_name"])))
+
+    own = {i for i, m in enumerate(credit) if borne(m, keys, gids)}
+    several = False
+    if len(credit) > 1 and not own:
+        head = read.head(tag) if tag else None
+        if head is not None:
+            keys |= {_key(head.spelt), _key(head.name)}
+            gids |= head.gids
+            own = {i for i, m in enumerate(credit) if borne(m, keys, gids)}
+        several = not own and any(sum(_within(m["name"], c["name"]) or _within(m["mb_name"], c["name"])
+                                      for m in credit) > 1 for c in firsts)
+    speaks = len(credit) > 1 and (bool(own) or several)
+    # MusicBrainz's ";" ends a classical credit's composers
+    composed = next((i for i, m in enumerate(credit) if ";" in m["join_phrase"]), -1)
+    composers = [m for i, m in enumerate(credit) if i <= composed and i not in own]
+
+    def someone(n) -> bool:
+        """A name of the tag's or the title's that is another performer."""
+        return not (name_key(n.spelt) in _NOBODY or not _is_name(n.spelt) or any(map(_special, n.gids))
+                    or _key(n.spelt) in keys or _key(n.name) in keys or n.gids and n.gids <= gids
+                    or any(borne(m, {_key(n.spelt)}, n.gids) for m in composers))
+
+    def of(names) -> List[_Guest]:
+        return [_Guest(next(iter(n.gids)) if len(n.gids) == 1 else None, n.spelt, n.name, "tag")
+                for n in names if len(n.spelt) <= NAME_MAX]
+
+    if speaks:
+        guests = [_Guest(m["mbid"], m["name"], m["mb_name"], "mb") for i, m in enumerate(credit)
+                  if i not in own and i > composed and not _special(m["mbid"]) and name_key(m["mb_name"]) not in _NOBODY]
+        guests += of(n for n in after if len(n.gids) == 1 and someone(n)
+                     and not any(borne(m, {_key(n.spelt)}, n.gids) for m in credit))
+        if guests:
+            return speaks, guests
+    if len(tag) == _ID3V1_ARTIST and after and not after[-1].gids:
+        after = after[:-1]
+    return speaks, of(filter(someone, after)) or of(filter(someone, read.title_guests(title)))
+
+
+def _derive_guests(db: Session, part: List[str], read, waiting: Dict[str, set],
+                   before: Set[str], after: Set[str]) -> Dict[str, int]:
+    """derive_featured's write for one part: the artists of the rows it took
+    off go into `before`, those of the rows it wrote into `after`."""
+    with _dict_cursor(db) as cur:
+        held: Dict[str, List[dict]] = defaultdict(list)
+        for c in _rows(cur, _TRACK_CREDITS_SQL, {"t": part}):
+            held[c["track"]].append(c)
+        said = _said(cur, part, held, read, waiting)
+        # one row a track and artist of MusicBrainz's, whichever file or credited name gave it
+        rows: Dict[tuple, dict] = {}
+        for t, guests in said.guests.items():
+            for g in sorted(guests, key=lambda g: (g.source != "mb", g.name)):
+                rows.setdefault((t, g.mbid or _key(g.name)), {**g._asdict(), "track_id": t})
+        _resolve(cur, list(rows.values()), {t: {c["artist"]: c["name"] for c in cs} for t, cs in held.items()},
+                 mint=True, of="track_id")
+    named: Dict[str, Dict[str, str]] = {t: {} for t in said.guests}
+    for r in rows.values():
+        firsts = {c["artist"] for c in held.get(r["track_id"], ()) if c["role"] == "primary"}
+        if r["artist_id"] and r["artist_id"] not in firsts:
+            # 'mb' where both evidences name him
+            was = named[r["track_id"]].get(r["artist_id"])
+            named[r["track_id"]][r["artist_id"]] = "mb" if "mb" in (was, r["source"]) else "tag"
+    write, let_go = [], []
+    for t, now in named.items():
+        stood = {c["artist"]: c["source"] for c in held.get(t, ()) if c["role"] == "featured"}
+        write += [(t, a, s) for a, s in now.items() if stood.get(a) != s]
+        let_go += [(t, a, s) for a, s in stood.items() if s and a not in now]
+    if write:
+        db.execute(text("""
+            INSERT INTO track_artists (track_id, artist_id, role, source)
+            SELECT t, a, 'featured', s
+              FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:s AS track_credit_source[])) AS x(t, a, s)
+            ON CONFLICT (track_id, role, artist_id) DO UPDATE SET source = EXCLUDED.source"""),
+            {"t": [w[0] for w in write], "a": [w[1] for w in write], "s": [w[2] for w in write]})
+        after.update(w[1] for w in write)
+    if let_go:
+        before.update(_let_go(db, let_go))
+    return {"written": len(write), "let_go": len(let_go), "tracks": len({r[0] for r in write + let_go})}
+
+
+def _let_go(db: Session, rows: List[tuple]) -> Set[str]:
+    """The derive's rows [(track, artist, source)] no owned file names any
+    more: one a slot of the track names is the mint's again, and so is
+    MusicBrainz's word where that cannot be told — on a track no file is on,
+    or one a slot of which this node holds no key for —; any other goes.
+    Returns the artists of those gone."""
+    tracks = sorted({t for t, _a, _s in rows})
+    slots, unkeyed = slot_guests(db, tracks)
+    owned = set(db.execute(text("SELECT DISTINCT track_id::text FROM owned_files "
+                                "WHERE track_id = ANY(CAST(:t AS uuid[]))"), {"t": tracks}).scalars())
+    kept = {(t, a) for t, a, s in rows
+            if a in slots[t] or s == "mb" and (t in unkeyed or t not in owned)}
+    for sql, some in (("UPDATE track_artists ta SET source = NULL FROM", kept),
+                      ("DELETE FROM track_artists ta USING", {(t, a) for t, a, _s in rows} - kept)):
+        if some:
+            db.execute(text(f"""
+                {sql} unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[])) AS x(track_id, artist_id)
+                 WHERE ta.track_id = x.track_id AND ta.artist_id = x.artist_id AND ta.role = 'featured'"""),
+                {"t": [t for t, _a in sorted(some)], "a": [a for _t, a in sorted(some)]})
+    return {a for t, a, _s in rows if (t, a) not in kept}
+
+
+def slot_guests(db: Session, tracks: List[str]) -> Tuple[Dict[str, Set[str]], Set[str]]:
+    """{track: the artists MusicBrainz's credit of a slot of it names after its
+    head} (the mint's keys, discography.held_slot_keys), and the tracks a slot
+    of which this node holds no key for."""
+    from discography import held_slot_keys
+    keys: Dict[str, dict] = {}
+    named: Dict[str, Set[str]] = defaultdict(set)
+    unkeyed: Set[str] = set()
+    for part in id_batches(tracks):
+        for r in db.execute(text("""
+                SELECT track_id::text AS track, album_id::text AS album, disc, position
+                  FROM album_tracks WHERE track_id = ANY(CAST(:t AS uuid[])) ORDER BY 1, 2, 3, 4"""),
+                {"t": part}).all():
+            if r.album not in keys:
+                keys[r.album] = held_slot_keys(r.album, db) or {}
+            key = keys[r.album].get((r.disc, r.position))
+            if key is None:
+                unkeyed.add(r.track)
+            else:
+                named[r.track] |= {fid for fid, _name in key["featured"]}
+    return named, unkeyed
+
+
+def drop_unnamed_featured(db: Session, read) -> Dict[str, int]:
+    """Once (db_migrate's featured_credits_v1, after derive_featured ran over
+    every owned track): the featured credits with no source an owned track
+    still holds, which no derive judges, taken off where nothing bears them
+    out (TAG-CREDITS-1 Q9, the owner's yes for that named step):
+    - `self`: the track's own first artist, featured on it again;
+    - `contradicted`: a piece of an act MusicBrainz knows whole
+      (canon.occurrence.settle_featured, over every track);
+    - `spoken`: beside MusicBrainz's credit of the file's artist and others,
+      which names the people otherwise ("Yuki Numata" beside "Yuki Numata
+      Resnick");
+    - `nobody`: in no tag, title, credit or slot of the track.
+    What a slot of the track names stays the mint's, and what a file's text
+    names where MusicBrainz names no guest stays ("Bobby Womack" of "Gabor
+    Szabo & Bobby Womack"): no rule tells a right one from a scrap there. A
+    track that waits for MusicBrainz's answer or in credits_due, or a slot of
+    which this node holds no key for, keeps its rows. Returns the counts, the
+    kept too."""
+    from canon.occurrence import settle_featured
+    lock_credits(db)
+    st = {"self": db.execute(text("""
+        DELETE FROM track_artists ta
+         WHERE ta.role = 'featured' AND ta.source IS NULL
+           AND EXISTS (SELECT 1 FROM track_artists p WHERE p.track_id = ta.track_id
+                          AND p.role = 'primary' AND p.artist_id = ta.artist_id)
+           AND EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)""")).rowcount}
+    unsourced = text("""
+        SELECT ta.track_id::text AS track, ta.artist_id::text AS artist, a.name
+          FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+         WHERE ta.role = 'featured' AND ta.source IS NULL
+           AND EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)
+           AND NOT EXISTS (SELECT 1 FROM credits_due d WHERE d.track_id = ta.track_id)
+         ORDER BY 1, 2""")
+    st["contradicted"] = settle_featured(db, {r.track for r in db.execute(unsourced)}, read)
+    rows = db.execute(unsourced).all()
+    st.update({"spoken": 0, "nobody": 0, "kept_waiting": 0, "kept_slot": 0, "kept_unkeyed": 0, "kept_text": 0})
+    on = defaultdict(list)
+    for r in rows:
+        on[r.track].append(r)
+    waiting: Dict[str, set] = defaultdict(set)
+    gone = []
+    for part in id_batches(sorted(on)):
+        with _dict_cursor(db) as cur:
+            held = defaultdict(list)
+            for c in _rows(cur, _TRACK_CREDITS_SQL, {"t": part}):
+                held[c["track"]].append(c)
+            said = _said(cur, part, held, read, waiting)
+        slots, unkeyed = slot_guests(db, part)
+        for r in (r for t in part for r in on[t]):
+            why = ("kept_waiting" if r.track not in said.guests
+                   else "kept_slot" if r.artist in slots[r.track]
+                   else "kept_unkeyed" if r.track in unkeyed
+                   else "spoken" if r.track in said.spoken
+                   else "kept_text" if any(_within(r.name, x) for x in said.texts[r.track])
+                   else "nobody")
+            st[why] += 1
+            if why in ("spoken", "nobody"):
+                gone.append(r)
+    if gone:
+        db.execute(text("""
+            DELETE FROM track_artists ta
+             USING unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[])) AS x(track_id, artist_id)
+             WHERE ta.track_id = x.track_id AND ta.artist_id = x.artist_id AND ta.role = 'featured'"""),
+                   {"t": [r.track for r in gone], "a": [r.artist for r in gone]})
+    return st
 
 
 # ─── An album's MusicBrainz credit (ALBUM-CREDITS-1, B-278) ──────────────
@@ -690,18 +1161,22 @@ def _read_credits(cur, pairs: List[tuple], ask: bool) -> tuple:
     return _rows(cur, _ANSWER_CREDIT_SQL, params), {r["album_id"] for r in waiting}
 
 
-def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint: bool) -> None:
+def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint: bool,
+             of: str = "album_id") -> None:
     """Each credit row's artist (`artist_id` on the row; None for a
     special-purpose name or, without `mint`, a name no row holds): the row
-    bound to its MBID; else a performer of the album's tracks the credited or
-    MusicBrainz's name is, by the identity rule or by the name a row holds (a
-    tag's spelling, the orchestra's featured row); else the row holding
+    bound to its MBID (None: a tag's name of no one artist of MusicBrainz's);
+    else a performer of the album's tracks — of the track, with `of`
+    "track_id" — MusicBrainz's or the credited name is, by the name a row
+    holds or by the identity rule (a tag's spelling, the orchestra's featured
+    row): MusicBrainz's name before the credited one, so that a row a derive
+    itself wrote is the one its next run takes; else the row holding
     MusicBrainz's name, whatever name its id was minted from (artists.name is
     unique: a canon rename keeps the id); else, with `mint`, a row minted by
     the identity rule — read back by name in the same transaction, so a row
     of that name a concurrent writer made is the one taken. `performers`:
-    album → {artist id: name}."""
-    mbids = sorted({r["mbid"] for r in rows})
+    album (track) → {artist id: name}."""
+    mbids = sorted({r["mbid"] for r in rows if r["mbid"]})
     bound = {r["mbid"]: r["artist_id"] for r in _rows(cur, """
         SELECT mbid::text AS mbid, artist_id::text AS artist_id FROM artist_mbids
          WHERE mbid = ANY(CAST(%(m)s AS uuid[]))""", {"m": mbids})} if mbids else {}
@@ -714,10 +1189,10 @@ def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint:
             r["artist_id"] = bound[r["mbid"]]
             continue
         r["mb_name"] = (r["mb_name"] or r["name"])[:NAME_MAX]
-        own = performers.get(r["album_id"], {})
-        names = (r["name"][:NAME_MAX], r["mb_name"])
-        ids = {str(artist_uuid(n)) for n in names}
-        r["artist_id"] = next((i for i, n in own.items() if i in ids or n in names), None)
+        own = performers.get(r[of], {})
+        named = {n: i for i, n in own.items()}
+        r["artist_id"] = next((i for n in (r["mb_name"], r["name"][:NAME_MAX])
+                               for i in (named.get(n), str(artist_uuid(n))) if i in own), None)
         if r["artist_id"] is None:
             unresolved.append(r)
     if not unresolved:

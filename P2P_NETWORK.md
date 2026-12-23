@@ -113,7 +113,8 @@ capability keys (§ Master node + relay protocol). A peer finds
 nodes with a single lookup and asks each for an inventory / holdings filter,
 which answers "what do you have of mine?" for a whole library in one call.
 Per-artist keys, `SHA1("Sautium-artist:" + uuid)`, exist for a node's RAREST
-held artists (the tail: `ANNOUNCE_TAIL_SQL`, ranked by Last.fm listeners,
+held artists (the tail: `ANNOUNCE_TAIL_SQL`, the first artists of its analysed
+tracks — a guest is found by his track's first — ranked by Last.fm listeners,
 capped by `sync.announce_limit`) — and a per-artist key can only ever name a
 node the discovery key already carries, so it pays for itself only once the
 discovery key stops being a list. libtorrent stores 500 peers per key and

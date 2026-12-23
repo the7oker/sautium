@@ -993,11 +993,12 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
             """, artist_rows, template="(%s::uuid, %s::credit_role, %s::uuid)")
             # The credit is the whole of a slot's featured list: a featured row
             # the catalog no longer names (an earlier mint rule's compound, a
-            # retired credit) comes off, or it would outlive every re-mint.
+            # retired credit) comes off, or it would outlive every re-mint —
+            # but never one an owned file of the track names (source).
             featured_rows = [(t, a) for t, r, a in artist_rows if r == "featured"]
             cur.execute("""
                 DELETE FROM track_artists ta
-                WHERE ta.role = 'featured'
+                WHERE ta.role = 'featured' AND ta.source IS NULL
                   AND ta.track_id = ANY(%(tids)s::uuid[])
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(ftids)s::uuid[], %(fids)s::uuid[]) AS f(track_id, artist_id)
@@ -1287,9 +1288,10 @@ def _credit_slot_track(db, key: dict, featured: bool = True) -> None:
     """A track a slot's key names, credited as the mint credits it: the
     credit's head its one primary (a row of its own name made where none
     is), the others featured — and, where `featured`, no featured credit
-    the key does not name. A key read off a track that stands
-    (canon.occurrence.slots_onto_copies: a copy's file's) names all its
-    primaries, and keeps them: a co-credit is the file's, not the slot's."""
+    the key does not name but an owned file's (`source`). A key read off a
+    track that stands (canon.occurrence.slots_onto_copies: a copy's file's)
+    names all its primaries, and keeps them: a co-credit is the file's, not
+    the slot's."""
     from sqlalchemy import text
     from transliterate import latinize
     for aid, name in [(key["head_id"], key["head"])] + key["featured"]:
@@ -1304,7 +1306,7 @@ def _credit_slot_track(db, key: dict, featured: bool = True) -> None:
                         "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": aid})
     if featured:
         db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'featured' "
-                        "AND NOT artist_id = ANY(CAST(:f AS uuid[]))"),
+                        "AND source IS NULL AND NOT artist_id = ANY(CAST(:f AS uuid[]))"),
                    {"t": key["track_id"], "f": [fid for fid, _ in key["featured"]]})
     for fid, _name in key["featured"]:
         db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'featured', :a) "

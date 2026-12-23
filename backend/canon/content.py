@@ -3533,6 +3533,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         logger.error("canon: the positional pass failed: %s", e)
     editions_for = list(dict.fromkeys(done + [a for a, _ in track_only]
                                       + st.get("positional", {}).pop("album_artists", [])))
+    stamped = st.get("positional", {}).pop("variants", [])
     if editions_for:
         # scoped edition split + RG rename, the positional pass's albums' credit too
         apply_editions(dry_run=False, artist_ids=editions_for, waiting=waiting,
@@ -3564,6 +3565,9 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         SELECT DISTINCT mf.album_variant_id AS v FROM owned_files mf
           JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
          WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": done + skipped})] if done or skipped else []
+    # and the copies the positional pass bound, whoever's: their files hold
+    # recordings now, whose credits say who else is on their tracks
+    copies = sorted({*copies, *stamped})
     if done:
         # watermark BEFORE merge: rename leaves artist ids intact, merge re-ids the rare
         # collision survivors (they simply re-canon next scan — idempotent, cheap)

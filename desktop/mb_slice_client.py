@@ -646,8 +646,9 @@ class MBSliceClient:
 
 
 # The owned artists whose files' tags name the name a slice just answered, as
-# their whole artist or a part of it: a file's identity reads MusicBrainz's
-# rows by that name (canon.occurrence.file_identity — a compound's parts, a
+# their whole artist or a part of it, or as a guest of a title ("(feat. X)":
+# MusicBrainz's names alone are credited, credits.derive_featured): a file's
+# identity and its guests read MusicBrainz's rows by that name (canon.occurrence.file_identity — a compound's parts, a
 # name registered whole, a spelling, a bound recording's credit), so the
 # canon's pass of the artist its track is on, which ends by putting every
 # file of its copies where its identity says, is due again. A name matched
@@ -659,18 +660,20 @@ _WAKE_FILES_NAMING = f"""
     UPDATE artists a SET last_mb_sync = NULL
      WHERE a.last_mb_sync IS NOT NULL AND a.id IN (
            SELECT ta.artist_id
-             FROM (SELECT track_id, raw_artist, raw_album_artist FROM media_files
+             FROM (SELECT track_id, raw_artist, raw_album_artist, raw_track_name FROM media_files
                    UNION ALL
-                   SELECT track_id, raw_artist, raw_album_artist FROM hqp_library_files) f
+                   SELECT track_id, raw_artist, raw_album_artist, raw_track_name FROM hqp_library_files) f
              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-            WHERE {_FOLDED.format("coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)")} ~ %s)"""
+            WHERE {_FOLDED.format("coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)")} ~ %(word)s
+               OR f.raw_track_name ~* '[([]\\s*(feat|ft|featuring)\\M'
+                  AND {_FOLDED.format("f.raw_track_name")} ~ %(word)s)"""
 
 
 def _wake_files_naming(conn, name_key: str) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT " + _FOLDED.format("%s"), (name_key,))
         word = "(^|[^[:alnum:]])" + re.escape(cur.fetchone()[0]) + "($|[^[:alnum:]])"
-        cur.execute(_WAKE_FILES_NAMING, (word,))
+        cur.execute(_WAKE_FILES_NAMING, {"word": word})
 
 
 def _lost_again(conn, nk: str, payload: str) -> bool:

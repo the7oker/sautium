@@ -20,6 +20,7 @@ from canon.identity import (
     _SEAL_NULL, _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
     delete_orphan_tracks, recanonicalize_artist, repoint_credits, repoint_photo_choices,
+    repoint_track_artists,
 )
 from canon.split import detect_compound_type, normalize_compound_artist
 from credits import lock_credits
@@ -86,19 +87,7 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
                     albums_updated += 1
 
                 # Reassign artist associations to target
-                db.execute(text("""
-                    UPDATE track_artists SET artist_id = :target
-                    WHERE artist_id = :old
-                    AND NOT EXISTS (
-                        SELECT 1 FROM track_artists ta2
-                        WHERE ta2.track_id = track_artists.track_id
-                        AND ta2.artist_id = :target
-                        AND ta2.role = track_artists.role
-                    )
-                """), {"target": target_id, "old": artist_id})
-                db.execute(text(
-                    "DELETE FROM track_artists WHERE artist_id = :old"
-                ), {"old": artist_id})
+                repoint_track_artists(db, artist_id, target_id)
                 db.execute(text("""
                     UPDATE album_artists SET artist_id = :target
                     WHERE artist_id = :old

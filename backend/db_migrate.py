@@ -317,6 +317,17 @@ reached are settled with it, as at any move. Rows the owner sees move, so it
 is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays 2:
 `normalize` did not change.
 
+The featured-credits step (`featured_credits_v1`, 2026-12-23, TAG-CREDITS-2
+B-539) writes once, for every track an owned file is on, who else plays on it
+by its files (credits.derive_featured, which every settle runs for its own
+copies from then on; 136_track_artist_source.sql) and takes off the featured
+credits of an earlier release's that nothing bears out — the track's own
+artist again, a piece of an act MusicBrainz knows whole, a name beside
+MusicBrainz's credit that names the people otherwise, a name in no tag, title,
+credit or slot (credits.drop_unnamed_featured). An artist this leaves with no
+owned track stays a row of the phantom layer. Rows the owner sees come and go,
+so it is his yes for this named step (2026-12-23).
+
 The group-rows step (`group_rows_v1`, 2026-12-20, CANON-COLLAB-ROW-1 B-519)
 folds once every row of this node's own with no copy into the row that
 stands for its release group (discography.fold_group_rows over every group,
@@ -1866,6 +1877,13 @@ def apply_pending() -> dict:
                         "hyphen, at the track their identity names, once: %s", out["name_spellings"])
             _mark(conn, "name_spellings_v1")
 
+        # After every step that parts copies or moves files among tracks: it
+        # reads who else is on a track off the files it is left with
+        if not _marked(conn, "featured_credits_v1"):
+            out["featured_credits"] = _featured_credits(conn)
+            logger.info("who else is on the owned tracks, by their files, once: %s", out["featured_credits"])
+            _mark(conn, "featured_credits_v1")
+
         # After the compound-case settle, before the seed (whose import
         # folds its own groups)
         if not _marked(conn, "group_rows_v1"):
@@ -2098,6 +2116,28 @@ def _replay_name_spellings(conn) -> dict:
         with get_db_context() as db:
             out.update(settle_copies(db, sorted(variants), complete=True))
             db.commit()
+    return out
+
+
+def _featured_credits(conn) -> dict:
+    """featured_credits_v1 (TAG-CREDITS-2, B-539): who else is on every owned
+    track, derived from its files, then the earlier releases' rows nothing
+    bears out taken off. On a node fed by slices what waits for MusicBrainz's
+    answers keeps its rows, and its artist's canon derives it as they come.
+    Idempotent: a second run writes nothing."""
+    from collections import defaultdict
+    from sqlalchemy import text
+    from canon.occurrence import _ArtistReading, _ask_musicbrainz
+    from credits import derive_featured, drop_unnamed_featured
+    from database import get_db_context
+    conn.commit()
+    with get_db_context() as db:
+        tracks = db.execute(text("SELECT DISTINCT track_id::text FROM owned_files")).scalars().all()
+        read, waiting = _ArtistReading(db), defaultdict(set)
+        out = derive_featured(db, tracks, read, waiting)
+        out["old"] = drop_unnamed_featured(db, read)
+        _ask_musicbrainz(read.asks, waiting)
+        db.commit()
     return out
 
 

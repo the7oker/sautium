@@ -335,6 +335,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
     st = {"copies": 0, "asked": 0, "bound_albums": 0, "bound_copies": 0, "abstained": 0,
           "album_conflict": 0, "waiting": 0}
     bound: list = []
+    stamped: list = []
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -375,7 +376,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
                 decisions = {v: decide(copies[v], [f for f in fits.get(v, []) if not copies[v]["album_rg"]
                                                    or f["rg_mbid"] == copies[v]["album_rg"]], named.get(v, ()))
                              for v in ask}
-                st.update(_apply(cur, copies, decisions, digests, waiting, bound))
+                st.update(_apply(cur, copies, decisions, digests, waiting, bound, stamped))
                 if bound:
                     cur.execute("SELECT DISTINCT artist_id::text AS a FROM album_artists "
                                 "WHERE album_id = ANY(%s::uuid[]) AND role = 'primary'", (bound,))
@@ -391,6 +392,10 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
         # the album credit of what it bound: the editions name those albums
         # (an ensemble's album whose tracks credit its leader is no pass's artist)
         st["album_artists"] = album_artists
+    if stamped:
+        # the copies whose files took their recordings here, any artist's: the
+        # pass's settle reads who else is on their tracks off those
+        st["variants"] = stamped
     return st
 
 
@@ -420,7 +425,7 @@ def _confirmed(copy: dict, pick: dict, asks) -> object:
     return [t["recording"] for t in tracks]
 
 
-def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: list) -> dict:
+def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: list, stamped: list) -> dict:
     from canon.content import _LOCAL_BINDING_WINS, _PRUNE_STALE_BINDINGS
     st = {"bound_albums": 0, "bound_copies": 0, "abstained": 0, "album_conflict": 0, "waiting": 0}
     by_album: dict = {}
@@ -483,5 +488,6 @@ def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: li
                             (rec, track, MATCHER_VERSION))
                 bound_tracks.append(track)
             st["bound_copies"] += 1
+            stamped.append(v)
         cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": bound_tracks})
     return st

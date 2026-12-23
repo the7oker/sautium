@@ -44,7 +44,7 @@ import folder_pictures
 from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
-from credits import derive_composers, lock_credits, split_names
+from credits import derive_composers, derive_left, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
 import cue_sheet
 
@@ -1226,6 +1226,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     from canon.identity import rehome_file_track
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
+    vacated: Set[str] = set()       # the tracks a file left
     with get_db_context() as db:
         lock_credits(db)
         # each file's place in its copy as it now reads (canon.occurrence): a
@@ -1353,6 +1354,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                         or (row.is_lossless, row.sample_rate, row.bit_depth)
                         != (md.get("is_lossless", True), md.get("sample_rate"), md.get("bit_depth"))):
                     derive_due.update({row.track_id, track})
+                if track != row.track_id:
+                    vacated.add(row.track_id)
                 stats["reread"] += 1
                 if stats["reread"] % 100 == 0:
                     derive_composers(db, derive_due)
@@ -1365,8 +1368,9 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
         derive_composers(db, derive_due)
         # a title or a track number changed may leave two positions of one
         # copy on one track (canon.occurrence); a changed artist, featured
-        # credits the tags no longer name (rehome_file_track carries them)
-        settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True)
+        # credits the tags no longer name (rehome_file_track carries them), on
+        # a track other copies keep too
+        settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True, vacated=vacated)
         db.commit()
 
 
@@ -2498,9 +2502,9 @@ class LibraryScanner:
                     SELECT id FROM tracks WHERE id = ANY(CAST(:tids AS uuid[]))
                 """), {"tids": tids}).scalars():
                     elect_analysis_source(db, tid)
-                # a track a slice of the image still holds names its composers
-                # from what is left; one left with no file keeps them
-                derive_composers(db, tids)
+                # a track a slice of the image still holds takes its credits
+                # from what is left; one left with no file keeps its composers
+                derive_left(db, tids)
 
                 db.execute(text("""
                     DELETE FROM album_variants WHERE id = ANY(:vids)
@@ -3193,10 +3197,10 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         stats["copies"] = len(copies)
         stats["copy_files"] = sum(files_of.get(v, 0) for v in copies)
 
-        # the files left of these tracks name their composers again (a copy
-        # gone takes its tags' names with it); the sweep below counts the
-        # composers that leaves uncredited
-        derive_composers(db, tracks_named, sweep=False)
+        # the files left of these tracks name their composers and their guests
+        # again (a copy gone takes its tags' names with it); the sweep below
+        # counts the artists that leaves uncredited
+        derive_left(db, tracks_named, sweep=False)
         stats["orphan_artists"] = 0
         for part in id_batches(sorted(artist_ids)):
             stats["orphan_artists"] += db.execute(text(f"""
