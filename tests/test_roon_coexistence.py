@@ -2348,7 +2348,8 @@ def test_next_previous_or_a_seek_once_roon_stopped_an_hqplayer_it_took_idle_is_r
         _read_on(fake, lambda: _statuses(fake, k) >= 2)
         _observed("L11-roon-stopped-idle", refused=refused, mirror=b._mirror,
                   node_commands=_node_commands(fake, n, roon))
-        assert refused == (False, False, False) and "another app is playing through" in words
+        # nothing plays there now: the words say what it holds, not that it plays
+        assert refused == (False, False, False) and "holds a playlist from elsewhere" in words
         assert _node_commands(fake, n, roon) == [] and fake.playlist[0].endswith("/stream.raw")
     finally:
         b.shutdown()
