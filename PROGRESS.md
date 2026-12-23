@@ -1594,7 +1594,11 @@ The short version of the hard-learned lessons:
   user's own: `PrivilegesRequired=lowest`. Unsigned + per-user also spares
   the user the UAC prompt for an unknown publisher — SmartScreen's "More info
   → Run anyway" is the one warning left. Firewall rules stay the launcher's
-  job (one elevation per rule).
+  job. Since 2026-12-23 they are asked for together, in one administrator's
+  prompt the window announces (one a rule until then, up to four with no word
+  before them), and a No is kept, in the data folder's
+  `firewall-declined.txt`, and said once with the way to allow it later:
+  every start asked again until then.
 - **The clone is made in place.** `git init` + `fetch` + a checkout in the
   app dir, not `git clone` into it (corrected 2026-12-05: `checkout -B main
   origin/main` until 2026-11-12, the newest signed release since —
@@ -1658,6 +1662,72 @@ The short version of the hard-learned lessons:
   (`utils.fail_critical_errors`), inherited by every program it starts: a
   DLL the loader cannot find ends the program with 0xC0000135, which
   initdb's line names, instead of a dialog it waits behind.
+
+### One launcher, and a start that was cut (2026-12-23, INSTALL-1, B-585)
+
+- **One launcher a data folder** (`desktop/one_launcher.py`). Closing the
+  window hides it in the tray, so a person who meant to end Sautium clicked
+  the shortcut again, and the second launcher took the first one's backend
+  for an orphan and stopped it. The system's lock on `launcher.lock` says who
+  is first, and the second brings that window forward (a named event on
+  Windows, a FIFO elsewhere) and ends. Setup's named mutex could not serve:
+  it is one a session, whatever the data folder, and a Mac has none. The
+  first hide is said in the tray, once a node. Both bootstraps hold the same
+  lock while they set the tree up.
+- **A port another program holds is named, never swept.** With one launcher
+  a data folder the sweep can tell its own by the process: a Sautium backend
+  of this data folder whose launcher is gone is stopped, on the port or not
+  on it yet; anybody else's program is left alone and named to the person.
+  PostgreSQL's port is asked the same way where our server did not start.
+- **A move of the tree is written down before it begins**
+  (`updater.MOVE_MARK`, in `.git`). `git reset --hard` lays files one by one
+  and moves HEAD last: cut by the power or its own time, it left files of two
+  releases and an `index.lock` past which no later git got, and the services
+  ran on the mix. The next to come — the updater, the launcher's start, a
+  bootstrap of the installer — finishes it, or undoes it where it cannot
+  (`updater.settle`, offline); where neither works nothing starts, and the
+  window says so with Try Again. The files are on the disk before the record
+  is struck off, and an index the power damaged is made again from HEAD: git
+  sees to neither. The update button over such a tree finishes the cut move
+  and comes back as a new process, as a start does. The host agent's update
+  does the same with its own record (NODE-RUNTIME § the host agent), and puts
+  nothing back where the files never moved.
+- **What is laid by copying is whole or not there.** The macOS runtime and
+  payload copies, the backend's Windows Python and the payload over an
+  installed tree are made beside and renamed, or carry their stamp last: a
+  set-up closed half-way was taken for a finished one by the next start. What
+  the set-up runs (pip, git) ends with its window, which frees the folder.
+- **PostgreSQL is waited for as long as its server lives.** After a hard
+  power-off it replays its journal and answers "the database system is
+  starting up": the launcher's limit of about a minute ended starts that were
+  going well. Measured on PostgreSQL 18 with the launcher's own settings
+  (`max_wal_size` 4 GB) at 60 MB/s: ~16 MB of journal a second, so a full one
+  is about four minutes. The start says what it waits for. A server still
+  closing, asked to by a launcher that is gone, is waited for to its end
+  before another is started on its folder, and a `postmaster.pid` that names
+  no server of ours — its number given to another program after a reboot — is
+  removed instead of believed (`db_init._running_postmaster`, the one rule).
+  A backend past its two minutes is waited for again by Try Again, never
+  stopped for it: it may be in the middle of a data migration.
+- **A set-up that failed is tried again by the button that began it**
+  (J1 of PRECHECK-1). Start stayed grey for good and the X did nothing, and
+  with one launcher a data folder a second start only brings that window
+  forward. The account step's answer is kept in the wizard until the
+  installation is done, never in the config: that is saved, and goes into the
+  report. A bootstrap whose set-up failed lets the folder go for the same
+  reason, and says a missing network in words of its own (pip's last line is
+  "No matching distribution found").
+- **A restore chosen in the first set-up is owed until it is done**
+  (`restore_pending` in config.json): one that failed left a new, empty node
+  that never spoke of the backup again. The window offers it at each start
+  until it is restored or declined.
+- **Not covered**: a database change that fails after an update leaves the
+  node down with its reason said, since the launcher has no copy of the
+  database to go back to, as the host agent has; that way back is a slice of
+  its own. The locks, the cuts and the waits are tests with real processes on
+  Linux; on Windows only the lock, the named event and the quoting of the
+  firewall command were run by hand (2026-12-23), and no launcher and no
+  installer with any of this ran on a Windows or a Mac before the release.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
@@ -4524,9 +4594,10 @@ merged between devices.
   launcher's Tk paths (its quit, a relaunch's) hold by construction, macOS
   takes the same POSIX path, and the Windows console path is untested.
 - **The orphan sweep never fails a start** (2026-10-25). Before each
-  backend start the launcher stops what a previous session left on the
-  web port, reading every process's sockets
-  (`service_manager._kill_orphan_on_port`). On a Mac every start failed
+  backend start the launcher stops the backend a previous session left,
+  reading every process's sockets (`service_manager._stop_left_backends`;
+  until 2026-12-23 it stopped whatever held the web port, another person's
+  program too). On a Mac every start failed
   with `RuntimeError: proc_pidinfo(PROC_PIDLISTFDS) 2/2 syscall failed`:
   psutil 7.2.2 on macOS 27 raises it, on every read, for Xcode's
   DTServiceHub — a live process of the user's whose descriptors the kernel

@@ -201,8 +201,11 @@ pulled — or built from a tree git made, where it names none for the
 install or no registry serves it (`docs/RELEASING.md` § The node's images);
 a copy of the database beside it, in its own container, and the way back
 — after any failure past the node's stop, and at the next start for an
-update a run did not finish; a release that did not start is not tried
-again for a day; since 2026-11-29 what needs no build is asked before the
+update a run did not finish; since 2026-12-23 a checkout that was cut is laid
+out again whole, git's left lock removed once no git runs there and the
+files only the new release has taken away, and where that cannot be done the
+node stays down with the reason, never started on files of two releases; a
+release that did not start is not tried again for a day; since 2026-11-29 what needs no build is asked before the
 survey and the build — the database up (started by the update where the
 node was stopped and stopped again where nothing moved; a running one is
 never made again there) and room for its copy, asked once more after the

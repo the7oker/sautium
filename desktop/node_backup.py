@@ -75,7 +75,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 import psycopg2
 import psycopg2.extensions
@@ -1285,12 +1285,17 @@ def _say_whole(admin_conn, dbname: str, kept: bool) -> None:
             sql.Identifier(dbname), sql.Literal(_WHOLE_ONE_KEPT if kept else _WHOLE)))
 
 
-def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[str]:
+class Settled(NamedTuple):
+    """What became of a restore's swap that was cut."""
+    finished: bool      # the backup is in place; else undone, and still to be restored
+    words: str          # what was done, for the person
+
+
+def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[Settled]:
     """A start that finds no database under the node's name: a restore's swap
     that was cut is finished where the restored database is whole, else
-    undone — the database it had renamed away goes back. What was done, in
-    words for the person; None where there is nothing to settle: the name is
-    held — by a swap that was at work a moment ago, whose end is waited for —
+    undone — the database it had renamed away goes back. Which of the two it
+    was; None where there is nothing to settle: the name is held — by a swap that was at work a moment ago, whose end is waited for —
     or no restore left anything here. An update's way back that was cut
     (scripts/host_agent.py `_restore`) leaves the name free too: both its
     databases say so, and that one is the host agent's to finish. `again`:
@@ -1309,12 +1314,12 @@ def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[str]:
         kept = held.get(staging) == _WHOLE_ONE_KEPT and previous in held
         if held.get(staging) in (_WHOLE, _WHOLE_ONE_KEPT) and not (again and kept):
             _rename_database(admin, staging, name)
-            return ("The last restore was cut off. It was finished: the backup is in place"
-                    + (f", and the database of before it is kept as {previous}." if kept else "."))
+            return Settled(True, "The last restore was cut off. It was finished: the backup is in place"
+                           + (f", and the database of before it is kept as {previous}." if kept else "."))
         if previous in held:
             _rename_database(admin, previous, name)
-            return ("The last restore was cut off and was undone: this node's database is as it was "
-                    "before it.")
+            return Settled(False, "The last restore was cut off and was undone: this node's database is as it "
+                           "was before it.")
         return None
     finally:
         admin.close()
@@ -1691,7 +1696,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         if not exists:
             settled = settle_swap(target, again=True)
             if settled is not None:
-                logger.warning(settled)
+                logger.warning(settled.words)
                 exists = True
         held = None
         if exists:

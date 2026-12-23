@@ -379,13 +379,13 @@ def test_the_setup_tells_a_refused_password_from_a_server_that_is_down(node, mon
     monkeypatch.setattr(db_init, "IS_WINDOWS", False)
     monkeypatch.setattr(db_init, "IS_MACOS", False)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
-    monkeypatch.setattr(db_init, "start_postgres", lambda **k: False)
+    monkeypatch.setattr(db_init, "start_postgres", lambda **k: True)
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: pytest.fail("reached the database"))
     config = {"postgres_password": "wrong", "ports": {"postgres": 1}}
-    monkeypatch.setattr(db_init, "wait_until_accepting", lambda port: False)
-    with pytest.raises(RuntimeError, match="PostgreSQL did not start within 30 seconds"):
+    monkeypatch.setattr(db_init, "wait_until_accepting", lambda port, progress_cb: False)
+    with pytest.raises(RuntimeError, match="PostgreSQL does not accept connections"):
         db_init.full_init(config)
-    monkeypatch.setattr(db_init, "wait_until_accepting", lambda port: True)
+    monkeypatch.setattr(db_init, "wait_until_accepting", lambda port, progress_cb: True)
     monkeypatch.setattr(db_init, "settle_password", lambda config, port: "PostgreSQL is running, but it refuses")
     with pytest.raises(RuntimeError, match="PostgreSQL is running, but it refuses"):
         db_init.full_init(config)

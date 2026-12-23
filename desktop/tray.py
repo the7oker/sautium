@@ -16,9 +16,13 @@ def create_tray(
     on_open_ui: Callable,
     on_check_updates: Callable,
     on_quit: Callable,
+    first_word: Optional[Callable] = None,
 ):
     """
     Create and start a system tray icon.
+
+    `first_word`: called once the icon is up, with the icon, to say what it
+    is there for; None says nothing.
 
     Returns the pystray.Icon instance.
     """
@@ -44,8 +48,13 @@ def create_tray(
         menu=menu,
     )
 
+    def up(icon):
+        icon.visible = True
+        if first_word is not None:
+            first_word(icon)
+
     # Run in a separate thread
-    tray_thread = threading.Thread(target=icon.run, daemon=True)
+    tray_thread = threading.Thread(target=icon.run, args=(up,), daemon=True)
     tray_thread.start()
 
     return icon

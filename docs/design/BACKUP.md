@@ -530,7 +530,9 @@ from the sketch above, each for a reason found while building:
   restored database carries a mark from the moment it is whole, so a start that
   finds no database of the node's name puts a whole one in its place, else the
   one renamed away goes back, before a launcher makes an empty one or the
-  Docker backend waits for one. A restore run again by hand puts back the one
+  Docker backend waits for one. Its answer says which it was: a set-up's
+  backup is offered again after a swap undone or not begun, never after one
+  that was finished (`restore_pending`). A restore run again by hand puts back the one
   renamed away first, so it is the one kept.
   Its index builds — the longest step — run in `pg_restore`'s own session
   at the memory and the parallel workers the machine carries

@@ -32,9 +32,10 @@ RELOAD = os.getenv("UVICORN_RELOAD", "false").lower() in ("1", "true", "yes")
 
 def _settle_cut_restore() -> Optional[str]:
     from desktop import node_backup
-    return node_backup.settle_swap(node_backup.PgTarget(
+    settled = node_backup.settle_swap(node_backup.PgTarget(
         host=settings.postgres_host, port=settings.postgres_port, dbname=settings.postgres_db,
         user=settings.postgres_user, password=settings.postgres_password))
+    return settled and settled.words
 
 
 def _wait_for_database() -> None:

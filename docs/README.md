@@ -271,4 +271,5 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/share.py` | share export and import | BACKUP |
 | `backend/life_merge.py` | the merge of one's own life data | BACKUP |
 | `desktop/release_images.py` + `desktop/release_images.json` | the node image a release names | RELEASING |
+| `desktop/one_launcher.py` | one launcher a data folder: the lock, the window brought forward | PROGRESS § One launcher |
 | `desktop/release_verify.py` + `desktop/updater.py` + `scripts/release.py` | signed releases and the release chain | RELEASING |

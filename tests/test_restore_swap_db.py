@@ -31,9 +31,10 @@ from tests.test_restore_fit import PG, SEED, _exec, _one, _target as _of  # noqa
 
 TEMPLATE, SOURCE, NODE = "sautium_swap_template", "sautium_swap_source", "sautium_swap_node"
 STAGING, PREVIOUS = f"{NODE}__restore", f"{NODE}__previous"
-FINISHED = "The last restore was cut off. It was finished: the backup is in place"
+WHOLE = "The last restore was cut off. It was finished: the backup is in place"
 KEPT = f", and the database of before it is kept as {PREVIOUS}."
-UNDONE = "The last restore was cut off and was undone: this node's database is as it was before it."
+FINISHED = nb.Settled(True, WHOLE + ".")
+UNDONE = nb.Settled(False, "The last restore was cut off and was undone: this node's database is as it was before it.")
 
 
 @pytest.fixture(scope="module")
@@ -126,7 +127,7 @@ HAD, OLDER = "before", "before that"
     # the older copy gone, as every restore drops it
     (2, {NODE: HAD, STAGING: "restored"}, None, None),
     # the live one renamed away and nothing in its place
-    (3, {STAGING: "restored", PREVIOUS: HAD}, FINISHED + KEPT, {NODE: "restored", PREVIOUS: HAD}),
+    (3, {STAGING: "restored", PREVIOUS: HAD}, nb.Settled(True, WHOLE + KEPT), {NODE: "restored", PREVIOUS: HAD}),
     # in its place: only the answer was lost
     (4, {NODE: "restored", PREVIOUS: HAD}, None, None),
 ], ids=["marked", "older dropped", "live renamed away", "in place"])
@@ -144,7 +145,7 @@ def test_a_swap_over_the_owners_data_cut_at_each_statement(admin, backup, monkey
 
 @pytest.mark.parametrize("step, left, said, settled", [
     (1, {NODE: "fresh", STAGING: "restored", PREVIOUS: OLDER}, None, None),
-    (2, {STAGING: "restored", PREVIOUS: OLDER}, FINISHED + ".", {NODE: "restored", PREVIOUS: OLDER}),
+    (2, {STAGING: "restored", PREVIOUS: OLDER}, FINISHED, {NODE: "restored", PREVIOUS: OLDER}),
     (3, {NODE: "restored", PREVIOUS: OLDER}, None, None),
 ], ids=["marked", "fresh one dropped", "in place"])
 def test_a_swap_over_a_fresh_node_cut_at_each_statement(admin, backup, monkeypatch, step, left, said, settled):
@@ -258,7 +259,7 @@ def test_a_swap_that_fails_while_the_server_answers(admin, backup, monkeypatch, 
         assert _says(admin) == {NODE: HAD} and nb.settle_swap(_of(NODE)) is None
     else:
         assert _says(admin) == {STAGING: "restored"}
-        assert nb.settle_swap(_of(NODE)) == FINISHED + "."
+        assert nb.settle_swap(_of(NODE)) == FINISHED
         assert _says(admin) == {NODE: "restored"}
 
 
@@ -291,10 +292,10 @@ def test_the_docker_backend_settles_it_before_anything_reads_the_node(admin, mon
     monkeypatch.setattr(entrypoint.time, "sleep", lambda _s: pytest.fail("it waited"))
     entrypoint._wait_for_database()
     assert _says(admin) == {NODE: HAD}
-    assert UNDONE in caplog.text
+    assert UNDONE.words in caplog.text
 
 
-@pytest.mark.parametrize("settled", [UNDONE, None], ids=["a cut restore", "a new node"])
+@pytest.mark.parametrize("settled", [FINISHED, UNDONE, None], ids=["finished", "undone", "a new node"])
 def test_the_launcher_makes_an_empty_database_only_where_no_restore_left_one(monkeypatch, settled):
     from desktop import db_init
     ran, there = [], []
@@ -321,10 +322,12 @@ def test_the_launcher_makes_an_empty_database_only_where_no_restore_left_one(mon
         there.extend([True] if settled else [])
         return settled
     monkeypatch.setattr(nb, "settle_swap", settle)
-    notes = []
-    db_init.create_database("pw", port=15432, notes=notes)
+    notes, restored = [], []
+    db_init.create_database("pw", port=15432, notes=notes, restored=lambda: restored.append(list(ran)))
     assert any("CREATE DATABASE" in q for q in ran) is (settled is None)
-    assert notes == ([settled] if settled else [])
+    assert notes == ([settled.words] if settled else [])
+    # said at once: a step after it may stop this start, and the next finds nothing to finish
+    assert restored == ([ran[:ran.index(restored[0][-1]) + 1]] if settled is FINISHED else [])
 
 
 # ─── Room (E8) ────────────────────────────────────────────────────────────

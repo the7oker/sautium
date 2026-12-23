@@ -18,7 +18,10 @@ on ASK_CHANNEL, the launcher tells — so whichever connects second is heard
 by the first. A backend's start is told too (service_manager._backend_up),
 which the backend announces only once it listens.
 
-    python -m desktop.backend_serve <port>     (cwd: backend/)
+    python -m desktop.backend_serve <port> <data folder>     (cwd: backend/)
+
+The data folder is read by the launcher alone, off the command line of a
+backend whose launcher is gone (service_manager._left_backend).
 """
 
 import json

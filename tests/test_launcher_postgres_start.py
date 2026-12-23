@@ -2,23 +2,27 @@
 
 A database that cannot be set up stops the start with its reason: migration
 001 needs pgvector on every node, and create_database creates it (B-509). A
-server already running is first waited for until it takes connections, the
-wait a start of its own has: `pg_ctl status` says running for a server that
-crashed and is recovering, which answers every login "not yet" (57P03) —
-never a reason a person is shown. The server here is a stand-in on
+server is waited for until it takes connections, whoever started it: one that
+crashed and is recovering runs, and answers every login "not yet" (57P03) —
+never a reason a person is shown. Whether it is ours that runs is one rule
+(db_init._running_postmaster), asked at every place that asks. The server here is a stand-in on
 loopback that speaks the start of PostgreSQL's protocol. On Windows,
 pgvector's own download comes before any of it (FIRST-RUN-1)."""
 
 import socket
 import struct
+import subprocess
 import sys
 import threading
+import time
 import types
+from pathlib import Path
 
+import psutil
 import psycopg2
 import pytest
 
-from desktop import db_init
+from desktop import db_init, node_backup
 from desktop.service_manager import ServiceManager
 
 SSL_REQUEST, GSSENC_REQUEST = 80877103, 80877104
@@ -72,6 +76,19 @@ class StandInServer:
         conn.sendall(b"E" + struct.pack("!i", len(fields) + 4) + fields)
 
 
+class Postmaster:
+    """Our server's process, alive for `lives` looks at it, each at once."""
+    pid = 4242
+
+    def __init__(self, lives=None):
+        self.lives, self.looks = lives, 0
+
+    def wait(self, timeout=None):
+        self.looks += 1
+        if self.lives is None or self.looks <= self.lives:
+            raise psutil.TimeoutExpired(timeout, self.pid)
+
+
 def _recv(conn: socket.socket, n: int) -> bytes:
     data = b""
     while len(data) < n:
@@ -89,7 +106,8 @@ def start(tmp_path, monkeypatch):
     monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
-    monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "_running_postmaster", lambda data_dir: Postmaster())
+    monkeypatch.setattr(db_init, "await_closing", lambda progress_cb=None: None)
     monkeypatch.setattr(db_init, "settle_password", lambda config, port: None)
     monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
@@ -110,15 +128,18 @@ def start(tmp_path, monkeypatch):
 
 
 def test_a_server_still_recovering_is_waited_for_and_never_a_reason(start, monkeypatch):
-    server = StandInServer(not_yet=1)
+    """However long it recovers, as long as it lives and says so: given up on
+    after 30 tries, it began again from the start at the next one (until
+    2026-12-23)."""
+    server = StandInServer(not_yet=45)
     set_up = []
     monkeypatch.setattr(db_init, "create_database",
                         lambda *a, **k: set_up.append(list(server.answers)))
     progress = []
 
     assert start(server, progress) is None
-    assert set_up == [["57P03", "28P01"]]
-    assert not any("starting up" in line for line in progress)
+    assert set_up == [["57P03"] * 45 + ["28P01"]]
+    assert progress.count(db_init.RECOVERING) == 1
 
 
 def test_a_database_that_cannot_be_set_up_stops_the_start(start, monkeypatch):
@@ -131,6 +152,38 @@ def test_a_database_that_cannot_be_set_up_stops_the_start(start, monkeypatch):
 
     assert start(StandInServer(not_yet=0), []) == (
         'The database could not be set up: extension "vector" is not available')
+
+
+@pytest.mark.parametrize("settled, offered", [
+    (node_backup.Settled(True, "It was finished"), False), (node_backup.Settled(False, "It was undone"), True),
+    (None, True)], ids=["finished", "undone", "nothing found"])
+def test_the_set_ups_backup_is_offered_unless_this_start_finished_its_restore(
+        start, tmp_path, monkeypatch, settled, offered):
+    """A restore cut in its swap is finished by the next start, which said so
+    — and beside it the window offered the same backup as not restored. The
+    start here stops after that step: the next one finds nothing to finish."""
+    from desktop import config_manager
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setattr(db_init, "create_database", lambda *a, restored, **k: (
+        restored() if settled and settled.finished else None))
+    monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: pytest.fail("not reached"))
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: "PostgreSQL does not accept connections")
+    config_manager.save_config({"restore_pending": "/b.sbk"})
+    run, real = [], ServiceManager.__init__
+    monkeypatch.setattr(ServiceManager, "__init__", lambda self, config: real(
+        self, {**config, "restore_pending": "/b.sbk"}))
+    assert start(StandInServer(not_yet=0), run) == "PostgreSQL does not accept connections"
+    kept = config_manager.load_config()
+    assert kept["restore_pending"] == ("/b.sbk" if offered else "")
+    launcher = pytest.importorskip("desktop.launcher")
+    from desktop import restore
+    dialogs = []
+    monkeypatch.setattr(restore, "RestoreDialog", lambda parent, **kw: dialogs.append(kw["unfinished"]))
+    window = types.SimpleNamespace(config=kept, _restore_offered=False, _restore_from_backup=None,
+                                   _forget_unfinished_restore=None)
+    launcher.LauncherApp._offer_unfinished_restore(window)
+    assert dialogs == ([Path("/b.sbk")] if offered else [])
 
 
 def test_a_database_that_cannot_be_fitted_to_the_engine_stops_the_start(start, monkeypatch):
@@ -162,7 +215,7 @@ def test_the_move_off_homebrew_is_said_once_even_when_the_start_stops_after_it(s
 
 def test_the_rebuild_sweeps_a_backend_an_earlier_launcher_left_never_its_own(start, monkeypatch):
     swept = []
-    monkeypatch.setattr(ServiceManager, "_kill_orphan_on_port", staticmethod(swept.append))
+    monkeypatch.setattr(ServiceManager, "_stop_left_backends", lambda self, port: swept.append(port))
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
 
     def rebuild(*a, before_rebuild, **k):
@@ -221,7 +274,7 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
 
     said = sm._start_postgres(None)
     assert said.startswith("pgvector, the database's search extension, did not download (")
-    assert said.endswith("check the internet connection, then start Sautium again.")
+    assert said.endswith("check the internet connection, then press Try Again.")
     assert asked == ["pgvector"] and reached == []
     ext = tmp_path / "pgsql" / "share" / "extension"
     assert not (ext / "vector.control").exists()
@@ -240,3 +293,140 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
 
     monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("pgvector fetched again"))
     assert sm._start_postgres(None) is None
+
+
+# -- is it our server that runs ----------------------------------------------------------
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    """A data folder, and pg_ctl as a program that notes how it was called."""
+    folder = tmp_path / "pgdata"
+    folder.mkdir()
+    (folder / "postgresql.conf").write_text("")
+    pg_ctl = tmp_path / "bin" / "pg_ctl"
+    pg_ctl.parent.mkdir()
+    pg_ctl.write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path / 'called'}\n")
+    pg_ctl.chmod(0o755)
+    monkeypatch.setattr(db_init, "get_pg_data_dir", lambda: folder)
+    monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: pg_ctl.parent)
+    monkeypatch.setattr(db_init, "_ensure_conf_settings", lambda data_dir: None)
+    return folder
+
+
+def _called(data) -> list:
+    log = data.parent / "called"
+    return [line.split()[0] for line in log.read_text().splitlines()] if log.exists() else []
+
+
+@pytest.fixture
+def alive():
+    started = []
+
+    def run(*words):
+        started.append(subprocess.Popen(words or ("sleep", "60")))
+        return started[-1]
+    yield run
+    for process in started:
+        process.kill()
+        process.wait()
+
+
+def _pid_file(data, pid, started, status="ready"):
+    (data / "postmaster.pid").write_text(
+        "\n".join([str(pid), str(data), str(int(started)), "5999", "", "127.0.0.1", "  1 2", status, ""]))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a shell script")
+def test_a_pid_file_whose_number_is_another_programs_now_is_no_running_server(data, alive):
+    """After a power cut the file stays, and its number is somebody's: every
+    start took that for the database, and Quit signalled the stranger (until
+    2026-12-23)."""
+    other = alive()
+    _pid_file(data, other.pid, time.time() - 86400)
+    assert not db_init.is_postgres_running()
+    assert db_init.stop_postgres() is True and _called(data) == [] and other.poll() is None
+    assert db_init.start_postgres(5999) is False            # the stand-in starts nothing
+    assert _called(data) == ["start"] and not (data / "postmaster.pid").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a shell script")
+def test_a_port_another_program_holds_is_said_by_its_number(data, monkeypatch):
+    """Another PostgreSQL on it answered the wait as if it were ours (until
+    2026-12-23)."""
+    for step in ("ensure_postgres", "initialize_cluster"):
+        monkeypatch.setattr(db_init, step, lambda *a, **k: None)
+    stranger = StandInServer(not_yet=0)
+    try:
+        sm = ServiceManager({"ports": {"web": 18999, "postgres": stranger.port}})
+        assert sm._start_postgres(None) == (f"Port {stranger.port} is used by another program. Close it, or choose "
+                                            "another port in Settings & Tools.")
+        assert stranger.answers == []
+    finally:
+        stranger.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a shell script")
+def test_our_server_is_known_through_a_stepped_clock(data, alive):
+    """A pid file taken from a live server ends it: one started on this very
+    folder is ours whatever its times say."""
+    server = alive(sys.executable, "-c", "import time; time.sleep(60)", "-D", str(data))
+    for started in (time.time(), time.time() - 86400):
+        _pid_file(data, server.pid, started)
+        assert db_init.is_postgres_running() and db_init.start_postgres(5999) is True
+    assert _called(data) == [] and (data / "postmaster.pid").exists()
+    assert db_init.stop_postgres() is True and _called(data) == ["stop"]
+
+
+def test_a_server_that_ends_while_it_recovers_ends_the_wait(monkeypatch, tmp_path):
+    monkeypatch.setattr(db_init, "get_pg_data_dir", lambda: tmp_path)
+    postmaster = Postmaster(lives=3)
+    monkeypatch.setattr(db_init, "_running_postmaster", lambda data_dir: postmaster)
+    server = StandInServer(not_yet=1000)
+    try:
+        assert db_init.wait_until_accepting(server.port) is False
+    finally:
+        server.close()
+    assert len(server.answers) == 4
+
+
+def test_a_server_that_says_nothing_has_its_time_and_no_more(monkeypatch, tmp_path):
+    monkeypatch.setattr(db_init, "get_pg_data_dir", lambda: tmp_path)
+    postmaster = Postmaster()
+    monkeypatch.setattr(db_init, "_running_postmaster", lambda data_dir: postmaster)
+    with socket.socket() as nobody:
+        nobody.bind(("127.0.0.1", 0))
+        said = []
+        assert db_init.wait_until_accepting(nobody.getsockname()[1], said.append) is False
+    assert postmaster.looks == 30 and said == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a shell script")
+def test_a_server_on_its_way_out_is_waited_for_to_its_end(data, alive):
+    server = alive()
+    started = psutil.Process(server.pid).create_time()
+    said = []
+    _pid_file(data, server.pid, started)
+    db_init.await_closing(said.append)
+    assert said == []                                       # one that runs is not waited for
+    _pid_file(data, server.pid, started, status="stopping")
+    ended = threading.Timer(0.3, server.kill)
+    ended.start()
+    db_init.await_closing(said.append)
+    assert said == [db_init.CLOSING] and server.poll() is not None
+
+
+def test_a_slow_stop_is_an_answer_never_an_exception(monkeypatch, tmp_path):
+    """The launcher's 30 s ended before pg_ctl's own 60, as an exception that
+    ended the stop of everything after it (until 2026-12-23)."""
+    asked = []
+    monkeypatch.setattr(db_init, "get_pg_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(db_init, "_running_postmaster", lambda data_dir: Postmaster())
+
+    def slow(cmd, env=None, timeout=60):
+        asked.append((int(cmd[cmd.index("-t") + 1]), timeout))
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(db_init, "_run_pg_cmd", slow)
+    assert db_init.stop_postgres() is False
+    assert "(no answer in 120 s)" in db_init._stop_on_data_dir(tmp_path)
+    assert len(asked) == 2 and all(60 < waits < limit for waits, limit in asked)
