@@ -33,7 +33,7 @@ const TRACK = { state: 'playing', track_index: 2, song: 'Two', artist: 'A', albu
                 output: { type: 'browser', attached: true, renderer_attached: true } };
 const NEWBORN = { state: 'stopped', track_index: 0, song: '', artist: '', position: 0, length: 0, playlist_version: 1,
                   output: { type: 'browser', attached: true, renderer_attached: false } };
-const node = { up: true, status: TRACK, turnsAway: false, hangs: false, slow: 2, event: null };
+const node = { up: true, status: TRACK, turnsAway: false, clockOff: false, hangs: false, slow: 2, event: null };
 const log = [];
 const live = new Set(), enc = new TextEncoder();
 function stream(kind, signal) {
@@ -60,6 +60,8 @@ async function network(input, init = {}) {
   if (init.signal && init.signal.aborted) throw new DOMException('aborted', 'AbortError');
   if (!node.up) throw new TypeError('Failed to fetch');
   if (node.hangs) return new Promise(() => {});         // no answer, no error: a phone out of its Wi-Fi
+  // The door of a node whose clock and this device's are too far apart
+  if (node.clockOff) return new Response('{}', { status: 401, headers: { 'X-Sautium-Auth-Error': 'stale-ts' } });
   if (node.turnsAway && /events$|channel$/.test(url.pathname)) return new Response('', { status: 503 });
   if (url.pathname === '/api/events') return stream('events', init.signal);
   if (url.pathname === '/api/player/browser/channel') return stream('channel', init.signal);
@@ -194,6 +196,52 @@ const scenarios = {
     audio.error = { code: 2 }; audio.dispatchEvent(new Event('error')); await sleep(20);
     out.broken = shown()[0];
     out.toasts = toasts;
+  },
+  // The node is back with its clock not set yet: it answers, and refuses every request of the page
+  async clocks() {
+    const clocks = [];
+    g.addEventListener('sautium:clocks', () => clocks.push(!!g.Sautium.auth.clocksApart()));
+    crash(); await sleep(400);
+    out.away = [...links];
+    node.up = true; node.clockOff = true;
+    await sleep(900);                        // the stream's next try, a second after the first
+    out.refused = [[...links], [...clocks]];
+    g.togglePlayPause(); await sleep(30);
+    out.paused = [audio.paused, shown()[0]];
+    await sleep(400);                        // the grace over again: the stream is still refused
+    out.later = [...links];
+    node.clockOff = false;
+    const t = now();
+    g.togglePlayPause(); await sleep(60);    // the first request it takes
+    out.taken = [[...links], [...clocks], since(t, '/api/events').length, shown()[0]];
+    await sleep(400);
+    out.stays = [...links];
+    out.toasts = toasts;
+  },
+  // The clocks part under a stream already open: it runs on, and the page, idle, asks for nothing
+  async clocks_idle() {
+    const word = () => !!g.Sautium.auth.clocksApart(), focus = () => g.dispatchEvent(new Event('focus'));
+    const refused = async () => { node.clockOff = true; await g.fetch('/api/settings/sync').catch(() => {}); return word(); };
+    let t = now();
+    focus(); await sleep(20);
+    out.clocksRight = since(t, '/api/player/status').length;
+    out.begins = await refused();
+    t = now();
+    focus(); await sleep(20);
+    out.stillOff = [word(), since(t, '/api/player/status').length];     // the read, signed again once
+    node.clockOff = false;
+    await sleep(400);
+    out.idle = word();
+    t = now();
+    focus(); await sleep(20);
+    out.focus = [word(), since(t, '/api/player/status').length, since(t, '/api/events').length];
+    await refused(); node.clockOff = false;
+    t = now();
+    document.visibilityState = 'hidden'; document.hidden = true; docEvents.dispatchEvent(new Event('visibilitychange'));
+    document.visibilityState = 'visible'; document.hidden = false; docEvents.dispatchEvent(new Event('visibilitychange'));
+    await sleep(60);
+    out.shown = [word(), since(t, '/api/player/status').length, since(t, '/api/events').length];
+    out.links = links;
   },
   // The node is back and knows no tab: it says "stopped", at no slot, until the channel opens. The channel's
   // wait would last seconds more: the answer to the next event ends it
@@ -566,6 +614,35 @@ def test_a_tab_that_plays_through_a_long_outage_keeps_its_player():
     assert out["paused"][0] is True and out["paused"][1][:3] == ["paused", 3, "Three"]
     assert (out["on"], out["broken"]) == ("playing", "paused")
     assert out["toasts"] == []
+
+
+def test_a_node_back_with_its_clock_not_set_is_no_lost_link():
+    """PRECHECK-1 B3: the node answers and refuses all a page sends while the
+    two clocks are more than a minute apart. The shell hears that the link is
+    not lost (the strip has the clocks' own words), the tab that plays keeps
+    its player and its Pause, and the first request the node takes brings the
+    stream back at once, with no word of a lost link between the two."""
+    out = _run("clocks")
+    assert out["away"] == [False]
+    assert out["refused"] == [[False, True], [True]]
+    assert out["paused"] == [True, "paused"]
+    assert out["later"] == [False, True]
+    assert out["taken"] == [[False, True], [True, False], 1, "playing"]
+    assert out["stays"] == [False, True]
+    assert out["toasts"] == []
+
+
+def test_the_clocks_word_leaves_an_idle_page_as_its_window_comes_back():
+    """The stream opened before the clocks parted proves nothing of them, and
+    an idle page asks for nothing: a window back in focus asks once, a page
+    shown again re-opens its stream. No timer asks."""
+    out = _run("clocks_idle")
+    assert out["clocksRight"] == 0 and out["begins"] is True
+    assert out["stillOff"] == [True, 2]
+    assert out["idle"] is True
+    assert out["focus"] == [False, 1, 0]
+    assert out["shown"] == [False, 0, 1]
+    assert out["links"] == []
 
 
 def test_the_node_back_from_a_restart_hears_the_tab_at_once():

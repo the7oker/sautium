@@ -285,7 +285,7 @@ def test_the_other_surfaces_use_the_channel_the_design_gives():
     assert set(dialogs) == {"Your new key is being made", "Restart the backend", "Restart Sautium",
                             "One step left, on the computer that runs Sautium", "This password can be found",
                             "Turning off", "Stopping Sautium"}, dialogs
-    _cc = re.search(r"const _ccError = async \(title, r, err\) => \{\n(.*?)\n    \};", src, re.S).group(1)
+    _cc = re.search(r"const _ccError = async \(title, r\) => \{\n(.*?)\n    \};", src, re.S).group(1)
     assert "notices.toast" in _cc and "notifyDialog" not in _cc
     hint = re.search(r"\n    function showHint\(text\) \{\n.*?\n    \}\n", src, re.S).group(0)
     assert "setTimeout" not in hint

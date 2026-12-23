@@ -47,7 +47,9 @@ const setTimeout = (fn, ms) => { timers.push({ id: ++seq, at: clock + ms, fn });
 const clearTimeout = id => { timers = timers.filter(t => t.id !== id); };
 const fetch = () => { fetched += 1; return Promise.resolve({ ok: true }); };
 const on = {};
-const window = { addEventListener: (t, f) => { (on[t] = on[t] || []).push(f); } };
+let clocksWords = '';
+const window = { addEventListener: (t, f) => { (on[t] = on[t] || []).push(f); },
+                 Sautium: { auth: { clocksApart: () => clocksWords } } };
 const row = { dataset: {}, innerHTML: '' };
 let rowShown = true;
 const document = {
@@ -233,6 +235,35 @@ out.resolved = resolved.slice();
     assert out["resolved"] == []
     assert SINCE.sub("", out["away"]["strip"]) == (
         "Sautium is updating to 0.3.12. This page reconnects by itself when it is back.")
+
+
+def test_a_node_that_refuses_the_page_over_the_two_clocks_is_not_called_lost():
+    """PRECHECK-1 B3: the node answers, so neither a lost link nor the length
+    of an update is the strip's word — back from it with a clock not yet set,
+    a machine refuses every request. Where it is truly away, the link's own
+    words again; the link up and the clocks apart (the stream opened before),
+    the clocks still."""
+    out = _run(r"""
+fire('sautium:link', { up: false });
+clocksWords = 'The two clocks.'; fire('sautium:clocks');
+out.apart = state();
+clocksWords = ''; fire('sautium:clocks');
+out.gone = state();
+snapshot([%(stop)s]);
+out.away = state();
+clocksWords = 'The two clocks.'; fire('sautium:clocks');
+out.back = state();
+fire('sautium:link', { up: true });
+out.streaming = state();
+clocksWords = ''; fire('sautium:clocks');
+out.right = state();
+""" % {"stop": json.dumps(_running("stop"))})
+    assert out["apart"]["strip"] == "The two clocks."
+    assert out["gone"]["strip"] == "Connection to the node lost — reconnecting…"
+    assert "It is away for about 6 min" in out["away"]["strip"] and len(out["away"]["timers"]) == 1
+    assert out["back"]["strip"] == "The two clocks." and out["back"]["timers"] == []
+    assert out["streaming"]["strip"] == "The two clocks."
+    assert out["right"]["strip"] is None
 
 
 def test_the_question_says_how_long_sautium_is_away_on_this_node():

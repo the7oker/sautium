@@ -4,7 +4,9 @@ window and no line in launcher.log: support had nothing to read. The error
 goes to the log however early it came, and the report the window offers
 says where the log is when the report itself cannot be made."""
 
+import ast
 import logging
+import re
 import threading
 import types
 
@@ -12,6 +14,7 @@ import pytest
 
 from desktop import __main__ as entry
 from desktop import diag_bundle
+from tests.conftest import REPO_ROOT
 
 
 @pytest.fixture
@@ -97,6 +100,41 @@ def test_a_session_marker_the_disk_refuses_does_not_stop_the_start(data_dir, mon
     monkeypatch.setattr(launcher.threading, "Thread", Inline)
     launcher.LauncherApp._startup_sequence(app)
     assert started == [True] and app._session_start == (data_dir, None)
+
+
+def test_a_persons_quit_says_which_way_it_came(monkeypatch, caplog):
+    """B-577: a launcher that quit left no word of who asked it to, and read
+    as one that had fallen. The window's button, the tray and macOS' own Quit
+    each say themselves, once and before anything stops; a signal says its
+    own (utils.watch_signals) and goes to _quit past them. The launcher's own
+    methods, cut out of the file: the test image has no customtkinter to
+    import it with."""
+    source = (REPO_ROOT / "desktop" / "launcher.py").read_text(encoding="utf-8")
+    app_class = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "LauncherApp")
+    methods = [n for n in app_class.body if isinstance(n, ast.FunctionDef) and n.name in ("_quit_by", "_minimize_to_tray")]
+    launcher = {"logger": logging.getLogger("desktop.launcher"), "sys": types.SimpleNamespace(platform="win32")}
+    exec(compile(ast.Module(methods, []), "desktop/launcher.py", "exec"), launcher)
+    quits = []
+    app = types.SimpleNamespace(_quit=lambda: quits.append(len(caplog.records)), ui_call=lambda fn: fn(),
+                                withdraw=lambda: None, _shutting_down=False, _quit_asked=False,
+                                tray=None)
+    app._quit_by = lambda way: launcher["_quit_by"](app, way)
+    monkeypatch.setattr("desktop.tray.create_tray", lambda **ways: ways)
+    launcher["_minimize_to_tray"](app)
+    with caplog.at_level(logging.INFO, logger="desktop.launcher"):
+        app.tray["on_quit"]()
+        app._quit_asked = True          # what _quit does first: Cmd+Q again is the same quit
+        app.tray["on_quit"]()
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("INFO", "Quit in the tray: the launcher stops its services and ends")]
+    assert quits == [1, 1]              # said first, and once
+
+    assert re.findall(r'_quit_by\("([^"]+)"\)', source) == [
+        "macOS' Quit (Cmd+Q, the Dock, a log-out)", "Quit in the window", "Quit in the tray"]
+    # the one way in that says its own word elsewhere
+    assert re.findall(r"^.*self\._quit\b.*$", source, re.M) == [
+        "        watch_signals(lambda: self.ui_call(self._quit), self._stop_for_session_end)",
+        "        self._quit()"]
 
 
 def test_the_report_carries_the_error_and_the_log(data_dir, monkeypatch):

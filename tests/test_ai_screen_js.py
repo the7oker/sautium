@@ -304,6 +304,7 @@ def _screen() -> dict:
         SHELL[SHELL.index("const providerLabel = "):SHELL.index(";\n", SHELL.index("const providerLabel = ")) + 1],
         "const " + SHELL[SHELL.index("MODEL_OPTIONS = {"):SHELL.index("\n  };", SHELL.index("MODEL_OPTIONS = {"))] + "\n};",
         _function("_errorMessage(resp)", "async "),
+        _function("cameTooLate(resp)"),
         _function("_renderAi(ai, claudeState, codexState)"),
         _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', attrs = '', cardAttrs = '' } = {})"),
         _function("_renderCodexBlock(cx)"),

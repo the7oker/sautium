@@ -1012,8 +1012,13 @@ def test_a_sign_out_whose_token_the_node_refused_is_this_browser_signed_out_not_
     assert out["result"] is None and "sautium.device_token" not in out["store"]
     assert out["dispatched"] == ["sautium:auth-required"]
     out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
-                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "stale-ts"}]]})
+                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "replayed"}]]})
     assert out["result"] is False and out["store"] == _SIGNED_IN and out["dispatched"] == []
+    # refused over the two clocks: no verdict on the token, thrown in words of its own
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "stale-ts"}]]})
+    assert out["thrown"].startswith("ClocksApart: The clocks of this device") and out["store"] == _SIGNED_IN
+    assert out["dispatched"] == ["sautium:clocks"]
 
 
 # A stream's reconnect, as the node ends a stream whose token a sign-out
