@@ -142,7 +142,7 @@ const cut = (from, to) => {
   return shell.slice(a, b);
 };
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-eval(cut('  function fmtDuration(', '  function fmtDurationLong') + cut('  function fmtRateLabel(', '\n  }\n') + '\n  }\n'
+eval(cut('  const HQP_OWN_LIST_GOES = ', '\n') + cut('  function fmtDuration(', '  function fmtDurationLong') + cut('  function fmtRateLabel(', '\n  }\n') + '\n  }\n'
      + cut('  function hqpHeadroomMark', '  // A swing') + cut('  function hqpSpeedRange', '\n  }\n') + '\n  }\n'
      + cut('  const AB_X = ', '  // A tap on the sheet') + ';globalThis.AB_SCREENS = AB_SCREENS;');
 const cases = JSON.parse(process.argv[process.argv.length - 1]);
@@ -222,6 +222,8 @@ def test_play_on_the_first_screen_plays_his_filter_in_either_form_and_start_wait
     assert "Choose the filter" not in chosen and "Start needs" not in chosen
     assert "disabled" not in re.search(r'<button[^>]*data-ab="begin"[^>]*>', chosen).group(0)
     assert "Yours, sinc-MG, against xtr-mp" in _text(chosen)
+    # said before Start: a comparison clears what the person put together in HQPlayer's window
+    assert "A playlist made in HQPlayer itself is cleared: save it there first." in _text(chosen)
 
 
 def test_earlier_answers_show_as_lines_with_start_again():

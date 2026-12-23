@@ -58,7 +58,7 @@ from compare_key import fold
 from credits import derive_composers, derive_left, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
-from hqplayer_client import connect_address
+from hqplayer_client import connect_address, read_xml
 from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, audio_format, fit_tags, folder_stripes,
                      import_metadata, without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
@@ -83,9 +83,6 @@ _HASH_TOLD = re.compile(rb'\bvalue="')
 # GetInfo's and LibraryGetHash's answers are a line of attributes: what any
 # box that answers discovery may send for them
 _FACTS_LIMIT = 64 * 1024
-# ET refuses the C0 control characters a tag can carry; the raw bytes of
-# other encodings are already U+FFFD after the lenient decode.
-_XML_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _DISC_FOLDER = re.compile(r"^(?:cd|disc|disk)\s*[-_ .]?\s*0*(\d{1,2})(?!\d)", re.I)
 _LEADING_DIGITS = re.compile(r"^\s*(\d{1,3})(?!\d)")
 
@@ -263,7 +260,7 @@ def parse_library(xml_text: str) -> Tuple[List[Entry], Dict[str, int]]:
     URIs take on every platform). Returns the entries and the counts of
     files seen and skipped as unsupported."""
     counts = {"files": 0, "unsupported": 0}
-    root = ET.fromstring(_XML_CONTROL.sub(" ", xml_text))
+    root = read_xml(xml_text)
     entries: List[Entry] = []
     for d in root.iter("LibraryDirectory"):
         dir_path = (d.get("path") or "").replace("\\", "/").rstrip("/")

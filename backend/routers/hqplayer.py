@@ -39,7 +39,7 @@ import hqp_assistant
 import hqp_atlas
 from db_pool import db_execute, db_query_one
 from hqp_rate_check import mode_kind, running_slot
-from hqplayer_client import VOLUME_FIXED, PlaybackState
+from hqplayer_client import VOLUME_FIXED, PlaybackState, volume_bounds
 from playback import hqp_link
 from playback.hqp_backend import change_dsp
 from playback.hqp_link import Building, Dropped, NotAnswering, NotChosen
@@ -146,7 +146,7 @@ class VolumeRequest(BaseModel):
     # slider drag. HQPlayer's own volume_up/down step is 0.5 dB,
     # which is too granular for tap-tap-tap; we apply set_volume
     # with the delta computed from the current state.
-    delta: float
+    delta: float = Field(allow_inf_nan=False)
 
 
 # -- State --------------------------------------------------------------------
@@ -775,10 +775,8 @@ def nudge_volume(req: VolumeRequest) -> Dict[str, Any]:
             span = hqp.volume_range()
             if span is not None and not span["enabled"]:
                 raise HTTPException(status_code=409, detail=VOLUME_FIXED)
-            new_vol = min(span["max"] if span is not None else 0.0,
-                          state["volume"] + req.delta)
-            if span is not None:
-                new_vol = max(span["min"], new_vol)
+            low, high = volume_bounds(span)
+            new_vol = max(low, min(high, state["volume"] + req.delta))
             ok = hqp.set_volume(new_vol)
             refusal = None if ok else hqp.refusal()
     except (Building, Dropped, NotAnswering) as e:

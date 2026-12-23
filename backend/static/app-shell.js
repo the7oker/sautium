@@ -12076,6 +12076,10 @@
       </section></section>`;
   }
 
+  // A Benchmark and a comparison clear HQPlayer's playlist: the node's queue
+  // is put back, one the person made in HQPlayer's own window is not
+  const HQP_OWN_LIST_GOES = 'A playlist made in HQPlayer itself is cleared: save it there first.';
+
   // `entry`: one picker entry measured alone ({kind, name, src_rate,
   // src_channels} — the source its mark is read for), in the mode HQPlayer
   // is in: the owner's own setting, then that entry with the rest of it.
@@ -12099,7 +12103,7 @@
          'With the rate at Auto and Auto rate family on in HQPlayer\'s settings, each source plays in its own family and none of this is built.'];
     // What every run's own question says, as this one starts the run itself
     lines.push(`Sautium stops playback and plays test noise through ${escapeProfileHtml(s.label || 'HQPlayer')}${
-      b.volume_control ? ' at its lowest volume' : ''}. Your queue comes back when it is done.`);
+      b.volume_control ? ' at its lowest volume' : ''}. Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`);
     if (!b.volume_control) lines.push('<b>HQPlayer cannot turn the noise down below your level on this output — turn your amplifier down first.</b>');
     const ok = await window.confirmDestructive({
       title: 'Measure across rate families?', message: lines.join('<br><br>'),
@@ -12117,9 +12121,9 @@
       b.volume_control ? ' at its lowest volume' : ''}`;
     const lines = entry
       ? [`${through}: your own setting, then ${escapeHtml(entry.name)} with the rest of it.`,
-         'Your queue comes back when it is done.']
+         `Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`]
       : [`${through}${est ? ' for ' + fmtAbout(est.seconds) : ''}, through ${what}.`,
-         'The DAC may click its relays when the rate changes. Your queue comes back when it is done.'];
+         `The DAC may click its relays when the rate changes. Your queue comes back when it is done. ${HQP_OWN_LIST_GOES}`];
     if (!b.volume_control) lines.push('<b>HQPlayer cannot turn the noise down below your level on this output — turn your amplifier down first.</b>');
     if (!b.cuda) lines.push('CUDA offload is not known for this HQPlayer: what is measured now is kept apart from runs after you set it.');
     // Asked across families, the person has just said yes to what it may cost
@@ -14124,6 +14128,7 @@
             <p class="ab-ctx">${abContext(v.context.words)}</p>
             ${v.rate_note ? `<p class="ab-warn">${abContext(v.rate_note)}</p>` : ''}
             <p class="ab-warn">Keep HQPlayer's window and your DAC's display out of sight.</p>
+            <p class="ab-warn">${HQP_OWN_LIST_GOES}</p>
             ${v.form === 'pair' && form === 'pair' ? abOwnSlow(v) : '' /* never in the chain: it would name the side heard after the long pause */}
             ${v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : ''}
             ${abSay(ab)}

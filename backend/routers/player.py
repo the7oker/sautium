@@ -91,7 +91,7 @@ def stop_status_poller():
 # -- Request models -----------------------------------------------------------
 
 class VolumeRequest(BaseModel):
-    level: float
+    level: float = Field(allow_inf_nan=False)
 
 class SearchRequest(BaseModel):
     query: str

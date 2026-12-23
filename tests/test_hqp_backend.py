@@ -1305,6 +1305,232 @@ def test_a_tap_after_an_attach_that_found_another_controller_playing_takes_the_q
         b.shutdown()
 
 
+# A stopped HQPlayer's own playlist at the attach (HQP-KIND-1, B-605): what
+# this node did not put there is another's until a Play here
+_THEIRS = ["file:///D:/His/Jazz/01.flac", "file:///D:/His/Jazz/02.flac"]
+_EDITS = frozenset({"PlaylistAdd", "PlaylistRemove", "PlaylistClear", "Stop", "Play",
+                    "SelectTrack", "Next", "Previous", "Seek"})
+
+
+def _edits(fake) -> list:
+    return [c for c, _ in fake.commands if c in _EDITS]
+
+
+def _restarted(monkeypatch) -> None:
+    """The node's process ends and another begins: nothing of it is
+    remembered — the links, the hand-over ledger, the proxy's registry —
+    but the secret its tokens are made under."""
+    _fresh_links()
+    _fresh_trace()
+    monkeypatch.setattr(streaming_service, "_proxy",
+                        MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"k"))
+
+
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("held, rests", [
+    (_THEIRS, 1),
+    # some of ours among them — HQPlayer resting on one of those, too
+    ([_THEIRS[0], "file:///E:/Music/A/02.flac"], 1),
+    ([_THEIRS[0], "file:///E:/Music/A/02.flac"], 2),
+    (["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac", "file:///E:/Music/A/03.flac",
+      _THEIRS[0]], 0),
+], ids=["theirs", "some-ours", "rests-on-ours", "all-ours-and-one"])
+def test_an_attach_leaves_the_playlist_somebody_put_into_a_stopped_hqplayer(
+        fake, monkeypatch, protocol, held, rests):
+    """Nothing is sent, whatever the queue does meanwhile, until the first
+    Play here, which takes HQPlayer at the slot the queue stood on; Now
+    Playing names that slot all along, never what HQPlayer rests on."""
+    from playback import manager as manager_mod
+    if protocol == 5:
+        fake.as_5()
+    fake.playlist, fake.track = list(held), rests
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    b.resume_at(2, 31.0)                        # as an output switch does (_switch_output)
+    try:
+        def told():
+            st = mgr._latest_status
+            return st.get("state"), st.get("song"), st.get("track_index"), st.get("resume")
+        _polls(fake, 3)
+        assert b.drift and told() == ("stopped", "Song 2", 2, {"index": 2, "position": 31})
+        # The queue's words are the queue's alone: an "Add to queue" went to
+        # the end of the person's playlist
+        mgr.append([_item("E:/Music/N/09.flac", 9)])
+        mgr.append([_item("E:/Music/N/10.flac", 10)], position="next")
+        assert b.queue_clear_after_current(lambda: None)
+        assert b.next()
+        _polls(fake, 2)
+        assert told()[:3] == ("stopped", "Song 10", 3)
+        assert b.previous() and b.seek(12)
+        assert fake.playlist == held and not _edits(fake)
+        assert b.play()
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
+        assert fake.playlist == [f"file:///E:/Music/{p}.flac" for p in
+                                 ("A/01", "A/02", "N/10", "A/03", "N/09")]
+        assert _wait(lambda: not b.drift)
+    finally:
+        b.shutdown()
+
+
+def test_a_queue_put_together_over_somebodys_playlist_waits_for_its_play(fake, monkeypatch):
+    from playback import manager as manager_mod
+    fake.playlist, fake.track = list(_THEIRS), 1
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        # no output before it stood anywhere: the queue's first slot
+        assert _wait(lambda: mgr._latest_status.get("song") == "Song 1")
+        mgr.replace_queue([_item("E:/Music/R/01.flac", 401)], play=False)
+        _polls(fake, 2)
+        assert fake.playlist == _THEIRS and not _edits(fake)
+        mgr.replace_queue([_item("E:/Music/R/02.flac", 402)], play=True)
+        assert _wait(lambda: fake.playlist == ["file:///E:/Music/R/02.flac"]
+                     and fake.state == int(PlaybackState.PLAYING))
+    finally:
+        b.shutdown()
+
+
+def test_somebodys_playlist_put_there_while_the_node_runs_is_not_added_to(fake, monkeypatch):
+    """The canary finds it, the spot of the attach still standing: what is
+    added to the queue is the queue's alone there too."""
+    from playback import manager as manager_mod
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    b.resume_at(2, 31.0)
+    try:
+        assert len(fake.playlist) == 3 and not b.drift
+        with fake._lock:
+            fake.playlist = list(_THEIRS)
+            fake.commands.clear()
+        assert _read_on(fake, lambda: b.drift, 3 * hb.DRIFT_CHECK_EVERY)
+        mgr.append([_item("E:/Music/N/09.flac", 9)])
+        _polls(fake, 2)
+        assert fake.playlist == _THEIRS and not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("streams", [False, True], ids=["by-path", "by-token"])
+def test_the_nodes_own_playlist_is_known_after_a_restart(fake, monkeypatch, protocol, streams):
+    """What the node left in HQPlayer is taken afresh at its next start as
+    before: the list as it was left, one the queue outgrew meanwhile, and —
+    streams alone, known by the address — one of an older queue."""
+    if protocol == 5:
+        fake.as_5()
+    monkeypatch.setattr(hb, "_stream_mode", lambda: streams)
+    b = _attach(_album(4))
+    left = list(fake.playlist)
+    assert len(left) == 4
+    b.shutdown()
+    queues = [_album(4), _album(6)]
+    if streams:
+        other = PlaybackManager()
+        other.queue.replace([_item("E:/Music/B/01.flac", 21)])
+        queues.append(other)
+    for mgr in queues:
+        _restarted(monkeypatch)
+        fake.playlist = list(left)
+        fake.commands.clear()
+        b = _attach(mgr)
+        try:
+            assert not b.drift and b._stopped_at_attach
+            assert _edits(fake) == ["Stop"] + ["PlaylistAdd"] * len(mgr.queue)
+            assert len(fake.playlist) == len(mgr.queue)
+        finally:
+            b.shutdown()
+
+
+def test_an_older_queue_by_path_is_the_nodes_while_it_runs_and_nobodys_after(fake, monkeypatch):
+    """HQPlayer on this machine keeps the queue of before while another
+    output plays the next one: picked again, it takes that one, as before.
+    After a restart those files cannot be told from the person's own."""
+    b = _attach(_album(3))
+    left = list(fake.playlist)
+    b.shutdown()
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/B/01.flac", 21)])
+    b = _attach(mgr)
+    assert fake.playlist == ["file:///E:/Music/B/01.flac"] and not b.drift
+    b.shutdown()
+    _restarted(monkeypatch)
+    fake.playlist = list(left)
+    fake.commands.clear()
+    b = _attach(mgr)
+    try:
+        assert b.drift and fake.playlist == left and not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+def test_an_empty_hqplayer_takes_the_queue_at_the_attach(fake):
+    b = _attach(_album(3))
+    try:
+        assert len(fake.playlist) == 3 and not b.drift and b._stopped_at_attach
+    finally:
+        b.shutdown()
+
+
+def test_the_nodes_own_streams_are_known_at_an_address_it_had_before(fake, monkeypatch):
+    """The node's address changed since (a laptop, another network): a file
+    of the queue's is known by its token, made under the node's secret; a
+    token of somebody else's at that same address is not."""
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)
+    tok = streaming_service.get_proxy().file_token("/music/A/02.flac")
+    before = stream_url(f"http://192.0.2.7:8830/file/{tok}")
+    fake.playlist = [before]
+    b = _attach(_album(2))
+    try:
+        assert not b.drift and len(fake.playlist) == 2
+    finally:
+        b.shutdown()
+    fake.playlist = [before, "http://192.0.2.7:8830/file/SomebodyElsesToken00"]
+    b = _attach(_album(2))
+    try:
+        assert b.drift and len(fake.playlist) == 2 and fake.playlist[0] == before
+        # ...and ours among theirs opens, should HQPlayer's own window play it
+        assert streaming_service.get_proxy().file_entry(tok) is not None
+    finally:
+        b.shutdown()
+
+
+def test_a_playlist_unread_at_the_attach_is_judged_at_the_next_answer(fake):
+    """Never written over into the silence: the poller reads it and judges
+    it as a return's."""
+    fake.playlist, fake.track = list(_THEIRS), 1
+    fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">busy</PlaylistGet>'
+    b = _attach(_album(3))
+    try:
+        _polls(fake, 2)
+        assert not b.drift
+        del fake.replies["PlaylistGet"]
+        assert _wait(lambda: b.drift)
+        assert fake.playlist == _THEIRS and not _edits(fake)
+    finally:
+        b.shutdown()
+
+
+def test_a_playlist_of_thousands_is_judged_by_each_name_once(fake, monkeypatch):
+    """Five thousand entries against a queue as long, entry against slot,
+    held the attach — and every canary after it — for a minute."""
+    n = 5000
+    asked = []
+    names = hb._names_of
+    monkeypatch.setattr(hb, "_names_of", lambda it: asked.append(1) or names(it))
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item(f"E:/Music/B/{i:04d}.flac", i) for i in range(1, n + 1)])
+    fake.playlist = [f"file:///E:/Music/B/{i:04d}.flac" for i in range(n, 1, -1)] + [_THEIRS[0]]
+    b = _attach(mgr)
+    try:
+        assert b.drift and len(fake.playlist) == n and not _edits(fake)
+        assert len(asked) <= 2 * n
+    finally:
+        b.shutdown()
+
+
 def test_drift_is_read_through_hqplayers_escapes(fake):
     mgr = PlaybackManager()
     mgr.queue.replace([_item("E:/Music/A [TR24]/01.flac", 1)])
@@ -4617,6 +4843,105 @@ def test_the_assistant_says_the_volume_is_fixed_instead_of_increased(fake, monke
             "Failed to pause: not authenticated and no internet access"
     finally:
         b.shutdown()
+
+
+def test_a_volume_somebody_names_is_held_against_hqplayers_range(fake, monkeypatch):
+    """"Volume 30", "50 percent": the number went out as decibels. Outside
+    HQPlayer's range it is refused in words the assistant passes on, and
+    nothing is sent; with no range given 0 dB is the ceiling."""
+    from routers import player as player_router
+    from routers import settings as settings_router
+    from tools import definitions
+    monkeypatch.setattr(settings_router, "_read",
+                        lambda key: {"output.type": "hqplayer"}.get(key))
+    mgr = _album(1)
+    monkeypatch.setattr(player_router, "manager", mgr)
+    b = _attach(mgr)
+
+    def sent():
+        return [a["value"] for c, a in fake.commands if c == "Volume"]
+    try:
+        fake.replies["VolumeRange"] = '<VolumeRange enabled="1" adaptive="0" min="-60" max="-3"/>'
+        for level in (30, 0, -61):
+            said = definitions._h_hqplayer_set_volume(level)
+            assert said.startswith(f"Failed to set volume: {level} dB is outside the volume "
+                                   "HQPlayer allows here, from -60 to -3 dB. ")
+            assert "decibels, not percent" in said
+        assert not sent()
+        assert "Failed" not in definitions._h_hqplayer_set_volume(-20.5) and sent() == ["-20.5"]
+        fake.replies["VolumeRange"] = '<VolumeRange result="Error" />'
+        assert "up to 0 dB" in definitions._h_hqplayer_set_volume(1)
+        assert "Failed" not in definitions._h_hqplayer_set_volume(-70) and sent() == ["-20.5", "-70.0"]
+        fake.replies["VolumeRange"] = '<VolumeRange enabled="0" adaptive="0" min="-60" max="0"/>'
+        assert definitions._h_hqplayer_set_volume(-20) == f"Failed to set volume: {VOLUME_FIXED}"
+        assert len(sent()) == 2
+    finally:
+        b.shutdown()
+
+
+def test_no_number_that_is_none_is_taken_for_a_volume():
+    from pydantic import ValidationError
+    from routers import hqplayer as hqp_router, player as player_router
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            player_router.VolumeRequest(level=bad)
+        with pytest.raises(ValidationError):
+            hqp_router.VolumeRequest(delta=bad)         # min(max, nan) was the maximum
+
+
+class _Raw(str):
+    """An answer with a tag's bytes as the file holds them (Latin-1), under
+    the UTF-8 HQPlayer declares."""
+
+    def encode(self, *_a, **_k):
+        return str(self).encode("latin-1")
+
+
+@pytest.mark.parametrize("song, reads", [
+    (_Raw("Caf\xe9"), "Caf\ufffd"), ("a\x01b", "a b"), ("a&#1;b&#x1F;&#xFFFF;c", "a b  c"),
+    ("&#x416;&#10;&amp;", "\u0416\n&")],
+    ids=["raw-byte", "control", "reference", "well-written"])
+def test_one_badly_written_tag_costs_no_answer(fake, song, reads):
+    """A tag's raw byte or control character in a Status or a PlaylistGet
+    lost the answer and the connection: "disconnected" while it played."""
+    status = ('<Status state="2" track="1" position="7" length="120" volume="-3">'
+              f'<metadata artist="A" song="{str(song)}"/></Status>')
+    listed = f'<PlaylistGet><PlaylistItem uri="u"><metadata song="{str(song)}"/></PlaylistItem></PlaylistGet>'
+    fake.replies["Status"], fake.replies["PlaylistGet"] = type(song)(status), type(song)(listed)
+    c = HQPlayerClient("127.0.0.1", fake.port)
+    assert c.connect()
+    try:
+        st, playlist = c.get_status(), c.get_playlist()
+        assert st is not None and (st.state, st.song) == (PlaybackState.PLAYING, reads)
+        assert [t["song"] for t in playlist] == [reads]
+        assert c.is_connected() and c.losses == 0
+    finally:
+        c.close()
+    # ...and as a status HQPlayer pushes to the watch of its transport
+    assert hl._pushed_state(status.encode("latin-1", "replace")) == 2
+
+
+def test_one_field_that_does_not_read_is_unknown_and_the_status_stands(fake, caplog):
+    fake.replies["Status"] = (
+        '<Status state="2" track="" position="12.5" length="nan" volume="-3" clips="many" '
+        'process_speed="fast" active_rate="x" tracks_total="3" track_serial="4.5" apod="7">'
+        '<metadata song="Song" uri="file:///E:/a.flac" samplerate="44100" bits="?" gain="loud"/></Status>')
+    c = HQPlayerClient("127.0.0.1", fake.port)
+    assert c.connect()
+    try:
+        for _ in range(2):
+            st = c.get_status()
+            assert (st.state, st.position, st.volume, st.apod, st.tracks_total) == \
+                (PlaybackState.PLAYING, 12.5, -3.0, 7, 3)
+            assert (st.song, st.uri, st.src_rate) == ("Song", "file:///E:/a.flac", 44100)
+            assert (st.track_index, st.length, st.active_rate, st.track_gain) == (0, 0.0, 0, 0.0)
+            assert st.limited is st.process_speed is st.track_serial is st.src_bits is None
+        assert caplog.text.count("Status gives clips as 'many'") == 1       # once a field
+        # a state that does not read is no verdict — never "stopped"
+        fake.replies["Status"] = '<Status state="on" track="1" position="0" length="0" volume="-3"/>'
+        assert not c.get_status().state.known
+    finally:
+        c.close()
 
 
 def test_a_state_the_sdk_does_not_name_keeps_the_status(fake):

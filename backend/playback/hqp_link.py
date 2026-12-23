@@ -76,7 +76,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, NamedTuple, Optional
 
 from hqplayer_client import (ANSWER_LIMIT, HQPlayerClient, Interrupted, PlaybackState, Waker,
-                             connect_address, open_connection, redact_uri, wait_on)
+                             connect_address, open_connection, read_xml, redact_uri, wait_on)
 logger = logging.getLogger(__name__)
 
 # How long the playback waits out a build HQPlayer answers nothing through
@@ -621,9 +621,8 @@ class _Owed:
             if not chunk:
                 return "closed", "closed by HQPlayer"
             self.buffer += chunk
-        line = bytes(self.buffer[:nl]).decode("utf-8", "replace").strip()
         try:
-            answer = ET.fromstring(line)
+            answer = read_xml(bytes(self.buffer[:nl]))
         except ET.ParseError as e:
             return "closed", f"unreadable answer: {e}"
         if answer.get("result") == "OK":
@@ -867,7 +866,7 @@ def _pushed_state(line: bytes) -> Optional[int]:
     if not line:
         return None
     try:
-        element = ET.fromstring(line)
+        element = read_xml(line)
     except ET.ParseError:
         return None
     if element.tag != "Status":
@@ -1005,6 +1004,11 @@ class HqpLink:
         # until its next full mirror — kept by the link, which every backend
         # attached to this HQPlayer shares, never by one of them
         self.refusals: list = []
+        # Every URI the last attachment that handed this HQPlayer anything
+        # handed it since its last full mirror (HqpBackend._given), left as it
+        # detached: the next attach knows by them a stopped HQPlayer's
+        # playlist for the node's own (HqpBackend._left_here)
+        self.left: frozenset = frozenset()
         self._state_lock = threading.Lock()
         self._late_stop: Optional[_LateStop] = None
         # The add HQPlayer owes (_Owed), until its answer or its connection's

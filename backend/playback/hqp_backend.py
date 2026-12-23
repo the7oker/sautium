@@ -49,7 +49,7 @@ import hqp_atlas
 import hqp_rate_check
 from config import settings
 from hqplayer_client import (DSP_KNOBS, STATUS_READINGS, HQPlayerClient, PlaybackState, TrackStatus,
-                             file_path_to_uri, redact_uri, uri_to_file_path)
+                             file_path_to_uri, redact_uri, uri_to_file_path, volume_refused)
 
 from playback import hqp_diagnostics as diag
 from playback import hqp_link
@@ -562,6 +562,15 @@ class _Layout:
                       if (cut is None or s < cut) and gap(it) is None
                       and it.opener().get("kind") != "pending"]
         self.handed = [items[s - 1] for s in self.slots]
+        self._names: Optional[set] = None
+
+    def names(self, reading: tuple) -> bool:
+        """Does a reading name a slot HQPlayer holds (_reads_item)? The names
+        are gathered once a layout: a playlist of thousands is asked about
+        entry by entry, against a queue as long."""
+        if self._names is None:
+            self._names = set().union(*map(_names_of, self.handed))
+        return not self._names.isdisjoint(_names_read(reading))
 
     def entry(self, slot: Optional[int]) -> Optional[Entry]:
         """HQPlayer's entry for the queue's `slot`; None for a gap."""
@@ -606,6 +615,7 @@ class _Layout:
         kept = _Layout.__new__(_Layout)
         kept.items, kept.cut, kept.slots = [replace(it) for it in self.items], self.cut, self.slots
         kept.handed = [kept.items[s - 1] for s in self.slots]
+        kept._names = None
         return kept
 
 
@@ -732,6 +742,13 @@ class _Begun:
             self.length = status.length
         self.position = status.position
         return True
+
+
+def _as_handed_uri(uri: str) -> str:
+    """A URI of HQPlayer's playlist in the form it was handed in: HQPlayer
+    writes a file's with escapes of its own."""
+    path = _uri_file_path(uri)
+    return file_path_to_uri(path) if path is not None else uri
 
 
 def _same_entry(a: str, b: str) -> bool:
@@ -943,24 +960,35 @@ def _reading(uri: str, proxy, ours: str) -> Optional[tuple]:
     return ("track", meta["track_id"], meta["media_file_id"]) if meta else None
 
 
-def _reads_item(reading: tuple, item: QueueItem) -> bool:
-    """Is what a reading names this queue item: its track, by the track's
-    UUID or the file a transcode was made from, or the file it opens here — a
-    CUE slice by its start, the whole image when the cut failed?"""
+def _names_read(reading: tuple) -> set:
+    """The names a reading gives, any of which is a queue item's (_names_of)."""
     kind, a, b = reading
     if kind == "track":
-        return (a is not None and a == item.track_id) or (
-            b is not None and b == item.media_file_id)
-    src = _way_in(item)
+        return {name for name in (("track", a), ("media", b)) if name[1] is not None}
     if kind == "uri":
-        return src["kind"] == "uri" and _same_entry(src["uri"], a)
-    if src["kind"] in ("file", "hqp"):
-        path = src["path"]
-    elif src["kind"] == "uri" and src["uri"].startswith("file://"):
+        return {("uri", _token_of(a) or a)}
+    return {("path", a) if b is None else ("cut", a, b)}
+
+
+def _names_of(item: QueueItem) -> set:
+    """What a reading may name this queue item by: its track, by the track's
+    UUID or the file a transcode was made from, and the file it opens here —
+    a CUE slice by its start, the whole image when the cut failed — or the
+    address it was queued as."""
+    names = {("track", item.track_id), ("media", item.media_file_id)}
+    src = _way_in(item)
+    path = src["path"] if src["kind"] in ("file", "hqp") else None
+    if src["kind"] == "uri":
+        names.add(("uri", _token_of(src["uri"]) or src["uri"]))
         path = _uri_file_path(src["uri"])
-    else:
-        return False
-    return path == a and (b is None or b == src.get("cue_start"))
+    if path is not None:
+        names |= {("path", path), ("cut", path, src.get("cue_start"))}
+    return names
+
+
+def _reads_item(reading: tuple, item: QueueItem) -> bool:
+    """Is what a reading names this queue item?"""
+    return not _names_of(item).isdisjoint(_names_read(reading))
 
 
 def _entry_in(status, playlist: list) -> Optional["Entry"]:
@@ -1535,6 +1563,9 @@ class HqpBackend(PlayerBackend):
         self._held_by_another = False
         self._held_paused = False
         self._held_read_at = 0.0
+        # Whether that tick found HQPlayer stopped: a playlist not ours is
+        # not ours to add to then, whatever entry it rests on (_rests_on_another)
+        self._held_stopped = False
         self._cleared_at = 0.0
         # The queue item that tick found HQPlayer reading, or resting at a
         # spot on (None: nothing of ours) — the poller's own reading again,
@@ -1870,14 +1901,19 @@ class HqpBackend(PlayerBackend):
         Without this the switch left HQPlayer's playlist empty and the play
         button dead. Skipped while HQPlayer is actively PLAYING/PAUSED (a
         backend restart mid-listening — clearing would cut live audio): its
-        playlist is judged instead (_judge_at_attach); a
-        stopped HQPlayer gets the queue even if it holds a stale playlist.
-        One that leaves the Status unanswered, or builds meanwhile, is left
-        to the poller's mirror check at its first answer, as at an attach
-        during a build — never cleared into its silence. Runs off any queue
-        mutation: the output change and the play gate take the queue lock
-        before the attach. Returns whether HQPlayer was found stopped and
-        took the queue — or takes it once it answers an add it owes."""
+        playlist is judged instead (_judge_at_attach). Stopped, it is read
+        first, and one that holds an entry this node never gave it
+        (_left_here) is somebody's own list, put together in HQPlayer's
+        window or by another controller: nothing is sent, the mirror drifts
+        as at a return, and the person's first Play takes HQPlayer. An empty
+        one, and the node's own — an older queue's too — takes the queue.
+        One that leaves the Status or its playlist unanswered, or builds
+        meanwhile, is left to the poller's mirror check at its first answer,
+        as at an attach during a build — never cleared into its silence. Runs
+        off any queue mutation: the output change and the play gate take the
+        queue lock before the attach. Returns whether HQPlayer was found stopped, the
+        slot the queue stands at a spot then (resume_at): it took the queue,
+        or takes it once it answers an add it owes, or at that Play."""
         if self._adopt_hqp_playlist() or not len(self._queue):
             return False
         try:
@@ -1897,6 +1933,30 @@ class HqpBackend(PlayerBackend):
             self._judge_at_attach(st)
             return False
         try:
+            with self._link.asking() as hqp:
+                playlist = hqp.get_playlist()
+                read = hqp.last_error is None
+        except Building:
+            read = False
+        except (BrokenPipeError, ConnectionError, OSError) as e:
+            logger.info("HQPlayer's playlist at attach: %s", e)
+            read = False
+        if not read:
+            self._verify_return()
+            return False
+        if playlist:
+            # The queue's own streams are known by their tokens then, and
+            # play from HQPlayer's window too
+            self._register_serving()
+        if not self._left_here(playlist):
+            self._edited = self._held_stopped = True
+            self._drifted(f"HQPlayer rests on a playlist of {len(playlist)} that Sautium did not "
+                          "put there: left as it is until a Play here")
+            # Play starts the queue, never what HQPlayer rests on: the queue's
+            # first slot, unless the output before stood on another (resume_at)
+            self._set_spot(self._queue.item_at(1), 0)
+            return True
+        try:
             return self._remirror()
         except Building:
             self._verify_return()
@@ -1907,6 +1967,24 @@ class HqpBackend(PlayerBackend):
         except (BrokenPipeError, ConnectionError, OSError) as e:
             logger.warning("canonical mirror on attach failed: %s", e)
         return False
+
+    def _left_here(self, playlist: list) -> bool:
+        """Is what a stopped HQPlayer holds at the attach this node's to
+        replace: nothing, or nothing but entries it gave — a stream at this
+        node's media proxy (of any session: no one else hands that address;
+        and a file of the queue's at an address the node had before: its
+        token is made under this node's secret), a file the queue names, or
+        one the attachment before this handed it since its last full mirror
+        (HqpLink.left: the queue was replaced while another output played).
+        A file handed before this process began that the queue names no more
+        cannot be told from the person's own: it is theirs."""
+        from streaming import service as streaming_service
+        layout, proxy = self._layout(), streaming_service.get_proxy()
+
+        def ours(uri: str) -> bool:
+            return (self.gave(uri, layout) or _as_handed_uri(uri) in self._link.left
+                    or (uri.startswith("http") and _slot_identity(uri, proxy) is not None))
+        return all(ours(t.get("uri") or "") for t in playlist)
 
     def _verify_return(self, *, may_be_restart: bool = True) -> None:
         """HQPlayer's playlist is read at its next answer and judged
@@ -2112,6 +2190,8 @@ class HqpBackend(PlayerBackend):
         link.wake_askers()
         if link.attached is self:
             hqp_meter.meter.detach()
+        if self._given:
+            link.left = frozenset(self._given)
         link.detach(self)
         with self._att_lock:
             att, self._attempt = self._attempt, None
@@ -2159,8 +2239,8 @@ class HqpBackend(PlayerBackend):
         (`layout`: the queue's, read once for a whole playlist)?"""
         if self._from_here(uri):
             return True
-        handed = (layout or self._layout()).handed
-        return any(_reads_item(r, it) for r in self._readings(uri) for it in handed)
+        layout = layout or self._layout()
+        return any(layout.names(r) for r in self._readings(uri))
 
     def _from_here(self, uri: str) -> bool:
         """Did this node hand HQPlayer `uri`: this attachment since its last
@@ -2184,10 +2264,7 @@ class HqpBackend(PlayerBackend):
         by another controller, is not ours to stop."""
         if not uri:
             return False
-        keys = [uri]
-        if uri.startswith("file://"):
-            keys.append(file_path_to_uri(_uri_file_path(uri)))
-        return any(k in self._given for k in keys)
+        return uri in self._given or _as_handed_uri(uri) in self._given
 
     def gap(self, item: QueueItem) -> Optional[str]:
         """Why this HQPlayer does not hold the slot — nothing here it can
@@ -2303,10 +2380,11 @@ class HqpBackend(PlayerBackend):
         return answers_the_gate(self._link, self._context)
 
     def _register_serving(self) -> None:
-        """HQPlayer plays on through a backend restart: its playlist is
-        left alone, but the restored queue's owned files are registered with
-        the proxy again so the /file/ URLs it still holds resolve — the
-        tokens are deterministic, so they are the very same ones."""
+        """HQPlayer holds a playlist through a backend restart, playing or
+        stopped: left alone, but the restored queue's owned files are
+        registered with the proxy again so the /file/ URLs it still holds
+        resolve — the tokens are deterministic, so they are the very same
+        ones."""
         from streaming.local import TRANSCODE_FORMATS
         items = [it for it in self._queue.snapshot()
                  if it.opener()["kind"] == "file" and _http_served(it)
@@ -2329,8 +2407,8 @@ class HqpBackend(PlayerBackend):
                 proxy.register_file(settings.translate_to_local_path(raw["path"]),
                                     MIME_BY_FORMAT.get((raw.get("format") or "").upper(),
                                                        "application/octet-stream"))
-        logger.info("re-registered %d owned file(s) behind HQPlayer's running "
-                    "playlist", len(items))
+        logger.info("re-registered %d owned file(s) for the playlist HQPlayer holds",
+                    len(items))
 
     def resume_at(self, index: int, position: float = 0.0) -> None:
         # HQPlayer owns its playlist pointer, and a select fired straight
@@ -3001,10 +3079,11 @@ class HqpBackend(PlayerBackend):
             # The same file at more than one slot it holds: which one HQPlayer
             # reads is no spot to resume at
             twice = len(self._named(status, layout.handed)) > 1
-            named = [r for t in playlist for r in self._readings(t.get("uri") or "")]
+            named = set().union(*(_names_read(r) for t in playlist
+                                  for r in self._readings(t.get("uri") or "")))
             if (any(not self.gave(t.get("uri") or "", layout) for t in playlist)
                     and ((self._mirror == "lost" and self._lost_from != "tail") or not layout.handed
-                         or any(not any(_reads_item(r, it) for r in named) for it in layout.handed))):
+                         or any(_names_of(it).isdisjoint(named) for it in layout.handed))):
                 # Stopped on another controller's playlist — an entry the node
                 # never gave HQPlayer in a mirror lost from anything but a tail
                 # (only a tail mirror holds HQPlayer's own entries beside ours),
@@ -3645,6 +3724,7 @@ class HqpBackend(PlayerBackend):
                             _notify_notices()
                         self._held_by_another, self._held_read_at = playing[2], read_at
                         self._held_paused = playing[2] and status.state == PlaybackState.PAUSED
+                        self._held_stopped = status.state == PlaybackState.STOPPED
                         self._verdict_playlist = [t.get("uri") for t in hqp_playlist or ()]
                         took = self._note_listen(status, playing, position, read_at, prev_at, edited=edited,
                                                  moving=moving and not runs_on, playlist=judged)
@@ -4640,18 +4720,34 @@ class HqpBackend(PlayerBackend):
         return self._held_by_another and self._cleared_at <= self._held_read_at
 
     def _rests_on_another(self) -> bool:
-        """Does HQPlayer rest on another controller's playlist — drifted to
-        an entry the node never gave (_edited), nothing of ours read: Roon's
+        """Does HQPlayer rest on another controller's playlist, or a person's
+        own from its window — drifted to an entry the node never gave
+        (_edited), nothing of ours read: Roon's
         stream before its Play (ROON-COEX §6.1 P1)? What goes behind it
         would play inside that controller's session, as while it holds
-        HQPlayer (_taken) — or since its takeover's verdict left a spot
+        HQPlayer (_taken) — or HQPlayer stopped, whatever entry it rests on
+        and whatever spot stands: a Play hands it the queue whole, and until
+        then that playlist is theirs (an "Add to queue" was appended to it) —
+        or since its takeover's verdict left a spot
         (_takeover: the listen it cut, the slot after a track that had played
         out): the spot names the status's track, never what HQPlayer reads
         (F7's refused stream, Roon's Play sent again). The poller's own
         reading, as _taken's is: the status a start that waits for its
         stream presents names the slot it waits on, and HQPlayer rests on
         that controller's playlist all the same (since 2026-11-24)."""
-        return self._mirror == "drift" and self._edited and (self._read_ours is None or self._takeover)
+        return self._mirror == "drift" and self._edited and (
+            self._read_ours is None or self._takeover or self._held_stopped)
+
+    def _theirs(self, last: Optional[PlaybackStatus]) -> Optional[str]:
+        """Why a word that needs a place in the queue has none, no spot
+        standing, in words — or None: it has one. Another controller plays
+        through HQPlayer (_taken), or HQPlayer rests on a playlist not ours
+        (_rests_on_another) with no entry of ours read (`last`)."""
+        if self._taken():
+            return f"another app is playing through {self.label} — Play takes it back"
+        if self._rests_on_another() and (last is None or last.item is None):
+            return f"{self.label} holds a playlist from elsewhere — Play replaces it with this queue"
+        return None
 
     def _foreign_in_step(self, status) -> Optional[tuple]:
         """Does HQPlayer read an entry of no queue slot while its playlist is
@@ -4834,7 +4930,12 @@ class HqpBackend(PlayerBackend):
             extra["hqplayer_plays"] = True
         if self._configuration is not None:
             extra["configuration"] = self._configuration
-        if item is None or not _http_served(item):
+        if (item is not None and status.state == PlaybackState.STOPPED
+                and self._rests_on_another()):
+            # The queue's slot over a playlist not ours: HQPlayer's tags are
+            # of the entry it rests on there, the slot's words the queue's
+            extra["genre"] = ""
+        elif item is None or not _http_served(item):
             extra.update(artist=status.artist, album=status.album,
                          song=status.song)
         elif not idx:
@@ -6495,13 +6596,12 @@ class HqpBackend(PlayerBackend):
                             self._rest_gen = self._spot_gen       # moved, still the rest rule's
             self.poke()
             return True if target is not None else None
-        if self._taken() or self._rests_on_another():
-            # Another controller holds HQPlayer, or its playlist rests there
-            # (an entry the node never gave) with nothing of ours read, and no
-            # spot stands: HQPlayer's own Next or Previous would move that
-            # controller's playlist, and the queue has no place to count from
-            # — said, nothing sent
-            self._local.refusal = f"another app is playing through {self.label} — Play takes it back"
+        theirs = self._theirs(last)
+        if theirs is not None:
+            # HQPlayer's own Next or Previous would move that controller's
+            # playlist, and the queue has no place to count from — said,
+            # nothing sent
+            self._local.refusal = theirs
             return False
         passing = self._passing
         if by < 0 and passing is not None:
@@ -7604,12 +7704,10 @@ class HqpBackend(PlayerBackend):
                         self._refusal_read = refusals._replace(gen=self._spot_gen)
             self.poke()
             return True
-        if self._taken() or self._rests_on_another():
-            # Another controller holds HQPlayer, or its playlist rests there
-            # (an entry the node never gave) with nothing of ours read, and no
-            # spot stands: nothing of ours to seek in, and its stream is not
-            # ours to move
-            self._local.refusal = f"another app is playing through {self.label} — Play takes it back"
+        theirs = self._theirs(self._last_tick)
+        if theirs is not None:
+            # Nothing of ours to seek in, and its stream is not ours to move
+            self._local.refusal = theirs
             return False
         ok = self._seek_sent(int(seconds))
         self.poke()
@@ -7703,7 +7801,16 @@ class HqpBackend(PlayerBackend):
         return True
 
     def set_volume(self, level: float) -> bool:
-        ok = self._command("Volume", lambda h: h.set_volume(level), HQPlayerClient.volume_refusal,
+        """A level somebody named — "volume 30" among them: held against the
+        range HQPlayer gives first, in the same command sequence, and one
+        outside it is refused in words, never sent (volume_refused)."""
+        outside = None
+
+        def put(h: HQPlayerClient) -> bool:
+            nonlocal outside
+            outside = volume_refused(level, h.volume_range())
+            return outside is None and h.set_volume(level)
+        ok = self._command("Volume", put, lambda h: outside or HQPlayerClient.volume_refusal(h),
                            intent=None)
         self.poke()
         return ok

@@ -71,11 +71,13 @@ def test_parse_shapes_entries_like_the_scanner():
 
 
 def test_parse_survives_raw_bytes_and_control_characters():
-    raw = LIBRARY.replace('song="Intro"', 'song="Intr\x01o \ufffd"').encode("utf-8") + b""
-    raw = raw.replace('song="Ketto"'.encode(), b'song="Ket\xb2to"')
-    entries, _ = hqp_library.parse_library(raw.decode("utf-8", "replace"))
-    titles = [md["title"] for _, md in entries]
-    assert titles[0] == "Intr o \ufffd" and titles[2].startswith("Ket") and titles[2].endswith("to")
+    # the control character as it is, and written as a reference
+    for control in ("\x01", "&#1;", "&#x1;"):
+        raw = LIBRARY.replace('song="Intro"', f'song="Intr{control}o \ufffd"').encode("utf-8") + b""
+        raw = raw.replace('song="Ketto"'.encode(), b'song="Ket\xb2to"')
+        entries, _ = hqp_library.parse_library(raw.decode("utf-8", "replace"))
+        titles = [md["title"] for _, md in entries]
+        assert titles[0] == "Intr o \ufffd" and titles[2].startswith("Ket") and titles[2].endswith("to")
 
 
 @pytest.fixture(scope="module")
