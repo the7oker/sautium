@@ -2084,8 +2084,8 @@ def test_the_new_password_field_says_which_identity_it_makes():
     # said before any browser is paired: where to run it, never the node's folder (B-303)
     assert docker["random_key"][1] == (
         "It lives on this node and in the identity file its console exports (on Linux, ./sautium identity export "
-        "in the folder Sautium was installed in; elsewhere python -m desktop.identity_file export in its "
-        "container). Other browsers sign in with the pairing code its console shows (./sautium pair in the "
+        "in the folder Sautium was installed in; elsewhere see \"Save the identity file\" in docs/DOCKER.md). "
+        "Other browsers sign in with the pairing code its console shows (./sautium pair in the "
         "folder Sautium was installed in, or python -m pairing in its container).")
     launcher = setup_words.page_words(launcher=True)
     assert "in the identity file you export there" in launcher["random_key"][1]

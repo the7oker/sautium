@@ -20514,6 +20514,7 @@
             A backup holds your library's records, your listening history and this node's identity documents, encrypted with this node's key. It opens on a node that holds this identity: on another machine, bring the identity there first.
           </p>
           <div data-state style="font-size:calc(13*var(--px));color:var(--color-text);line-height:1.5;"></div>
+          <div data-identity hidden style="font-size:calc(13*var(--px));color:var(--color-text);line-height:1.5;"></div>
           <button class="profile-btn primary" data-start>Back up now</button>
           <button class="profile-btn secondary" data-stop hidden>Cancel</button>
           <button class="profile-btn secondary" data-keep hidden></button>
@@ -20529,8 +20530,11 @@
     const stop = overlay.querySelector('[data-stop]');
     const keep = overlay.querySelector('[data-keep]');
     const msg = overlay.querySelector('[data-msg]');
+    const identity = overlay.querySelector('[data-identity]');
     function paint(b) {
       const job = b.job;
+      identity.hidden = !b.identity_words;
+      identity.textContent = b.identity_words || '';
       start.hidden = job.running;
       stop.hidden = !job.running;
       stop.disabled = !!job.cancel_requested;

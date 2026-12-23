@@ -12,7 +12,7 @@ the phrase's count, PASSWORD_NOTE — are password_strength's
 """
 
 from desktop import password_strength
-from desktop.console_command import console_command
+from desktop.console_command import IDENTITY_IN_CONTAINER, console_command
 
 # Where a sentence is said: the wizard, on the computer that runs Sautium;
 # the Web UI's page of a launcher's node, or of a Docker node
@@ -38,8 +38,8 @@ _RANDOM_MORE = {
                     "that computer shows."),
     # Said before any browser is paired: the node's folder is not (B-303)
     DOCKER_PAGE: ("It lives on this node and in the identity file its console exports (on Linux, "
-                  f"{console_command('identity export', None)}; elsewhere python -m "
-                  "desktop.identity_file export in its container). Other browsers sign in with the pairing "
+                  f"{console_command('identity export', None)}; elsewhere {IDENTITY_IN_CONTAINER}). "
+                  "Other browsers sign in with the pairing "
                   f"code its console shows ({console_command('pair', None)}, or python -m pairing in its "
                   "container)."),
 }

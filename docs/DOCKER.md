@@ -162,8 +162,8 @@ and with or without its hyphen (the last screen of `./sautium` shows it, with a 
 past five wrong tries the form waits out a growing delay, and the code stays the same. The form's
 optional email, once verified, gives the node its network identity at once — the only way to one
 on a Nano node, which never earns it by computing. The code dies with the account's creation. To
-start over, stop the stack, empty that folder and start it again: the node
-writes a new code. A node whose database names the key it signed with —
+start over, stop the stack, move that folder aside and start it again: the
+node writes a new code. Keep the folder: it opens this node's backups. A node whose database names the key it signed with —
 every node that started with one — then asks for that identity's nickname and
 password, which bring it back (its key is made again, in the background, for
 some minutes), or takes its identity file (`./sautium identity import FILE`; an
@@ -176,6 +176,47 @@ are not served: they load their scripts from a CDN.)
 
 The backend is also reachable from phones/tablets on the same Wi-Fi at
 `http://<host-LAN-IP>:8800/` — list that address in `SAUTIUM_HOST_IPS`.
+
+## Save the identity file
+
+A node's backups open with its key alone. On a node with no password that key
+is random, and once the identity folder is gone only this file brings it back:
+save it before you need it, and keep it away from this machine. (On a node with
+a password the same nickname and password make the key again.) Where
+`./sautium` serves, `./sautium identity export` does all of this; on Windows,
+macOS and the NVIDIA file three commands do, in PowerShell or any other shell.
+
+1. Write the file. It draws a phrase for you and asks for a passphrase twice —
+   that phrase or your own — then takes some minutes. Without the passphrase
+   nobody opens the file, you included:
+
+```bash
+docker exec -it -u agent sautium-backend python -m desktop.identity_file export --out /tmp/identity.sautium-identity
+```
+
+2. Copy it into your home folder:
+
+```bash
+docker cp sautium-backend:/tmp/identity.sautium-identity "$HOME"
+```
+
+3. Remove the copy left in the container:
+
+```bash
+docker exec -u agent sautium-backend rm /tmp/identity.sautium-identity
+```
+
+To bring it back to a node that has no identity, with the file in your home
+folder (the second command hands it to the node's user in the container, the
+third asks for the passphrase):
+
+```bash
+docker cp "$HOME/identity.sautium-identity" sautium-backend:/tmp/
+docker exec sautium-backend chown agent /tmp/identity.sautium-identity
+docker exec -it -u agent sautium-backend python -m desktop.identity_file import --in /tmp/identity.sautium-identity
+docker exec -u agent sautium-backend rm /tmp/identity.sautium-identity
+docker restart sautium-backend
+```
 
 ## Updating a node set up by hand
 

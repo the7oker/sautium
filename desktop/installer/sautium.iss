@@ -141,7 +141,7 @@ begin
   ConfigDir := ExpandConstant('{userappdata}\Sautium');
   CertDir := ExpandConstant('{%USERPROFILE}\.sautium');
   if SuppressibleMsgBox(
-       'Also delete the database, settings and account key?' + #13#10#13#10 +
+       'Also delete the database, settings, account key and the backups made on this computer?' + #13#10#13#10 +
        DataDir + #13#10 + ConfigDir + #13#10 + CertDir + #13#10#13#10 +
        'Choose No to keep them for a later reinstall.',
        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then

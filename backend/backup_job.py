@@ -158,6 +158,18 @@ def _files() -> list:
     return sorted(found)
 
 
+def identity_words() -> Optional[str]:
+    """What the person hears beside a backup that is no way back by itself
+    (console_command.way_back_words); None on a node with a password."""
+    from desktop.console_command import identity_export, identity_folder, way_back_words
+    from desktop.node_identity import way_back
+    from routers.host import console_place
+    if not settings.p2p_identity_dir:
+        return None
+    folder, place = settings.p2p_identity_dir, console_place()
+    return way_back_words(way_back(Path(folder)), identity_export(place), identity_folder(place, folder))
+
+
 def state() -> Dict[str, Any]:
     """What the Backup row and its sheet read: the job, and the folder's
     files — how many, how much, the newest."""
@@ -177,6 +189,7 @@ def state() -> Dict[str, Any]:
         # who copies them off the machine
         "folder": settings.backup_dir,
         "keep_newest": KEEP_NEWEST,
+        "identity_words": identity_words(),
     }
 
 

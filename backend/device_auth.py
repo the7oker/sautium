@@ -605,17 +605,13 @@ def account_anonymous() -> bool:
     An account made with no password — the setup wizard's skipped account
     form, a change to an empty password — has a random key and no sign-in
     hash. Such a node HAS an account and still cannot be signed into by
-    password: the PIN is its only door. Reading that off the username shape
-    is the fallback for identities minted before the flag was written."""
-    import re
+    password: the PIN is its only door."""
+    from desktop.console_command import nobody_knows_the_password
 
     account = _account()
     if account is not None:
         return bool(account.get("anonymous"))
-    info = _info()
-    if "anonymous" in info:
-        return bool(info["anonymous"])
-    return bool(re.fullmatch(r"anonymous-[0-9a-f]{4}", info.get("username") or ""))
+    return nobody_knows_the_password(_info())
 
 
 def password_door() -> bool:

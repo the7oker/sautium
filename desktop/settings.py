@@ -155,6 +155,11 @@ class SettingsDialog(ctk.CTkToplevel):
             "encrypted with this node's key: it opens on a node that holds this identity. "
             "Restoring replaces this node's database; the current one is kept as "
             "sautium__previous. A backup is made at once, while music plays too."))
+        folder = node_identity._identity_dir()
+        way_back = console_command.way_back_words(node_identity.way_back(folder),
+                                                  console_command.IDENTITY_IN_WINDOW, str(folder))
+        if way_back:
+            self._hint(tab, way_back)
         self._rows["backup"].mount(tab)
 
         # Product C: what the owner did on another machine of the same account

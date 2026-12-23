@@ -736,6 +736,11 @@ def _cmd_create(args) -> int:
     if result is None:
         return 1
     printer.done(result)
+    if not args.progress_json:                  # a launcher's window and the page say it themselves
+        from backup_job import identity_words
+        words = identity_words()
+        if words:
+            TERMINAL.say(words)
     return 0
 
 

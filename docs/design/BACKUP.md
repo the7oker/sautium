@@ -140,7 +140,15 @@ plaintext inside the stream = a tar:
 - The failure domain is the identity: losing it (no folder, no identity
   file, no pair that derives it) loses the backups with it, so the backup
   adds no new thing to remember. Since v2 that holds for an anonymous
-  identity too — its identity file brings it back.
+  identity too — its identity file brings it back, and nothing else does, so
+  a node with no password says it wherever a backup is made or the node goes
+  (since 2026-12-23, OWNER-DATA-1): the Web UI's sheet, the launcher's
+  Backup & Restore, the end of `python -m backup create`, `./sautium remove
+  --data`. One rule tells such a node (`desktop/console_command.way_back`), one
+  place holds the words (`way_back_words` there), and a node with a password
+  never hears them — but for an identity made before 2026-11-26 with a nickname
+  and no `account.json`: its password makes another key since, and no identity
+  file is made of it, so it is told to keep a copy of its identity folder.
 
 ### Creating a backup (backend job)
 
