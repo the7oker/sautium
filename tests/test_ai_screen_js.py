@@ -19,6 +19,8 @@ says.
 - B-227: the OpenAI-compatible endpoint this install's environment configures
   is offered under its own name, shows its model and its key as the
   install's; a pick of one this install does not configure offers no key.
+- B-607 (TERMS-2): what goes to a provider unasked — a mix's name, a device's
+  look-up — is said in its card, for every provider alike, once it is set up.
 
 Skipped where Node is not.
 """
@@ -206,9 +208,11 @@ const nodeDatabases = async () => null;
 const _renderAiCanon = () => '';
 // the frame is the root itself here: what the screen paints into its body is the root's markup
 const sectionFrame = (root) => root, paintBody = (body, html) => { body.innerHTML = html; };
-const _fetchClaudeState = async () => ({ state: 'ready', signin: null });
-const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null });
-const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';
+const _fetchClaudeState = async () => ({ state: claudeState, signin: null });
+let codexState = 'host_unsupported', claudeState = 'ready';
+const _fetchCodexState = async () => ({ state: codexState, signin: null });
+const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '', _signedInSince = () => '';
+const _signinEndedBySignOut = () => '', _signinEndLine = () => '';
 const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () => '';
 const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
 let consoleStep = true;
@@ -293,6 +297,22 @@ function screen() {
   root = screen();
   await renderAI(root, { look: false });
   out.compatOutside = root.html;
+  // each provider set up, and each still waiting for its sign-in or key; and none picked
+  const every = [...carried, 'codex', 'openai_compat'];
+  const draw = async (provider, auth_state) => {
+    state = { provider, providers: every, compat, model: null, auth_state, canonization: {} };
+    root = screen();
+    await renderAI(root, { look: false });
+    return root.html;
+  };
+  codexState = claudeState = 'ready';
+  out.setUp = { claude_code: await draw('claude_code', 'oauth_signed_in'), codex: await draw('codex', 'oauth_signed_in'),
+                anthropic: await draw('anthropic', 'api_key_set'), openai: await draw('openai', 'api_key_set'),
+                openai_compat: await draw('openai_compat', 'environment') };
+  codexState = claudeState = 'not_authed';
+  out.notSetUp = { claude_code: await draw('claude_code', 'not_authenticated'), codex: await draw('codex', 'not_authenticated'),
+                   anthropic: await draw('anthropic', 'not_authenticated'), openai: await draw('openai', 'not_authenticated'),
+                   none: await draw(null, 'not_authenticated') };
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -377,6 +397,19 @@ def test_an_endpoint_this_install_does_not_configure_offers_no_key():
     out = _screen()
     assert "Custom API" in out["compatOutside"] and "Not in this install" in out["compatOutside"]
     assert "Sign in / set key" not in out["compatOutside"]
+
+
+UNASKED = ("Naming your mixes uses this provider too. Looking up your gear uses Claude Code or an Anthropic key, "
+           "whichever provider you chose. Neither asks each time.")
+
+
+def test_what_goes_to_a_provider_unasked_is_said_once_one_is_set_up():
+    out = _screen()
+    assert {p: html.count(UNASKED) for p, html in out["setUp"].items()} == dict.fromkeys(
+        ("claude_code", "codex", "anthropic", "openai", "openai_compat"), 1)
+    assert not [p for p, html in out["notSetUp"].items() if "Naming your mixes" in html]
+    # nor for a pick this install does not carry
+    assert "Naming your mixes" not in out["restored"] + out["compatOutside"]
 
 
 def test_a_pasted_code_keeps_its_row_disabled_while_the_cli_checks_it():

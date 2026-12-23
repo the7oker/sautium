@@ -19746,6 +19746,14 @@
       : '';
     const cliReady = (isCli && cliState && cliState.state === 'ready');
     const cliBlocksAuth = (isCli && cliState && cliState.state !== 'ready');
+    // What goes to an AI provider with no word to the assistant, said once one
+    // is set up (TERMS-2). Gear research does not follow the pick
+    // (gear_research_worker._research), so the text is one for every provider.
+    const setUp = isCli ? cliReady : (hasProvider && !outside && !isUnauth);
+    const unaskedRow = setUp ? `
+        <div class="form-row stacked">
+          <div class="row-stack-sub">Naming your mixes uses this provider too. Looking up your gear uses Claude Code or an Anthropic key, whichever provider you chose. Neither asks each time.</div>
+        </div>` : '';
     return `
       <div class="form-group">
         <div class="form-row">
@@ -19779,6 +19787,7 @@
         </div>
         ${isCli ? cliBlock : (hasProvider && !outside ? authRow : '')}
         ${hasProvider && !isCli && !outside ? usageRow : ''}
+        ${unaskedRow}
       </div>
     `;
   }
