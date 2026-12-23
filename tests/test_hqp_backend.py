@@ -7834,8 +7834,12 @@ def _streams_on_hqplayer(fake, monkeypatch, *, dropped: int, lane: bool = False)
         fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 41.0
     assert _wait(lambda: mgr._latest_status.get("state") == "playing")
     by_slot = dict(zip((2, 3, 4), toks))
+    # Held until they are seen gone: the lane's next look fetches them back,
+    # and any status tick has it look (B-567)
+    prov.go.clear()
     proxy.enforce_budget({t for slot, t in by_slot.items() if slot != dropped}, [by_slot[dropped]], 0)
     assert [proxy._peek(t).audio is None for t in toks] == [slot == dropped for slot in (2, 3, 4)]
+    prov.go.set()
     return mgr, b, prov, by_slot
 
 
@@ -8528,9 +8532,9 @@ def test_previous_onto_a_stream_reshaped_behind_the_entry_read_takes_the_queue_a
         assert _wait(lambda: mgr._latest_status.get("track_index") == 3
                      and mgr._latest_status.get("state") == "playing")
         assert _wait(lambda: proxy._peek(toks[4]).audio is not None)       # the window's refetch
-        proxy.enforce_budget({toks[3], toks[4]}, [toks[2]], 0)            # slot 2's bytes dropped
         prov.go.clear()
-        prov.data = b"fLaC" + b"\x01" * 2000           # its refetch: another shape (another provider's)
+        prov.data = b"fLaC" + b"\x01" * 2000           # slot 2's refetch: another shape (another provider's)
+        proxy.enforce_budget({toks[3], toks[4]}, [toks[2]], 0)            # slot 2's bytes dropped
         n = len(fake.commands)
         assert b.previous()
         assert _wait(lambda: mgr._latest_status.get("state") == "loading"
