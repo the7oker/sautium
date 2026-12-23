@@ -76,27 +76,30 @@ RCEDIT_URL = f"https://github.com/electron/rcedit/releases/download/v{RCEDIT_VER
 FIRST_LAUNCH_NOTE = r"""Sautium is installed. What happens next
 =======================================
 
-The first launch sets Sautium up. It happens once and takes a few minutes
-on a good connection:
+The first launch sets Sautium up. It happens once, takes a few minutes on a
+good connection, and needs the internet:
 
-  - the current version is fetched from GitHub (the copy that came with
-    this installer is the fallback when GitHub cannot be reached);
-  - the launcher downloads its components: PostgreSQL 18, a Python for
-    the backend, ffmpeg and the other audio tools;
-  - Windows asks for administrator permission to open the firewall for
-    the web player and the peer network — once per rule. Say no, and
-    only this computer can reach the player.
+  1. Sautium fetches its current version from GitHub, or takes the copy that
+     came with this installer when GitHub cannot be reached.
+  2. A short wizard asks for your account, whether you want an AI assistant,
+     and whether to download the music catalogue: about 7.5 GB to download,
+     33 GB free while it installs. It downloads in the background. Untick it
+     if you just want to look around; you can download it later.
+  3. PostgreSQL and the Python runtime download, about 0.7 GB, and the
+     database is made.
+  4. Windows asks once for permission, for its "Windows Command Processor",
+     to open the firewall. Say no, and only this computer can reach the
+     player.
 
-The setup wizard then creates your account and the database. Its music
-catalogue step downloads ~21 GB in the background — untick it if you just
-want to look around. Finishing the wizard starts the backend, which
-installs the ML stack on its first run (~1.3 GB once; the GPU build when
-an NVIDIA card is present).
+Sautium's window then opens and you can start. If this computer can run them,
+the AI models follow in the background: search by sound works when they have
+landed. In the player, More › This machine says how far they are.
 
-In the launcher window: "Choose Music Folder…" points Sautium at your
-music, "Open Web UI" opens the player in your browser (plain HTTP on this
-computer and your LAN; the launcher's QR code pairs a phone). Closing the
-window keeps Sautium running in the tray; "Quit" is in the tray menu.
+In that window, "Add Music Folder…" points Sautium at your music, "Open Web
+UI" opens the player in your browser, and the QR code opens it on your phone.
+Closing the window keeps Sautium running in the tray, and while it runs this
+computer does not go to sleep by itself. "Quit" is in the window and in the
+tray's menu.
 
 Sautium keeps everything in four places. Uninstalling removes the first
 and asks about the others:

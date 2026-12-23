@@ -6608,7 +6608,8 @@ def _a_music_folder_that_answers(monkeypatch, tmp_path, missing: tuple) -> list:
     def look(path=None, wait=False):
         looks.append(wait)
         folder = scanner._look_of(path)
-        scanner._record(folder, scanner._answer(path), scanner._next_ticket(folder), wake=False)
+        unreachable, reason = scanner._answer(path)
+        scanner._record(folder, unreachable, scanner._next_ticket(folder), wake=False, reason=reason)
 
     def not_here(it) -> bool:
         path = it.source.get("path") if it.source.get("kind") == "file" else None

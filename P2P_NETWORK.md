@@ -2547,7 +2547,8 @@ leave the node — and POSTs `/api/diag/report` (256 KiB, 30/h per node,
 friend-only). Since 2026-11-03 an event's detail is stored scrubbed
 (`diag_protocol.scrub_detail`, in `diag_events.record`; the master's decoder
 does the same for a node a release behind), `node.started` is an allow-list
-(the music folder as there or not, the reachability as its kind), and one SQL
+(the music folder as there or not, the reachability as its kind, the hardware
+by named fields since 2026-12-23: `diag_bundle.HARDWARE_FACTS`), and one SQL
 rule, `diag_events.SWITCH_ALLOWS`, holds the toggle: nothing is recorded
 while it is off, and nothing recorded — or bundle collected — before its
 last change leaves after it. They land decrypted in `support_reports`, which is what

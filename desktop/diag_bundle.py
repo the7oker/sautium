@@ -156,6 +156,31 @@ def _schema_head(conn) -> Optional[str]:
 # system — also node.started's detail
 # ---------------------------------------------------------------------------
 
+# What of /api/settings/hardware leaves the node, by name, the blocks' own
+# fields too (None: the value as it stands): the answer is the screen's, and
+# what a screen gains later stays here until it is named. The quiet hours and
+# the databases' night window stay out: they carry the owner's time zone.
+HARDWARE_FACTS = {
+    "profile": None, "nano": None, "models": None, "source": None, "machine": None, "birth_preset": None,
+    "detected": ("device", "accel_name", "accel_memory_gb", "ram_gb", "cores", "ml_available", "auto_tier"),
+    "effective": ("prewarm", "local_analysis", "instruments_by_default", "io_workers"),
+    "models_switch": None, "models_coming": None, "models_kept": None, "models_loaded": None,
+    "models_stage": ("phase", "done", "total", "step", "steps", "failure", "attached", "cuda_refused",
+                     "cuda_refused_detail", "download_bytes", "tier"),
+    "image": ("models", "assistant_cli", "streaming"),
+    "restart_required": None, "listeners_stopped": None,
+    "power": ("max_current_ma", "usb_high", "read_at", "kept", "undervoltage_since", "narrowed"),
+}
+
+
+def _hardware_facts(answer: Optional[dict]) -> Optional[dict]:
+    if answer is None:
+        return None
+    return {name: answer[name] if fields is None or answer[name] is None
+            else {field: answer[name][field] for field in fields if field in answer[name]}
+            for name, fields in HARDWARE_FACTS.items() if name in answer}
+
+
 def system_facts(sources: Sources, conn=None) -> dict:
     """Build, machine, tools and agent states, and the node's kind.
     Backend-owned facts come over the signed local API and read None while
@@ -195,7 +220,7 @@ def system_facts(sources: Sources, conn=None) -> dict:
             "claude_cli": detect_claude_cli(),
             "codex_cli": detect_codex_cli(),
         },
-        "hardware": backend("/api/settings/hardware"),
+        "hardware": _hardware_facts(backend("/api/settings/hardware")),
         "agents": {
             "provider": ai.get("provider"),
             "model": ai.get("model"),

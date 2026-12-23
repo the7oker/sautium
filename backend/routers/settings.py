@@ -114,9 +114,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #   `owned` — the owner's files changed: the library's own word for it
 #     (library_counts.OWNED_CHANGED — the scan queue's end, its canon's
 #     included; files removed; and the listener's sweep at its (re)connect;
-#     never the canon's word that a track is now another, library_counts.
-#     files_word), as a key {"key"} a page compares: at connect, and at each
-#     such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
+#     FILES_ADDED — a scan under way, at its first save and each time what it
+#     saved has doubled; never the canon's word that a track is now another,
+#     library_counts.files_word), as a key {"key"} a page compares: at
+#     connect, and at each such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
 #     empty shuffle, an album or artist page) asks it again on a key it did
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
@@ -281,7 +282,8 @@ _owned_seq = 0
 
 def _tell_owned() -> None:
     """The library's own word that the owner's files changed
-    (library_counts.OWNED_CHANGED and files_word, on its listener's thread):
+    (library_counts.OWNED_CHANGED and files_word) or that a scan under way has
+    saved more of them (FILES_ADDED), on its listener's thread:
     every page is told the new key (`owned`)."""
     global _owned_seq
     with _library_sse_lock:
@@ -886,7 +888,8 @@ on_listen_stopped(_listen_stopped_said)
 
 def start_sync_listener() -> None:
     _sync_listener.start()
-    library_counts.subscribe(_tell_owned, library_counts.OWNED_CHANGED, library_counts.files_word)
+    library_counts.subscribe(_tell_owned, (*library_counts.OWNED_CHANGED, library_counts.FILES_ADDED),
+                             library_counts.files_word)
     library_counts.start()
     _guidance.start()
 
@@ -1517,7 +1520,8 @@ def _folders_state() -> Dict[str, Any]:
     {id, path, name (its disk's label and the folder under it, else its
     path), disk (it lies on a disk in the disks' folder), connected (it
     answers by this process's recorded look — the one definition: a folder
-    not there reads not answering there too),
+    not there reads not answering there too), refused (the system's word
+    where the folder is there and it does not let the node read it),
     albums, tracks, away_copies, forgettable (not the folder a setup node's
     .env names), pullable (on a disk mounted read-only)} — the counts in one
     statement over the files by prefix — and `elsewhere`, the local copies
@@ -1525,7 +1529,7 @@ def _folders_state() -> Dict[str, Any]:
     away_copies is what its row offers to remove (scanner.plan_away_removal
     reads the same prefixes); together they are the Away row's copies."""
     import library_root
-    from scanner import gone_prefixes
+    from scanner import folder_refused, gone_prefixes
     folders = library_root.given()
     prefixes = [f["path"].rstrip("/") + "/" for f in folders]
     counts = {r["p"]: r for r in db_query("""
@@ -1550,6 +1554,7 @@ def _folders_state() -> Dict[str, Any]:
         listed.append({"id": f["id"], "path": f["path"], "name": library_root.folder_name(f),
                        "label": f["label"], "disk": any(prefix.startswith(d.rstrip("/") + "/") for d in disks),
                        "connected": connected,
+                       "refused": "" if connected else folder_refused(f["path"]),
                        "albums": int(c["albums"]), "tracks": int(c["tracks"]),
                        "away_copies": int(c["away_copies"]),
                        "forgettable": f["id"] is not None and f["path"] != env,
@@ -2629,7 +2634,7 @@ def _notice_items() -> List[Dict[str, Any]]:
     # out for months (the owner, LIBRARY-FOLDERS-1 Q9). One a folder, its
     # onset when its look first said so.
     import library_root
-    from scanner import folders_unreachable_now
+    from scanner import folder_refused, folders_unreachable_now
     answers = folders_unreachable_now()
     out = [f for f in library_root.given() if answers.get(f["path"])]
     held = {r["p"]: r["albums"] for r in db_query("""
@@ -2644,7 +2649,7 @@ def _notice_items() -> List[Dict[str, Any]]:
         from playback import substitute
         items.append({"key": key, "kind": "warning", "domain": "library",
                       "since": _derived(key, True), "until": None,
-                      "data": {"name": library_root.folder_name(folder),
+                      "data": {"name": library_root.folder_name(folder), "refused": folder_refused(folder["path"]),
                                "albums": int(held.get(folder["path"].rstrip("/") + "/", 0)),
                                "streams": substitute.streams()}})
     for key in [k for k in _derived_since if k.startswith("library.folder_out.") and k not in keys]:

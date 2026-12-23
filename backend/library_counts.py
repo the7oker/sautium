@@ -49,7 +49,12 @@ logger = logging.getLogger(__name__)
 # What another process wrote that the figures count, said where no NOTIFY of
 # its tables says it: the CLI's passes and lyrics (cli.py, at a command's end)
 FIGURES_MOVED = "sautium_figures_moved"
-CHANNELS = ("sautium_scan_done", "sautium_files_removed", "sautium_library", "sautium_sync_done",
+# What a scan under way has saved so far, said by the import with the save that
+# makes it visible (scanner.import_metadata): at the first save, then each time
+# the count of new files has doubled. An open screen reads its albums again at
+# each word, so a library of 35 000 files costs it nine reads and not 350
+FILES_ADDED = "sautium_files_added"
+CHANNELS = ("sautium_scan_done", "sautium_files_removed", FILES_ADDED, "sautium_library", "sautium_sync_done",
             "sautium_enrich_done", "sautium_album_credits", "sautium_listens", FIGURES_MOVED)
 # The library's own word that the owner's files changed: a scan's end (every
 # exit of the scan queue — an import, a prune, a copy set aside as away — and

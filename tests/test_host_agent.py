@@ -698,7 +698,11 @@ def test_only_a_hand_install_is_told_of_lingering_and_of_making_the_node_again(t
     monkeypatch.setattr(ha, "_run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"no", b""))
     assert ha.install(root, systemctl=lambda *args: None, by_hand=True) == 0
     said = capsys.readouterr().out
-    assert "    sudo loginctl enable-linger " in said and "docker compose up -d" in said
+    assert "    sudo loginctl enable-linger " in said
+    # the node's own file, named where .env names none: a bare command would start the NVIDIA one (FIRST-HOUR-1)
+    assert "made again: docker compose -f docker-compose.pi.yml up -d\n" in said
+    (root / ".env").write_text("COMPOSE_FILE=docker-compose.pi.yml:docker-compose.override.yml\n")
+    assert ha.by_hand_command("up", "-d", root=root) == "docker compose up -d"
 
 
 def test_install_refuses_root_a_strange_path_and_a_requests_folder_docker_made(tmp_path, monkeypatch):
@@ -2159,7 +2163,7 @@ def test_a_database_that_does_not_start_refuses_before_the_build_and_is_no_days_
     state = {}
     with pytest.raises(ha.Refusal) as refused:
         ha.verb_update(state, 1000.0, checkout)
-    assert refused.value.outcome == "refused" and "docker compose up -d postgres" in refused.value.detail
+    assert refused.value.outcome == "refused" and "up -d postgres says why" in refused.value.detail
     assert "nothing was built" in refused.value.detail
     assert up.calls == ["db-start", "db-stop"] and surveyed == []      # put back as found; no fetch, no build
     assert state == {}                                      # not the day's try, no floor of any kind

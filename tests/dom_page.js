@@ -80,6 +80,12 @@ class Node_ extends Target {
     this.childNodes.push(n);
     return n;
   }
+  insertBefore(n, at) {
+    const after = at ? this.childNodes.slice(this.childNodes.indexOf(at)) : [];
+    this.appendChild(n);
+    for (const c of after) if (c !== n) this.appendChild(c);
+    return n;
+  }
   append(...ns) { for (const n of ns) this.appendChild(typeof n === 'string' ? new Text(this.ownerDocument, n) : n); }
   replaceChildren(...ns) { for (const c of [...this.childNodes]) c.remove(); this.append(...ns); }
   remove() {
@@ -154,6 +160,7 @@ class Element extends Node_ {
   set disabled(v) { this.toggleAttribute('disabled', !!v); }
   set innerHTML(html) { this.replaceChildren(); this.appendChild(parse(this.ownerDocument, String(html))); }
   get innerHTML() { return this.childNodes.map(serialize).join(''); }
+  get outerHTML() { return serialize(this); }
   matches(sel) { return matchesList(this, parseSelector(sel)); }
   closest(sel) { const s = parseSelector(sel); for (let e = this; e; e = e.parentElement) if (matchesList(e, s)) return e; return null; }
   setPointerCapture(id) {

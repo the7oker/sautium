@@ -2,7 +2,8 @@
 
 Allows LLM to run read-only SQL against the music database. What bounds it
 is the login: the assistant role (desktop/db_init.ASSISTANT_ROLE) reads the
-catalogue and nothing else, and writes and creates nothing. The query runs
+tables of ASSISTANT_READS there (the catalogue, and the owner's listening,
+gear and HQPlayer measurements), and writes and creates nothing. The query runs
 inside the schema's sautium_query, as the MCP servers' SQL tool runs it
 (mcp/postgres_server.py): PostgreSQL opens it as a cursor, which it does for
 ONE statement that returns rows, so no query ends the read-only transaction

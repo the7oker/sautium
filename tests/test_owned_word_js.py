@@ -6,7 +6,8 @@ written (tests/dom_page.js), the tiles stood in for.
 The word is a key: the first a page hears is the state it loaded in, a later,
 other one asks again. Home's shelves ask their first page again and draw a
 shelf again only where its answer differs — the rest of the screen, tile for
-tile, stays as it was; New in my collection, hidden while the collection is
+tile, stays as it was, and in a shelf drawn again the tiles that came the same
+and the person's place along the row; New in my collection, hidden while the collection is
 empty, comes in with the albums. Discovery's shuffle with no album follows the
 word until its first albums come, then keeps its draw. An open album or artist
 page asks its own payload again. A screen left is asked nothing; of two asks
@@ -58,6 +59,8 @@ CODE = "\n".join([
     _function("followAlbumMarks"),
     _function("createHomeSection"),
     _function("fillHomeRow"),
+    _function("tileOf"),
+    _function("moveCover"),
     _function("_tileRendererFor"),
     _function("appendTilesBeforeSentinel"),
     _function("createPager"),
@@ -96,16 +99,22 @@ function page() {
     const el = document.createElement('button');
     el.className = cls;
     if (item.id) el.setAttribute(attr, item.id);
-    el.textContent = item.id;
+    el.textContent = item.id + (item.year ? ' ' + item.year : '');
+    if (item.cover) {
+      const img = document.createElement('img');
+      img.setAttribute('src', item.cover);
+      el.appendChild(img);
+    }
     return el;
   };
-  const wakes = new Set(), acts = [];
+  const wakes = new Set(), acts = [], probes = [];
   win.Sautium = { auth: { clocksApart: () => null } };
   const ctx = {
     SETTINGS_ICONS: { vinyl: '' },
     navigate: to => acts.push('to ' + to),
     onceInFlight: (el, fn) => fn(),
     loadSeedAgain: () => acts.push('load'),
+    Image: function () { probes.push(this); },
     window: win, document, console, Map, Set, WeakRef, JSON, Promise, Object, String, Error, URLSearchParams,
     IntersectionObserver,
     escapeHtml: s => String(s ?? ''),
@@ -131,7 +140,7 @@ function page() {
   vm.runInContext(input.code + `
     this.__api = { renderHome, fetchShuffle, followReach, followOwned };`, ctx);
   const wake = () => [...wakes].forEach(fn => fn());
-  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, fails, observers, wakes, wake, acts };
+  return { win, document, ctx, api: ctx.__api, asked, handlers, answers, gates, fails, observers, wakes, wake, acts, probes };
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
 const homeOn = p => {
@@ -174,9 +183,15 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     const shown = () => Object.fromEntries([...root.querySelectorAll('.home-section')].map(s =>
       [s.querySelector('.home-section-title').textContent, s.hidden ? 'hidden' : tiles(s.querySelector('.home-section-title').textContent)]));
     out.fresh = shown();
-    const favTile = section('Favourite artists').querySelector('.home-row').children[0];
-    const recTile = () => section('Recommendations').querySelector('.home-row').children[0];
-    const recFirst = recTile();
+    const draws = {};                                  // how often each shelf's row was filled again
+    ['Favourite artists', 'Recommendations', 'New in my collection'].forEach(title => {
+      const row = section(title).querySelector('.home-row');
+      draws[title] = 0;
+      row.replaceChildren = function (...tiles) {
+        draws[title] += 1;
+        Object.getPrototypeOf(this).replaceChildren.call(this, ...tiles);
+      };
+    });
     p.asked.splice(0);
     const owned = key => p.handlers.owned({ key });
     p.handlers.phantoms(phantoms());                   // the switches the page loaded in
@@ -191,22 +206,18 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     owned('run.2'); await settle();
     out.scanAsked = p.asked.splice(0).sort();
     out.scanned = shown();
-    out.favKept = section('Favourite artists').querySelector('.home-row').children[0] === favTile;
-    out.recRedrawn = recTile() !== recFirst;
+    out.scanDraws = { ...draws };
     out.newPaging = p.observers.map(o => o.live);
-    const newFirst = section('New in my collection').querySelector('.home-row').children[0];
-    const recSecond = recTile();
 
     // a scan that changed nothing: asked again, nothing drawn
     owned('run.3'); await settle();
     out.sameAsked = p.asked.splice(0).length;
-    out.sameKept = section('New in my collection').querySelector('.home-row').children[0] === newFirst
-      && recTile() === recSecond && section('Favourite artists').querySelector('.home-row').children[0] === favTile;
+    out.sameDraws = { ...draws };
 
     // the switch's word after the files' redraw: the answer is the one drawn, so nothing is drawn
     p.handlers.phantoms(phantoms(false)); await settle();
     out.placeAsked = p.asked.splice(0);
-    out.placeKept = recTile() === recSecond;
+    out.placeDraws = { ...draws };
 
     // a later scan: one more album, the last page; its paging started again
     p.answers[NEW] = { albums: [{ id: 'al3' }, { id: 'al2' }, { id: 'al1' }], next_cursor: null };
@@ -373,6 +384,57 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     out.pageOnTheWay = home.tiles('New in my collection');
   }
 
+  // -- a scan says its files several times over: what stands on the page stays there
+  {
+    const p = page();
+    const home = homeOn(p);
+    const at = (id, extra = {}) => ({ id, ...extra });
+    const cursor = id => ({ before: id, before_arrived: id, before_id: id });
+    const pageOf = id => `/api/home/new-in-library?limit=20&before=${id}&before_arrived=${id}&before_id=${id}`;
+    Object.assign(p.answers, {
+      [HISTORY]: { sessions: [], next_cursor: null }, [FAV]: { artists: [] }, [REC]: { albums: [] },
+      [NEW]: { albums: [at('d', { cover: '/by-media/7' }), at('c')], next_cursor: cursor('c') },
+      [pageOf('c')]: { albums: [at('b', { cover: '/by-media/9' }), at('a')], next_cursor: null },
+    });
+    await p.api.renderHome(home.root);
+    p.handlers.owned({ key: 'run.1' });
+    p.observers[0].fire(); await settle();              // the person pages along the row
+    const row = home.root.querySelector('[data-album-id="d"]').parentElement;
+    const before = Object.fromEntries([...row.children].map(t => [t.textContent, t]));
+    // 100 a tile, the row scrolled so that `b` stands half past its left edge
+    row.scrollLeft = 250;
+    Object.getPrototypeOf(row).getBoundingClientRect = function () {
+      const i = [...row.children].indexOf(this);
+      return i < 0 ? { left: 0, right: 360 } : { left: 100 * i - row.scrollLeft, right: 100 * (i + 1) - row.scrollLeft };
+    };
+    Object.assign(p.answers, {
+      [NEW]: { albums: [at('f'), at('e')], next_cursor: cursor('e') },
+      [pageOf('e')]: { albums: [at('d', { cover: '/id/d' }), at('c', { year: 1970 })], next_cursor: cursor('c') },
+      [pageOf('c')]: { albums: [at('b', { cover: '/by-media/9' })], next_cursor: cursor('b') },
+      [pageOf('b')]: { albums: [at('a')], next_cursor: null },
+    });
+    p.asked.splice(0);
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    const drawn = [...row.children];
+    out.scan = { asked: p.asked.filter(u => u.includes('new-in-library')).length,
+                 drawn: home.tiles('New in my collection'), at: row.scrollLeft,
+                 same: drawn.filter(t => t === before[t.textContent]).map(t => t.textContent) };
+    // the sleeve read since: the old picture stands until the new one is here
+    const cover = () => before.d.querySelector('img').src || before.d.querySelector('img').getAttribute('src');
+    out.scan.covers = [p.probes.map(i => i.src), cover()];
+    p.probes[0].onload();
+    out.scan.covers.push(cover());
+    p.observers[p.observers.length - 1].fire(); await settle();   // the paging goes on where the answer ended
+    out.scan.whole = home.tiles('New in my collection');
+    // at the row's start nothing is held: what is new comes in there
+    row.scrollLeft = 0;
+    p.answers[NEW] = { albums: [at('g'), at('f')], next_cursor: cursor('f') };
+    p.asked.splice(0);
+    p.handlers.owned({ key: 'run.3' }); await settle();
+    out.scan.start = { asked: p.asked.filter(u => u.includes('new-in-library')).length,
+                       drawn: home.tiles('New in my collection'), at: row.scrollLeft };
+  }
+
   // -- a Home with nothing on any shelf: what is missing, and the way there
   const WHY = '/api/home/empty';
   const nothing = p => Object.assign(p.answers, {
@@ -537,19 +599,19 @@ def test_a_first_scans_albums_come_to_home_at_the_scans_end(out):
     assert out["scanned"] == {"Favourite artists": ["seed-artist"], "Recommendations": ["seed-album", "al2"],
                               "New in my collection": ["al2", "al1", "home-row-sentinel"],
                               "Listening history": "hidden"}
-    assert out["favKept"] is True and out["recRedrawn"] is True
+    assert out["scanDraws"] == {"Favourite artists": 0, "Recommendations": 1, "New in my collection": 1}
     assert out["newPaging"] == [True]
 
 
 def test_a_scan_that_changed_nothing_draws_nothing(out):
-    assert out["sameAsked"] == 3 and out["sameKept"] is True
+    assert out["sameAsked"] == 3 and out["sameDraws"] == out["scanDraws"]
 
 
 def test_the_switchs_word_after_the_files_redraw_finds_the_answer_drawn(out):
     """Both followers of a shelf hold the text it shows, whichever word drew
     it: the place's switch moving asks, and the answer it gets is the one on
     the screen."""
-    assert out["placeAsked"] == [REC] and out["placeKept"] is True
+    assert out["placeAsked"] == [REC] and out["placeDraws"] == out["scanDraws"]
 
 
 def test_a_later_scan_draws_the_shelf_again_and_its_old_paging_lets_go(out):
@@ -603,6 +665,19 @@ def test_an_ask_that_failed_is_asked_again_at_the_reconnects_word(out):
 def test_a_page_on_its_way_when_the_shelf_is_drawn_again_lands_nowhere(out):
     assert out["pageAsked"] is True
     assert out["pageOnTheWay"] == ["al3", "al2", "home-row-sentinel"]
+
+
+def test_a_shelf_drawn_again_keeps_its_tiles_and_the_persons_place_in_it(out):
+    """A scan says its files several times over (FIRST-HOUR-1): each time
+    every tile was made anew, its cover loaded again, and a row paged along
+    fell back to its first page."""
+    scan = out["scan"]
+    assert (scan["asked"], scan["drawn"]) == (3, ["f", "e", "d", "c 1970", "b", "home-row-sentinel"])
+    assert scan["at"] == 450                                # `b` where it stood, two albums come in before it
+    assert scan["same"] == ["d", "b"]                       # `c` came different
+    assert scan["covers"] == [["/id/d"], "/by-media/7", "/id/d"]
+    assert scan["whole"] == ["f", "e", "d", "c 1970", "b", "a"]
+    assert scan["start"] == {"asked": 1, "drawn": ["g", "f", "home-row-sentinel"], "at": 0}
 
 
 def test_the_page_hears_the_word_by_name_once():

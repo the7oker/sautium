@@ -29,13 +29,14 @@ def _block(start: str, end: str = "\n  }\n") -> str:
 
 PAGER = "\n".join([
     _block("function _tileRendererFor(kind) {"),
+    _block("function tileOf(item, kind) {"),
     _block("function appendTilesBeforeSentinel(row, items, kind, sentinel) {"),
     _block("function createPager(endpoint, initialCursor, opts = {}) {"),
     _block("function attachInfiniteScroll(row, endpoint, initialCursor, kind, opts = {}) {"),
 ]) + r"""
 // The row as the page holds it: its children in order, each tile made once.
 const made = [];
-const node = (name) => ({ name, parentNode: null, setAttribute() {},
+const node = (name) => ({ name, outerHTML: name, parentNode: null, setAttribute() {}, querySelector: () => null,
                           remove() { const i = row.kids.indexOf(this); if (i >= 0) row.kids.splice(i, 1);
                                      this.parentNode = null; } });
 const take = el => (el.frag ? el.kids : [el]).map(k => { k.parentNode = row; return k; });

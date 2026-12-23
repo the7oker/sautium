@@ -594,7 +594,10 @@ device sync via P2P.
 
 Four horizontal-scroll shelves, in this order, each filled by its own
 endpoint as it resolves. There is no "See all": a shelf pages along its own
-row.
+row. The shelves of the owner's files are asked again when those files change:
+at a scan's first save, each time what it saved has doubled (both since
+2026-12-23) and at its end. A shelf drawn again keeps the tiles that came the
+same, their pictures with them, and the person's place along the row.
 
 | Section | Content | Source |
 |---------|---------|--------|

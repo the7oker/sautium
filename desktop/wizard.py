@@ -523,7 +523,7 @@ class SetupWizard(ctk.CTkToplevel):
     # ================================================================
 
     # What the tier buys, in the terms the first screen can honour. The
-    # backend re-detects the same profile at every start (Settings shows it),
+    # backend re-detects the same profile at every start (More › This machine shows it),
     # so nothing here is a promise the running node can contradict.
     _PROFILE_DETAIL = {
         "full": "Analysis, search and the models all run locally — a "
@@ -631,7 +631,7 @@ class SetupWizard(ctk.CTkToplevel):
              "Nodes trade audio analysis and catalogue facts, so a fresh library does not start from "
              "zero. Peers learn which music this computer holds and which artists it asks about — "
              "never your files, or when and how often you listen (that goes to Last.fm or "
-             "ListenBrainz only if you connect one). Switch the network off in Settings."),
+             "ListenBrainz only if you connect one). Switch the network off in More › Network."),
         ]
 
         info_frame = ctk.CTkFrame(self.content_frame)
@@ -893,7 +893,8 @@ class SetupWizard(ctk.CTkToplevel):
         head.pack(fill="x", padx=40, pady=(0, 4))
         self._sentence(head, "Choose the AI agent the assistant runs on, or none.",
                        "Claude Code and Codex use your subscription, signed in through your browser; an API "
-                       "key is billed by its provider for each use. You can change it later in Settings.",
+                       "key is billed by its provider for each use. You can change it later in More › AI "
+                       "assistant.",
                        color=("gray10", "gray90"), size=13)
 
         self._provider_var = ctk.StringVar(
@@ -974,7 +975,7 @@ class SetupWizard(ctk.CTkToplevel):
             self._sentence(self._provider_fields_frame,
                            "The built-in search works without one: by name and genre everywhere, and by "
                            "sound, lyrics and bios where this computer runs the models.",
-                           "Add an agent later in Settings.",
+                           "Add an agent later in More › AI assistant.",
                            wraplength=460)
 
         elif provider == "claude_code":
@@ -1746,8 +1747,8 @@ class SetupWizard(ctk.CTkToplevel):
         Pre-ticked when the machine and its disk can take it, because the dump is what makes
         the phantom layer — streaming and recommendations beyond the shelf —
         work at all, and a network where nobody holds it starves. Never
-        silent: the checkbox is visible, the cost is stated, and Settings
-        keeps a Delete button, which is what makes a bold default fair."""
+        silent: the checkbox is visible, the cost is stated, and More › Offline
+        databases keeps a Delete button, which is what makes a bold default fair."""
         free = self._free_gb()
         enough = free >= self._MB_NEEDED_GB
         mb_ticked, lb_ticked = self._dumps_ticked(free)
@@ -1827,8 +1828,8 @@ class SetupWizard(ctk.CTkToplevel):
         items += [
             ("AI assistant", setup_words.PROVIDERS.get(provider, provider), None),
             # No HQPlayer line: setup no longer asks about it. Output is chosen
-            # in Settings → Audio output, where the alternatives are visible.
-            ("Audio output", "This device (change in Settings)", None),
+            # in More › Audio output, where the alternatives are visible.
+            ("Audio output", "This device (change in More › Audio output)", None),
             ("Accelerator", self._hw.accel_name or "CPU mode", None),
             ("Music catalogue",
              f"Download after start (~{self._MB_ARCHIVE_GB:g} GB)"

@@ -211,8 +211,10 @@ def test_the_owners_files_changing_is_said_to_the_pages_at_the_librarys_word(lib
     assert told.get(timeout=WAIT) == "a listen"
     lib.cur.execute("DELETE FROM media_files WHERE track_id = %s", (first,))
     keys.append(told.get(timeout=WAIT))
-    assert len(set(keys)) == 4
-    assert (lib.settings._tell_owned, frozenset(library_counts.OWNED_CHANGED),
+    _said_in_one(lib.cur, library_counts.FILES_ADDED)   # a scan under way saved more
+    keys.append(told.get(timeout=WAIT))
+    assert len(set(keys)) == 5
+    assert (lib.settings._tell_owned, frozenset((*library_counts.OWNED_CHANGED, library_counts.FILES_ADDED)),
             library_counts.files_word) in library_counts._subscribers
 
 

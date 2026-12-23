@@ -130,8 +130,18 @@ UNREACHABLE = {
 }
 
 
-def unreachable_words() -> str:
-    """The refusal's sentence on this node (UNREACHABLE)."""
+# A folder that is there and that the system does not let this node read: a
+# folder of another account, a share with rights of its own, macOS' refused
+# permission. Nothing is reconnected there, so the sentence is its own.
+NOT_ALLOWED = ("The system does not let Sautium read the music folder ({reason}), so nothing was scanned. "
+               "Allow it to read the folder, then scan again.")
+
+
+def unreachable_words(refused: str = "") -> str:
+    """A refused scan's sentence on this node: UNREACHABLE, or NOT_ALLOWED
+    with the system's word."""
+    if refused:
+        return NOT_ALLOWED.format(reason=refused)
     import library_root
     from claude_code import is_launcher_mode
     return UNREACHABLE["pick" if library_root.picks()
@@ -142,6 +152,12 @@ def unreachable_words() -> str:
 # the Away rows' Remove, the yes of a removal's question, the removal itself:
 # a removal's own sentence, not a scan's (the owner, FOLDER-AWAY-1 Q5)
 REMOVAL_UNREACHABLE = "The folder is not connected, so nothing was removed. Connect it, then remove them."
+REMOVAL_NOT_ALLOWED = ("The system does not let Sautium read the folder ({reason}), so nothing was removed. "
+                       "Allow it to read the folder, then remove them.")
+
+
+def removal_words(refused: str = "") -> str:
+    return REMOVAL_NOT_ALLOWED.format(reason=refused) if refused else REMOVAL_UNREACHABLE
 
 
 # Each folder of the library has its state, two ways (LIBRARY-FOLDERS-1: a
@@ -170,7 +186,8 @@ class _Look:
         self.path = path
         self.cond = threading.Condition()
         self.unreachable = False
-        self.shown = False
+        self.refused = ""             # the system's word, of a folder it does not let us read
+        self.shown = (False, "")      # (unreachable, refused), as the notices last had them
         self.ticket = 0
         self.recorded = 0             # the ticket the recorded answer is from
         self.wanted = False           # the worker's queue of one,
@@ -218,20 +235,32 @@ def _holds(path: str) -> bool:
                              (path.rstrip("/") + "/",))["x"])
 
 
-def _answer(path: str) -> bool:
-    """The look itself: the folder is not there (a disk pulled, its mount
-    point gone with it; a folder removed), or is there and holds nothing
-    while the catalogue knows files under it — a drvfs mount that dropped
-    under a running node, a Docker bind that came up on an empty directory.
-    An unreadable path counts as not there. A walk over such a folder finds
-    nothing and reads as a scan, or as every file deleted. An empty folder
-    the catalogue holds nothing of is a folder with nothing in it yet."""
+def _answer(path: str) -> Tuple[bool, Optional[OSError]]:
+    """The look itself, whether the folder is unreachable and the system's
+    reason: the folder is not there (a disk pulled, its mount point gone with
+    it; a folder removed), it is there and may not be read (_refusal), or it
+    is there and holds nothing while the catalogue knows files under it — a
+    drvfs mount that dropped under a running node, a Docker bind that came up
+    on an empty directory. A walk over such a folder finds nothing and reads
+    as a scan, or as every file deleted. An empty folder the catalogue holds
+    nothing of is a folder with nothing in it yet."""
     try:
         with os.scandir(settings.translate_to_local_path(path)) as it:
             empty = next(it, None) is None
-    except OSError:
-        return True
-    return empty and _holds(path)
+    except OSError as e:
+        return True, e
+    return empty and _holds(path), None
+
+
+def _refusal(reason: Optional[OSError]) -> str:
+    """The system's word where it keeps this node from a folder that is
+    there, "" for any other reason: such a folder is never "reconnected".
+    Windows says a share's wrong password by a number of its own, which
+    Python gives no class."""
+    ERROR_LOGON_FAILURE = 1326
+    if isinstance(reason, PermissionError) or getattr(reason, "winerror", None) == ERROR_LOGON_FAILURE:
+        return reason.strerror
+    return ""
 
 
 def _next_ticket(look: "_Look") -> int:
@@ -252,17 +281,21 @@ def _reach_moved() -> None:
         router.notify_library_subscribers()
 
 
-def _record(look: "_Look", unreachable: bool, ticket: int, wake: bool) -> None:
+def _record(look: "_Look", unreachable: bool, ticket: int, wake: bool, reason: Optional[OSError] = None) -> None:
+    refused = _refusal(reason)
     with look.cond:
         if ticket < look.recorded:
             return
         look.recorded = ticket
         back = look.unreachable and not unreachable
-        moved = look.unreachable != unreachable
-        look.unreachable = unreachable
-        wake = wake and unreachable != look.shown
+        moved = (look.unreachable, look.refused) != (unreachable, refused)
+        look.unreachable, look.refused = unreachable, refused
+        wake = wake and (unreachable, refused) != look.shown
         if wake:
-            look.shown = unreachable
+            look.shown = (unreachable, refused)
+    if moved and unreachable:
+        logger.warning("Music folder %s does not answer: %s", look.path,
+                       reason or "it is empty, and the library holds files under it")
     if wake:
         db_execute("NOTIFY sautium_notices")
     if back:
@@ -281,9 +314,15 @@ def folder_unreachable(path: str, wake: bool = True) -> bool:
     they show."""
     look = _look_of(path)
     ticket = _next_ticket(look)          # ordered by when it started, not when it ended
-    answer = _answer(path)
-    _record(look, answer, ticket, wake)
+    answer, reason = _answer(path)
+    _record(look, answer, ticket, wake, reason)
     return answer
+
+
+def folder_refused(path: str) -> str:
+    """The system's word where the last look found the folder there and not
+    to be read; "" for a folder that answers, or is not connected."""
+    return _look_of(path).refused
 
 
 def look_all(wake: bool = True) -> Dict[str, bool]:
@@ -374,7 +413,7 @@ def folders_unreachable_now() -> Dict[str, bool]:
             else:
                 look.given_up = True
                 answer = True
-            look.shown = answer
+            look.shown = (answer, look.refused if answer else "")
         answers[look.path] = answer
     return answers
 
@@ -401,17 +440,17 @@ def _look_worker(look: "_Look") -> None:
             look.ticket += 1
             look.looking, look.look_ticket, look.look_started = True, look.ticket, time.monotonic()
         try:
-            answer = _answer(look.path)
-            _record(look, answer, look.look_ticket, wake=False)
+            answer, reason = _answer(look.path)
+            _record(look, answer, look.look_ticket, wake=False, reason=reason)
         except Exception as e:
             logger.error(f"Music folder look failed: {e}", exc_info=True)
             answer = None
         with look.cond:
             wake = (answer is not None and look.recorded == look.look_ticket
-                    and answer != look.shown
+                    and (answer, look.refused) != look.shown
                     and (look.look_wakes or (look.given_up and not answer)))
             if wake:
-                look.shown = answer
+                look.shown = (answer, look.refused)
             look.looking = False
             look.done += 1
             look.cond.notify_all()
@@ -421,7 +460,12 @@ def _look_worker(look: "_Look") -> None:
 
 class LibraryUnreachable(RuntimeError):
     """A scan refused: no folder of its scope answers (folder_unreachable).
-    An expected condition, not a failure of the scan."""
+    An expected condition, not a failure of the scan. `refused`: the system's
+    word where it keeps this node from one of them."""
+
+    def __init__(self, refused: str = ""):
+        super().__init__(unreachable_words(refused))
+        self.refused = refused
 
 
 def refuse_if_unreachable(folders: Optional[Sequence[str]] = None) -> List[str]:
@@ -434,7 +478,7 @@ def refuse_if_unreachable(folders: Optional[Sequence[str]] = None) -> List[str]:
     folders = list(library_root.paths() if folders is None else folders)
     answering = [path for path in folders if not folder_unreachable(path)]
     if folders and not answering:
-        raise LibraryUnreachable(unreachable_words())
+        raise LibraryUnreachable(next(filter(None, map(folder_refused, folders)), ""))
     return answering
 
 
@@ -1061,6 +1105,9 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                 if stats["added"] % 100 == 0:
                     derive_composers(db, derive_due)
                     derive_due.clear()
+                    saves = stats["added"] // 100
+                    if saves & (saves - 1) == 0:        # the first save, then each time they doubled
+                        db.execute(text(f"NOTIFY {library_counts.FILES_ADDED}"))
                     db.commit()
                     library_counts.moved()
                     lock_credits(db)
@@ -3256,7 +3303,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         # the yes's route refused this already (main.scan_prune): only a
         # folder gone since then reaches here — an expected state
         logger.warning("Prune aborted at the yes: no folder of its files answers")
-        stats["refused"] = REMOVAL_UNREACHABLE
+        stats["refused"] = removal_words(next(filter(None, map(folder_refused, out)), ""))
         return [], {}
     listings: Dict[Tuple[str, ...], Optional[Dict[str, str]]] = {}
 

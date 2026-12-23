@@ -485,7 +485,7 @@ def forget(path: str) -> None:
 
 def _start_folder(path: str) -> None:
     from config import settings
-    from scanner import folder_unreachable
+    from scanner import folder_refused, folder_unreachable
     local = os.path.abspath(settings.translate_to_local_path(path))
     with _lock:
         w = _watches.setdefault(path, {"state": NOT_SET, "why": None, "source": None})
@@ -505,7 +505,7 @@ def _start_folder(path: str) -> None:
     try:
         if folder_unreachable(path, wake=False):
             with _lock:
-                w.update(state=UNREACHABLE, why=None)
+                w.update(state=UNREACHABLE, why=folder_refused(path) or None)
             return
         try:
             why = mount_kind(local)

@@ -142,6 +142,61 @@ def test_a_folder_that_is_gone_is_refused_as_unreachable_not_reported_as_a_faile
     assert _last_scan(cur) is None
 
 
+@pytest.fixture
+def forbidden(library, monkeypatch):
+    """The folder is there and the system does not let the node read it (a
+    test run as root reads a folder of mode 0: the refusal is the call's)."""
+    real, state = os.scandir, {"refuses": True}
+
+    def scandir(path):
+        if state["refuses"] and str(path) == str(library):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(scanner.os, "scandir", scandir)
+    return state
+
+
+def test_a_folder_the_system_refuses_is_told_from_one_that_is_gone(
+        cur, library, main_module, heard, caplog, forbidden):
+    """FIRST-HOUR-1, J14: reconnecting never helped, and the reason was said
+    nowhere. It is said beside each refusal and in the log, once; nothing is
+    removed; allowed again, the folder answers."""
+    import logging
+    from fastapi import HTTPException
+    from routers.settings import _folders_state, _notice_items
+    _owned_file(cur)
+    with caplog.at_level(logging.WARNING, logger="scanner"):
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(main_module.scan_start())
+        assert scanner.folder_unreachable(_look().path) is True
+    assert refused.value.detail == scanner.NOT_ALLOWED.format(reason="Permission denied")
+    assert "sautium_notices" in heard()
+    said = [r.getMessage() for r in caplog.records if r.name == "scanner"]
+    assert len(said) == 1 and "Permission denied" in said[0] and _look().path in said[0]
+
+    with pytest.raises(HTTPException) as kept:
+        asyncio.run(main_module._refuse_if_unreachable(None, scanner.removal_words))
+    assert kept.value.detail == scanner.REMOVAL_NOT_ALLOWED.format(reason="Permission denied")
+    [row] = _folders_state()["folders"]
+    assert (row["connected"], row["refused"]) == (False, "Permission denied")
+    [notice] = [n for n in _notice_items() if n["key"].startswith("library.folder_out.")]
+    assert notice["data"]["refused"] == "Permission denied"
+    assert len(_files(cur)) == 1
+
+    forbidden["refuses"] = False
+    (library / "a.flac").touch()
+    assert scanner.folder_unreachable(_look().path) is False and _look().refused == ""
+
+
+def test_a_disk_pulled_after_a_refusal_changes_the_words(cur, library, heard, forbidden):
+    _owned_file(cur)
+    assert scanner.folder_unreachable(_look().path) is True
+    assert "sautium_notices" in heard()
+    forbidden["refuses"] = False                  # it answers, and holds nothing: its disk is out
+    assert scanner.folder_unreachable(_look().path) is True and _look().refused == ""
+    assert "sautium_notices" in heard()
+
+
 def test_a_folder_that_is_not_there_is_not_connected_whatever_it_held(cur, library):
     """A folder of the library whose path is not there — its disk pulled
     before any file was read, a folder named and never made — is not
@@ -801,6 +856,7 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
                                  "Reconnect it, then Rescan")
     said = [r for r in caplog.records if r.name == "scanner"]
     assert [(r.levelname, r.getMessage()) for r in said] == [
+        ("WARNING", f"Music folder {_look().path} does not answer: it is empty, and the library holds files under it"),
         ("WARNING", "Prune aborted at the yes: no folder of its files answers")]
     assert _files(cur) == ["A/01.flac", "A/02.flac"]
     # the Library's snapshot carries it: the page says it once

@@ -14,8 +14,9 @@ import platform
 from typing import Optional
 
 from desktop.console_command import BY_HAND, INSTALLED_FOLDER, LINUX, Place, console_command
+from desktop.home_network import TAILNET_RANGE
 from desktop.machine_tier import home_address
-from device_links import _CGNAT, _own_addresses
+from device_links import _own_addresses
 
 HEADERS = (
     (b"content-security-policy", b"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
@@ -74,7 +75,7 @@ def _setting_for(host: str) -> Optional[tuple]:
         address = ipaddress.ip_address(host)
     except ValueError:
         return "name", "SAUTIUM_ALLOWED_HOSTS"
-    return ("address", "SAUTIUM_HOST_IPS") if home_address(host) or address in _CGNAT else None
+    return ("address", "SAUTIUM_HOST_IPS") if home_address(host) or address in TAILNET_RANGE else None
 
 
 def page(host: str, port: str) -> str:
