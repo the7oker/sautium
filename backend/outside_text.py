@@ -5,13 +5,15 @@ catalogue slice from the network, a file's tags, a device's own name, a
 support message. A text that reads as an instruction must not pass for one,
 so each such value travels in a block that says it is data, escaped so that
 it can neither close its block nor open another, between delimiters that
-carry a tag the text cannot know. Stdlib only: the backend, the assistant's
+carry a tag the text cannot know. An address from outside is kept only
+where a page may link to it (web_address). Stdlib only: the backend, the assistant's
 MCP server and the support desk import it.
 """
 
 import json
 import secrets
 import unicodedata
+from urllib.parse import urlsplit
 
 OPEN, CLOSE = "⟦", "⟧"
 # What shows as nothing, or as something it is not: controls, format
@@ -27,6 +29,20 @@ _HIDDEN_RANGES = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B,
                   (0x2060, 0x206F), (0x2800, 0x2800), (0x3164, 0x3164), (0xFE00, 0xFE0F),
                   (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x16FE4, 0x16FE4), (0x1BCA0, 0x1BCA3),
                   (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def web_address(value) -> str | None:
+    """`value` when it is an address of the web — http or https, with a host —
+    else None: what an agent read off a page or a service answered is stored
+    as a link only as this."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        parts = urlsplit(value)
+    except ValueError:          # a bracket that opens no IPv6 address
+        return None
+    return value if parts.scheme in ("http", "https") and parts.netloc else None
 
 
 def _escaped(c: str) -> bool:

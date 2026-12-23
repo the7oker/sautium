@@ -34,10 +34,19 @@
   }
 
   // Every address the app draws from what it was given (the assistant's
-  // words, a card's link, a source in the facts) passes here: one on the
-  // site leaves with the hint, as the app's own links do.
+  // words, a card's link, a source in the facts, Last.fm's page) passes
+  // here: http and https alone, '' for anything else, and the caller then
+  // draws no link. One on the site leaves with the hint, as the app's own
+  // links do.
   function outLink(url) {
+    if (!/^https?:\/\//i.test(url || '')) return '';
     return url === SITE_URL || url.startsWith(`${SITE_URL}/`) ? siteLink(url) : url;
+  }
+  // The same as a link in a new tab: `inner` (HTML) alone where the address
+  // is none.
+  function outAnchor(url, inner, cls = '') {
+    const to = outLink(url);
+    return to ? `<a${cls && ` class="${cls}"`} href="${escapeHtml(to)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner;
   }
 
   // What a hardware tier is called in front of the user (HARDWARE-TIERS.md
@@ -250,6 +259,25 @@
   // ClocksApart): then its words are said everywhere, the strip's among them.
   function unansweredWords(words) {
     return window.Sautium.auth.clocksApart() || words;
+  }
+  // Why the node did not do what it was asked, from its answer that is no
+  // `ok`: its own words where it gave any (a refused field's is a list).
+  async function refusalWords(resp) {
+    if (cameTooLate(resp)) return CAME_TOO_LATE;
+    const said = await resp.json().catch(() => ({}));
+    return typeof said.detail === 'string' ? said.detail : unreachableCopy(httpError(resp));
+  }
+
+  // A screen whose payload could not be read: why. One the node did not answer
+  // for says "reconnecting…", and is drawn again (`again`) at the node's first
+  // sign (auth.js `sautium:reached`), if the person is still on it.
+  function drawUnread(screen, err, notFound, again) {
+    screen.innerHTML = `<div class="placeholder-screen">
+      <p class="placeholder-body">${unreachableCopy(err, notFound)}</p>
+      <button class="back-link" onclick="goBack()">← Back</button>
+    </div>`;
+    if (err.status) return;
+    window.addEventListener('sautium:reached', () => { if (screen.isConnected) again(); }, { once: true });
   }
 
   function escapeHtml(s) {
@@ -524,7 +552,7 @@
       //    just need to wrap it.
       .replace(/\[([^\]]+)\]\(((?:https?:)?\/\/[^)\s]+)\)/g,
                (_, label, url) =>
-                 `<a href="${outLink(url)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-amber);">${label}</a>`);
+                 `<a href="${outLink(url.replace(/^\/\//, 'https://'))}" target="_blank" rel="noopener noreferrer" style="color:var(--color-amber);">${label}</a>`);
   }
 
   function mdToHtml(text) {
@@ -903,6 +931,7 @@
     // a section since removed — is replaced by Home rather than rendered.
     if (!namesScreen(location.hash.slice(1))) history.replaceState(null, '', '#home');
     mountRoute();
+    guide.drop();
     window.dispatchEvent(new Event('sautium:route'));
   }
 
@@ -1277,10 +1306,16 @@
     has(id) { return id === '*' ? this.tasks.size > 0 : this.tasks.has(id); },
     faulted(id) { return id === '*' ? this.faults.size > 0 : this.faults.has(id); },
 
-    paint() {
-      // A control a screen drew again in place (Network's refresh) leaves
-      // its puck behind with the old element: gone with it
+    // A puck goes with its control: with the screen that left the page
+    // (render), or with the old element of one drawn again in place
+    // (Network's refresh, paint). Before the browser lays the page out: its
+    // observers are told of the box that went, and there is nothing to measure.
+    drop() {
       [..._guidePucks.keys()].forEach(target => { if (!target.isConnected) detachGuidePuck(target); });
+    },
+
+    paint() {
+      this.drop();
       document.querySelectorAll('[data-guide]').forEach(el => {
         const ids = el.dataset.guide.split(' ');
         const on = ids.some(id => this.has(id));
@@ -3713,7 +3748,7 @@
           if (typing.parentNode) typing.remove();
           hideToolPip();
           console.warn('stream failed:', err);
-          const action = err && err.action && err.action.url && err.action.label
+          const action = err && err.action && outLink(err.action.url) && err.action.label
             ? err.action
             : null;
           const actionHtml = action
@@ -4155,14 +4190,6 @@
   }
 
   function fillHomeRow(row, items, kind) {
-    if (!items || items.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'placeholder-body';
-      empty.style.padding = 'var(--space-2)';
-      empty.textContent = '—';
-      row.appendChild(empty);
-      return;
-    }
     const renderer = _tileRendererFor(kind);
     for (const item of items) row.appendChild(renderer(item));
   }
@@ -4300,7 +4327,7 @@
     return { disconnect: () => { ended = true; observer.disconnect(); } };
   }
 
-  // Three independent fetches, each section renders as its endpoint
+  // Independent fetches, each section renders as its endpoint
   // resolves. Mirrors the Discovery "render on readiness" pattern so
   // a slow Favourite-artists aggregation doesn't block New in my
   // collection from appearing.
@@ -4314,99 +4341,248 @@
     `;
     root.replaceChildren(screen);
 
+    const why = document.createElement('div');
+    why.className = 'home-why';
+    why.addEventListener('click', homeWhyTap);
+    screen.appendChild(why);
     const favSec = createHomeSection(screen, 'Favourite artists');
     const recSec = createHomeSection(screen, 'Recommendations');
-    // Two shelves whose emptiness is a fact about the node, not a loading
-    // state: the owned collection (album_variants exist for scanned files,
-    // never for phantoms) and past listening. Both stay hidden until their
-    // first page proves there is something to show — a node living entirely
-    // on streamed music has no collection, a fresh one has no history. The
-    // collection's shelf stays on the screen, hidden, for the owner's files'
-    // word to show (followOwned): a first scan's albums come in under the
-    // person's eyes. Favourite artists and Recommendations fall back to the
-    // seed picks, so they always have content and never need this.
+    // Two shelves stay hidden until their first page proves there is something
+    // to show: the owned collection (album_variants exist for scanned files,
+    // never for phantoms) and past listening — a node living entirely on
+    // streamed music has no collection, a fresh one has no history. A shelf
+    // with nothing goes the same way, and one that follows the owner's files
+    // stays on the screen, hidden, for their word to show (followOwned): a
+    // first scan's albums come in under the person's eyes.
     const newSec = createHomeSection(screen, 'New in my collection');
     newSec.section.hidden = true;
     const histSec = createHomeSection(screen, 'Listening history');
     histSec.section.hidden = true;
 
-    // A failed fetch reveals its section with the '—' marker — a dead
-    // endpoint must not read as "you own nothing".
-    const sectionFailure = (sec, label) => (err) => {
-      console.warn(`Home/${label} failed:`, err);
-      sec.section.hidden = false;
-      sec.row.innerHTML = '';
-      const empty = document.createElement('div');
-      empty.className = 'placeholder-body';
-      empty.style.padding = 'var(--space-2)';
-      empty.textContent = '—';
-      sec.row.appendChild(empty);
+    // How each shelf stands: with something, with nothing, or unread — its
+    // error, said in its row, for a node that does not answer must not read
+    // as "you own nothing" — and null while it is asked, at first and again.
+    // With nothing on any of them one place says why (homeWhy); all four
+    // unread, the error once. Until all are known, or one has something, what
+    // stands on the screen stands: nothing is drawn to be replaced as the
+    // answers come in.
+    const shelves = [favSec, recSec, newSec, histSec];
+    const empty = homeWhy(why, async () => {
+      await Promise.all([favSec, recSec, newSec].map(s => askAgain(s.row, '_owned')));
+    });
+    const stands = (sec, how) => {
+      sec.stands = how;
+      const known = shelves.filter(s => s.stands);
+      const some = known.some(s => s.stands === 'something');
+      if (!some && known.length < shelves.length) return;
+      const unread = known.filter(s => s.stands instanceof Error);
+      const silent = unread.length === shelves.length;
+      known.forEach(s => { s.section.hidden = silent || s.stands === 'nothing'; });
+      if (silent) empty.unread(how);
+      else if (some || unread.length) empty.over();
+      else empty.say();
     };
 
     // The screen counts as painted once all four sections have settled —
     // render() publishes this promise as window.sautiumRendered.
     return Promise.all([
-    fetch('/api/home/listening-history?limit=20')
-      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(data => {
-        if (!data.sessions.length) {
-          histSec.section.remove();
-          return;
-        }
-        histSec.section.hidden = false;
-        fillHomeRow(histSec.row, data.sessions, renderSessionTile);
-        // a card of one album wears its mark, followed as the shelves' are
-        followAlbumMarks(histSec.row);
-        // older cards as the row is scrolled (B-270), each page past the
-        // last card's whole run of replays; the oldest card ends the row
-        attachInfiniteScroll(histSec.row, '/api/home/listening-history',
-          data.next_cursor, renderSessionTile);
-      })
-      .catch(sectionFailure(histSec, 'listening-history')),
-
-    homeShelf(favSec, '/api/home/favourite-artists?limit=100', data => {
+    homeShelf(favSec, stands, '/api/home/favourite-artists?limit=100', data => {
       fillHomeRow(favSec.row, data.artists, 'artist');
-      return null;
-    }, { albums: false, place: 'favourite_artists' }).catch(sectionFailure(favSec, 'favourite-artists')),
+      return data.artists.length;
+    }, { albums: false, place: 'favourite_artists' }),
 
-    homeShelf(newSec, '/api/home/new-in-library?limit=20', data => {
-      newSec.section.hidden = !data.albums.length;
-      if (!data.albums.length) return null;
+    homeShelf(newSec, stands, '/api/home/new-in-library?limit=20', data => {
       fillHomeRow(newSec.row, data.albums, 'album');
-      return attachInfiniteScroll(newSec.row, '/api/home/new-in-library',
-        data.next_cursor, 'album');
-    }).catch(sectionFailure(newSec, 'new-in-library')),
+      return data.albums.length
+        && attachInfiniteScroll(newSec.row, '/api/home/new-in-library', data.next_cursor, 'album');
+    }),
 
-    homeShelf(recSec, '/api/home/recommendations?limit=20', data => {
+    homeShelf(recSec, stands, '/api/home/recommendations?limit=20', data => {
       fillHomeRow(recSec.row, data.albums, 'album');
-      return null;
-    }, { place: 'recommendations' }).catch(sectionFailure(recSec, 'recommendations')),
+      return data.albums.length;
+    }, { place: 'recommendations' }),
+
+    // Older cards as the row is scrolled (B-270), each page past the last
+    // card's whole run of replays; the oldest card ends the row. Listening is
+    // not among the owner's files: once read it follows them no more
+    homeShelf(histSec, stands, '/api/home/listening-history?limit=20', data => {
+      fillHomeRow(histSec.row, data.sessions, renderSessionTile);
+      return data.sessions.length
+        && attachInfiniteScroll(histSec.row, '/api/home/listening-history', data.next_cursor, renderSessionTile);
+    }, { files: false }),
     ]);
   }
 
-  // A Home shelf: its first page drawn by `fill(data)`, which also starts
-  // its paging and returns its handle. An album shelf's marks follow what
-  // opens here (followAlbumMarks); every shelf follows the owner's files
-  // (followOwned), the shelf of a place its switch too (followPlaces): its
-  // row drawn again from a new answer that differs, in one task, its paging
-  // started again — and whichever word asked, both followers then hold the
-  // text the row shows.
-  async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {
-    const key = _ownedKey;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const text = await r.text();
+  // A Home shelf: its first page drawn by `fill(data)`, which gives back
+  // whether it drew anything — the handle of its paging, where it pages. An
+  // album shelf's marks follow what opens here (followAlbumMarks); a shelf
+  // follows the owner's files (followOwned), one of a place its switch too
+  // (followPlaces): its row drawn again from a new answer that differs, in one
+  // task, its paging started again — and whichever word asked, both followers
+  // then hold the text the row shows. One that could not be read is asked
+  // again at every connect (the files' word, under no key) and at the node's
+  // first sign after it did not answer (`sautium:reached`), until it is read.
+  async function homeShelf(sec, stands, url, fill, { albums = true, place = null, files = true } = {}) {
     const row = sec.row;
-    let paging = fill(JSON.parse(text));
-    const again = t => {
-      if (paging) paging.disconnect();
+    let paging = null;
+    const draw = text => {
+      if (paging && paging.disconnect) paging.disconnect();
       row.replaceChildren();
-      paging = fill(JSON.parse(t));
-      for (const follow of [row._owned, row._places]) if (follow) follow.text = t;
+      paging = fill(JSON.parse(text));
+      stands(sec, paging ? 'something' : 'nothing');
     };
-    if (albums) followAlbumMarks(row);
-    followOwned(row, url, text, again, key);
-    if (place) followPlaces(row, [place], url, text, again);
+    const unread = err => {
+      console.warn(`Home: ${url} failed:`, err);
+      const said = document.createElement('div');
+      said.className = 'placeholder-body';
+      said.style.padding = 'var(--space-2)';
+      said.textContent = unreachableCopy(err);
+      row.replaceChildren(said);
+      stands(sec, err);
+    };
+    let asked = 0;                      // two words may ask at once: the last speaks
+    const read = async () => {
+      const mine = ++asked;
+      sec.stands = null;
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw httpError(r);
+        return await r.text();
+      } catch (err) {
+        if (mine === asked) unread(err);
+        return null;
+      }
+    };
+    // Followed from its first answer: asked by its address, drawn where it differs
+    const follow = (text, key) => {
+      const again = t => {
+        draw(t);
+        for (const f of [row._owned, row._places]) if (f) f.text = t;
+      };
+      if (albums) followAlbumMarks(row);
+      if (files) followOwned(row, url, text, again, key);
+      if (place) followPlaces(row, [place], url, text, again);
+    };
+    const key = _ownedKey;
+    const text = await read();
+    if (text !== null) { draw(text); follow(text, key); return; }
+    const back = () => {
+      if (row.isConnected) askAgain(row, '_owned', _ownedKey);
+      else window.removeEventListener('sautium:reached', back);
+    };
+    followOwned(row, read, null, t => {
+      const heard = row._owned.key;
+      asked += 1;
+      window.removeEventListener('sautium:reached', back);
+      unfollowOwned(row);
+      draw(t);
+      follow(t, heard);
+    }, null);
+    row._owned.key = '';               // no answer yet: the next connect's word asks, whatever key it names
+    window.addEventListener('sautium:reached', back);
+  }
+
+  /* Why Home shows nothing, and the way to what is missing: the owner's own
+     music and the curated albums, which a node downloads once, at its first
+     start (GET /api/home/empty). A button stands only where nothing will
+     change without the person (the owner's rule, 2026-12-23): while anything
+     is under way — a scan that runs or is about to, the curated albums
+     loading — the words of it stand alone, and the albums take their place. */
+  const homeWhyCard = ({ text, attr = '', label = '', second = false }) => `
+      <div class="empty-library">
+        <div class="icon">${SETTINGS_ICONS.vinyl}</div>
+        <p class="empty-library-msg">${text}</p>
+        ${label ? `<button class="empty-cta${second ? ' secondary' : ''}" type="button" ${attr}>${label}</button>` : ''}
+      </div>`;
+  const HOME_WHY = {
+    own: {
+      reading: { text: 'Reading your music folder — your albums appear here as they are found.' },
+      none: { text: 'No music folder yet. Add one and your albums appear here; your files are only ever read.',
+              attr: 'data-nav="more/library"', label: 'Add your music' },
+      unread: { text: 'Your music folder has not been read yet.',
+                attr: 'data-nav="more/library"', label: 'Open Library' },
+      nothing: { text: 'No music was found in your music folder.',
+                 attr: 'data-nav="more/library"', label: 'Open Library' },
+    },
+    curated: {
+      loading: { text: 'The curated albums are loading — they appear here when they are in.' },
+      missing: { text: 'The curated albums Home begins with are not here yet. They are downloaded once, over the Internet.',
+                 attr: 'data-load-curated', label: 'Download them now' },
+      stopped: { text: 'The curated albums Home begins with did not finish loading.',
+                 attr: 'data-load-curated', label: 'Load again' },
+    },
+  };
+  function homeWhyHtml(said) {
+    const cards = [HOME_WHY.own[said.own], HOME_WHY.curated[said.curated]].filter(Boolean);
+    const underWay = cards.filter(card => !card.label);
+    // One filled button: his own music is the first step, the curated albums'
+    // the second
+    return (underWay.length ? underWay : cards).map((card, i) => homeWhyCard({ ...card, second: i > 0 })).join('');
+  }
+  /* `say`: Home is empty. Why is asked, and asked again at each word that can
+     change it — the library's (a folder, a scan) and the notices' (the curated
+     albums' import) —, in this screen's life alone. Music that is here and on
+     no shelf yet came after they were read: they are read again first
+     (`askShelves`), and nothing is drawn unless they still have none of it.
+     `unread`: no shelf could be read. `over`: one has something. */
+  function homeWhy(el, askShelves) {
+    let word = null, drawn = '', curated = null, asking = false, again = false;
+    const draw = html => {
+      if (html === drawn) return;
+      drawn = html;
+      el.innerHTML = html;
+    };
+    const stop = () => {
+      if (!word) return;
+      word.abort();
+      ['sautium:notices-changed', 'sautium:reached'].forEach(name => window.removeEventListener(name, ask));
+      word = null;
+    };
+    // One at a time, and once more for the words that came meanwhile: a scan
+    // says several a second
+    async function ask() {
+      if (!el.isConnected) { stop(); return; }
+      again = asking;
+      if (asking) return;
+      asking = true;
+      try { await read(); } finally { asking = false; }
+      if (again && word) ask();
+    }
+    async function read() {
+      const done = () => !word || !el.isConnected;
+      let said;
+      try {
+        const r = await fetch('/api/home/empty');
+        if (!r.ok) throw httpError(r);
+        said = await r.json();
+      } catch (err) {
+        // What stands is no less true for it; the node's first sign asks again
+        if (!done() && !drawn) draw(homeWhyCard({ text: escapeHtml(unreachableCopy(err)) }));
+        return;
+      }
+      if (done()) return;
+      const landed = said.own === 'here' || (said.curated === 'here' && curated !== 'here');
+      if (landed) await askShelves();
+      if (done()) return;                 // one of them has something now
+      curated = said.curated;
+      if (said.own !== 'here') draw(homeWhyHtml(said));
+    }
+    return {
+      say() {
+        if (word) return;
+        word = libraryWake.on(ask);
+        ['sautium:notices-changed', 'sautium:reached'].forEach(name => window.addEventListener(name, ask));
+        ask();
+      },
+      unread(err) { stop(); draw(homeWhyCard({ text: escapeHtml(unreachableCopy(err)) })); },
+      over() { stop(); draw(''); },
+    };
+  }
+  function homeWhyTap(e) {
+    const go = e.target.closest('[data-nav]');
+    if (go) navigate(go.dataset.nav);
+    const load = e.target.closest('[data-load-curated]');
+    if (load) onceInFlight(load, loadSeedAgain);
   }
 
   /* ---------- Discovery screen (Step 1.5b) ----------
@@ -4913,11 +5089,13 @@
     updateSearchScopeUi(screen);
   }
 
-  // Minimum query length before fanning out the target-block search.
-  // Single-character queries are pure noise: trigram similarity is
-  // ~0 against any real word and BGE-M3 has no semantic context to
-  // work with. Below the floor we keep the shuffle mosaic visible.
-  const DISCOVERY_MIN_QUERY_LEN = 2;
+  // What is enough to search by: two characters, or one that is a name by
+  // itself — Han, kana, a Hangul syllable (空, 宇, 비). The engine reads it in
+  // Latin letters, as it reads every name, so it costs what the two or three
+  // letters of its reading do (2026-12-23, a million made-up names). One
+  // letter of another script is noise: below this the shuffle mosaic stays.
+  const enoughToSearch = q => q.length >= 2
+    || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]/u.test(q);
 
   // Typing pause before the composite search fires. Per-keystroke searches got
   // expensive with the engine (4 target queries + vector scoring + the
@@ -5057,7 +5235,7 @@
     input.addEventListener('input', () => {
       clearTimeout(debounce);
       const q = input.value.trim();
-      if (q.length < 2) { list.hidden = true; list.innerHTML = ''; return; }
+      if (!enoughToSearch(q)) { list.hidden = true; list.innerHTML = ''; return; }
       debounce = setTimeout(() => {
         fetchItems(q)
           .then(items => {
@@ -5308,7 +5486,7 @@
   // Single entry point for "do a search now" — invoked by the
   // input-debounce timer (typing) and by Apply (filter commit).
   // Decides between three states based on what the user has set:
-  //   query >= MIN_QUERY_LEN          → composite search (text + chips)
+  //   a query enough to search by     → composite search (text + chips)
   //   no query, but filters active    → filter-only browse (same path, no q)
   //   neither                         → fall back to the shuffle mosaic
   function triggerDiscoverySearch(screen, explicit = false) {
@@ -5321,7 +5499,10 @@
     const netBtn = screen.querySelector('#dMbNetBtn');
     if (netBtn) netBtn.hidden = true;
 
-    if (q.length >= DISCOVERY_MIN_QUERY_LEN) {
+    // Another node's catalogue answers for two characters and more
+    const chip = screen.querySelector('#discoveryMbChip');
+    const network = filters.scope === 'mb' && chip && chip.dataset.mbState === 'remote';
+    if (network ? q.length >= 2 : enoughToSearch(q)) {
       runUnifiedSearch(screen, q, id, getActive, explicit);
     } else if (hasActiveFilters(filters)) {
       runUnifiedSearch(screen, '', id, getActive, explicit);
@@ -5998,8 +6179,7 @@
     if (!notice) return '';
     const link = 'Read more on Last.fm';
     let html = escapeHtml(notice);
-    if (url) html = html.replace(link,
-      () => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${link}</a>`);
+    html = html.replace(link, () => outAnchor(url, link));
     return `<p class="bio-notice">${html}</p>`;
   }
 
@@ -6015,7 +6195,7 @@
   function sourceCreditHtml({ lastfm, listenbrainz, photo } = {}) {
     const parts = [];
     if (photo && photo.credit) parts.push(photoCreditHtml(photo.credit));
-    if (lastfm) parts.push(`<a href="${escapeHtml(lastfm)}" target="_blank" rel="noopener">powered by AudioScrobbler and Last.fm</a>`);
+    if (lastfm) parts.push(outAnchor(lastfm, 'powered by AudioScrobbler and Last.fm'));
     if (listenbrainz) parts.push(`<a href="https://listenbrainz.org/" target="_blank" rel="noopener">listening statistics from ListenBrainz</a>`);
     if (!parts.length) return '';
     // One divider, one line per source: joined with a separator the pair
@@ -6031,10 +6211,8 @@
      change to be. */
   function photoCreditHtml(c, { titled = false } = {}) {
     const by = c.by || 'unknown author';
-    const licence = c.licence_url
-      ? `<a href="${escapeHtml(c.licence_url)}" target="_blank" rel="noopener">${escapeHtml(c.licence)}</a>`
-      : escapeHtml(c.licence);
-    const page = words => `<a href="${escapeHtml(c.page)}" target="_blank" rel="noopener">${escapeHtml(words)}</a>`;
+    const licence = outAnchor(c.licence_url, escapeHtml(c.licence));
+    const page = words => outAnchor(c.page, escapeHtml(words));
     return `<span class="photo-credit">${titled ? `${page(c.title)}: ${escapeHtml(by)}` : `photo: ${page(by)}`}, ${licence}${
       c.cropped ? ', cropped' : ''}</span>`;
   }
@@ -6505,10 +6683,7 @@
       followPlaces(screen, ['similar_artists', 'missing_albums', 'popular_tracks'], url, text, again);
       screen.dataset.creditsOf = artistId;
     } catch (err) {
-      screen.innerHTML = `<div class="placeholder-screen">
-        <p class="placeholder-body">${unreachableCopy(err, 'Artist not found.')}</p>
-        <button class="back-link" onclick="goBack()">← Back</button>
-      </div>`;
+      drawUnread(screen, err, 'Artist not found.', () => renderArtist(root, artistId, selectedMbid));
       return;
     }
 
@@ -7181,10 +7356,7 @@
         screen.dataset.creditsOf = albumId;
       } catch (err) {
         if (mySeq !== loadSeq) return;
-        screen.innerHTML = `<div class="placeholder-screen">
-          <p class="placeholder-body">${unreachableCopy(err, 'Album not found.')}</p>
-          <button class="back-link" onclick="goBack()">← Back</button>
-        </div>`;
+        drawUnread(screen, err, 'Album not found.', loadAndRender);
         return;
       }
 
@@ -7518,10 +7690,7 @@
       if (!resp.ok) throw httpError(resp);
       d = await resp.json();
     } catch (err) {
-      screen.innerHTML = `<div class="placeholder-screen">
-        <p class="placeholder-body">${unreachableCopy(err, 'Release group not found.')}</p>
-        <button class="back-link" onclick="goBack()">← Back</button>
-      </div>`;
+      drawUnread(screen, err, 'Release group not found.', () => renderReleaseGroup(root, groupId));
       return;
     }
 
@@ -7694,10 +7863,7 @@
       if (!resp.ok) throw httpError(resp);
       d = await resp.json();
     } catch (err) {
-      screen.innerHTML = `<div class="placeholder-screen">
-        <p class="placeholder-body">${unreachableCopy(err, 'Session not found.')}</p>
-        <button class="back-link" onclick="goBack()">← Back</button>
-      </div>`;
+      drawUnread(screen, err, 'Session not found.', () => renderSession(root, sessionId));
       return;
     }
 
@@ -7821,10 +7987,8 @@
           <span class="am-dur" style="margin-left: 0;">${count} track${count === 1 ? '' : 's'}</span>
           ${d.total_duration ? `<span class="am-dot"></span><span class="am-dur" style="margin-left: 0;">${fmtDurationLong(d.total_duration)}</span>` : ''}
           ${kind ? `<span class="am-kind">${kind}</span>` : ''}
-          ${d.source === 'lastfm' && d.lastfm_url ? `<a class="am-kind" href="${escapeHtml(d.lastfm_url)}"
-               target="_blank" rel="noopener">last.fm</a>` : ''}
-          ${d.source === 'listenbrainz' && d.listenbrainz_url ? `<a class="am-kind" href="${escapeHtml(d.listenbrainz_url)}"
-               target="_blank" rel="noopener">listenbrainz</a>` : ''}
+          ${d.source === 'lastfm' && d.lastfm_url ? outAnchor(d.lastfm_url, 'last.fm', 'am-kind') : ''}
+          ${d.source === 'listenbrainz' && d.listenbrainz_url ? outAnchor(d.listenbrainz_url, 'listenbrainz', 'am-kind') : ''}
         </div>
       </div>
       ${sessionActions(d, count, singleAlbumId)}
@@ -8083,10 +8247,7 @@
         taken = r.ok;
         if (taken) flip.said = want;
         else {
-          const data = await r.json().catch(() => ({}));
-          notices.toast({ kind: 'error', key, title: 'Not changed',
-                          text: escapeHtml(cameTooLate(r) ? CAME_TOO_LATE
-                            : typeof data.detail === 'string' ? data.detail : `HTTP ${r.status}`) });
+          notices.toast({ kind: 'error', key, title: 'Not changed', text: escapeHtml(await refusalWords(r)) });
         }
       } finally {
         flip.writes -= 1;
@@ -8123,6 +8284,35 @@
     const buttons = [...wrap.childNodes];
     wrap.innerHTML = html;
     return () => wrap.replaceChildren(...buttons);
+  }
+
+  /* What a person typed that no node has taken yet, by the field it stands
+     in: a screen left and opened again shows it. In this page's memory alone.
+     The field that holds it says so at every key, and lets go once the node
+     has the words. */
+  const typedHere = {
+    _held: new Map(),
+    get(key) { return this._held.get(key); },
+    hold(key, text) { this._held.set(key, text); },
+    taken(key, text) { if (this._held.get(key) === text) this._held.delete(key); },
+  };
+
+  /* A field's limit, known while it is typed: `line` counts from nine tenths
+     of it on, and past it says what is wrong (`over`), in red. Never a
+     `maxlength`, which cuts a pasted text without a word. Characters are
+     counted as the node counts them, code points of the trimmed text.
+     Returns { over }: whether the text is past the limit now. */
+  function fieldLimit(field, line, max, over) {
+    const length = () => Array.from(field.value.trim()).length;
+    const paint = () => {
+      const n = length();
+      line.hidden = n < max * 0.9;
+      line.classList.toggle('is-over', n > max);
+      line.textContent = `${fmtNum(n)} of ${fmtNum(max)} characters${n > max ? ` — ${over}` : ''}`;
+    };
+    field.addEventListener('input', paint);
+    paint();
+    return { paint, over: () => length() > max };
   }
 
   /* Per-key freshness for refreshers: a response paints only if no newer
@@ -9470,10 +9660,7 @@
       d = JSON.parse(text);
       followPlaces(screen, ['genre_artists'], url, text, t => renderGenre(root, genreId, t));
     } catch (err) {
-      screen.innerHTML = `<div class="placeholder-screen">
-        <p class="placeholder-body">${unreachableCopy(err, 'Genre not found.')}</p>
-        <button class="back-link" onclick="goBack()">← Back</button>
-      </div>`;
+      drawUnread(screen, err, 'Genre not found.', () => renderGenre(root, genreId));
       return;
     }
 
@@ -10715,7 +10902,7 @@
       }
       lastTs = ts || lastTs;
       const side = m.direction === 'in' ? 'them' : 'me';
-      out.push(`<div class="msg-row ${side}">
+      out.push(`<div class="msg-row ${side}" data-msg="${m.id}">
         <div class="bubble ${side}">${escapeHtml(m.content || '')}</div>
       </div>`);
       const line = m === newestDelivered ? 'Delivered'
@@ -10724,6 +10911,26 @@
       if (line) out.push(`<div class="msg-state">${line}</div>`);
     }
     return out.join('');
+  }
+
+  // The thread opens on this many of its newest messages
+  const THREAD_PAGE = 50;
+  // SendMessageRequest's bound (backend/routers/p2p.py)
+  const MESSAGE_MAX = 10000;
+
+  // What the thread shows after an answer: `got`, the newest messages, oldest
+  // first, one more than a page. A message that slid out of that page while
+  // the thread is open stays (somebody may be reading it), unless more came
+  // at once than an answer holds: then the page alone, never a thread with a
+  // hole in it. `older`: the node keeps some that are not shown.
+  function threadShown(shown, got) {
+    if (got.length <= THREAD_PAGE) return { messages: got, older: false };
+    const at = shown.messages.length ? got.findIndex(m => m.id === shown.messages[0].id) : 1;
+    if (at >= 0) return { messages: got.slice(at), older: shown.older || at > 0 };
+    const ids = new Set(got.map(m => m.id));
+    const slid = shown.messages.filter(m => !ids.has(m.id));
+    if (slid.length === shown.messages.length) return { messages: got.slice(1), older: true };
+    return { messages: slid.concat(got), older: shown.older };
   }
 
   async function renderChatThread(root, friendKey) {
@@ -10763,16 +10970,26 @@
       </div>
       <div class="chat-body-wrap">
         <div class="hint" id="chatIdentity" hidden></div>
-        <div class="thread" id="chatThread">
-          <div class="e2ee-banner">
-            ${SVG_LOCK}
-            <span>messages are end-to-end encrypted via
-              <span class="e2ee-tag">NaCl</span></span>
+        <div class="thread-wrap">
+          <div class="thread" id="chatThread">
+            <div class="e2ee-banner">
+              ${SVG_LOCK}
+              <span>messages are end-to-end encrypted via
+                <span class="e2ee-tag">NaCl</span></span>
+            </div>
+            <div class="thread-older" id="chatOlder" hidden>Older messages are kept on this node and not shown here.</div>
+            <div class="thread-messages" id="chatMessages"></div>
+            <div class="thread-end" id="chatEnd" aria-hidden="true"></div>
           </div>
+          <button class="thread-below" type="button" id="chatBelow" hidden></button>
         </div>
+        <div class="field-limit" id="chatLimit" hidden></div>
         <form class="chat-input-row" id="chatForm">
-          <input class="chat-input" type="text" autocomplete="off"
-                 placeholder="Message…" name="msg">
+          <div class="chat-field" id="chatField">
+            <textarea class="chat-input" name="msg" rows="1" autocomplete="off"
+                      enterkeyhint="send" placeholder="Message…"
+                      aria-describedby="chatLimit"></textarea>
+          </div>
           <button class="send-btn" type="submit" aria-label="send">
             ${SVG_SEND}
           </button>
@@ -10786,7 +11003,11 @@
     const statusEl = screen.querySelector('#chatStatus');
     const avatarEl = screen.querySelector('#chatAvatar');
     const formEl = screen.querySelector('#chatForm');
-    const inputEl = formEl.querySelector('input[name="msg"]');
+    const inputEl = formEl.querySelector('.chat-input');
+    const fieldEl = screen.querySelector('#chatField');
+    const sendEl = formEl.querySelector('.send-btn');
+    const messagesEl = screen.querySelector('#chatMessages');
+    const belowEl = screen.querySelector('#chatBelow');
 
     screen.querySelector('[data-action="back"]').addEventListener('click', () => {
       navigate('friends');
@@ -10824,25 +11045,96 @@
       const g = friend.grant_rights || [];
       const canMsg = !friend.has_grant || g.includes('can_message');
       inputEl.disabled = !canMsg;
-      formEl.querySelector('.send-btn').disabled = !canMsg;
       inputEl.placeholder = canMsg
         ? 'Message…'
         : 'Messaging is not enabled for this contact';
+      paintField();
     }
 
+    // The field as it stands: its height (the mirror under it, style.css
+    // .chat-field), its limit, and what was typed, kept if the person leaves
+    const typedKey = `chat:${fid}`;
+    const limit = fieldLimit(inputEl, screen.querySelector('#chatLimit'), MESSAGE_MAX,
+                             'too long for one message');
+    function paintField() {
+      fieldEl.dataset.text = inputEl.value || inputEl.placeholder;
+      typedHere.hold(typedKey, inputEl.value);
+      limit.paint();
+      sendEl.disabled = inputEl.disabled || limit.over();
+    }
+    inputEl.dataset.typed = typedKey;
+    inputEl.value = typedHere.get(typedKey) || '';
+    inputEl.addEventListener('input', paintField);
+
+    // Where the reader is. `follow`: the end of the thread is in sight, so it
+    // stays in sight whatever changes: a message comes, the field grows, the
+    // strip or the mini-player takes some of the room. Anywhere else what he
+    // reads keeps its place, and a message that came below is said by the
+    // button over the field. The end is watched by the browser
+    // (IntersectionObserver, after the layout it judges), never computed at
+    // a scroll that may be the layout's own.
+    let follow = true, below = 0;
+    function paintBelow() {
+      belowEl.hidden = !below;
+      belowEl.textContent = below > 1 ? `${fmtNum(below)} new messages ↓` : 'New message ↓';
+    }
+    function toEnd() {
+      follow = true;
+      threadEl.scrollTop = threadEl.scrollHeight;
+    }
+    const endWatch = new IntersectionObserver(entries => {
+      follow = entries[entries.length - 1].isIntersecting;
+      if (follow && below) { below = 0; paintBelow(); }
+    }, { root: threadEl });
+    endWatch.observe(screen.querySelector('#chatEnd'));
+    const roomWatch = new ResizeObserver(() => { if (follow) toEnd(); });
+    roomWatch.observe(threadEl);
+    roomWatch.observe(messagesEl);
+    belowEl.addEventListener('click', toEnd);
+
+    let shown = null;       // { messages, older }, null until the first answer
+    let drawn = null;       // the markup in the thread
+    let asked = 0;          // this screen's own count: another chat's answer is no older one of this
     async function loadMessages() {
+      const mine = ++asked, fresh = () => mine === asked;
+      let html, reading;
       try {
-        const r = await fetch(`/api/p2p/friends/${fid}/messages`);
-        const msgs = await r.json();
-        // Preserve the e2ee banner — replace only the message body.
-        const banner = threadEl.querySelector('.e2ee-banner');
-        threadEl.innerHTML = '';
-        if (banner) threadEl.appendChild(banner);
-        threadEl.insertAdjacentHTML('beforeend', renderThreadHTML(msgs, friend));
-        threadEl.scrollTop = threadEl.scrollHeight;
+        const r = await fetch(`/api/p2p/friends/${fid}/messages?limit=${THREAD_PAGE + 1}`);
+        if (!r.ok) throw httpError(r);
+        const got = await r.json();
+        if (!fresh()) return;
+        const before = new Set(((shown || {}).messages || got).map(m => m.id));
+        shown = threadShown(shown || { messages: [], older: false }, got);
+        reading = follow ? null : firstInSight();
+        // One that was long on its way stands where it was written, above
+        // the reader perhaps: only what lies under him is below
+        if (reading) {
+          const at = shown.messages.findIndex(m => String(m.id) === reading.id);
+          below += shown.messages.slice(at + 1).filter(m => m.direction === 'in' && !before.has(m.id)).length;
+        }
+        html = renderThreadHTML(shown.messages, friend);
       } catch (err) {
         console.warn('Could not load messages', err);
+        if (shown || !fresh()) return;             // what is shown stands
+        html = `<div class="thread-empty">${escapeHtml(unreachableCopy(err))}</div>`;
       }
+      // Any friend's event asks again: a thread it did not change is left
+      // alone, a selection in it included
+      if (html === drawn) return;
+      messagesEl.innerHTML = drawn = html;
+      screen.querySelector('#chatOlder').hidden = !(shown && shown.older);
+      paintBelow();
+      const again = reading && messagesEl.querySelector(`[data-msg="${reading.id}"]`);
+      if (!again) { toEnd(); return; }
+      const moved = again.getBoundingClientRect().top - reading.top;
+      if (moved) threadEl.scrollTop += moved;
+    }
+    // The message at the top of what the reader sees, and where it stands
+    function firstInSight() {
+      const top = threadEl.getBoundingClientRect().top;
+      const row = [...messagesEl.querySelectorAll('[data-msg]')]
+        .find(el => el.getBoundingClientRect().bottom > top);
+      return row && { id: row.dataset.msg, top: row.getBoundingClientRect().top };
     }
 
     async function markRead() {
@@ -10851,24 +11143,47 @@
       } catch (_) { /* best effort */ }
     }
 
-    formEl.addEventListener('submit', async e => {
-      e.preventDefault();
-      const text = (inputEl.value || '').trim();
-      if (!text) return;
-      inputEl.value = '';
-      try {
-        await fetch(`/api/p2p/friends/${fid}/send`, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({content: text}),
-        });
-        nodeIdentity.wroteWhileWaiting(friend.source === 'master');
-        // SSE will refresh; refetch immediately for snappy feel.
-        loadMessages();
-      } catch (err) {
-        if (!inputEl.value) inputEl.value = text;     // to send again: nothing typed since
-        throw err;
+    // The text leaves the field once the node has it. A refusal says why and
+    // leaves it there; a node that does not answer is said in its own place,
+    // and leaves it too. What was typed on meanwhile stays after it.
+    const send = () => onceInFlight(formEl, async () => {
+      const typed = inputEl.value;
+      const text = typed.trim();
+      if (!text || sendEl.disabled) return;
+      const r = await fetch(`/api/p2p/friends/${fid}/send`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({content: text}),
+      });
+      if (!r.ok) {
+        notices.toast({ kind: 'error', key: 'chat.send', title: 'Not sent',
+                        text: escapeHtml(await refusalWords(r)) });
+        return;
       }
+      const held = typedHere.get(typedKey);
+      typedHere.hold(typedKey, held.startsWith(typed) ? held.slice(typed.length) : held);
+      // This screen's field, or that of the same chat left and opened again
+      const field = document.querySelector(`[data-typed="${typedKey}"]`);
+      if (field) {
+        field.value = typedHere.get(typedKey);
+        field.dispatchEvent(new Event('input'));
+      }
+      nodeIdentity.wroteWhileWaiting(friend.source === 'master');
+      if (!document.contains(threadEl)) return;
+      // SSE will refresh; refetch immediately for snappy feel.
+      follow = true;
+      await loadMessages();
+      toEnd();
+    });
+    formEl.addEventListener('submit', e => { e.preventDefault(); send(); });
+    // Enter sends, as it did in a one-line field, and on a phone's keyboard
+    // too (enterkeyhint names it so); Shift+Enter is a new line. The Enter
+    // that ends an input method's word is the word's (229: Safari's, which
+    // comes after the composition).
+    inputEl.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      send();
     });
 
     await loadFriend();
@@ -10879,7 +11194,10 @@
     // 'sautium:chat-changed' — same channel as the Friends list, same one
     // stream per tab.
     const detach = () => {
+      endWatch.disconnect();
+      roomWatch.disconnect();
       window.removeEventListener('sautium:chat-changed', onChat);
+      window.removeEventListener('sautium:reached', onChat);
       window.removeEventListener('sautium:identity', paintIdentity);
       window.removeEventListener('sautium:route', onRoute);
     };
@@ -10903,6 +11221,7 @@
     }
     paintIdentity();
     window.addEventListener('sautium:chat-changed', onChat);
+    window.addEventListener('sautium:reached', onChat);    // a thread that could not be read
     window.addEventListener('sautium:identity', paintIdentity);
     window.addEventListener('sautium:route', onRoute);
   }
@@ -11801,7 +12120,7 @@
   function hqpPhrase(parts) {
     return (parts || []).map(p => ('n' in p
       ? `<data class="num" value="${escapeHtml(p.n)}">${escapeHtml(p.n.replace(/^-/, '−'))}</data>`
-      : 'a' in p ? `<a class="hqp-phrase-link" href="${escapeHtml(outLink(p.href))}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.a)}</a>`
+      : 'a' in p ? outAnchor(p.href, escapeHtml(p.a), 'hqp-phrase-link')
         : escapeHtml(p.t))).join('');
   }
 
@@ -11869,7 +12188,7 @@
               ${s.head ? `<h3 class="hqp-card-head">${escapeHtml(s.head)}</h3>` : ''}
               ${hqpCardItems(s.items, pairDoor)}
             </section>`).join('')}
-          ${card.link ? `<a class="hqp-card-link" href="${escapeHtml(outLink(card.link.href))}" rel="noreferrer">${
+          ${card.link && outLink(card.link.href) ? `<a class="hqp-card-link" href="${escapeHtml(outLink(card.link.href))}" rel="noreferrer">${
             escapeHtml(card.link.text)}</a>` : ''}
         </div>
       </div>`;
@@ -15977,18 +16296,18 @@
     fileInput.addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
-      try {
-        const ab = await file.arrayBuffer();
-        const r = await fetch('/api/profile/avatar', {
-          method: 'POST',
-          headers: { 'Content-Type': file.type || 'application/octet-stream' },
-          body: ab,
-        });
-        if (r.ok) render();
-        else console.error('avatar upload failed', r.status, await r.text());
-      } finally {
-        fileInput.value = '';        // the same file picked again is a pick
+      fileInput.value = '';          // the same file again is a change again
+      const r = await fetch('/api/profile/avatar', {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      if (!r.ok) {
+        notices.toast({ kind: 'error', key: 'profile.avatar', title: 'Photo not changed',
+                        text: escapeHtml(await refusalWords(r)) });
+        return;
       }
+      render();
     });
   }
 
@@ -17950,10 +18269,10 @@
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ origin: location.origin }),
         });
-        if (!r.ok) { say('Could not start: ' + await r.text(), 'var(--color-negative)'); return; }
+        if (!r.ok) { say('Could not start: ' + await refusalWords(r), 'var(--color-negative)'); return; }
         const data = await r.json();
-        window.open(data.auth_url, '_blank', 'noopener');
-        reopen.href = data.auth_url;
+        reopen.href = outLink(data.auth_url);
+        window.open(reopen.href, '_blank', 'noopener');
         startRow.style.display = 'none';
         waitRow.style.display = '';
         say('Allow access in the Last.fm tab — this sheet finishes by itself when the browser comes back.', 'var(--color-text-muted)');
@@ -18070,8 +18389,10 @@
             ${COUNTRY_OPTIONS.map(c => `<option value="${c.code}" ${profile.country === c.code ? 'selected' : ''}>${escapeProfileHtml(c.name)} (${c.code})</option>`).join('')}
           </select>
           <input class="add-gear-input" id="editCity" placeholder="City" maxlength="128" value="${escapeProfileHtml(profile.city || '')}">
-          <textarea class="add-gear-input" id="editBio" placeholder="A short bio" rows="3" maxlength="2000" style="height:auto;padding:calc(10*var(--px))calc(14*var(--px));resize:vertical;">${escapeProfileHtml(profile.bio || '')}</textarea>
+          <textarea class="add-gear-input" id="editBio" placeholder="A short bio" rows="3" aria-describedby="editBioLimit" style="height:auto;padding:calc(10*var(--px))calc(14*var(--px));resize:vertical;">${escapeProfileHtml(profile.bio || '')}</textarea>
+          <div class="field-limit" id="editBioLimit" hidden></div>
           <button class="profile-btn primary" data-save>Save</button>
+          <div id="editMsg" style="font-size:calc(12*var(--px));color:var(--color-negative);" role="alert" hidden></div>
         </div>
       </div>
     `;
@@ -18080,21 +18401,33 @@
     addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
-    overlay.querySelector('[data-save]').addEventListener('click', async () => {
-      const payload = {
-        display_name: overlay.querySelector('#editName').value,
-        city: overlay.querySelector('#editCity').value,
-        country: overlay.querySelector('#editCountry').value || null,
-        bio: overlay.querySelector('#editBio').value,
-      };
-      await fetch('/api/profile', {
+    const save = overlay.querySelector('[data-save]');
+    const msg = overlay.querySelector('#editMsg');
+    const bio = overlay.querySelector('#editBio');
+    const limit = fieldLimit(bio, overlay.querySelector('#editBioLimit'), BIO_MAX, 'too long to save');
+    bio.addEventListener('input', () => { save.disabled = limit.over(); });
+    // The sheet closes on the node's yes alone: a refusal is said in it, with
+    // what was typed still there
+    save.addEventListener('click', () => onceInFlight(save, async () => {
+      msg.hidden = true;
+      const r = await fetch('/api/profile', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          display_name: overlay.querySelector('#editName').value,
+          city: overlay.querySelector('#editCity').value,
+          country: overlay.querySelector('#editCountry').value || null,
+          bio: bio.value.trim(),
+        }),
       });
+      if (!r.ok) {
+        msg.textContent = `Not saved. ${await refusalWords(r)}`;
+        msg.hidden = false;
+        return;
+      }
       close();
       render();
-    });
+    }));
   }
 
   /* Add-gear sheet.
@@ -18256,7 +18589,7 @@
         });
         if (!r.ok) {
           msg.style.color = 'var(--color-negative)';
-          msg.textContent = await r.text();
+          msg.textContent = `Not added. ${await refusalWords(r)}`;
           return;
         }
         this.close();
@@ -18310,6 +18643,10 @@
     });
     paintGearDetail(root, modelId, g);
   }
+
+  // The bounds of GearUpdate.notes and ProfileUpdate.bio (backend/routers/profile.py)
+  const GEAR_NOTES_MAX = 4000;
+  const BIO_MAX = 2000;
 
   function paintGearDetail(root, modelId, g) {
       const isCached = g.research_state === 'cached';
@@ -18459,7 +18796,7 @@
         const rows = g.measured_caveats.map(cv => `
           <div class="measured-row is-${cv.severity}">
             <p class="measured-text">${escapeProfileHtml(cv.text)}</p>
-            ${cv.source_url ? `<a class="measured-src" href="${escapeProfileHtml(cv.source_url)}" target="_blank" rel="noopener">source ↗</a>` : ''}
+            ${outLink(cv.source_url) ? outAnchor(cv.source_url, 'source ↗', 'measured-src') : ''}
           </div>`).join('');
         measuredHTML = `
           <div class="specs-grid" style="margin-top:calc(12*var(--px));">
@@ -18496,6 +18833,11 @@
           </div>`;
       }
 
+      // The notes as they stand here: what was typed and the node has not
+      // taken (a refusal, a node away, past the limit), else what it keeps
+      const notesKey = `gear.notes:${g.id}`;
+      const notesHere = typedHere.get(notesKey) ?? (g.notes || '');
+
       const body = gearFrame(root, modelId);
       body.parentElement.querySelector('.profile-header h1').textContent = categoryLabel(g.category);
       paintBody(body, `
@@ -18514,7 +18856,8 @@
           ${sentimentHTML}
           <div class="notes-card">
             <div class="notes-title">My notes</div>
-            <textarea class="notes-area${g.notes ? '' : ' placeholder'}" id="gearNotes" placeholder="Notes only you can see — pairings, dealer, serial, settings…">${escapeProfileHtml(g.notes || '')}</textarea>
+            <textarea class="notes-area${notesHere ? '' : ' placeholder'}" id="gearNotes" aria-describedby="gearNotesLimit" placeholder="Notes only you can see — pairings, dealer, serial, settings…">${escapeProfileHtml(notesHere)}</textarea>
+            <div class="field-limit" id="gearNotesLimit" hidden></div>
           </div>
           <div class="gear-detail-actions">
             <button class="profile-btn secondary" data-remove>Remove from chain</button>
@@ -18525,32 +18868,49 @@
       if (renameBtn) renameBtn.addEventListener('click',
         () => openGearRenameForm(g, () => renderGearDetail(root, modelId)));
       root.querySelectorAll('[data-status]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          await fetch('/api/profile/gear/' + g.id, {
+        btn.addEventListener('click', () => serialized('gear.status', async () => {
+          const r = await fetch('/api/profile/gear/' + g.id, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ status: btn.dataset.status }),
           });
+          if (!r.ok) {
+            notices.toast({ kind: 'error', key: 'gear.status', title: 'Not changed',
+                            text: escapeHtml(await refusalWords(r)) });
+            return;
+          }
           g.status = btn.dataset.status;
           paintGearDetail(root, modelId, g);
-        });
+        }));
       });
+      // The notes save themselves a moment after the last key. What the node
+      // did not take stays in the field, is said, and is there again when the
+      // screen is opened anew, where it is sent once more.
       const notes = root.querySelector('#gearNotes');
-      if (notes) {
-        let notesTimer = null;
-        notes.addEventListener('input', () => {
-          clearTimeout(notesTimer);
-          notesTimer = setTimeout(() => {
-            const value = notes.value;
-            serialized('gear.notes', async () => {
-              await fetch('/api/profile/gear/' + g.id, {
-                method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ notes: value }),
-              });
-              g.notes = value;
-            });
-          }, 600);
+      const limit = fieldLimit(notes, root.querySelector('#gearNotesLimit'), GEAR_NOTES_MAX, 'not saved until it is shorter');
+      const saveNotes = () => {
+        const typed = notes.value;
+        if (limit.over()) return;
+        serialized('gear.notes', async () => {
+          const r = await fetch('/api/profile/gear/' + g.id, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ notes: typed.trim() }),
+          });
+          if (!r.ok) {
+            notices.toast({ kind: 'error', key: 'gear.notes', title: 'Notes not saved',
+                            text: escapeHtml(await refusalWords(r)) });
+            return;
+          }
+          g.notes = typed;
+          typedHere.taken(notesKey, typed);
         });
-      }
+      };
+      let notesTimer = null;
+      notes.addEventListener('input', () => {
+        typedHere.hold(notesKey, notes.value);
+        clearTimeout(notesTimer);
+        notesTimer = setTimeout(saveNotes, 600);
+      });
+      if (notesHere !== (g.notes || '')) saveNotes();
       const removeBtn = root.querySelector('[data-remove]');
       if (removeBtn) removeBtn.addEventListener('click', () => onceInFlight(removeBtn, async () => {
         const ok = await confirmDestructive({
@@ -18560,12 +18920,22 @@
         });
         if (!ok) return;
         const r = await fetch('/api/profile/gear/' + g.id, { method: 'DELETE' });
-        if (!r.ok) { console.error('delete gear failed', r.status, await r.text()); return; }
+        if (!r.ok) {
+          notices.toast({ kind: 'error', key: 'gear.remove', title: 'Not removed',
+                          text: escapeHtml(await refusalWords(r)) });
+          return;
+        }
         goBack('more/gear');
       }));
       const retryBtn = root.querySelector('[data-retry-research]');
       if (retryBtn) retryBtn.addEventListener('click', async () => {
-        await drawnAhead(drawLabel(retryBtn, 'Queued…'), () => fetch('/api/gear-models/' + modelId + '/retry-research', { method: 'POST' }));
+        const r = await drawnAhead(drawLabel(retryBtn, 'Queued…'), () => fetch('/api/gear-models/' + modelId + '/retry-research',
+                                                                                { method: 'POST' }), [409]);
+        // 409: queued or under way already, which the page says itself
+        if (!r.ok && r.status !== 409) {
+          notices.toast({ kind: 'error', key: 'gear.research', title: 'Research not started',
+                          text: escapeHtml(await refusalWords(r)) });
+        }
         renderGearDetail(root, modelId);
       });
       const signinBtn = root.querySelector('[data-open-ai]');
@@ -18655,9 +19025,8 @@
             body: JSON.stringify({ brand: b, model: m }),
           });
           if (!r.ok) {
-            const txt = await r.text();
             msg.style.color = 'var(--color-negative)';
-            msg.textContent = txt || 'Could not save.';
+            msg.textContent = `Not saved. ${await refusalWords(r)}`;
             return;
           }
           close();
@@ -19640,8 +20009,7 @@
   const _cliSigninProse = 'color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.6;';
 
   function _signinLink(url, label) {
-    if (!url) return `<span>${label}</span>`;
-    return `<a class="btn-link" href="${escapeProfileHtml(url)}" target="_blank" rel="noopener">${label}</a>`;
+    return outLink(url) ? outAnchor(url, label, 'btn-link') : `<span>${label}</span>`;
   }
 
   function _renderClaudeSigninPanel(cc) {

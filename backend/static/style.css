@@ -112,6 +112,20 @@ body.sautium-base {
   min-height: 100dvh;
 }
 
+/* A title or a name on one line is cut at its end, whatever it is written
+   in: in a line laid out left to right the ellipsis took the right side,
+   where an Arabic or a Hebrew one begins. The text names its own direction
+   (its first letter's), and stands at the row's left as every other. */
+:where(.album-title, .album-artist, .mp-title, .mp-artist, .q-title, .q-artist,
+       .ai-title-center, .ai-chat-row-title, .ai-chat-row-preview,
+       .np-sim-track, .np-sim-artist, .detail-screen .album-tile-title,
+       .track-title-line, .track-artist-line, .track-sub, .sah-title, .sah-artist,
+       .mosaic-title, .mosaic-artist, .seed-track-name, .d-artist-name, .d-artist-sub,
+       .friend-name, .chat-header-name, .token-label, .hqp-diag-track, .variant-label) {
+  unicode-bidi: plaintext;
+  text-align: left;
+}
+
 /* =====================================================================
  * Screen shell
  * ===================================================================== */
@@ -2815,6 +2829,9 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   text-align: left;
   color: var(--color-text);
   cursor: pointer;
+  /* a word longer than the line breaks in it, as the title's does */
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .credit-line .credit-name.is-text { cursor: default; }
 .credit-line .credit-join { color: var(--color-text-muted); white-space: pre; }
@@ -3099,6 +3116,8 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   font: inherit;
   color: inherit;
   text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .session-artist-sep { color: var(--color-text-dim); }
 .session-artist-more {
@@ -3578,8 +3597,11 @@ a.am-kind { text-decoration: none; }
   display: inline-flex;
   align-items: center;
   gap: calc(8 * var(--px));
-  height: calc(32 * var(--px));
-  padding: 0 calc(14 * var(--px));
+  min-height: calc(32 * var(--px));
+  max-width: 100%;
+  padding: calc(4 * var(--px)) calc(14 * var(--px));
+  text-align: left;
+  overflow-wrap: anywhere;
   font-size: calc(13 * var(--px));
   font-weight: 500;
   color: var(--color-text);
@@ -4166,11 +4188,15 @@ a.am-kind { text-decoration: none; }
 .chat-screen {
   display: flex;
   flex-direction: column;
-  /* Fill the area #app reserves for content (everything above the
-     bottom nav + miniplayer + safe-area padding). Matches the
-     body.no-fab padding exactly — the chat route drops the FAB
-     clearance, so nothing is left over to scroll. */
-  min-height: calc(100dvh - var(--chrome-bottom));
+  /* The area #app reserves for content, no more and no less: what is
+     between the status strip and the bottom nav + mini-player + safe area
+     (body.no-fab: the chat route drops the FAB clearance). A height, not a
+     min-height: with one the screen grew with its messages, the document
+     scrolled in the thread's place, and a chat opened on its oldest message
+     with the field far below. A phone's keyboard takes room from the
+     visual viewport alone, which the browser moves to the field in use:
+     the field and the messages over it stay together. */
+  height: calc(100dvh - var(--strip-h) - var(--chrome-bottom));
   padding: 0;
   gap: 0;
 }
@@ -4228,6 +4254,13 @@ a.am-kind { text-decoration: none; }
   display: flex;
   flex-direction: column;
 }
+.thread-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .thread {
   flex: 1;
   min-height: 0;
@@ -4236,7 +4269,48 @@ a.am-kind { text-decoration: none; }
   gap: calc(8 * var(--px));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  /* A pull past the oldest message is no pull-to-refresh: a reload would
+     take the text in the field with it. */
+  overscroll-behavior: contain;
 }
+.thread-messages {
+  display: flex; flex-direction: column;
+  gap: calc(8 * var(--px));
+}
+/* What says that the thread's end is in sight (renderChatThread): laid over
+   the last message's foot, so an end a few pixels off is still the end */
+.thread-end {
+  height: calc(24 * var(--px));
+  flex-shrink: 0;
+  margin-top: calc(-32 * var(--px));      /* the thread's gap, and its own height */
+  pointer-events: none;
+}
+.thread-older {
+  font-size: calc(11 * var(--px));
+  line-height: var(--lh-normal);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+/* A message came under what the reader sees */
+.thread-below {
+  position: absolute;
+  bottom: calc(10 * var(--px));
+  left: 50%;
+  transform: translateX(-50%);
+  height: calc(32 * var(--px));
+  padding: 0 calc(14 * var(--px));
+  border: 1px solid var(--color-divider);
+  border-radius: calc(16 * var(--px));
+  background: var(--color-surface-hi);
+  box-shadow: var(--shadow-2);
+  color: var(--color-amber);
+  font-family: var(--font-sans);
+  font-size: calc(12.5 * var(--px));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.thread-below[hidden] { display: none; }
 .thread-empty {
   font-size: calc(13 * var(--px));
   color: var(--color-text-muted);
@@ -4301,22 +4375,48 @@ a.am-kind { text-decoration: none; }
 
 .chat-input-row {
   padding: calc(10 * var(--px)) calc(12 * var(--px));
-  display: flex; align-items: center; gap: calc(10 * var(--px));
+  display: flex; align-items: flex-end; gap: calc(10 * var(--px));
   border-top: 1px solid var(--color-divider);
   background: var(--color-foundation);
   flex-shrink: 0;
 }
-.chat-input {
+/* The field grows with its text, a line at a time, and past six scrolls.
+   A textarea has no height of its own content, so the text stands under it
+   once more, unseen (`data-text`, renderChatThread), in the same box: the
+   grid's one cell is as tall as it, at every width and scale. */
+.chat-field {
   flex: 1;
-  height: calc(44 * var(--px));
-  padding: 0 calc(16 * var(--px));
-  background: var(--color-surface);
+  min-width: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: calc(44 * var(--px));
+  max-height: calc(154 * var(--px));
+}
+.chat-field::after {
+  content: attr(data-text) ' ';
+  visibility: hidden;
+  overflow: hidden;
+}
+.chat-field::after, .chat-input {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  box-sizing: border-box;
+  padding: calc(10 * var(--px)) calc(16 * var(--px));
   border: 1px solid var(--color-divider);
-  border-radius: calc(22 * var(--px));
   font-family: var(--font-sans);
   font-size: calc(14 * var(--px));
+  line-height: calc(22 * var(--px));
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.chat-input {
+  background: var(--color-surface);
+  border-radius: calc(22 * var(--px));
   color: var(--color-text);
   outline: none;
+  resize: none;
 }
 .chat-input::placeholder { color: var(--color-text-dim); }
 .chat-input:focus { border-color: var(--color-amber); }
@@ -4329,6 +4429,21 @@ a.am-kind { text-decoration: none; }
   border: 0; padding: 0; cursor: pointer;
   display: grid; place-items: center;
   flex-shrink: 0;
+}
+.send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* A field's limit while it is typed (app-shell.js fieldLimit): the count
+   near it, what is wrong past it. */
+.field-limit {
+  font-size: calc(11 * var(--px));
+  line-height: var(--lh-normal);
+  color: var(--color-text-muted);
+  text-align: right;
+}
+.field-limit.is-over { color: var(--color-negative); }
+.chat-body-wrap > .field-limit {
+  flex-shrink: 0;
+  padding: calc(6 * var(--px)) calc(16 * var(--px));
 }
 
 /* ---- Genre detail ----
@@ -8212,6 +8327,17 @@ html { -webkit-tap-highlight-color: transparent; }
   color: var(--color-text-dim);
   margin-bottom: calc(8 * var(--px));
 }
+.empty-library .icon svg { margin: 0 auto; }
+.empty-library-msg:last-child { margin-bottom: 0; }
+/* Home with nothing to show: why, and the way to it (app-shell.js
+   homeWhy), in the screen's own padding */
+.home-why {
+  display: flex;
+  flex-direction: column;
+  gap: calc(14 * var(--px));
+}
+.home-why:empty { display: none; }
+.home-why > .empty-library { margin: 0; }
 .empty-library-msg {
   font-size: calc(13 * var(--px));
   color: var(--color-text-muted);
@@ -8234,6 +8360,12 @@ html { -webkit-tap-highlight-color: transparent; }
   font-size: calc(13 * var(--px));
   font-weight: 600;
   cursor: pointer;
+}
+/* the second action beside a filled one, as .profile-btn.secondary is */
+.empty-cta.secondary {
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-divider);
 }
 
 /* 2×2 stat grid — matches the launcher's Library / Enrichment blocks

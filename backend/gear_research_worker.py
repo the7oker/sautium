@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional
 import claude_code
 from config import settings
 from db_pool import Listener, db_execute, db_query, db_query_one
+from outside_text import web_address
 from uuid_utils import (gear_caveat_uuid, gear_pair_uuid,
                         gear_spec_attribute_uuid, gear_technology_uuid)
 
@@ -315,9 +316,9 @@ def _persist_specs(model_id: str, category: str, payload: Dict[str, Any]) -> int
         key, value = spec.get("key"), spec.get("value")
         if not key or value is None:
             continue
-        source_url = spec.get("source_url")
+        source_url = web_address(spec.get("source_url"))
         if not source_url:
-            logger.warning(f"gear research: spec {key!r} has no source_url — skipped (unverifiable)")
+            logger.warning(f"gear research: spec {key!r} names no web address as its source — skipped (unverifiable)")
             continue
         attr_id = _resolve_attribute(key, category, proposed)
         if not attr_id:
@@ -398,7 +399,7 @@ def _persist_caveats(model_id: str, payload: Dict[str, Any]) -> int:
     written = 0
     for cv in payload.get("measured_caveats") or []:
         text = (cv.get("text") or "").strip()
-        source_url = cv.get("source_url")
+        source_url = web_address(cv.get("source_url"))
         if not text or not source_url:
             continue  # measurement-tier claims are citation-mandatory
         role = cv.get("role")
@@ -600,7 +601,7 @@ def research_pair(pair_id: str) -> bool:
             "summary": (payload.get("summary") or "").strip() or None if discussed else None,
             "terms": [str(t)[:80] for t in (payload.get("terms") or [])][:6] if discussed else None,
             "n": payload.get("sample_size") if discussed else None,
-            "srcs": (payload.get("source_urls") or [])[:6] if discussed else None,
+            "srcs": [u for u in map(web_address, payload.get("source_urls") or []) if u][:6] if discussed else None,
         },
     )
     db_execute("SELECT pg_notify('sautium_gear_state', %(p)s)", {"p": f"pair:{pair_id}:cached"})

@@ -39,9 +39,10 @@
 //     its requests throw ClocksApart, a NodeSilent with words of its own,
 //     Sautium.auth.clocksApart() gives those words while it lasts, and
 //     `sautium:clocks` is raised on window as it begins and as it ends,
-//   • raises `sautium:reached` on window at the first answer the node gives
-//     after a request that did not get through to it, and at the first request
-//     it takes after refusing them over the clocks,
+//   • raises `sautium:reached` on window at the first sign of the node (an
+//     answer, a byte of a stream) after a request that did not get through to
+//     it, and at the first request it takes after refusing them over the
+//     clocks: what a screen could not read, it asks again then,
 //   • raises `sautium:wake` on window when the page comes back from the
 //     background — the one signal everything that must re-read listens to,
 //   • exports Sautium.auth for the login screen (login / pair) and for
@@ -257,27 +258,87 @@
     window.dispatchEvent(new CustomEvent("sautium:clocks"));
   }
 
-  // The node's return is an event: the first request it answers after one that
-  // did not get through (`sautium:reached`, window) — whichever of the page's
-  // that is, a tab that plays posts one a second. Every stream sitting out a
-  // backoff reconnects at it. Once per outage: raised at every answer, two
-  // streams the node turns away would end each other's waits without a pause.
+  // The node's return is an event: its first sign after a request that did not
+  // get through (`sautium:reached`, window) — an answer to whichever of the
+  // page's requests, a tab that plays posts one a second, or a byte of a stream
+  // that stayed open all the while (parseSSE). Every stream sitting out a
+  // backoff reconnects at it, and a screen that said "reconnecting…" asks
+  // again. Once per outage: raised at every answer, two streams the node turns
+  // away would end each other's waits without a pause.
   let unreached = false;
+  let lastSign = 0;
+  function heard() {
+    lastSign = Date.now();
+    if (!unreached) return;
+    unreached = false;
+    window.dispatchEvent(new CustomEvent("sautium:reached"));
+  }
+
+  // A read on a connection that died without a word waits for as long as the
+  // browser likes, minutes, and holds one of the six it opens to a node: with
+  // all six held the stream that would tell the node's return cannot open. So
+  // a stream that finds its connection dead (sseStream) ends the reads that
+  // went out on the same link, as ones the node did not answer: those since
+  // which the node gave no sign on any connection, each once it has had as
+  // long as an opening has. Where it did give one, a stream died and not the
+  // link. `opening`: the signal of the stream's own, which ends in any case.
+  // A change is left to the browser: the node may be at it.
+  const unanswered = new Set();
+  function linkDied(opening) {
+    const now = Date.now();
+    for (const read of unanswered) {
+      if (opening && read.signal === opening) read.ctrl.abort();
+      else if (read.sent >= lastSign) {
+        setTimeout(() => { if (unanswered.has(read)) read.ctrl.abort(); },
+                   Math.max(0, read.sent + SSE_OPEN_MS - now));
+      }
+    }
+  }
+
+  // An answer that breaks off in its body did not get through either: whoever
+  // reads it meets the same error, and the node's next sign is its return.
+  function toItsEnd(resp, read) {
+    for (const how of ["text", "json"]) {
+      const take = resp[how];
+      resp[how] = async () => {
+        unanswered.add(read);
+        try {
+          return await take.call(resp);
+        } catch (e) {
+          if (e.name === "SyntaxError" || (read.signal && read.signal.aborted)) throw e;
+          unreached = true;
+          throw new NodeSilent(false, e);
+        } finally {
+          unanswered.delete(read);
+        }
+      };
+    }
+  }
+
   async function send(input, init, change) {
+    const { signal } = init;           // the caller's: what it lets go is no silence
+    const read = change ? null : { ctrl: new AbortController(), signal, sent: Date.now() };
+    if (read) {
+      const letGo = () => read.ctrl.abort(signal.reason);
+      if (signal && signal.aborted) letGo();
+      else if (signal) signal.addEventListener("abort", letGo, { once: true });
+      init = { ...init, signal: read.ctrl.signal };
+      unanswered.add(read);
+    }
     let resp;
     try {
       resp = await _origFetch(input, init);
     } catch (e) {
-      if (init.signal && init.signal.aborted) throw e;
+      if (signal && signal.aborted) throw e;
       unreached = true;
       // Away now, whatever its clock says: the link's own words are the true ones
       setClocksApart(false);
       throw new NodeSilent(change, e);
+    } finally {
+      unanswered.delete(read);
     }
-    if (unreached) {
-      unreached = false;
-      window.dispatchEvent(new CustomEvent("sautium:reached"));
-    }
+    heard();
+    if (read) toItsEnd(resp, read);
     return resp;
   }
 
@@ -1593,6 +1654,14 @@
   // re-open on `sautium:wake` is; this is for a socket that dies while the
   // page looks on.
   const SSE_IDLE_MS = 45000;
+  // A stream's opening is answered at once, whatever the node is at. One that
+  // is not went out on a dead connection, or waits behind reads that did: it
+  // had no bound until 2026-12-23, and a page that lost the node so said
+  // "reconnecting…" with nothing trying (B-586). A link may be that slow, too:
+  // after one given up the next has twice the time, and keeps it while the
+  // openings take more than half of the first bound. No more than that: on a
+  // link that is dead it is how long its return goes unseen.
+  const SSE_OPEN_MS = 15000;
 
   // Reads the SSE wire format from a ReadableStream reader and yields
   // one { data, type } per event: the raw `data:` payload (joined with
@@ -1619,10 +1688,12 @@
         // A rejection here is the already-dead body objecting; nothing
         // to act on.
         reader.cancel().catch(() => {});
+        linkDied();
         return;
       }
       const { value, done } = read;
       if (done) return;
+      heard();
       buf += decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n\n")) >= 0) {
@@ -1700,7 +1771,7 @@
       reopen();
     });
     (async () => {
-      let backoff = 1000;
+      let backoff = 1000, patience = SSE_OPEN_MS;
       const waitOut = async () => {
         const why = await window.awaitReconnectWindow(backoff);
         backoff = why === "timer" ? Math.min(backoff * 2, 30000) : 1000;
@@ -1709,13 +1780,20 @@
         conn = new AbortController();
         const { signal } = conn;
         const url = typeof path === "function" ? path() : path;
+        // The opening has a bound, and the reads that wait with it end by it
+        const asked = Date.now();
+        const unopened = setTimeout(() => {
+          patience = 2 * SSE_OPEN_MS;
+          linkDied(signal);
+        }, patience);
         try {
           const resp = await fetch(url, {
             method: "GET",
             headers: { Accept: "text/event-stream" },
             signal,
             cache: "no-store",
-          });
+          }).finally(() => clearTimeout(unopened));
+          patience = Date.now() - asked > SSE_OPEN_MS / 2 ? 2 * SSE_OPEN_MS : SSE_OPEN_MS;
           if (!resp.ok) {
             if (onError) onError(new Error("SSE HTTP " + resp.status));
             await waitOut();

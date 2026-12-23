@@ -88,6 +88,26 @@ def test_with_sharing_on_the_chip_offers_the_known_source(node):
     assert mb_discovery.state() == {"available": True, "remote": True, "state": "remote"}
 
 
+def test_another_nodes_catalogue_is_searched_by_two_characters(node, monkeypatch):
+    """One character of Han or kana searches this node's own library and dump
+    (B-586); a node that serves its dump to others refuses it, and asking
+    would read as a node that does not answer."""
+    import mb_discovery
+    from fastapi import HTTPException
+    from routers import discovery
+    asked = []
+    monkeypatch.setattr(mb_discovery, "remote_search", lambda q, limit: asked.append(q) or {
+        "status": "ok", "artists": []})
+    _sharing(node, True)
+    with pytest.raises(HTTPException) as refused:
+        discovery.mb_search(q=" 空 ", limit=5)
+    assert refused.value.status_code == 422 and asked == []
+    assert discovery.mb_search(q="空港", limit=5)["remote"] is True and asked == ["空港"]
+    monkeypatch.setattr(mb_discovery, "available", lambda: True)
+    monkeypatch.setattr(mb_discovery, "search", lambda q, limit: asked.append(q) or {"artists": [], "albums": []})
+    assert discovery.mb_search(q="空", limit=5)["available"] is True and asked == ["空港", "空"]
+
+
 def test_an_opened_artist_records_no_request_while_sharing_is_off(node, monkeypatch):
     import uuid
     from routers import artists

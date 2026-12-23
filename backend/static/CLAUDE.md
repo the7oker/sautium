@@ -334,8 +334,10 @@ architecture is **done**, and the legacy single-file prototype
   hello, status, preview, slots, reach, research, chat, mb, lb, artist,
   notice, identity, meter, library —
   `hello` opens every connection, the page's cue to re-state what it asks
-  of the stream; `library` carries the Library's words, handed on as
-  `sautium:library` to `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
+  of the stream, and said on as `sautium:chat-changed`: a message that came
+  with no connection up was told to nobody (since 2026-12-23); `library`
+  carries the Library's words, handed on as `sautium:library` to
+  `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
   `window.togglePlayPause`, `window.fetchPlaylist`, `window.currentPlaylist`,
   `window.meterWanted` (the peak meter on the HQPlayer screen).
 
@@ -357,6 +359,17 @@ channel (only while that tab is the output) and the Last.fm sign-in's
 `tests/test_ai_screen_js.py` lists them; a chat turn's reply is its
 own request, which holds a connection only while the turn runs
 (reattached by `/api/chat/sessions/{id}/stream`).
+
+**A stream's opening has a bound, and the node's return is an event** (since
+2026-12-23, B-586: an opening swallowed by a dead link was waited for without
+end, under the word "reconnecting…"). `sseStream` gives an opening up after
+15 s, the next after 30 s; it, and a stream silent for 45 s, end the reads
+since which the node gave no sign (`linkDied`: they hold the six connections),
+never a change. An answer that breaks off in its body is a `NodeSilent` too.
+The first sign of the node after a request that did not get through raises
+`sautium:reached` on window, and a screen that says "reconnecting…" asks again
+at it: `drawUnread(screen, err, notFound, again)` for a screen whose payload
+could not be read, `homeShelf` for a shelf.
 
 **In the tab that renders the output, the `<audio>` is the truth** (since
 2026-12-22, B-552): whether its track plays is the element's word, laid over
@@ -666,6 +679,31 @@ that does not drag draws none.
 - On the tablet no card draws its handle — More's nor the add-gear family's;
   the card's head takes the handle's room, so the title stands where it
   stood, and the head still drags.
+
+### What a person typed is never lost
+
+(since 2026-12-23, B-586: a refused chat message, gear note and profile were
+gone from the screen.) A field empties when the node has the words, never at
+the send (the assistant's does: its words stand in the thread). **`typedHere`** keeps them by key for the page's life: `hold` at each
+input, `get` at the draw, `taken(key, words)` at the node's yes, which drops
+them only if they are still those. **`fieldLimit(field, line, max, over)`**
+says a limit under the field while it is typed, by the node's own count
+(characters, trimmed), and cuts nothing: no `maxlength` on a text, which cuts
+a paste in silence (a name's field keeps its own). A refusal is said in the node's words, `refusalWords(resp)`. Several
+lines are a `textarea` that grows; Enter does what it did.
+
+**Text of any script**: what a person or a tag wrote keeps its own direction
+(`unicode-bidi: plaintext`) at the screen's own edge (`text-align: left`), and
+a long word breaks in its line. **An address from outside** is drawn by
+`outAnchor(url, inner)` or read by `outLink(url)`, which know http and https
+alone; the node keeps no other (`outside_text.web_address`).
+
+### A button stands only where nothing will change without the person
+
+(the owner's rule, 2026-12-23, for every screen.) While something is under way
+its card is words alone, and what comes in takes the place of the words, never
+of a button under a finger. Nothing is drawn before its state is known: no card
+that the next answer replaces. An empty Home (`homeWhy`) is the example.
 
 ### Unavailable for now keeps its place
 

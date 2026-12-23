@@ -323,7 +323,7 @@ def test_every_photo_the_page_shows_is_built_one_way():
 # ── the artist page: the credit and the menu ─────────────────────────────────
 
 PAGE_CODE = "\n".join([
-    _function("escapeHtml"), _function("sourceCreditHtml"), _function("photoCreditHtml"),
+    "const SITE_URL = 'https://site.invalid';", _function("escapeHtml"), _function("outLink"), _function("outAnchor"), _function("sourceCreditHtml"), _function("photoCreditHtml"),
     _between("  function openPhotoMenu(", "  /* Popular-tracks rows"),
 ])
 
@@ -456,14 +456,14 @@ def said():
 
 
 CREDIT = ('<span class="photo-credit">photo: <a href="https://commons.wikimedia.org/wiki/File:A%22.jpg" '
-          'target="_blank" rel="noopener">Dave &lt;i>Walker</a>, <a href="https://creativecommons.org/licenses/by/2.0/" '
-          'target="_blank" rel="noopener">CC BY 2.0</a>, cropped</span>')
+          'target="_blank" rel="noopener noreferrer">Dave &lt;i>Walker</a>, <a href="https://creativecommons.org/licenses/by/2.0/" '
+          'target="_blank" rel="noopener noreferrer">CC BY 2.0</a>, cropped</span>')
 
 
 def test_the_credit_line_names_the_author_the_licence_and_the_crop(said):
     assert CREDIT in said["credit"] and "Last.fm" in said["credit"]
     assert said["titled"].startswith('<span class="photo-credit"><a href="https://commons.wikimedia.org/wiki/File:A%22.jpg" '
-                                     'target="_blank" rel="noopener">On stage</a>: Dave &lt;i>Walker, ')
+                                     'target="_blank" rel="noopener noreferrer">On stage</a>: Dave &lt;i>Walker, ')
     assert said["public"].endswith("unknown author</a>, public domain</span>")
 
 

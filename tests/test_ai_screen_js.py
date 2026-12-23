@@ -388,6 +388,9 @@ def test_a_pasted_code_keeps_its_row_disabled_while_the_cli_checks_it():
         "'use strict';",
         "const _cliSigninProse = '';",
         "const escapeProfileHtml = (s) => String(s);",
+        "const SITE_URL = 'https://site.invalid', escapeHtml = escapeProfileHtml;",
+        _function("outLink(url)"),
+        _function("outAnchor(url, inner, cls = '')"),
         _function("_signinLink(url, label)"),
         _function("_renderClaudeSigninPanel(cc)"),
         "const panel = (signin) => _renderClaudeSigninPanel({ launcher_mode: false, signin: { running: true,"

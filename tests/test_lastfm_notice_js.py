@@ -27,7 +27,10 @@ def _block(start: str, end: str = "\n  }\n") -> str:
 
 
 PAGE = "\n".join([
+    "const SITE_URL = 'https://site.invalid';",
     _block("function escapeHtml("),
+    _block("function outLink("),
+    _block("function outAnchor("),
     _block("function trimLastFmTail(text) {"),
     _block("function lastFmNoticeHtml(notice, url) {"),
     _block("function proseBlockHtml(summary, full, notice = '') {"),
@@ -61,7 +64,7 @@ console.log(JSON.stringify({{
     assert text_at < notice_at
     assert got["block"][notice_at:] == (
         '<p class="bio-notice"><a href="https://www.last.fm/music/Adele" target="_blank" '
-        'rel="noopener">Read more on Last.fm</a>. User-contributed text is available under the '
+        'rel="noopener noreferrer">Read more on Last.fm</a>. User-contributed text is available under the '
         'Creative Commons By-SA License; additional terms may apply.</p>')
     assert got["unlinked"] == '<p class="bio-notice">Read more on Last.fm</p>'
     assert got["none"] == ""
@@ -78,7 +81,7 @@ console.log(JSON.stringify([
         '<p class="bio-notice">This article uses material from the Wikipedia article '
         '&quot;&lt;X&gt;&quot;</p>',
         '<p class="bio-notice"><a href="https://www.last.fm/music/$&amp;$&#39;" target="_blank" '
-        'rel="noopener">Read more on Last.fm</a></p>']
+        'rel="noopener noreferrer">Read more on Last.fm</a></p>']
 
 
 def test_last_fms_data_is_credited_as_its_terms_ask_linked_to_its_page():
@@ -95,7 +98,7 @@ console.log(JSON.stringify([
 ]));
 """)
     assert got[0] == ('<div class="source-credit"><div><a href="https://www.last.fm/music/Adele" '
-                      'target="_blank" rel="noopener">powered by AudioScrobbler and Last.fm</a></div></div>')
+                      'target="_blank" rel="noopener noreferrer">powered by AudioScrobbler and Last.fm</a></div></div>')
     assert got[1].startswith(got[0][:-len("</div>")]) and "listening statistics from ListenBrainz" in got[1]
     assert '"><b>' not in got[2] and "&quot;&gt;&lt;b&gt;" in got[2]
     assert got[3] == ""
