@@ -149,6 +149,8 @@ sautium/
 │   ├── discovery_engine.py         # the search engine (tools, sources, bridges)
 │   ├── track_similarity.py         # the one "similar tracks" scorer (radio, Now Playing, Discovery)
 │   ├── artist_kin.py               # our own similar artists, computed on the node (artist_kin)
+│   ├── reread.py                   # the re-read of old tracks, at the owner's switch
+│   ├── readings.py                 # python -m readings: key and tempo from another of the owner's nodes
 │   ├── lastfm.py / covers.py       # enrichment (through the Last.fm Worker) + artist/album artwork
 │   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
 │   ├── lastfm_scrobbles.py         # the listens' outbox to Last.fm, sent in batches at its lane's pace
@@ -239,6 +241,8 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/artist_photo.py` + `backend/folder_pictures.py` + `backend/commons.py` | what an artist wears: the one order, the pictures in the owner's folders, Wikimedia Commons' list, pictures and credits | DATABASE_ARCHITECTURE § External services |
 | `backend/track_similarity.py` | the one "similar tracks" scorer | DATABASE_ARCHITECTURE; PROGRESS § Radio and track similarity |
 | `backend/artist_kin.py` | our own similar artists: the formula, the round, the readers' fragment | DATABASE_ARCHITECTURE § Our own similar artists |
+| `backend/reread.py` | the features an older method made, read again at the owner's switch | HARDWARE-TIERS § 7 |
+| `backend/readings.py` | `python -m readings`: the key and tempo another of the owner's nodes read from the same files | DATABASE_ARCHITECTURE |
 | `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |
 | `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` | the zero-shot values as readers see them | DATABASE_ARCHITECTURE |
 | `backend/streaming/demo.py` | the demo policy: one full listen, then none | PHANTOM-DISCOVERY § Streaming |

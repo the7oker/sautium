@@ -82,7 +82,7 @@ _ENRICHMENT_VERSION = {"track_mbid": TRACK_MBID_RECORD_VERSION}
 # methodology no release computes would replace every imported record of its
 # kind and keep the honest ones out for good. A newer release's records reach
 # a node when the node updates.
-FEATURES_ANALYSIS_VERSION = 2
+FEATURES_ANALYSIS_VERSION = 3
 INSTRUMENTS_ANALYSIS_VERSION = 2
 # The canon matcher's methodology a track_mbid binding carries, by the same
 # rule: 1 the matcher before 2026-11-18, 2 CANON-CLASSICAL's (a lengthless

@@ -281,6 +281,8 @@ if carry_queries is not None:
 if carry_importer is not None and carry_queries is not None:
     # What its answer to an offer would name, published (CARRY-OFFER-1)
     SYNC_CAPABILITIES.append("carry-filters")
+    # The newest features method a push to it may bring (KEY-TEMPO-2)
+    SYNC_CAPABILITIES.append(carry_queries.FEATURES_CAPABILITY)
 if carry_queries is not None:
     # The lyric vector sets, behind the asker's terms statement (LYRICS-VEC-1)
     SYNC_CAPABILITIES.append("lyrics-vectors")

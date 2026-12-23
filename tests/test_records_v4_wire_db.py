@@ -444,6 +444,76 @@ def test_a_methodology_no_release_computes_is_refused_and_pins_nothing(
         assert _row(cur, table, gap) is None
 
 
+@pytest.fixture
+def release_behind(monkeypatch):
+    """The importing node is a release that computes the features method
+    before this one's; called, it is updated."""
+    newest = rs.FEATURES_ANALYSIS_VERSION
+    monkeypatch.setitem(sync_client._NEWEST_ANALYSIS, "features", newest - 1)
+    return lambda: monkeypatch.setitem(sync_client._NEWEST_ANALYSIS, "features", newest)
+
+
+def _versions(cur, track) -> dict:
+    cur.execute("""SELECT 'features', analysis_version FROM audio_features WHERE track_id = %(t)s
+                   UNION ALL SELECT 'instruments', analysis_version FROM track_instruments WHERE track_id = %(t)s
+                   UNION ALL SELECT 'segments', count(*) FROM embedding_segments g
+                     JOIN embeddings e ON e.id = g.embedding_id WHERE e.track_id = %(t)s HAVING count(*) > 0""",
+                {"t": track})
+    return dict(cur.fetchall())
+
+
+def test_a_release_behind_asks_for_no_newer_features_and_takes_them_after_its_update(
+        conn, scratch_dsn, release_behind):
+    """KEY-TEMPO-2: a node that computes method N-1 reads an inventory of
+    method N twice, asks for the segments and the instruments and never for
+    the features — of a track it lacks and of one it holds at N-1 —, and
+    asks for both once it is updated."""
+    newest = rs.FEATURES_ANALYSIS_VERSION
+    with conn.cursor() as cur:
+        absent, held = _track(cur), _track(cur)
+    assert _import(scratch_dsn, "audio_features", _v4_features(AUTHOR, held, version=newest - 1)) == 1
+    inventory = dict(sync_queries.EMPTY_INVENTORY, audio_features=[[absent, newest], [held, newest]],
+                     instruments=[[absent, rs.INSTRUMENTS_ANALYSIS_VERSION]])
+
+    def needed():
+        client = sync_client.SyncClient(api_client=None, db_dsn=scratch_dsn)
+        try:
+            return {k: sorted(v) for k, v in client._compute_needed(inventory, use_segments=False).items()}
+        finally:
+            client._close_conn()
+    assert needed() == needed() == {"instruments": [absent]}
+    release_behind()
+    assert needed() == {"instruments": [absent], "audio_features": sorted([absent, held])}
+
+
+def test_a_share_file_of_newer_features_lands_the_rest_on_a_release_behind(
+        conn, fresh_node, release_behind, tmp_path):
+    """The file goes through the pull's gate: the segments, the instruments
+    and the binding land, the features do not, the import ends well; the same
+    file after the update brings them."""
+    import share
+    newest = rs.FEATURES_ANALYSIS_VERSION
+    with conn.cursor() as cur:
+        track = _track(cur)
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                   analysis_version=newest)
+        _pick(cur, track)
+    exporter = Ed25519PrivateKey.generate()
+    made = share.export_file(conn, tmp_path, kind="analysed",
+                             exporter={"pubkey": pub(exporter), "username": "test"}, sign=exporter.sign)
+    name, node = fresh_node
+    pg = conftest.PG
+    dsn = f"postgresql://{pg['user']}:{pg['password']}@{pg['host']}:{pg['port']}/{name}"
+    share.apply_import(Path(made["path"]), dsn)
+    with node.cursor() as cur:
+        assert _versions(cur, track) == {"segments": 3, "instruments": rs.INSTRUMENTS_ANALYSIS_VERSION}
+    node.commit()
+    release_behind()
+    share.apply_import(Path(made["path"]), dsn)
+    with node.cursor() as cur:
+        assert _versions(cur, track)["features"] == newest
+
+
 def test_a_push_naming_a_track_twice_lands_what_a_pull_of_it_lands(conn, scratch_dsn):
     """Probe P3 of the second review: the carry's admission kept a track's
     first item, where the importer keeps its newest methodology — a push of
@@ -552,9 +622,11 @@ def test_the_client_tests_a_gap_of_instruments_alone_against_the_second_filter(c
     newer one is found. Read once per walk run."""
     with conn.cursor() as cur:
         tagged, sonic, older, only_tagged, unsegmented = (_track(cur) for _ in range(5))
-        seal_track(cur, AUTHOR, tagged, MODEL, recording=str(uuid.uuid4()), instruments=SCORES)
-        seal_track(cur, AUTHOR, sonic, MODEL, recording=str(uuid.uuid4()))
-        seal_track(cur, AUTHOR, older, MODEL, recording=str(uuid.uuid4()), analysis_version=1)
+        newest = rs.FEATURES_ANALYSIS_VERSION
+        seal_track(cur, AUTHOR, tagged, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                   analysis_version=newest)
+        seal_track(cur, AUTHOR, sonic, MODEL, recording=str(uuid.uuid4()), analysis_version=newest)
+        seal_track(cur, AUTHOR, older, MODEL, recording=str(uuid.uuid4()), analysis_version=newest - 1)
         _first_hand(cur, only_tagged, "track_instruments", 2)
         _first_hand(cur, unsegmented, "audio_features", 2)
     run: dict = {}

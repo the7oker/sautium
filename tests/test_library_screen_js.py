@@ -666,6 +666,42 @@ def test_the_again_line_promises_an_analysis_here_only_on_a_node_that_makes_one(
         "", ""]
 
 
+REREAD = r"""
+'use strict';
+%(num)s
+%(shown)s
+%(line)s
+console.log(JSON.stringify(%(cases)s.map(([r, local]) => [_rereadShown(r, local), _rereadLine(r)])));
+"""
+
+
+def test_the_reread_row_is_there_while_a_track_is_left_and_says_what_it_does():
+    """KEY-TEMPO-2: the switch has its place while this machine analyses and
+    a track read by an earlier version is left, or while it reads; its line
+    says how far it is and why it waits. (The words wait for the owner's yes.)"""
+    r = {"on": False, "tracks": 0, "running": False, "stopping": False, "done": 0, "total": 0, "failed": 0,
+         "line": None}
+    cases = [[{**r}, True], [{**r, "tracks": 37707}, False], [{**r, "tracks": 1}, True],
+             [{**r, "on": True, "running": True, "tracks": 90, "done": 1234, "total": 37707, "failed": 1,
+               "line": "Waiting while HQPlayer plays"}, True],
+             [{**r, "running": True, "stopping": True, "tracks": 90}, True],
+             [{**r, "on": True, "tracks": 2, "failed": 2}, True], [None, True]]
+    script = REREAD % {"num": _function("fmtNum(n)"), "line": _function("_rereadLine(r)"),
+                       "shown": _block("  const _rereadShown = ", ";\n"), "cases": json.dumps(cases)}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert [shown for shown, _ in got] == [False, False, True, True, True, True, False]
+    assert got[2][1] == ("1 track has the key and tempo an earlier version read: the key was wrong more often, the "
+                         "tempo less exact. On: this machine reads its file again in the background, never while "
+                         "HQPlayer plays.")
+    assert got[3][1] == ("1\u00a0234 of 37\u00a0707 tracks read again. 1 track could not be read. "
+                         "Waiting while HQPlayer plays")
+    assert got[4][1] == "Finishing the tracks under way…"
+    assert got[5][1] == ("2 tracks could not be read now. Sautium tries them again when your library changes or "
+                         "when it starts.")
+
+
 def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
     """The screen drawn and the line written again at a wake both name what
     the node is, from the answer they were given."""

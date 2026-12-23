@@ -42,6 +42,7 @@ import provenance
 
 SONIC = "sonic"
 INSTRUMENTS = "instruments"
+FEATURES = "features"       # the re-read of old tracks (reread.py): the sonic pass's decode with no model
 
 # The tagger's pace against the sonic pass's, per device class where it was
 # measured. On a CPU it falls with the torch threads the tagger gets, and two
@@ -113,8 +114,9 @@ def _machine():
 # the sonic pass holds the 48 kHz decode (11.0) and its 22 050 Hz resample
 # with the resampler's transient (10.1); the instrument pass holds the decode
 # and the tagger's two resamples, to 16 and 32 kHz, with their transients
-# (18.3). Beside them, whatever the length: the amplitude block's chunks
-# (~50 MiB, audio_analysis.amplitude_frames) and a model's forward over one
+# (18.3). Beside them, whatever the length: the features' chunks (80 MiB at
+# most in 31 tracks, 2026-12-23: the key's, audio_analysis._key; the amplitude
+# block's, amplitude_frames, ~50) and a model's forward over one
 # track's windows (FORWARD_MB, measured on x86 the same day, the release image
 # and the pinned models in fp32, 2 and 16 torch threads): CLAP's peak above
 # its loaded size was 407-467 MiB for 12 windows and 542-619 for 24, the most
@@ -122,10 +124,11 @@ def _machine():
 # every 30 s) and was 1 720-1 790 MiB for a full batch (an 8-minute track,
 # 1 865-1 933 with its resamples). On a CPU and in unified memory (MPS) that
 # is RAM; on CUDA it sits in the card's memory, and the host keeps a little.
-TRACK_MB_PER_MINUTE = {SONIC: 22.0, INSTRUMENTS: 30.0}
-TRACK_FIXED_MB = 64.0
+TRACK_MB_PER_MINUTE = {SONIC: 22.0, INSTRUMENTS: 30.0, FEATURES: 22.0}
+TRACK_FIXED_MB = 96.0
 FORWARD_MB = {SONIC: {"cpu": 620.0, "mps": 620.0, "cuda": 64.0},
-              INSTRUMENTS: {"cpu": 1800.0, "mps": 1800.0, "cuda": 64.0}}
+              INSTRUMENTS: {"cpu": 1800.0, "mps": 1800.0, "cuda": 64.0},
+              FEATURES: {"cpu": 0.0, "mps": 0.0, "cuda": 0.0}}
 
 # The memory a model takes from what a track may hold, in GB, while it is not
 # resident: its weights and runtime in RAM on a CPU and in unified memory
@@ -162,9 +165,14 @@ def model_gb(model: str) -> float:
 def reserve_gb(kinds) -> float:
     """What the models the passes `kinds` will still load, and those that may
     load beside them, take from what a track may hold: every one of them not
-    resident now, at its MODEL_RAM_GB on this device."""
+    resident now, at its MODEL_RAM_GB on this device. Nothing for the
+    re-read alone: it loads none, holds a track for seconds and asks before
+    each, so a model that loads meanwhile is counted at the next."""
     from hardware_profile import resolve
-    models = {PASS_MODEL[k] for k in kinds} | {"text"}
+    models = {PASS_MODEL[k] for k in kinds if k in PASS_MODEL}
+    if not models:
+        return 0.0
+    models.add("text")
     if resolve().translation_available:
         models.add("translate")
     return sum(model_gb(m) for m in models if not resident(m))

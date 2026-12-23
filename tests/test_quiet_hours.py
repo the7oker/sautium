@@ -507,6 +507,9 @@ HOLD_SITES = {
     ("backend/mb_answers.py", "_Worker._run", "hold"): {"music"},
     ("backend/notary.py", "_Notary._loop", "hold"): {"music"},
     ("backend/notary.py", "_Notary._sign", "hold"): {"music"},
+    # The one place that says when the re-read of old tracks works (KEY-TEMPO-2)
+    ("backend/reread.py", "Reread._rests", "hold"): {"tail"},
+    ("backend/reread.py", "Reread._rests", "holds"): {"tail"},
     ("backend/routers/home.py", "_listens_written", "hold"): {"music"},
     ("backend/routers/p2p.py", "identity_proof_task", "hold"): {"ref"},
     # A stream's analysis: in the share, never held by the hours (Q2)

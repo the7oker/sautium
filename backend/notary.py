@@ -59,6 +59,9 @@ _RETRY_S = (60, 300, 900, 3600)
 
 # The wake of a recorded sighting (the sautium_witness listener).
 WITNESS = "witness"
+# Another process of this node wrote records it is to sign (`python -m readings
+# take`): the same listener, a wake for everything signable.
+SIGNABLE_CHANNEL = "sautium_signable"
 # A witness row stamps alone once the oldest has waited this long — a week
 # of Worker silence at most for a node with nothing else to stamp — plus a
 # per-node offset in [0, WITNESS_OFFSET_S): the launch day's households
@@ -340,16 +343,17 @@ def drain_witness() -> int:
         conn.close()
 
 
-def _witness_wake(*_args) -> None:
-    _notary.wake(WITNESS)
+def _listener_wake(notifies: Optional[list] = None) -> None:
+    by_hand = notifies and notifies[0].channel == SIGNABLE_CHANNEL
+    _notary.wake("a command by hand" if by_hand else WITNESS)
 
 
 # Every runtime records into p2p_witness from wherever the sighting landed —
 # the launcher from its own process — and the insert trigger NOTIFYs. The
 # sweep on every (re)connect wakes the notary for rows recorded while no
 # listener was there to hear them.
-_witness_listener = Listener("witness-listener", ("sautium_witness",),
-                             on_notify=_witness_wake, on_connect=_witness_wake)
+_witness_listener = Listener("witness-listener", ("sautium_witness", SIGNABLE_CHANNEL),
+                             on_notify=_listener_wake, on_connect=_listener_wake)
 
 
 def start_witness_listener() -> None:

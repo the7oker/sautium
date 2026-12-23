@@ -161,6 +161,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 # scrobbling switch there).
 MACHINE_SETTINGS = frozenset({
     "compute.models", "compute.models_kept", "enrichment.reanalyze_imported", "enrichment.instruments",
+    "enrichment.reread",
     # Whether this box keeps quiet hours — a bedroom Pi, an office desktop
     # (QUIET-PI-1) —, and the hours as its backend resolved them
     "quiet.enabled", "quiet.kept",

@@ -162,13 +162,13 @@ def subscribe(fn: Callable[[], None], channels: Iterable[str],
     A function is subscribed once: the loop's start and a launcher's
     attach of the models both say they arrived (background_enrichment)."""
     with _lock:
-        if not any(f is fn for f, _, _ in _subscribers):
+        if not any(f == fn for f, _, _ in _subscribers):        # a bound method is a new object at each read
             _subscribers.append((fn, frozenset(channels), picks))
 
 
 def unsubscribe(fn: Callable[[], None]) -> None:
     with _lock:
-        _subscribers[:] = [s for s in _subscribers if s[0] is not fn]
+        _subscribers[:] = [s for s in _subscribers if s[0] != fn]
 
 
 def _heard(notifies: Optional[list] = None) -> None:

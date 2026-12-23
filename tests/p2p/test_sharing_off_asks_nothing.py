@@ -169,9 +169,9 @@ def test_a_carry_part_refused_for_the_carrier_s_window_is_sent_again_only_while_
     pushed = []
     monkeypatch.setattr(sync_walk, "_connect", lambda dsn: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(sync_walk.sync_queries, "get_pushable_tracks",
-                        lambda conn, limit, carrier=None: [{"recordings": ["r1"]}])
+                        lambda conn, limit, carrier=None, features=None: [{"recordings": ["r1"]}])
     monkeypatch.setattr(sync_walk.sync_queries, "PULL_HANDLERS",
-                        {c: (lambda conn, uuids: {"items": list(uuids)})
+                        {c: (lambda conn, uuids: {"items": [{"analysis_version": 1} for _ in uuids]})
                          for c in ("segments", "audio_features", "instruments", "track_mbids")})
     monkeypatch.setattr(sync_walk, "push_parts", lambda payload: [payload])
 
@@ -193,9 +193,9 @@ def test_turned_off_during_a_carry_no_further_part_leaves(monkeypatch):
     pushed = []
     monkeypatch.setattr(sync_walk, "_connect", lambda dsn: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(sync_walk.sync_queries, "get_pushable_tracks",
-                        lambda conn, limit, carrier=None: [{"recordings": ["r1"]}])
+                        lambda conn, limit, carrier=None, features=None: [{"recordings": ["r1"]}])
     monkeypatch.setattr(sync_walk.sync_queries, "PULL_HANDLERS",
-                        {c: (lambda conn, uuids: {"items": list(uuids)})
+                        {c: (lambda conn, uuids: {"items": [{"analysis_version": 1} for _ in uuids]})
                          for c in ("segments", "audio_features", "instruments", "track_mbids")})
     monkeypatch.setattr(sync_walk, "push_parts", lambda payload: [payload, payload])
 

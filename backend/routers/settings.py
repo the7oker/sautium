@@ -934,6 +934,9 @@ _DEFAULTS: Dict[str, Any] = {
     # poison detector). Read by embeddings.py / audio_analysis.py pending
     # queries.
     "enrichment.reanalyze_imported": False,
+    # The re-read of old tracks was started by the owner and is not through
+    # (reread.py): written by his start and his stop, and at its end
+    "enrichment.reread": False,
     # "Lyrics for the whole library": the background asks LRCLIB for every
     # owned track's text. Off, a text is asked only when a track plays or is
     # opened (lrclib.ask; the owner's decision of 2026-12-11, LYRICS-2):
@@ -1618,6 +1621,7 @@ async def _library_state() -> Dict[str, Any]:
 
     import library_root
     from playback import substitute
+    from reread import reread
     return {
         # The library's folders (library_root.given), each with its state
         # and what it holds (_folders_state); `elsewhere` — the copies under
@@ -1652,6 +1656,10 @@ async def _library_state() -> Dict[str, Any]:
         # Of the tracks the Embeddings and Features rows count as not done,
         # those with a record the sonic pass makes anew: of another copy
         "analyse_again":      stats.get("tracks_to_analyse_again", 0),
+        # Tracks whose key and tempo this node read by an older method, and
+        # the re-read the owner may start of them (reread.py)
+        "reread":             {"on": bool(_read("enrichment.reread")),
+                               "tracks": stats.get("tracks_read_older", 0), **reread.state()},
         # The Lyrics row reads against the tracks with a copy that is here;
         # the Tracks cell above counts the library, away albums included
         "present_tracks":     stats.get("present_tracks", 0),
@@ -5179,6 +5187,24 @@ async def set_instruments(req: InstrumentsReq) -> Dict[str, Any]:
     _write("enrichment.instruments", req.enabled)
     notify_library_subscribers()
     return {"success": True, "enabled": _instruments_to_come() if coming else instruments_on()}
+
+
+class RereadReq(BaseModel):
+    on: bool
+
+
+@router.put("/library/reread")
+def set_reread(req: RereadReq) -> Dict[str, Any]:
+    """The owner starts the re-read of old tracks, or stops it (reread.py)."""
+    from main import _require_models
+    from reread import reread
+    if req.on:
+        _require_models()
+        reread.begin()
+    else:
+        reread.cancel()
+    notify_library_subscribers()
+    return {"success": True}
 
 
 class LyricsReq(BaseModel):

@@ -19012,6 +19012,37 @@
       ? '1 track has an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.'
       : `${fmtNum(n)} tracks have an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.`;
   }
+  /* The re-read of old tracks (backend/reread.py; GET /api/settings/library →
+     reread): shown while the node analyses and a track is left whose key and
+     tempo an earlier version of it read, or while it runs. */
+  const _rereadShown = (r, localAnalysis) => !!(r && localAnalysis && (r.tracks || r.running));
+  function _rereadLine(r) {
+    if (!r) return '';
+    const count = n => `${fmtNum(n)} ${n === 1 ? 'track' : 'tracks'}`;
+    const unread = r.failed ? ` ${count(r.failed)} could not be read.` : '';
+    if (r.stopping) return 'Finishing the tracks under way…';
+    if (r.running) return `${fmtNum(r.done)} of ${count(r.total)} read again.${unread}${r.line ? ` ${r.line}` : ''}`;
+    const one = r.tracks === 1;
+    if (r.on) return `${count(r.tracks)} could not be read now. Sautium tries ${one ? 'it' : 'them'} again when your library changes or when it starts.`;
+    return `${count(r.tracks)} ${one ? 'has' : 'have'} the key and tempo an earlier version read: the key was wrong more often, the tempo less exact. On: this machine reads ${one ? 'its file' : 'their files'} again in the background, never while HQPlayer plays.${unread}`;
+  }
+  // as Recognise instruments' switch: a payload paints it once no write of
+  // this tab is in flight, unless it was asked for before a tap
+  let _rereadWrites = 0;
+  let _rereadTaps = 0;
+  function _refreshReread(root, r, localAnalysis, tapsAtAsk) {
+    const line = root.querySelector('[data-reread-line]');
+    if (!line) return;
+    root.querySelectorAll('[data-reread]').forEach(row => { row.hidden = !_rereadShown(r, localAnalysis); });
+    if (line.textContent !== _rereadLine(r)) line.textContent = _rereadLine(r);
+    if (r && !_rereadWrites && tapsAtAsk === _rereadTaps) {
+      _paintSwitch(root.querySelector('[data-action="toggle-reread"]'), r.on);
+    }
+  }
+  function _paintSwitch(el, on) {
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', String(on));
+  }
   /* The line under "Recognise instruments": what the instrument pass has
      left on this machine, at its pace (GET /api/settings/library →
      instruments). Hours below two days, days above. */
@@ -24734,6 +24765,11 @@
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
         ${_enrichRow('features',   'Features',   lib.features_done,   lib.analysable_tracks)}
         <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again, localAnalysis))}</div></div>
+        <div class="form-row" data-reread ${_rereadShown(lib.reread, localAnalysis) ? '' : 'hidden'}>
+          <span class="form-label">Read key and tempo again</span>
+          <button class="toggle ${lib.reread && lib.reread.on ? 'on' : ''}" data-action="toggle-reread" aria-pressed="${lib.reread && lib.reread.on ? 'true' : 'false'}"><span class="knob"></span></button>
+        </div>
+        <div class="form-row stacked" data-reread ${_rereadShown(lib.reread, localAnalysis) ? '' : 'hidden'}><div class="row-stack-sub" data-reread-line>${escapeProfileHtml(_rereadLine(lib.reread))}</div></div>
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
@@ -24913,6 +24949,26 @@
         el.setAttribute('aria-pressed', String(!want));
       });
     });
+    // The re-read of old tracks: on starts it, off stops it at its next track
+    onAction('[data-action="toggle-reread"]', e => {
+      const el = e.currentTarget;
+      const want = !el.classList.contains('on');
+      _paintSwitch(el, want);
+      _rereadWrites += 1;
+      _rereadTaps += 1;
+      return serialized('library.reread', async () => {
+        const r = await fetch('/api/settings/library/reread', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                                body: JSON.stringify({ on: want }) })
+          .catch(err => { console.warn('Read key and tempo again: not written', err); return null; });
+        _rereadWrites -= 1;
+        if ((r && r.ok) || _rereadWrites) return;
+        // as Recognise instruments': back to what the node says
+        const taps = _rereadTaps;
+        await fetch('/api/settings/library').then(a => a.json())
+          .then(lib => _refreshReread(root, lib.reread, localAnalysis, taps))
+          .catch(err => console.warn('Read key and tempo again: the node\'s state could not be read again', err));
+      });
+    });
     onAction('[data-action="go-background"]', () => navigate('more/machine'));
     // The switch reads its own state, and its writes are chained, so rapid
     // on-off-on ends where the finger left it; the line under it follows
@@ -25041,6 +25097,7 @@
         return;
       }
       const tapsAtAsk = _instrumentsTaps;
+      const rereadTapsAtAsk = _rereadTaps;
       let lib;
       try {
         const r = await fetch('/api/settings/library');
@@ -25072,6 +25129,7 @@
         if (againLine.textContent !== line) againLine.textContent = line;
         againRow.hidden = !line;
       }
+      _refreshReread(root, lib.reread, !!(lib.local_analysis || lib.models_coming), rereadTapsAtAsk);
       _refreshEnrichRow(root, 'instruments', lib.instruments_done, lib.analysable_tracks);
       const instrumentsLine = root.querySelector('[data-instruments-line]');
       if (instrumentsLine && lib.instruments) {

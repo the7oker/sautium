@@ -957,6 +957,8 @@ def attach(folder: Optional[Path]):
         if background_enrichment is not None:
             background_enrichment.models_arrived()
             background_enrichment.wake("the AI models arrived")
+        from reread import reread
+        reread.resume()
         hqp_library = sys.modules.get("hqp_library")
         if hqp_library is not None:
             hqp_library.machine_changed()

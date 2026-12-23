@@ -601,9 +601,8 @@ class PreviewEnricher(_StreamWorker):
         # On the accelerator's turn already (_run)
         embedder, analyzer = self._models(sonic="embeddings" in make,
                                           tag="track_instruments" in make)
-        # Full-track methodology, same as owned scans: amplitude block +
-        # windowed instruments over the whole streamed audio, bpm/key from
-        # its middle (_librosa_features slices that itself).
+        # The same methodology as the owned files' passes, over the whole
+        # streamed audio.
         feats = (analyzer.features_from_array(audio, sr=48000)
                  if "audio_features" in make else None)
         instruments = self._tag(analyzer, track_id, audio) if "track_instruments" in make else None
