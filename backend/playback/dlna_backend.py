@@ -2773,7 +2773,7 @@ class DlnaBackend(PlayerBackend):
 
         KANN probes the URI INSIDE SetAVTransportURI, and its control channel
         answers nothing until the probe returns: a preview still being fetched
-        (the proxy holds the GET for up to prepare_timeout), a dead token
+        (the proxy holds the GET for as long as it moves), a dead token
         (KANN retries a 404 for 10+ s) or a first-GET Opus transcode (tens of
         seconds for a long mix) froze every SOAP call — read as "3 poll misses
         → renderer left the network", then a re-attach into a stack that was
