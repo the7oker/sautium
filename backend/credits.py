@@ -947,7 +947,8 @@ def _derive_guests(db: Session, part: List[str], read,
         # reads is its files' word, not what they were read as before
         _resolve(cur, list(rows.values()),
                  {t: {c["artist"]: c["name"] for c in cs if c["source"] != "tag"} for t, cs in held.items()},
-                 mint=True, of="track_id")
+                 mint=True, of="track_id",
+                 beside={t: [c["name"] for c in cs if c["role"] == "primary"] for t, cs in held.items()})
     named: Dict[str, Dict[str, str]] = {t: {} for t in said.guests}
     for r in rows.values():
         firsts = {c["artist"] for c in held.get(r["track_id"], ()) if c["role"] == "primary"}
@@ -1192,10 +1193,13 @@ def _read_credits(cur, pairs: List[tuple], ask: bool) -> tuple:
 
 
 def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint: bool,
-             of: str = "album_id") -> None:
+             of: str = "album_id", beside: Optional[Dict[str, List[str]]] = None) -> None:
     """Each credit row's artist (`artist_id` on the row; None for a
     special-purpose name or, without `mint`, a name no row holds): the row
-    bound to its MBID (None: a tag's name of no one artist of MusicBrainz's);
+    bound to its MBID (None: a tag's name of no one artist of MusicBrainz's)
+    — but one whose name is his and another's of the same credit ("Jeff Golub
+    With Brian Auger", which a canon of June bound to Brian Auger), who is
+    neither: `rows` hold the credit, `beside` what else is in it;
     else a performer of the album's tracks — of the track, with `of`
     "track_id" — MusicBrainz's or the credited name is, by the name a row
     holds or by the identity rule (a tag's spelling, the orchestra's featured
@@ -1207,16 +1211,27 @@ def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint:
     of that name a concurrent writer made is the one taken. `performers`:
     album (track) → {artist id: name}."""
     mbids = sorted({r["mbid"] for r in rows if r["mbid"]})
-    bound = {r["mbid"]: r["artist_id"] for r in _rows(cur, """
-        SELECT mbid::text AS mbid, artist_id::text AS artist_id FROM artist_mbids
-         WHERE mbid = ANY(CAST(%(m)s AS uuid[]))""", {"m": mbids})} if mbids else {}
+    bound = {r["mbid"]: r for r in _rows(cur, """
+        SELECT am.mbid::text AS mbid, a.id::text AS artist_id, a.name
+          FROM artist_mbids am JOIN artists a ON a.id = am.artist_id
+         WHERE am.mbid = ANY(CAST(%(m)s AS uuid[]))""", {"m": mbids})} if mbids else {}
+    credit: Dict[str, Set[str]] = defaultdict(set)
+    for r in rows:
+        credit[r[of]] |= {r["mb_name"] or r["name"], r["name"]}
+    for key, names in (beside or {}).items():
+        credit[key].update(names)
+
+    def is_his(row: dict, r: dict) -> bool:
+        his = {r["mb_name"] or r["name"], r["name"]}
+        return not (any(_within(n, row["name"]) for n in his)
+                    and any(_within(n, row["name"]) and not any(_within(n, h) for h in his) for n in credit[r[of]]))
     unresolved = []
     for r in rows:
         r["artist_id"] = None
         if _special(r["mbid"]):
             continue
-        if r["mbid"] in bound:
-            r["artist_id"] = bound[r["mbid"]]
+        if r["mbid"] in bound and is_his(bound[r["mbid"]], r):
+            r["artist_id"] = bound[r["mbid"]]["artist_id"]
             continue
         r["mb_name"] = (r["mb_name"] or r["name"])[:NAME_MAX]
         own = performers.get(r[of], {})

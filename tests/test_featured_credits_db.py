@@ -231,6 +231,33 @@ def test_a_guest_a_row_of_another_spelling_holds_is_that_artist(songs):
     assert songs.credited(songs.file("Sasha", rec=songs.recording("Sasha", "Paul van Dyk"))) == {"PvD": "mb"}
 
 
+def test_a_row_named_after_two_of_the_credit_is_neither_of_them(songs):
+    """A canon of June 2026 left the guest's MBID on the compound's row: "Jeff
+    Golub With Brian Auger" is no guest of Jeff Golub's, Brian Auger is — the
+    tracks' credits and the album's read it alike."""
+    songs.knows("Jeff Golub", "Brian Auger", "Percy Faith", "The Percy Faith Orchestra")
+    for spelt, name in (("Jeff Golub With Brian Auger", "Brian Auger"),
+                        ("Percy Faith and His Orchestra", "The Percy Faith Orchestra")):
+        songs.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(artist_uuid(spelt)), spelt))
+        songs.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                          (songs.kept[name][1], str(artist_uuid(spelt))))
+    track = songs.file("Jeff Golub With Brian Auger", rec=songs.recording(("Jeff Golub", " with "), "Brian Auger"))
+    assert songs.credited(track, "primary") == {"Jeff Golub": None}
+    assert songs.credited(track) == {"Brian Auger": "mb"}
+    # one more name of his own is his
+    his = songs.recording("Percy Faith", "The Percy Faith Orchestra", title="Theme")
+    assert songs.credited(songs.file("Percy Faith", "Theme", his, copy="Two")) == {"Percy Faith and His Orchestra": "mb"}
+    group = mbid()
+    songs.s.release_group(group, "One", _credit(songs.s, (songs.kept["Jeff Golub"][0], "Jeff Golub", " with "),
+                                                (songs.kept["Brian Auger"][0], "Brian Auger", "")))
+    songs.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE title = 'One' RETURNING id::text AS id", (group,))
+    album = songs.cur.fetchone()["id"]
+    credits.derive_album_credits([album])
+    songs.cur.execute("SELECT a.name FROM album_credits ac JOIN artists a ON a.id = ac.artist_id "
+                      "WHERE ac.album_id = %s ORDER BY ac.position", (album,))
+    assert [r["name"] for r in songs.cur.fetchall()] == ["Jeff Golub", "Brian Auger"]
+
+
 # -- a track is all its files --------------------------------------------------
 
 def test_a_track_s_guests_are_all_its_files_and_a_copy_gone_takes_its_own(songs):
