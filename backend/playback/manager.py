@@ -759,7 +759,8 @@ class PlaybackManager:
                 # Let go mid-play — a switch, a hold, the node's stop: its
                 # ticks are heard no more, the stop is kept here; HQPlayer
                 # sounds on unheard unless the switch or the hold's job stops it
-                if tracker.silenced(plays_on=old.id == "hqplayer" and not (stop_old or by_hold)):
+                if tracker.silenced(plays_on=old.id == "hqplayer" and not (stop_old or by_hold),
+                                    unheard=old.id == "browser" and not (stop_old or by_hold or again)):
                     self._schedule_persist()
                 # The start's open stop is the output it attached to judge,
                 # and a stop owed HQPlayer's return its return's: the same
@@ -1069,8 +1070,7 @@ class PlaybackManager:
             else:
                 logger.info("output=dlna but no renderer persisted — idle")
         elif otype == "browser":
-            self._restore_persisted_queue()
-            self.activate("browser")
+            self.activate("browser", spot=self._restore_persisted_queue())
         elif otype == "hqplayer":
             if _hqp_configured():
                 # Restore BEFORE activate: with a non-empty canonical queue
@@ -1543,6 +1543,8 @@ class PlaybackManager:
             taken=bool(s.extra.get("taken")),
             # HQPlayer restarted under the listen (B-286)
             restart=bool(s.extra.get("restarted")),
+            # The tab that plays it is out of hearing (playback.browser_backend)
+            away=bool(s.extra.get("away")),
             # ...and plays on with no node: a stop kept as it sounded may be
             # behind it at the start, or at its return
             plays_on=sender.id == "hqplayer",
@@ -1602,11 +1604,12 @@ class PlaybackManager:
         # a person's Play that replaced the queue before this tick — its
         # rotation archived the queue that ended — leaves none to close,
         # whichever of the two this thread saw first. Nor the output's own
-        # restart under the last slot: no end of anyone's (B-286). Handed to
-        # the one writer: this thread never waits on the canon (B-283).
+        # restart under the last slot: no end of anyone's (B-286); nor a tab
+        # out of hearing, which may play on. Handed to the one writer: this
+        # thread never waits on the canon (B-283).
         ended = self.queue.snapshot()
         if (new_data["state"] == "stopped" and new_data.get("source") != "external"
-                and not s.extra.get("taken") and not s.extra.get("restarted")
+                and not s.extra.get("taken") and not s.extra.get("restarted") and not s.extra.get("away")
                 and self._latest_status.get("state") == "playing"
                 and ended and ended[-1] is self._sounded):
             sessions.close_active_session(self.queue, ended)
@@ -2568,22 +2571,29 @@ class PlaybackManager:
                 if slot is not None:
                     stored["heard"] = {"slot": slot, "second": heard[1], "length": heard[2],
                                        "open": heard[3]}
+                    if heard[4] is not None:
+                        stored["heard"]["listen"] = heard[4]
                 _write("player.queue", stored)
             except Exception as e:
                 logger.warning("queue persist failed: %s", e)
 
-    def _restore_persisted_queue(self) -> None:
+    def _restore_persisted_queue(self) -> Optional[Spot]:
+        """The queue of before the start, and where its listen stopped.
+        Returns that spot where the listen is held on: its tab was out of
+        hearing as the node went (tracker.heard_to_keep). The browser output
+        resumes there, as after an output switch, and the tab goes on with
+        the listen as it comes back; any other output's first word ends it."""
         try:
             from routers.settings import _read
             data = _read("player.queue") or {}
             items = [QueueItem(**d) for d in (data.get("items") or [])]
             heard = data.get("heard")
             # The slot is the stored list's own, written with it
-            stop = ((items[heard["slot"]], heard["second"], heard["length"], heard["open"])
-                    if heard else None)
+            stop = ((items[heard["slot"]], heard["second"], heard["length"], heard["open"],
+                     heard.get("listen")) if heard else None)
         except Exception as e:
             logger.warning("queue restore failed: %s", e)
-            return
+            return None
         if items and len(self.queue) == 0:
             self.queue.replace(items)
             logger.info("restored %d queued tracks from the previous session",
@@ -2591,6 +2601,9 @@ class PlaybackManager:
             if stop is not None:
                 tracker.heard_before(*stop)
             self.rebind_files()
+            if stop is not None and stop[4] is not None:
+                return Spot(heard["slot"] + 1, heard["second"], False)
+        return None
 
 
 # The stored queue's track uuids through the canon's rewrites (track_rewrites),

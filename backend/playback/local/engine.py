@@ -38,7 +38,7 @@ import numpy as np
 
 from config import settings
 
-from playback.base import PlaybackStatus
+from playback.base import PlaybackStatus, WalkedPast
 from playback.local import devices as devices_mod
 from playback.queue import CanonicalQueue, QueueItem
 
@@ -53,7 +53,6 @@ _RING_SECONDS = 8.0        # ring capacity
 _PREFILL_SECONDS = 1.0     # buffered audio required before the stream starts
 _PREFILL_TIMEOUT = 10.0
 _PUMP_CHUNK = 65536        # bytes per ffmpeg stdout read
-_MAX_CONSECUTIVE_TRACK_FAILURES = 5   # then stop instead of spinning
 
 
 def _probe(src: str) -> Optional[tuple[int, int, Optional[float]]]:
@@ -186,7 +185,6 @@ class Engine:
         # the playing slot and in-track position.
         self._boundaries: list[tuple[int, int, float, QueueItem]] = []
         self._underruns = 0
-        self._track_failures = 0
 
     # -- public (any thread) -------------------------------------------------
 
@@ -298,11 +296,11 @@ class Engine:
         unplayable tracks forward, stopping loudly after the failure cap."""
         self._resume, self._parked = 0.0, None
         self._teardown_pipeline()
-        self._track_failures = 0
+        walked = WalkedPast()
         while True:
             item = self._queue.item_at(index)
             if item is None:
-                self._set_state("stopped")
+                self._set_state("stopped", error=walked.word)
                 return
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
@@ -311,17 +309,16 @@ class Engine:
                 self._index, self._current = index, None
                 self._length = item.duration_seconds or 0.0
                 self._resume, self._parked = seek_to, (item, seek_to)
-                self._set_state("loading")
+                self._set_state("loading", error=walked.word)
                 return
             src = self._source_url(item)
             probed = _probe(src) if src else None
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
-            self._track_failures += 1
             seek_to = 0.0
-            if self._track_failures >= _MAX_CONSECUTIVE_TRACK_FAILURES:
-                self._set_state("stopped", error="too many unplayable tracks")
+            if walked.add(item):
+                self._set_state("stopped", error=walked.word)
                 return
             index += 1
         rate, channels, duration = probed
@@ -340,8 +337,7 @@ class Engine:
                            cue_start=cue_start, cue_dur=cue_dur)
         if not self._prefill_and_start():
             return
-        self._track_failures = 0
-        self._set_state("playing")
+        self._set_state("playing", error=walked.word)
 
     def _prefill_and_start(self) -> bool:
         """Block (player-loop only) until ~1 s of audio is buffered — or the
@@ -537,13 +533,14 @@ class Engine:
 
         if self._ring.closed and self._ring.available_read() == 0:
             self._teardown_pipeline()
-            self._set_state("stopped")
+            self._set_state("stopped", error=self._error)       # what _line_up_next walked past
 
     def _line_up_next(self) -> None:
         """After the current ffmpeg finished: find the next playable queue
         item; same format → gapless append into the live ring, different
         format, or a stream still to come → park a pending switch; end of
         queue → close the ring."""
+        walked, self._error = WalkedPast(), None
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
@@ -560,10 +557,9 @@ class Engine:
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
-            self._track_failures += 1
-            if self._track_failures >= _MAX_CONSECUTIVE_TRACK_FAILURES:
+            stop, self._error = walked.add(item), walked.word
+            if stop:
                 self._ring.closed = True
-                self._error = "too many unplayable tracks"
                 return
             index += 1
         rate, channels, duration = probed
@@ -577,7 +573,6 @@ class Engine:
                 (index, start, item.duration_seconds or cue_dur or duration or 0.0, item))
             self._spawn_ffmpeg(src, rate, channels, 0.0,
                                cue_start=cue_start, cue_dur=cue_dur)
-            self._track_failures = 0
         else:
             self._pending_switch = index
 

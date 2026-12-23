@@ -144,3 +144,44 @@ def test_a_copy_held_at_the_hqplayer_reads_the_same_rule(cur, monkeypatch):
     monkeypatch.setattr(player, "active_hqp_endpoint", lambda: endpoint)
 
     assert player.now_playing_detail(track_id=track)["quality"] == "hi-res"
+
+
+def _held(cur, album, title="/mnt/music/Origin/01.dsf") -> tuple:
+    """A track of `album` as an HQPlayer of its own holds it, on no tracklist."""
+    cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('Embedded') RETURNING id")
+    endpoint = cur.fetchone()[0]
+    variant = _variant(cur, album, "/mnt/music/Origin", DSD64, endpoint=endpoint)
+    track = _track(cur)
+    cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, "
+                "file_format, is_lossless, sample_rate, bit_depth) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)", (track, variant, title, *DSD64))
+    return endpoint, track
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_a_held_copy_of_an_album_with_no_tracklist_has_its_detail(cur, monkeypatch, elsewhere):
+    """An album MusicBrainz did not match has no album_tracks: Now Playing had
+    no format, key or tempo of its files (B-599). The album is the slot's own,
+    on another album's tracklist too."""
+    import routers.player as player
+    album = _album(cur)
+    endpoint, track = _held(cur, album)
+    if elsewhere:
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, position) VALUES (%s, %s, 1)", (_album(cur), track))
+    monkeypatch.setattr(player, "active_hqp_endpoint", lambda: endpoint)
+    detail = player.now_playing_detail(track_id=track, album_id=album)
+    assert (detail["quality"], detail["album_id"]) == ("hi-res", album)
+
+
+def test_a_track_of_no_album_has_its_detail_and_no_track_none(cur, monkeypatch):
+    from fastapi import HTTPException
+
+    import routers.player as player
+    endpoint, track = _held(cur, _album(cur))
+    monkeypatch.setattr(player, "active_hqp_endpoint", lambda: endpoint)
+    for gone in (None, str(uuid.uuid4())):
+        detail = player.now_playing_detail(track_id=track, album_id=gone)
+        assert (detail["quality"], detail["album_id"], detail["genres"]) == ("hi-res", None, [])
+    with pytest.raises(HTTPException) as no_track:
+        player.now_playing_detail(track_id=str(uuid.uuid4()))
+    assert no_track.value.status_code == 404

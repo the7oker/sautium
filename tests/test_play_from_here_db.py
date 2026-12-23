@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -1142,6 +1143,42 @@ def test_a_playlist_put_together_with_no_output_attached_is_made(node):
     assert "waiting" not in st and "resume" not in st
 
 
+def test_a_session_that_names_a_file_twice_is_played_again_slot_by_slot(node):
+    """Both slots were one queue item: Resume at the second started the first,
+    and the status named the first while the second played (B-599)."""
+    p, mgr, (a, b, c, _d) = node["player"], node["mgr"], node["files"]
+    p.play_tracks(p.PlayTracksRequest(track_ids=[a, b], origin="mix"))
+    for f in (a, c):
+        p.queue_tracks(p.QueueTracksRequest(track_ids=[f]))
+    _heard(node, 3, 75.0)
+    _another(node)
+    p.play_session(p.PlaySessionRequest(session_id=_archived_session(node),
+                                        start=p.SessionStart(position=2, seconds=75.0)))
+    assert node["out"].starts[-1] == (3, 75.0)
+    _heard(node, 3, 80.0)
+    assert mgr.latest_status["track_index"] == 3
+
+
+def test_files_held_at_an_hqplayer_each_land_on_their_own_row(node):
+    """Read back in one list the shorter by a file named twice, or gone: every
+    row after it was given the next one's track."""
+    from playback.queue import items_for_owned_rows
+    cur, held = node["cur"], []
+    cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('Embedded') RETURNING id")
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                "SELECT av.album_id, '/mnt/NW', 'hqplayer', %s FROM album_variants av LIMIT 1 RETURNING id", (cur.fetchone()[0],))
+    variant = cur.fetchone()[0]
+    for n, track in enumerate(node["tracks"][:3]):
+        cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, file_format) "
+                    "VALUES (%s, %s, %s, 'FLAC') RETURNING id", (track, variant, f"/mnt/NW/{n}.flac"))
+        held.append(cur.fetchone()[0])
+    a, b, c = held
+    cur.execute("DELETE FROM hqp_library_files WHERE id = %s", (b,))
+    items = items_for_owned_rows([{"id": i, "location": "hqplayer"} for i in (a, b, a, c)])
+    assert [it.track_id for it in items] == [node["tracks"][n] for n in (0, 0, 2)]
+    assert len({id(it) for it in items}) == 3
+
+
 # -- B-353: the stop kept across a restart -----------------------------------------
 
 
@@ -1162,13 +1199,13 @@ def _stored(node) -> dict:
     return row[0] if row else {}
 
 
-def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = True) -> dict:
+def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = True, real: bool = False) -> dict:
     """The process gone with no stop of its own, and another started over the
     same database: the tracker's and the sessions' memory as a process starts
     with it, a new manager whose start (init_from_settings) restores the
     stored queue and attaches its output — which says where it rests, as
     every output's attach does; or, `attaches` False, attaches nothing (the
-    output not answering)."""
+    output not answering), or, `real`, the browser output itself."""
     from playback import manager as manager_mod, sessions
     from playback.manager import PlaybackManager
     tracker, player = node["tracker"], node["player"]
@@ -1188,8 +1225,9 @@ def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = Tru
         if attaches:
             fresh._active = out
             fresh._on_backend_status(out, PlaybackStatus(state="stopped", queue_index=0))
-    monkeypatch.setattr(fresh, "activate", attach)
-    monkeypatch.setattr(fresh, "ensure_active", lambda: out)
+    if not real:
+        monkeypatch.setattr(fresh, "activate", attach)
+        monkeypatch.setattr(fresh, "ensure_active", lambda: out)
     monkeypatch.setattr(player, "manager", fresh)
     monkeypatch.setattr(manager_mod, "manager", fresh)
     fresh.init_from_settings()
@@ -1307,16 +1345,120 @@ def test_a_play_cut_by_a_restart_keeps_the_start_of_the_track_it_played(kept, mo
     assert _stops(node) == [(1, 1.0)]                 # the streamed album's session: no stop
 
 
+def _held_then_restarted(kept, monkeypatch, at: float, output: str = "browser") -> dict:
+    """Slot 2 heard to `at` in a tab, out of hearing since, and the node
+    started again — on the browser output itself, or on a stub of another."""
+    tracker, mgr = kept["tracker"], kept["mgr"]
+    scrobbled: list = []
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, *, track_id, **k: (
+        scrobbled.append(track_id) if method == "scrobble" else None) or True)
+    _album(kept)
+    for second in range(0, int(at) + 1, 10):
+        _heard(kept, 2, float(second))
+    session = tracker._play_session
+    mgr._on_backend_status(kept["out"], PlaybackStatus(
+        state="stopped", position=at, length=200.0, queue_index=2, extra={
+            "away": True, "resume": {"index": 2, "position": at, "item": mgr.queue.item_at(2)}}))
+    node = _restart(kept, monkeypatch, output=output, real=output == "browser")
+    return {**node, "began": session.started_at, "last": session.ended_at, "scrobbled": scrobbled}
+
+
+def _listens(node) -> list:
+    _written(node)
+    node["cur"].execute("SELECT track_id::text, round(duration_listened)::int, completed, skipped, "
+                        "started_at, ended_at FROM listening_history ORDER BY started_at")
+    return node["cur"].fetchall()
+
+
+@pytest.mark.parametrize("at", [70.0, 130.0], ids=["before the scrobble", "after it"])
+def test_a_listen_held_for_a_tab_goes_on_over_a_restart(kept, monkeypatch, at):
+    """The phone plays on out of hearing while the node starts anew: one row,
+    begun where the first word of it was, and one scrobble (B-599)."""
+    from tests.test_browser_output import Tab
+    node = _held_then_restarted(kept, monkeypatch, at)
+    out, second = node["mgr"]._active, node["tracks"][1]
+    assert node["mgr"].latest_status["resume"] == {"index": 2, "position": at}
+    tab = Tab(types.SimpleNamespace(b=out, mgr=node["mgr"]))
+    held, after = (out._item_ident(node["mgr"].queue.item_at(slot)) for slot in (2, 3))
+    tab.attach(claims=False, event="timeupdate", slot=2, at=at + 20.0, epoch=1, media=held)
+    assert tab.words() == []
+    for s in range(int(at) + 30, 200, 10):
+        tab.post("timeupdate", 2, float(s), media=held)
+    tab.post("advanced", 3, 0.0, media=after)
+    ((track, heard, completed, skipped, began, _end),) = _listens(node)
+    assert (track, heard, completed, skipped, began) == (second, 190, True, False, node["began"])
+    assert node["scrobbled"] == [second]
+
+
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_the_nodes_own_restart_under_a_tab_is_one_listen(kept, monkeypatch, state):
+    """It is the restart that ends the channel: no grace has run, and the tab
+    plays on or stands paused. It came back to a second listen and scrobble."""
+    from tests.test_browser_output import Tab
+    tracker, mgr = kept["tracker"], kept["mgr"]
+    scrobbled: list = []
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, *, track_id, **k: (
+        scrobbled.append(track_id) if method == "scrobble" else None) or True)
+    _album(kept)
+    for second in range(0, 131, 10):
+        _heard(kept, 2, float(second))
+    if state == "paused":
+        _heard(kept, 2, 130.0, state="paused")
+    began = tracker._play_session.started_at
+    mgr.activate(None, stop_old=False)              # the node's stop (routers.player.stop_status_poller)
+    mgr.persist_owed()
+    node = _restart(kept, monkeypatch, real=True)
+    out = node["mgr"]._active
+    held, after = (out._item_ident(node["mgr"].queue.item_at(slot)) for slot in (2, 3))
+    tab = Tab(types.SimpleNamespace(b=out, mgr=node["mgr"]))
+    tab.attach(claims=False, event="timeupdate" if state == "playing" else "paused", slot=2, at=130.0, epoch=1,
+               media=held)
+    for s in range(140, 200, 10):
+        tab.post("timeupdate", 2, float(s), media=held)
+    tab.post("advanced", 3, 0.0, media=after)
+    ((track, heard, completed, skipped, start, _end),) = _listens(node)
+    assert (track, heard, completed, skipped, start) == (node["tracks"][1], 190, True, False, began)
+    assert scrobbled == [track]
+
+
+@pytest.mark.parametrize("output", ["browser", "hqplayer"])
+def test_a_listen_held_for_a_tab_that_never_comes_back_ends_where_it_was_heard(kept, monkeypatch, output):
+    """Another track in another tab ends it, or the first word of another
+    output the node starts on: at the last second heard, and at its time."""
+    from tests.test_browser_output import Tab
+    node = _held_then_restarted(kept, monkeypatch, 70.0, output=output)
+    if output == "browser":
+        assert _listens(node) == []
+        tab = Tab(types.SimpleNamespace(b=node["mgr"]._active, mgr=node["mgr"]), "tab-2").attach()
+        assert node["mgr"]._active.select(3)
+        tab.post("playing", 3, 0.0, media=node["mgr"]._active._item_ident(node["mgr"].queue.item_at(3)))
+    assert _listens(node) == [(node["tracks"][1], 70, False, False, node["began"], node["last"])]
+
+
+def test_a_listen_kept_past_its_own_row_is_not_written_twice(kept, monkeypatch):
+    """A power cut between the row and the queue's next write."""
+    kept["cur"].execute("SELECT now()")
+    began = kept["cur"].fetchone()[0]
+    listen = {"mf": None, "tid": kept["tracks"][1], "start": began, "end": began, "dur": 70, "pct": 35,
+              "comp": False, "skip": False}
+    for _ in range(2):
+        kept["tracker"]._write_listen(dict(listen))
+    assert len(_listens(kept)) == 1
+
+
 def test_a_stop_on_an_output_that_plays_nothing_with_no_node_stands(kept, monkeypatch):
     """The node's stop mid-play lets the output go untouched. Only HQPlayer
-    plays on with no node (tests/test_hqp_reach.py): any other output — the
-    browser's here — played nothing past the stop, which is never open, and
-    its first word after the start, stopped, leaves it where it was."""
+    plays on with no node past its stop (tests/test_hqp_reach.py): any other
+    output's — the browser's here, whose listen is held beside it — is never
+    open, and its first word after the start, stopped, leaves it where it
+    was."""
     _album(kept)
     _heard(kept, 2, 1.0)
     _heard(kept, 2, 64.0)
     kept["mgr"].activate(None, stop_old=False)
-    assert _stored(kept)["heard"] == {"slot": 1, "second": 64.0, "length": 200.0, "open": False}
+    stored = _stored(kept)["heard"]
+    assert stored.pop("listen")["second"] == 64.0           # held for the tab, which may play on
+    assert stored == {"slot": 1, "second": 64.0, "length": 200.0, "open": False}
     node = _restart(kept, monkeypatch)
     assert node["mgr"].latest_status["heard"] == {"index": 2, "track_id": node["tracks"][1],
                                                   "position": 64.0}
@@ -1356,9 +1498,11 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
     the second, and a resume of the same listen, write nothing. On HQPlayer,
     which plays on with no node, the stop is open where it may sound on
     past it — while it sounds (a queue edit's write mid-play among it),
-    gone, let go untouched; on any other output never."""
+    gone, let go untouched; on any other output never. The listen itself is
+    kept with it for a tab alone, let go at the node's stop: it plays on
+    (B-599)."""
     mgr, out = kept["mgr"], kept["out"]
-    writes = []
+    writes, listens = [], []
     persist = mgr._persist_queue
     monkeypatch.setattr(mgr, "_schedule_persist", lambda: writes.append(1) or persist())
     _album(kept)
@@ -1371,7 +1515,9 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
             mgr._on_backend_status(out, status)
         n = len(writes)
         writes.clear()
-        return n, _stored(kept).get("heard")
+        heard = _stored(kept).get("heard")
+        listens.append((heard or {}).pop("listen", None))
+        return n, heard
 
     def tick(state, slot, second, **extra):
         return said(PlaybackStatus(state=state, position=second, length=200.0, queue_index=slot,
@@ -1398,6 +1544,7 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
     assert tick("playing", 2, 54.0)[0] == 0
     mgr.activate(None, stop_old=False)                        # the node's stop lets it go
     assert said() == (1, stop(1, 54.0, on))
+    assert (listens[-1] is not None, any(listens[:-1])) == (not on, False)
     mgr._active = out                                         # attached again
     tick("playing", 2, 55.0)
     mgr.activate(None)                                        # a switch away stops it
@@ -1406,6 +1553,7 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
     tick("playing", 2, 56.0)
     mgr.activate(None, by_hold=True, stop_old=False)          # a job's hold: the job stops it
     assert said() == (1, stop(1, 56.0, False))
+    assert listens[-1] is None                                # that listen went on, and is no tab's held
 
 
 def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypatch):
@@ -1427,4 +1575,6 @@ def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypat
     assert _stored(node)["heard"]["second"] == 10.0
     mgr.activate(None, stop_old=False)                         # let go mid-play: owed
     mgr.persist_owed()
-    assert _stored(node)["heard"] == {"slot": 1, "second": 61.0, "length": 200.0, "open": False}
+    stored = _stored(node)["heard"]
+    assert stored.pop("listen")["second"] == 61.0
+    assert stored == {"slot": 1, "second": 61.0, "length": 200.0, "open": False}
