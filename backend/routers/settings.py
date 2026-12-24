@@ -1680,8 +1680,9 @@ async def _library_state() -> Dict[str, Any]:
         # Of the tracks the Embeddings and Features rows count as not done,
         # those with a record the sonic pass makes anew: of another copy
         "analyse_again":      stats.get("tracks_to_analyse_again", 0),
-        # Tracks whose key and tempo this node read by an older method, and
-        # the re-read the owner may start of them (reread.py)
+        # Tracks whose key and tempo are by an older method and whose file
+        # here can give them anew, and the re-read the owner may start of
+        # them (reread.py)
         "reread":             {"on": bool(_read("enrichment.reread")),
                                "tracks": stats.get("tracks_read_older", 0), **reread.state()},
         # The Lyrics row reads against the tracks with a copy that is here;

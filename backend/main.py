@@ -2083,7 +2083,7 @@ def library_figures() -> Dict[str, Any]:
         -- skip both: provenance.analysable_file_sql, their own fragment),
         -- so its track leaves both sides until it is back or decodes.
         WITH analysable AS (
-            SELECT mf.id, mf.track_id, mf.duration_seconds
+            SELECT mf.id, mf.track_id, mf.duration_seconds, mf.is_lossless
               FROM media_files mf
               JOIN album_variants av ON av.id = mf.album_variant_id
              WHERE {provenance.analysable_file_sql()}
@@ -2100,8 +2100,9 @@ def library_figures() -> Dict[str, Any]:
         -- node can replace where it does not — not a legacy record linked
         -- to no source, nor a first-hand portrait without its segments
         -- (pending, but of this copy).
-        -- `older`: features this node made from this file by an older method,
-        -- done all the same, what the owner may have read again (reread.py).
+        -- `older`: features by an older method, made here from this file or
+        -- received and of its material, which the owner may have read again
+        -- from it (reread.py); by the method alone no pass's work.
         -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
         -- `again` would evaluate two of them a second time.
         pending AS MATERIALIZED (

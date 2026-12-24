@@ -1,8 +1,10 @@
 """The key and tempo carried from one of the owner's nodes to another
 (KEY-TEMPO-2; backend/readings.py), on a real PostgreSQL built from the
 migrations: which records take a reading and which are left, that a second
-take changes nothing, what file is refused whole, and that a record taken is
-signed, stamped and offered to peers as any other."""
+take changes nothing, what file is refused whole, that a record taken is
+signed, stamped and offered to peers as any other, and the whole road on two
+databases (REREAD-ALL-1): the records one node made reach the other over the
+sync, are read anew there from the same files, and come back as readings."""
 
 import gzip
 import json
@@ -18,8 +20,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from desktop.p2p import material, record_sig as rs, sync_queries
 from tests.p2p.fingerprints import encode, flip, noise
 from tests.p2p.sealed_records import TERMS_TEXT, pub, seal_track
-from tests.test_analysis_passes_db import FP, _source, _track, cur  # noqa: F401
-from tests.test_lyrics_vectors_sign_db import NODE, conn as sealing  # noqa: F401
+from tests.test_analysis_passes_db import FP, _file, _source, _track, cur, prints  # noqa: F401
+from tests.test_lyrics_vectors_sign_db import NODE, conn as sealing, peer_dsn as master_dsn  # noqa: F401
+from tests.test_reread_db import node  # noqa: F401
 
 import readings
 import share
@@ -229,3 +232,126 @@ def test_the_notary_hears_a_command_by_hand(monkeypatch):
     notary._listener_wake([types.SimpleNamespace(channel="sautium_witness")])
     notary._listener_wake()
     assert woken[0] != notary.WITNESS and woken[1:] == [notary.WITNESS] * 2
+
+
+def test_the_owners_road_the_records_come_are_read_anew_and_go_back(
+        cur, node, scratch_dsn, master_dsn, tmp_path, monkeypatch):  # noqa: F811
+    """The master's own records, sealed under the key it had before, reach the
+    laptop over the sync's own gate; the laptop holds the files, reads them
+    anew and gives; the master takes what it holds of the same material into
+    its own records and signs it under the key it has now. The laptop's
+    received embeddings and instruments stay as they came. The road again
+    changes nothing on either node, and neither node's own record gives way
+    to the other's."""
+    import audio_analysis
+    import birth_authority
+    import sign_audio
+    from desktop import sync_client
+    from tests.p2p.test_witness import AUTHORITY, ISSUER
+    before, now = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    for module in (sync_client, birth_authority):
+        monkeypatch.setattr(module, "TRUSTED_AUTHORITIES", [ISSUER])
+    monkeypatch.setattr(sign_audio, "_signer", lambda: (now, pub(now)))
+
+    def stamp(root, key, author):
+        date, ip_hash = "2026-12-24T10:00:00Z", str(uuid.uuid4())
+        return {"root": root, "date": date, "ip_hash": ip_hash, "authority": ISSUER, "v": 2, "not_before": None,
+                "sig": AUTHORITY.sign(rs.timestamp_payload(root, date, ip_hash)).hex()}
+    monkeypatch.setattr(sign_audio, "_timestamp_root", stamp)
+
+    # The master: its own analysis of a CD track, of two slices of one image, of
+    # an MP3 whose print another decoder moves, and of a lossless copy the
+    # laptop holds as an MP3
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                (rs.SEGMENT_MODEL_UUID, rs.SEGMENT_MODEL_NAME))
+    heard = {"cd": (_print(20), True), "first": (_print(21), True), "second": (_print(22), True),
+             "mp3": (_print(23), False), "better": (_print(24), True)}
+    tracks = {name: _track(cur, name) for name in heard}
+    master = psycopg2.connect(master_dsn)
+    master.autocommit = True
+    there = master.cursor()
+    there.execute("TRUNCATE tracks, embedding_models, signing_batches CASCADE")
+    there.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                  (rs.SEGMENT_MODEL_UUID, rs.SEGMENT_MODEL_NAME))
+    for name, track in tracks.items():
+        fp, lossless = heard[name]
+        there.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, name))
+        seal_track(there, before, track, rs.SEGMENT_MODEL_UUID, recording=str(uuid.uuid4()), first_hand=True,
+                   chromaprint=fp, duration=240, analysis_version=OLD, instruments={"piano": 0.62})
+        there.execute("UPDATE analysis_sources SET is_lossless = %s WHERE track_id = %s", (lossless, track))
+
+    def sync(category) -> int:
+        """The master's records of `category` through the laptop's import gate."""
+        client = sync_client.SyncClient(api_client=None, db_dsn=scratch_dsn)
+        try:
+            payload = sync_queries.PULL_HANDLERS[category](master, list(tracks.values()))
+            return client._import_items(category, sync_client.answer_to(payload, set(tracks.values())))
+        finally:
+            client._close_conn()
+    kinds = ("segments", "audio_features", "instruments")
+    assert [sync(kind) for kind in kinds] == [5, 5, 5]
+
+    # The laptop: the files the records were made of, one of them only as an MP3
+    files = {"cd": "/music/cd.flac", "first": "/music/image.flac", "second": "/music/image.flac",
+             "mp3": "/music/song.mp3", "better": "/music/better.mp3"}
+    tempo = {("cd.flac", None): 101.0, ("image.flac", 0.0): 102.0, ("image.flac", 240.0): 103.0,
+             ("song.mp3", None): 104.0}
+    says = {("cd.flac", None): heard["cd"][0], ("image.flac", 0.0): heard["first"][0],
+            ("image.flac", 240.0): heard["second"][0], ("song.mp3", None): _moved(heard["mp3"][0])}
+    for name, path in files.items():
+        file = _file(cur, tracks[name], path, lossless=path.endswith(".flac"))
+        if "image" in path:
+            start = 0 if name == "first" else 240
+            cur.execute("UPDATE media_files SET cue_start_seconds = %s, cue_end_seconds = %s WHERE id = %s",
+                        (start, start + 240, file))
+    import provenance
+    named = lambda path, start: (path.rsplit("/", 1)[-1], start)                                # noqa: E731
+    monkeypatch.setattr(provenance, "chromaprint_file", lambda path, start, end: says[named(path, start)])
+    monkeypatch.setattr(audio_analysis, "load_full_track_48k", lambda path, start, *a: tempo[named(path, start)])
+    monkeypatch.setattr(audio_analysis.AudioAnalyzer, "features_from_array",
+                        lambda self, audio, sr=48000: {**LOUD, **READ, "bpm": audio, "energy": 0.5})
+
+    def read_and_give(path) -> int:
+        one = node.make()
+        one.begin()
+        one.join()
+        conn = psycopg2.connect(scratch_dsn)
+        try:
+            return readings.give(conn, path, {"pubkey": pub(LAPTOP), "username": "laptop"}, LAPTOP.sign)
+        finally:
+            conn.close()
+    assert read_and_give(tmp_path / "f") == 4
+    cur.execute("""SELECT count(*) FROM embeddings e JOIN analysis_sources s ON s.id = e.analysis_source_id
+                     JOIN track_instruments i ON i.analysis_source_id = s.id
+                     JOIN embedding_seals z ON z.embedding_id = e.id
+                    WHERE s.imported AND z.unsigned = 0 AND i.author_pubkey = %s""", (pub(before),))
+    assert cur.fetchone() == (5,)
+
+    def rows(c) -> dict:
+        c.execute("""SELECT t.title, af.bpm, af.key::text, af.analysis_version, af.energy, s.imported, af.author_pubkey
+                       FROM audio_features af JOIN tracks t ON t.id = af.track_id
+                       JOIN analysis_sources s ON s.id = af.analysis_source_id""")
+        return {r[0]: r[1:] for r in c.fetchall()}
+    came = (120.5, None, OLD, 0.25, True, pub(before))
+    assert rows(cur)["better"] == came                              # the lossless copy's, never an MP3's
+
+    taking = psycopg2.connect(master_dsn)
+    assert readings.take(taking, tmp_path / "f", pub(LAPTOP)) == {
+        "readings": 4, "by_print": 3, "by_track": 1, "left": 1}
+    stage = psycopg2.connect(master_dsn, cursor_factory=psycopg2.extras.RealDictCursor)
+    assert (sign_audio.sign(stage).signed, sign_audio.stamp(stage).stamped) == (4, 4)
+    stage.close()
+    # the master's own records: the laptop's key and tempo, its own loudness, its key of now
+    assert rows(there) == {
+        "cd": (101.0, "D", NEW, 0.25, False, pub(now)), "first": (102.0, "D", NEW, 0.25, False, pub(now)),
+        "second": (103.0, "D", NEW, 0.25, False, pub(now)), "mp3": (104.0, "D", NEW, 0.25, False, pub(now)),
+        "better": (120.5, None, OLD, 0.25, False, pub(before))}
+
+    held, there_held = rows(cur), rows(there)
+    assert sync("audio_features") == 0                              # the laptop's own stand against the master's
+    assert read_and_give(tmp_path / "again") == 4
+    assert readings.take(taking, tmp_path / "again", pub(LAPTOP)) == {
+        "readings": 4, "by_print": 0, "by_track": 0, "left": 1}
+    assert (rows(cur), rows(there)) == (held, there_held)
+    taking.close()
+    master.close()

@@ -19659,7 +19659,8 @@
   }
   /* The re-read of old tracks (backend/reread.py; GET /api/settings/library →
      reread): shown while the node analyses and a track is left whose key and
-     tempo an earlier version of it read, or while it runs. */
+     tempo an earlier version read, here or on the node they came from, or
+     while it runs. */
   const _rereadShown = (r, localAnalysis) => !!(r && localAnalysis && (r.tracks || r.running));
   function _rereadLine(r) {
     if (!r) return '';

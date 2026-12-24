@@ -219,15 +219,25 @@ def pending_sql(kind: str, record: str, source: str, file: str = "mf",
 
 def older_features_sql(record: str, source: str, file: str = "mf") -> str:
     """Whether the track's features record `record`, of the source row
-    `source`, was made here from the analysis-source file `file` by an older
-    method than this release's (record_sig.FEATURES_ANALYSIS_VERSION): what
-    the re-read makes anew once the owner starts it (reread.py). Never
-    pending: the record is as valid as it was, and the passes ask only for
-    what is missing or of another copy. A source row names a file only where
-    this node made the record from it, so neither a stream's record nor a
-    peer's is one."""
-    return (f"({record}.analysis_version < {FEATURES_ANALYSIS_VERSION}"
-            f" AND {source}.media_file_id = {file}.id)")
+    `source`, is of an older method than this release's
+    (record_sig.FEATURES_ANALYSIS_VERSION) and the analysis-source file `file`
+    can give it anew: what the re-read reads once the owner starts it
+    (reread.py). By that alone it is not pending: the record is as valid as it
+    was, and the passes ask only for what is missing or of another copy.
+
+    Two kinds. One this node made from this file: a source row names a file
+    only where it did, so a stream's record is none (the file it waits for is
+    the passes' work). And, since 2026-12-24 (REREAD-ALL-1), one another node
+    made of the file's own material (file_material_sql), whatever
+    `enrichment.reanalyze_imported` says of re-deriving the whole analysis.
+    Where the file here is a lossy one, only a record its author calls lossy
+    (is_lossless is all the wire says of his copy): once saved, the file's own
+    record outranks any received one (MATERIAL_RANK_SQL), a better copy's too,
+    so that one is not read."""
+    return f"""({record}.analysis_version < {FEATURES_ANALYSIS_VERSION}
+             AND ({source}.media_file_id = {file}.id
+                  OR ({source}.imported AND ({source}.is_lossless IS FALSE OR {file}.is_lossless)
+                      AND {file_material_sql(source, file)})))"""
 
 
 # An embedding holds its kind only with its segments: a portrait without them
@@ -703,15 +713,18 @@ def _piped_print(fpcalc: str, local_path: str, cue_start, cue_end) -> Optional[s
 def get_or_create_local(db: Session, track_id, media_file_id: int,
                         file_path: str, sample_rate, bit_depth,
                         is_lossless, duration_seconds=None,
-                        cue_start=None, cue_end=None) -> Optional[int]:
+                        cue_start=None, cue_end=None,
+                        fingerprint: Optional[str] = None) -> Optional[int]:
     """analysis_sources.id for a local analysis-source file, fingerprinting it
     on first sight. duration_seconds is the scan-known material duration
     (media_files.duration_seconds) — part of the signed material declaration.
     cue_start/cue_end bound a CUE image slice so its fingerprint addresses the
-    track's material, not the whole disc. None when the file yields no
-    fingerprint: the caller saves nothing (an analysis with no address could
-    neither sign nor travel) and the pending predicate retries next run, as
-    for any file that fails to decode."""
+    track's material, not the whole disc. `fingerprint` is the file's print
+    where the caller took it already (chromaprint_file, on a thread that holds
+    no session). None when the file yields no fingerprint: the caller saves
+    nothing (an analysis with no address could neither sign nor travel) and
+    the pending predicate retries next run, as for any file that fails to
+    decode."""
     sid = db.execute(sa_text(
         "SELECT id FROM analysis_sources "
         "WHERE track_id = :tid AND media_file_id = :mfid "
@@ -720,8 +733,8 @@ def get_or_create_local(db: Session, track_id, media_file_id: int,
     if sid is not None:
         return sid
 
-    fp = chromaprint_file(settings.translate_to_local_path(file_path),
-                          cue_start, cue_end)
+    fp = fingerprint or chromaprint_file(settings.translate_to_local_path(file_path),
+                                         cue_start, cue_end)
     if fp is None:
         return None
     # Only a stream is ever "already held": an own-file registration always gets an id.

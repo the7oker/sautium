@@ -1,7 +1,13 @@
-"""The re-read of old tracks: each owned file whose key, tempo and other
-features this node made by an older method than this release's is decoded once
-more, and its features record made anew, whole (KEY-TEMPO-2, the owner's
-decision of 2026-12-23: whole files, as background work, a step of its own).
+"""The re-read of old tracks: each owned file whose track has its key, tempo
+and other features by an older method than this release's is decoded once more,
+and its features record made anew, whole (KEY-TEMPO-2, the owner's decision of
+2026-12-23: whole files, as background work, a step of its own).
+
+A record received from another node is read anew too, where the file here is of
+its material and no poorer copy (since 2026-12-24, REREAD-ALL-1): the file is
+registered as the source it is (provenance.get_or_create_local) in the same
+transaction as the record, which is this node's own from then on. The track's
+received embeddings and instruments stay as they came.
 
 It starts by the owner's word alone (Library › Enrichment), never with a
 release: until it has read a track again that track's record is the old one,
@@ -19,7 +25,7 @@ import logging
 import threading
 from collections import Counter
 from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, ThreadPoolExecutor, wait
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from sqlalchemy import text as sa_text
 
@@ -37,17 +43,23 @@ OTHERS_WAIT = "Waits for the other analysis under way"
 # Library's figures, which are counted again at each (library_counts)
 SAID_EVERY = 10
 
-_QUEUE_SQL = f"""
-    SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.duration_seconds,
-           mf.cue_start_seconds, mf.cue_end_seconds,
-           mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
-           fasrc.id AS source_id
+_TO_READ = f"""
       FROM media_files mf
       JOIN album_variants av ON av.id = mf.album_variant_id
       JOIN audio_features af ON af.track_id = mf.track_id
       JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-     WHERE {provenance.analysable_file_sql()} AND {provenance.older_features_sql("af", "fasrc")}
+     WHERE {provenance.analysable_file_sql()} AND {provenance.older_features_sql("af", "fasrc")}"""
+# `source_id`: the file's own source row, none until a pass registers it
+_QUEUE_SQL = f"""
+    SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.duration_seconds,
+           mf.cue_start_seconds, mf.cue_end_seconds,
+           mf.sample_rate, mf.bit_depth, mf.is_lossless,
+           mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
+           (SELECT max(r.id) FROM analysis_sources r
+             WHERE r.media_file_id = mf.id AND r.track_id = mf.track_id) AS source_id
+    {_TO_READ}
      ORDER BY mf.track_id"""
+_STILL_SQL = f"SELECT 1 {_TO_READ} AND mf.id = :file AND mf.track_id = :track"
 
 
 class Reread:
@@ -238,7 +250,8 @@ class Reread:
             def count(outcome: str) -> None:
                 counts[outcome] += 1
                 self._state.update(
-                    done=counts["read"], failed=counts["failed"] + counts["away"] + counts["too_long"])
+                    total=len(rows) - counts["skipped"], done=counts["read"],
+                    failed=counts["failed"] + counts["away"] + counts["too_long"])
 
             def land(all_of_them: bool) -> None:
                 """The tracks read since are saved — with `all_of_them`, every
@@ -274,6 +287,16 @@ class Reread:
                     if not under_way and seconds > longest:
                         count("too_long")
                         continue
+                    still = self._still(db, row)
+                    db.commit()
+                    if not still:
+                        count("skipped")
+                        continue
+                    if row.source_id is None and not provenance.fingerprinter().ok:
+                        # No print, no address: nothing read of it could be
+                        # saved. It waits for the tool as for a file
+                        count("away")
+                        continue
                     under_way[pool.submit(self._read, row, longest)] = row
                 else:
                     broken_off = False
@@ -283,32 +306,59 @@ class Reread:
         return not (broken_off or counts["away"] or counts["too_long"])
 
     @staticmethod
-    def _read(row, longest: float) -> Optional[Dict[str, Any]]:
-        """The file's features, on a thread of the pool; None for a file that
-        is not there to read now."""
+    def _still(db, row) -> bool:
+        """Whether the queue holds the track yet: in the hours since it was
+        read an analysis run or a peer's newer record may have come first."""
+        return db.execute(sa_text(_STILL_SQL), {
+            "min_seconds": provenance.MIN_MATERIAL_SECONDS,
+            "file": row.media_file_id, "track": row.track_id}).first() is not None
+
+    @staticmethod
+    def _read(row, longest: float) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
+        """The file's features, and its print where it has no source row yet,
+        both of the one version of the file; on a thread of the pool. None
+        for a file that is not there to read now."""
         from audio_analysis import AudioAnalyzer, decode_as_read, load_full_track_48k
         from config import settings
         path = settings.translate_to_local_path(row.file_path)
-        audio = decode_as_read(row, path, lambda: load_full_track_48k(
-            path, row.cue_start_seconds, row.cue_end_seconds, row.duration_seconds, longest))
-        return None if audio is None else AudioAnalyzer(device="cpu").features_from_array(audio)
+
+        def decode():
+            fingerprint = None
+            if row.source_id is None:
+                fingerprint = provenance.chromaprint_file(path, row.cue_start_seconds, row.cue_end_seconds)
+                if fingerprint is None:
+                    raise ValueError(f"no content address (fingerprint) of {path}")
+            return load_full_track_48k(path, row.cue_start_seconds, row.cue_end_seconds,
+                                       row.duration_seconds, longest), fingerprint
+        decoded = decode_as_read(row, path, decode)
+        if decoded is None:
+            return None
+        audio, fingerprint = decoded
+        return AudioAnalyzer(device="cpu").features_from_array(audio), fingerprint
 
     @staticmethod
     def _save(db, row, read) -> str:
         """The outcome of one track: "read" (its record made anew),
         "skipped" (its file or record is another one since), "refused",
-        "too_long", "away" or "failed". The database gone is no track's
+        "too_long", "away" or "failed". The file's source row and the record
+        are saved together or not at all. The database gone is no track's
         failure: it ends the run."""
         from sqlalchemy.exc import InterfaceError, OperationalError
         from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, refuse,
                                     save_features, still_as_read)
         try:
-            features = read.result()
-            if features is None:
+            heard = read.result()
+            if heard is None:
                 return "away"
+            features, fingerprint = heard
             with db.begin_nested():
-                if still_as_read(db, row) and save_features(db, row.track_id, features, row.source_id):
-                    return "read"
+                if still_as_read(db, row) and Reread._still(db, row):
+                    source_id = provenance.get_or_create_local(
+                        db, row.track_id, row.media_file_id, row.file_path, row.sample_rate,
+                        row.bit_depth, row.is_lossless, row.duration_seconds,
+                        row.cue_start_seconds, row.cue_end_seconds, fingerprint)
+                    if source_id is not None and save_features(db, row.track_id, features, source_id):
+                        return "read"
             return "skipped"
         except TrackTooLong as e:
             logger.info(f"The re-read: {e} — its record stays as it is")
