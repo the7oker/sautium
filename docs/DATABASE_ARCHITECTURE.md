@@ -1688,7 +1688,10 @@ through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
 failed connection or an answer that is not MusicBrainz's arms the persistent
 cooldown, and an error tied to one entity backs that item off alone
-(`mbws_queue.attempts`/`not_before`). The one other request is the genre vocabulary
+(`mbws_queue.attempts`/`not_before`). The consumer takes the best priority
+that is ready, its authors in turn, off the index in that order
+(`idx_mbws_queue_turns`, since 2026-12-24, delta 144: 0.3 ms at 300,000
+waiting, where sorting the queue took 250). The one other request is the genre vocabulary
 (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`,
 which the dump archives do not carry), an item of the same queue
 (`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a

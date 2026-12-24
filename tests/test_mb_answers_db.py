@@ -12,6 +12,7 @@ On a scratch PostgreSQL built from the migrations; the web service is
 tests/mb_fakes.FakeMusicBrainz, and the queue is worked in the test's thread."""
 
 import gzip
+import hashlib
 import json
 import secrets
 import sys
@@ -447,6 +448,57 @@ def test_a_question_is_counted_under_the_author_whose_kept_slice_raised_it(node)
     assert authors == {("artist", artist): author, ("artist_release_groups", artist): author,
                        ("release_group", group): author, ("recording", rec): None,
                        ("artist", other): None}
+
+
+def test_the_next_question_is_its_authors_turn_and_is_read_off_the_index(node):
+    """The best priority that is ready; its authors in turn, from the one
+    asked last; an author's own in the order queued. H10 of PRECHECK-1: it
+    sorted the whole queue for that, about once a second."""
+    import mb_answers
+    import random
+    rng = random.Random(10)
+    with node.cursor() as cur:
+        for i in range(400):
+            cur.execute("""INSERT INTO mbws_queue (kind, mbid, priority, author, queued_at, not_before)
+                           VALUES (%s, %s, %s, %s, now() - make_interval(secs => %s),
+                                   now() + make_interval(secs => %s))""",
+                        (rng.choice(("artist", "release", "recording")), mbid(), rng.choice((1, 3, 3, 10)),
+                         rng.choice((None, "aa", "bb", "cc", "dd")), rng.randrange(30),
+                         rng.choice((None, None, -5, 900))))
+
+        def by_the_rule(last):
+            cur.execute("""SELECT q.kind::text, q.mbid::text, q.author, q.priority FROM mbws_queue q
+                            WHERE q.not_before IS NULL OR q.not_before <= now()
+                            ORDER BY q.queued_at, q.kind, q.mbid""")
+            ready = cur.fetchall()
+            if not ready:
+                return None
+            ready = [r for r in ready if r[3] == min(r[3] for r in ready)]
+            turns = sorted({r[2] or "" for r in ready})
+            turn = next((t for t in turns if t > last), turns[0])
+            return next(r for r in ready if (r[2] or "") == turn)
+
+        last, taken = "", 0
+        while (row := mb_answers.db_query_one(mb_answers._NEXT_SQL, {"last": last})) is not None:
+            assert (row["kind"], row["mbid"], row["author"], row["priority"]) == by_the_rule(last)
+            cur.execute("DELETE FROM mbws_queue WHERE kind = %s AND mbid = %s", (row["kind"], row["mbid"]))
+            last, taken = row["author"] or "", taken + 1
+        assert by_the_rule(last) is None and taken > 250
+
+        cur.execute("DELETE FROM mbws_queue")       # those that wait on a time
+        cur.execute("""INSERT INTO mbws_queue (kind, mbid, priority, author)
+                       SELECT 'release', gen_random_uuid(), 10, CASE WHEN g % 3 > 0 THEN md5((g % 50)::text) END
+                         FROM generate_series(1, 20000) g""")
+        cur.execute("ANALYZE mbws_queue")
+        cur.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + mb_answers._NEXT_SQL, {"last": hashlib.md5(b"7").hexdigest()})
+
+        def scans(node_):
+            yield from ([node_] if "Relation Name" in node_ else [])
+            for child in node_.get("Plans", ()):
+                yield from scans(child)
+        read = list(scans(cur.fetchone()[0][0]["Plan"]))
+        assert read and all(s["Index Name"] == "idx_mbws_queue_turns" for s in read)
+        assert sum(s["Actual Rows"] * s["Actual Loops"] + s.get("Rows Removed by Filter", 0) for s in read) < 10
 
 
 def _blocked_on_a_lock(conn, timeout: float = 10.0) -> None:

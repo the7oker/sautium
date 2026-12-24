@@ -592,15 +592,24 @@ def on_unknown(fn: Callable[[str, str], None]) -> None:
 
 _READY = "(q.not_before IS NULL OR q.not_before <= now())"
 _GENRE_LIST_QUEUED_SQL = "SELECT 1 AS x FROM mbws_queue WHERE kind = 'genre_list'"
+# The best priority that is ready, its authors in turn — the first after the
+# last one asked, else the first of all — and that author's oldest. Read off
+# the index in this order (idx_mbws_queue_turns), a row or two each time: the
+# consumer picks about once a second, for the days a long queue takes.
+_LANE_SQL = f"""
+    SELECT q.kind, q.mbid, q.author, q.priority, %s AS lane
+      FROM mbws_queue q
+     WHERE {_READY} AND q.priority = (SELECT q.priority FROM mbws_queue q WHERE {_READY}
+                                       ORDER BY q.priority LIMIT 1) %s
+     ORDER BY coalesce(q.author, ''), q.queued_at, q.kind, q.mbid
+     LIMIT 1"""
 _NEXT_SQL = f"""
     SELECT kind::text AS kind, mbid::text AS mbid, author, priority FROM (
-        SELECT q.*, row_number() OVER (PARTITION BY coalesce(q.author, '')
-                                       ORDER BY q.queued_at, q.kind, q.mbid) AS turn
-          FROM mbws_queue q
-         WHERE {_READY}
-           AND q.priority = (SELECT min(q.priority) FROM mbws_queue q WHERE {_READY})
+        ({_LANE_SQL % (1, "AND coalesce(q.author, '') > %(last)s")})
+        UNION ALL
+        ({_LANE_SQL % (2, "")})
     ) x
-    ORDER BY turn, (coalesce(author, '') <= %(last)s), coalesce(author, ''), queued_at
+    ORDER BY lane
     LIMIT 1"""
 # Over every backed-off item: one that fell due since the consumer looked is
 # taken at once (zero), never waited past.
