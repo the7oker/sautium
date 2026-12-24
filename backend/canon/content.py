@@ -517,15 +517,11 @@ WITH owned AS (
     GROUP BY a.id, t.id, t.title, mf.duration_seconds
 ),
 nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM owned GROUP BY album_id),
-atitle AS (   -- atitle = normalized title; abase = the same with edition/disc suffixes
-              -- stripped (base_title, built in _abase) so "X (Deluxe Edition)" and
-              -- "X - Esper Definitive Edition - The Score" still corroborate RG "X" by name.
-              -- A copy asked alone is named as it would be lifted (_abase.title).
-    SELECT a.id::text AS album_id, {_norm('coalesce(ab.title, a.title)')} AS atitle,
-           coalesce({_norm('ab.base')}, {_norm('coalesce(ab.title, a.title)')}) AS abase
-    FROM albums a
-    LEFT JOIN _abase ab ON ab.album_id = a.id::text
-    WHERE a.id = ANY(%(albums)s::uuid[])),
+atitle AS (   -- each name the album is asked by (_abase): atitle, normalized; abase, the
+              -- same with edition/disc suffixes stripped (base_title), so "X (Deluxe
+              -- Edition)" and "X - Esper Definitive Edition - The Score" still
+              -- corroborate RG "X" by name
+    SELECT album_id, {_norm('title')} AS atitle, {_norm('base')} AS abase FROM _abase),
 cand AS (   -- title candidates within a GENEROUS duration band (the band is a perf bound on
             -- mega-bootlegged artists, not a correctness lever — studio recordings sit within
             -- seconds of the owned file); exact (=) and fuzzy (%%) each use their _recs index
@@ -583,20 +579,32 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     JOIN mb_track mt ON mt.medium = md.id
     GROUP BY d.rel_id
 ),
-valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
-             -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate
-             -- can't shadow a real lower-named match (which would wrongly NULL the album).
-    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rt.n AS rel_total,
-           GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) AS namesim, rc.is_comp
+named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
+    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rc.is_comp, rt.n AS rel_total,
+           max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
+           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
-    WHERE rc.owned_cov::float >= 0.5 * rt.n   -- release-half: R is not mostly other tracks (owned-half pre-cut)
-      AND ((rc.owned_cov::float >= {_RG_OWNED_STRONG} * rc.total   -- strong content (>= a few tracks), OR
-            AND rc.owned_cov >= {_RG_MIN_CONTENT})
-           OR GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) >= {_RG_NAME_MIN})  -- name agrees (edition-stripped too)
-      AND (NOT rc.is_comp                                         -- a comp ALSO needs the name (fuzzy tracklists
-           OR GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) >= {_RG_NAME_MIN})  -- overlap studio albums by content
+    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rc.is_comp, rt.n, rc.rgn
+),
+valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
+             -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate
+             -- can't shadow a real lower-named match (which would wrongly NULL the album).
+    SELECT n.* FROM named n
+    WHERE n.owned_cov::float >= 0.5 * n.rel_total   -- release-half: R is not mostly other tracks (owned-half pre-cut)
+      AND ((n.owned_cov::float >= {_RG_OWNED_STRONG} * n.total   -- strong content (>= a few tracks), OR
+            AND n.owned_cov >= {_RG_MIN_CONTENT})
+           OR n.namesim >= {_RG_NAME_MIN})          -- name agrees (edition-stripped too)
+      AND (NOT n.is_comp                            -- a comp ALSO needs the name (fuzzy tracklists
+           OR n.namesim >= {_RG_NAME_MIN})          -- overlap studio albums by content)
+      -- an album held in part: a release of its own name holds every owned track and
+      -- more than as many again, so it fails the release-half, and a shorter live
+      -- album or EP of the same songs passed. No other name is the album's then: what
+      -- its lengths say is the residue's to weigh (distill_album_residue; M1)
+      AND (n.its_name OR NOT EXISTS (
+            SELECT 1 FROM named w WHERE w.album_id = n.album_id AND w.its_name
+               AND w.owned_cov = w.total AND w.owned_cov::float < 0.5 * w.rel_total))
 )
 SELECT album_id, rg_mbid,          -- among content-valid releases, the one whose RG NAME is most like the
        (SELECT r.gid::text FROM mb_release r WHERE r.id = x.rel_id) AS rel_mbid
@@ -854,12 +862,20 @@ def arriving_albums(album_ids) -> set:
     return out
 
 
+# The names an album (`a`, its copies `av` that hold files) goes by: its files'
+# album tags, kept on the copies — never albums.title, which the canon writes:
+# asked by that, a group it once chose is its own best witness (M1).
+_TAGGED_AS = "coalesce(array_agg(DISTINCT av.raw_title) FILTER (WHERE av.raw_title IS NOT NULL), ARRAY[a.title])"
+
+
 def _owned_counts(artist_id):
+    """{album id: (its title, its tracks of the artist's, its files' album
+    tags)}, the artist's owned albums."""
     # Count only THIS artist's tracks (ta2): a shared/mixed album directory
     # otherwise inflates the denominator and the coverage gates become
     # unpassable — Alanis' 18 tracks inside a 38-file dir = 0.47 < every frac.
-    rows = db_query("""
-        SELECT a.id::text AS album_id, a.title, count(DISTINCT t.id) AS ntracks
+    rows = db_query(f"""
+        SELECT a.id::text AS album_id, a.title, count(DISTINCT t.id) AS ntracks, {_TAGGED_AS} AS tags
         FROM albums a
         JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
             AND aa.artist_id=%(id)s::uuid
@@ -870,7 +886,7 @@ def _owned_counts(artist_id):
             AND ta2.artist_id=%(id)s::uuid
         GROUP BY a.id, a.title
     """, {"id": str(artist_id)})
-    return {r["album_id"]: (r["title"], r["ntracks"]) for r in rows}
+    return {r["album_id"]: (r["title"], r["ntracks"], r["tags"]) for r in rows}
 
 
 def _group(rows):
@@ -981,20 +997,19 @@ def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: 
     return resolved
 
 
-def _release_groups(cur, artist_id, titles: dict, copy: int = None) -> dict:
-    """{album id: (group, release)} for the verified albums of `titles`
-    ({album id: its title}) by _RG_SQL's bidirectional gate; `copy` asks
-    one copy of its album alone, named by its title here."""
+def _release_groups(cur, artist_id, names: dict, copy: int = None) -> dict:
+    """{album id: (group, release)} for the verified albums of `names`
+    ({album id: the names it goes by}) by _RG_SQL's bidirectional gate;
+    `copy` asks one copy of its album alone."""
     # edition-stripped titles for the RG name gate (single source of
     # truth = base_title; SQL can't strip the edition word list), folded by
     # the query as the group's name is: one fold on both sides
     cur.execute("DROP TABLE IF EXISTS _abase")
-    cur.execute("CREATE TEMP TABLE _abase (album_id text PRIMARY KEY, base text, title text)")
+    cur.execute("CREATE TEMP TABLE _abase (album_id text, base text, title text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _abase (album_id, base, title) VALUES %s",
-                                   [(aid, base_title(t), t if copy is not None else None)
-                                    for aid, t in titles.items()])
+                                   [(aid, base_title(t), t) for aid, titles in names.items() for t in titles])
     cur.execute("SET pg_trgm.similarity_threshold = %s", (_RG_SIM,))
-    cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(titles), "copy": copy})
+    cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(names), "copy": copy})
     return {r["album_id"]: (r["rg_mbid"], r["rel_mbid"]) for r in cur.fetchall()}
 
 
@@ -1051,14 +1066,14 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             cur.execute(_AGROUP_DROP)
             cur.execute(_AGROUP_SQL)
             try:
-                resolved = _verify(cur, artist_id, name, {aid: ntr for aid, (_t, ntr) in owned.items()})
+                resolved = _verify(cur, artist_id, name, {aid: ntr for aid, (_t, ntr, _tags) in owned.items()})
                 # each copy of the loose tracks alone, while _agroup is empty
                 for c in _loose_copies(artist_id, sorted(loose)):
                     got = _verify(cur, artist_id, name, {c["album_id"]: c["ntracks"]}, copy=c["variant"],
                                   albums=resolved)
                     if not got:
                         continue
-                    rg, rel = _release_groups(cur, artist_id, {c["album_id"]: c["title"]},
+                    rg, rel = _release_groups(cur, artist_id, {c["album_id"]: [c["title"]]},
                                               copy=c["variant"]).get(c["album_id"], (None, None))
                     if rg:
                         m = got[c["album_id"]]
@@ -1066,7 +1081,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                       "artist_mbid": _dominant(m)})
                 # RG once over the verified albums — decoupled from the verifying pass
                 grouped_ids = [aid for aid in resolved if aid not in loose]
-                rg = _release_groups(cur, artist_id, {aid: owned[aid][0] for aid in grouped_ids}) \
+                rg = _release_groups(cur, artist_id, {aid: owned[aid][2] for aid in grouped_ids}) \
                     if grouped_ids else {}
                 for aid, r in resolved.items():
                     r["rg"], r["rel"] = rg.get(aid, (None, None))
@@ -1111,7 +1126,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                 cur.execute(_AGROUP_DROP)
 
     albums = []
-    for aid, (title, ntr) in owned.items():
+    for aid, (title, ntr, _tags) in owned.items():
         r = resolved.get(aid)
         albums.append({
             "album_id": aid, "title": title, "ntracks": ntr,

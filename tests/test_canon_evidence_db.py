@@ -21,7 +21,8 @@ for p in (REPO, REPO / "backend", REPO / "tests"):
 pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
-from mb_fakes import Library, Slice, dump_fed, mbid, record  # noqa: E402
+from mb_fakes import Library, Slice, dump_fed, gid, mbid, record  # noqa: E402
+from tests.test_copy_removal_db import library  # noqa: E402,F401
 
 UNKNOWN = "125ec42a-7229-4250-afc5-e057484327fe"
 ANONYMOUS = "f731ccc4-e22a-43af-a747-64213329e088"
@@ -50,12 +51,12 @@ def files(cur) -> dict:
     return dict(cur.fetchall())
 
 
-def _canon(passes: int = 1) -> None:
+def _canon(passes: int = 1, take_arriving: bool = True) -> None:
     """The import's canon and its residue, as canon.post_import runs them."""
     from canon import content
     for _ in range(passes):
-        content.canonicalize_pending()
-        content.distill_album_residue(dry_run=False)
+        content.canonicalize_pending(take_arriving=take_arriving)
+        content.distill_album_residue(dry_run=False, take_arriving=take_arriving)
 
 
 # -- L1: music nobody named ----------------------------------------------------
@@ -302,3 +303,96 @@ def test_a_name_takes_no_mbid_from_an_artist_who_owns_files(node):
         Library(cur, "The Marmalade & Toast").album("Kitchen Tapes", [("Oven", 201), ("Butter", 187)])
         _canon(2)
         assert links(cur) == {"Marmalade": {his: "overlap_verified"}, "Toast": {toast: "name_exact"}}
+
+
+# -- M1: an album held in part, and the name the canon itself wrote -----------------
+
+SONGS = ["Overture", "Harbour", "Night Bus", "Wheat", "Tin Roof", "Nadia", "Salt", "Kingfisher", "Last Bus", "Low Water"]
+STUDIO = [(t, 180 + 11 * i) for i, t in enumerate(SONGS)]
+LIVE = [(t, sec + 24 + 3 * i) for i, (t, sec) in enumerate(STUDIO[:8])]
+
+
+def _tidewater(cur) -> dict:
+    """The studio album of ten songs and the live album of eight of them."""
+    s = Slice(cur)
+    c = s.credit((s.artist(gid("oak"), "Oak Assembly"), "Oak Assembly"))
+    return {record(s, c, name, songs): name for name, songs in (("Tidewater", STUDIO), ("Tidewater Live", LIVE))}
+
+
+def _bring(numbers, album: str = "Tidewater", songs=STUDIO) -> None:
+    """The album's files `numbers` as a scan reads them, no total declared."""
+    import scanner
+    from config import settings
+    root = f"{settings.music_library_path}/Oak Assembly/{album}"
+    scanner.import_metadata([(root, {
+        "file_path": f"{root}/{n:02d}.flac", "title": songs[n - 1][0], "artist": "Oak Assembly",
+        "album_artist": "Oak Assembly", "album": album, "year": 2004, "track_number": n, "disc_number": 1,
+        "track_total": None, "disc_total": None, "duration_seconds": songs[n - 1][1], "file_format": "FLAC",
+        "is_lossless": True, "sample_rate": 44100, "bit_depth": 16}) for n in numbers],
+        sink=scanner.LOCAL_FILES, stats={})
+
+
+def _shown(cur, groups: dict) -> list:
+    """The owned albums: (title, its group's name, files, recordings of the
+    studio album among theirs)."""
+    cur.execute("""SELECT al.title, al.musicbrainz_id::text, count(*),
+                          count(*) FILTER (WHERE f.recording_mbid = ANY(%s::uuid[]))
+                     FROM media_files f JOIN album_variants av ON av.id = f.album_variant_id
+                     JOIN albums al ON al.id = av.album_id GROUP BY al.id ORDER BY 1""",
+                ([gid(f"Tidewater/{t}") for t in SONGS],))
+    return [(title, groups.get(group), n, studio) for title, group, n, studio in cur.fetchall()]
+
+
+@pytest.mark.parametrize("take", (True, False))
+@pytest.mark.parametrize("first", (10, 4, 1))
+def test_an_album_that_comes_in_parts_is_the_one_its_files_name(node, library, first, take):  # noqa: F811
+    """Four files fill less than half of the album their tag names and half
+    of a live album of the same songs: they took the live one's group and
+    title, and the other six could not move them."""
+    with node.cursor() as cur:
+        groups = _tidewater(cur)
+        _bring(range(1, first + 1))
+        _canon(take_arriving=take)
+        assert all(title == "Tidewater" and group in (None, "Tidewater")
+                   for title, group, _n, _s in _shown(cur, groups))
+        _bring(range(first + 1, 11))
+        _canon(take_arriving=take)
+        assert _shown(cur, groups) == [("Tidewater", "Tidewater", 10, 10)]
+
+
+def test_a_group_the_canon_wrote_is_no_witness_of_itself(node, library):  # noqa: F811
+    """The album as an earlier release left it: whole, tagged "Tidewater",
+    in the live album's group and under its title. Its artist's next pass
+    asks by the tag."""
+    from canon.identity import recanonicalize_album_variants
+    import database
+    with node.cursor() as cur:
+        groups = _tidewater(cur)
+        _bring(range(1, 11))
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                    "RETURNING id::text", (next(g for g, n in groups.items() if n == "Tidewater Live"),))
+        album = cur.fetchone()[0]
+        cur.execute("SELECT id FROM album_variants")
+        with database.SessionLocal() as db:
+            recanonicalize_album_variants(db, album, [cur.fetchone()[0]], "Tidewater Live")
+            db.commit()
+        assert _shown(cur, groups)[0][:2] == ("Tidewater Live", "Tidewater Live")
+        _canon()
+        assert _shown(cur, groups) == [("Tidewater", "Tidewater", 10, 10)]
+
+
+def test_a_live_album_held_in_part_is_the_live_album(node, library):  # noqa: F811
+    with node.cursor() as cur:
+        groups = _tidewater(cur)
+        _bring(range(1, 5), "Tidewater Live", LIVE)
+        _canon()
+        assert _shown(cur, groups)[0][:2] == ("Tidewater Live", "Tidewater Live")
+
+
+def test_a_title_no_group_bears_is_still_known_by_its_songs(node, library):  # noqa: F811
+    """A regional title: no release of the tag's name keeps the others out."""
+    with node.cursor() as cur:
+        groups = _tidewater(cur)
+        _bring(range(1, 11), "Wasserstand")
+        _canon()
+        assert _shown(cur, groups) == [("Tidewater", "Tidewater", 10, 10)]
