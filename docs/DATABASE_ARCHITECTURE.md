@@ -1242,14 +1242,18 @@ share, from pass to pass (B-307).
 (`album_variants.raw_title`, every owned copy's; since 2026-12-24,
 CANON-MEND-1), never by `albums.title`, which the canon itself writes: an
 album once filed under a live album's group and name was asked by that name
-ever after. Of the releases that hold it both ways, first comes the one it is,
-exactly its tracks at their lengths (2 s), unless one of its own name holds
-every track and no length MusicBrainz has there says otherwise; then those
-the content proves or that bear its name; then the likest name, accents aside.
-A release of its own name that holds every owned track and more than as many
-again keeps every other name out: four files of a ten-track album fill less
-than half of it, and a shorter live album or EP of the same songs is not what
-they are. Such an album is the positional pass's and the residue's to weigh.
+ever after. Of the releases that hold it both ways, first comes the one it
+is, exactly its tracks at their lengths (2 s), unless one of its own name
+holds every track and no length MusicBrainz has there says otherwise; then
+those the content proves or that bear its name; then the likest name,
+accents aside. A release of its own name that holds every owned track and
+more than as many again keeps every other name out: four files of a
+ten-track album fill less than half of it, and a shorter live album or EP of
+the same songs is not what they are. But a release the copy holds whole is
+not kept out where its lengths are no worse there than on that album, nor is
+a single MusicBrainz has no lengths of: one tagged by its A side has its
+songs on the album of that name too. An album kept from the other names is
+the positional pass's and the residue's to weigh.
 
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's

@@ -608,10 +608,16 @@ valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, s
       -- an album held in part: a release of its own name holds every owned track and
       -- more than as many again, so it fails the release-half, and a shorter live
       -- album or EP of the same songs passed. No other name is the album's then: what
-      -- its lengths say is the positional pass's and the residue's to weigh (M1)
+      -- its lengths say is the positional pass's and the residue's to weigh (M1).
+      -- But for a release held whole whose lengths are no worse than that one's: a
+      -- single tagged by its A side, whose songs the album of that name has too. And a
+      -- single MusicBrainz has no lengths of: two files are seldom by chance just its two
       AND (n.its_name OR NOT EXISTS (
             SELECT 1 FROM named w WHERE w.album_id = n.album_id AND w.its_name
-               AND w.owned_cov = w.total AND w.owned_cov::float < 0.5 * w.rel_total))
+               AND w.owned_cov = w.total AND w.owned_cov::float < 0.5 * w.rel_total
+               AND NOT (n.owned_cov = n.total AND n.rel_total = n.total
+                        AND (n.off = 0 AND n.total < {_RG_MIN_CONTENT}
+                             OR n.lendiff <= w.lendiff + {round(TRACK_LENGTH_FIT_S * 1000)} * n.total))))
 )
 SELECT album_id, rg_mbid,          -- among content-valid releases: the one the album IS, exactly its tracks at
        (SELECT r.gid::text FROM mb_release r WHERE r.id = x.rel_id) AS rel_mbid

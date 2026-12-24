@@ -447,6 +447,31 @@ def test_a_likeness_alone_stands_after_what_the_songs_prove(node, library):  # n
             "Oak Assembly": _off(HITS, 4)})[1] == "Oak Assembly"
 
 
+@pytest.mark.parametrize("drift", (0, 2.6), ids=("exact", "another-pressing"))
+@pytest.mark.parametrize("name, held", (("Tidewater / Ebb", 2), ("Tidewater EP", 4)))
+def test_a_single_held_whole_is_no_part_of_the_album_of_its_name(node, library, name, held, drift):  # noqa: F811
+    """Tagged by its A side, its songs all on the album of that name."""
+    with node.cursor() as cur:
+        assert _group_of(cur, "Tidewater", {"Tidewater": HITS, name: HITS[:held]},
+                         _off(HITS[:held], drift))[1] == name
+
+
+def test_a_single_no_length_speaks_of_is_no_part_of_the_album_either(node, library):  # noqa: F811
+    with node.cursor() as cur:
+        assert _group_of(cur, "Tidewater", {"Tidewater": HITS, "Tidewater / Ebb": [(t, None) for t, _s in HITS[:2]]},
+                         HITS[:2])[1] == "Tidewater / Ebb"
+
+
+@pytest.mark.parametrize("live", (lambda: _off(HITS[:4], 11), lambda: [(t, None) for t, _s in HITS[:4]]),
+                         ids=("its own lengths", "no lengths"))
+def test_a_live_ep_of_the_songs_held_is_no_part_of_the_album(node, library, live):  # noqa: F811
+    """Four files of the album, and exactly these four songs on a live EP:
+    the lengths are the album's."""
+    with node.cursor() as cur:
+        assert _group_of(cur, "Tidewater", {"Tidewater": HITS, "Tidewater: Four Live": live()},
+                         HITS[:4])[1] in (None, "Tidewater")
+
+
 def test_a_disc_of_a_set_is_the_album_it_is_track_for_track(node, library):  # noqa: F811
     """The set the tag names holds every one of them and more than as many
     again, so the names give nothing; the disc was an album of its own as
