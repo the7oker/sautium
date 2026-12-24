@@ -541,6 +541,8 @@ def test_stage_c_mints_at_random_never_most_scrobbled_first(db, monkeypatch):
     with db.cursor() as cur:
         cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Heard Often'), (%s, 'Heard Once')",
                     (often, once))
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES "
+                    "(gen_random_uuid(), %s, 'phantom'), (gen_random_uuid(), %s, 'phantom')", (often, once))
         for i in range(9):
             _wait(cur, i, f"Song {i}", artist="Heard Often")
         _wait(cur, 100, "A Song", artist="Heard Once")
@@ -591,3 +593,122 @@ def test_the_similar_artists_of_the_top_set_are_fetched_in_random_order(db, monk
         firsts.add(fetched[0])
     assert firsts == {"Heard Lately", "Heard Long Ago"}
 
+
+
+BARRY, WHOLE, DUET_REC = (str(uuid.uuid4()) for _ in range(3))
+
+
+def _duet(cur, whole=None):
+    """MusicBrainz credits "Duet" to Sade and Barry Low, two artists; `whole`
+    registers one more artist by that name."""
+    cur.execute("INSERT INTO mb_artist (id, gid, name) VALUES (3, %s, 'Barry Low'), (5, %s, 'Cleo')",
+                (BARRY, str(uuid.uuid4())))
+    cur.execute("INSERT INTO mb_artist_credit_name (artist_credit, position, artist, name) "
+                "VALUES (30, 0, 1, 'Sade'), (30, 1, 3, 'Barry Low')")
+    cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) "
+                "VALUES (300, %s, 'Duet', 30, 240000)", (DUET_REC,))
+    if whole:
+        cur.execute("INSERT INTO mb_artist (id, gid, name) VALUES (4, %s, %s)", (WHOLE, whole))
+
+
+def _pass(monkeypatch):
+    import lastfm_history
+    import mb_backend
+    monkeypatch.setattr(scrobbles, "_after_binding", lambda **kw: None)
+    monkeypatch.setattr(lastfm_history, "resume_below_budget", lambda: None)
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+    return scrobbles.run_pass({"full": True, "names": [], "artists": []})
+
+
+JOINED = ["Sade & Barry Low", "Sade, Barry Low", "Sade and Barry Low", "Sade with Barry Low",
+          "Sade & Barry Low feat. Cleo", "Sade vs. Barry Low", "Sade feat. Barry Low & Cleo"]
+
+
+@pytest.mark.parametrize("credit", JOINED)
+def test_a_joined_credit_is_on_the_track_a_file_tagged_so_is_on(db, credit):
+    """The song is here, on the track of a file of that tag: the reading that
+    names the file's artist names the credit's (B-623)."""
+    from canon.occurrence import _ArtistReading
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _duet(cur)
+        assert _ArtistReading()._cut(credit.split(" feat.")[0])[0] == "Sade"
+        _slot(cur, str(track_uuid("Duet", "Sade")), "Duet", 240)
+        _wait(cur, 0, "Duet", artist=credit)
+    assert len(scrobbles.bind_known(None)) == 1
+    with db.cursor() as cur:
+        assert [t for t, *_ in _listens(cur)] == [str(track_uuid("Duet", "Sade"))]
+
+
+@pytest.mark.parametrize("credit", JOINED)
+def test_a_joined_credit_is_resolved_as_its_first_artist(db, monkeypatch, credit):
+    """Nothing here carries the song: MusicBrainz's catalogue of the first
+    artist gives it, and the page no longer says MusicBrainz cannot place it."""
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _duet(cur)
+        _wait(cur, 0, "Duet", artist=credit)
+    _pass(monkeypatch)
+    with db.cursor() as cur:
+        assert [t for t, *_ in _listens(cur)] == [str(track_uuid("Duet", "Sade"))]
+    assert scrobbles.waiting_breakdown() == {"queue": 0, "no_artist": 0, "no_title": 0}
+
+
+@pytest.mark.parametrize("whole,credit", [("Sade & Barry Low", "Sade & Barry Low"),
+                                          ("Sade and Barry Low", "Sade & Barry Low"),
+                                          ("Sade, Barry Low", "Sade, Barry Low"),
+                                          ("Sade Meets Barry Low", "Sade Meets Barry Low"),
+                                          ("Sade vs. Barry Low", "Sade vs. Barry Low"),
+                                          (None, "Sade & Nobody Known"),
+                                          (None, "Sade, Nobody Known & Barry Low")])
+def test_a_band_of_that_name_and_an_unknown_part_are_not_cut(db, monkeypatch, whole, credit):
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _duet(cur, whole)
+        _slot(cur, str(track_uuid("Duet", "Sade")), "Duet", 240)
+        _wait(cur, 0, "Duet", artist=credit)
+    _pass(monkeypatch)
+    with db.cursor() as cur:
+        assert _listens(cur) == []
+        cur.execute("SELECT artist_id FROM pending_scrobble_artists")
+        assert cur.fetchone() == (None,)
+
+
+def test_the_names_tried_before_are_due_once_more(db):
+    """scrobble_credit_v1: every waiting name, tried before the update, is
+    tried again once — and a second run of the step changes nothing more."""
+    import db_migrate
+    with db.cursor() as cur:
+        _duet(cur)
+        _wait(cur, 0, "Duet", artist="Sade & Barry Low")
+        _wait(cur, 9, "Kiss of Life")
+        cur.execute("UPDATE pending_scrobble_artists SET checked_at = now()")
+    db.autocommit = False
+    try:
+        assert db_migrate._reopen_waiting_scrobble_names(db) == 2
+        assert db_migrate._reopen_waiting_scrobble_names(db) == 0
+    finally:
+        db.autocommit = True
+    assert scrobbles.resolve_names()["resolved"] == 2
+
+
+def test_a_song_heard_under_two_printed_names_is_one_track_of_its_own_id(db):
+    """MusicBrainz names the recording "Smooth Operator" and prints it as
+    "Smooth Operator (2011 Remaster)" too: heard under both, it is one track,
+    its id made of the title it stands with — the one the file is on when the
+    owner adds it. A print that says more than a remaster keeps its words."""
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO mb_track (id, gid, recording, name, artist_credit) VALUES "
+                    "(1002, %s, 101, 'Smooth Operator (2011 Remaster)', 10), "
+                    "(1003, %s, 100, 'Kiss of Life (Single Mix)', 10)", (str(uuid.uuid4()), str(uuid.uuid4())))
+        _wait(cur, 0, "Smooth Operator")
+        _wait(cur, 60, "Smooth Operator (2011 Remaster)")
+        _wait(cur, 120, "Smooth Operator - 2011 Remaster")
+        _wait(cur, 180, "Kiss of Life (Single Mix)")
+    resolved = scrobbles.resolve_names()["artists"]
+    assert scrobbles.bind_catalogue(resolved)["bound"] == 4
+    with db.cursor() as cur:
+        cur.execute("SELECT id::text, title FROM tracks ORDER BY title")
+        assert cur.fetchall() == [(str(track_uuid(t, "Sade")), t)
+                                  for t in ("Kiss of Life (Single Mix)", "Smooth Operator")]

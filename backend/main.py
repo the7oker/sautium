@@ -3012,6 +3012,16 @@ def _wake_ai_canon(keys) -> None:
     start_aicanon_job(artists=keys)
 
 
+def _wake_shelves(artist_ids) -> None:
+    """The artists whose discography's answers have come: an imported
+    history's go on in the scrobble canon, which asked before discovery does;
+    the rest in the background DB steps."""
+    import background_enrichment
+    from canon import scrobbles
+    if set(artist_ids) - set(scrobbles.shelves_answered(artist_ids)):
+        background_enrichment.wake_db_steps("MusicBrainz answers")
+
+
 def _register_mb_wakers() -> None:
     """What each kind of subject waiting on MusicBrainz's answers runs when
     its last answer arrives (mb_answers.on_ready)."""
@@ -3023,8 +3033,7 @@ def _register_mb_wakers() -> None:
     mb_answers.on_ready("album_residue", lambda keys: _start_canon_trigger(residue=keys))
     mb_answers.on_ready("credit_head",
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
-    mb_answers.on_ready("discography",
-                        lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
+    mb_answers.on_ready("discography", _wake_shelves)
     mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
     mb_answers.on_ready("ai_canon", _wake_ai_canon)
     from canon import ai_album

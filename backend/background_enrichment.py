@@ -417,7 +417,8 @@ def _step_sync_discographies(limit: int) -> Dict[str, int]:
     work; `mb_loading` (a dump reload holds the advisory lock) ends the
     batch early. On a node with slices an artist's sync may wait for
     MusicBrainz's answers (`waiting`): the batch goes on, and the answers'
-    arrival wakes the DB steps for it (main._register_mb_wakers).
+    arrival wakes the DB steps for it — the scrobble canon for an imported
+    history's artist (main._wake_shelves).
     """
     from discography import stale_canonized_artists, sync_artist_discography
 

@@ -114,6 +114,15 @@ def answer(kind: str, mbid: str) -> Optional[Answer]:
     return Answer(row["status"], str(mbid), row["target"], row["answered_at"]) if row else None
 
 
+def fresh_answers(kind: str, mbids: List[str]) -> List[Answer]:
+    """The fresh answers held for `mbids` of one kind, asked at once."""
+    held = (Answer(r["status"], r["mbid"], r["target"], r["answered_at"]) for r in db_query("""
+        SELECT mbid::text AS mbid, status::text AS status, target::text AS target, answered_at
+          FROM mbws_answers WHERE kind = %(k)s AND mbid = ANY(CAST(%(m)s AS uuid[]))""",
+        {"k": kind, "m": list(mbids)}))
+    return [a for a in held if a.fresh]
+
+
 def _credits(owner_kind: str, owners: List[str]) -> Dict[str, List[dict]]:
     out: Dict[str, List[dict]] = defaultdict(list)
     if not owners:
