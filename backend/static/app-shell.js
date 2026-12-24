@@ -11229,9 +11229,11 @@
     // a scroll that may be the layout's own.
     // The thread's scroll is counted from its end (style.css .thread), so
     // what is put above him or taken away there moves nothing, a phone's
-    // scroll running on by itself included; what changes under him does, and
-    // is put back.
-    let follow = true, below = 0;
+    // scroll running on by itself included; what changes under him does — a
+    // message, the room's height, every line in a phone turned on its side —
+    // and is put back: `place`, the message he reads and where it stands,
+    // taken as he scrolls and as the thread is drawn.
+    let follow = true, below = 0, place = null;
     function paintBelow() {
       belowEl.hidden = !below;
       belowEl.textContent = below > 1 ? `${fmtNum(below)} new messages ↓` : 'New message ↓';
@@ -11245,12 +11247,14 @@
       if (follow && below) { below = 0; paintBelow(); }
     }, { root: threadEl });
     endWatch.observe(screen.querySelector('#chatEnd'));
-    let floor = threadEl.getBoundingClientRect().bottom;
-    const roomWatch = new ResizeObserver(() => {
-      const was = floor;
-      floor = threadEl.getBoundingClientRect().bottom;
-      if (!follow) threadEl.scrollTop += floor - was;
-    });
+    const markPlace = () => { place = firstInSight(); };
+    threadEl.addEventListener('scroll', markPlace, { passive: true });
+    function keepPlace() {
+      const moved = !follow && place && place.el.isConnected
+        ? place.el.getBoundingClientRect().top - place.top : 0;
+      if (moved) threadEl.scrollTop += moved;
+    }
+    const roomWatch = new ResizeObserver(keepPlace);
     roomWatch.observe(threadEl);
     belowEl.addEventListener('click', toEnd);
 
@@ -11268,7 +11272,7 @@
 
     const drawn = new Map();        // what stands in the thread: a message's id → its element and markup
     function draw(rows) {
-      const reading = follow ? null : firstInSight();
+      markPlace();
       const stay = new Set(rows.map(row => row.id));
       for (const [id, was] of drawn) {
         if (!stay.has(id)) { was.el.remove(); drawn.delete(id); }
@@ -11285,9 +11289,10 @@
         if (one.el === at) at = at.nextElementSibling;
         else messagesEl.insertBefore(one.el, at);
       }
-      const again = reading && messagesEl.querySelector(`[data-msg="${reading.id}"]`);
-      const moved = again ? again.getBoundingClientRect().top - reading.top : 0;
-      if (moved) threadEl.scrollTop += moved;
+      const again = place && messagesEl.querySelector(`[data-msg="${place.id}"]`);    // drawn anew, perhaps
+      if (again) place.el = again;
+      keepPlace();
+      markPlace();
     }
     function drawThread() {
       draw(shown.messages.length || shown.older ? threadRows(shown.messages, friend)
@@ -11300,20 +11305,22 @@
     let asked = 0;          // this screen's own count: another chat's answer is no older one of this
     async function loadMessages() {
       const mine = ++asked, fresh = () => mine === asked;
-      if (shown) letGo();
-      const from = shown && shown.older ? shown.messages[0] : null;
+      const far = shown ? farAbove() : 0;
+      const from = shown && (far || shown.older) ? shown.messages[far] : null;
+      const unread = new Set(shown ? shown.messages.slice(0, far) : []);
       let got;
       try {
         got = await readMessages(from ? { since: from.key }
           : shown && !shown.older ? { since: '' } : { limit: THREAD_PAGE + 1 });
       } catch (err) {
         console.warn('Could not load messages', err);
-        if (!shown && fresh()) {                   // else what is shown stands
-          draw([{ id: 'none', html: `<div class="thread-empty">${escapeHtml(unreachableCopy(err))}</div>` }]);
-        }
+        if (!fresh()) return;
+        if (shown) watchTop();                     // what is shown stands, and its top is looked at again
+        else draw([{ id: 'none', html: `<div class="thread-empty">${escapeHtml(unreachableCopy(err))}</div>` }]);
         return;
       }
       if (!fresh()) return;
+      let climbed = false;
       if (!shown) shown = threadPage(got);
       else {
         const before = new Set(shown.messages.map(m => m.id));
@@ -11326,10 +11333,16 @@
           const at = shown.messages.findIndex(m => String(m.id) === reading.id);
           below += shown.messages.slice(at + 1).filter(m => m.direction === 'in' && !before.has(m.id)).length;
         }
+        // Let go as the answer is drawn, by where he stands now: what is
+        // drawn is always the whole of `shown`
+        const gone = farAbove();
+        if (gone) shown = { messages: shown.messages.slice(gone), older: true };
+        climbed = shown.messages.some(m => unread.has(m));
       }
       drawThread();
       paintBelow();
       watchTop();
+      if (climbed) loadMessages();       // up to what this answer does not cover
     }
 
     // The older ones come by themselves: the thread's top nearer than a
@@ -11362,7 +11375,7 @@
       if (climb !== mine) return;
       climb = null;
       if (!got) { olderEl.hidden = false; return; }
-      // Its place may have been let go meanwhile
+      // Its place may have been let go meanwhile, or deleted
       if ((shown.messages[0] || { key: '' }).key === from) {
         const page = threadPage(got);
         shown = { messages: page.messages.concat(shown.messages), older: page.older };
@@ -11372,17 +11385,24 @@
       watchTop();
     }
 
-    // The message at the top of what the reader sees, and where it stands
+    // The message at the top of what the reader sees, and where it stands:
+    // found by halves, for it is asked at every scroll of a long thread
     function firstInSight() {
       const top = threadEl.getBoundingClientRect().top;
-      const row = [...messagesEl.querySelectorAll('[data-msg]')]
-        .find(el => el.getBoundingClientRect().bottom > top);
-      return row && { id: row.dataset.msg, top: row.getBoundingClientRect().top };
+      const rows = messagesEl.children;
+      let at = 0, end = rows.length;
+      while (at < end) {
+        const half = (at + end) >> 1;
+        if (rows[half].getBoundingClientRect().bottom > top) end = half;
+        else at = half + 1;
+      }
+      const el = rows[at] && rows[at].querySelector('[data-msg]');
+      return el ? { el, id: el.dataset.msg, top: el.getBoundingClientRect().top } : null;
     }
-    function letGo() {
+    // How many of the messages shown lie further above him than are kept
+    function farAbove() {
       const reading = firstInSight();
-      const at = reading ? shown.messages.findIndex(m => String(m.id) === reading.id) : 0;
-      if (at > THREAD_KEPT) shown = { messages: shown.messages.slice(at - THREAD_KEPT), older: true };
+      return reading ? Math.max(0, shown.messages.findIndex(m => String(m.id) === reading.id) - THREAD_KEPT) : 0;
     }
 
     async function markRead() {
@@ -11451,18 +11471,18 @@
       window.removeEventListener('sautium:identity', paintIdentity);
       window.removeEventListener('sautium:route', onRoute);
     };
-    const onChat = async () => {
+    const onChat = async e => {
       if (!document.contains(threadEl)) return detach();
+      // A connection anew: a page asked for before it went out on one this
+      // page has left, and may never be answered (a phone that slept)
+      if (e.detail && e.detail.connected) dropClimb();
       await loadFriend();      // status may have changed — and the bubbles' line reads it
       loadMessages();
       markRead();
     };
     // The node's first sign: a page asked for before it went out on a link
     // that died, and the thread may be one that could not be read
-    const onReached = () => {
-      dropClimb();
-      onChat();
-    };
+    const onReached = () => onChat({ detail: { connected: true } });
     const onRoute = () => {
       if (!document.contains(threadEl)) detach();
     };

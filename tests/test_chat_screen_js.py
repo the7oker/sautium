@@ -67,22 +67,25 @@ class IntersectionObserver {
 // a message is 50 high, the thread shows 200 of them, scrolled from its end as the browser counts a reversed column
 const El = Object.getPrototypeOf(document.createElement('div')).constructor;
 if (!('value' in El.prototype)) Object.defineProperty(El.prototype, 'value', { get() { return this._value ?? ''; }, set(v) { this._value = String(v); } });
+let tall = 50;
 El.prototype.getBoundingClientRect = function () {
-  if (!this.dataset.msg) return { top: 0, bottom: room };
+  const row = this.className === 'msg' ? this.querySelector('[data-msg]') : this;
+  if (!row || !row.dataset.msg) return { top: 0, bottom: room };
   const rows = [...document.querySelectorAll('[data-msg]')];
-  const top = room - (rows.length - rows.indexOf(this)) * 50 - document.querySelector('#chatThread').scrollTop;
-  return { top, bottom: top + 50 };
+  const top = room - (rows.length - rows.indexOf(row)) * tall - document.querySelector('#chatThread').scrollTop;
+  return { top, bottom: top + tall };
 };
 // the node: each request waits until the test answers it
 const waits = [];
 const fetch = (url, opts = {}) => new Promise((resolve, reject) => {
   if (url.endsWith('/read')) { resolve({ ok: true }); return; }
-  waits.push({ to: (opts.method || 'GET') + ' ' + url.replace('/api/p2p/friends/', '').replace(/\?.*/, ''),
+  const one = { to: (opts.method || 'GET') + ' ' + url.replace('/api/p2p/friends/', '').replace(/\?.*/, ''),
                body: opts.body ? JSON.parse(opts.body).content : null, asked: Object.fromEntries(new URLSearchParams(url.split('?')[1])),
                ok: data => resolve({ ok: true, json: async () => data }),
                no: (status, detail) => resolve({ ok: false, status, headers: { get: () => null }, json: async () => ({ detail }) }),
-               silent: () => reject(Object.assign(new Error('silent'), { nodeSilent: true })) });
-  if (opts.signal) opts.signal.addEventListener('abort', () => { waits.at(-1).gone = true; reject(new Error('aborted')); });
+               silent: () => reject(Object.assign(new Error('silent'), { nodeSilent: true })) };
+  waits.push(one);
+  if (opts.signal) opts.signal.addEventListener('abort', () => { one.gone = true; reject(new Error('aborted')); });
 });
 // What the node would say of `thread`, its messages oldest first (routers/p2p.py get_messages)
 const page = (thread, { limit, before, since }) => {
@@ -143,8 +146,9 @@ eval(input.code + `
   // a reader of old messages: at the third of twelve, the end out of sight
   await open('ada', 1, msgs(1, 12));
   const thread = () => document.querySelector('#chatThread');
+  const scroll = to => { thread().scrollTop = to; thread().dispatchEvent(new Event('scroll')); };
   const read = () => { const row = [...document.querySelectorAll('[data-msg]')].find(r => r.getBoundingClientRect().bottom > 0); return [row.dataset.msg, row.getBoundingClientRect().top]; };
-  thread().scrollTop = -300; end(false);
+  scroll(-300); end(false);
   const say = async got => { window.dispatchEvent(new Event('sautium:chat-changed')); await settle();
                              const w = take('GET 1/messages'); w.ok(Array.isArray(got) ? got : got(w.asked)); await settle(); return w.asked; };
   const late = { id: 90, at: 1.5, key: '1.5|90', direction: 'in', content: 'late' };
@@ -156,16 +160,21 @@ eval(input.code + `
   resize(170);                                                 // the field grew two lines: from below
   out.room = read();
   resize(200);
+  tall = 30; resize(200);                                      // the phone on its side: every message lower
+  out.turned = read();
+  tall = 50; resize(200);
+  out.turned.push(...read());
   end(true);
   out.seen = below();
 
   // a long thread: it opens on its newest page, and the older ones come as he climbs
   let long = msgs(1, 260);
-  const answer = async () => { const w = take('GET 1/messages'); w.ok(page(long, w.asked)); await settle(); return w.asked; };
+  const answer = async w => { w ? waits.splice(waits.indexOf(w), 1) : w = take('GET 1/messages');
+                              w.ok(page(long, w.asked)); await settle(); return w.asked; };
   await open('ada', 1);
   out.opening = [await answer(), drawn().length, drawn()[0], waits.length];
   near = () => true; end(false);
-  thread().scrollTop = -(50 * 50 - 200);                       // at the very top of what there is
+  scroll(-(50 * 50 - 200));                                    // at the very top of what there is
   const top = () => { waits.splice(0); window.dispatchEvent(new Event('sautium:chat-changed')); };
   top(); await settle(); out.anew = await answer();            // any change says again where the top is
   const before = read(), kept = document.querySelector('[data-msg="211"]').parentElement;
@@ -203,11 +212,28 @@ eval(input.code + `
   const dead = waits.at(-1);
   window.dispatchEvent(new Event('sautium:reached')); await settle();
   out.dead = [dead.gone]; waits.splice(waits.indexOf(dead), 1);
+  await answer(); near = () => false;
+  // and at a connection anew, which a phone that slept wakes to with no word of an outage; a change of another chat's lets it be
+  const slept = waits.at(-1), changed = detail => { window.dispatchEvent(Object.assign(new Event('sautium:chat-changed'), { detail })); };
+  changed(); await settle(); await answer(waits.at(-1)); out.dead.push(!!slept.gone);
+  near = () => true; changed({ connected: true }); await settle();
+  out.dead.push(slept.gone); waits.splice(waits.indexOf(slept), 1);
   await answer(); near = () => false; await answer();
   out.dead.push(line(), drawn()[0]);
 
   // back at the end: what is far above is let go at the next change, and read again on the way up
-  thread().scrollTop = 0; end(true); top(); await settle();
+  const whole = () => drawn().join() === long.slice(-drawn().length).map(m => m.content).join();
+  scroll(0); end(true); top(); await settle();
+  const much = drawn().length;
+  take('GET 1/messages').silent(); await settle();             // the read did not come: nothing is let go
+  out.kept = [drawn().length === much];
+  near = () => true; top(); await settle(); take('GET 1/messages').silent(); await settle(); near = () => false;
+  await answer(); out.kept.push(drawn().length === much + 50, whole());        // and the next page joins the whole of it
+  // up again while the read is on its way, past what it covers: he keeps what he sees, and it is read too
+  top(); await settle(); const slow = waits.at(-1); end(false); scroll(-(drawn().length * 50 - 700));
+  const sees = read(); await answer(slow);
+  out.slow = [slow.asked, sees, read(), waits.map(w => w.asked), whole()]; await answer(); out.slow.push(read(), whole(), waits.length);
+  scroll(0); end(true); top(); await settle();
   out.letGo = [await answer(), drawn().length, thread().scrollTop];
   near = () => true; top(); await settle(); await answer(); near = () => false; await answer();
   out.letGo.push(drawn()[0], drawn().length);
@@ -216,7 +242,7 @@ eval(input.code + `
   end(false); near = () => true; top(); await settle(); await answer();
   while (waits.length) await answer();
   out.first = [drawn().length === long.length, line()];
-  thread().scrollTop = -(drawn().length * 50 - 200);
+  scroll(-(drawn().length * 50 - 200));
   top(); await settle(); out.first.push(waits[0].asked); await answer();
   out.first.push(waits.length);
 
@@ -271,6 +297,7 @@ def test_a_reader_of_old_messages_is_told_of_what_lies_below_him_and_not_moved(o
     assert out["late"] == [None, ["3", 0]]                    # one row came above: his own stays where it stood
     assert out["below"] == ["New message ↓", ["3", 0]]
     assert out["room"] == ["3", 0]                            # and where the room under him shrinks
+    assert out["turned"] == ["3", 0, "3", 0]                  # and where every line under him is another
     assert out["seen"] is None
 
 
@@ -295,7 +322,17 @@ def test_what_comes_and_goes_while_a_page_is_on_its_way_leaves_no_hole(out):
 
 def test_older_messages_that_did_not_come_are_said_and_come_with_the_node(out):
     assert out["line"] == [False, True, 0, True, 1]
-    assert out["dead"] == [True, False, "m60"]
+    assert out["dead"] == [True, False, True, False, "m60"]
+
+
+def test_what_is_drawn_is_the_whole_of_what_the_page_holds(out):
+    """What is far above him goes as an answer is drawn, never before it: a
+    read that failed, or one he climbed past, would leave rows on the screen
+    that the page no longer held, and the next page threw him off them."""
+    assert out["kept"] == [True, True, True]
+    asked, before, after, again, held, last, whole, waiting = out["slow"]
+    assert before == after == last and held and whole and waiting == 0
+    assert len(again) == 1 and int(again[0]["since"].split("|")[0]) < int(asked["since"].split("|")[0])
 
 
 def test_a_climbed_thread_is_not_read_whole_at_every_change(out):
@@ -320,4 +357,4 @@ def test_every_connect_says_that_the_chats_may_have_changed():
     player = (REPO_ROOT / "backend" / "static" / "player.js").read_text(encoding="utf-8")
     hello = player[player.index("msg.t === 'hello'"):]
     hello = hello[:re.search(r"\n +} else if \(msg\.t", hello).start()]
-    assert "new CustomEvent('sautium:chat-changed')" in hello
+    assert "new CustomEvent('sautium:chat-changed', { detail: { connected: true } })" in hello

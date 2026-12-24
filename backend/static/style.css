@@ -4280,8 +4280,9 @@ a.am-kind { text-decoration: none; }
 }
 /* The scroll is counted from the thread's end (a reversed column of one):
    what is put above what the reader sees, the page of older messages he
-   climbs to, moves nothing and leaves a phone's scroll running. A browser's
-   own anchoring, which not every one has, would answer the same change twice. */
+   climbs to, moves nothing and leaves a phone's scroll running. What changes
+   beneath him the page puts back (renderChatThread, keepPlace), since not
+   every browser anchors by itself. */
 .thread {
   flex: 1;
   min-height: 0;

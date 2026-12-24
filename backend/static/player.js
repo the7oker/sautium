@@ -229,7 +229,7 @@
           meterInterest.restate();
           // A message that came while there was no connection was said to
           // nobody: the badge, the friends list and an open thread read anew.
-          window.dispatchEvent(new CustomEvent('sautium:chat-changed'));
+          window.dispatchEvent(new CustomEvent('sautium:chat-changed', { detail: { connected: true } }));
         } else if (msg.t === 'library') {
           window.dispatchEvent(new CustomEvent('sautium:library', { detail: msg.d }));
         } else if (msg.t === 'meter') {
