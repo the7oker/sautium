@@ -1235,11 +1235,11 @@ class DlnaBackend(PlayerBackend):
         if self._gone:
             # Lost: stopped — its own transport state is stale — and, with a
             # spot, stopped there: the play press attaches it again and
-            # resumes there
+            # resumes there, the listen held for it (tracker: `away`)
             state = "stopped"
             if self._resume is not None:
                 position = self._resume
-                extra["resume"] = self._resume_at()
+                extra["resume"], extra["away"] = self._resume_at(), True
         elif state is None and self._parked is not None:
             state = "loading"         # a play waiting on its slot's stream
         elif self._external and not (self._loading and state == "loading"):

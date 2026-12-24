@@ -1897,6 +1897,26 @@ def test_a_switch_carries_the_listen_to_the_next_renderer(tmp_path, proxy, rende
     assert lastfm == [("update_now_playing", "Track 1")]
 
 
+def test_a_renderer_lost_and_found_plays_one_listen(tmp_path, proxy, renderers, manager, quality, heard):
+    """B-600: a renderer switched off, or asleep, under its track is out of
+    reach — the listen is held with the spot, and the Play that resumes there
+    goes on with it. It ended at the loss: a skip, or past the half one play
+    was two listens and two scrobbles."""
+    listened, lastfm = heard
+    r = renderers()
+    _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)])
+    _playing_at(manager, r, 3)
+    r.stop_answering()
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=5, what="the renderer lost")
+    lost = manager.latest_status["resume"]["position"]
+    r.answer_again()
+    assert manager.ensure_active().play()
+    _playing_at(manager, r, int(lost) + 2)
+    assert tracker.written(10)
+    assert listened == []
+    assert lastfm == [("update_now_playing", "Track 1")]
+
+
 def test_an_event_older_than_one_taken_is_not_taken(tmp_path, proxy, renderers, manager, quality, heard):
     """B-526: a renderer's NOTIFYs in flight at once land in either order —
     its load's STOPPED after its Play's PLAYING. Taken last, the older one

@@ -3129,6 +3129,8 @@ What it was doing when lost is what the instance last SAID (`_said`), never
 the renderer's transport state, stale by then. Lesson: a device the node has
 lost has no word on the queue — what it does meanwhile is unknowable, and
 the place it was lost at is the only one the person saw.
+The listen is held with the spot since 2026-12-24 (B-600, `away`): it ended
+at the loss, a skip, and past the track's half one play was two scrobbles.
 
 ### One picker row per renderer, and Play where it answers now (2026-10-24)
 
