@@ -968,7 +968,12 @@ playing" stands under `player.output` — a refused command's key, so a Play
 the output still does not take redraws it with that refusal's words — until
 an output's first status, its close or its Audio output button. Now Playing
 shows the deck at its start, stopped, and no line: the route's structured
-503 (`output_down`) is silent in `reportPlaybackResult`.
+503 (`output_down`) is silent in `reportPlaybackResult`. The node's own sound
+card that went as it played (`output_event` of kind `gone`, since 2026-12-24,
+B-600) is under the same key, in a refused command's own words
+(`outputUnavailable`), with the events' rule: a page opened later says nothing.
+A Play refused meanwhile, here or over a waiting queue, leaves its own toast in
+the place, and that one goes by itself as any refusal's.
 
 `title` and `text` are HTML — escape anything user-controlled, exactly
 as for the dialogs. A transport command (next, previous, volume) that went

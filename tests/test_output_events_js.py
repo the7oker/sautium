@@ -300,6 +300,41 @@ def test_a_takeover_stands_in_the_toast_again_once_the_refusal_over_it_ended():
         ["First"], ["First"], ["Another app took HQPlayer Desktop · study-pc"]]
 
 
+def test_a_sound_card_that_went_is_the_output_unavailable_toast_until_play():
+    """The node's own output lost its card as it played (B-600): the toast a
+    refused Play raises, in its words, on screen until the status says it no
+    more, and for the pages it happened under alone. A Play the card is still
+    away for redraws it in place with that refusal's words, which then go as
+    any refusal's do, and a queue made meanwhile waits in the same one toast;
+    a second loss is told anew."""
+    dac = {"type": "local", "label": "USB DAC"}
+    gone, again = {"id": 11, "kind": "gone"}, {"id": 21, "kind": "gone"}
+    start = _st(event_floor=10, state="playing", resume=None, output=dac)
+    waits = _st(resume=None, output=dac, waiting={"since": 15, "output": "USB DAC", "kind": "local"})
+    refusal = {"toast": {"key": "player.output", "kind": "error", "title": "Audio output unavailable",
+                         "text": "'USB DAC' is offline"}}
+    out = _run({"p": [start, _st(gone, output=dac), {"pass": 60_000}, _st(gone, output=dac),
+                      {"press": ["player.output", ACTION]}, {"pass": 500}, _st(gone, output=dac),
+                      {**PLAYING, "output": dac}, _st(again, output=dac)],
+                "opened_later": [_st(gone, event_floor=11, output=dac), _st(gone, output=dac)],
+                "reconnected": [start, _st(gone, output=dac), _st(gone, event_floor=30, output=dac)],
+                "refused": [start, _st(gone, output=dac), refusal, _st(gone, output=dac), {"pass": 60_000},
+                            _st(gone, output=dac)],
+                "queued": [start, _st(gone, output=dac), waits, {"pass": 500}, PLAYING, {"pass": 500}]})
+    assert _keys(out["p"]) == [[]] + [["player.output"]] * 3 + [[]] * 4 + [["player.output"]]
+    assert out["p"][1]["shown"][0] == {
+        "key": "player.output", "kind": "error", "lasting": True, "taps": True, "buttons": ["Audio output", "×"],
+        "title": "Audio output unavailable",
+        "text": "The playback device is not responding. Wake it, or pick another output."}
+    assert out["p:opened"] == [["navigate", "more/output"]]
+    assert _keys(out["opened_later"]) == [[], []]
+    assert _keys(out["reconnected"]) == [[], ["player.output"], ["player.output"]]
+    assert [[t["text"] for t in step["shown"]] for step in out["refused"]][2:] == [
+        ["'USB DAC' is offline"], ["'USB DAC' is offline"], [], []]
+    assert [[t["title"] for t in step["shown"]] for step in out["queued"]] == [
+        [], ["Audio output unavailable"], ["Queued, not playing"], ["Queued, not playing"], [], []]
+
+
 def test_each_event_says_what_happened_and_what_play_does_and_opens_its_sheet():
     """The four events' words: what happened in the title, what Play
     does in the text; the other app's stop of the person's own Play is the
