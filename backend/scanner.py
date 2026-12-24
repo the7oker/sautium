@@ -19,11 +19,14 @@ from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Callable, Collection, Dict, Any, Iterable, Iterator, List, Sequence, Set, Tuple
+from typing import (Any, Callable, Collection, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence,
+                    Set, Tuple)
 
 import mutagen
-from mutagen.apev2 import APEBinaryValue, APETextValue
+from mutagen.apev2 import APEBinaryValue, APETextValue, APEv2, error as APETagError
 from mutagen.flac import FLAC
+from mutagen.id3 import ID3, BitPaddedInt
+from mutagen.mp4 import MP4Tags
 from mutagen import MutagenError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -65,14 +68,40 @@ _ALBUM_GENRE_UPSERT = text("""
 """)
 
 # Supported audio extensions
-AUDIO_EXTENSIONS = {'.flac', '.ape', '.wav', '.aiff', '.aif', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
+AUDIO_EXTENSIONS = {'.flac', '.fla', '.ape', '.wav', '.aiff', '.aif', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
 
 
 def audio_format(suffix: str) -> str:
     """A file's format as the catalogue names it (audio_file_format), by its
-    suffix: `.aif` is the short spelling of `.aiff`."""
+    suffix: `.aif` and `.fla` are short spellings of `.aiff` and `.flac`."""
     name = suffix.lstrip(".").upper()
-    return "AIFF" if name == "AIF" else name
+    return {"AIF": "AIFF", "FLA": "FLAC"}.get(name, name)
+
+
+def not_flac(path: str) -> bool:
+    """Whether a `.fla` is something else, a Flash project first of all: the
+    suffix alone names no format here, FLAC's own mark does, behind an ID3v2
+    some old tool wrote before it. A file that cannot be opened now, or is cut
+    off before the mark, is not judged: it stays a file of the library, and
+    its read says what is wrong."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(10)
+            if head[:3] == b"ID3":
+                f.seek(10 + BitPaddedInt(head[6:10]))
+                head = f.read(4)
+    except OSError:
+        return False
+    return len(head) >= 4 and head[:4] != b"fLaC"
+
+
+def is_audio(path: Path) -> bool:
+    """Whether a file is one the scan takes, by its name and, where that is no
+    word of what it holds, by its content (a link out of the library is not
+    opened for it)."""
+    suffix = path.suffix.lower()
+    return suffix in AUDIO_EXTENSIONS and (
+        suffix != ".fla" or link_admitted(str(path)) and not not_flac(str(path)))
 
 
 def hidden_name(name: str) -> bool:
@@ -778,6 +807,42 @@ def _ensure_album(db: Session, album_id: str, title: str, credit: str,
                {"a": album_id, "r": artist})
 
 
+def _fill_albums(db: Session, rereads: List[Tuple[str, Dict[str, Any], Any]]) -> None:
+    """What an album has none of — its year, its label, its catalogue number —
+    from its files read again, its first that says one, as import_metadata
+    gives them to an album it makes. A value that stands stays, whoever wrote
+    it: another file, or MusicBrainz, whose year an album had before its files
+    came. None for an artist's loose tracks, nor on a row whose author gave it
+    with its group (AUTHORED_ELSEWHERE)."""
+    from canon.identity import AUTHORED_ELSEWHERE
+    said = [(row.id, md.get("release_year"), md.get("label"), md.get("catalog_number")) for _d, md, row in rereads
+            if md.get("release_year") or md.get("label") or md.get("catalog_number")]
+    for part in id_batches(said):
+        ids, years, labels, numbers = map(list, zip(*part))
+        db.execute(text(f"""
+            WITH said AS (
+                SELECT av.album_id,
+                       (array_agg(s.year ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.year IS NOT NULL))[1] AS year,
+                       (array_agg(s.label ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.label IS NOT NULL))[1] AS label,
+                       (array_agg(s.number ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.number IS NOT NULL))[1] AS number
+                  FROM unnest(CAST(:ids AS int[]), CAST(:years AS int[]), CAST(:labels AS text[]),
+                              CAST(:numbers AS text[])) AS s(id, year, label, number)
+                  JOIN media_files f ON f.id = s.id
+                  JOIN album_variants av ON av.id = f.album_variant_id
+                 GROUP BY av.album_id)
+            UPDATE albums al SET release_year = COALESCE(al.release_year, s.year),
+                                 label = COALESCE(al.label, s.label),
+                                 catalog_number = COALESCE(al.catalog_number, s.number)
+              FROM said s
+             WHERE al.id = s.album_id AND NOT al.loose AND NOT {AUTHORED_ELSEWHERE.format(a="al")}
+               AND (al.release_year IS NULL AND s.year IS NOT NULL OR al.label IS NULL AND s.label IS NOT NULL
+                    OR al.catalog_number IS NULL AND s.number IS NOT NULL)"""),
+                   {"ids": ids, "years": years, "labels": labels, "numbers": numbers})
+
+
 def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink,
                     stats: Dict[str, int], progress_cb: Optional[callable] = None,
                     cancel_check: Optional[callable] = None,
@@ -1173,14 +1238,20 @@ def derive_filetag_genres(db: Session, album_ids) -> None:
                        {"a": album, "g": str(genre_id), "n": n})
 
 
-_HELD_SQL = text("""
+# The rows an older reader read less of than today's does (TAGS_READ_REV): one
+# under 3 whatever its format; one under 4 only where an APEv2 may name what it
+# lacks — an MP3's is asked for its number —, and no other file is opened again.
+_READ_BY_OLDER = """(mf.tags_read_rev < 3 OR mf.tags_read_rev < 4 AND (
+    mf.file_format IN ('APE', 'WV', 'TTA') OR mf.file_format = 'MP3' AND mf.track_number IS NULL))"""
+
+_HELD_SQL = text(f"""
     WITH w(path, size, mtime, ctime) AS (
         SELECT * FROM unnest(CAST(:paths AS text[]), CAST(:sizes AS bigint[]),
                              CAST(:mtimes AS bigint[]), CAST(:ctimes AS bigint[])))
     SELECT w.path, array_agg(mf.cue_start_seconds) AS starts,
            bool_or(mf.stat_mtime_ns IS NULL OR mf.file_size_bytes IS DISTINCT FROM w.size
                    OR mf.stat_mtime_ns <> w.mtime OR mf.stat_ctime_ns IS DISTINCT FROM w.ctime
-                   OR mf.tags_read_rev < :rev)   -- a reader that sees more reads it again
+                   OR {_READ_BY_OLDER})
                AS changed,
            min(mf.cue_stat) AS cue_stat        -- one sheet stat for all of an image's slices
       FROM w JOIN media_files mf ON mf.file_path = w.path
@@ -1723,19 +1794,27 @@ def _int_or_none(value) -> Optional[int]:
 # file is: a reader that sees more (TITLE's values joined, the barcode)
 # reaches every file once (CANON-CLASSICAL-DESIGN §1). Rev 1: 2026-11-18;
 # rev 2, 2026-11-21: the composers (CREDITS-1-DESIGN §5); rev 3, 2026-11-22:
-# a placeholder composer is none, a comma list its writers (§12.6).
-TAGS_READ_REV = 3
+# a placeholder composer is none, a comma list its writers (§12.6); rev 4,
+# 2026-12-24: an APEv2's track, disc and year (B-587). Which rows a revision has
+# read again is _READ_BY_OLDER's to say.
+TAGS_READ_REV = 4
 # The revision the last whole walk read the library under (user_settings).
 TAGS_READ_KEY = "scanner.tags_read_rev"
 
 
 def reread_due() -> bool:
     """No whole walk has read the library under this reader, or handed in its
-    pictures (folder_pictures), yet."""
+    pictures (folder_pictures), yet — and one under this reader has something
+    to read: a row an older one read less of, or a file left out for what this
+    one may take. A library no walk has read under any has everything."""
     with get_db_context() as db:
         walked = db.execute(text("SELECT value FROM user_settings WHERE key = :k"),
                             {"k": TAGS_READ_KEY}).scalar()
-        return (walked or 0) < TAGS_READ_REV or folder_pictures.walk_due(db)
+        if walked is None or folder_pictures.walk_due(db):
+            return True
+        return walked < TAGS_READ_REV and db.execute(text(f"""
+            SELECT EXISTS (SELECT 1 FROM media_files mf WHERE {_READ_BY_OLDER})
+                OR EXISTS (SELECT 1 FROM library_left_out)""")).scalar()
 
 
 def _utf8_or_nothing(value: APETextValue, data: bytes) -> None:
@@ -1794,52 +1873,125 @@ def fit_tags(md: Dict[str, Any]) -> Dict[str, Any]:
     return fitting
 
 
-def tag_values(audio, vorbis_key: str, id3_key: str = None, mp4_key: str = None) -> List[str]:
-    """A tag's values as the container keeps them, in its order, empty ones
-    dropped: a Vorbis field list, an ID3 frame's text list (a v2.4
-    multi-value frame — its `str()` joins with NUL, which PostgreSQL
-    refuses; v2.3's `/` is never split), an MP4 atom list (a trkn/disk pair
-    keeps its first number), an APE item's NUL-separated values (a binary
-    item is no text)."""
-    for key, of_tags in ((vorbis_key, False), (id3_key, True), (mp4_key, True)):
-        if not key or (of_tags and audio.tags is None):
-            continue
+class TagNames(NamedTuple):
+    """What a tag is called in each kind of container."""
+    vorbis: Tuple[str, ...]             # FLAC, Ogg
+    id3: Tuple[str, ...]                # MP3, WAV, AIFF, DSF, DFF, TTA
+    mp4: Tuple[str, ...]                # M4A
+    ape: Tuple[str, ...]                # APE, WavPack; beside ID3's in an MP3, a TTA
+
+
+# Every tag the scan reads, by its names, the first that says something taken.
+# APEv2's own are the format's list (Track, Year, Catalog, EAN/UPC) and its
+# taggers' (Disc, Album Artist, Label), upper and lower case alike; until
+# 2026-12-24 it was asked for the Vorbis names alone, and no APE or WavPack
+# file had a number, a disc or a date (B-587). An ID3 with no TIT2 may say its
+# title in a text frame of the user's (TXXX, since 2026-12-24, B-594).
+TAG_NAMES = {
+    "title": TagNames(("title",), ("TIT2", "TXXX:TITLE"), ("\xa9nam",), ("title",)),
+    "artist": TagNames(("artist",), ("TPE1",), ("\xa9ART",), ("artist",)),
+    "album": TagNames(("album",), ("TALB",), ("\xa9alb",), ("album",)),
+    "album_artist": TagNames(("albumartist", "album artist"), ("TPE2",), ("aART",),
+                             ("albumartist", "album artist")),
+    "genre": TagNames(("genre",), ("TCON",), ("\xa9gen",), ("genre",)),
+    "date": TagNames(("date",), ("TDRC",), ("\xa9day",), ("date", "year")),
+    "track_number": TagNames(("tracknumber",), ("TRCK",), ("trkn",), ("tracknumber", "track")),
+    "track_total": TagNames(("tracktotal", "totaltracks"), (), (), ("tracktotal", "totaltracks")),
+    "disc_number": TagNames(("discnumber",), ("TPOS",), ("disk",), ("discnumber", "disc")),
+    "disc_total": TagNames(("disctotal", "totaldiscs"), (), (), ("disctotal", "totaldiscs")),
+    "label": TagNames(("label", "publisher"), ("TPUB",), (), ("label", "publisher")),
+    "catalog_number": TagNames(("catalognumber",), (), (), ("catalognumber", "catalog")),
+    "isrc": TagNames(("isrc",), ("TSRC",), (), ("isrc",)),
+    "barcode": TagNames(("barcode", "upc", "ean"), (), (), ("barcode", "upc", "ean", "ean/upc")),
+    "composers": TagNames(("composer",), ("TCOM",), ("\xa9wrt",), ("composer",)),
+}
+
+# The formats mutagen reads the ID3 of alone, and taggers write an APEv2 to too.
+_APE_BESIDE_ID3 = {".mp3", ".tta"}
+_ID3_OUGHT_TO_NAME = ("title", "artist", "album", "track_number")
+
+
+def _names_in(tags, field: str) -> Tuple[str, ...]:
+    names = TAG_NAMES[field]
+    if isinstance(tags, APEv2):
+        return names.ape
+    if isinstance(tags, ID3):
+        return names.id3
+    if isinstance(tags, MP4Tags):
+        return names.mp4
+    return names.vorbis
+
+
+def _said_in(tags, name: str):
+    """The value under a name; a user's text frame (TXXX) by its own, in any
+    case: taggers write TITLE, title and Title."""
+    if name.startswith("TXXX:"):
+        return next((f for f in tags.getall("TXXX") if f"TXXX:{f.desc.upper()}" == name), None)
+    return tags.get(name)
+
+
+def file_tags(path: Path, audio) -> list:
+    """A file's tags, in the order they are asked: its container's own, then
+    the APEv2 an MP3 or a TTA carries beside its ID3 — read (one more look at
+    the file's end) only where the ID3 leaves out what the file is known by.
+    A damaged one says nothing, and the file keeps its ID3."""
+    tags = [audio.tags] if audio.tags is not None else []
+    if path.suffix.lower() in _APE_BESIDE_ID3 and not all(tag_values(tags, f) for f in _ID3_OUGHT_TO_NAME):
         try:
-            val = audio.tags.get(key) if of_tags else audio.get(key)
-        except (ValueError, KeyError):
-            # VorbisComment refuses a non-ASCII key such as ©nam
-            continue
-        if not val or isinstance(val, APEBinaryValue):
-            continue
-        if hasattr(val, "text"):
-            items = val.text
-        elif isinstance(val, str) or not isinstance(val, Sequence):
-            items = [val]
-        else:
-            items = val
-        out = []
-        for item in items:
-            if isinstance(item, tuple):
-                item = item[0]
-            out += [v for v in str(item).split("\x00") if v.strip()]
-        if out:
-            return out
-    return []
+            tags.append(APEv2(path))
+        except APETagError:
+            pass
+    return tags
 
 
-def composer_names(audio) -> List[str]:
+def _values_by_name(tags: list, field: str) -> Iterator[List[str]]:
+    """A tag's values under each of its names that has any, in the names'
+    order, as the container keeps them, empty ones dropped: a Vorbis field
+    list, an ID3 frame's text list (a v2.4 multi-value frame — its `str()`
+    joins with NUL, which PostgreSQL refuses; v2.3's `/` is never split), an
+    MP4 atom list (a trkn/disk pair keeps its first number), an APE item's
+    NUL-separated values (a binary item is no text)."""
+    for container in tags:
+        for name in _names_in(container, field):
+            val = _said_in(container, name)
+            if not val or isinstance(val, APEBinaryValue):
+                continue
+            if hasattr(val, "text"):
+                items = val.text
+            elif isinstance(val, str) or not isinstance(val, Sequence):
+                items = [val]
+            else:
+                items = val
+            out = []
+            for item in items:
+                if isinstance(item, tuple):
+                    item = item[0]
+                out += [v for v in str(item).split("\x00") if v.strip()]
+            if out:
+                yield out
+
+
+def tag_values(tags: list, field: str) -> List[str]:
+    """A tag's values: the first of file_tags' list that has the tag, by the
+    first of its names there, gives all of them."""
+    return next(_values_by_name(tags, field), [])
+
+
+def composer_names(tags: list) -> List[str]:
     """The composers a file's tags name (CREDITS-1-DESIGN §2.1–§2.3): every
     COMPOSER field (Vorbis, APE), every TCOM value (ID3v2.4's list — v2.3
     has none, and its spec separates the composers of one string with `/`),
     every ©wrt; a publishing credit read away as from an artist
     (without_rights_societies); split on `;` and a spaced ` / `, no
     placeholder among them (credits.split_names)."""
-    values = [v for v in map(without_rights_societies,
-                             tag_values(audio, "composer", "TCOM", "\xa9wrt")) if v]
-    version = getattr(audio.tags, "version", None)
-    if isinstance(version, tuple) and version[:2] < (2, 4):
-        values = [part for v in values for part in v.split("/")]
-    return split_names(values)
+    for container in tags:
+        values = [v for v in map(without_rights_societies, tag_values([container], "composers")) if v]
+        if values:
+            version = getattr(container, "version", None)
+            if isinstance(version, tuple) and version[:2] < (2, 4):
+                values = [part for v in values for part in v.split("/")]
+            return split_names(values)
+    return []
 
 
 def joined_title(values: List[str]) -> Optional[str]:
@@ -1897,30 +2049,26 @@ def _barcode(value: Optional[str]) -> Optional[str]:
     return digits or None
 
 
-def _declared_totals(audio, get_tag) -> Tuple[Optional[int], Optional[int]]:
+def _declared_totals(tags: list) -> Tuple[Optional[int], Optional[int]]:
     """The track and disc totals the file's own tags declare — "n/N" in the
-    number tags (Vorbis, ID3 TRCK/TPOS, MP4 trkn/disk), or TRACKTOTAL /
+    number tags (Vorbis, ID3 TRCK/TPOS, MP4 trkn/disk, APE), or TRACKTOTAL /
     TOTALTRACKS and DISCTOTAL / TOTALDISCS. None where nothing declares one:
     an album whose files declare nothing is complete as soon as it is read
     (few tracks is no incomplete album)."""
-    def total_of(vorbis_key, id3_key, mp4_key, *total_keys):
-        for key in total_keys:
-            n = _int_or_none(get_tag(key))
-            if n:
+    def total_of(number_field, total_field):
+        for values in _values_by_name(tags, total_field):
+            if n := _int_or_none(values[0]):
                 return n
-        number = get_tag(vorbis_key, id3_key)
-        if number and "/" in str(number):
-            return _int_or_none(str(number).split("/", 1)[1])
-        if audio.tags is not None:
-            try:
-                pair = audio.tags.get(mp4_key)
-            except (ValueError, KeyError):
-                pair = None
-            if pair and isinstance(pair[0], tuple) and len(pair[0]) > 1:
-                return _int_or_none(pair[0][1])
+        for container in tags:
+            if isinstance(container, MP4Tags):
+                pair = container.get(TAG_NAMES[number_field].mp4[0])
+                if pair and isinstance(pair[0], tuple) and len(pair[0]) > 1:
+                    return _int_or_none(pair[0][1])
+            for number in tag_values([container], number_field)[:1]:
+                if "/" in number:
+                    return _int_or_none(number.split("/", 1)[1])
         return None
-    return (total_of("tracknumber", "TRCK", "trkn", "tracktotal", "totaltracks"),
-            total_of("discnumber", "TPOS", "disk", "disctotal", "totaldiscs"))
+    return total_of("track_number", "track_total"), total_of("disc_number", "disc_total")
 
 
 class LibraryScanner:
@@ -1971,13 +2119,14 @@ class LibraryScanner:
             # were not read from (LIBRARY-WATCH-DESIGN §6.1).
             stat = file_stat.stat_of(str(file_path))
             birth_ns = file_stat.birth_ns(str(file_path))
-            audio = (WavPack(file_path) if file_path.suffix.lower() == ".wv"
+            suffix = file_path.suffix.lower()
+            audio = (WavPack(file_path) if suffix == ".wv" else FLAC(file_path) if suffix == ".fla"
                      else mutagen.File(file_path))
             if audio is None:
                 logger.warning(f"Unsupported format: {file_path}")
                 return None
 
-            file_format = audio_format(file_path.suffix)
+            file_format = audio_format(suffix)
 
             # Audio properties — not all formats expose all fields
             info = audio.info if hasattr(audio, 'info') and audio.info else None
@@ -1985,10 +2134,10 @@ class LibraryScanner:
             if info and hasattr(info, 'bits_per_sample'):
                 bit_depth = info.bits_per_sample
 
-            def get_tag(vorbis_key: str, id3_key: str = None,
-                        mp4_key: str = None, default=None):
-                values = tag_values(audio, vorbis_key, id3_key, mp4_key)
-                return values[0] if values else default
+            tags = file_tags(file_path, audio)
+
+            def get_tag(field: str) -> Optional[str]:
+                return next(iter(tag_values(tags, field)), None)
 
             metadata = {
                 # File information — translate to native OS path for DB storage
@@ -2011,24 +2160,22 @@ class LibraryScanner:
                 "bitrate": int(info.bitrate / 1000) if info and hasattr(info, 'bitrate') and info.bitrate else None,
 
                 # Metadata tags — universal across formats
-                "title": joined_title(tag_values(audio, "title", "TIT2", "\xa9nam")),
-                "artist": without_rights_societies(get_tag("artist", "TPE1", "\xa9ART")),
-                "album": get_tag("album", "TALB", "\xa9alb"),
-                "album_artist": without_rights_societies(get_tag("albumartist", "TPE2", "aART")
-                                                         or get_tag("album artist")),
-                "genre": get_tag("genre", "TCON", "\xa9gen"),
-                "date": get_tag("date", "TDRC", "\xa9day"),
-                "track_number": get_tag("tracknumber", "TRCK", "trkn"),
-                "disc_number": get_tag("discnumber", "TPOS", "disk") or "1",
-                "label": (get_tag("label", "TPUB")
-                          or get_tag("publisher", "TPUB")),
-                "catalog_number": get_tag("catalognumber"),
-                "isrc": get_tag("isrc", "TSRC"),
-                "barcode": _barcode(get_tag("barcode") or get_tag("upc") or get_tag("ean")),
-                "composers": composer_names(audio),
+                "title": joined_title(tag_values(tags, "title")),
+                "artist": without_rights_societies(get_tag("artist")),
+                "album": get_tag("album"),
+                "album_artist": without_rights_societies(get_tag("album_artist")),
+                "genre": get_tag("genre"),
+                "date": get_tag("date"),
+                "track_number": get_tag("track_number"),
+                "disc_number": get_tag("disc_number") or "1",
+                "label": get_tag("label"),
+                "catalog_number": get_tag("catalog_number"),
+                "isrc": get_tag("isrc"),
+                "barcode": _barcode(get_tag("barcode")),
+                "composers": composer_names(tags),
             }
 
-            metadata["track_total"], metadata["disc_total"] = _declared_totals(audio, get_tag)
+            metadata["track_total"], metadata["disc_total"] = _declared_totals(tags)
 
             # Parse track number (handle "1/12" format and vinyl "A1"/"B02")
             if metadata["track_number"]:
@@ -2186,6 +2333,11 @@ class LibraryScanner:
                                 continue
                             if other:
                                 here_not_taken[entry.path] = left_out.FORMAT
+                            elif suffix == ".fla" and not_flac(entry.path):
+                                # judged by its content: one still being
+                                # copied is told by its stat (keep_left_out)
+                                if stat_entry(entry):
+                                    here_not_taken[entry.path] = left_out.FORMAT
                             elif suffix in AUDIO_EXTENSIONS:
                                 if left_out.storable(entry.path) != entry.path:
                                     here_not_taken[entry.path] = left_out.NAME
@@ -2317,6 +2469,19 @@ class LibraryScanner:
 
         return track
 
+    def _read_whole(self, limit: Optional[int]) -> None:
+        """At the end of a scan that ran to it: where its walk was the whole
+        library's, every file it met is read under this reader — the re-read a
+        start queues where no events come is done (library_watch.start,
+        reread_due), whatever it could not read, and with nothing to read."""
+        if limit or self.last_out or not set(self.folders) <= {s for s, r in self.last_scopes if r}:
+            return
+        with get_db_context() as db:
+            db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, CAST(:v AS jsonb))
+                               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
+                       {"k": TAGS_READ_KEY, "v": json.dumps(TAGS_READ_REV)})
+            db.commit()
+
     def scan_and_import(
         self,
         limit: Optional[int] = None,
@@ -2440,7 +2605,8 @@ class LibraryScanner:
         walked = {settings.translate_to_host_path(str(fp.absolute())): fp for fp in audio_files}
         self.last_disk_paths = None if limit else set(walked)
         sheets = {settings.translate_to_host_path(str(c.absolute())): c for c in cue_files}
-        self._walked, self._walk_stats = {**walked, **sheets}, disk_stats
+        judged = {settings.translate_to_host_path(path): Path(path) for path in never if path in disk_stats}
+        self._walked, self._walk_stats = {**walked, **sheets, **judged}, disk_stats
         if not audio_files:
             logger.warning("No audio files found")
             return stats
@@ -2451,7 +2617,7 @@ class LibraryScanner:
         total_files = len(audio_files)
 
         # str(walk path) -> CueSheet for every image a usable cue governs.
-        cue_map, *no_word = cue_sheet.build_cue_map(cue_files, AUDIO_EXTENSIONS)
+        cue_map, *no_word = cue_sheet.build_cue_map(cue_files, is_audio)
         sheet_waits = _sheet_waits(audio_files, *no_word)
         for cue in no_word[0]:
             self.last_not_taken[settings.translate_to_host_path(str(cue.absolute()))] = left_out.SHEET
@@ -2489,8 +2655,7 @@ class LibraryScanner:
                             "paths": part,
                             "sizes": [disk_stats[str(walked[h])].size for h in part],
                             "mtimes": [disk_stats[str(walked[h])].mtime_ns for h in part],
-                            "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in part],
-                            "rev": TAGS_READ_REV}):
+                            "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in part]}):
                         held[r.path] = r
         logger.info(f"Found {len(held)} of the walk's {len(hosts)} files in the database")
 
@@ -2527,6 +2692,7 @@ class LibraryScanner:
 
         if not files_to_process:
             stats["processed"] = total_files
+            self._read_whole(limit)
             _report(f"All {total_files} files already in database")
             logger.info("No new or changed files to process")
             return stats
@@ -2579,6 +2745,8 @@ class LibraryScanner:
                      f"({stats['errors']} errors)")
 
         if not metadata_results:
+            if not cancelled_in_phase1:
+                self._read_whole(limit)
             _report(f"Done: {stats['added']} added, {stats['skipped']} skipped, {stats['errors']} errors")
             return stats
 
@@ -2690,8 +2858,9 @@ class LibraryScanner:
                                     (r.id, title, credit, r.disc_number))
             if moves:
                 stats["moved"] += move_albums(moves, LOCAL_FILES, touched_albums)
-            if touched_albums:
+            if touched_albums or rereads:
                 with get_db_context() as db:
+                    _fill_albums(db, rereads)
                     derive_filetag_genres(db, touched_albums)
                     db.commit()
         # A slot queued on a file of a copy that is away moves to a copy of
@@ -2759,15 +2928,7 @@ class LibraryScanner:
                         f"{stats['skipped']} skipped, {stats['errors']} errors")
         else:
             stats["processed"] = total_files
-            if not limit and not self.last_out and set(self.folders) <= {s for s, r in self.last_scopes if r}:
-                # a whole walk read every file it met under this reader: the
-                # re-read a start queues where no events come is done
-                # (library_watch.start), whatever it could not read
-                with get_db_context() as db:
-                    db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, CAST(:v AS jsonb))
-                                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
-                               {"k": TAGS_READ_KEY, "v": json.dumps(TAGS_READ_REV)})
-                    db.commit()
+            self._read_whole(limit)
             _report(f"Done: {stats['added']} added, {stats['skipped']} skipped, {stats['errors']} errors")
             logger.info(
                 f"Scan complete: {stats['processed']} processed, "
@@ -3349,7 +3510,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
             kinds = listing(image.parent.parts) or {}
             sheets[image.parent] = cue_sheet.build_cue_map(
                 [image.parent / name for name, kind in kinds.items()
-                 if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], AUDIO_EXTENSIONS)
+                 if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], is_audio)
         said = sheets[image.parent]
         return (bool(said.empty) and not said.unread and str(image) not in said.images
                 and not any(str(cue) in written or file_stat.writer_holds(str(cue)) for cue in said.empty))

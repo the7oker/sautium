@@ -194,6 +194,7 @@ def test_a_report_is_kept_scrubbed_on_the_master():
     ("~someone/Music/x.flac", "…/[name].flac"),
     ("share smb://nas.local/home/someone/Music", "share smb://[path]"),
     ("music_dir:/music/A/b.flac", "music_dir:…/[name].flac"),
+    ("no such file /music/A Band/01 Song.fla now", "no such file …/[name].fla now"),
     ("/volume1/homes/someone/Music/a.flac", "…/[name].flac"),
     ("guard: ['box.tail1a2b.ts.net', 'Someones-MacBook.local', 'host.docker.internal']",
      "guard: ['[host]', '[host]', 'host.docker.internal']"),

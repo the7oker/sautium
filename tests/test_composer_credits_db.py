@@ -146,7 +146,7 @@ def test_every_container_names_its_composers_in_its_own_form(templates, tmp_path
     ape["Composer"] = "Steve Reich\x00Philip Glass"
     ape.save(wv)
 
-    names = {p.name: scanner.composer_names(mutagen.File(p)) for p in (flac, v24, v23, m4a, wv)}
+    names = {p.name: scanner.composer_names([mutagen.File(p).tags]) for p in (flac, v24, v23, m4a, wv)}
     assert names == {"a.flac": [BACH, "Carl Philipp Emanuel Bach"],
                      "v24.mp3": ["Lennon", "McCartney"], "v23.mp3": ["Lennon", "McCartney"],
                      "a.m4a": ["Arvo Pärt"], "a.wv": ["Steve Reich", "Philip Glass"]}
@@ -161,7 +161,7 @@ def test_a_value_splits_on_semicolons_and_a_spaced_slash_and_a_placeholder_is_no
     f.save()
     # each once; a publishing credit is nobody, a placeholder none (Q16); a
     # comma list stays one value until the derive names it (Q15)
-    assert scanner.composer_names(mutagen.File(flac)) == [
+    assert scanner.composer_names([mutagen.File(flac).tags]) == [
         "Steve Reich", "Philip Glass", "AC/DC", "Lennon, McCartney", "Rodgers & Hammerstein",
         "John Adams", "Terry Riley", "Traditional", "Anonymous"]
 
@@ -919,7 +919,7 @@ def _merge(cur, spelt, canonical):
 
 
 def _reread(cur):
-    cur.execute("UPDATE media_files SET tags_read_rev = %s", (scanner.TAGS_READ_REV - 1,))
+    cur.execute("UPDATE media_files SET tags_read_rev = 2")         # the last reader before every format was read anew
     assert _scan()["reread"] >= 1
 
 

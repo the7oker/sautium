@@ -1862,6 +1862,10 @@ extra setup on the HQPlayer side, so it went with its setting
 (`hqplayer.file_access` / `library_root`, migration 031). It returns only
 if Sautium ever scans files over the network itself.
 
+One file is handed to an HQPlayer on this machine as a stream too: a `.fla`
+(since 2026-12-24, `hqp_backend._as_stream`), a FLAC under a suffix no one has
+seen HQPlayer open by its path. The media proxy says its type.
+
 **Streams go under the stream contract (since 2026-11-29), and its
 length rule (since 2026-12-01).** Every URL of the media proxy HQPlayer is
 handed — an owned file to an HQPlayer on another machine, a CUE slice, a

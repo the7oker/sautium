@@ -21,7 +21,7 @@ The same cache also holds lossless FLAC cuts of CUE image slices
 HTTP consumer (HQPlayer, DLNA, browser). The Opus tiers chain off the cut
 (cut first, then Opus-of-cut), so slicing has exactly one implementation.
 And whole files in FLAC (`flac_path_for_file`), for a DLNA renderer whose
-sink list lacks their own format. FLAC is ~10× Opus size, hence the budget.
+sink list lacks their own format, and for a browser where none plays it. FLAC is ~10× Opus size, hence the budget.
 """
 
 import hashlib
@@ -245,7 +245,8 @@ def flac_from_second_for_bytes(token: str, source_bytes: bytes, second: float) -
 
 def flac_path_for_file(source_path: str) -> str:
     """Cached lossless FLAC of a whole owned file, for a renderer whose sink
-    list lacks the file's own format (DSD, WavPack, APE): decoded and encoded
+    list lacks the file's own format (DSD, WavPack, APE) and for a browser
+    (routers.media): decoded and encoded
     again whole, its tags kept, its pictures not. DSD becomes 24-bit PCM at
     88.2 kHz: ffmpeg decodes it at an eighth of the DSD rate (352.8 kHz for
     DSD64), which made a five-minute track hundreds of MB against this

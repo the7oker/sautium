@@ -53,9 +53,10 @@ FORMAT, NAME, FAILED = "format", "name", "failed"
 # Audio in a format the scan does not take: said, where any other file of a
 # music folder (a log, a booklet, a video, a playlist) is passed over. A
 # suffix video files wear as well (`.mp4`, `.webm`) and a disc image's
-# (`.iso`) name no audio file by themselves.
+# (`.iso`) name no audio file by themselves. A `.fla` is taken by what it
+# holds, and is one of these where that is no FLAC (scanner.not_flac).
 OTHER_AUDIO = frozenset({
-    ".aac", ".ac3", ".aifc", ".amr", ".au", ".caf", ".dts", ".eac3", ".fla", ".la", ".m4b", ".m4p",
+    ".aac", ".ac3", ".aifc", ".amr", ".au", ".caf", ".dts", ".eac3", ".la", ".m4b", ".m4p",
     ".mka", ".mp1", ".mp2", ".mp+", ".mpc", ".mpp", ".ofr", ".ofs", ".oga", ".opus", ".ra", ".rf64",
     ".shn", ".snd", ".spx", ".tak", ".thd", ".w64", ".wave", ".wma"})
 

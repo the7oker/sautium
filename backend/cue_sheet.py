@@ -23,7 +23,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from credits import split_names
 
@@ -185,7 +185,7 @@ def parse_cue(text: str) -> Optional[Dict[str, Any]]:
 
 
 def _resolve_audio_file(cue_path: Path, referenced: str,
-                        audio_extensions: Set[str]) -> Optional[Path]:
+                        is_audio: Callable[[Path], bool]) -> Optional[Path]:
     """Find the on-disk image the sheet's FILE line means, tolerating the
     usual defects. Matches against the real directory listing so the returned
     Path carries true on-disk casing (must equal the scanner walk's spelling).
@@ -200,8 +200,7 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
 
     stem = Path(ref_name).stem.lower()
     stem_hits = sorted(
-        (e for e in entries
-         if e.stem.lower() == stem and e.suffix.lower() in audio_extensions),
+        (e for e in entries if e.stem.lower() == stem and is_audio(e)),
         key=lambda e: e.name)
     if stem_hits:
         if len(stem_hits) > 1:
@@ -209,13 +208,13 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
                            cue_path, stem, stem_hits[0])
         return stem_hits[0]
 
-    audio_entries = [e for e in entries if e.suffix.lower() in audio_extensions]
+    audio_entries = [e for e in entries if is_audio(e)]
     if len(audio_entries) == 1:
         return audio_entries[0]
     return None
 
 
-def resolve_cue(cue_path: Path, audio_extensions: Set[str]) -> Optional[CueSheet]:
+def resolve_cue(cue_path: Path, is_audio: Callable[[Path], bool]) -> Optional[CueSheet]:
     """Parse + validate one cue and resolve its image. None = the sheet was
     read and cuts nothing (reason logged); a governed image is all-or-nothing
     — a sheet with any unreliable boundary is rejected whole rather than
@@ -233,7 +232,7 @@ def resolve_cue(cue_path: Path, audio_extensions: Set[str]) -> Optional[CueSheet
         return None
 
     referenced, raw_tracks = parsed["files"][0]
-    audio_path = _resolve_audio_file(cue_path, referenced, audio_extensions)
+    audio_path = _resolve_audio_file(cue_path, referenced, is_audio)
     if audio_path is None:
         logger.warning("cue %s: referenced file %r not found in folder, ignoring",
                        cue_path, str(cue_path.parent / referenced))
@@ -272,7 +271,7 @@ class CueMap(NamedTuple):
     empty: List[Path]             # read, and cuts nothing
 
 
-def build_cue_map(cue_paths: List[Path], audio_extensions: Set[str]) -> CueMap:
+def build_cue_map(cue_paths: List[Path], is_audio: Callable[[Path], bool]) -> CueMap:
     """What the walk's sheets say, each in one of three: the image it cuts,
     nothing, or not known. Two cues claiming one image: first by cue name
     wins."""
@@ -281,7 +280,7 @@ def build_cue_map(cue_paths: List[Path], audio_extensions: Set[str]) -> CueMap:
     empty: List[Path] = []
     for cue_path in sorted(cue_paths):
         try:
-            sheet = resolve_cue(cue_path, audio_extensions)
+            sheet = resolve_cue(cue_path, is_audio)
         except OSError as e:
             logger.warning("cue %s: could not be read: %s", cue_path, e)
             unread.append(cue_path)

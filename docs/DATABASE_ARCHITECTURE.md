@@ -1034,9 +1034,20 @@ between its parts, a resumed download, is known to nobody — its half is said,
 and the row goes when the rest has come; a file a writer holds open for hours,
 a torrent, keeps back the watcher's word for the whole library; macOS does not
 say who writes, so only a change since the walk is seen there, and that was
-not tested on a Mac. A path that is no Unicode is
+not tested on a Mac. A `.fla` is a FLAC where it holds one and is on the list
+as a format not read where it does not (`scanner.not_flac`, since 2026-12-24).
+A path that is no Unicode is
 kept with each such byte as `//xE9`. The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
+
+A tag is read by its container's names, from one table (`scanner.TAG_NAMES`,
+since 2026-12-24, SCAN-MORE-1): until then an APEv2 was asked for the Vorbis
+names, and no APE or WavPack file had a track, a disc or a date, which the
+format calls Track, Disc and Year (B-587). An MP3 or a TTA may hold an APEv2
+beside its ID3: the ID3's word stands, and the APEv2 is opened only where the
+ID3 lacks a title, an artist, an album or a track number, and then fills
+whatever the ID3 leaves out. An ID3 with no `TIT2` is titled by its
+`TXXX:TITLE`, in any case, since the same day.
 
 A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
 2026-12-23): a value its column does not hold is left out whole, as if the
@@ -1247,10 +1258,15 @@ carries. The scanner reads a TITLE of several values as one
 MusicBrainz's labels of type Rights Society less those that are none,
 made by `scripts/make_rights_societies.py`) and keeps
 the barcode; a file read by an older reader (`scanner.TAGS_READ_REV`) is
-read again by the next scan that meets it — a node whose mount sends no
+read again by the next scan that meets it, where that reader read less of it
+(`scanner._READ_BY_OLDER`): since 2026-12-24, rev 4 (B-587), an APE, a WavPack
+and a TTA file, and an MP3 with no track number, for what an APEv2 says; no
+file of another format is opened again. A node whose mount sends no
 events queues one at its start until a whole walk has read the library
-under that reader —, and a track whose files now name two or more
-identities is split. The **positional pass** (`canon/positional.py`, after
+under that reader (`reread_due`; none where nothing of it is due). An album
+that has no year, label or catalogue number takes them from its files read
+again, and one that has keeps its own, whoever wrote it (`_fill_albums`). A
+track whose files now name two or more identities is split. The **positional pass** (`canon/positional.py`, after
 the cascade, on the copies it left without a group) binds a copy to the
 one release group of its bound artists whose release's — or one medium's
 of a release of several: a box's disc fits the box's group too — every
