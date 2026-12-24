@@ -1046,7 +1046,8 @@ names, and no APE or WavPack file had a track, a disc or a date, which the
 format calls Track, Disc and Year (B-587). An MP3 or a TTA may hold an APEv2
 beside its ID3: the ID3's word stands, and the APEv2 is opened only where the
 ID3 lacks a title, an artist, an album or a track number, and then fills
-whatever the ID3 leaves out.
+whatever the ID3 leaves out. An ID3 with no `TIT2` is titled by its
+`TXXX:TITLE`, in any case, since the same day.
 
 A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
 2026-12-23): a value its column does not hold is left out whole, as if the

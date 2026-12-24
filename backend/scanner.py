@@ -1835,9 +1835,10 @@ class TagNames(NamedTuple):
 # APEv2's own are the format's list (Track, Year, Catalog, EAN/UPC) and its
 # taggers' (Disc, Album Artist, Label), upper and lower case alike; until
 # 2026-12-24 it was asked for the Vorbis names alone, and no APE or WavPack
-# file had a number, a disc or a date (B-587).
+# file had a number, a disc or a date (B-587). An ID3 with no TIT2 may say its
+# title in a text frame of the user's (TXXX, since 2026-12-24, B-594).
 TAG_NAMES = {
-    "title": TagNames(("title",), ("TIT2",), ("\xa9nam",), ("title",)),
+    "title": TagNames(("title",), ("TIT2", "TXXX:TITLE"), ("\xa9nam",), ("title",)),
     "artist": TagNames(("artist",), ("TPE1",), ("\xa9ART",), ("artist",)),
     "album": TagNames(("album",), ("TALB",), ("\xa9alb",), ("album",)),
     "album_artist": TagNames(("albumartist", "album artist"), ("TPE2",), ("aART",),
@@ -1871,6 +1872,14 @@ def _names_in(tags, field: str) -> Tuple[str, ...]:
     return names.vorbis
 
 
+def _said_in(tags, name: str):
+    """The value under a name; a user's text frame (TXXX) by its own, in any
+    case: taggers write TITLE, title and Title."""
+    if name.startswith("TXXX:"):
+        return next((f for f in tags.getall("TXXX") if f"TXXX:{f.desc.upper()}" == name), None)
+    return tags.get(name)
+
+
 def file_tags(path: Path, audio) -> list:
     """A file's tags, in the order they are asked: its container's own, then
     the APEv2 an MP3 or a TTA carries beside its ID3 — read (one more look at
@@ -1894,7 +1903,7 @@ def _values_by_name(tags: list, field: str) -> Iterator[List[str]]:
     NUL-separated values (a binary item is no text)."""
     for container in tags:
         for name in _names_in(container, field):
-            val = container.get(name)
+            val = _said_in(container, name)
             if not val or isinstance(val, APEBinaryValue):
                 continue
             if hasattr(val, "text"):

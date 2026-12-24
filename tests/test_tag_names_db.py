@@ -19,7 +19,7 @@ pytest.importorskip("mutagen")
 
 from mutagen.apev2 import APEv2  # noqa: E402
 from mutagen.flac import FLAC  # noqa: E402
-from mutagen.id3 import (ID3, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TPUB, TRCK, TSRC)  # noqa: E402
+from mutagen.id3 import ID3, TALB, TCOM, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TPUB, TRCK, TSRC, TXXX  # noqa: E402
 from mutagen.mp4 import MP4  # noqa: E402
 
 import scanner  # noqa: E402
@@ -146,6 +146,25 @@ def test_an_mp3s_id3_stays_first_and_its_apev2_fills_what_that_leaves_out(tmp_pa
     both = read(_mp3(tmp_path / "b.mp3", {TIT2: "One", TPE1: "Aurora", TRCK: "8"}, ape))
     assert (both["title"], both["artist"], both["track_number"], both["track_total"]) == ("One", "Aurora", 8, 12)
     assert read(_mp3(tmp_path / "c.mp3", {}, APE)) == SAID                     # no ID3 at all
+
+
+@pytest.mark.parametrize("desc", ["TITLE", "Title", "title"])
+def test_a_users_text_frame_names_a_file_no_tit2_does(cur, library, desc):  # noqa: F811
+    _clean(cur)
+    path = library / "Aurora" / "LP" / "a.mp3"
+    path.parent.mkdir(parents=True)
+    _mp3(path, {TPE1: "Aurora", TALB: "LP", TRCK: "1"}, {"Title": "The APEv2's"})
+    t = ID3(path)
+    t.add(TXXX(encoding=3, desc="SUBTITLE", text=["Not it"]))
+    t.add(TXXX(encoding=3, desc=desc, text=["One"]))
+    t.save()
+    assert read(path)["title"] == "One"
+    assert _scan()["added"] == 1
+    cur.execute("SELECT title FROM tracks")
+    assert cur.fetchall() == [("One",)]
+    t.add(TIT2(encoding=3, text=["The title"]))
+    t.save()
+    assert read(path)["title"] == "The title"                   # its own frame first
 
 
 def test_the_apev2_of_a_file_its_id3_names_is_not_looked_for(tmp_path, monkeypatch):
