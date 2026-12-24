@@ -910,14 +910,17 @@ def joined_tags(cur) -> list:
 
 def names_read(tag: str) -> set:
     """The names the canon looks up to read a tag artist that holds a joining
-    word: those the word may stand inside, and the other parts of the list it
-    is in ("Ann" of "Boy Meets Girl & Ann": a compound is cut only where every
-    part is an artist), none where "feat." cuts first."""
+    word: those the word may stand inside, and the parts of the list it is in
+    and their runs ("Ann" of "Boy Meets Girl & Ann": a compound is cut only
+    where every part is an artist), none where "feat." cuts first."""
     name = clean_artist_name(tag) or tag
     names = {n for _at, around in names_around(name) for n in around}
     if not _FEATURING.search(name):
-        names |= {p.strip() for p in _PARTS.split(name)}
-    return names - {""}
+        edges = [0] + [x for m in _PARTS.finditer(name) for x in m.span()] + [len(name)]
+        parts = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if name[a:b].strip()]
+        names |= {name[a:b].strip() for i, (a, _b) in enumerate(parts)
+                  for _a, b in parts[i:i + 1 + _JOINS_IN_A_NAME]}
+    return names
 
 
 def pending_slice_names(conn, limit: int = 200) -> list:

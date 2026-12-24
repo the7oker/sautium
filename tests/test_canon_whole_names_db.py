@@ -106,7 +106,8 @@ def test_the_pool_asks_for_the_names_the_canon_looks_up():
     assert names_read("Boy Meets Girl") == names_read("VA/Boy Meets Girl") == {"Boy Meets Girl"}
     assert names_read("Boy\u00a0Meets  Girl pres.") == {"Boy Meets Girl", "Boy\u00a0Meets Girl"}
     assert names_read("Boy Meets Girl & Ann, Bob") == {"Boy Meets Girl & Ann, Bob", "Boy Meets Girl & Ann",
-                                                       "Boy Meets Girl", "Ann", "Bob"}
+                                                       "Boy Meets Girl", "Ann", "Bob", "Ann, Bob"}
+    assert "Simon & Garfunkel" in names_read("Simon & Garfunkel & Boy Meets Girl")
     assert names_read("Boy Meets Girl & Ann feat. Bob") == {"Boy Meets Girl", "Boy Meets Girl & Ann"}
 
 
@@ -400,6 +401,44 @@ def test_an_album_whose_files_name_guests_too_follows_its_own_credit_tag(node, s
             slices.bring(slices.pending())
             state = _settled(cur, slices)
         assert {(a[0], al[0]) for _t, a, _g, al in state.values()} == {("boy meets girl", "boy meets girl")}
+
+
+@pytest.mark.parametrize("by, taken", [("a looser candidate", "Stone Gardens"),
+                                       ("the AI canon's word", "Weather Choir")])
+def test_an_album_whose_first_name_was_taken_for_another_follows_too(node, monkeypatch, by, taken):  # noqa: F811
+    """"The Stone Gardens vs. Foo" cut, its first name read as another's: the
+    album's credit goes to the whole name with its files, and that artist's
+    MBID stays with him."""
+    import scanner
+    from canon.occurrence import _ArtistReading
+    from config import settings
+    root = f"{settings.music_library_path}/Pop/Weathervane"
+    gid = mbid()
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        c = s.credit((s.artist(gid, taken), taken))
+        s.artist(mbid(), "The Stone Gardens vs. Foo")
+        if by == "a looser candidate":
+            s.release(mbid(), "Weathervane", s.release_group(mbid(), "Weathervane", c), c,
+                      [("Harbour", 240_000, mbid())])
+        else:
+            cur.execute("INSERT INTO ai_artist_verdicts (name, mb_name, mbid) VALUES "
+                        "('The Stone Gardens', %s, %s)", (taken, gid))
+        with monkeypatch.context() as m:
+            m.setattr(_ArtistReading, "_registered", lambda self, names: set())
+            scanner.import_metadata([(root, {
+                "file_path": f"{root}/01. Harbour.flac", "title": "Harbour", "artist": "The Stone Gardens vs. Foo",
+                "album_artist": "The Stone Gardens vs. Foo", "album": "Weathervane", "track_number": 1,
+                "disc_number": 1, "duration_seconds": 240.0, "file_format": "FLAC", "is_lossless": True,
+                "sample_rate": 44100, "bit_depth": 16})], sink=scanner.LOCAL_FILES, stats={})
+        (_track, artists, _guests, album) = _state(cur)["Harbour"]
+        assert artists == album == [taken.lower()]
+        cur.execute("UPDATE album_artists SET mbid = %s", (gid,))
+        assert _whole_names_start(node)["moved"] == 1
+        (_track, artists, _guests, album) = _state(cur)["Harbour"]
+        assert (artists, album) == (["the stone gardens vs foo"], ["the stone gardens vs foo"])
+        cur.execute("SELECT mbid FROM album_artists")
+        assert [r["mbid"] for r in cur.fetchall()] == [None]
 
 
 def test_an_album_of_the_first_name_s_own_keeps_its_credit(node):  # noqa: F811

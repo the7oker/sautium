@@ -567,12 +567,14 @@ class _ArtistReading:
 
     def firsts(self, tag: str) -> set:
         """The rows a tag artist's file may have stood on while a joining word
-        in it cut: each first name as spelt, and as MusicBrainz names it."""
+        in it cut: each first name as spelt, as MusicBrainz names it or a
+        looser candidate of it (_choose), and as the AI canon decided it."""
         from canon.identity import _clean_artist_name
         from desktop.p2p.mb_slice_queries import names_around
         name = _clean_artist_name(tag) or tag
         heads = {name[:at] for at, _names in names_around(name)}
-        return {str(artist_uuid(h)) for h in heads}.union(*(self._named(h) for h in heads))
+        return ({str(artist_uuid(n)) for h in heads for n in (h, self._verdict(h)) if n}
+                .union(*(self._named(h) or self._candidates(h) for h in heads)))
 
     def _registered(self, names: Iterable[str]) -> set:
         """Those of `names` MusicBrainz registers whole (registers). _Wait
@@ -1766,7 +1768,7 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list], read: _ArtistR
     inside ("Boy" → "Boy Meets Girl"), under the tag's spelling or as
     MusicBrainz names him ("Bjork vs. …" → "Björk"): the album came to that row
     by this same rule, so there only the album's own files hold it, whatever
-    else he owns. Never a copy that waits."""
+    else he owns, and his MBID does not go along. Never a copy that waits."""
     albums: Dict[str, Tuple[set, set]] = {}
     for files in copies.values():
         if any(f["waits"] for f in files):
@@ -1795,7 +1797,7 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list], read: _ArtistR
                               and r["artist"] in read.firsts(next(iter(tags.values())))):
             continue
         db.execute(text("""
-            UPDATE album_artists aa SET artist_id = CAST(:y AS uuid)
+            UPDATE album_artists aa SET artist_id = CAST(:y AS uuid), mbid = CASE WHEN :spelt THEN aa.mbid END
              WHERE aa.album_id = CAST(:al AS uuid) AND aa.role = 'primary' AND aa.artist_id = CAST(:x AS uuid)
                AND EXISTS (SELECT 1 FROM artists WHERE id = CAST(:y AS uuid))
                AND NOT EXISTS (SELECT 1 FROM album_artists o WHERE o.album_id = aa.album_id
