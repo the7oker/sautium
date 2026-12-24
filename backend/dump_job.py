@@ -341,6 +341,8 @@ class DumpJob:
             "size_bytes":      st.get("size_bytes", 0),
             "auto_update":     bool(self._read(f"{self.prefix}.auto_update")),
             "last_update_at":  self._read(f"{self.prefix}.last_update_at"),
+            # The nightly check's {at, outcome}: the row's "last … : …"
+            "last_check":      self._read(f"{self.prefix}.last_check"),
             "update":          update,
         }
 

@@ -9,6 +9,7 @@ no mirror is asked: what asks one fails the test."""
 import hashlib
 import io
 import json
+import re
 import sys
 import tarfile
 import time
@@ -274,3 +275,15 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": held > 20, "size_bytes": int(held * 1e9)})
     fixed = mb.ARCHIVE_GB + mb.SPOOL_GB + mb.MARGIN_GB
     assert mb.disk_budget()["required_gb"] == pytest.approx(fixed + needs, abs=0.11)
+
+
+def test_the_cost_line_names_what_the_loader_asks_for():
+    """Offline databases' line under MusicBrainz: the archive, the loaded
+    tables, and the free space an update asks for (disk_budget, the tables
+    held)."""
+    js = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
+    cost = re.search(r"const DUMP_FAMILIES = \{\n    mb: \{.*?\n      cost: '([^']*)'", js, re.S).group(1)
+    tables, archive, update = (float(x) for x in re.findall(r"~([\d.]+) GB", cost))
+    assert tables == int(mb.TABLES_GB) and archive == mb.ARCHIVE_GB
+    assert update == mb.ARCHIVE_GB + mb.SWAP_GB + mb.SPOOL_GB + mb.MARGIN_GB
+    assert cost.endswith("A later update needs ~18 GB free while it runs.")

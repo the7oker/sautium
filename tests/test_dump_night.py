@@ -309,6 +309,28 @@ def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     assert not job.state["running"] and loader.loads == []
 
 
+def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothing(monkeypatch):
+    """An update asks for more free space since H6 of PRECHECK-1: a node an
+    automatic update used to fit is refused — in the row, by its figure, and
+    in "Nightly check", once a window, before the mirror is asked for more
+    than its version."""
+    loader = _Loader("_night_loader_no_room", latest="v2", loaded="v1")
+    loader.disk_budget = lambda: {"can_fit": False, "required_gb": 18.2, "free_gb": 14.0}
+    asked = []
+    loader.latest_version = lambda: asked.append(1) or "v2"
+    job, store = _job(monkeypatch, loader)
+    store.update({"test.auto_update": True, dump_job.WINDOW_HOURS: 4, dump_job.WINDOW_ZONE: "UTC",
+                  dump_job.WINDOW_START: datetime.now(timezone.utc).hour})
+    night = dump_job.NightlyCheck([job], store.get)
+    for _ in range(3):
+        night._pass()
+    assert len(asked) == 1 and loader.loads == [] and not job.state["running"]
+    assert store["test.last_check"]["outcome"] == "no_room"
+    row = job.section()
+    assert row["update"]["error"] == "insufficient disk: needs ~18.2 GB, 14.0 GB free"
+    assert row["last_check"]["outcome"] == "no_room" and row["loaded"] and not row["cut"]
+
+
 def test_a_job_whose_window_ended_before_it_began_does_not_begin(monkeypatch):
     """Queued behind the other family's load past the window's end."""
     loader = _Loader("_night_loader_late", latest="v2", loaded="v1")

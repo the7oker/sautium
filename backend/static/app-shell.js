@@ -22106,9 +22106,10 @@
       // The price, shown in both states: a benefit with the cost hidden is a
       // sales pitch. Real figures, not the ~11 GB / ~4 GB this line used to
       // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21.5 + SPOOL_GB
-      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB. Under-promising it invites
+      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB; an update
+      // asks for SWAP_GB 7 in the tables' place. Under-promising it invites
       // a 7.5 GB download onto a volume that cannot finish.
-      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards.',
+      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards. A later update needs ~18 GB free while it runs.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
