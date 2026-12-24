@@ -363,7 +363,7 @@ _TAIL = r"[^\s'\"<>|]*"
 # The extensions of a library's files, its cue sheets, playlists and covers:
 # such a file's name is a track's or an album's title. It is cut to its
 # extension, and it ends an unquoted path, spaces and all.
-_MEDIA_EXT = (r"(?i:flac|mp3|m4a|m4b|mp4|aac|alac|ape|wv|wave?|aiff?|aifc|dsf|dff|ogg|oga|opus"
+_MEDIA_EXT = (r"(?i:flac?|mp3|m4a|m4b|mp4|aac|alac|ape|wv|wave?|aiff?|aifc|dsf|dff|ogg|oga|opus"
               r"|wma|mka|tak|tta|mpc|ac3|dts|cue|m3u8?|pls|jpe?g|png|webp|gif|bmp|tiff?)")
 _MEDIA_TAIL = rf"""[^\\/\n"<>|]*?\.{_MEDIA_EXT}(?![\w])"""
 _MEDIA_NAME = re.compile(rf".+?\.({_MEDIA_EXT})(?:\.[A-Za-z0-9]{{1,5}}){{0,2}}")

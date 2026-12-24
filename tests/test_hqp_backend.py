@@ -1266,6 +1266,26 @@ def test_attach_streams_in_stream_mode(fake, monkeypatch):
         b.shutdown()
 
 
+@pytest.mark.parametrize("path", ["E:/Music/A/02.fla", "E:/Music/A/02.FLA"])
+def test_a_fla_is_handed_as_a_stream_to_an_hqplayer_here_too(fake, monkeypatch, path):
+    """A FLAC under `.fla`, a suffix HQPlayer is not known to open: the proxy names its type. The files beside it
+    go by their paths as before, and the slot is known by its stream (its tags, its start at a second)."""
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item(path, 2)])
+    b = _attach(mgr)
+    try:
+        proxy = streaming_service.get_proxy()
+        tok = proxy.file_token(path.replace("E:/Music", "/music"))
+        assert fake.playlist == ["file:///E:/Music/A/01.flac", stream_url(f"http://127.0.0.1:0/file/{tok}")]
+        assert proxy.file_entry(tok).mime == "audio/flac"
+        first, second = mgr.queue.snapshot()
+        assert (hb._http_served(first), hb._http_served(second)) == (False, True)
+        assert (b._stream_token(first), b._stream_token(second)) == (None, tok)
+        assert hb._slot_identity(fake.playlist[1], proxy) == (path, None)
+    finally:
+        b.shutdown()
+
+
 def test_busy_attach_registers_tokens_without_touching_the_playlist(fake, monkeypatch):
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)   # HQPlayer elsewhere: streams
     proxy = streaming_service.get_proxy()

@@ -56,6 +56,7 @@ from typing import Callable, ContextManager, Dict, List, NamedTuple, Optional, S
 import httpx
 import imagehash
 from mutagen import File as MutagenFile
+from mutagen.flac import FLAC
 from PIL import EpsImagePlugin, Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -195,7 +196,8 @@ def extract_embedded_cover(audio_path: Path) -> Optional[bytes]:
         raise NotNow(f"{audio_path}: {e}") from e
     with io.BufferedReader(raw) as f:
         try:
-            audio = MutagenFile(f)
+            # by its content alone, a FLAC behind an ID3v2 is an MP3 to mutagen
+            audio = FLAC(f) if audio_path.suffix.lower() == ".fla" else MutagenFile(f)
         except Exception as e:
             logger.debug(f"audio read failed {audio_path}: {e}")
             audio = None

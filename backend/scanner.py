@@ -25,7 +25,7 @@ from typing import (Any, Callable, Collection, Dict, Iterable, Iterator, List, N
 import mutagen
 from mutagen.apev2 import APEBinaryValue, APETextValue, APEv2, error as APETagError
 from mutagen.flac import FLAC
-from mutagen.id3 import ID3
+from mutagen.id3 import ID3, BitPaddedInt
 from mutagen.mp4 import MP4Tags
 from mutagen import MutagenError
 from sqlalchemy import text
@@ -68,14 +68,40 @@ _ALBUM_GENRE_UPSERT = text("""
 """)
 
 # Supported audio extensions
-AUDIO_EXTENSIONS = {'.flac', '.ape', '.wav', '.aiff', '.aif', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
+AUDIO_EXTENSIONS = {'.flac', '.fla', '.ape', '.wav', '.aiff', '.aif', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
 
 
 def audio_format(suffix: str) -> str:
     """A file's format as the catalogue names it (audio_file_format), by its
-    suffix: `.aif` is the short spelling of `.aiff`."""
+    suffix: `.aif` and `.fla` are short spellings of `.aiff` and `.flac`."""
     name = suffix.lstrip(".").upper()
-    return "AIFF" if name == "AIF" else name
+    return {"AIF": "AIFF", "FLA": "FLAC"}.get(name, name)
+
+
+def not_flac(path: str) -> bool:
+    """Whether a `.fla` is something else, a Flash project first of all: the
+    suffix alone names no format here, FLAC's own mark does, behind an ID3v2
+    some old tool wrote before it. A file that cannot be opened now, or is cut
+    off before the mark, is not judged: it stays a file of the library, and
+    its read says what is wrong."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(10)
+            if head[:3] == b"ID3":
+                f.seek(10 + BitPaddedInt(head[6:10]))
+                head = f.read(4)
+    except OSError:
+        return False
+    return len(head) >= 4 and head[:4] != b"fLaC"
+
+
+def is_audio(path: Path) -> bool:
+    """Whether a file is one the scan takes, by its name and, where that is no
+    word of what it holds, by its content (a link out of the library is not
+    opened for it)."""
+    suffix = path.suffix.lower()
+    return suffix in AUDIO_EXTENSIONS and (
+        suffix != ".fla" or link_admitted(str(path)) and not not_flac(str(path)))
 
 
 def hidden_name(name: str) -> bool:
@@ -2034,13 +2060,14 @@ class LibraryScanner:
             # were not read from (LIBRARY-WATCH-DESIGN §6.1).
             stat = file_stat.stat_of(str(file_path))
             birth_ns = file_stat.birth_ns(str(file_path))
-            audio = (WavPack(file_path) if file_path.suffix.lower() == ".wv"
+            suffix = file_path.suffix.lower()
+            audio = (WavPack(file_path) if suffix == ".wv" else FLAC(file_path) if suffix == ".fla"
                      else mutagen.File(file_path))
             if audio is None:
                 logger.warning(f"Unsupported format: {file_path}")
                 return None
 
-            file_format = audio_format(file_path.suffix)
+            file_format = audio_format(suffix)
 
             # Audio properties — not all formats expose all fields
             info = audio.info if hasattr(audio, 'info') and audio.info else None
@@ -2247,6 +2274,11 @@ class LibraryScanner:
                                 continue
                             if other:
                                 here_not_taken[entry.path] = left_out.FORMAT
+                            elif suffix == ".fla" and not_flac(entry.path):
+                                # judged by its content: one still being
+                                # copied is told by its stat (keep_left_out)
+                                if stat_entry(entry):
+                                    here_not_taken[entry.path] = left_out.FORMAT
                             elif suffix in AUDIO_EXTENSIONS:
                                 if left_out.storable(entry.path) != entry.path:
                                     here_not_taken[entry.path] = left_out.NAME
@@ -2501,7 +2533,8 @@ class LibraryScanner:
         walked = {settings.translate_to_host_path(str(fp.absolute())): fp for fp in audio_files}
         self.last_disk_paths = None if limit else set(walked)
         sheets = {settings.translate_to_host_path(str(c.absolute())): c for c in cue_files}
-        self._walked, self._walk_stats = {**walked, **sheets}, disk_stats
+        judged = {settings.translate_to_host_path(path): Path(path) for path in never if path in disk_stats}
+        self._walked, self._walk_stats = {**walked, **sheets, **judged}, disk_stats
         if not audio_files:
             logger.warning("No audio files found")
             return stats
@@ -2512,7 +2545,7 @@ class LibraryScanner:
         total_files = len(audio_files)
 
         # str(walk path) -> CueSheet for every image a usable cue governs.
-        cue_map, *no_word = cue_sheet.build_cue_map(cue_files, AUDIO_EXTENSIONS)
+        cue_map, *no_word = cue_sheet.build_cue_map(cue_files, is_audio)
         sheet_waits = _sheet_waits(audio_files, *no_word)
         for cue in no_word[0]:
             self.last_not_taken[settings.translate_to_host_path(str(cue.absolute()))] = left_out.SHEET
@@ -3410,7 +3443,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
             kinds = listing(image.parent.parts) or {}
             sheets[image.parent] = cue_sheet.build_cue_map(
                 [image.parent / name for name, kind in kinds.items()
-                 if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], AUDIO_EXTENSIONS)
+                 if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], is_audio)
         said = sheets[image.parent]
         return (bool(said.empty) and not said.unread and str(image) not in said.images
                 and not any(str(cue) in written or file_stat.writer_holds(str(cue)) for cue in said.empty))

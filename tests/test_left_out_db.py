@@ -893,6 +893,91 @@ def test_the_short_aif_is_an_aiff(cur, library, template, main_module):
     assert ".aif" in EXACT_LENGTH_FORMATS
 
 
+def test_a_fla_is_taken_by_what_it_holds(cur, library, template, main_module):
+    """The suffix FLAC's first tools wrote is a Flash project's too: a FLAC under it comes in as any other, plays
+    whole and is cut by its sheet; anything else stays on the list of what the scan does not read (SCAN-MORE-1)."""
+    from mutagen.id3 import ID3, TIT2
+    _flac(template, library / "LP" / "01.fla", "One", "Aurora", "LP", track=1)
+    _flac(template, library / "LP" / "02.FLA", "Two", "Aurora", "LP", track=2)
+    old = ID3()
+    old.add(TIT2(encoding=3, text=["Not the title"]))
+    old.save(library / "LP" / "02.FLA")                                                 # an ID3v2 before the FLAC
+    _flac(template, library / "Image" / "whole.fla", "Whole", "Aurora", "Image")
+    (library / "Image" / "whole.cue").write_text(
+        'PERFORMER "Aurora"\nTITLE "Image"\nFILE "whole.fla" WAVE\n'
+        '  TRACK 01 AUDIO\n    TITLE "First"\n    INDEX 01 00:00:00\n'
+        '  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 00:01:00\n')
+    (library / "LP" / "intro.fla").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(500))    # a Flash project
+    (library / "LP" / "cut.fla").write_bytes(b"fL")
+    result, _progress = _round(main_module)
+    assert result["added"] == 4 and result["left_out"] == {"format": 1, "unreadable": 1}
+    assert _list(cur) == {"LP/intro.fla": "format", "LP/cut.fla": "unreadable"}
+    cur.execute("SELECT t.title, mf.file_format::text, mf.is_lossless, mf.sample_rate, mf.track_number, "
+                "       mf.cue_start_seconds::float8 "
+                "FROM media_files mf JOIN tracks t ON t.id = mf.track_id ORDER BY mf.file_path, mf.track_number")
+    assert cur.fetchall() == [("First", "FLAC", True, 44100, 1, 0.0), ("Second", "FLAC", True, 44100, 2, 1.0),
+                              ("One", "FLAC", True, 44100, 1, None), ("Two", "FLAC", True, 44100, 2, None)]
+    from audio_analysis import check_whole, load_full_track_48k, ShortDecode
+    whole = load_full_track_48k(str(library / "LP" / "02.FLA"))
+    assert abs(len(whole) / 48000 - 3) < 0.05
+    with pytest.raises(ShortDecode):
+        check_whole(1.0, "x.fla", 3.0)
+    assert _round(main_module)[0]["reread"] == 0
+    assert not scanner.not_flac(str(library / "LP" / "gone.fla"))
+
+
+def test_a_flash_project_beside_an_image_is_not_what_its_sheet_cuts(cur, library, template, main_module):
+    """The sheet names the .wav the image was made of: by its stem, then as the folder's only audio, the image is the
+    FLAC — never the project of the same name, which sorts before it."""
+    flash = b"\xd0\xcf\x11\xe0" + bytes(500)
+    for folder, named in (("Same", "whole.wav"), ("Only", "cd.wav")):
+        _flac(template, library / folder / "whole.flac", "Whole", "Aurora", folder)
+        (library / folder / "whole.fla").write_bytes(flash)
+        (library / folder / "whole.cue").write_text(
+            f'PERFORMER "Aurora"\nTITLE "{folder}"\nFILE "{named}" WAVE\n'
+            '  TRACK 01 AUDIO\n    TITLE "First"\n    INDEX 01 00:00:00\n'
+            '  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 00:01:00\n')
+    result, _progress = _round(main_module)
+    assert (result["added"], result["errors"]) == (4, 0)
+    cur.execute("SELECT DISTINCT split_part(file_path, 'Music/', 2) FROM media_files ORDER BY 1")
+    assert cur.fetchall() == [("Only/whole.flac",), ("Same/whole.flac",)]
+
+
+def test_a_fla_still_being_copied_is_not_said(cur, library, main_module, monkeypatch):
+    """A copier that lays the file out first gives a head of zeros: no FLAC, and no word on what it will be."""
+    (library / "LP").mkdir()
+    (library / "LP" / "a.fla").write_bytes(bytes(500))
+    with monkeypatch.context() as busy:
+        busy.setattr(left_out.file_stat, "writer_holds", lambda path: path.endswith("a.fla"))
+        assert _round(main_module)[0]["left_out"] == {} and _list(cur) == {}
+    _round(main_module)
+    assert _list(cur) == {"LP/a.fla": "format"}             # nobody writes it now
+
+
+def test_the_cover_in_a_fla_is_found_behind_an_id3_too(library, template):
+    from covers import extract_embedded_cover
+    from mutagen.flac import FLAC, Picture
+    from mutagen.id3 import ID3, TIT2
+    path = _flac(template, library / "LP" / "a.fla", "One", "Aurora")
+    f, picture = FLAC(path), Picture()
+    picture.type, picture.data = 3, b"the sleeve"
+    f.add_picture(picture)
+    f.save()
+    assert extract_embedded_cover(path) == b"the sleeve"
+    old = ID3()
+    old.add(TIT2(encoding=3, text=["x"]))
+    old.save(path)
+    assert extract_embedded_cover(path) == b"the sleeve"
+
+
+def test_a_link_out_of_the_library_is_not_opened_to_see_what_it_holds(cur, library, main_module, monkeypatch):
+    (library / "LP").mkdir()
+    (library / "LP" / "x.fla").symlink_to("/etc/hostname")
+    monkeypatch.setattr(scanner, "link_admitted", lambda path: False)
+    monkeypatch.setattr(scanner, "not_flac", lambda path: pytest.fail("opened"))
+    assert _round(main_module)[0]["added"] == 0 and _list(cur) == {}
+
+
 def test_the_formats_named_are_audio_alone_and_none_the_scan_takes():
     assert not left_out.OTHER_AUDIO & scanner.AUDIO_EXTENSIONS
     assert not left_out.OTHER_AUDIO & {".mp4", ".mkv", ".webm", ".avi", ".iso", ".jpg", ".png", ".pdf", ".log",

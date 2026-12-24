@@ -772,6 +772,13 @@ def _stream_mode() -> bool:
     return link is not None and not link.here
 
 
+def _as_stream(path: str) -> bool:
+    """Is an owned file handed as a stream rather than by its path: every one
+    to an HQPlayer elsewhere, and to one on this machine a `.fla` — a FLAC
+    under a suffix HQPlayer is not known to open; the proxy says its type."""
+    return _stream_mode() or path.lower().endswith(".fla")
+
+
 def hqp_media_host() -> str:
     """The address HQPlayer is handed inside media URLs — picked for the
     machine it runs on (streaming.media_host), never a fixed advertised
@@ -881,7 +888,7 @@ def _http_served(item: QueueItem) -> bool:
     from streaming.local import TRANSCODE_FORMATS
     if (src.get("format") or "").upper() in TRANSCODE_FORMATS:
         return True
-    return _stream_mode()
+    return _as_stream(src["path"])
 
 
 def _register_owned(item: QueueItem, proxy) -> str:
@@ -1031,7 +1038,7 @@ def _owned_play_uri(item: QueueItem, host: str) -> str:
     own, and reaches here only as the raw file — streaming off, or the
     transcode failed. Everything else is a file:// URI at the path an
     HQPlayer on this machine opens itself, or /file/{token} on the media
-    proxy for one anywhere else. `host` is the proxy address HQPlayer
+    proxy for one anywhere else and for a `.fla` (_as_stream). `host` is the proxy address HQPlayer
     reaches. Every URL of the media proxy goes under its stream contract:
     told a length, HQPlayer's HTTP reader breaks the stream's end
     (streaming.proxy). A file an HQPlayer elsewhere is not handed as it is
@@ -1042,7 +1049,7 @@ def _owned_play_uri(item: QueueItem, host: str) -> str:
 
     def whole_file_uri() -> str:
         """The file itself — for a CUE slice, the raw image (cut failed)."""
-        if not _stream_mode():
+        if not _as_stream(db_path):
             return _library_uri(db_path)
         from streaming import service as streaming_service
         from streaming.proxy import MIME_BY_FORMAT
@@ -7942,11 +7949,11 @@ class HqpBackend(PlayerBackend):
         src = _way_in(item)
         if src["kind"] == "proxy":
             return src["token"]
-        if src["kind"] != "file" or (src.get("cue_start") is None and not _stream_mode()):
+        if src["kind"] != "file" or (src.get("cue_start") is None and not _as_stream(src["path"])):
             return None
         path = settings.translate_to_local_path(src["path"])
         token = proxy.file_token(path, src.get("cue_start"), src.get("cue_end"))
-        if proxy.file_entry(token) is None and src.get("cue_start") is not None and _stream_mode():
+        if proxy.file_entry(token) is None and src.get("cue_start") is not None and _as_stream(src["path"]):
             # Its cut could not be made: handed the whole file (_owned_play_uri)
             token = proxy.file_token(path)
         return token if proxy.file_entry(token) is not None else None

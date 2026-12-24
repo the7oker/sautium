@@ -22,6 +22,10 @@ AUDIO_EXTS = {'.flac', '.ape', '.wav', '.aiff', '.wv', '.tta', '.dsf', '.dff',
               '.mp3', '.ogg', '.m4a'}
 
 
+def _is_audio(path):
+    return path.suffix.lower() in AUDIO_EXTS
+
+
 def _fixture_text(name: str) -> str:
     return read_cue_text(FIXTURES / name)
 
@@ -74,7 +78,7 @@ def test_live_at_ur_party_file_type_token_ignored():
 def test_multi_file_sheet_parses_but_does_not_resolve():
     parsed = parse_cue(_fixture_text("red.cue"))
     assert len(parsed["files"]) == 10
-    assert resolve_cue(FIXTURES / "red.cue", AUDIO_EXTS) is None
+    assert resolve_cue(FIXTURES / "red.cue", _is_audio) is None
 
 
 # ---- boundary math ----------------------------------------------------------
@@ -105,7 +109,7 @@ FILE "image.wav" WAVE
 def test_spans_index01_to_index01_last_open(tmp_path):
     _write(tmp_path, "image.ape")
     cue = _write(tmp_path, "album.cue", BASIC_CUE)
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     starts = [t.start_seconds for t in sheet.tracks]
     assert starts == [0.0, pytest.approx(168.8), pytest.approx(356 + 23 / 75.0)]
     assert sheet.tracks[0].end_seconds == pytest.approx(168.8)   # next INDEX 01, not 00
@@ -117,7 +121,7 @@ def test_index00_fallback_when_01_missing(tmp_path):
     _write(tmp_path, "image.ape")
     cue = _write(tmp_path, "album.cue", BASIC_CUE.replace(
         "    INDEX 01 05:56:23", "    INDEX 00 05:56:23"))
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     assert sheet.tracks[2].start_seconds == pytest.approx(356 + 23 / 75.0)
 
 
@@ -125,14 +129,14 @@ def test_track_without_any_index_rejects_sheet(tmp_path):
     _write(tmp_path, "image.ape")
     cue = _write(tmp_path, "album.cue", BASIC_CUE.replace(
         "    INDEX 01 05:56:23\n", ""))
-    assert resolve_cue(cue, AUDIO_EXTS) is None
+    assert resolve_cue(cue, _is_audio) is None
 
 
 def test_non_monotonic_starts_reject_sheet(tmp_path):
     _write(tmp_path, "image.ape")
     cue = _write(tmp_path, "album.cue", BASIC_CUE.replace(
         "INDEX 01 05:56:23", "INDEX 01 01:00:00"))
-    assert resolve_cue(cue, AUDIO_EXTS) is None
+    assert resolve_cue(cue, _is_audio) is None
 
 
 def test_data_track_is_skipped(tmp_path):
@@ -141,7 +145,7 @@ def test_data_track_is_skipped(tmp_path):
   TRACK 04 MODE1/2352
     INDEX 01 07:00:00
 """)
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     assert [t.number for t in sheet.tracks] == [1, 2, 3]
 
 
@@ -150,21 +154,21 @@ def test_data_track_is_skipped(tmp_path):
 def test_resolution_wav_to_ape_stem(tmp_path):
     _write(tmp_path, "image.ape")
     cue = _write(tmp_path, "album.cue", BASIC_CUE)          # references image.wav
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     assert sheet.audio_path.name == "image.ape"
 
 
 def test_resolution_case_insensitive_exact(tmp_path):
     _write(tmp_path, "IMAGE.WAV")
     cue = _write(tmp_path, "album.cue", BASIC_CUE)
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     assert sheet.audio_path.name == "IMAGE.WAV"
 
 
 def test_resolution_single_audio_file_fallback(tmp_path):
     _write(tmp_path, "completely different name.mp3")
     cue = _write(tmp_path, "album.cue", BASIC_CUE)
-    sheet = resolve_cue(cue, AUDIO_EXTS)
+    sheet = resolve_cue(cue, _is_audio)
     assert sheet.audio_path.name == "completely different name.mp3"
 
 
@@ -172,14 +176,14 @@ def test_resolution_missing_image_rejects(tmp_path):
     _write(tmp_path, "a.mp3")
     _write(tmp_path, "b.mp3")                               # two candidates, no match
     cue = _write(tmp_path, "album.cue", BASIC_CUE)
-    assert resolve_cue(cue, AUDIO_EXTS) is None
+    assert resolve_cue(cue, _is_audio) is None
 
 
 def test_two_cues_one_image_first_wins(tmp_path):
     _write(tmp_path, "image.ape")
     a = _write(tmp_path, "a.cue", BASIC_CUE)
     b = _write(tmp_path, "b.cue", BASIC_CUE)
-    cue_map = build_cue_map([b, a], AUDIO_EXTS).images
+    cue_map = build_cue_map([b, a], _is_audio).images
     assert cue_map[str(tmp_path / "image.ape")].cue_path == a
 
 

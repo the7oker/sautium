@@ -1034,7 +1034,9 @@ between its parts, a resumed download, is known to nobody — its half is said,
 and the row goes when the rest has come; a file a writer holds open for hours,
 a torrent, keeps back the watcher's word for the whole library; macOS does not
 say who writes, so only a change since the walk is seen there, and that was
-not tested on a Mac. A path that is no Unicode is
+not tested on a Mac. A `.fla` is a FLAC where it holds one and is on the list
+as a format not read where it does not (`scanner.not_flac`, since 2026-12-24).
+A path that is no Unicode is
 kept with each such byte as `//xE9`. The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
