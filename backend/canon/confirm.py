@@ -320,7 +320,7 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                               WHERE a.id = %(a)s::uuid GROUP BY a.id""", {"a": str(album_id)})
     if album is None:
         return False
-    rgn = _norm("CAST(%(gtitle)s AS text)")
+    rgn = f"f_unaccent({_norm('CAST(%(gtitle)s AS text)')})"
     row = db_query_one(f"""
         WITH owned AS (
             SELECT t.id, {_norm('t.title')} AS ntitle, f.duration_seconds::float AS dur
@@ -337,7 +337,8 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                (SELECT count(DISTINCT o.id) FROM owned o JOIN theirs r
                     ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
                    AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)) AS cov,
-               (SELECT max(GREATEST(similarity({rgn}, {_norm('n.title')}), similarity({rgn}, {_norm('n.base')})))
+               (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('n.title')})),
+                                    similarity({rgn}, f_unaccent({_norm('n.base')}))))
                   FROM unnest(CAST(%(names)s AS text[]), CAST(%(bases)s AS text[])) AS n(title, base)) AS namesim""",
                        {"artist": str(artist_id), "album": str(album_id),
                         "titles": [t["title"] or "" for t in tracks],

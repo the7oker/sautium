@@ -396,3 +396,75 @@ def test_a_title_no_group_bears_is_still_known_by_its_songs(node, library):  # n
         _bring(range(1, 11), "Wasserstand")
         _canon()
         assert _shown(cur, groups) == [("Tidewater", "Tidewater", 10, 10)]
+
+
+HITS = [(t, 150 + 9 * i) for i, t in enumerate(SONGS)]
+
+
+def _group_of(cur, tag: str, releases: dict, songs=HITS) -> tuple:
+    """(the title shown, the group's name) of an album tagged `tag`, held
+    whole as `songs`, among the artist's `releases` ({name: songs})."""
+    s = Slice(cur)
+    c = s.credit((s.artist(gid("oak"), "Oak Assembly"), "Oak Assembly"))
+    groups = {record(s, c, name, theirs): name for name, theirs in releases.items()}
+    _bring(range(1, len(songs) + 1), tag, songs)
+    _canon()
+    [(title, group, _n, _studio)] = _shown(cur, groups)
+    return title, group
+
+
+def _off(songs, by: float) -> list:
+    return [(t, sec + by) for t, sec in songs]
+
+
+def test_the_release_an_album_is_track_for_track_stands_before_a_likelier_name(node, library):  # noqa: F811
+    """Ten files that are, each at its length, the ten tracks of one release:
+    the tag's bare "Greatest Hits" is the name of another one, of other
+    recordings."""
+    with node.cursor() as cur:
+        assert _group_of(cur, "Greatest Hits", {
+            "Greatest Hits": _off(HITS, 21)[:9] + [(f"Reprise {i}", 200 + i) for i in range(4)],
+            "Oak Assembly’s Greatest Hits": HITS})[1] == "Oak Assembly’s Greatest Hits"
+
+
+def test_an_albums_own_name_stands_when_its_tracks_fit_too(node, library):  # noqa: F811
+    """The same ten recordings stand by themselves under another name; the
+    album's own has them all at their lengths, and two more."""
+    with node.cursor() as cur:
+        assert _group_of(cur, "Tidewater", {
+            "Tidewater": HITS + [("Postlude", 90), ("Hidden Track", 300)],
+            "Low Water Mark": HITS})[1] == "Tidewater"
+
+
+def test_a_likeness_alone_stands_after_what_the_songs_prove(node, library):  # noqa: F811
+    """"The Record - 2nd Pressing" is like a hit collection's "The Record New
+    Pressing", which has six of its ten songs; the album all ten are on is
+    named as the artist."""
+    with node.cursor() as cur:
+        assert _group_of(cur, "The Record - 2nd Pressing", {
+            "Golden Tunes, Volume 1: The Record New Pressing":
+                _off(HITS, 15)[:6] + [(f"Encore {i}", 200 + i) for i in range(5)],
+            "Oak Assembly": _off(HITS, 4)})[1] == "Oak Assembly"
+
+
+def test_a_disc_of_a_set_is_the_album_it_is_track_for_track(node, library):  # noqa: F811
+    """The set the tag names holds every one of them and more than as many
+    again, so the names give nothing; the disc was an album of its own as
+    well, and the lengths in their places say so."""
+    from canon import content
+    with node.cursor() as cur:
+        releases = {"Thirty Hits / Second to None": [(f"Single {i}", 160 + 3 * i) for i in range(12)] + HITS,
+                    "Oak: Second to None": HITS}
+        s = Slice(cur)
+        c = s.credit((s.artist(gid("oak"), "Oak Assembly"), "Oak Assembly"))
+        groups = {record(s, c, name, theirs): name for name, theirs in releases.items()}
+        _bring(range(1, 11), "Thirty Hits / Second to None (CD2)", HITS)
+        content.canonicalize_pending()
+        assert _shown(cur, groups)[0][1] == "Oak: Second to None"
+
+
+def test_a_tag_without_its_accents_is_the_same_name(node, library):  # noqa: F811
+    with node.cursor() as cur:
+        assert _group_of(cur, "Marees d’ete", {
+            "Marées d’été": HITS,
+            "Marees d’ete": _off(HITS, 3) + [("Coda", 60), ("Encore", 61)]})[1] == "Marées d’été"

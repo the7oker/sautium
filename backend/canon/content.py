@@ -520,8 +520,8 @@ nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM owned GROUP BY al
 atitle AS (   -- each name the album is asked by (_abase): atitle, normalized; abase, the
               -- same with edition/disc suffixes stripped (base_title), so "X (Deluxe
               -- Edition)" and "X - Esper Definitive Edition - The Score" still
-              -- corroborate RG "X" by name
-    SELECT album_id, {_norm('title')} AS atitle, {_norm('base')} AS abase FROM _abase),
+              -- corroborate RG "X" by name. Accents aside, as a tag often leaves them out
+    SELECT album_id, f_unaccent({_norm('title')}) AS atitle, f_unaccent({_norm('base')}) AS abase FROM _abase),
 cand AS (   -- title candidates within a GENEROUS duration band (the band is a perf bound on
             -- mega-bootlegged artists, not a correctness lever — studio recordings sit within
             -- seconds of the owned file); exact (=) and fuzzy (%%) each use their _recs index
@@ -539,7 +539,8 @@ fit AS (   -- per (owned album, owned track, release): how close the release's c
            -- tie-break over a timed one that fits
     SELECT c.album_id, c.track_id, md.release AS rel_id,
            min(coalesce(abs(coalesce(mt.length, c.rlen) - round(c.dur * 1000)::int),
-                        {_RG_DURTOL} * 1000)) AS d
+                        {_RG_DURTOL} * 1000)) AS d,
+           bool_or(coalesce(mt.length, c.rlen) IS NULL) AS unsaid   -- one of its tracks for it has no length
     FROM cand c
     JOIN mb_track mt ON mt.recording = c.rec_id
     JOIN mb_medium md ON md.id = mt.medium
@@ -551,10 +552,12 @@ rel_cov AS (   -- per (owned album, OFFICIAL release of ANY studio-primary type 
                -- of being forced onto a studio/live album it merely shares songs with. Early-cut to
                -- releases covering >= half the owned album: that is half the bidirectional gate, and
                -- it bounds the "a hit song rides hundreds of comps" join blow-up.
-    SELECT album_id, rg_mbid, rel_id, owned_cov, lendiff, total, is_comp, rgn FROM (
+    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, off, lendiff, total, is_comp, rgn FROM (
         SELECT c.album_id, rg.gid::text AS rg_mbid, r.id AS rel_id, nt.total,
-               {_norm('rg.name')} AS rgn,
+               f_unaccent({_norm('rg.name')}) AS rgn,
                count(*) AS owned_cov, sum(c.d) AS lendiff,
+               count(*) FILTER (WHERE c.d <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS fits,
+               count(*) FILTER (WHERE c.d > {round(TRACK_LENGTH_FIT_S * 1000)} AND NOT c.unsaid) AS off,
                EXISTS (SELECT 1 FROM mb_release_group_secondary_type_join j
                        JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
                        WHERE j.release_group = rg.id
@@ -580,13 +583,15 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     GROUP BY d.rel_id
 ),
 named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
-    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rc.is_comp, rt.n AS rel_total,
+    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+           rt.n AS rel_total,
            max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
            rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
-    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rc.is_comp, rt.n, rc.rgn
+    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+             rt.n, rc.rgn
 ),
 valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
              -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate
@@ -601,14 +606,19 @@ valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, s
       -- an album held in part: a release of its own name holds every owned track and
       -- more than as many again, so it fails the release-half, and a shorter live
       -- album or EP of the same songs passed. No other name is the album's then: what
-      -- its lengths say is the residue's to weigh (distill_album_residue; M1)
+      -- its lengths say is the positional pass's and the residue's to weigh (M1)
       AND (n.its_name OR NOT EXISTS (
             SELECT 1 FROM named w WHERE w.album_id = n.album_id AND w.its_name
                AND w.owned_cov = w.total AND w.owned_cov::float < 0.5 * w.rel_total))
 )
-SELECT album_id, rg_mbid,          -- among content-valid releases, the one whose RG NAME is most like the
+SELECT album_id, rg_mbid,          -- among content-valid releases: the one the album IS, exactly its tracks at
        (SELECT r.gid::text FROM mb_release r WHERE r.id = x.rel_id) AS rel_mbid
-FROM (                            -- owned title (tie-break, never a gate: a regional retitle with a lone
+FROM (                            -- their lengths (TRACK_LENGTH_FIT_S), whatever its name, unless one of the
+                                  -- album's own name holds every track and no length says otherwise (one
+                                  -- MusicBrainz lacks says nothing); one the content proves, or of its
+                                  -- name, before one that covers half of it and is let in by a likeness (a
+                                  -- hit collection's "Volume 1: The Record"); then the one whose RG NAME is
+                                  -- most like the owned title (tie-break, never a gate: a regional retitle with a lone
                                   -- match still wins on content; two sibling comps split by name). Then
                                   -- most covered, closest in size (rejects supersets / medleys), studio;
                                   -- then the closest by length, the MBIDs last: equal-named groups of
@@ -619,9 +629,14 @@ FROM (                            -- owned title (tie-break, never a gate: a reg
                                   -- without the dump re-checks on MusicBrainz's answer (canon.confirm).
     SELECT v.album_id, v.rg_mbid, v.rel_id,
            row_number() OVER (PARTITION BY v.album_id
-               ORDER BY v.namesim DESC, v.owned_cov DESC, abs(v.rel_total - v.total), v.is_comp,
+               ORDER BY (v.is_it AND NOT v.named_holds) DESC, (v.its_name OR v.strong) DESC,
+                        v.namesim DESC, v.owned_cov DESC, abs(v.rel_total - v.total), v.is_comp,
                         v.lendiff, v.rg_mbid, rl.gid) AS rn
-    FROM valid v JOIN mb_release rl ON rl.id = v.rel_id
+    FROM (SELECT *, fits = total AND rel_total = total AS is_it,
+                 bool_or(its_name AND owned_cov = total AND off = 0) OVER (PARTITION BY album_id) AS named_holds,
+                 owned_cov = total OR (owned_cov::float >= {_RG_OWNED_STRONG} * total
+                                       AND owned_cov >= {_RG_MIN_CONTENT}) AS strong
+            FROM valid) v JOIN mb_release rl ON rl.id = v.rel_id
 ) x WHERE x.rn = 1
 """
 
