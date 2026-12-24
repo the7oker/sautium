@@ -5,11 +5,13 @@
 //
 // usage: node worker_harness.mjs <authority_seed_hex> <email_pepper> [--scenario NAME] [--armed]
 //                                [--owed-timeout MS] [--worker PATH] [--previous-master-seed HEX]
+//                                [--letters]
 //        node worker_harness.mjs <authority_seed_hex> <email_pepper> --serve [--stamp-brake N]
 //                                [--master-seed HEX] [--mail-per-sender N]
 // Without --serve: runs one scenario (default: contract) and prints one JSON
 // object on stdout; --armed runs it with the stamp budget armed, as a refusal
-// (shipped shadow). With --serve: answers HTTP on 127.0.0.1 (a free port) with
+// (shipped shadow); --letters with the provider's webhook secret set, so the
+// Worker keeps its letters and what they came back as. With --serve: answers HTTP on 127.0.0.1 (a free port) with
 // the same Worker code and env — what a node's notary is pointed at in a test
 // (sign_audio.WORKER_URL) — prints {"url", "authority_pub"} as its first line
 // and serves until killed. Its address brake on /timestamp lets N stamps
@@ -37,6 +39,7 @@ const serveMode = harnessArgs.includes("--serve");
 const brakeAt = harnessArgs.indexOf("--stamp-brake");
 const stampBrake = brakeAt >= 0 ? Number(harnessArgs[brakeAt + 1]) : Infinity;
 const armed = harnessArgs.includes("--armed");
+const keepsLetters = harnessArgs.includes("--letters");
 const owedTimeoutAt = harnessArgs.indexOf("--owed-timeout");
 const masterSeedAt = harnessArgs.indexOf("--master-seed");
 const previousMasterAt = harnessArgs.indexOf("--previous-master-seed");
@@ -184,7 +187,7 @@ const directory = objectOf(workerModule.NodeDirectory, dirDb);
 // KV the owners' backfill reads, the namespace the birth instance hands its
 // claims over through, and the owner's brake (call() sets it as the request
 // it makes has it; a test sets it itself for an alarm).
-const limiterEnv = { RATE_LIMITS: kv };
+const limiterEnv = { RATE_LIMITS: kv, MAILBOX: mailbox.namespace };
 const limiterShards = new Map();
 function limiterShard(name) {
   if (!limiterShards.has(name)) {
@@ -235,12 +238,15 @@ globalThis.fetch = async (url, init) => {
   if (String(url) !== "https://api.resend.com/emails") throw new Error(`unexpected fetch ${url}`);
   if (mailState.down) throw new Error("connect ECONNREFUSED");
   const m = JSON.parse(init.body);
-  mails.push({ to: m.to, subject: m.subject, html: m.html });
+  mails.push({ to: m.to, subject: m.subject, html: m.html, ...(m.tags ? { tags: m.tags } : {}) });
   return new Response(JSON.stringify({ id: `m${mails.length}` }), { status: 200 });
 };
 const codeIn = (mail) => mail.html.match(/font-family: monospace;">([A-Z0-9]{6})</)[1];
 
+// The webhook's signing secret, as the provider gives one; made for the run.
+const webhookSecret = `whsec_${Buffer.from(webcrypto.getRandomValues(new Uint8Array(24))).toString("base64")}`;
 const env = {
+  ...(keepsLetters ? { RESEND_WEBHOOK_SECRET: webhookSecret } : {}),
   BIRTH_SIGNING_KEY: authoritySeedHex,
   EMAIL_PEPPER: emailPepper,
   IP_PEPPER: "test-ip-pepper",
@@ -2276,6 +2282,312 @@ async function issuanceHistory() {
   return { daily: histDb.prepare("SELECT day, field, n FROM daily ORDER BY day, field").all() };
 }
 
+// -------------------------------------------------------------------------
+// letters: what the mail that came back stops (run with --letters)
+// -------------------------------------------------------------------------
+
+async function eventSignature(secret, id, ts, text) {
+  const key = await subtle.importKey("raw", Buffer.from(secret.replace(/^whsec_/, ""), "base64"),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return `v1,${Buffer.from(await subtle.sign("HMAC", key, new TextEncoder().encode(`${id}.${ts}.${text}`))).toString("base64")}`;
+}
+async function mailEvent(event, { ts = nowS(), signature, headers, text = JSON.stringify(event), useEnv, ip = "192.0.2.50" } = {}) {
+  return call("POST", "/mail-event", undefined, { raw: text, ip, useEnv, headers: headers ?? {
+    "svix-id": "msg_1", "svix-timestamp": String(ts),
+    "svix-signature": signature ?? await eventSignature(webhookSecret, "msg_1", ts, text),
+  } });
+}
+const letterIn = (mail) => mail.tags.find((t) => t.name === "letter").value;
+const eventOf = (mail, type, more = {}) => ({
+  type, created_at: new Date().toISOString(),
+  data: { email_id: "e", to: mail.to, subject: mail.subject, tags: { letter: letterIn(mail) }, ...more },
+});
+const bouncedEvent = (mail, type = "Permanent", subType = "General") =>
+  eventOf(mail, "email.bounced", { bounce: { type, subType, message: "no such user", diagnosticCode: [] } });
+const cameBack = (mail, ...how) => mailEvent(bouncedEvent(mail, ...how));
+const lastMail = () => mails[mails.length - 1];
+const letterDb = () => limiterShard("letters").db;
+const lettersKept = () => letterDb().prepare("SELECT * FROM letters ORDER BY sent, rowid").all();
+const stopsKept = () => letterDb().prepare("SELECT * FROM stops ORDER BY until").all();
+const later = (ms) => {     // the letters and stops as they are `ms` later
+  letterDb().prepare("UPDATE letters SET sent = sent - ?").run(ms);
+  letterDb().prepare("UPDATE stops SET until = until - ?").run(ms);
+};
+const others = (n, outcome = null) => {       // letters of other people, sent an hour ago
+  for (let i = 0; i < n; i++) {
+    letterDb().prepare("INSERT INTO letters (id, sender, network, address, sent, slow, outcome) VALUES (?, ?, ?, ?, ?, 0, ?)")
+      .run(webcrypto.randomUUID(), "others", "others", "others", Date.now() - 3600e3, outcome);
+  }
+};
+const saidOf = ({ status, body }) => [status, body.why ?? body.error ?? body.status, body.retry_after ?? null];
+async function born(name, ip) {
+  const key = await newKey();
+  await issue(key, { ip: "192.0.2.99" });
+  return { key, name, ask: (to, from = ip) => sendCode(key, name, to, { ip: from }),
+           invite: (to, from = ip) => invite(key, name, to, { ip: from }) };
+}
+
+async function letterSignatures() {
+  const out = {};
+  const without = { ...env, RESEND_WEBHOOK_SECRET: undefined };
+  const p = await born("ada", "198.51.100.1");
+  await sendCode(p.key, "ada", "ada@example.org", { ip: "198.51.100.1", useEnv: without });
+  out.withoutSecret = {
+    event: (await mailEvent({ type: "email.bounced" }, { useEnv: without })).status,
+    guard: (await call("GET", "/mail-guard", undefined, { useEnv: without })).status,
+    tagged: "tags" in lastMail(), kept: lettersKept().length,
+    stats: (await call("GET", "/issuance-stats", undefined, { useEnv: without })).body.mail,
+  };
+  await p.ask("ada@example.org");
+  const event = bouncedEvent(lastMail()), text = JSON.stringify(event), now = nowS();
+  const good = await eventSignature(webhookSecret, "msg_1", now, text);
+  const other = await eventSignature(`whsec_${Buffer.from("another secret").toString("base64")}`, "msg_1", now, text);
+  const at = (ts, signature = good) => ({ "svix-id": "msg_1", "svix-timestamp": String(ts), "svix-signature": signature });
+  const refused = {
+    unsigned: {}, "no signature": { "svix-id": "msg_1", "svix-timestamp": String(now) },
+    "another secret": at(now, other), "another id": { ...at(now), "svix-id": "msg_2" }, "another time": at(now - 1),
+    "no time": { ...at(now), "svix-timestamp": "" }, "a time in words": at("soon"),
+    "another version": at(now, good.replace("v1,", "v2,")), "no base64": at(now, "v1,!!!"),
+    "the ninth of many": at(now, `${`${other} `.repeat(8)}${good}`),
+  };
+  out.refused = {};
+  for (const [name, headers] of Object.entries(refused)) out.refused[name] = (await mailEvent(event, { headers })).status;
+  out.refused["another body"] = (await mailEvent(event, { headers: at(now), text: text.replace("Permanent", "Permanemt") })).status;
+  out.old = (await mailEvent(event, { ts: now - 301 })).status;
+  out.ahead = (await mailEvent(event, { ts: now + 310 })).status;
+  out.tooLarge = (await mailEvent(event, { text: JSON.stringify({ ...event, filler: "x".repeat(64 * 1024) }) })).status;
+  out.empty = (await mailEvent(event, { text: "" })).status;
+  out.notJson = (await mailEvent(event, { text: "{" })).status;
+  out.keptAfterRefusals = lettersKept().map((l) => l.outcome);
+  // signed, and nothing of ours in it
+  out.others = [];
+  for (const other of [null, 1, "x", [], {}, { type: "email.delivered", data: event.data }, { type: "email.bounced" },
+    { type: "email.bounced", data: { bounce: { type: "Permanent" } } },
+    { type: "email.bounced", data: { bounce: { type: "Permanent" }, tags: { letter: 5 } } },
+    { type: "email.bounced", data: { bounce: { type: "Permanent" }, tags: { letter: "not one of ours" } } }]) {
+    out.others.push((await mailEvent(other)).status);
+  }
+  out.paused = (await mailEvent(event, { useEnv: { ...env, WRITES_PAUSED: "1" } })).status;
+  out.braked = (await mailEvent(event, { useEnv: { ...env, BRAKE_ROUTE: fakeBrake(0) }, ip: "192.0.2.51" })).status;
+  out.keptAfterOthers = lettersKept().map((l) => l.outcome);
+  out.rotated = (await mailEvent(event, { headers: at(now, `${other} ${good}`) })).status;
+  out.bounced = lettersKept().map((l) => l.outcome);
+  return out;
+}
+
+async function letters() {
+  const out = {};
+  others(500);                                      // so many that the guard stays open
+  // --- one key: two different addresses, a day; a third, a week -----------
+  const ada = await born("ada", "198.51.100.1");
+  await ada.ask("wrong1@example.org");
+  const first = lastMail();
+  await ada.ask("WRONG1@example.org");              // the same address, asked before the first came back
+  const again = lastMail();
+  await cameBack(first);
+  await cameBack(first);                            // the provider's word twice
+  await cameBack(again);
+  out.oneAddress = { stops: stopsKept().length, counted: countIn(limiterShard("code").db, `code:key:${ada.key.pubHex}`) };
+  let sent = mails.length;
+  out.toItAgain = saidOf(await ada.ask("wrong1@example.org"));
+  const stranger = await born("bob", "198.51.100.2");
+  out.toItByAnother = saidOf(await stranger.ask("wrong1@example.org"));
+  out.noneSent = mails.length - sent;
+  out.countedAfter = countIn(limiterShard("code").db, `code:key:${ada.key.pubHex}`);
+  // a server that takes no +tags refuses one of somebody else's mailbox
+  await stranger.ask("vic+zz@example.org");
+  await cameBack(lastMail());
+  out.itsMailbox = saidOf(await (await born("vic", "198.51.100.6")).ask("vic@example.org"));
+  await ada.ask("wrong2@example.org", "198.51.100.3");
+  await cameBack(lastMail());
+  out.second = saidOf(await ada.ask("right@example.org", "198.51.100.4"));
+  out.secondElsewhere = saidOf(await stranger.ask("bob@example.org", "198.51.100.3"));   // one address back from there
+  await cameBack(first);
+  out.stopsAfterReplay = stopsKept().length;
+  later(DAY_MS + 1000);
+  await cameBack(first);                            // the provider tries for more than a day
+  out.aDayLater = saidOf(await ada.ask("wrong3@example.org", "198.51.100.4"));
+  await cameBack(lastMail());
+  out.third = saidOf(await ada.ask("right@example.org", "198.51.100.5"));
+  // the rows hold codes alone, and not the mailbox's public one
+  const own = lettersKept().filter((l) => l.sender !== "others");
+  const held = JSON.stringify([own, stopsKept()]);
+  out.rowsHoldNoPlainValue = !/@|example|198\.51|wrong/.test(held) && !held.includes(ada.key.pubHex);
+  out.codes = own.every((l) => /^[0-9a-f]{64}$/.test(l.address) && /^[0-9a-f]{64}$/.test(l.sender) && /^[0-9a-f]{64}$/.test(l.network));
+
+  // --- one network, two keys ----------------------------------------------
+  later(8 * DAY_MS);
+  others(500);
+  const cid = await born("cid", "203.0.113.20"), dan = await born("dan", "203.0.113.20"), eve = await born("eve", "203.0.113.20");
+  await verifyEmail(dan.key, "dan", "dan@example.org", { ip: "203.0.113.22" });
+  await cid.ask("c@example.org");
+  await cameBack(lastMail());
+  await dan.invite("d@example.org");                // an invite is laid as a code is
+  await cameBack(lastMail());
+  out.network = saidOf(await eve.ask("eve@example.org"));
+  out.networkElsewhere = saidOf(await eve.ask("eve@example.org", "203.0.113.21"));
+  await register(eve.key, "eve", "eve@example.org", codeIn(lastMail()), { ip: "203.0.113.21" });
+  out.networkToVerified = saidOf(await eve.ask("eve@example.org"));   // a stop is of whatever address
+
+  // --- what is not laid to anyone -----------------------------------------
+  const fay = await born("fay", "203.0.113.30");
+  const soft = [];
+  for (const [i, how] of [["Transient", "MailboxFull"], ["Undetermined", "Undetermined"], ["Permanent", "Suppressed"]].entries()) {
+    await fay.ask(`f${i}@example.org`);
+    await cameBack(lastMail(), ...how);
+    soft.push(lettersKept().at(-1).outcome);
+  }
+  out.soft = soft;
+  out.softStops = stopsKept().length;
+  out.softAgain = [saidOf(await fay.ask("f0@example.org")), saidOf(await fay.ask("f2@example.org"))];
+  const gil = await born("gil", "203.0.113.31");
+  for (const n of [1, 2]) { await gil.ask(`g${n}@example.org`); await mailEvent(eventOf(lastMail(), "email.complained")); }
+  out.complained = saidOf(await gil.ask("g3@example.org"));
+  const hal = await born("hal", "203.0.113.32");
+  await hal.ask("h1@example.org");
+  await mailEvent(eventOf(lastMail(), "email.suppressed", { suppressed: { type: "OnAccountSuppressionList" } }));
+  out.suppressedEvent = lettersKept().at(-1).outcome;
+  await hal.ask("h2@example.org");
+  await cameBack(lastMail(), "Permanent", "OnAccountSuppressionList");
+  out.onTheList = lettersKept().at(-1).outcome;
+  // what came back is not told past the day's asks
+  const ian = await born("ian", "203.0.113.33");
+  for (let i = 0; i < 4; i++) await ian.ask("ian@example.org");
+  out.askedOf = [];
+  for (const to of ["g1@example.org", "g1@example.org", "calm@example.org"]) out.askedOf.push(saidOf(await ian.ask(to)).slice(0, 2));
+
+  // --- a notice's letter: its address is the other side's -----------------
+  later(8 * DAY_MS);
+  others(500);
+  const ivy = await born("ivy", "203.0.113.40"), jan = await born("jan", "203.0.113.41");
+  await verifyEmail(ivy.key, "ivy", "ivy@example.org", { ip: "203.0.113.40" });
+  const added = await accept(jan.key, "jan", await inviteOf(ivy.key, "ivy"), { ip: "203.0.113.41" });
+  const notice = lettersKept().at(-1);
+  await cameBack(lastMail());
+  sent = mails.length;
+  const kim = await born("kim", "203.0.113.42");
+  const addedAgain = await accept(kim.key, "kim", await inviteOf(ivy.key, "ivy"), { ip: "203.0.113.42" });
+  out.notice = { told: added.body.notified, laidTo: [notice.sender, notice.network], back: lettersKept().filter((l) => l.outcome).length,
+                 stops: stopsKept().length, toldAgain: addedAgain.body.notified, mailsAgain: mails.length - sent,
+                 addKept: addedAgain.body.status };
+
+  // --- a letter that did not go leaves no row -----------------------------
+  let rows = lettersKept().length;
+  mailState.down = true;
+  const lee = await born("lee", "203.0.113.50");
+  const down = await lee.ask("lee@example.org");
+  mailState.down = false;
+  preset("code:all:", 60);
+  const full = await lee.ask("lee@example.org");
+  unset("code:all:");
+  limiterShard("code").sql.failOn = /INSERT INTO codes/;
+  const noCode = await lee.ask("lee@example.org");
+  limiterShard("code").sql.failOn = null;
+  out.notSent = { down: down.status, full: full.status, noCode: noCode.status, rows: lettersKept().length - rows };
+
+  // --- a stop whose write fails is made at the provider's next try --------
+  const mia = await born("mia", "203.0.113.60");
+  for (const n of [1, 2]) await mia.ask(`m${n}@example.org`);
+  const [m1, m2] = mails.slice(-2);
+  await cameBack(m1);
+  limiterShard("letters").sql.failOn = /INSERT INTO stops/;
+  const failed = (await cameBack(m2)).status;
+  limiterShard("letters").sql.failOn = null;
+  out.halfDone = { failed, again: (await cameBack(m2)).status, then: saidOf(await mia.ask("mia@example.org")) };
+  return out;
+}
+
+async function letterGuard() {
+  const out = { words: [] };
+  mailbox.obj.state.getWebSockets = () => [{ send: (word) => out.words.push(word) }];
+  const masterRead = async (key = master, ts = nowS()) => call("GET",
+    `/mail-guard?public_key_hex=${key.pubHex}&ts=${ts}&signature=${await sign(key, `mail-guard:v1:${ts}`)}`);
+  const known = await born("known", "198.51.100.1");
+  await verifyEmail(known.key, "known", "known@example.org", { ip: "198.51.100.1" });
+  const bad = [];
+  for (let i = 0; i < 4; i++) { const p = await born(`bad${i}`, `203.0.113.${10 + i}`); await p.ask(`b${i}@example.org`); bad.push(lastMail()); }
+  others(5);                                      // with the known one's: ten letters
+  for (const mail of bad.slice(0, 3)) await cameBack(mail);
+  out.threeOfTen = (await masterRead()).body;
+  others(124);
+  others(1, "suppressed");                        // the provider's rate does not count it
+  await cameBack(bad[3]);
+  out.fourOf135 = (await masterRead()).body;
+  out.wordsWhileOpen = [...out.words];
+  others(1, "complained");
+  // two newcomers at once, on two networks: the first shuts nothing out
+  const n1 = await born("ned", "203.0.113.60"), n2 = await born("ola", "203.0.113.61"), n3 = await born("pam", "203.0.113.62");
+  const atOnce = await Promise.all([n1.ask("ned@example.org"), n2.ask("ola@example.org")]);
+  out.atOnce = atOnce.map(saidOf).sort((a, b) => a[0] - b[0]);
+  const [served, waits] = atOnce[0].status === 200 ? [n1, n2] : [n2, n1];
+  out.servedSlow = lettersKept().at(-1).slow;
+  const codes = () => countIn(limiterShard("code").db, "code:all:");
+  out.verifiedGoes = saidOf(await known.ask("known@example.org"));
+  out.inviteToNew = saidOf(await known.invite("new@example.net"));
+  out.inviteToVerified = saidOf(await known.invite("known@example.org"));
+  // a refusal spends the key's and the network's day, not the route's
+  out.probes = [];
+  const before = codes();
+  for (let i = 0; i < 5; i++) out.probes.push(saidOf(await waits.ask(`probe${i}@example.org`)).slice(0, 2));
+  out.spent = { all: codes() - before, key: countIn(limiterShard("code").db, `code:key:${waits.key.pubHex}`) };
+  // with a counter full, a new address is answered as a verified one is
+  preset("invite:all:", 24);
+  out.fullAsks = [saidOf(await known.invite("new@example.net")), saidOf(await known.invite("known@example.org"))].map((s) => s.slice(0, 2));
+  unset("invite:all:");
+  // a notice goes to nobody, verified or not: its node picks the add up
+  const ana = await born("ana", "203.0.113.70"), sent = mails.length;
+  const add = await accept(ana.key, "ana", await inviteOf(known.key, "known"), { ip: "203.0.113.70" });
+  out.noticeWhileShut = { status: add.body.status, notified: add.body.notified, mails: mails.length - sent };
+  out.stats = (await call("GET", "/issuance-stats")).body.mail;
+  out.strangerReads = (await masterRead(n1.key)).status;
+  out.staleRead = (await masterRead(master, nowS() - 400)).status;
+  out.shut = (await masterRead()).body;
+  // an hour on: one more, on a network that has had none
+  later(3600e3 + 1000);
+  out.sameNetwork = saidOf(await n3.ask("pam@example.org", served === n1 ? "203.0.113.60" : "203.0.113.61"));
+  out.theSameAgain = saidOf(await served.ask(served === n1 ? "ned@example.org" : "ola@example.org"));
+  later(3600e3 + 1000);
+  out.anHourOn = saidOf(await n3.ask("pam@example.org"));
+  await mailEvent(eventOf(lastMail(), "email.complained"));
+  later(3600e3 + 1000);
+  const n4 = await born("quin", "203.0.113.63");
+  out.afterOneCameBack = saidOf(await n4.ask("quin@example.org"));
+  later(2 * DAY_MS);
+  out.twoDaysOn = saidOf(await n4.ask("quin@example.org"));
+  out.wordsWhileShut = [...out.words];
+  // many more letters, none back: it opens a little under the line it shut at
+  const nearly = (await masterRead()).body;
+  others(Math.ceil(nearly.back / 0.028) - nearly.sent);
+  out.justUnder = (await masterRead()).body.shut;
+  others(200);
+  out.diluted = [saidOf(await known.ask("known@example.org")), (await masterRead()).body, [...out.words]];
+  letterDb().prepare("DELETE FROM letters WHERE sender = 'others' AND outcome IS NULL").run();
+  await known.ask("known@example.org");           // shut again
+  out.words.length = 0;
+  // its bounces grown old, the alarm opens it and says so
+  const shard = limiterShard("letters");
+  out.alarmSet = shard.alarm() !== null;
+  later(6 * DAY_MS);
+  await shard.fire();
+  out.opened = (await masterRead()).body;
+  out.wordsOfTheAlarm = [...out.words];
+  out.oldRows = lettersKept().filter((l) => Number(l.sent) <= Date.now() - 7 * DAY_MS).length;
+  later(8 * DAY_MS);
+  await shard.fire();
+  out.leftAtTheEnd = [lettersKept().length, stopsKept().length, shard.alarm()];
+  // a mailbox that cannot be told fails no letter
+  mailbox.stub.fetch = async () => { throw new Error("internal error"); };
+  others(4, "bounced");
+  out.untold = saidOf(await n4.ask("quin2@example.org", "203.0.113.64"));
+  out.shutUntold = (await masterRead()).body.shut;
+  // nor one that never answers
+  mailbox.stub.fetch = () => new Promise(() => {});
+  letterDb().prepare("DELETE FROM letters WHERE outcome IS NOT NULL").run();
+  const asked = Date.now();
+  out.unanswered = [saidOf(await n4.ask("quin3@example.org", "203.0.113.65")), Date.now() - asked < 6000];
+  return out;
+}
+
 const scenarios = {
   contract, mail, mailDomains, codes, accepts, stamps, store: storeFaults,
   directory: directoryLimits, terms, ledger: ledgerWave, burst: birthBurst, paused: pausedWrites,
@@ -2283,6 +2595,7 @@ const scenarios = {
   drops: mailboxDrops, armed: armedStamps, vectors: inviteVectors, owners: inviteOwners,
   reserve: reserveShare, smallorder: smallOrder, told: toldOnce, owed: owedClaims, owedhang: owedHang,
   reserved: reservedNames, vouchers: mailVouchers,
+  letters, letterSignatures, letterGuard,
 };
 if (serveMode) {
   const { createServer } = await import("node:http");

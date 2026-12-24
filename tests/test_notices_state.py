@@ -732,6 +732,41 @@ def test_a_report_is_seen_at_its_toast_and_a_state_never_is(cur, monkeypatch):
     assert refused.value.status_code == 400
 
 
+def test_the_mail_guard_is_a_report_once_a_shutting_on_the_node_that_hears_it(cur, monkeypatch):
+    """The Worker's mail guard as the master's wake socket hands it over
+    (MAIL-BOUNCE-1): told until seen, news again at its next shutting, gone
+    when it opens; the pages are woken at a change alone."""
+    from routers import support
+    woken = []
+    monkeypatch.setattr(support, "_mail_guard", None)
+    monkeypatch.setattr(support, "db_execute", lambda sql: woken.append(sql))
+    shut = {"shut": True, "since": ONSET, "opens": "2026-10-14T00:00:00.000Z", "sent": 96, "back": 4, "days": 7}
+
+    def told():
+        return [n for n in settings_router._notices_state()["items"] if n["key"] == "mail.guard"]
+    support.mail_guard_read(None)
+    assert told() == [] and woken == []
+    support.mail_guard_read(shut)
+    support.mail_guard_read(dict(shut))
+    [notice] = told()
+    assert (notice["report"], notice["domain"], notice["since"]) == (True, "support", ONSET)
+    assert notice["data"] == {"sent": 96, "back": 4, "days": 7, "opens": "2026-10-14T00:00:00.000Z"}
+    assert woken == ["NOTIFY sautium_notices"]
+    settings_router.post_notice_seen("mail.guard", settings_router.NoticeSeen(since=ONSET))
+    assert told() == []
+    support.mail_guard_read({**shut, "since": "2026-10-20T00:00:00.000Z"})
+    assert [n["since"] for n in told()] == ["2026-10-20T00:00:00.000Z"]
+    support.mail_guard_read(None)
+    assert told() == [] and len(woken) == 3
+    # what the pages could not be told is not taken for told
+    monkeypatch.setattr(support, "db_execute", lambda sql: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        support.mail_guard_read(shut)
+    monkeypatch.setattr(support, "db_execute", lambda sql: woken.append(sql))
+    support.mail_guard_read(shut)
+    assert len(woken) == 4
+
+
 def test_the_trail_lights_for_an_offered_release_and_a_waiting_request_alone(cur, monkeypatch):
     """No notice lights the trail as such (a network line, a folder out, a
     cooldown: nothing). A release offered lights `update` until the Profile's

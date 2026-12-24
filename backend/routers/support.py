@@ -64,6 +64,34 @@ PROBLEM_KINDS = ("service.start_failed", "p2p.start_failed", "backend.crashed",
                  "migration.waiting", "database.drift")
 
 
+# The Worker's mail guard as last read (desktop/p2p/mailbox_client.py
+# read_guard: at every connect and at the Worker's word), None while it is
+# open. Process memory is enough: a start connects, and reads it.
+_mail_guard: Optional[Dict[str, Any]] = None
+
+
+def mail_guard_read(state: Optional[Dict[str, Any]]) -> None:
+    global _mail_guard
+    before = _mail_guard
+    if state == before:
+        return
+    _mail_guard = state
+    try:
+        db_execute("NOTIFY sautium_notices")
+    except Exception:
+        _mail_guard = before        # untold is unread: the next connect reads it again
+        raise
+
+
+def mail_guard_notice() -> Optional[Dict[str, Any]]:
+    """The mail guard shut: a report on the maintainer's pages, once a
+    shutting, gone when it opens."""
+    if _mail_guard is None:
+        return None
+    return {"key": "mail.guard", "kind": "warning", "domain": "support", "since": _mail_guard.get("since"),
+            "until": None, "data": {k: _mail_guard.get(k) for k in ("sent", "back", "days", "opens")}}
+
+
 def _require_master() -> None:
     if not is_master():
         raise HTTPException(status_code=404, detail="Not found")

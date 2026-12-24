@@ -41,6 +41,7 @@ def test_every_notice_names_its_domain_where_it_is_derived():
     found = []
     for path, names in ((BACKEND / "routers" / "settings.py", {"_notice_items", "_failures_notice"}),
                         (BACKEND / "power_watch.py", {"notice"}),
+                        (BACKEND / "routers" / "support.py", {"mail_guard_notice"}),
                         (BACKEND / "seed_import.py", {"notice"})):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for fn, node, fields in _dict_literals(tree, names):
@@ -52,6 +53,7 @@ def test_every_notice_names_its_domain_where_it_is_derived():
                 assert ast.unparse(dom) == "_COOLDOWN_DOMAIN.get(row['source'], 'enrichment')"
             found.append(fn)
     assert found.count("_notice_items") >= 22 and found.count("notice") >= 2 and "_failures_notice" in found
+    assert "mail_guard_notice" in found
 
 
 def test_musicbrainz_alone_of_the_cooldowns_is_the_networks():
@@ -200,6 +202,23 @@ def test_each_state_shows_on_its_own_screen():
     empty = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % ("[]", states)],
                                       capture_output=True, text=True, check=True).stdout)
     assert empty == {k: "" for k in out}
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_mail_guards_words_give_its_figures_and_its_end():
+    src = SHELL.read_text(encoding="utf-8")
+    copy = re.search(r"  NOTICE_COPY\['mail\.guard'\] = .*?\n  \};\n", src, re.S).group(0)
+    notice = {"data": {"sent": 96, "back": 4, "days": 7, "opens": "2027-01-02T10:00:00.000Z"}}
+    out = json.loads(subprocess.run(
+        [NODE, "-e", "'use strict'; const NOTICE_COPY = {}, fmtDayHm = iso => `[${iso}]`;" + copy
+         + f"process.stdout.write(JSON.stringify([NOTICE_COPY['mail.guard']({json.dumps(notice)}),"
+         + "NOTICE_COPY['mail.guard']({ data: { sent: '<b>' } }).text]));"],
+        capture_output=True, text=True, check=True).stdout)
+    assert out[0] == {"title": "Newcomers verify their email slowly now", "text": (
+        '<span class="num">4</span> of the last <span class="num">7</span> days\' <span class="num">96</span> letters '
+        "came back, and Resend pauses an account at 4 %. New addresses get a code one an hour at most until this "
+        "ends by itself: on [2027-01-02T10:00:00.000Z], if no more come back.")}
+    assert "<b>" not in out[1]
 
 
 _GROWS = r"""

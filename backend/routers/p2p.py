@@ -169,19 +169,43 @@ def _sign_message(message: str) -> Optional[str]:
     return sig.hex()
 
 
+def _said(answer: Any, field: str) -> Optional[str]:
+    """A word of the Worker's JSON answer, None where it has none."""
+    try:
+        said = answer.json().get(field)
+    except (ValueError, AttributeError):
+        return None
+    return said if isinstance(said, str) else None
+
+
+# Why the Worker holds this node's mail back for a while (`why` of its 429,
+# worker/verify.js admitLetter): letters that came back. Drafts for the
+# owner's words review.
+_CAME_BACK = {
+    "key": "Mail to more than one address you gave came back. Check the address and try again {when}.",
+    "network": "Mail to more than one address given from your network came back. Try again {when}, "
+               "or now from another connection.",
+    "guard": "Too much of Sautium's mail came back lately, so new addresses get theirs slowly. "
+             "Try again {when}. Everything else works without it.",
+}
+
+
 def _busy(resp) -> HTTPException:
-    """A Worker refusal for volume (429) as the person reads it, with the
+    """A Worker refusal for a time (429) as the person reads it, with the
     wait the Worker gave in Retry-After: a minute behind its per-minute
-    brakes, hours once a daily cap is reached."""
+    brakes, hours once a daily cap is reached, days once letters came back."""
     retry = resp.headers.get("Retry-After", "")
     wait = int(retry) if retry.isdigit() else 0
     if wait <= 90:
         when = "in a minute"
     elif wait < 90 * 60:
         when = f"in about {round(wait / 60)} minutes"
-    else:
+    elif wait < 48 * 3600:
         when = f"in about {round(wait / 3600)} hours"
-    return HTTPException(429, f"The verification service is busy — please try again {when}.",
+    else:
+        when = f"in about {round(wait / 86400)} days"
+    said = _CAME_BACK.get(_said(resp, "why"), "The verification service is busy — please try again {when}.")
+    return HTTPException(429, said.format(when=when),
                          headers={"Retry-After": str(wait)} if wait else None)
 
 
@@ -208,11 +232,8 @@ def _refused(answer: Any) -> HTTPException:
     """The Worker's refusal, with its reason: the request's, by a 4xx of its,
     is this node's 400 (its own 401 and 403 mean the page's sign-in), else
     a 502."""
-    try:
-        reason = answer.json().get("error")
-    except (ValueError, AttributeError):
-        reason = None
-    if not isinstance(reason, str):
+    reason = _said(answer, "error")
+    if reason is None:
         return HTTPException(502, _ODD_ANSWER)
     return HTTPException(400 if 400 <= answer.status_code < 500 else 502,
                          _WORKER_REASONS.get(reason) or f"The verification service refused this: {reason[:200]}.")

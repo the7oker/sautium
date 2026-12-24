@@ -2490,7 +2490,7 @@ CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assista
                   # nothing undoes, so its words say who may have given it
                   "change.terms": "account"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "hqplayer.ab_left_on", "auth.login_failures",
-            "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
+            "auth.pin_failures", "power.undervoltage", "update.result", "mail.guard", *CHANGE_REPORTS)
 _change_lock = threading.Lock()
 
 
@@ -2937,6 +2937,13 @@ def _notice_items() -> List[Dict[str, Any]]:
     undervoltage = power_watch.notice()
     if undervoltage is not None:
         items.append(undervoltage)
+    # Too many of the network's letters came back, so its Worker serves new
+    # addresses slowly (routers/support): the maintainer's node alone hears
+    # it, a report, dropped once seen
+    from routers.support import mail_guard_notice
+    guard = mail_guard_notice()
+    if guard is not None:
+        items.append(guard)
     seen = _read("notice.seen") or {}
     for item in items:
         item["seen"] = seen.get(item["key"]) == item["since"]

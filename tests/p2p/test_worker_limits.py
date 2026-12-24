@@ -157,6 +157,165 @@ def test_an_unreachable_mail_provider_is_a_502_without_its_text():
     assert r["status"] == 502 and r["body"] == {"error": "email send failed"}
 
 
+# --- letters that come back (MAIL-BOUNCE-1) ---------------------------------
+
+DAY_S, HOUR_S = 86_400, 3_600
+SENT = [200, "sent", None]
+NO_MAIL = [400, "invalid email", None]
+
+
+def _waits(said, why, seconds, jitter=0):
+    status, reason, retry_after = said
+    assert (status, reason) == (429, why)
+    assert seconds - 60 <= retry_after <= seconds + jitter
+
+
+def test_without_the_webhooks_secret_the_worker_is_as_it_was():
+    assert _run("letterSignatures", "--letters")["withoutSecret"] == {
+        "event": 404, "guard": 404, "tagged": False, "kept": 0, "stats": None}
+
+
+@pytest.mark.parametrize("scenario", ["mail", "mailDomains", "codes", "accepts", "told"])
+def test_the_mail_routes_answer_the_same_with_the_letters_kept(scenario):
+    """While nothing comes back: the same statuses, counts and mails, whatever
+    the keys, tokens and moments of the two runs."""
+    def shape(node):
+        if isinstance(node, dict):
+            return {k: shape(v) for k, v in node.items() if k != "tags"}
+        if isinstance(node, list):
+            return [shape(v) for v in node]
+        return node if isinstance(node, bool) or isinstance(node, int) and node < 1000 else type(node).__name__
+    kept, plain = _run(scenario, "--letters"), _run(scenario)
+    assert shape(kept) == shape(plain)
+
+
+def test_a_mail_event_is_read_only_under_the_providers_own_signature_and_time():
+    r = _run("letterSignatures", "--letters")
+    assert set(r["refused"].values()) == {403} and len(r["refused"]) == 11
+    assert r["old"] == r["ahead"] == 403
+    assert (r["tooLarge"], r["empty"], r["notJson"], r["paused"], r["braked"]) == (413, 400, 400, 503, 429)
+    assert r["keptAfterRefusals"] == [None]
+    assert set(r["others"]) == {200} and r["keptAfterOthers"] == [None]     # signed, and nothing of ours
+    assert r["rotated"] == 200 and r["bounced"] == ["bounced"]               # two signatures while the secret turns
+
+
+def test_an_address_that_came_back_gets_no_other_letter_and_is_one_mistake():
+    r = _run("letters", "--letters")
+    assert r["oneAddress"] == {"stops": 0, "counted": 2}     # asked twice, told three times
+    assert r["toItAgain"] == r["toItByAnother"] == NO_MAIL
+    assert r["noneSent"] == 0 and r["countedAfter"] == 3      # what tells of an address is one of the day's asks
+
+
+def test_an_address_is_stopped_as_it_was_written_never_its_whole_mailbox():
+    """A server without +tags refuses name+tag@ and takes name@: a stranger
+    asking for the first would else stop the second's mail."""
+    assert _run("letters", "--letters")["itsMailbox"] == SENT
+
+
+def test_what_came_back_is_not_told_past_the_days_asks():
+    assert _run("letters", "--letters")["askedOf"] == [
+        [400, "invalid email"], [429, "rate limited"], [429, "rate limited"]]
+
+
+def test_a_stop_whose_write_failed_is_made_at_the_providers_next_try():
+    r = _run("letters", "--letters")["halfDone"]
+    assert (r["failed"], r["again"]) == (503, 200)
+    _waits(r["then"], "key", DAY_S)
+
+
+def test_two_addresses_back_stop_a_key_for_a_day_and_a_third_for_a_week():
+    r = _run("letters", "--letters")
+    _waits(r["second"], "key", DAY_S)
+    assert r["secondElsewhere"] == SENT                       # the network it moved to had one alone
+    assert r["stopsAfterReplay"] == 1
+    assert r["aDayLater"] == SENT
+    _waits(r["third"], "key", 7 * DAY_S)
+
+
+def test_two_addresses_back_stop_their_network_whoever_asks():
+    r = _run("letters", "--letters")
+    _waits(r["network"], "network", DAY_S)
+    assert r["networkElsewhere"] == SENT
+    _waits(r["networkToVerified"], "network", DAY_S)
+
+
+def test_only_what_was_refused_for_good_or_marked_as_spam_is_laid_to_anyone():
+    r = _run("letters", "--letters")
+    assert r["soft"] == [None, None, "suppressed"]
+    assert r["suppressedEvent"] == r["onTheList"] == "suppressed"
+    assert r["softStops"] == 1                                # the network's of the test before
+    assert r["softAgain"] == [SENT, NO_MAIL]
+    _waits(r["complained"], "key", DAY_S)
+
+
+def test_a_notice_that_comes_back_is_laid_to_nobody_and_goes_no_more():
+    """Its address is the other side's: a stranger with a closed mailbox
+    would else stop everyone who adds his code."""
+    assert _run("letters", "--letters")["notice"] == {
+        "told": True, "laidTo": [None, None], "back": 1, "stops": 0,
+        "toldAgain": False, "mailsAgain": 0, "addKept": "added"}
+
+
+def test_a_letters_row_holds_codes_alone_and_only_of_a_letter_that_went():
+    r = _run("letters", "--letters")
+    assert r["rowsHoldNoPlainValue"] is True and r["codes"] is True
+    assert r["notSent"] == {"down": 502, "full": 429, "noCode": 503, "rows": 0}
+
+
+def test_the_guard_shuts_at_four_back_that_are_over_three_percent():
+    r = _run("letterGuard", "--letters")
+    assert (r["threeOfTen"]["shut"], r["threeOfTen"]["sent"], r["threeOfTen"]["back"]) == (False, 10, 3)
+    assert (r["fourOf135"]["shut"], r["fourOf135"]["sent"], r["fourOf135"]["back"]) == (False, 135, 4)
+    assert r["fourOf135"]["since"] is r["fourOf135"]["opens"] is None
+    assert r["wordsWhileOpen"] == []
+    assert r["shut"]["shut"] is True and r["shut"]["back"] == 5 and r["shut"]["days"] == 7
+    assert r["shut"]["since"] < r["shut"]["opens"]
+
+
+def test_a_shut_guard_serves_who_verified_and_newcomers_one_an_hour():
+    r = _run("letterGuard", "--letters")
+    assert r["atOnce"][0] == SENT and r["servedSlow"] == 1
+    _waits(r["atOnce"][1], "guard", HOUR_S, jitter=HOUR_S)
+    assert r["verifiedGoes"] == r["inviteToVerified"] == SENT
+    _waits(r["inviteToNew"], "guard", 7 * DAY_S, jitter=HOUR_S)
+    _waits(r["sameNetwork"], "guard", 7 * DAY_S - HOUR_S, jitter=HOUR_S)
+    assert r["theSameAgain"] == r["anHourOn"] == SENT
+    _waits(r["afterOneCameBack"], "guard", 2 * DAY_S - HOUR_S, jitter=HOUR_S)
+    assert r["twoDaysOn"] == SENT
+
+
+def test_who_is_verified_cannot_be_asked_of_a_shut_guard_past_the_days_codes():
+    r = _run("letterGuard", "--letters")
+    assert r["probes"] == [[429, "guard"]] * 4 + [[429, "rate limited"]]
+    assert r["spent"] == {"all": 0, "key": 5}                 # the route's ceiling is untouched
+    assert r["fullAsks"] == [[429, "rate limited"]] * 2       # a new address, a verified one
+
+
+def test_a_shut_guard_lets_no_notice_out():
+    """Its letter is laid to nobody, so nothing else would stop a chain of
+    verified mailboxes that have since begun to refuse."""
+    assert _run("letterGuard", "--letters")["noticeWhileShut"] == {"status": "added", "notified": False, "mails": 0}
+
+
+def test_the_master_alone_reads_the_guard_and_hears_it_shut_and_open():
+    r = _run("letterGuard", "--letters")
+    assert r["strangerReads"] == r["staleRead"] == 403
+    assert r["stats"] == {"guard": "shut"}
+    assert r["wordsWhileShut"] == ["guard"]
+    assert r["justUnder"] is True                             # 2.8 %: it opens at 2.5
+    said, state, words = r["diluted"]
+    assert (said, state["shut"], state["since"], words) == (SENT, False, None, ["guard", "guard"])
+    assert r["wordsOfTheAlarm"] == ["guard"]
+    assert r["untold"] == SENT and r["shutUntold"] is True    # no word to the master, no letter lost
+    assert r["unanswered"] == [SENT, True]
+
+
+def test_a_letter_and_a_stop_are_deleted_by_the_alarm_at_their_end():
+    r = _run("letterGuard", "--letters")
+    assert r["alarmSet"] is True and r["opened"]["shut"] is False and r["oldRows"] == 0
+    assert r["leftAtTheEnd"] == [0, 0, None]
+
+
 # --- the email code ----------------------------------------------------------
 
 def test_five_wrong_tries_spend_a_pending_code():
