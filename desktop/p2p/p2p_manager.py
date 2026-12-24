@@ -991,10 +991,10 @@ class P2PManager:
 
     def _internet_answers(self) -> None:
         """An event that says the internet answers again (the loop's thread):
-        the DHT filled from nodes that answered, the master's stream
-        connected, the verdict turned reachable. What waits for it goes: the
-        certificate here, the curated albums in the backend's process
-        (NOTIFY sautium_internet, backend/seed_import)."""
+        the DHT filled from nodes that answered (said once, as it starts), the
+        master's stream connected, the verdict turned reachable. What waits
+        for it goes: the certificate here, the curated albums in the backend's
+        process (NOTIFY sautium_internet, backend/seed_import)."""
         self._authority_may_answer()
         asyncio.get_running_loop().run_in_executor(
             None, self._notify_blocking, "sautium_internet"

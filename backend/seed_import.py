@@ -222,6 +222,9 @@ def ensure_bundle(info: dict) -> Path | None:
                 open(tmp.name, "wb") as out:
             while chunk := resp.read(1 << 20):
                 out.write(chunk)
+            # A connection closed early ends the body with no error
+            if out.tell() < info["size"]:
+                raise ConnectionError(f"cut at {out.tell()} of {info['size']} bytes")
         if _sha256(Path(tmp.name)) != info["sha256"]:
             logger.error("seed: the downloaded bundle does not match the digest in "
                          "bundle.json — discarded")
@@ -1080,8 +1083,8 @@ def load_again(by_owner: bool = True) -> dict | None:
 # laptop out of the Wi-Fi's reach) leaves the bundle unfetched. Its return is
 # heard, never asked for: the machine's own word that it has an address again
 # (follow_network), and what says the internet answers beyond it
-# (internet_answers) — for an address comes before its names resolve, and a
-# router before its line. Each word tries the import once more, by the
+# (internet_answers) — for an address can come before its names resolve, and
+# a router before its line. Each word tries the import once more, by the
 # start's rule (load_again with `by_owner` False).
 
 _unreached = False                      # the last fetch met no network
@@ -1096,11 +1099,13 @@ def _try_again() -> None:
 
 
 def internet_answers() -> None:
-    """A word that the network is there — the machine's address, the DHT filled
-    from nodes that answered, the master's stream connected (in launcher mode
-    the launcher's process hears those two: NOTIFY sautium_internet). An
-    import whose fetch met none is tried once more; one in flight ends first,
-    and looks for the words that came meanwhile (load_again)."""
+    """A word that the network is there: the machine's address; the DHT filled
+    from nodes that answered, which is said only in the half minute after its
+    start; the master's stream connected, whenever it does, on a node with an
+    account (in launcher mode the launcher's process hears those two: NOTIFY
+    sautium_internet). An import whose fetch met none is tried once more; one
+    in flight ends first, and looks for the words that came meanwhile
+    (load_again)."""
     global _words
     with _words_lock:
         _words += 1

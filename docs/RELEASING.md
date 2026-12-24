@@ -725,14 +725,15 @@ Load again.
 no network is made again when the network comes, by its event and with no
 clock: the machine's own word that its default route has an address
 (`lan_address.AddressWatch`, run by the backend while the bundle is not in),
-and the words that the internet answers beyond it — the DHT filled, the
-master's stream connected; in launcher mode the launcher's process hears
-those and says `NOTIFY sautium_internet`. Each word is one more try under the
-start's rule. While the machine has no address an empty Home says that the
-albums load by themselves, with no button. The button stands wherever no
-return is certain to be heard: an address with no internet behind it (the
-words above may still come), the server's own refusal, a container on
-Docker's own network, which hears no address but its own.
+and the words that the internet answers beyond it — the master's stream
+connected, whenever it does, on a node with an account, and the DHT filled,
+said only in the half minute after its start; in launcher mode the launcher's
+process hears those two and says `NOTIFY sautium_internet`. Each word is one
+more try under the start's rule. While the machine has no address an empty
+Home says that the albums load by themselves, with no button. The button
+stands wherever no return is certain to be heard: an address with no internet
+behind it (the words above may still come), the server's own refusal, a
+container on Docker's own network, which hears no address but its own.
 
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has

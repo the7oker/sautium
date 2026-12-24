@@ -43,6 +43,39 @@ def test_digest_mismatch_discards_the_download(tmp_path, monkeypatch):
     assert list((tmp_path / "seed").iterdir()) == []
 
 
+class _Cut:
+    """An answer that ends after `data`, or fails there with `error`."""
+
+    def __init__(self, data: bytes, error: Exception | None = None):
+        self.data, self.error = data, error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+    def read(self, _n: int) -> bytes:
+        data, self.data = self.data, b""
+        if not data and self.error is not None:
+            raise self.error
+        return data
+
+
+@pytest.mark.parametrize("error", [None, TimeoutError("timed out"), ConnectionResetError("reset")])
+def test_a_transfer_cut_on_its_way_is_the_networks(tmp_path, monkeypatch, error):
+    """A connection closed early ends the body with no error: it is no bundle
+    of another digest, and is fetched again once the network answers."""
+    monkeypatch.setattr(seed_import.settings, "seed_dir", str(tmp_path / "seed"))
+    monkeypatch.setattr(seed_import, "_unreached", False)
+    monkeypatch.setattr(seed_import.urllib.request, "urlopen", lambda *a, **k: _Cut(b"the bun", error))
+    info = {"version": 9, "url": "https://example.invalid/seed", "sha256": "0" * 64, "size": 10}
+
+    assert seed_import.ensure_bundle(info) is None
+    assert seed_import._unreached
+    assert list((tmp_path / "seed").iterdir()) == []
+
+
 def test_unreachable_url_is_a_retry_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(seed_import.settings, "seed_dir", str(tmp_path / "seed"))
     info = {"version": 9, "url": (tmp_path / "missing.json.gz").as_uri(),
