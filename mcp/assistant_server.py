@@ -107,6 +107,14 @@ class QueuedNotPlaying(Exception):
     (assistant_queries.queued_not_playing): the play tool's whole answer."""
 
 
+class BackendRefused(RuntimeError):
+    """A POST the backend answered with an error: its status, its reason."""
+
+    def __init__(self, status: int, detail=None):
+        super().__init__(detail or f"backend returned {status}")
+        self.status = status
+
+
 def _backend_post(path: str, body: dict, timeout: float = 30.0) -> dict:
     """Signed POST to the FastAPI backend (JSON body covered by the signature)."""
     payload = json.dumps(body).encode("utf-8")
@@ -127,7 +135,7 @@ def _backend_post(path: str, body: dict, timeout: float = 30.0) -> dict:
                 raise QueuedNotPlaying(queued)
             if isinstance(detail, dict):            # a structured refusal: its sentence
                 detail = detail.get("message") or str(detail)
-            raise RuntimeError(detail or f"backend returned {resp.status_code}")
+            raise BackendRefused(resp.status_code, detail)
         return resp.json()
 
 
@@ -663,7 +671,11 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                            real UUIDs for your SAUTIUM_BLOCKS artist/album cards.
                            source "peer_network" = resolved via P2P, not a
                            local dump.
-      status "not_found"-> the name is not in the catalog; do not tile it.
+      status "not_found"-> the catalog knows no artist by this name or an
+                           alias; do not tile it. "similar", when given,
+                           holds the nearest names: where one is plainly the
+                           artist meant (a slip of spelling), call again
+                           with that name; else say it was not found.
       status "rate_limited" -> peer search is cooling down; retry_in_s says
                            when — tell the user to ask again, do NOT claim
                            the artist is missing.
@@ -695,7 +707,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
     whether the catalog "is supported" and never ask permission to check.
 
     Args:
-        artist_name: Artist to resolve (any script; fuzzy, alias-aware)
+        artist_name: Artist to resolve (any script; his name or an alias)
         album_title: Optionally pin one specific album of that artist
     """
     q = (artist_name or "").strip()
@@ -804,12 +816,21 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
         # signed slice by NAME before minting (same contract the Web UI's
         # mintMbTile uses) — without it a peer-found artist dies with 404
         # unknown_artist.
-        # asked_name: what the person asked for — a node without the dump
-        # mints the top result only when MusicBrainz knows it by that name.
-        minted = _backend_post("/api/discovery/mb-mint?place=assistant",
-                               {"artist_gid": best["gid"], "rg_gid": rg_gid,
-                                "artist_name": best["name"], "asked_name": artist_name},
-                               timeout=180.0)
+        # asked_name: what the person asked for — the top result is minted
+        # only when MusicBrainz knows it by that name.
+        try:
+            minted = _backend_post("/api/discovery/mb-mint?place=assistant",
+                                   {"artist_gid": best["gid"], "rg_gid": rg_gid,
+                                    "artist_name": best["name"], "asked_name": q},
+                                   timeout=180.0)
+        except BackendRefused as e:
+            if e.status != 404:
+                raise
+            return json.dumps({"status": "not_found", "query": q,
+                               "similar": [{"name": a["name"], "comment": a.get("comment")}
+                                           for a in artists[:4]],
+                               **({"source": "peer_network"} if remote else {})},
+                              ensure_ascii=False)
         out["artist_id"] = minted.get("artist_id")
         if rg_gid:
             # None here = canon declined the group; fall back to the artist card.

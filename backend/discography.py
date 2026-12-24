@@ -1651,7 +1651,8 @@ def sync_artist_discography(artist_id, artist_name: str,
     its slice, or a node with neither dump nor slices — skipped, not
     stamped; see _mb_source_covers) / waiting (a node without the dump:
     MusicBrainz's answers the shelf rests on are asked at `priority` and not
-    here yet — not stamped, their arrival wakes the background DB steps).
+    here yet — not stamped, their arrival wakes the background DB steps, or
+    the scrobble canon for an imported history's artist: main._wake_shelves).
     """
     from canon import confirm
     artist_id = str(artist_id)
@@ -1988,7 +1989,7 @@ def stale_canonized_artists(limit: Optional[int] = None,
     rather than returned: the sync would answer no_source without stamping,
     so it would sit at the head of every batch and starve the artists that
     can be shelved. So is one whose sync waits for MusicBrainz's answers:
-    their arrival wakes the step for it.
+    their arrival wakes the step for it (main._wake_shelves).
     """
     covered = "FALSE" if not mb.LOCAL_DUMP else \
         "(" + _MB_SOURCE_COVERS_SQL.format(name="a.name") + ")"
