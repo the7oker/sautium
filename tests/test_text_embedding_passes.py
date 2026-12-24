@@ -317,6 +317,13 @@ def said_afresh(monkeypatch):
     monkeypatch.setattr(text_embedder, "_one_at_a_time", set())
 
 
+@pytest.fixture(autouse=True)
+def roomy(monkeypatch):
+    """What this machine has left is no matter to a stand-in's load."""
+    import model_cache
+    monkeypatch.setattr(model_cache, "ask_room", lambda model: None)
+
+
 # A CPU's run of four texts of one length is the batch's forward
 @pytest.mark.parametrize("device_name", ["cuda", "cpu"])
 @pytest.mark.parametrize("kind", PASSES)
@@ -1383,10 +1390,8 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
 @pytest.fixture
 def models_kept(monkeypatch):
     """model_cache's registries of the test's own, the models kept: nothing
-    is given back meanwhile. What this machine has left is no matter to a
-    stand-in's load."""
+    is given back meanwhile."""
     import model_cache
-    monkeypatch.setattr(model_cache, "ask_room", lambda model: None)
     for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}),
                         ("_owed", set()), ("_holds", {m: [] for m in model_cache.MODELS}),
                         ("_kept", True), ("_listeners", [])):
