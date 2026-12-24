@@ -497,7 +497,13 @@ did: 30 streamed tracks sat unsigned until an unrelated scan).
 on the notary's own cadence (≥ 15 min apart: one stamp per listening burst
 against the Worker's per-IP budget, which a CGNAT cohort shares), and a
 Worker failure or 429 now defers the stamp instead of discarding the
-batch. Since 2026-11-16 a root the node holds already is that batch — a
+batch. Since 2026-12-24 (B-616) the deferred batch is made once: the notary
+keeps its root and its records' signatures in memory, each rung of the retry
+ladder asks for that very root, and what was signed meanwhile makes the next
+batch — before, every rung read the records and built the tree again. The
+Worker keeps a root's first date, so a root it took whose answer was lost is
+one stamp; only a restart in between makes the batch again (the same root
+where no record moved). Since 2026-11-16 a root the node holds already is that batch — a
 record whose seal was shed and that was signed again over unchanged content
 has the same (deterministic Ed25519) signature and, alone in its batch, the
 root once stamped — so its rows take the stored stamp with no Worker call,
