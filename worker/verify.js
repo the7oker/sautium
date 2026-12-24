@@ -55,6 +55,10 @@
  *          wrangler secret put EMAIL_PEPPER        (data/authority/email_pepper.key;
  *            NEVER rotate — every email_token link across the network is
  *            keyed under it, the IP_HASH_VERSION=2 lesson)
+ *          wrangler secret put RESEND_WEBHOOK_SECRET   (the signing secret of
+ *            the provider's webhook to /mail-event; without it that route is
+ *            a 404, no letter is recorded and none is refused for what came
+ *            back: deleting it switches the whole of it off)
  *
  * Endpoints:
  *   POST /send-verification    — generate + send verification code to email
@@ -80,7 +84,12 @@
  *                                master while it is offline (sender-signed,
  *                                needs a birth certificate issued here)
  *   GET  /mailbox              — master-signed drain; DELETE /mailbox — ack
- *   GET  /mailbox/wake         — master-signed WebSocket: "mail" on arrival;
+ *   POST /mail-event           — the mail provider's word on a letter that came
+ *                                back or was marked as spam (its webhook,
+ *                                signed with RESEND_WEBHOOK_SECRET)
+ *   GET  /mail-guard           — master-signed: the mail guard while it is shut
+ *   GET  /mailbox/wake         — master-signed WebSocket: "mail" on arrival,
+ *                                "guard" when the mail guard shuts or opens;
  *                                also records the master's current address
  *                                (egress IP + declared peer port) as the
  *                                bootstrap hint below
@@ -204,6 +213,32 @@ const MAIL_ROUTES = new Set(["code", "invite", "notify"]);
 // refusal's Retry-After adds up to this much at random, so the waiting
 // nodes do not all come back in the same second.
 const CEILING_JITTER_S = 3600;
+// Letters that come back (the Limiter's instance "letters"). The provider
+// pauses an account whose mail comes back over 4 % (it names no period), so
+// what bounced, or was marked as spam, stops at three bounds, each over the
+// letters of the last LETTER_TTL_MS — a letter's row is kept no longer:
+//   an address    — one letter back, and no other goes to it;
+//   a key, a network — letters to two different addresses back, and nothing
+//                   goes out for it for a day; to a third, for a week. A
+//                   notice's letter is laid to nobody: its address is the
+//                   other side's choice, not the caller's;
+//   the account   — the guard shuts at GUARD_FLOOR letters back that are more
+//                   than GUARD_SHARE of all: three of a full day's 96 are
+//                   3.1 %, four 4.2 %. While it is shut a letter goes only to
+//                   an address verified once — and, so that newcomers are
+//                   slowed and not shut out, a code to a new address every
+//                   SLOW_EVERY_MS, one address a network, until one of those
+//                   comes back: then none for SLOW_STOP_MS (half a bounce a
+//                   day at the worst, 0.5 % of a full week's mail).
+const LETTER_TTL_MS = 7 * DAY_MS;
+const STOP_SECOND_MS = DAY_MS;
+const STOP_THIRD_MS = 7 * DAY_MS;
+const GUARD_FLOOR = 4;
+const GUARD_SHARE = 0.03;
+const SLOW_EVERY_MS = HOUR_MS;
+const SLOW_STOP_MS = 2 * DAY_MS;
+const MAIL_EVENT_MAX_BYTES = 64 * 1024;
+const MAIL_EVENT_SKEW_S = 300;
 // A key's name is kept while the key uses the invite routes; a year unused
 // and it is forgotten.
 const NAME_RETENTION_MS = 365 * DAY_MS;
@@ -462,6 +497,12 @@ async function route(request, env) {
   if (pathname === "/mailbox" && (method === "GET" || method === "DELETE")) {
     return await handleMailboxDrain(request, url, env);
   }
+  if (pathname === "/mail-event" && method === "POST") {
+    return await handleMailEvent(request, env);
+  }
+  if (pathname === "/mail-guard" && method === "GET") {
+    return await handleMailGuard(url, env);
+  }
   if (pathname === "/mailbox/wake" && method === "GET") {
     return await handleMailboxWake(request, url, env);
   }
@@ -632,6 +673,10 @@ async function handleIssuanceStats(request, env) {
         unvouched_today: (await mailboxCall(env, "/stats")).body.unvouched_today,
         unvouched_per_day: MAIL_UNVOUCHED_PER_DAY,
       } : null,
+      // Whether the mail guard is open; its figures are the master's alone
+      // (/mail-guard).
+      mail: env.RESEND_WEBHOOK_SECRET
+        ? { guard: (await limiterCall(env, "letters", "/letter/guard", { now })).shut ? "shut" : "open" } : null,
     } };
   }
   return json(statsMemo.body);
@@ -1194,7 +1239,7 @@ export class Limiter {
    * directory count what they store themselves). One instance per route
    * (its name is the route's: "birth", "invite", …), so a check and its
    * increment are one synchronous step, and one route's load or failure
-   * never reaches another's; four more instances hold what spans routes:
+   * never reaches another's; five more instances hold what spans routes:
    *   counters — the route's (takeCounters).
    *   names    — ("names") the username each key speaks under, as a
    *              peppered token, fixed at its first use of a writing
@@ -1220,6 +1265,12 @@ export class Limiter {
    *              each add by plain code under the digest of the code added
    *              and its adder's key, with the adder's signed statement; an
    *              alarm removes each when it expires.
+   *   letters  — ("letters") each letter that went out, under a random id
+   *              the provider's events name it by: codes of the key, the
+   *              network and the address (letterCode), its time and what
+   *              became of it; and
+   *   stops    — the codes of the keys and networks no letter goes out for;
+   *              an alarm removes each at its end.
    * Counter keys and names hold public keys and peppered tokens, never an
    * address, a mailbox or a username; an invite, and an add, keeps its two
    * invite codes while it lives, as an acceptance in KV did.
@@ -1259,6 +1310,10 @@ export class Limiter {
       expires INTEGER NOT NULL, PRIMARY KEY (owner, adder))`);
     this.sql.exec("CREATE INDEX IF NOT EXISTS adds_owner ON adds (owner, added)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS adds_expires ON adds (expires)");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS letters (
+      id TEXT PRIMARY KEY, sender TEXT, network TEXT, address TEXT NOT NULL,
+      sent INTEGER NOT NULL, slow INTEGER NOT NULL, outcome TEXT)`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS stops (subject TEXT PRIMARY KEY, until INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     this.sql.exec(`CREATE TABLE IF NOT EXISTS owed (
       pubkey TEXT PRIMARY KEY, digest TEXT NOT NULL, issued INTEGER NOT NULL)`);
@@ -1318,6 +1373,13 @@ export class Limiter {
       return Response.json({ any: row !== undefined });
     }
     if (path === "/add/put") return Response.json(await this.putAdd(body));
+    if (path === "/letter/open") return Response.json(await this.openLetter(body));
+    if (path === "/letter/drop") {
+      this.sql.exec("DELETE FROM letters WHERE id = ?", body.id);
+      return Response.json({ ok: true });
+    }
+    if (path === "/letter/outcome") return Response.json(await this.letterOutcome(body));
+    if (path === "/letter/guard") return Response.json(this.guardState(body.now));
     return new Response("not found", { status: 404 });
   }
 
@@ -1348,13 +1410,16 @@ export class Limiter {
   async alarm() {
     // An expired code (it holds the address it was sent to) or invite is
     // removed when it expires, not when the next one happens to be asked
-    // for; an owners' backfill under way takes its next step; births'
+    // for, and a letter's row and a stop at their end, which may open the
+    // mail guard; an owners' backfill under way takes its next step; births'
     // claims kept here go to the owners instance. Under the owner's brake
     // neither of the last two writes, and each waits a minute at a time.
     const now = Date.now();
     this.sql.exec("DELETE FROM codes WHERE expires <= ?", now);
     this.sql.exec("DELETE FROM invites WHERE expires <= ?", now);
     this.sql.exec("DELETE FROM adds WHERE expires <= ?", now);
+    this._dropOldLetters(now);
+    await this._tellGuard(now);
     const at = this._backfillAt();
     const paused = writesPaused(this.env);
     if (at !== null && at !== BACKFILL_DONE && !paused) await this._backfillStep();
@@ -1364,6 +1429,8 @@ export class Limiter {
       this.sql.exec("SELECT min(expires) AS t FROM codes").one().t,
       this.sql.exec("SELECT min(expires) AS t FROM invites").one().t,
       this.sql.exec("SELECT min(expires) AS t FROM adds").one().t,
+      this.sql.exec("SELECT min(sent) + ? AS t FROM letters", LETTER_TTL_MS).one().t,
+      this.sql.exec("SELECT min(until) AS t FROM stops").one().t,
       at !== null && this._backfillAt() !== BACKFILL_DONE
         ? Date.now() + (paused ? BRAKE_RETRY_AFTER_S * 1000 : 0) : null,
       owed ? Date.now() + (handed ? 0 : OWED_RETRY_MS) : null,
@@ -1564,6 +1631,123 @@ export class Limiter {
     };
   }
 
+  _dropOldLetters(now) {
+    this.sql.exec("DELETE FROM letters WHERE sent <= ?", now - LETTER_TTL_MS);
+    this.sql.exec("DELETE FROM stops WHERE until <= ?", now);
+  }
+
+  async _alarmBy(at) {
+    const set = await this.state.storage.getAlarm();
+    if (set === null || set > at) await this.state.storage.setAlarm(at);
+  }
+
+  async openLetter({ id, sender, network, address, known, newcomer, now }) {
+    // The letter's row, written before it is sent, so the provider's word on
+    // it finds it — or `why` none goes out: the "key" or the "network" is
+    // stopped, a letter to the "address" came back, or the "guard" is shut
+    // and the address was never verified. The check and the row are one step.
+    this._dropOldLetters(now);
+    const wait = (until) => Math.max(1, Math.ceil((until - now) / 1000));
+    const stop = this.sql.exec(
+      "SELECT subject, until FROM stops WHERE subject IN (?, ?) ORDER BY until DESC, subject = ? DESC LIMIT 1",
+      sender, network, sender).toArray()[0];
+    if (stop) return { ok: false, why: stop.subject === sender ? "key" : "network", retry_after: wait(Number(stop.until)) };
+    if (this.sql.exec("SELECT 1 AS x FROM letters WHERE address = ? AND outcome IS NOT NULL LIMIT 1", address)
+      .toArray().length) return { ok: false, why: "address" };
+    const opens = known ? null : this._guard(now).opens;
+    if (opens !== null) {
+      const next = newcomer ? Math.min(opens, this._slowFrom(network, address)) : opens;
+      if (next > now) {
+        return { ok: false, why: "guard", retry_after: wait(next) + Math.floor(Math.random() * CEILING_JITTER_S) };
+      }
+    }
+    this.sql.exec("INSERT INTO letters (id, sender, network, address, sent, slow) VALUES (?, ?, ?, ?, ?, ?)",
+                  id, sender, network, address, now, opens === null ? 0 : 1);
+    await this._alarmBy(now + LETTER_TTL_MS);
+    await this._tellGuard(now);
+    return { ok: true };
+  }
+
+  _slowFrom(network, address) {
+    // From when the shut guard lets a newcomer's code out on this network;
+    // another to the address it had goes by the pace alone (a code lives
+    // VERIFY_CODE_TTL_MS).
+    const { last, here, back } = this.sql.exec(
+      `SELECT max(sent) AS last, max(CASE WHEN network = ? AND address <> ? THEN sent END) AS here,
+              max(CASE WHEN outcome IN ('bounced', 'complained') THEN sent END) AS back
+         FROM letters WHERE slow = 1`, network, address).one();
+    return Math.max(last === null ? 0 : Number(last) + SLOW_EVERY_MS,
+                    here === null ? 0 : Number(here) + LETTER_TTL_MS,
+                    back === null ? 0 : Number(back) + SLOW_STOP_MS);
+  }
+
+  _guard(now) {
+    // The letters of the last LETTER_TTL_MS and those that came back; `opens`
+    // is null while the guard is open, else when it opens if no more goes out
+    // or comes back: at the first of theirs that grows old enough.
+    const rows = this.sql.exec("SELECT sent, outcome FROM letters ORDER BY sent").toArray()
+      .map((r) => ({ ends: Number(r.sent) + LETTER_TTL_MS, back: r.outcome === "bounced" || r.outcome === "complained" }));
+    const at = (t) => {
+      const kept = rows.filter((r) => r.ends > t), back = kept.filter((r) => r.back).length;
+      return { sent: kept.length, back, shut: back >= GUARD_FLOOR && back > GUARD_SHARE * kept.length };
+    };
+    const { sent, back, shut } = at(now);
+    return { sent, back, opens: shut ? rows.find((r) => r.back && r.ends > now && !at(r.ends).shut).ends : null };
+  }
+
+  guardState(now) {
+    const { sent, back, opens } = this._guard(now);
+    return { shut: opens !== null, since: this._guardSince(), opens, sent, back };
+  }
+
+  _guardSince() {
+    const row = this.sql.exec("SELECT v FROM meta WHERE k = 'guard_shut_since'").toArray()[0];
+    return row ? Number(row.v) : null;
+  }
+
+  async _tellGuard(now) {
+    // The guard shut or opened since it was last looked at: noted, and said
+    // to the master's node, which reads the state (/mail-guard) then and at
+    // each connect — so a word that did not get through is only late.
+    const shut = this._guard(now).opens !== null;
+    if (shut === (this._guardSince() !== null)) return;
+    if (shut) this.sql.exec("INSERT INTO meta (k, v) VALUES ('guard_shut_since', ?)", String(now));
+    else this.sql.exec("DELETE FROM meta WHERE k = 'guard_shut_since'");
+    if (!this.env.MAILBOX) return;
+    try {
+      await objectCall(this.env.MAILBOX, MASTER_PUBKEY, "/guard", {});
+    } catch (e) {
+      if (!(e instanceof StoreUnavailable)) throw e;
+      console.error("the mail guard's change not said to the master:", e.cause);
+    }
+  }
+
+  async letterOutcome({ id, outcome, now }) {
+    // What became of a letter, once: the same word again, or one on a letter
+    // no longer kept, changes nothing. One that came back is laid to its key
+    // and its network by the addresses it did so from: a wrong one asked for
+    // twice is one mistake.
+    this._dropOldLetters(now);
+    const letter = this.sql.exec(
+      "UPDATE letters SET outcome = ? WHERE id = ? AND outcome IS NULL RETURNING sender, network",
+      outcome, id).toArray()[0];
+    if (letter && outcome !== "suppressed") {
+      for (const subject of [letter.sender, letter.network]) {
+        if (subject === null) continue;
+        const addresses = Number(this.sql.exec(
+          `SELECT count(DISTINCT address) AS n FROM letters
+            WHERE ? IN (sender, network) AND outcome IN ('bounced', 'complained')`, subject).one().n);
+        if (addresses < 2) continue;
+        const until = now + (addresses === 2 ? STOP_SECOND_MS : STOP_THIRD_MS);
+        this.sql.exec(`INSERT INTO stops (subject, until) VALUES (?, ?)
+                       ON CONFLICT(subject) DO UPDATE SET until = max(until, excluded.until)`, subject, until);
+        await this._alarmBy(until);
+      }
+    }
+    await this._tellGuard(now);
+    return { ok: true };
+  }
+
   checkCode({ invite, email, hash, now }) {
     // Every wrong try counts against the pending code; past VERIFY_CODE_TRIES
     // the code is spent, the right one included. A right code stays until
@@ -1662,28 +1846,8 @@ async function readJson(request) {
   if (type !== "application/json") {
     return { refusal: json({ error: "expected application/json" }, 415) };
   }
-  if (!request.body) {
-    return { refusal: json({ error: "empty body" }, 400) };
-  }
-  if (Number(request.headers.get("Content-Length")) > MAX_BODY_BYTES) {
-    return { refusal: json({ error: "body too large" }, 413) };
-  }
-  const reader = request.body.getReader();
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
-      return { refusal: json({ error: "body too large" }, 413) };
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+  const { bytes, refusal } = await readBytes(request, MAX_BODY_BYTES);
+  if (refusal) return { refusal };
   let body;
   try {
     body = JSON.parse(new TextDecoder().decode(bytes));
@@ -1694,6 +1858,33 @@ async function readJson(request) {
     return { refusal: json({ error: "expected a JSON object" }, 400) };
   }
   return { body };
+}
+
+async function readBytes(request, max) {
+  // A body as it came, at most `max` bytes: {bytes}, or {refusal}.
+  if (!request.body) {
+    return { refusal: json({ error: "empty body" }, 400) };
+  }
+  if (Number(request.headers.get("Content-Length")) > max) {
+    return { refusal: json({ error: "body too large" }, 413) };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return { refusal: json({ error: "body too large" }, 413) };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+  return { bytes };
 }
 
 function isText(value) {
@@ -1838,7 +2029,9 @@ async function handleMailboxWake(request, url, env) {
    *   signature over mailbox-wake:v1:{ts}[:{peer_port}]
    * The master holds this socket (hibernating on the Durable Object side);
    * every stored message sends "mail" — the master drains on it and on
-   * (re)connect. No polling anywhere.
+   * (re)connect; the mail guard shutting or opening sends "guard", and the
+   * master reads it (/mail-guard) then and on (re)connect. No polling
+   * anywhere.
    *
    * When peer_port is declared, the connection doubles as the MASTER
    * ADDRESS HINT: the egress IP the edge observed + that port are stored
@@ -2146,8 +2339,12 @@ export class MasterMailbox {
     if (request.method === "POST" && url.pathname === "/put") {
       const body = await request.json();
       const r = this.state.storage.transactionSync(() => this.put(body));
-      if (r.body.stored) this._wake();
+      if (r.body.stored) this._say("mail");
       return Response.json(r.body, { status: r.status });
+    }
+    if (request.method === "POST" && url.pathname === "/guard") {
+      this._say("guard");
+      return Response.json({ ok: true });
     }
     if (request.method === "GET" && url.pathname === "/drain") {
       return Response.json(this.drain(parseInt(url.searchParams.get("after") || "0") || 0));
@@ -2234,10 +2431,10 @@ export class MasterMailbox {
     };
   }
 
-  _wake() {
+  _say(word) {
     if (!this.state.getWebSockets) return;
     for (const ws of this.state.getWebSockets()) {
-      try { ws.send("mail"); } catch (e) { /* closing socket */ }
+      try { ws.send(word); } catch (e) { /* closing socket */ }
     }
   }
 
@@ -2543,12 +2740,13 @@ async function handleVerification(request, env) {
   if (caller.refusal) return caller.refusal;
   if (!await takesMail(to)) return json({ error: "invalid email" }, 400);
 
-  const refusal = await admit(env, [
+  const network = await volumeToken(env, clientIp(request));
+  const { refusal, letter } = await admitLetter(env, [
     daily("code", "key", caller.pubkey),
     daily("code", "to", await emailToken(env, normalizeEmail(to))),
-    daily("code", "addr", await volumeToken(env, clientIp(request))),
+    daily("code", "addr", network),
     daily("code", "all"),
-  ], caller.bind);
+  ], caller.bind, { to, pubkey: caller.pubkey, network, newcomer: true });
   if (refusal) return refusal;
 
   const code = randomCode(6);
@@ -2559,8 +2757,7 @@ async function handleVerification(request, env) {
   const html = verificationEmailHtml(code, from_username, invite_code);
   const subject = `Sautium — Verification code`;
 
-  const result = await sendEmail(env, to, subject, html);
-  if (!result.ok) {
+  if (!await sendLetter(env, letter, to, subject, html)) {
     return json({ error: "email send failed" }, 502);
   }
 
@@ -2712,13 +2909,14 @@ async function handleInvite(request, env) {
   }
   if (!await takesMail(to)) return json({ error: "invalid email" }, 400);
 
-  const refusal = await admit(env, [
+  const network = await volumeToken(env, clientIp(request));
+  const { refusal, letter } = await admitLetter(env, [
     daily("invite", "key", caller.pubkey),
     daily("invite", "from", await emailToken(env, normalizeEmail(verified.email))),
     daily("invite", "to", await emailToken(env, normalizeEmail(to))),
-    daily("invite", "addr", await volumeToken(env, clientIp(request))),
+    daily("invite", "addr", network),
     daily("invite", "all"),
-  ], caller.bind);
+  ], caller.bind, { to, pubkey: caller.pubkey, network });
   if (refusal) return refusal;
 
   const token = mintInviteToken();
@@ -2731,8 +2929,7 @@ async function handleInvite(request, env) {
   const inviteString = `${await longInviteCode(username, caller.pubkey)}#i-${token}`;
   const html = inviteEmailHtml(username, inviteString, verified.email, userMessage,
                                mailDate(now + INVITE_TTL_MS));
-  const result = await sendEmail(env, to, `${username} invites you to Sautium`, html);
-  if (!result.ok) {
+  if (!await sendLetter(env, letter, to, `${username} invites you to Sautium`, html)) {
     await limiterCall(env, "invites", "/invite/drop", { id: inviteId });
     return json({ error: "email send failed" }, 502);
   }
@@ -2953,15 +3150,16 @@ function refusedInvite(reason) {
 }
 
 async function notify(env, request, pubkey, to, subject, html) {
-  // An acceptance or code-add mail, under its own caps. → whether it went.
-  const limited = await admit(env, [
+  // An acceptance or code-add mail, under its own caps, to an address its
+  // own key verified. → whether it went.
+  const { refusal, letter } = await admitLetter(env, [
     daily("notify", "key", pubkey),
     daily("notify", "to", await emailToken(env, normalizeEmail(to))),
     daily("notify", "addr", await volumeToken(env, clientIp(request))),
     daily("notify", "all"),
-  ]);
-  if (limited) return false;
-  return (await sendEmail(env, to, subject, html)).ok;
+  ], undefined, { to });
+  if (refusal) return false;
+  return await sendLetter(env, letter, to, subject, html);
 }
 
 async function handlePendingAccepts(request, env) {
@@ -3129,9 +3327,147 @@ async function takesMail(email) {
   }
 }
 
-async function sendEmail(env, to, subject, html) {
+async function admitLetter(env, counters, bind, { to, pubkey = null, network = null, newcomer = false }) {
+  // The route's counters (admit) and what earlier letters came back as →
+  // {letter}: the id its row is under and the provider names it by (none
+  // without the webhook's secret), or {refusal}. With no `pubkey` it is a
+  // notice to an address its own key verified, laid to nobody. A refusal for
+  // what came back spends no counter — but the shut guard's, which tells a
+  // verified address from a new one: that ask is one of the key's and the
+  // network's day, as a letter would be.
+  if (!env.RESEND_WEBHOOK_SECRET) return { refusal: await admit(env, counters, bind) };
+  const letter = crypto.randomUUID();
+  const mailbox = normalizeEmail(to);
+  const opened = await limiterCall(env, "letters", "/letter/open", {
+    id: letter, now: Date.now(), newcomer,
+    sender: pubkey && await letterCode(env, "key", pubkey),
+    network: network && await letterCode(env, "network", network),
+    address: await letterCode(env, "address", mailbox),
+    known: !pubkey || await env.RATE_LIMITS.get(`mailbox:${await emailToken(env, mailbox)}`) !== null,
+  });
+  if (opened.why === "address") return { refusal: json({ error: "invalid email" }, 400) };
+  if (opened.why === "guard") {
+    const spent = await admit(env, counters.filter((c) => /^\w+:(key|addr):/.test(c.key)), bind);
+    if (spent) return { refusal: spent };
+  }
+  if (!opened.ok) {
+    return { refusal: throttled(CAME_BACK[opened.why], opened.retry_after, null, opened.why) };
+  }
+  const refusal = await admit(env, counters, bind);
+  if (refusal) await dropLetter(env, letter);
+  return { refusal, letter };
+}
+
+// Why no letter goes out, for a node with no words of its own for `why`.
+const CAME_BACK = {
+  key: "mail to more than one address given by this node came back",
+  network: "mail to more than one address given from this network came back",
+  guard: "too much of the network's mail came back: new addresses are served slowly",
+};
+
+async function dropLetter(env, letter) {
+  if (letter) await limiterCall(env, "letters", "/letter/drop", { id: letter });
+}
+
+async function sendLetter(env, letter, to, subject, html) {
+  // → whether it went; one that did not leaves no row.
+  const sent = (await sendEmail(env, to, subject, html, letter)).ok;
+  if (!sent) await dropLetter(env, letter);
+  return sent;
+}
+
+async function letterCode(env, kind, value) {
+  // A letter's key, network or address as its row keeps it: equal values,
+  // equal codes, and not the code a certificate shows of the same mailbox.
+  return await peppered(env, `letter-${kind}:${value}`);
+}
+
+async function handleMailEvent(request, env) {
+  /**
+   * The mail provider's webhook. Nothing of the body is read before its
+   * signature is checked; then of a letter of this Worker's, named by the id
+   * its row is under, what became of it is kept, never the address or the
+   * subject the event carries. Any other event, and a repeat, is a 200 that
+   * changes nothing. A refusal is sent again by the provider for a day.
+   */
+  if (!env.RESEND_WEBHOOK_SECRET) return json({ error: "not found" }, 404);
+  const braked = await routeBrake(env, request, "mail-event");
+  if (braked) return braked;
+  const { bytes, refusal } = await readBytes(request, MAIL_EVENT_MAX_BYTES);
+  if (refusal) return refusal;
+  if (!await signedByProvider(env, request, bytes)) return json({ error: "invalid signature" }, 403);
+  let event;
+  try {
+    event = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return json({ error: "invalid JSON" }, 400);
+  }
+  const outcome = eventOutcome(event);
+  const id = event?.data?.tags?.letter;
+  if (outcome && isText(id)) {
+    await limiterCall(env, "letters", "/letter/outcome", { id, outcome, now: Date.now() });
+  } else if (outcome) {
+    console.warn("a mail event names no letter:", outcome);
+  }
+  return json({ ok: true });
+}
+
+async function signedByProvider(env, request, bytes) {
+  // The provider's signature (Svix's scheme): HMAC-SHA256 under the secret's
+  // base64 half over "{id}.{timestamp}.{body}", one of the header's
+  // space-separated "v1,<base64>" — two while the secret is rotated — with
+  // the attempt's own time, so a captured one is good for MAIL_EVENT_SKEW_S.
+  const id = request.headers.get("svix-id") || "";
+  const ts = request.headers.get("svix-timestamp") || "";
+  if (!id || !/^\d+$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > MAIL_EVENT_SKEW_S) return false;
+  const key = await crypto.subtle.importKey(
+    "raw", fromBase64(env.RESEND_WEBHOOK_SECRET.trim().replace(/^whsec_/, "")),
+    { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const head = new TextEncoder().encode(`${id}.${ts}.`);
+  const signed = new Uint8Array(head.length + bytes.length);
+  signed.set(head);
+  signed.set(bytes, head.length);
+  for (const one of (request.headers.get("svix-signature") || "").split(" ")) {
+    if (!/^v1,[A-Za-z0-9+/]{43}=$/.test(one)) continue;
+    if (await crypto.subtle.verify("HMAC", key, fromBase64(one.slice(3)), signed)) return true;
+  }
+  return false;
+}
+
+function fromBase64(text) {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+
+function eventOutcome(event) {
+  // "bounced": refused for good by the recipient's server — a full mailbox or
+  // an autoresponder's answer is not. "suppressed": the provider sent
+  // nothing, the address having bounced or complained before; its rate does
+  // not count it.
+  if (event?.type === "email.complained") return "complained";
+  if (event?.type === "email.suppressed") return "suppressed";
+  if (event?.type !== "email.bounced" || event.data?.bounce?.type !== "Permanent") return null;
+  return ["Suppressed", "OnAccountSuppressionList"].includes(event.data.bounce.subType) ? "suppressed" : "bounced";
+}
+
+async function handleMailGuard(url, env) {
+  /**
+   * GET /mail-guard?public_key_hex&ts&signature — over mail-guard:v1:{ts}
+   *   → {shut, since, opens, sent, back, days}: the letters of the last
+   *   `days` days and those that came back; `since` and `opens` (if no more
+   *   comes back) in ISO time while it is shut, else null.
+   */
+  if (!env.RESEND_WEBHOOK_SECRET) return json({ error: "not found" }, 404);
+  const err = await verifyMasterRequest(url, "mail-guard");
+  if (err) return json({ error: err }, 403);
+  const { shut, since, opens, sent, back } = await limiterCall(env, "letters", "/letter/guard", { now: Date.now() });
+  const iso = (ms) => shut && ms !== null ? new Date(ms).toISOString() : null;
+  return json({ shut, since: iso(since), opens: iso(opens), sent, back, days: LETTER_TTL_MS / DAY_MS });
+}
+
+async function sendEmail(env, to, subject, html, letter) {
   // → the provider's Response, or {ok: false} when it could not be reached
-  // (the route answers 502 either way; the reason goes to the log).
+  // (the route answers 502 either way; the reason goes to the log). The
+  // letter's id rides as a tag, which the provider's events bring back.
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -3144,6 +3480,7 @@ async function sendEmail(env, to, subject, html) {
         to: [to],
         subject,
         html,
+        ...(letter ? { tags: [{ name: "letter", value: letter }] } : {}),
       }),
     });
     if (!res.ok) console.error("mail provider refused:", res.status);
@@ -3168,8 +3505,8 @@ async function brake(binding, key) {
   return success;
 }
 
-function throttled(error, retryAfterS, notBefore = null) {
-  return json({ error, retry_after: retryAfterS, not_before: notBefore }, 429,
+function throttled(error, retryAfterS, notBefore = null, why = undefined) {
+  return json({ error, retry_after: retryAfterS, not_before: notBefore, why }, 429,
               { "Retry-After": String(retryAfterS) });
 }
 
@@ -3370,27 +3707,13 @@ async function emailDomainToken(env, normalizedEmail) {
   // say "these fifty identities live on one odd domain". No local-part
   // token on purpose: near-zero signal, and it would link a person across
   // providers by name — beyond the accepted mailbox-level trade.
-  const pepper = env.EMAIL_PEPPER;
-  if (!pepper) throw new Error("EMAIL_PEPPER is not configured");
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(pepper),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign(
-    "HMAC", key, new TextEncoder().encode(`email-domain:${emailDomain(normalizedEmail)}`)));
-  return bytesToHex(mac);
+  return await peppered(env, `email-domain:${emailDomain(normalizedEmail)}`);
 }
 
 async function nameToken(env, username) {
   // A key's username as the limiter keeps it: equal names, equal tokens, and
   // no name in the table. Same construction as emailToken, its own prefix.
-  const pepper = env.EMAIL_PEPPER;
-  if (!pepper) throw new Error("EMAIL_PEPPER is not configured");
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(pepper),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign(
-    "HMAC", key, new TextEncoder().encode(`name:${username}`)));
-  return bytesToHex(mac);
+  return await peppered(env, `name:${username}`);
 }
 
 async function emailToken(env, normalizedEmail) {
@@ -3398,13 +3721,17 @@ async function emailToken(env, normalizedEmail) {
   // equality (same token = same mailbox = a hard similarity link and the
   // succession key across a password change) while a bare hash of a
   // low-entropy address would be dictionary-reversible on any node.
+  return await peppered(env, `email:${normalizedEmail}`);
+}
+
+async function peppered(env, text) {
   const pepper = env.EMAIL_PEPPER;
   if (!pepper) throw new Error("EMAIL_PEPPER is not configured");
   const key = await crypto.subtle.importKey(
     "raw", new TextEncoder().encode(pepper),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign(
-    "HMAC", key, new TextEncoder().encode(`email:${normalizedEmail}`)));
+    "HMAC", key, new TextEncoder().encode(text)));
   return bytesToHex(mac);
 }
 

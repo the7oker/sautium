@@ -62,8 +62,9 @@ storage = "sqlite"
 # code's digest belongs to (the route's "birth" keeps each birth's claim
 # until "owners" has taken it), "invites" the invites mailed and their
 # acceptances — atomic there, so a refused request writes nothing to KV and
-# a token is spent once. The master's mailbox and the directory count what
-# they store in their own objects.
+# a token is spent once —, "letters" for seven days each mail sent (hashes
+# alone) and whether it came back. The master's mailbox and the directory
+# count what they store in their own objects.
 [[durable_objects.bindings]]
 name = "LIMITER"
 class_name = "Limiter"

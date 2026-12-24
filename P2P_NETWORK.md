@@ -483,6 +483,24 @@ Cloudflare Worker (`sautium-verify.sautium.workers.dev`) + Resend:
   2026-12-23, in force from its deploy): the person is told at once, and no
   counter is spent. Any doubt is a mail sent. A mailbox that does not exist
   at a domain that takes mail still bounces
+- What bounces stops going out (`verify.js admitLetter`, the Worker code of
+  2026-12-24, in force once its webhook secret is set): the mail provider
+  pauses an account over 4 % of bounces, for everybody. It tells the Worker of
+  a letter refused for good or marked as spam (`/mail-event`, its signature
+  checked before the body is read), and the Worker keeps each letter's row for
+  seven days, codes alone: the key, the network, the address, the time and
+  whether it came back. An address that came back gets no other letter;
+  letters to two different addresses back stop their key and their network for
+  a day, to a third for a week; the news that somebody added or accepted is
+  laid to nobody, its address being the other side's. Four back that are more
+  than 3 % of all shut the **mail guard**: a letter then goes only to an
+  address verified once, and a code to a new one an hour, one address a
+  network, none for two days once such a one comes back. It opens as the
+  bounces grow old. The Worker says "guard" down the master's wake socket, and
+  the master shows a report on its pages (`routers/support.mail_guard_notice`);
+  `/issuance-stats` says `open` or `shut`. Closing it on purpose is cheap and
+  not prevented: it keeps such an attack to newcomers' emails, where a paused
+  account would stop everyone's
 - A Worker's refusal reaches the person with its reason
   (`routers/p2p._refused`, since 2026-12-23): a wrong code, an address that
   takes no mail, a clock that is off

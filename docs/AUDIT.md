@@ -293,7 +293,11 @@ and by design; the report should list them as matches, not discrepancies:
   when the owner opts into verification (kept in the Worker's KV); the
   Merkle roots the notary timestamps, signed by the node's key (no content);
   a public key and its own signature for a birth certificate; invite mails
-  the owner sends; a reachable node's public key, port and capabilities for
+  the owner sends; from the mail provider, signed, that a mail came back or
+  was marked as spam (it keeps for each mail, for seven days, keyed hashes of
+  the asking key, its network and the address, and whether it came back;
+  a key or network stopped for that, a week at most; the Worker code of
+  2026-12-24, in force once its webhook secret is set); a reachable node's public key, port and capabilities for
   the directory (with the address the edge saw, deleted at whatever is
   asked of the directory once two hours have passed since the registration);
   boxed envelopes for the master's mailbox; a peppered hash of the requesting
