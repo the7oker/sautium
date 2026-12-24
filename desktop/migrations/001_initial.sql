@@ -1512,7 +1512,7 @@ CREATE TABLE IF NOT EXISTS media_files (
     isrc VARCHAR(20),
     barcode TEXT,                                   -- BARCODE, else UPC, else EAN: digits (the positional tier's tie-break)
     -- the revision of what the reader took from the tags (scanner.TAGS_READ_REV):
-    -- a row under the code's is read again in place by the next scan
+    -- a row an older one read less of (_READ_BY_OLDER there) is read again in place by the next scan
     tags_read_rev SMALLINT NOT NULL DEFAULT 0,
     -- Original tags as read from the file — ground truth for re-normalization / correction
     raw_track_name TEXT,

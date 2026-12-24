@@ -1246,10 +1246,15 @@ carries. The scanner reads a TITLE of several values as one
 MusicBrainz's labels of type Rights Society less those that are none,
 made by `scripts/make_rights_societies.py`) and keeps
 the barcode; a file read by an older reader (`scanner.TAGS_READ_REV`) is
-read again by the next scan that meets it — a node whose mount sends no
+read again by the next scan that meets it, where that reader read less of it
+(`scanner._READ_BY_OLDER`): since 2026-12-24, rev 4 (B-587), an APE, a WavPack
+and a TTA file, and an MP3 with no track number, for what an APEv2 says; no
+file of another format is opened again. A node whose mount sends no
 events queues one at its start until a whole walk has read the library
-under that reader —, and a track whose files now name two or more
-identities is split. The **positional pass** (`canon/positional.py`, after
+under that reader (`reread_due`; none where nothing of it is due). An album
+that has no year, label or catalogue number takes them from its files read
+again, and one that has keeps its own, whoever wrote it (`_fill_albums`). A
+track whose files now name two or more identities is split. The **positional pass** (`canon/positional.py`, after
 the cascade, on the copies it left without a group) binds a copy to the
 one release group of its bound artists whose release's — or one medium's
 of a release of several: a box's disc fits the box's group too — every

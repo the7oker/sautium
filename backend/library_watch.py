@@ -516,8 +516,8 @@ def _start_folder(path: str) -> None:
                 w.update(state=NO_EVENTS, why=why)
             logger.info(f"Library watch: not armed on {path} — its mount is {why}, which "
                         "delivers no events for other programs' writes; 'Scan for new' finds new music")
-            # Files read under an older reader (scanner.TAGS_READ_REV) are read
-            # again by any scan that meets them, and the pictures of the
+            # Files an older reader read less of (scanner._READ_BY_OLDER) are
+            # read again by any scan that meets them, and the pictures of the
             # library's folders (folder_pictures) are met by one too; with no
             # events nothing queues one, so the start (and the folder's
             # return) queues the folder until a whole walk has read the

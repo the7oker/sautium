@@ -807,6 +807,42 @@ def _ensure_album(db: Session, album_id: str, title: str, credit: str,
                {"a": album_id, "r": artist})
 
 
+def _fill_albums(db: Session, rereads: List[Tuple[str, Dict[str, Any], Any]]) -> None:
+    """What an album has none of — its year, its label, its catalogue number —
+    from its files read again, its first that says one, as import_metadata
+    gives them to an album it makes. A value that stands stays, whoever wrote
+    it: another file, or MusicBrainz, whose year an album had before its files
+    came. None for an artist's loose tracks, nor on a row whose author gave it
+    with its group (AUTHORED_ELSEWHERE)."""
+    from canon.identity import AUTHORED_ELSEWHERE
+    said = [(row.id, md.get("release_year"), md.get("label"), md.get("catalog_number")) for _d, md, row in rereads
+            if md.get("release_year") or md.get("label") or md.get("catalog_number")]
+    for part in id_batches(said):
+        ids, years, labels, numbers = map(list, zip(*part))
+        db.execute(text(f"""
+            WITH said AS (
+                SELECT av.album_id,
+                       (array_agg(s.year ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.year IS NOT NULL))[1] AS year,
+                       (array_agg(s.label ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.label IS NOT NULL))[1] AS label,
+                       (array_agg(s.number ORDER BY f.disc_number, f.track_number, f.id)
+                            FILTER (WHERE s.number IS NOT NULL))[1] AS number
+                  FROM unnest(CAST(:ids AS int[]), CAST(:years AS int[]), CAST(:labels AS text[]),
+                              CAST(:numbers AS text[])) AS s(id, year, label, number)
+                  JOIN media_files f ON f.id = s.id
+                  JOIN album_variants av ON av.id = f.album_variant_id
+                 GROUP BY av.album_id)
+            UPDATE albums al SET release_year = COALESCE(al.release_year, s.year),
+                                 label = COALESCE(al.label, s.label),
+                                 catalog_number = COALESCE(al.catalog_number, s.number)
+              FROM said s
+             WHERE al.id = s.album_id AND NOT al.loose AND NOT {AUTHORED_ELSEWHERE.format(a="al")}
+               AND (al.release_year IS NULL AND s.year IS NOT NULL OR al.label IS NULL AND s.label IS NOT NULL
+                    OR al.catalog_number IS NULL AND s.number IS NOT NULL)"""),
+                   {"ids": ids, "years": years, "labels": labels, "numbers": numbers})
+
+
 def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink,
                     stats: Dict[str, int], progress_cb: Optional[callable] = None,
                     cancel_check: Optional[callable] = None,
@@ -1202,14 +1238,20 @@ def derive_filetag_genres(db: Session, album_ids) -> None:
                        {"a": album, "g": str(genre_id), "n": n})
 
 
-_HELD_SQL = text("""
+# The rows an older reader read less of than today's does (TAGS_READ_REV): one
+# under 3 whatever its format; one under 4 only where an APEv2 may name what it
+# lacks — an MP3's is asked for its number —, and no other file is opened again.
+_READ_BY_OLDER = """(mf.tags_read_rev < 3 OR mf.tags_read_rev < 4 AND (
+    mf.file_format IN ('APE', 'WV', 'TTA') OR mf.file_format = 'MP3' AND mf.track_number IS NULL))"""
+
+_HELD_SQL = text(f"""
     WITH w(path, size, mtime, ctime) AS (
         SELECT * FROM unnest(CAST(:paths AS text[]), CAST(:sizes AS bigint[]),
                              CAST(:mtimes AS bigint[]), CAST(:ctimes AS bigint[])))
     SELECT w.path, array_agg(mf.cue_start_seconds) AS starts,
            bool_or(mf.stat_mtime_ns IS NULL OR mf.file_size_bytes IS DISTINCT FROM w.size
                    OR mf.stat_mtime_ns <> w.mtime OR mf.stat_ctime_ns IS DISTINCT FROM w.ctime
-                   OR mf.tags_read_rev < :rev)   -- a reader that sees more reads it again
+                   OR {_READ_BY_OLDER})
                AS changed,
            min(mf.cue_stat) AS cue_stat        -- one sheet stat for all of an image's slices
       FROM w JOIN media_files mf ON mf.file_path = w.path
@@ -1752,19 +1794,27 @@ def _int_or_none(value) -> Optional[int]:
 # file is: a reader that sees more (TITLE's values joined, the barcode)
 # reaches every file once (CANON-CLASSICAL-DESIGN §1). Rev 1: 2026-11-18;
 # rev 2, 2026-11-21: the composers (CREDITS-1-DESIGN §5); rev 3, 2026-11-22:
-# a placeholder composer is none, a comma list its writers (§12.6).
-TAGS_READ_REV = 3
+# a placeholder composer is none, a comma list its writers (§12.6); rev 4,
+# 2026-12-24: an APEv2's track, disc and year (B-587). Which rows a revision has
+# read again is _READ_BY_OLDER's to say.
+TAGS_READ_REV = 4
 # The revision the last whole walk read the library under (user_settings).
 TAGS_READ_KEY = "scanner.tags_read_rev"
 
 
 def reread_due() -> bool:
     """No whole walk has read the library under this reader, or handed in its
-    pictures (folder_pictures), yet."""
+    pictures (folder_pictures), yet — and one under this reader has something
+    to read: a row an older one read less of, or a file left out for what this
+    one may take. A library no walk has read under any has everything."""
     with get_db_context() as db:
         walked = db.execute(text("SELECT value FROM user_settings WHERE key = :k"),
                             {"k": TAGS_READ_KEY}).scalar()
-        return (walked or 0) < TAGS_READ_REV or folder_pictures.walk_due(db)
+        if walked is None or folder_pictures.walk_due(db):
+            return True
+        return walked < TAGS_READ_REV and db.execute(text(f"""
+            SELECT EXISTS (SELECT 1 FROM media_files mf WHERE {_READ_BY_OLDER})
+                OR EXISTS (SELECT 1 FROM library_left_out)""")).scalar()
 
 
 def _utf8_or_nothing(value: APETextValue, data: bytes) -> None:
@@ -2419,6 +2469,19 @@ class LibraryScanner:
 
         return track
 
+    def _read_whole(self, limit: Optional[int]) -> None:
+        """At the end of a scan that ran to it: where its walk was the whole
+        library's, every file it met is read under this reader — the re-read a
+        start queues where no events come is done (library_watch.start,
+        reread_due), whatever it could not read, and with nothing to read."""
+        if limit or self.last_out or not set(self.folders) <= {s for s, r in self.last_scopes if r}:
+            return
+        with get_db_context() as db:
+            db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, CAST(:v AS jsonb))
+                               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
+                       {"k": TAGS_READ_KEY, "v": json.dumps(TAGS_READ_REV)})
+            db.commit()
+
     def scan_and_import(
         self,
         limit: Optional[int] = None,
@@ -2592,8 +2655,7 @@ class LibraryScanner:
                             "paths": part,
                             "sizes": [disk_stats[str(walked[h])].size for h in part],
                             "mtimes": [disk_stats[str(walked[h])].mtime_ns for h in part],
-                            "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in part],
-                            "rev": TAGS_READ_REV}):
+                            "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in part]}):
                         held[r.path] = r
         logger.info(f"Found {len(held)} of the walk's {len(hosts)} files in the database")
 
@@ -2630,6 +2692,7 @@ class LibraryScanner:
 
         if not files_to_process:
             stats["processed"] = total_files
+            self._read_whole(limit)
             _report(f"All {total_files} files already in database")
             logger.info("No new or changed files to process")
             return stats
@@ -2682,6 +2745,8 @@ class LibraryScanner:
                      f"({stats['errors']} errors)")
 
         if not metadata_results:
+            if not cancelled_in_phase1:
+                self._read_whole(limit)
             _report(f"Done: {stats['added']} added, {stats['skipped']} skipped, {stats['errors']} errors")
             return stats
 
@@ -2793,8 +2858,9 @@ class LibraryScanner:
                                     (r.id, title, credit, r.disc_number))
             if moves:
                 stats["moved"] += move_albums(moves, LOCAL_FILES, touched_albums)
-            if touched_albums:
+            if touched_albums or rereads:
                 with get_db_context() as db:
+                    _fill_albums(db, rereads)
                     derive_filetag_genres(db, touched_albums)
                     db.commit()
         # A slot queued on a file of a copy that is away moves to a copy of
@@ -2862,15 +2928,7 @@ class LibraryScanner:
                         f"{stats['skipped']} skipped, {stats['errors']} errors")
         else:
             stats["processed"] = total_files
-            if not limit and not self.last_out and set(self.folders) <= {s for s, r in self.last_scopes if r}:
-                # a whole walk read every file it met under this reader: the
-                # re-read a start queues where no events come is done
-                # (library_watch.start), whatever it could not read
-                with get_db_context() as db:
-                    db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, CAST(:v AS jsonb))
-                                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
-                               {"k": TAGS_READ_KEY, "v": json.dumps(TAGS_READ_REV)})
-                    db.commit()
+            self._read_whole(limit)
             _report(f"Done: {stats['added']} added, {stats['skipped']} skipped, {stats['errors']} errors")
             logger.info(
                 f"Scan complete: {stats['processed']} processed, "

@@ -919,7 +919,7 @@ def _merge(cur, spelt, canonical):
 
 
 def _reread(cur):
-    cur.execute("UPDATE media_files SET tags_read_rev = %s", (scanner.TAGS_READ_REV - 1,))
+    cur.execute("UPDATE media_files SET tags_read_rev = 2")         # the last reader before every format was read anew
     assert _scan()["reread"] >= 1
 
 
