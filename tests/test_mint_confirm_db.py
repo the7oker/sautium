@@ -142,3 +142,80 @@ def test_a_click_musicbrainz_does_not_answer_in_time_is_a_retry_not_a_mint(node)
     out = mb_discovery.mint(G, artist_name="Sade")
     assert out["status"] == "rate_limited" and out["retry_after"] > 0
     assert _artists(conn) == []
+
+
+@pytest.fixture
+def dump(node, monkeypatch):
+    """The same node, with the MusicBrainz database."""
+    conn, fake = node
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"x\"') "
+                    "ON CONFLICT DO NOTHING")
+    yield conn, fake
+
+
+def _records(cur, s, artist: int, name: str, n: int) -> None:
+    c = s.credit((artist, name))
+    for i in range(n):
+        s.release_group(mb_fakes.mbid(), f"{name} {i}", c)
+
+
+def test_the_assistant_mints_no_neighbour_of_the_name_it_was_asked_for(dump):
+    """With the dump too (B-623): the search is fuzzy, and its first result
+    for an artist who is not there is somebody else."""
+    conn, fake = dump
+    import mb_discovery
+    with conn.cursor() as cur:
+        Slice(cur).artist(G, "Chris Rea", aliases=["Christophér Anton Rea"])
+    first = mb_discovery.search("Chris Reed")["artists"][0]
+    assert first["name"] == "Chris Rea"
+    assert mb_discovery.mint(G, artist_name="Chris Rea", asked_name="Chris Reed") == {"status": "unknown_artist"}
+    assert _artists(conn) == []
+    assert mb_discovery.mint(G, artist_name="Chris Rea", asked_name="christopher anton rea")["artist_id"]
+    assert _artists(conn) == [("Chris Rea", G, "user")]
+    assert fake.asked == []
+
+
+def test_a_clicked_album_is_minted_though_its_tile_shows_its_whole_credit(dump):
+    conn, _fake = dump
+    import mb_discovery
+    with conn.cursor() as cur:
+        Slice(cur).artist(G, "Mary Main")
+    assert mb_discovery.mint(G, artist_name="Mary Main & John Other")["artist_id"]
+    assert _artists(conn) == [("Mary Main", G, "user")]
+
+
+def test_a_search_shows_the_best_known_of_many_names_that_begin_alike(dump):
+    """More names begin with the typed text than are kept: those with the most
+    records are, whatever order the rows come in (B-623)."""
+    conn, _fake = dump
+    import mb_discovery
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        for i in range(60):
+            s.artist(mb_fakes.mbid(), f"Radio Station Of The Night {i}")
+        best = s.artist(G, "Radiohead")
+        _records(cur, s, best, "Radiohead", 5)
+        many = s.artist(mb_fakes.mbid(), "Various Compilers")
+        c = s.credit((many, "Various Compilers"))
+        for i in range(60):
+            s.release_group(mb_fakes.mbid(), f"Radio Hits Of The Year {i}", c)
+        known = s.release_group(mb_fakes.mbid(), "Radio-Activity", c)
+        for i in range(3):
+            s.release(mb_fakes.mbid(), "Radio-Activity", known, c, [])
+    found = mb_discovery.search("radio", limit=20)
+    assert found["artists"][0]["name"] == "Radiohead" and found["artists"][0]["rg_count"] == 5
+    assert found["albums"][0]["title"] == "Radio-Activity"
+
+
+def test_a_typed_percent_is_a_character_not_every_name(dump):
+    conn, _fake = dump
+    import mb_discovery
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        for name in ("Alpha", "Beta", "100% Pure", "1000 Pure", "%wave"):
+            s.artist(mb_fakes.mbid(), name)
+    assert [a["name"] for a in mb_discovery.search("%")["artists"]] == ["%wave"]
+    assert mb_discovery.search("_")["artists"] == []
+    assert mb_discovery.search("100% P")["artists"][0]["name"] == "100% Pure"
+    assert mb_discovery.search("\\")["artists"] == []

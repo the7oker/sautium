@@ -34,6 +34,7 @@ pipeline runs — remote is a thin acquisition layer, not a parallel one.
 """
 
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -241,13 +242,16 @@ from caa import CAA_FRONT_URL as _CAA_FRONT_URL
 _CONFIRM_WAIT_S = 15.0
 _CONFIRM_RETRY_S = 30
 
+# Every name that begins with the typed text ranks alike, thousands of them for
+# a short one: the one meant is the one with the most records, so the records
+# are counted before the list is cut, never after.
 _ARTIST_SQL = """
 WITH cand AS (
     SELECT a.id, a.gid::text AS gid, a.name, a.comment,
            GREATEST(similarity(lower(a.name), lower(%(q)s)),
-                    CASE WHEN lower(a.name) LIKE lower(%(q)s) || '%%' THEN 0.85 ELSE 0 END) AS sim
+                    CASE WHEN lower(a.name) LIKE lower(%(begins)s) THEN 0.85 ELSE 0 END) AS sim
     FROM mb_artist a
-    WHERE lower(a.name) %% lower(%(q)s) OR lower(a.name) LIKE lower(%(q)s) || '%%'
+    WHERE lower(a.name) %% lower(%(q)s) OR lower(a.name) LIKE lower(%(begins)s)
     UNION ALL
     SELECT a.id, a.gid::text, a.name, a.comment,
            similarity(lower(al.name), lower(%(q)s)) AS sim
@@ -258,16 +262,21 @@ top AS (
     SELECT DISTINCT ON (id) id, gid, name, comment, sim
     FROM cand ORDER BY id, sim DESC
 ),
-pool AS (SELECT * FROM top ORDER BY sim DESC LIMIT 50)
-SELECT t.gid, t.name, t.comment, t.sim,
-       (SELECT COUNT(DISTINCT rg.id) FROM mb_artist_credit_name acn
-        JOIN mb_release_group rg ON rg.artist_credit = acn.artist_credit
-        WHERE acn.artist = t.id) AS rg_count,
-       am.artist_id::text AS local_artist_id
+records AS (
+    SELECT acn.artist AS id, COUNT(DISTINCT rg.id) AS n
+    FROM top JOIN mb_artist_credit_name acn ON acn.artist = top.id
+    JOIN mb_release_group rg ON rg.artist_credit = acn.artist_credit
+    GROUP BY acn.artist
+),
+pool AS (
+    SELECT top.*, COALESCE(records.n, 0) AS rg_count
+    FROM top LEFT JOIN records USING (id)
+    ORDER BY sim DESC, rg_count DESC, name, id LIMIT %(limit)s
+)
+SELECT t.gid, t.name, t.comment, t.sim, t.rg_count, am.artist_id::text AS local_artist_id
 FROM pool t
 LEFT JOIN artist_mbids am ON am.mbid = t.gid::uuid
-ORDER BY t.sim DESC, rg_count DESC, t.name
-LIMIT %(limit)s
+ORDER BY t.sim DESC, t.rg_count DESC, t.name, t.id
 """
 
 # local_album_id via a correlated subselect, NOT a join: owned editions
@@ -277,16 +286,17 @@ _RG_SQL = """
 WITH pool AS (
     SELECT rg.id, rg.gid::text AS gid, rg.name, rg.artist_credit,
            GREATEST(similarity(lower(rg.name), lower(%(q)s)),
-                    CASE WHEN lower(rg.name) LIKE lower(%(q)s) || '%%' THEN 0.85 ELSE 0 END) AS sim
+                    CASE WHEN lower(rg.name) LIKE lower(%(begins)s) THEN 0.85 ELSE 0 END) AS sim,
+           (SELECT COUNT(*) FROM mb_release r WHERE r.release_group = rg.id) AS n_rel
     FROM mb_release_group rg
     JOIN mb_release_group_primary_type pt ON pt.id = rg.type
         AND pt.name = ANY(%(allowed)s)
-    WHERE (lower(rg.name) %% lower(%(q)s) OR lower(rg.name) LIKE lower(%(q)s) || '%%')
+    WHERE (lower(rg.name) %% lower(%(q)s) OR lower(rg.name) LIKE lower(%(begins)s))
       AND NOT EXISTS (
           SELECT 1 FROM mb_release_group_secondary_type_join j
           JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
           WHERE j.release_group = rg.id AND st.name = ANY(%(disq)s))
-    ORDER BY sim DESC LIMIT 50
+    ORDER BY sim DESC, n_rel DESC, rg.id LIMIT 50
 )
 SELECT t.gid, t.name, t.sim,
        ac.name AS credit,
@@ -298,12 +308,12 @@ SELECT t.gid, t.name, t.sim,
         LEFT JOIN mb_release_country rc ON rc.release = r.id
         LEFT JOIN mb_release_unknown_country ruc ON ruc.release = r.id
         WHERE r.release_group = t.id) AS year,
-       (SELECT COUNT(*) FROM mb_release r WHERE r.release_group = t.id) AS n_rel,
+       t.n_rel,
        (SELECT al.id::text FROM albums al
         WHERE al.musicbrainz_id = t.gid::uuid LIMIT 1) AS local_album_id
 FROM pool t
 JOIN mb_artist_credit ac ON ac.id = t.artist_credit
-ORDER BY t.sim DESC, n_rel DESC, year NULLS LAST
+ORDER BY t.sim DESC, t.n_rel DESC, year NULLS LAST, t.id
 LIMIT %(limit)s
 """
 
@@ -329,8 +339,9 @@ def search(q: str, limit: int = 20) -> dict:
     popularity proxy the dump carries — the real Sade has 80 release
     groups, the Valencian punk namesake has 0)."""
     from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
-    artists = db_query(_ARTIST_SQL, {"q": q, "limit": limit})
-    albums = db_query(_RG_SQL, {"q": q, "limit": limit,
+    begins = re.sub(r"([\\%_])", r"\\\1", q) + "%"
+    artists = db_query(_ARTIST_SQL, {"q": q, "begins": begins, "limit": limit})
+    albums = db_query(_RG_SQL, {"q": q, "begins": begins, "limit": limit,
                                 "allowed": sorted(_ALLOWED_PRIMARY),
                                 "disq": sorted(_DISQUALIFYING_SECONDARY)})
     return {
@@ -458,11 +469,16 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     speaks names, and its closed-world answer delivers every namesake, so
     the clicked gid lands with them). The search result and the slice are
     then only a nomination: MusicBrainz is asked for the gid (the person
-    waits a few seconds), and the artist is minted only when MusicBrainz
-    knows it under the name the person clicked — `asked_name`, the name the
-    assistant was asked for, when it minted a search's top result — or one
-    of its aliases (case, accents and punctuation aside), under
-    MusicBrainz's own name; a merged gid mints its target."""
+    waits a few seconds), and the artist is minted under MusicBrainz's own
+    name; a merged gid mints its target.
+
+    On every node an assistant's mint of a search's top result makes the
+    artist only when MusicBrainz knows it by `asked_name`, the name the
+    assistant was asked for, or an alias (case, accents and punctuation
+    aside): the search is fuzzy, and its nearest name is another artist where
+    the one asked for is not there. A click is held to the name clicked on a
+    dump-less node alone, where another node said it: with the dump the gid is
+    the dump's own, and an album's tile carries its whole credit for a name."""
     row = db_query_one(
         "SELECT name FROM mb_artist WHERE gid = %(g)s::uuid", {"g": artist_gid})
     if not row and artist_name and remote_sources():
@@ -479,15 +495,24 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
         return {"status": "unknown_artist"}
     name = row["name"]
     from canon import confirm
+    asked = asked_name or name
     if confirm.required():
+        asked = asked_name or artist_name or name
         if not mb_answers.ask_now([("artist", artist_gid)], mb_answers.PRIORITY_PERSON,
                                   timeout=_CONFIRM_WAIT_S):
             return {"status": "rate_limited", "retry_after": _CONFIRM_RETRY_S}
         answer = mb_answers.answer("artist", artist_gid)
         data = mb_answers.artist(answer.target) if answer.known else None
-        if data is None or not _names_artist(asked_name or artist_name or name, data):
+        if data is None:
             return {"status": "unknown_artist"}
-        artist_gid, name = answer.target, data["name"]
+        artist_gid = answer.target
+    else:
+        data = {"name": name, "aliases": db_query("""
+            SELECT al.name FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
+             WHERE a.gid = %(g)s::uuid""", {"g": artist_gid})}
+    if not _names_artist(asked, data):
+        return {"status": "unknown_artist"}
+    name = data["name"]
 
     link = db_query_one(
         "SELECT artist_id::text AS aid FROM artist_mbids WHERE mbid = %(g)s::uuid",
