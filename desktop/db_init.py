@@ -23,7 +23,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Callable, List, Optional
 
 import psycopg2
 import psycopg2.extras
@@ -1964,6 +1964,57 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         grant_assistant_reads(cur)
         conn.commit()
         return applied_count
+
+
+# The dumps' tables and their indexes as 001 states them
+_DUMP_TABLES = re.compile(r"^CREATE TABLE IF NOT EXISTS (?:mb|lb)_\w+ \(.*?^\);", re.M | re.S)
+_DUMP_INDEXES = re.compile(r"^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)\s+ON (?:mb|lb)_\w+.*?;", re.M | re.S)
+
+
+def complete_dump_tables(conn) -> List[str]:
+    """Build what a restored database's mb_* and lb_* tables lack of 001's
+    keys and indexes, in the caller's transaction; returns their names.
+
+    A dump's load takes a table's down, fills it and builds them again one by
+    one (dump_common.drop_indexes), so a backup made meanwhile carries a schema
+    without them (B-619): no slice could land there (its ON CONFLICT names a
+    key), and the next load, which builds again what it finds, would leave them
+    out for good. For a schema the migrations brought up to date, and for the
+    dumps' tables as a restore leaves them, empty: no row is read.
+
+    The keys are read off empty tables 001's own statements make in a schema
+    that is rolled back."""
+    baseline = (Path(__file__).parent / "migrations" / "001_initial.sql").read_text(encoding="utf-8")
+    built = []
+    with conn.cursor() as cur:
+        cur.execute("SAVEPOINT baseline_keys")
+        cur.execute("CREATE SCHEMA sautium_baseline")
+        cur.execute("SET LOCAL search_path = sautium_baseline, public")
+        cur.execute("\n".join(_DUMP_TABLES.findall(baseline)))
+        cur.execute("""SELECT t.relname, k.conname, pg_get_constraintdef(k.oid)
+                         FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid
+                        WHERE t.relnamespace = 'sautium_baseline'::regnamespace AND k.contype IN ('p', 'u')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM pg_constraint h JOIN pg_class own ON own.oid = h.conrelid
+                               WHERE own.relnamespace = 'public'::regnamespace AND own.relname = t.relname
+                                 AND h.contype = k.contype
+                                 AND pg_get_constraintdef(h.oid) = pg_get_constraintdef(k.oid))
+                        ORDER BY 1, 2""")
+        keys = cur.fetchall()
+        cur.execute("ROLLBACK TO SAVEPOINT baseline_keys")
+        for table, name, definition in keys:
+            cur.execute(sql.SQL("ALTER TABLE {} ADD CONSTRAINT {} {}").format(
+                sql.Identifier(table), sql.Identifier(name), sql.SQL(definition)))
+            built.append(name)
+        cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+        held = {row[0] for row in cur.fetchall()}
+        for statement in _DUMP_INDEXES.finditer(baseline):
+            if statement[1] not in held:
+                cur.execute(statement[0])
+                built.append(statement[1])
+    if built:
+        logger.info("a dump was loading as the backup was made: built what its tables lacked (%s)", ", ".join(built))
+    return built
 
 
 def run_migrations(
