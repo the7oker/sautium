@@ -1254,6 +1254,16 @@ import dump_common
 from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
+def _mb_pre_load(job: DumpJob) -> bool:
+    """What a load that was cut left undone of its tables' indexes, built
+    before the job waits for anything (mb_dump_load.mend_indexes); whether
+    there is such a load to finish."""
+    cut = job.loader.cut_short()
+    if cut:
+        job.loader.mend_indexes(job.progress)
+    return cut
+
+
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
     """The loaded dump made every owned artist canon-pending (the marker's
     transaction clears their watermark — mb_dump_load._full_load; a refresh
@@ -1299,7 +1309,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
 # mb_load_active is already False so it is not blocked by its own op.
 mb_job = DumpJob("musicbrainz", "mb_dump_load", "musicbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers,
-                 post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
+                 pre_load=_mb_pre_load, post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
 lb_job = DumpJob("listenbrainz", "lb_dump_load", "listenbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers)
 

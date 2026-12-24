@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -71,9 +72,9 @@ def disk_room(data_dir: str) -> Tuple[float, float]:
 class Hold:
     """Where a load gives way to the music (LISTEN-YIELD-1). A loader asks at
     its item boundaries only — between a download's chunks, a checksum's
-    blocks, two tables, two index builds, two statistics passes — never
-    inside a transaction: `due()` says HQPlayer plays here now, and calling
-    the hold waits until it stops. This one never waits (the command line's
+    blocks, two tables, two statistics passes — never inside a transaction,
+    nor while a table others read stands without its indexes: `due()` says
+    HQPlayer plays here now, and calling the hold waits until it stops. This one never waits (the command line's
     loads, a checkpoint's download); the dump job passes its own."""
 
     def due(self) -> bool:
@@ -266,6 +267,54 @@ def verify_sha256(path: str, expected_hex: str,
 # A DDL snapshot persisted next to the archive makes a crash at any point
 # recoverable: the next run merges it with the live catalogs and rebuilds.
 
+def discard_other_versions(data_dir: str, archive: "re.Pattern", keep: str) -> None:
+    """Delete the archives in ``data_dir`` whose name matches ``archive``, all
+    but ``keep`` — another version's interrupted download — so a stale partial
+    does not lie there at gigabytes. A loader's disk budget may count what an
+    archive holds as fetched already, whichever version it is of: this frees
+    as much before the download asks for it."""
+    for name in os.listdir(data_dir) if os.path.isdir(data_dir) else []:
+        path = os.path.join(data_dir, name)
+        if archive.fullmatch(name) and path != keep:
+            os.remove(path)
+            logger.info("removed %s: not the version being downloaded", name)
+
+
+def saved_index_ddl(saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
+    """What a load that did not end saved of its tables' indexes
+    (collect_index_ddl); nothing where no such file is, or none that reads
+    (one written before 2026-12-24 was not forced to the disk)."""
+    try:
+        with open(saved_ddl_path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        logger.error("the index definitions saved in %s cannot be read", saved_ddl_path)
+        return {}
+
+
+def live_index_ddl(conn, tables) -> Dict[str, Dict[str, str]]:
+    """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from
+    the live catalogs."""
+    ddl: Dict[str, Dict[str, str]] = {}
+    with conn.cursor() as cur:
+        for table in tables:
+            cur.execute(
+                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
+            live = {name: f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
+                    for name, condef in cur.fetchall()}
+            cur.execute(
+                "SELECT indexname, indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename = %s", (table,))
+            for name, idxdef in cur.fetchall():
+                # constraint-owned indexes (pkey) keep the ALTER form from above
+                live.setdefault(name, idxdef)
+            ddl[table] = live
+    return ddl
+
+
 def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
     """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from the
     live catalogs (the source of truth — 001 drift included). Merged with the
@@ -273,29 +322,19 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
     live definitions win on name collisions. The merged snapshot is persisted
     BEFORE anything is dropped, so a crash anywhere in the load can always
     rebuild the full original set on the next run."""
-    saved: Dict[str, Dict[str, str]] = {}
-    if os.path.exists(saved_ddl_path):
-        with open(saved_ddl_path) as f:
-            saved = json.load(f)
+    saved = saved_index_ddl(saved_ddl_path)
+    if saved:
         logger.warning("resuming with saved index DDL from %s", saved_ddl_path)
-    ddl: Dict[str, Dict[str, str]] = {}
-    with conn.cursor() as cur:
-        for table in tables:
-            merged = dict(saved.get(table, {}))
-            cur.execute(
-                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
-                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
-            for name, condef in cur.fetchall():
-                merged[name] = f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
-            cur.execute(
-                "SELECT indexname, indexdef FROM pg_indexes "
-                "WHERE schemaname = 'public' AND tablename = %s", (table,))
-            for name, idxdef in cur.fetchall():
-                # constraint-owned indexes (pkey) keep the ALTER form from above
-                merged.setdefault(name, idxdef)
-            ddl[table] = merged
-    with open(saved_ddl_path, "w") as f:
+    ddl = {table: {**saved.get(table, {}), **live}
+           for table, live in live_index_ddl(conn, tables).items()}
+    # On the disk before the first drop commits: a power cut that keeps the
+    # commit must keep this
+    part = saved_ddl_path + ".part"
+    with open(part, "w") as f:
         json.dump(ddl, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, saved_ddl_path)
     return ddl
 
 
@@ -340,7 +379,9 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
     parallel (leader+workers) build path at all. ``on_frac`` gets the
     rebuild fraction [0..1], fed between indexes AND (via the watcher)
     inside each multi-minute build; ``hold`` is asked before each build,
-    outside its transaction. ``conn`` must be in autocommit mode."""
+    outside its transaction: for tables nobody reads yet alone — one in use
+    is never left without its indexes for as long as an evening's listen or
+    the quiet hours last. ``conn`` must be in autocommit mode."""
     n = len(ddl)
     if not n:
         return

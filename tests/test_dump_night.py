@@ -8,7 +8,7 @@ music (DUMP-NIGHT-1, B-205).
   the window, and the window's end lets go of a job still waiting to begin.
 - The load gives way to the music at its item boundaries — a download's
   chunk (the connection closed, resumed by Range, no attempt spent), a
-  staging batch, a table, an index build — never inside a transaction, and
+  staging batch, a table with its indexes — never inside a transaction, and
   its row says so; the fake HQPlayer here is a PlaybackManager told
   "playing", as its status thread tells it.
 - The window's settings are the person's (RESTORE-FIT-1's classes)."""
@@ -726,17 +726,18 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     finally:
         watcher.close()
         pool.closeall()
-    # Before the table and each index build: the loader's session holds the
-    # lock idle, never idle in a transaction; before the ANALYZE the lock is
-    # given back
-    assert len(states) >= 3 and states[-1] == []
-    assert all(s == ["idle"] for s in states[:-1])
+    # Before the table the loader's session holds the lock idle, never idle in
+    # a transaction; before the ANALYZE the lock is given back. Between the
+    # COPY and the table's last index nothing waits: a machine switched off in
+    # a night's wait there kept the table without its indexes (H5 of PRECHECK-1)
+    assert states == [["idle"], []]
 
 
 def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch):
     mb = pytest.importorskip("mb_dump_load")
     steps = []
-    monkeypatch.setattr(mb, "download", lambda v, a, cb, hold: steps.append(("download", a)) or a)
+    monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
+    monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
     monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None

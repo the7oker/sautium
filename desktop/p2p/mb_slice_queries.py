@@ -419,6 +419,12 @@ def dump_version_file():
 # as a full dump and answer interactive search with "not found" for every
 # name it never saw (observed live: 'sade' on a slice-holding node).
 DB_VERSION_KEY = "musicbrainz.db_version"
+# A full load this node began and has not ended: {"version", "sha256": {archive:
+# its checksum}}, written under the load lock before the first COPY, deleted in
+# the marker's transaction (mb_dump_load). While it stands with nobody at the
+# lock the load was cut — the machine switched off — and the catalogue is half
+# one version, half another.
+LOADING_KEY = "musicbrainz.load_under_way"
 
 # Every wire table populated, in one round trip. A dump node serves only
 # when it holds EVERY table the wire format names: a dump loaded before a
@@ -451,10 +457,12 @@ def local_dump_available(conn):
     DSN with every wire table populated (serve-slices / serve-search
     authority), else None. The in-DB marker is the per-DSN truth; populated wire tables are
     the sanity check that the data is all there and was not dropped
-    underneath it."""
+    underneath it. A load that was cut (LOADING_KEY) left two versions in
+    one catalogue: nothing is signed from it until that load is finished."""
     with conn.cursor() as cur:
-        cur.execute("SELECT value FROM user_settings WHERE key = %s",
-                    (DB_VERSION_KEY,))
+        cur.execute("""SELECT value FROM user_settings WHERE key = %s
+                          AND NOT EXISTS (SELECT 1 FROM user_settings WHERE key = %s)""",
+                    (DB_VERSION_KEY, LOADING_KEY))
         row = cur.fetchone()
         version = row[0] if row else None
         if not version:

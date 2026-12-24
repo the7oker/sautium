@@ -22217,15 +22217,22 @@
     // Reference tables the code gained after this dump was loaded: Update
     // fetches just those, and the button asks for it like a first download.
     const incomplete = d.loaded && (d.missing_tables || []).length > 0;
+    // A load the machine's end cut: the node finishes it at its start; one it
+    // could not finish keeps its rows, part of two versions, until it is
+    const cut = !!d.cut;
     const actions = running ? `
+      ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
       <div class="action-progress" data-progress-for="${family}">${escapeProfileHtml(progress || 'Working…')}</div>
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
+      ${cut ? `<div class="action-progress">${d.loaded
+        ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
+        : 'The last load was cut short. Download finishes it.'}</div>` : ''}
       ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
-      <div class="btn-row${d.loaded ? '' : ' single'}">
-        <button class="btn ${d.loaded && !incomplete ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
-        ${d.loaded ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
+      <div class="btn-row${d.loaded || cut ? '' : ' single'}">
+        <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
+        ${d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
       </div>`;
     return `<section class="settings-group">
       <div class="profile-group-label">${copy.label}</div>

@@ -1065,6 +1065,30 @@ def test_the_screen_says_what_in_the_machine_stands_against_the_databases():
     assert not re.search(r"\bnano\b|models|ml_available|\bprofile\b(?!-)|nodeHardware|_hardware", screen)
 
 
+def test_a_databases_row_says_a_load_that_was_cut():
+    """H5 of PRECHECK-1: an update the computer's end cut left the row at
+    "loaded", its old version and no word."""
+    fns = _block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpBlockHTML(family, d, w) {")
+    run = {"running": True, "progress": "Loading database… 12%", "pct": 12}
+    cases = [{"loaded": True, "cut": False, "update": {}},
+             {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},
+             {"loaded": True, "cut": True, "update": {"error": "insufficient disk"}},
+             {"loaded": False, "cut": True, "update": {"error": "insufficient disk"}}]
+    stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, fmtCompact = String,"
+             "fmtRelative = String, _dumpCheckHTML = () => '';\n")
+    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(d => _dumpBlockHTML('mb', d))));"
+                          % json.dumps(cases)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    whole, going, stopped, first = json.loads(out.stdout)
+    assert "cut short" not in whole
+    assert "The last load was cut short; this finishes it." in going and "data-action=\"mb-update\"" not in going
+    assert ("The last update was cut short: part of the catalogue is still the older version. Update finishes it."
+            in stopped)
+    assert "The last load was cut short. Download finishes it." in first
+    # its rows take the disk it lacks: they can be deleted
+    assert 'data-action="mb-delete"' in first
+
+
 # -- the trail's three new marks (§4.1) ---------------------------------------------------------
 
 @pytest.fixture

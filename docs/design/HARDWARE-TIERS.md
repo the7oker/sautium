@@ -793,8 +793,8 @@ analysis run waits for the music before it asks for its turn on the
 accelerator, and its Stop ends a wait for that turn.
 A dump job holds before it begins and, since
 2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
-connection closed and resumed by Range —, a checksum's block, a table, an
-index build, a staging batch; `dump_common.Hold`): those past the first
+connection closed and resumed by Range —, a checksum's block, a table with
+its indexes, a staging batch; `dump_common.Hold`): those past the first
 COPY under its own load lock — its try-lock readers back off as for the
 whole load, its blocking takers (a slice import, a slice rebuild) wait the
 listen too — and the downloads before it is taken. What never
@@ -924,8 +924,8 @@ from the hours' end; one under way waits for their end outside the
 accelerator's lane, `device.step_out`, so a stream's analysis is never
 held behind it), the canon trigger, AI canon, the gear research
 drain, the dump jobs, the walk, the rounds of our own similar artists
-(`artist_kin`, since 2026-12-09: before a round and between its chunks of
-200 seeds; 63 s a whole round on the master's size in a four-CPU
+(`artist_kin`, since 2026-12-09: before a round, between its chunks of
+200 seeds and, since 2026-12-24, between the blocks of its vote graph; 63 s a whole round on the master's size in a four-CPU
 container's share, DATABASE_ARCHITECTURE § "Our own similar artists are
 computed on the node"), the database's maintenance after a crash recovery
 (`db_migrate.recover_maintenance`, since 2026-12-11: before each index it
@@ -1025,8 +1025,8 @@ the cached BGE-M3 in fp32 through `text_embedder.encode`, a batch of eight
 `tests/test_forward_cut.py` measures it on a small BERT built from a config.
 Not cut: a model's load (seconds; a pass holds before it loads), the
 translation model (CTranslate2, no torch module; a person's query alone runs
-it), the similar artists' rounds (numpy in chunks of 200 seeds, their stop
-read between chunks), librosa's features (a track's, seconds).
+it), the similar artists' rounds (numpy in chunks of 200 seeds and blocks
+of the vote graph, their stop read between them), librosa's features (a track's, seconds).
 
 **A CPU node waits after the music** (since 2026-12-12, LISTEN-YIELD-2, the
 owner's idea and word: "Час затримки можна вказати в налаштуваннях"): a
@@ -1086,3 +1086,22 @@ its start — the time the person chose is the event — asks each family's
 mirror once and queues what is newer to begin only inside the window; a
 load running at its end goes on. A backend started inside the window
 checks at once, one started outside it waits for the night.
+
+**A MusicBrainz load the machine's end cuts is finished at the next start**
+(since 2026-12-24, BACKGROUND-1; `DumpJob.finish_cut`), at any hour and with
+the automatic update off: it is the job the owner asked for. The load leaves
+three things for it: a record of its version and its archives' checksums
+(`musicbrainz.load_under_way`, written before the first COPY, deleted in the
+completion marker's transaction), the archives, removed only after that
+marker, and the definitions of the indexes it dropped. The start builds the
+lost indexes first, before the disk is asked and before any wait
+(`mb_dump_load.mend_indexes`) — a table without them is read whole at each
+lookup —, then the job loads the version again from the archives on the disk,
+checked against their checksums, no network asked; where one is gone it takes
+the mirror's newest. While the record stands the catalogue holds two versions:
+the node serves no slice from it (`local_dump_available`) and asks no peer
+(`dump_held`), and the row says it. Between a table's COPY and its last index
+the load gives way to nothing: until then the quiet hours beginning there
+left a table without its indexes for the night, when machines are switched
+off. An update asks the disk for the room its largest table takes twice
+(`SWAP_GB`): its old rows stand until the new ones commit.
