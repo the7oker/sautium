@@ -681,7 +681,7 @@ def test_a_slice_wakes_the_files_whose_tag_spells_its_name_otherwise(cur, librar
     for name, woken in (("sinéad o\u2019connor", {"Haunted", "Bend"}), ("sinead o`connor", {"Haunted", "Bend"}),
                         ("o\u2019conor", {"Other"}), ("bon", set())):
         cur.execute("UPDATE artists SET last_mb_sync = now()")
-        mb_slice_client._wake_files_naming(cur.connection, name)
+        mb_slice_client._wake_naming(cur.connection, [name])
         cur.execute("""SELECT mf.raw_track_name AS t FROM media_files mf
                          JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
                          JOIN artists a ON a.id = ta.artist_id WHERE a.last_mb_sync IS NULL""")
@@ -702,10 +702,10 @@ def test_slices_first_then_the_dump_land_on_the_dump_nodes_id(cur, mb, library):
     from desktop import mb_slice_client
     cur.execute("UPDATE artists SET last_mb_sync = now()")
     mb.artist(mbid(), "Shawn Lee")
-    mb_slice_client._wake_files_naming(cur.connection, "air")      # a word, not a substring
+    mb_slice_client._wake_naming(cur.connection, ["air"])      # a word, not a substring
     cur.execute("SELECT count(*) AS n FROM artists WHERE last_mb_sync IS NULL")
     assert cur.fetchone()["n"] == 0
-    mb_slice_client._wake_files_naming(cur.connection, "shawn lee")
+    mb_slice_client._wake_naming(cur.connection, ["shawn lee"])
     cur.execute("""SELECT a.name FROM artists a JOIN track_artists ta ON ta.artist_id = a.id
                     WHERE ta.track_id = %s AND a.last_mb_sync IS NULL""", (whole,))
     assert [r["name"] for r in cur.fetchall()] == ["Bei Bei & Shawn Lee"]

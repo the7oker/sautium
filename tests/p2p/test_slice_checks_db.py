@@ -1376,3 +1376,47 @@ def test_a_merged_recording_is_not_compared(conn, scratch_dsn, musicbrainz):
     the union of both: an honest older dump has only its own."""
     assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
                           vocals_said=["background vocals"], merged=True) is True
+
+
+def test_a_batch_of_names_reads_the_files_tags_once(conn, scratch_dsn, monkeypatch):
+    """The files whose tag names one of a batch's names are woken in one pass
+    over the tags, whatever the batch brought (B-623) — not those of a name the
+    database refused, whose rows are not here."""
+    import desktop.mb_slice_client as client_module
+    key, names = _key(), ["Act One", "Act Two", "Act Three", "Act Four"]
+    subtrees = [Subtree(n) for n in names]
+    with conn.cursor() as cur:
+        for s in subtrees:
+            s.group()
+            aid = _local_artist(conn, f"{s.name} & Someone", owned=True)
+            cur.execute("""UPDATE media_files SET raw_artist = %s
+                            WHERE track_id = (SELECT track_id FROM track_artists WHERE artist_id = %s)""",
+                        (f"{s.name} & Someone", aid))
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+    passes = []
+    real_wake, real_insert = client_module._wake_naming, client_module.insert_rows
+
+    def wake(c, woken):
+        passes.append(woken)
+        real_wake(c, woken)
+
+    def insert(c, nk, tables):
+        out = real_insert(c, nk, tables)
+        if nk == "act three":
+            with c.cursor() as cur:
+                cur.execute("SELECT 1 / 0")
+        return out
+
+    monkeypatch.setattr(client_module, "_wake_naming", wake)
+    monkeypatch.setattr(client_module, "insert_rows", insert)
+    client = MBSliceClient(Peer({s.name: mb_entry(key, s.name, s.one()) for s in subtrees}, pub(key)),
+                           db_dsn=scratch_dsn)
+    try:
+        assert client.run(names)["missing"] == ["Act Three"]
+        assert passes == [["act one", "act two", "act four"]]
+        assert _rows(conn, "SELECT name FROM artists WHERE last_mb_sync IS NULL ORDER BY name") == [
+            ("Act Four & Someone",), ("Act One & Someone",), ("Act Two & Someone",)]
+        client.run(names)                        # nothing new: no pass
+        assert len(passes) == 1
+    finally:
+        client.close()

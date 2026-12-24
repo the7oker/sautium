@@ -498,6 +498,7 @@ class MBSliceClient:
             if slice_checks.source_refused(conn, relay):
                 return {"error": "source carries a penalty"}
             penalized_now = slice_trust.penalized_keys(conn)
+            brought = []                    # the names whose rows are new here
             for name, (core, blob_gz, entry, tables, full) in verified.items():
                 if entry["author_pubkey"].lower() in penalized_now:
                     stats["missing"].append(name)
@@ -505,7 +506,7 @@ class MBSliceClient:
                 with conn.cursor() as cur:
                     cur.execute("SAVEPOINT slice_name")
                 try:
-                    self._import_one(conn, name, core, blob_gz, entry, tables, full, relay, stats)
+                    new_rows = self._import_one(conn, name, core, blob_gz, entry, tables, full, relay, stats)
                 except psycopg2.Error:
                     # One name's rows the database refuses lose that name
                     # alone; it stays pending for another source.
@@ -517,6 +518,10 @@ class MBSliceClient:
                     continue
                 with conn.cursor() as cur:
                     cur.execute("RELEASE SAVEPOINT slice_name")
+                if new_rows:
+                    brought.append(lower_key(name))
+            if brought:
+                _wake_naming(conn, brought)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -538,9 +543,10 @@ class MBSliceClient:
         return stats
 
     def _import_one(self, conn, name: str, core: dict, blob_gz: bytes, entry: dict,
-                    tables: Dict[str, list], full: Dict[str, list], relay: str, stats: dict) -> None:
+                    tables: Dict[str, list], full: Dict[str, list], relay: str, stats: dict) -> bool:
         """One verified name into the catalogue, its ledger row, the subject
-        index and the replica inventory, in the caller's transaction."""
+        index and the replica inventory, in the caller's transaction. Returns
+        whether it brought rows this node had not."""
         from desktop.p2p import slice_checks
         author = entry["author_pubkey"].lower()
         payload = hashlib.sha256(blob_gz).hexdigest()
@@ -551,7 +557,7 @@ class MBSliceClient:
             # of another author first.
             self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
             slice_checks.apply_subjects(conn, [nk])
-            return
+            return False
         matched = core.get("artists_matched") or {}
         n_matched = sum(len(v) for v in matched.values())
         stats["matched"] += n_matched
@@ -568,8 +574,6 @@ class MBSliceClient:
             # author first.
             n_matched = 0
         self._ledger(conn, name, core, author, entry, payload, relay, matched=n_matched)
-        if inserted:
-            _wake_files_naming(conn, nk)
         artists, groups = slice_trust.subjects(core, full)
         slice_trust.index(conn, "mb", nk, author, relay or author, self.source_addr,
                           payload, core.get("dump_version") or "", artists, groups)
@@ -602,6 +606,7 @@ class MBSliceClient:
                 # closed for good — re-asked in a month, of another author first.
                 self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
                 slice_checks.apply_subjects(conn, [nk])
+        return inserted > 0
 
     def _ledger(self, conn, name: str, core: dict, author: str, entry: dict, payload: str,
                 relay: str, matched: int) -> None:
@@ -644,13 +649,15 @@ class MBSliceClient:
                 logger.warning(f"backend canonicalize trigger failed: {result}")
 
 
-# The owned artists whose files' tags name the name a slice just answered, as
+# The owned artists whose files' tags name a name a slice just answered, as
 # their whole artist or a part of it, or as a guest of a title ("(feat. X)":
 # MusicBrainz's names alone are credited, credits.derive_featured): a file's
 # identity and its guests read MusicBrainz's rows by that name (canon.occurrence.file_identity — a compound's parts, a
 # name registered whole, a spelling, a bound recording's credit), so the
 # canon's pass of the artist its track is on, which ends by putting every
-# file of its copies where its identity says, is due again. A name matched
+# file of its copies where its identity says, is due again. The names of the
+# owner's imported history that no artist was found for are read by the same
+# rule (canon.scrobbles._Credits) and are due again too. A name matched
 # as a word, not a substring ("Air" wakes no "Fair"), accents and punctuation
 # aside on both sides, as the reading looks it up: the name asked is often
 # MusicBrainz's ("Sinéad O’Connor"), the tag's "U2 & Sinéad O'Connor".
@@ -666,13 +673,20 @@ _WAKE_FILES_NAMING = f"""
             WHERE {_FOLDED.format("coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)")} ~ %(word)s
                OR f.raw_track_name ~* '[([]\\s*(feat|ft|featuring)\\M'
                   AND {_FOLDED.format("f.raw_track_name")} ~ %(word)s)"""
+_WAKE_SCROBBLES_NAMING = f"""
+    UPDATE pending_scrobble_artists n SET touched_at = clock_timestamp()
+     WHERE n.artist_id IS NULL AND {_FOLDED.format("n.name_key")} ~ %(word)s"""
 
 
-def _wake_files_naming(conn, name_key: str) -> None:
+def _wake_naming(conn, name_keys: list[str]) -> None:
+    """One pass for the names a batch brought: each reads every file's tags,
+    and no index serves it."""
     with conn.cursor() as cur:
-        cur.execute("SELECT " + _FOLDED.format("%s"), (name_key,))
-        word = "(^|[^[:alnum:]])" + re.escape(cur.fetchone()[0]) + "($|[^[:alnum:]])"
+        cur.execute(f"SELECT {_FOLDED.format('n')} FROM unnest(%s::text[]) AS n", (name_keys,))
+        named = "|".join(sorted({re.escape(r[0]) for r in cur.fetchall()}))
+        word = f"(^|[^[:alnum:]])({named})($|[^[:alnum:]])"
         cur.execute(_WAKE_FILES_NAMING, {"word": word})
+        cur.execute(_WAKE_SCROBBLES_NAMING, {"word": word})
 
 
 def _lost_again(conn, nk: str, payload: str) -> bool:

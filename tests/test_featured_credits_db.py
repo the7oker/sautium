@@ -580,13 +580,13 @@ def test_a_slice_s_name_wakes_the_artist_whose_title_names_a_guest(songs):
     def woken() -> bool:
         songs.cur.execute("SELECT last_mb_sync IS NULL AS w FROM artists WHERE name = 'Sasha'")
         return songs.cur.fetchone()["w"]
-    mb_slice_client._wake_files_naming(songs.conn, "orbit")
+    mb_slice_client._wake_naming(songs.conn, ["orbit"])
     assert not woken()
     songs.cur.execute("UPDATE media_files SET raw_track_name = 'One' WHERE raw_track_name LIKE 'One%'")
-    mb_slice_client._wake_files_naming(songs.conn, "orbital")
+    mb_slice_client._wake_naming(songs.conn, ["orbital"])
     assert not woken()                                  # a title that is the name is no guest
     songs.cur.execute("UPDATE media_files SET raw_track_name = 'One (Feat. Orbital)' WHERE raw_track_name = 'One'")
-    mb_slice_client._wake_files_naming(songs.conn, "orbital")
+    mb_slice_client._wake_naming(songs.conn, ["orbital"])
     assert woken()
 
 
