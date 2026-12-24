@@ -363,8 +363,12 @@ def consumer(node, monkeypatch):
         passes.append(real(scope))
         return passes[-1]
 
+    def consume():
+        with pytest.raises(SystemExit):
+            scrobbles._consume()
+
     monkeypatch.setattr(scrobbles, "run_pass", counted)
-    thread = threading.Thread(target=scrobbles._consume, daemon=True)
+    thread = threading.Thread(target=consume, daemon=True)
     thread.start()
     yield passes
     over.set()
