@@ -1993,13 +1993,15 @@
     // four outputs report capabilities().seek). The bar paints optimistically
     // during the drag; the seek POSTs on release, and onStatus holds the SSE
     // repaint briefly so the bar doesn't snap back before the backend catches
-    // up (DLNA reports position at 1 Hz).
+    // up (DLNA reports position at 1 Hz). A seek the node does not take goes
+    // back to where the bar stood.
     _wireScrub() {
       const track = this.progressTrack;
       if (!track) return;
       this._scrubbing = false;
       this._trackLength = 0;
       this._seekHoldUntil = 0;
+      this._seekBack = null;      // what puts back a drag the node has not taken yet
 
       const fracAt = (e) => {
         const r = track.getBoundingClientRect();
@@ -2016,6 +2018,13 @@
       track.addEventListener('pointerdown', (e) => {
         if (!this._trackLength) return;   // nothing playing / unknown length
         this._scrubbing = true;
+        const at = this.progressFill.style.width, time = this.timeCurrent.textContent;
+        this._seekBack = () => {
+          this._seekBack = null;
+          this._seekHoldUntil = 0;
+          this._paintProgress(parseFloat(at) || 0);
+          this.timeCurrent.textContent = time;
+        };
         track.classList.add('scrubbing');
         try { track.setPointerCapture(e.pointerId); } catch (_) {}
         preview(fracAt(e));
@@ -2033,13 +2042,29 @@
         preview(frac);
         const pos = Math.round(frac * this._trackLength);
         this._seekHoldUntil = Date.now() + 1500;
-        window.playerSeek(pos);
+        const back = this._seekBack;
+        window.playerSeek(pos).then(({ ok }) => {
+          if (this._seekBack !== back) return;     // put back already, or dragged anew
+          if (ok) this._seekBack = null;
+          else back();
+        });
+        if (this._away) back();
       };
       track.addEventListener('pointerup', finish);
       track.addEventListener('pointercancel', () => {
+        if (!this._scrubbing) return;
         this._scrubbing = false;
         track.classList.remove('scrubbing');
+        this._seekBack();
       });
+    },
+
+    // While the node is not heard the strip over the sheet says so, and the
+    // player stands as the node last said it: no 0:00, no Play, and no second
+    // a seek of now would draw.
+    nodeAway(away) {
+      this._away = away;
+      if (away && !this._scrubbing && this._seekBack) this._seekBack();
     },
 
     onStatus(data) {
@@ -26674,7 +26699,9 @@
       _lastNpPreviewTrackId = d.preview_track_id != null ? d.preview_track_id : null;
       _lastNpTrackId = d.track_id != null ? d.track_id : null;
       mp.update(d);
-      sheet.onStatus(d);
+      const away = d.state === 'disconnected';
+      sheet.nodeAway(away);
+      if (!away) sheet.onStatus(d);
       updatePlayingHighlight();
       updateHqpDspReadout(d);
       updateHqpLimited(d);

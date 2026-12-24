@@ -175,10 +175,11 @@ Rules:
 - **Document scroll stays.** The frame is fixed chrome plus variables,
   not a grid with an inner scroller.
 - **Tablet layers, bottom up:** mini-player 49, rail 50, More card 52,
-  section window 55, the status strip 56 (since 2026-12-23, B-576: beneath
-  the window's scrim it could not be read; the More card and the window
-  start under it), then the task overlays a section opens — add-gear
-  sheets 60, the three cards 100/110, the HQPlayer filter and modulator
+  section window and Now Playing 55 (never open together), the status strip
+  56 (since 2026-12-23, B-576, over Now Playing since 2026-12-24, B-592:
+  beneath a scrim it could not be read; the More card, the window and Now
+  Playing start under it), then the task overlays a section opens — add-gear
+  sheets 60, the assistant 100, the queue 110, the HQPlayer filter and modulator
   picker 200, a name's detail card over it 210 (since 2026-10-17), the
   comparison by ear over both 220 (since 2026-11-17), `<dialog>` in the
   top layer. Anything opened from inside a window
@@ -759,6 +760,10 @@ the form of the "audio output unavailable" one, raised wherever the
 person is in the UI. `tests/test_output_events_js.py::
 test_now_playing_renders_no_notice` fails when Now Playing's meta row
 gains an element or its status handler reads a key a notice rides on.
+While the node is not heard the player stands as the node last said it —
+its second, its button, no 0:00 and no Play — and the strip over the sheet
+says why (since 2026-12-24, B-592: `sheet.nodeAway`; a tap asks for what the
+button shows, and a seek the node does not take goes back).
 If a design page or a prompt asks for a message on Now Playing, say so
 and stop for the design session.
 
@@ -805,8 +810,8 @@ and stop for the design session.
 - **`notices.strip(key, html | null)`** — a long-lived condition
   (the link is down). Fixed to the top of the viewport so it stays in
   view at any scroll position (a phone waking mid-page must still see
-  it); `#app`, the toast lane, programmatic scrolls and, on the tablet,
-  the More card and a section's window start beneath it
+  it); `#app`, the toast lane, programmatic scrolls, Now Playing and a
+  section's window and, on the tablet, the More card start beneath it
   through `--strip-h`, the one measurement (a `ResizeObserver` in
   `init`), so it covers nothing. Gone the moment the party that raised
   it clears its key. The link's strip names an update under way while

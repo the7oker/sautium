@@ -546,9 +546,14 @@ const scenarios = {
   },
   // A page that renders nothing: its Pause needs the node, and is said when the node is away
   async another_page() {
+    push({ ...TRACK, state: 'playing' }); await sleep(20);
     crash(); await sleep(400);
     out.disconnected = shown()[0];
-    const t = now();
+    let t = now();
+    g.togglePlayPause(); await sleep(20);
+    out.button = ['play', 'pause'].filter(word => since(t, '/api/player/' + word).length);
+    toasts.splice(0);
+    t = now();
     g.playerCmd('pause'); g.playerSeek(5); await sleep(20);
     out.asked = since(t, '/api/player/pause').length;
     out.toasts = toasts.map(x => x[0]).sort();
@@ -826,4 +831,5 @@ def test_only_a_persons_pick_claims_the_output():
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():
     out = _run("another_page")
     assert out["disconnected"] == "disconnected"
+    assert out["button"] == ["pause"]               # what the button of an open Now Playing still shows
     assert out["asked"] == 1 and out["toasts"] == ["pause", "seek"]
