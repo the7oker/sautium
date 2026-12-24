@@ -80,6 +80,7 @@ logger = logging.getLogger(__name__)
 _dht_service: DHTService | None = None
 _dht_reannounce_task: asyncio.Task | None = None
 _dht_online_task: asyncio.Task | None = None
+_dht_began_at: str | None = None        # the address the DHT found as it started (_address_at_watch)
 _p2p_server_task: asyncio.Task | None = None
 _peer_server = None
 _mailbox_stop: threading.Event | None = None
@@ -379,6 +380,8 @@ async def _apply_reachability(status: str, _detail: str, port: Optional[int]) ->
         return
     from routers.peer_chat import close_relay_clients
     _dht_service.set_verdict(status, port)
+    if status == "reachable":
+        _dht_service.network_answers()
     if not _relays():
         close_relay_clients()
     await _hold_offer()
@@ -532,8 +535,9 @@ def _seen_elsewhere() -> None:
 async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
     """The address this host's default route leaves from moved
     (desktop/p2p/lan_address.AddressWatch): what was set up at the old one
-    is set up at the new. The LAN beacon goes out from it now; the router's
-    mapping follows in its keeper — running, or to run (_map_peer_port) —
+    is set up at the new. The LAN beacon goes out from it now, and the DHT
+    fills its table there if it has none (DHTService.network_answers); the
+    router's mapping follows in its keeper — running, or to run (_map_peer_port) —
     which then re-announces and asks the verdict (_peer_port_followed);
     with no keeper (no miniupnpc, or the peer surface not listening yet),
     both are asked here. No default route is nowhere to set anything up:
@@ -544,6 +548,8 @@ async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
         return
     if _lan_discovery is not None:
         _lan_discovery.beacon_now()
+    if _dht_service is not None:
+        _dht_service.network_answers()
     if _upnp is not None and _upnp.address_moved():
         return
     from p2p_chat import chat_client
@@ -552,6 +558,42 @@ async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
         client.recheck_reachability()
     if _dht_service is not None:
         _dht_service.reannounce_now()
+
+
+async def _address_at_watch(address: Optional[str]) -> None:
+    """The address the watch starts from: the DHT began before it hears
+    (`_dht_began_at`), and an address that came between the two is no move
+    to it."""
+    if address not in (None, _dht_began_at) and _dht_service is not None:
+        _dht_service.network_answers()
+
+
+def _internet_answers() -> None:
+    """An event that says the internet answers (the launcher's
+    P2PManager._internet_answers): the DHT filled from nodes that answered, a
+    stream of the master's connected (its clients' to it: p2p_chat; its own to
+    its mailbox). The curated albums still waited for are tried, and an empty
+    routing table is filled."""
+    import seed_import
+    seed_import.internet_answers()
+    if _dht_service is not None:
+        _dht_service.network_answers()
+
+
+def _dht_joined() -> None:
+    """The DHT's table filled after the start had gone on without
+    (DHTService.set_joined_listener, once; its keys it tells itself): the
+    start's other steps get their due — the internet answers, the sync walk
+    has its first source, and the verdict is asked, whose probe at the start
+    found nobody (P2PManager._dht_joined, the launcher's)."""
+    _internet_answers()
+    if _sync_walk is not None:
+        _sync_walk.first_source.set()
+        _sync_walk.request("dht")
+    from p2p_chat import chat_client
+    client = chat_client()
+    if client is not None:
+        client.recheck_reachability()
 
 
 def _tls_dir() -> _Path:
@@ -1276,7 +1318,7 @@ async def lifespan(app: FastAPI):
             from routers.support import mail_guard_read
             _mailbox = mailbox_client.MasterMailbox(
                 MASTER_PUBKEY_HEX, load_signing_key(settings).sign, mailbox_import,
-                on_guard=mail_guard_read, peer_port=_peer_port())
+                on_guard=mail_guard_read, peer_port=_peer_port(), on_connected=_internet_answers)
             _mailbox_task = asyncio.create_task(_mailbox.run(lambda: not _mailbox_stop.is_set()))
             logger.info("master mailbox: wake socket task started")
             # The support desk (routers/support, routers/peer_diag): parked
@@ -1396,10 +1438,11 @@ async def lifespan(app: FastAPI):
                 _lan_discovery = None
 
     # Start DHT service for P2P peer discovery
-    global _dht_service, _dht_online_task
+    global _dht_service, _dht_online_task, _dht_began_at
     if settings.p2p_enabled and HAS_LIBTORRENT and settings.p2p_sync_port:
         try:
             from desktop.p2p.dht_state import DhtStateStore
+            from desktop.p2p.lan_address import default_source
             from routers.sync import serving_enabled
             _dht_service = DHTService(
                 sharing_enabled=serving_enabled,
@@ -1407,6 +1450,7 @@ async def lifespan(app: FastAPI):
                 http_port=announce_port,
                 state_store=DhtStateStore(settings.database_url),
             )
+            _dht_began_at = default_source()
             await _dht_service.start()
             if _sync_walk is not None:
                 _sync_walk.dht = _dht_service
@@ -1431,6 +1475,7 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.warning(f"relay announce callbacks failed: {e}")
             _dht_service.set_seen_elsewhere_listener(_seen_elsewhere)
+            _dht_service.set_joined_listener(_dht_joined)
 
             async def _dht_online() -> None:
                 """Everything that needs a bootstrapped routing table — the
@@ -1442,8 +1487,7 @@ async def lifespan(app: FastAPI):
                 try:
                     await _dht_service.wait_ready()
                     if _dht_service.bootstrapped:
-                        import seed_import
-                        seed_import.internet_answers()
+                        _internet_answers()
 
                     # The discovery key — how peers find this node at all.
                     await _dht_service.announce_node()
@@ -1492,7 +1536,8 @@ async def lifespan(app: FastAPI):
                     _dht_reannounce_task = asyncio.create_task(
                         _dht_service.periodic_reannounce()
                     )
-                    if _sync_walk is not None:
+                    # With no network the DHT is no source yet: _dht_joined says it
+                    if _sync_walk is not None and _dht_service.bootstrapped:
                         _sync_walk.first_source.set()
                 except Exception as e:
                     logger.error(f"DHT online sequence failed: {e}")
@@ -1524,7 +1569,7 @@ async def lifespan(app: FastAPI):
             # bridge-networked container hears only its own namespace, whose
             # address does not move (lan_address)
             from desktop.p2p.lan_address import AddressWatch
-            _host_tasks.append(_host_task(AddressWatch(_lan_moved).run()))
+            _host_tasks.append(_host_task(AddressWatch(_lan_moved, on_open=_address_at_watch).run()))
         _volunteer = _build_volunteer()
         _host_tasks.append(_host_task(_volunteer.run()))
         from routers.settings import relay_hooks

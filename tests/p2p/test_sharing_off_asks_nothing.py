@@ -333,7 +333,8 @@ def test_the_rare_artist_tail_is_held_while_sharing_is_off(monkeypatch):
     sharing = [False]
     svc = module.DHTService(sharing_enabled=lambda: sharing[0])
     announced = []
-    svc._session = SimpleNamespace(dht_announce=lambda ih, port, flags: announced.append(ih))
+    svc._session = SimpleNamespace(dht_announce=lambda ih, port, flags: announced.append(ih),
+                                   status=lambda: SimpleNamespace(dht_nodes=80))
     svc._running = True
     svc._tail_enabled = True
     svc._announced = {"11111111-1111-4111-8111-111111111111"}

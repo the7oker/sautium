@@ -589,9 +589,10 @@ def test_the_launcher_follows_a_move(keeper):
     manager, calls = _launcher(keeper)
     asyncio.run(manager._lan_moved(WIRED, WIFI))
     if keeper:      # the keeper follows, then re-announces and asks the verdict (_mapping_followed)
-        assert calls.said == ["beacon_now", "address_moved"]
+        assert calls.said == ["beacon_now", "network_answers", "address_moved"]
     else:
-        assert calls.said == ["beacon_now", "address_moved", "recheck_reachability", "reannounce_now"]
+        assert calls.said == ["beacon_now", "network_answers", "address_moved",
+                              "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     asyncio.run(manager._lan_moved(WIFI, None))
     assert calls.said == ["route_lost"]                 # no route: nothing to set up, the next route told
@@ -637,9 +638,10 @@ def test_a_host_networked_node_follows_a_move(monkeypatch, keeper):
     monkeypatch.setattr(p2p_chat, "chat_client", lambda: calls)
     asyncio.run(main._lan_moved(WIRED, WIFI))
     if keeper:
-        assert calls.said == ["beacon_now", "address_moved"]
+        assert calls.said == ["beacon_now", "network_answers", "address_moved"]
     else:
-        assert calls.said == ["beacon_now", "address_moved", "recheck_reachability", "reannounce_now"]
+        assert calls.said == ["beacon_now", "network_answers", "address_moved",
+                              "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     asyncio.run(main._lan_moved(WIFI, None))
     assert calls.said == ["route_lost"]
@@ -650,7 +652,7 @@ def test_a_host_networked_node_follows_a_move(monkeypatch, keeper):
     main._seen_elsewhere()
     assert calls.said == ["recheck_reachability"]
     source = inspect.getsource(main)
-    assert "AddressWatch(_lan_moved).run()" in source and \
+    assert "AddressWatch(_lan_moved, on_open=_address_at_watch).run()" in source and \
         "keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)" in source and \
         "set_seen_elsewhere_listener(_seen_elsewhere)" in source
 
@@ -695,7 +697,9 @@ def _dht(monkeypatch):
     monkeypatch.setattr(dht_service, "lt", SimpleNamespace(sha1_hash=bytes), raising=False)
     sent = []
     dht = dht_service.DHTService(sharing_enabled=lambda: True, http_port=8801)
-    dht._session = SimpleNamespace(dht_announce=lambda key, port, flags: sent.append(port))
+    dht._session = SimpleNamespace(dht_announce=lambda key, port, flags: sent.append(port),
+                                   status=lambda: SimpleNamespace(dht_nodes=80))
+    dht.bootstrapped = True
     dht._running = True
     return dht, sent
 

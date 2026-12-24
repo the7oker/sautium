@@ -156,11 +156,13 @@ def test_wake_socket_drains_on_connect_and_on_mail():
                     seen.append(m["message_uuid"])
                     got.set()
 
-                box = mc.MasterMailbox(MASTER_PUB, MASTER.sign, on_message, worker_url=url)
+                heard = []                                                  # the internet answers (main)
+                box = mc.MasterMailbox(MASTER_PUB, MASTER.sign, on_message, worker_url=url,
+                                       on_connected=lambda: heard.append(list(seen)))
                 running = True
                 task = asyncio.create_task(box.run(lambda: running))
                 await asyncio.wait_for(fake.acked.wait(), 5)                # drained + acked on connect
-                assert seen == ["u-1"] and box.connected and fake.rows == []
+                assert seen == ["u-1"] and box.connected and fake.rows == [] and heard == [[]]
                 got.clear(); fake.acked.clear()
                 assert (await _deposit(s, url, "u-2", "live")).kept
                 await asyncio.wait_for(fake.acked.wait(), 5)                # "mail" → drain → ack

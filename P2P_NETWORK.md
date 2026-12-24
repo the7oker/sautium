@@ -75,7 +75,8 @@ on Windows/Linux/Mac.
 
 Free public resources (no server to rent):
 - **DHT bootstrap**: `router.bittorrent.com:6881`,
-  `dht.transmissionbt.com:6881`, `router.utorrent.com:6881`
+  `dht.transmissionbt.com:6881`, `router.utorrent.com:6881`, and libtorrent's
+  own `dht.libtorrent.org:25401` (since 2026-12-25)
 - **Relays**: any reachable node (peer-relays, 2026-08-06), the master as
   relay #0
 
@@ -212,9 +213,40 @@ whose channel-proved key is refused here (a ban row, or a proof that failed
 here) is probed like any other — only the channel names the key, and its
 `/health` counts towards the network's size — but nothing is pulled from it
 or carried to it (since 2026-11-09, TRUST-2). The DHT routing table itself is persisted
-(`p2p_dht_state`, saved at every key re-announce and on stop), so a restart
-rejoins from live neighbours in seconds, and the bootstrap never blocks the
-rest of P2P: announces and lookups await readiness, chat and friends do not.
+(`p2p_dht_state`, saved at every key re-announce and on stop, and never with
+fewer than 20 nodes in it, since 2026-12-25), so a restart rejoins from live
+neighbours in seconds, and the bootstrap never blocks the rest of P2P:
+announces and lookups await readiness, chat and friends do not.
+
+**The network that comes back (since 2026-12-25, DHT-RETURN-1, B-627).**
+libtorrent asks its way into the DHT once: the routers' names as the session
+starts (a name that failed is not asked again for 150 s, and nothing asks it
+then), the saved table's nodes as the DHT begins, and neither for the DHT node
+of an address it opens later. So a node started with no network, and a running
+one whose address went and came back, stood with an empty table for good
+(measured on a closed network of 120 sessions, watched for 20 minutes), told
+its keys to nobody and, every 15 minutes, saved the empty table over the good
+one. What says the network is there fills the table now
+(`DHTService.network_answers`): the machine's address held anew
+(`lan_address.AddressWatch`), the master's stream connected (on the master,
+its mailbox's wake socket), a verdict that says reachable. The service looks
+the routers' names up itself, one after another on a thread of its own, and
+begins the DHT again inside the same session, with their addresses and up to
+64 nodes of the last usable table, which wait for no name longer than a
+second. Then:
+- the keys announced over the empty table are announced again, on the lane's
+  pace; the rare-artist tail is held while the table is empty;
+- where the start's half minute had passed without a table, the start's other
+  steps follow, once: the sync walk's first source and a walk, the
+  reachability question, and the word that the internet answers (the
+  certificate, the curated albums).
+
+A table of 20 nodes or more takes nothing from any of these words, and one
+that is filling is left to it, so a node that was never offline does nothing
+twice. No timer was added for it. The last resort of a node that no word
+reaches (a container on a bridge of its own with no account, the master away)
+is the keys' cycle it has always run: every 15 minutes, after the keys, a
+table without its 20 nodes is taken for a word too.
 
 **No peer exchange (checked 2026-12-13, PEX-CHECK-1).** A node learns another
 node's address only where that node published it itself, or first-hand: the
@@ -741,7 +773,8 @@ the address its default route leaves from move as an event of the system's
 
 The node reads the routing table only once every message queued has been
 read: a burst is one reading, and news that comes later asks again. Then:
-- the beacon goes out at once;
+- the beacon goes out at once, and an empty DHT table is filled (since
+  2026-12-25, "The network that comes back" above);
 - the router is found again. A mapping of the node's own to the address it
   left is removed where the router lets the new address remove it, on that
   router and within a lease of the move (after that, a mapping to that

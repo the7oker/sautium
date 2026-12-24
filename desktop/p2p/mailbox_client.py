@@ -106,7 +106,8 @@ class MasterMailbox:
                  on_message: Callable[[dict], object], *,
                  on_guard: Optional[Callable[[Optional[dict]], object]] = None,
                  peer_port: Optional[int] = None,
-                 worker_url: str = WORKER_URL, clock: Callable[[], float] = time.time):
+                 worker_url: str = WORKER_URL, clock: Callable[[], float] = time.time,
+                 on_connected: Optional[Callable[[], None]] = None):
         """`on_message(m)` runs in a worker thread (it hits the DB) for every
         drained message: {message_uuid, from_public_key, encrypted,
         timestamp, received_at, id}. Raising skips the ack — the batch is
@@ -115,7 +116,9 @@ class MasterMailbox:
         while it is shut, None while it is open. `peer_port` (the master's public
         peer port) makes every wake connect double as the master ADDRESS
         HINT the Worker serves at /master-hint — the port rides inside the
-        signature (see the Worker's replay guard)."""
+        signature (see the Worker's replay guard). `on_connected()`: the wake
+        socket connected, on the loop: the internet answers, and on the
+        master, which holds no stream to anyone, no other event says so."""
         self.pubkey = pubkey_hex.lower()
         self._sign = sign
         self._on_message = on_message
@@ -123,6 +126,7 @@ class MasterMailbox:
         self._peer_port = peer_port
         self._worker_url = worker_url
         self._clock = clock
+        self._on_connected = on_connected
         self._drain_lock = asyncio.Lock()
         self.drained_total = 0
         self.connected = False
@@ -213,6 +217,8 @@ class MasterMailbox:
                         self.connected = True
                         backoff = RECONNECT_MIN_S
                         logger.info("mailbox wake socket connected")
+                        if self._on_connected is not None:
+                            self._on_connected()
                         await self.drain(session)
                         await self.read_guard(session)
                         async for msg in ws:

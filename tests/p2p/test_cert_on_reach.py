@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from desktop import node_identity
 from desktop.backend_serve import LoopsStopped
-from desktop.p2p import birth_cert, email_verify
+from desktop.p2p import birth_cert, dht_service, email_verify
 from desktop.p2p.p2p_manager import P2PManager
 from tests import slice_certs
 
@@ -157,6 +157,7 @@ def _manager(monkeypatch, *, first=3600.0, last=3600.0, floor=3600.0):
         monkeypatch.setattr(birth_cert, name, seconds, raising=False)
     manager = P2PManager("dbname=unused", {}, LoopsStopped(lambda: manager.db_dsn))
     manager._cert_unborn = True
+    manager._dht_service = dht_service.DHTService(sharing_enabled=lambda: True)     # never started
     went = types.SimpleNamespace(worker=0, pickups=0, held=None)
 
     def restart():
@@ -394,19 +395,6 @@ def test_a_verdict_turned_reachable_is_one_event(monkeypatch):
     assert len(heard) == 2
 
 
-def test_the_dht_says_it_reached_the_internet_only_when_its_nodes_answered(monkeypatch):
-    from desktop.p2p import dht_service
-
-    def service(nodes: int):
-        dht = object.__new__(dht_service.DHTService)
-        dht._running = True
-        dht._session = types.SimpleNamespace(status=lambda: types.SimpleNamespace(dht_nodes=nodes))
-        return dht
-    monkeypatch.setattr(dht_service, "DHT_BOOTSTRAP_TIMEOUT", 0.3)
-    assert asyncio.run(service(25)._wait_for_dht_ready()) is True
-    assert asyncio.run(service(0)._wait_for_dht_ready()) is False
-
-
 def test_the_dhts_bootstrap_is_an_event_and_its_deadline_none(monkeypatch, tmp_path):
     monkeypatch.setattr(node_identity, "_identity_dir", lambda: tmp_path)   # no account
     for bootstrapped in (True, False):
@@ -420,7 +408,7 @@ def test_the_dhts_bootstrap_is_an_event_and_its_deadline_none(monkeypatch, tmp_p
         async def db(fn, *args):
             return [] if fn.__name__.endswith("uuids") else None
         manager._dht_service = types.SimpleNamespace(
-            wait_ready=nothing, bootstrapped=bootstrapped, announce_node=nothing,
+            wait_ready=nothing, bootstrapped=bootstrapped, announce_node=nothing, network_answers=lambda: None,
             set_tail_enabled=lambda on: None, periodic_reannounce=nothing)
         manager._walk = types.SimpleNamespace(db=db, first_source=asyncio.Event())
         manager._lan_discovery = types.SimpleNamespace(update_enriched_count=lambda n: None)

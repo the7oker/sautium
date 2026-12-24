@@ -16,7 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from desktop.p2p import chat_client, contact_log, p2p_manager, sync_server
+from desktop.p2p import chat_client, contact_log, dht_service, p2p_manager, sync_server
 from desktop.p2p.sync_server import SyncServer
 
 
@@ -357,7 +357,8 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     async def hold_offer(offer):
         said.append(("held", sorted(offer)))
     manager._dht_service = SimpleNamespace(
-        set_verdict=lambda status, port: said.append(("announces", status)), hold_offer=hold_offer)
+        set_verdict=lambda status, port: said.append(("announces", status)), hold_offer=hold_offer,
+        network_answers=lambda: None)
     manager._lan_discovery = SimpleNamespace(set_beaconing=lambda on: said.append(("beacon", on)))
     manager._upnp = UPnPService(ports=[mapped], gate=manager._holds_peer_port)
     client = chat_client.ChatClient(None, identity=lambda: None, announce_port=lambda: mapped,
@@ -448,6 +449,11 @@ def test_the_launcher_lists_itself_as_before_and_at_its_verdict(monkeypatch):
     manager._http_port, manager._no_listener = 19000, False
     manager._upnp = SimpleNamespace(get_external_port=lambda port: 24680 if port == 19000 else None)
     serving = [True]
+    manager._dht_service = dht_service.DHTService(sharing_enabled=lambda: True)     # never started
+
+    async def no_role():                                 # the relay role: test_p2p_offer
+        return None
+    manager._apply_relay_role = no_role
     manager._sync_server = SimpleNamespace(mb_dump_version=lambda: None,
                                            lb_dump_version=lambda: "2026-12-01",
                                            _serving_enabled=lambda: serving[0])
@@ -682,7 +688,6 @@ def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
     and it holds what the node offers, the events' safety net (a read the
     database did not answer at the switch's move is held here; P2P-OFFER-1's
     review F3)."""
-    from desktop.p2p import dht_service
     closed, looked, held = [], [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running = True

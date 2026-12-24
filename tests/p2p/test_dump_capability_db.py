@@ -65,6 +65,9 @@ class _Session:
     def __init__(self):
         self.announced = []
 
+    def status(self):
+        return SimpleNamespace(dht_nodes=80)
+
     def dht_announce(self, sha1, port, flags):
         self.announced.append(str(sha1))
 

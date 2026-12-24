@@ -465,6 +465,8 @@ async def start_client():
             import seed_import
             diag.master_reachable(addr)
             seed_import.internet_answers()
+            if client.dht is not None:
+                client.dht.network_answers()        # an empty routing table is filled
 
         client = ChatClient(ChatService(settings.database_url, seed, identity["public_key_hex"],
                                         previous),
