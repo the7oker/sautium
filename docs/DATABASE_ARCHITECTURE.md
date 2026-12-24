@@ -415,7 +415,7 @@ its arrival wakes. A refuted pair is remembered until MusicBrainz says other
 names of that artist (since 2026-12-24, CANON-MEND-2, M8; before, until a dump
 load, so a node without one refused the right artist for good): the answer
 that brings them (an alias added, a rename, a merge, an MBID it did not know)
-opens the pair and makes its artist due, and his next
+opens the pair and makes its artist due (a heard credit too), and his next
 pass weighs it by that answer (`mb_answers._forget_refuted`). A heard credit
 with no files is bound here on MusicBrainz's credits of up to three of its recordings, all asked at
 once, and only where they name one artist (M7, the same date; before, the

@@ -188,10 +188,14 @@ def test_a_refuted_pair_is_weighed_again_once_musicbrainz_says_other_names(node,
         except musicbrainz.NotFound:
             data = None
         mb_answers.store("artist", band, data)
+    def heard():
+        cur.execute("SELECT credit_head_asked FROM artists WHERE name = 'Beach Boys'")
+        return cur.fetchone()[0]
     with node.cursor() as cur:
         assert refuted() == [band] and not due()
+        cur.execute("UPDATE artists SET credit_head_asked = 'x'")       # as a heard credit's, decided
         answered_again()
-        assert refuted() == [band] and not due()
+        assert refuted() == [band] and not due() and heard() == "x"
         asked = band
         if change == "a merge":
             mb.merge("artist", band, mb.artist(mbid(), "Beach Boys"))
@@ -207,7 +211,7 @@ def test_a_refuted_pair_is_weighed_again_once_musicbrainz_says_other_names(node,
             mb.artist(band, "Sand Lads", aliases=["Beach Boys"])
         band = asked
         answered_again()
-        assert refuted() == [] and due()
+        assert refuted() == [] and due() and heard() is None
     # weighed by the answer now kept: bound where it names him, refused anew where not
     _settle(canonicalize_pending)
     with node.cursor() as cur:

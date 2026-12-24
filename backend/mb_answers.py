@@ -509,11 +509,13 @@ def _refuted_on(cur, mbid: str, target: str) -> Dict[str, list]:
 def _forget_refuted(cur, mbids: List[str]) -> None:
     """Pairs refuted on names MusicBrainz has since changed (an alias added, an
     artist renamed, merged or made known) are open again, and their artists'
-    canon due: the next pass weighs each by the answer now kept, which refutes
-    it anew where it still does."""
+    canon due, a heard credit's by what it was decided on (credit_head_asked):
+    the next pass weighs each by the answer now kept, which refutes it anew
+    where it still does."""
     cur.execute("""WITH gone AS (DELETE FROM mb_refuted_bindings WHERE mbid = ANY(%s::uuid[])
                                  RETURNING artist_id)
-                   UPDATE artists SET last_mb_sync = NULL WHERE id IN (SELECT artist_id FROM gone)""", (mbids,))
+                   UPDATE artists SET last_mb_sync = NULL, credit_head_asked = NULL
+                    WHERE id IN (SELECT artist_id FROM gone)""", (mbids,))
 
 
 def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
