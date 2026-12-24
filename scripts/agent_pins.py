@@ -119,6 +119,8 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "--setting-sources": r"--setting-sources|setting sources|\bsettingSources\b",
         "--settings": r"--settings\b|settings\.json|managed settings",
         "disableAllHooks": r"\bdisableAllHooks\b|\bhooks?\b",
+        "syncClaudeAiSkills": r"\bsyncClaudeAiSkills\b|claude\.ai skills?|\bsync(?:s|ed|ing)? .{0,40}\bskills?\b",
+        "syncClaudeAiPlugins": r"\bsyncClaudeAiPlugins\b|claude\.ai plugins?|\bsync(?:s|ed|ing)? .{0,40}\bplugins?\b",
         "--system-prompt-file": r"--system-prompt-file|--system-prompt\b|system prompt",
         "--system-prompt-snapshot": r"--system-prompt-snapshot|prompt snapshot",
         "--output-format": r"--output-format|stream-json|output format|\bjson output",
@@ -138,6 +140,8 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "DISABLE_AUTOUPDATER": r"\bDISABLE_AUTOUPDATER\b|auto-?updat",
         "DISABLE_UPDATES": r"\bDISABLE_UPDATES\b|claude update\b",
         "CLAUDE_CODE_STARTUP_FAILURE_RESULTS": r"\bCLAUDE_CODE_STARTUP_FAILURE_RESULTS\b|startup failure",
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": (r"\bCLAUDE_CODE_DISABLE_ACCOUNT_DIALOG\b|--allow-account-switch"
+                                               r"|another account"),
         "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": r"\bCLAUDE_CODE_MCP_STARTUP_WAIT_MS\b|\bMCP_TIMEOUT\b",
         "HOME": r"\$HOME\b|home directory",
         "MCP client": r"\bMCP\b",
@@ -170,6 +174,9 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "hooks": r"\bhooks?\b",
         "mcp_connection_sharing": (r"\bmcp_connection_sharing\b|connection sharing|shares MCP connections"
                                    r"|server/discover|2026-07-28"),
+        "shell_snapshot": r"\bshell_snapshots?\b|shell snapshots?",
+        "the turn's end": (r"turn's end|\bprocess groups?\b|child processes|\bshut(?:s|ting)? ?down\b"
+                           r"|\bterminat(?:e|es|ed|ing|ion)\b"),
         "sandbox_mode": r"\bsandbox_mode\b|\bsandbox\b|read-only",
         "approval_policy": r"\bapproval_policy\b|\bapprovals?\b",
         "permission profiles": r"permission profiles?|permissions? profile|SandboxPolicy|sandbox polic",

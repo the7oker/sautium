@@ -62,6 +62,15 @@ Differences from the Claude runner, all forced by the CLI surface
   once. No key reaches the CLI's environment (desktop/agent_login.agent_env):
   billing must not silently migrate from the ChatGPT subscription to the
   pay-as-you-go API account.
+- The turn ends at its last word, not at codex's exit: at `turn.completed`
+  or `turn.failed` the runner ends the process tree (TurnEnd.finish), the
+  way a sign-out does. Since 0.178 codex waits up to 2 s at its exit, on
+  Unix, for the process group of each MCP server (openai/codex#66779), one
+  it has not reaped yet among them, so every turn ended that long after its
+  answer (measured on Linux 5.15: 2.04 s, on 0.174 0.03 s). By that word the
+  thread is saved, its next resume holds the whole turn, and codex writes
+  neither auth.json nor the thread's file after it (measured on 0.174 and
+  0.178, AGENT-BUMP-2).
 - In Docker the home is the node's own folder (B-94), and codex 0.166
   sends the model, on every turn and under every flag above, the home's
   AGENTS.override.md (else its AGENTS.md) and the skills under its skills/
@@ -84,10 +93,12 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import Callable, Iterator, List, Optional
 
 if sys.platform not in ("win32", "darwin"):
     import pwd
+
+import psycopg2
 
 import claude_code_runner
 import codex_cli
@@ -131,17 +142,20 @@ INSTRUCTIONS_FILE = "instructions.md"
 # read, sent on to the model; hooks — commands a hooks file in CODEX_HOME
 # runs, trusted by a record kept there too: that folder is the node's to write
 # (B-94), so nothing in it may run in a later release (on by default from 0.149
-# to 0.173; `--disable hooks` taken by each, measured). One more is off for
-# time, not noise: mcp_connection_sharing (on by default since 0.173) first
-# offers each stdio server MCP's 2026-07-28 `server/discover`, a request ours
-# (the mcp SDK 1.x) do not know, then `initialize`, and ends the server through
-# a grace that the unreaped server always outlasts: every turn's end came 2 s
-# after its answer (measured, 0.02 s with it off). Sharing is for 2026-07-28
-# servers alone. Names come from `codex features list`; an
+# to 0.173; `--disable hooks` taken by each, measured). Two more are off for
+# other reasons than noise. mcp_connection_sharing (on by default since 0.173)
+# first offers each stdio server MCP's 2026-07-28 `server/discover`, a request
+# ours (the mcp SDK 1.x) do not know, then `initialize`, and ended the server
+# through a grace that the unreaped server always outlasts: every turn's end
+# came 2 s after its answer (measured on 0.173, 0.02 s with it off). Sharing is
+# for 2026-07-28 servers alone. shell_snapshot (on by default, with shell_tool
+# off too) writes the spawn's whole environment, the assistant login's
+# password in it, to a file of the home that a killed codex leaves
+# (_clear_shell_snapshots). Names come from `codex features list`; an
 # unknown name is a hard CLI error, so check that list before adding one.
 _DISABLED_FEATURES = ("plugins", "apps", "multi_agent", "tool_suggest",
                       "goals", "image_generation", "view_image", "hooks",
-                      "mcp_connection_sharing")
+                      "mcp_connection_sharing", "shell_snapshot")
 
 # A Docker spawn's own: no skill listed to the model (those of the home, of
 # the node user's ~/.agents/skills, of the working directory and the folders
@@ -156,6 +170,12 @@ _HOME_INSTRUCTIONS = ("AGENTS.md", "AGENTS.override.md", "skills")
 # The skills codex wrote into its home before _DOCKER_FLAGS: skills/.system,
 # holding this marker
 _BUNDLED_SKILLS_MARKER = ".codex-system-skills.marker"
+
+# Where codex keeps its shell snapshots, and their names (0.174 and 0.178):
+# <thread id>.<nanoseconds>.sh, .ps1 for PowerShell, <thread id>.tmp-<nanoseconds>
+# while it is written
+_SNAPSHOTS = "shell_snapshots"
+_SNAPSHOT_FILE = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(?:\d+\.(?:sh|ps1)|tmp-\d+)")
 
 CODEX_LOGIN_MSG = (
     "Codex is signed out — its sign-in expired or is missing. Sign in "
@@ -277,6 +297,92 @@ def _clear_home_instructions() -> None:
     if found:
         logger.error(f"Codex's home {home} held what a node controlled once leaves for every later "
                      f"turn, removed before the spawn: {', '.join(found)}")
+
+
+_snapshots_lock = threading.Lock()
+
+
+def _clear_shell_snapshots() -> None:
+    """The shell snapshots that turns killed before this release left in
+    codex's home, removed before a spawn: each holds the spawn's environment,
+    the assistant login's password in it, and codex sweeps old ones only
+    where it writes new ones, which _DISABLED_FEATURES ended (measured on
+    0.174 and 0.178). In Docker the home is the node's own, and the whole
+    folder goes, no link followed. On the launcher it is its person's: only
+    the files named by a thread that a chat of this node keeps go. A removal
+    that fails is said and tried again at the next spawn; it holds up no
+    turn and no other file's removal."""
+    home = _codex_home()
+    try:
+        with _snapshots_lock:
+            gone = _remove_every_snapshot(home) if claude_code_runner.IN_DOCKER else _remove_own_snapshots(home)
+    except (OSError, psycopg2.Error) as e:
+        logger.error(f"Shell snapshots of earlier Codex turns stay in {home}: {e}")
+        return
+    if gone:
+        logger.info(f"Shell snapshots of earlier Codex turns removed from {home}")
+
+
+def _remove_each(names: List[str], remove: Callable[[str], None]) -> None:
+    """Each one tried; the first failure is raised once all were."""
+    failed = None
+    for name in names:
+        try:
+            remove(name)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            failed = failed or e
+    if failed is not None:
+        raise failed
+
+
+def _remove_every_snapshot(home: Path) -> bool:
+    try:
+        home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        if not stat.S_ISDIR(os.lstat(_SNAPSHOTS, dir_fd=home_fd).st_mode):
+            os.unlink(_SNAPSHOTS, dir_fd=home_fd)
+            return True
+        fd = os.open(_SNAPSHOTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home_fd)
+        try:
+            def remove(name: str) -> None:
+                if stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
+                    shutil.rmtree(name, dir_fd=fd)
+                else:
+                    os.unlink(name, dir_fd=fd)
+            _remove_each(os.listdir(fd), remove)
+        finally:
+            os.close(fd)
+        os.rmdir(_SNAPSHOTS, dir_fd=home_fd)
+    except FileNotFoundError:
+        return False
+    finally:
+        os.close(home_fd)
+    return True
+
+
+def _remove_own_snapshots(home: Path) -> bool:
+    files: dict[str, List[str]] = {}
+    try:
+        with os.scandir(home / _SNAPSHOTS) as entries:
+            for entry in entries:
+                named = _SNAPSHOT_FILE.fullmatch(entry.name)
+                if named and entry.is_file(follow_symlinks=False):
+                    files.setdefault(named[1], []).append(entry.path)
+    except FileNotFoundError:
+        return False
+    if not files:
+        return False
+    from db_pool import get_conn
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT codex_thread_id FROM chat_sessions WHERE codex_thread_id = ANY(%s)",
+                    (list(files),))
+        own = [path for thread, in cur.fetchall() for path in files[thread]]
+    _remove_each(own, os.unlink)
+    return bool(own)
 
 
 def _resolve_codex_executable() -> Optional[str]:
@@ -557,12 +663,13 @@ def _codex_stream(
       item.started type=mcp_tool_call / command_execution / web_search
                                 → ToolStart (mcp__{server}__{tool} keeps
                                   the frontend pip regexes working)
-      turn.failed               → authoritative error
+      turn.failed               → authoritative error, the turn's last word
       error                     → transient (reconnects) — candidate
                                   error only if the turn never completes
-      turn.completed            → success marker
+      turn.completed            → success marker, the turn's last word
 
-    A turn ended before its spawn (`turn`) spawns nothing.
+    At its last word the turn's process tree is ended (module doc). A turn
+    ended before its spawn (`turn`) spawns nothing.
     """
     if turn.ended:
         return
@@ -596,6 +703,7 @@ def _codex_stream(
         yield StreamDone(model=use_model, provider="codex",
                          error=f"Codex's home could not be cleared of its instructions: {e}")
         return
+    _clear_shell_snapshots()
 
     resuming = bool(resume and thread_id)
     cmd = [codex_exe, "exec"]
@@ -728,9 +836,11 @@ def _codex_stream(
             elif t == "turn.completed":
                 turn_completed = True
                 codex_cli.auth.authenticated()
+                turn.finish()
 
             elif t == "turn.failed":
                 error_msg = _failure((evt.get("error") or {}).get("message") or "Codex error")
+                turn.finish()
 
             elif t == "error":
                 transient_error = evt.get("message") or transient_error
@@ -832,6 +942,7 @@ def call_codex_oneshot(
     except OSError as e:
         logger.error(f"Codex's home could not be cleared of its instructions: {e}")
         return None
+    _clear_shell_snapshots()
     cmd = [codex_exe, "exec", "--ephemeral"]
     cmd += _base_flags(model, "low", with_mcp=False, instructions=instructions)
     cmd += ["--", prompt]

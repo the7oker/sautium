@@ -206,6 +206,9 @@ def _claude_env() -> dict:
     env["ENABLE_TOOL_SEARCH"] = "false"
     # A start the CLI refuses ends in a result event saying why (above)
     env["CLAUDE_CODE_STARTUP_FAILURE_RESULTS"] = "1"
+    # A chat goes on after the owner changed the account it began on: `-p` may
+    # stop there instead (2.1.351's notes: "rolling out"; not met here)
+    env["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1"
     if IN_DOCKER:
         # The CLI loads <config home>/projects/<cwd>/memory/MEMORY.md into
         # every session as the user's own instructions, whatever the setting
@@ -275,8 +278,10 @@ DOCKER_CWD = Path("/usr/local/lib/sautium/claude-agent")
 
 
 def _settings_flags() -> list[str]:
+    from desktop.agent_login import ACCOUNT_SYNC_OFF
     return (["--setting-sources", "project",
-             "--settings", '{"disableAllHooks": true, "autoMemoryEnabled": false}'] if IN_DOCKER else [])
+             "--settings", '{"disableAllHooks": true, "autoMemoryEnabled": false}'] if IN_DOCKER
+            else [*ACCOUNT_SYNC_OFF])
 
 
 def _claude_cwd() -> Path:
@@ -674,14 +679,15 @@ def spawn_turn(cmd: list[str], kwargs: dict, turn: TurnEnd, cli: str) -> subproc
     host's key — in one whole (agent_login.spawn_whole: a session of its own
     on POSIX, a Job object on Windows), which `turn` ends at once when the
     token that started it is signed out (B-456)."""
-    from desktop.agent_login import close_job, end_whole, spawn_whole
+    from desktop.agent_login import close_job, end_whole, reap, spawn_whole
     proc, job = spawn_whole(cmd, kwargs, in_job=sys.platform == "win32")
+    ended_beside: list[int] = []
 
     def kill() -> bool:
         if proc.returncode is not None:
             return False                 # waited for: its end was its own
         try:
-            end_whole(proc, job)
+            ended_beside.extend(end_whole(proc, job))
         except ProcessLookupError:
             logger.debug(f"{cli}'s turn: nothing left to end")
             return False
@@ -689,7 +695,11 @@ def spawn_turn(cmd: list[str], kwargs: dict, turn: TurnEnd, cli: str) -> subproc
             logger.warning(f"{cli}'s turn could not be ended: {e}")
             return False
         return True
-    turn.runs(kill, lambda: close_job(job))
+
+    def close() -> None:
+        close_job(job)
+        reap(ended_beside)
+    turn.runs(kill, close)
     return proc
 
 

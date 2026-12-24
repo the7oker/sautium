@@ -4,7 +4,10 @@ script that replays the real CLIs' lines (captured 2026-09-09 from
 claude-code 2.1.266 and codex-cli 0.149). The real OAuth flows are verified
 by hand on the launcher and the Docker node."""
 
+import ctypes
 import math
+import os
+import subprocess
 import sys
 import textwrap
 import threading
@@ -340,6 +343,71 @@ def test_a_kill_ends_the_cli_a_shim_started_not_the_shim_alone(fake_cli, tmp_pat
     assert _ended(cli)
     assert (done["cancelled"], done["timed_out"]) == (end == "cancel", end == "deadline")
     assert not done["completed"]
+
+
+# A CLI's shape as codex's is: its server in a process group of its own, and
+# a process that server started, all of them deaf to the end of their input
+_CLI_OF_GROUPS = """
+import os, subprocess, sys, time
+if len(sys.argv) < 3:
+    subprocess.Popen([sys.executable, __file__, *sys.argv[1:], "below"], process_group=0)
+print(os.getpid(), flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def cli_of_groups(tmp_path):
+    """spawn_whole's process of that shape and the pids of all three."""
+    script = tmp_path / "cli.py"
+    script.write_text(_CLI_OF_GROUPS)
+    proc, job = agent_login.spawn_whole([sys.executable, str(script)],
+                                        {"stdout": subprocess.PIPE, "text": True}, in_job=False)
+    pids = [int(proc.stdout.readline()) for _ in range(3)]
+    yield proc, pids
+    for pid in pids:
+        if not _ended(pid):
+            os.kill(pid, 9)
+    proc.wait()
+    proc.stdout.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a session is POSIX's; on Windows a job holds all of it")
+def test_a_kill_ends_what_the_cli_put_in_process_groups_of_its_own(cli_of_groups):
+    """codex puts each MCP server in a group of its own. The kill of its own
+    group alone left there a server that did not leave by itself, at work
+    after a sign-out (measured on 0.174 and 0.178)."""
+    proc, pids = cli_of_groups
+    assert len({os.getpgid(pid) for pid in pids}) > 1
+    beside = agent_login.end_whole(proc, None)
+    assert sorted(beside) == sorted(set(pids) - {proc.pid})
+    proc.wait()
+    psutil.wait_procs([psutil.Process(pid) for pid in beside if psutil.pid_exists(pid)], timeout=10)
+    assert all(_ended(pid) for pid in pids)
+    with pytest.raises(ProcessLookupError):
+        agent_login.end_whole(proc, None)
+
+
+@pytest.fixture
+def first_process(monkeypatch):
+    """This process as a container's first one: a dead process's children
+    fall to it (PR_SET_CHILD_SUBREAPER)."""
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    assert prctl(36, 1, 0, 0, 0) == 0
+    monkeypatch.setattr(agent_login.os, "getpid", lambda: 1)
+    yield
+    prctl(36, 0, 0, 0, 0)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a subreaper is Linux's")
+def test_a_containers_first_process_keeps_no_zombie_of_what_it_ended(cli_of_groups, first_process):
+    """The node's process is its container's first: what the killed CLI had
+    started falls to it, and stayed a zombie until the container's restart."""
+    proc, pids = cli_of_groups
+    beside = agent_login.end_whole(proc, None)
+    proc.wait()
+    agent_login.reap(beside)
+    assert not [pid for pid in pids if psutil.pid_exists(pid)]
 
 
 def _store_look(store):

@@ -63,7 +63,9 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
+
+import psutil
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +105,15 @@ UPDATES_SHUT = {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"}
 # its feature flags and its "How is Claude doing?" survey; nothing the node
 # asks of it is behind a flag. Codex's have a flag of their own (codex_runner).
 REPORTS_SHUT = {"DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
+
+# Claude Code asks claude.ai for the skills of the account it is signed in to
+# in every session (`-p`) that reads the person's own settings (measured on
+# 2.1.351; 2.1.332 did not). The node's assistant takes no skill and no plugin
+# of the person's: off, for the call alone, in each session a launcher node
+# starts. A Docker node's session, with the project's settings alone
+# (claude_code_runner._settings_flags), asks for no list, nor do `auth`,
+# `--version` and `--help` (measured).
+ACCOUNT_SYNC_OFF = ("--settings", '{"syncClaudeAiSkills": false, "syncClaudeAiPlugins": false}')
 
 # What an agent CLI inherits of this process's environment, by name in any
 # case: where the system keeps things and how it opens a browser, a proxy,
@@ -367,12 +378,12 @@ def failure_message(text: str) -> str:
 # (claude.cmd → cmd.exe → claude.exe; codex → node codex.js → codex), and
 # ending that process alone left the CLI alive, its pipe open, able to finish
 # a device code after the page said the run had ended. On POSIX every sign-in
-# is a session of its own and a kill ends its process group. On Windows a
+# is a session of its own and a kill ends all of it. On Windows a
 # shim (.cmd, .bat) runs in a Job object, created suspended, put in the job,
 # then resumed — so nothing it starts is outside it — and a kill ends the
 # job; the CLI's own binary, the direct child, is ended alone. Both CLIs open
 # the browser from the CLI itself (ShellExecuteExW, rundll32 url.dll,
-# Start-Process, read in 2.1.332 and 0.174.0): a browser started cold that
+# Start-Process, read in 2.1.351 and 0.178.0): a browser started cold that
 # way is inside the job, and ending the job would close it with every tab, so
 # the job is only where the CLI is a grandchild. On macOS LaunchServices
 # starts the browser under launchd, outside the session.
@@ -494,19 +505,68 @@ def spawn_whole(cmd: list, kwargs: dict, in_job: bool):
         raise
 
 
-def end_whole(proc: subprocess.Popen, job) -> None:
-    """End what spawn_whole started: its job, its process group, or on
-    Windows with no job the process alone. A kill and no wait; raises
-    OSError (ProcessLookupError: nothing left) for the caller to say."""
+def _session(leader: int) -> set:
+    """The pids of the session `leader` leads, its own among them."""
+    pids = set()
+    for pid in psutil.pids():
+        try:
+            if os.getsid(pid) == leader:
+                pids.add(pid)
+        except OSError:
+            continue                 # ended since it was listed
+    return pids
+
+
+def _end_session(leader: int) -> List[int]:
+    """Every process of the session killed, a look after a look until one
+    finds none that was not killed yet: a killed process starts nothing
+    more, so the last look misses none. Their pids but `leader`'s."""
+    killed: set = set()
+    while found := _session(leader) - killed:
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+        killed |= found
+    if not killed:
+        raise ProcessLookupError(f"no process of session {leader} is left")
+    return sorted(killed - {leader})
+
+
+def end_whole(proc: subprocess.Popen, job) -> List[int]:
+    """End what spawn_whole started: its job, its session, or on Windows
+    with no job the process alone. The session and not the process group:
+    codex puts each MCP server in a group of its own, and one that does not
+    leave at the end of its input outlived the group's kill (measured on
+    0.174 and 0.178). A kill and no wait: returns the pids it ended beside
+    `proc` on POSIX, for `reap` once `proc` is waited for; raises OSError
+    (ProcessLookupError: nothing left) for the caller to say."""
     if job is not None:
         k32 = _kernel32()[0]
         if not k32.TerminateJobObject(job, 1):
             import ctypes
             raise ctypes.WinError(ctypes.get_last_error())
     elif sys.platform != "win32":
-        os.killpg(proc.pid, signal.SIGKILL)
+        return _end_session(proc.pid)
     else:
         proc.kill()
+    return []
+
+
+def reap(pids: List[int]) -> None:
+    """Take the exits of what end_whole ended beside its process, once that
+    one is waited for. They fall to the first process, and in the node's
+    container that is this one: untaken, each stayed a zombie until the
+    container's restart. Anywhere else the system's own takes them. In the
+    pids' order, a parent before its child, which falls here only then."""
+    if os.getpid() != 1:
+        return
+    for pid in pids:
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            continue                 # its parent took it before it ended too
 
 
 def close_job(job) -> None:
@@ -541,6 +601,7 @@ class AgentLogin:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._job = None
+        self._ended_beside: List[int] = []
         self._timer: Optional[threading.Timer] = None
         self._text = ""
         self._cancelled = False
@@ -677,12 +738,12 @@ class AgentLogin:
         logger.warning("%s sign-in timed out after %ds", self.agent, self._deadline)
 
     def _kill_locked(self) -> None:
-        """End the run under way — its whole process group on POSIX, its job
+        """End the run under way — its whole session on POSIX, its job
         on Windows when it is a shim, the CLI itself otherwise (§ what a
         kill ends). Under the lock the run's end takes to close the job, so
         a handle is never ended after it was closed: a kill and no wait."""
         try:
-            end_whole(self._proc, self._job)
+            self._ended_beside += end_whole(self._proc, self._job)
         except ProcessLookupError:
             logger.debug("%s sign-in: nothing left to end", self.agent)
         except OSError as e:
@@ -731,6 +792,7 @@ class AgentLogin:
                 self._timer = None
             close_job(self._job)
             self._job = None
+            reap(self._ended_beside)
             self._exit_code = rc
             self._completed = rc == 0 or landed
             if self._completed:

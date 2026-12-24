@@ -603,6 +603,7 @@ def spawn_words(cmd, ids=()):
 class Spawns:
     def __init__(self):
         self.claude, self.codex = [], []
+        self.claude_by_docker = {}
 
 
 @pytest.fixture
@@ -673,6 +674,7 @@ def spawns(tmp_path, monkeypatch):
             runner.call_claude_code("hello", "system", session_id="s0", resume=True, tools=tools, max_turns=3)
         list(runner._claude_code_stream("hello", str(tmp_path / "system.md"), None, "s0", True, None,
                                         TurnEnd()))
+        seen.claude_by_docker[in_docker] = seen.claude[sum(map(len, seen.claude_by_docker.values())):]
     claude_code._cli_status()
 
     for resume in (False, True):
@@ -701,6 +703,31 @@ def test_every_word_of_a_claude_spawn_is_on_the_lean_on_list(spawns):
 
 
 @linux_only
+def test_every_session_a_launcher_starts_leaves_the_accounts_skills_and_plugins(spawns, tmp_path, monkeypatch):
+    """Claude Code 2.1.351 asks claude.ai for the skills of the account it is
+    signed in to in a session that reads the person's settings (measured):
+    the switches are on the chat turn, every one-shot and the launcher's
+    sign-in probe. A Docker session reads no such settings and keeps its own."""
+    from desktop import utils
+
+    def settings(cmd):
+        assert "-p" in cmd and cmd.count("--settings") == 1
+        return json.loads(cmd[cmd.index("--settings") + 1])
+
+    launcher, docker = spawns.claude_by_docker[False], spawns.claude_by_docker[True]
+    assert len(launcher) == len(docker) == 4               # three tool profiles and the chat's stream
+    before = len(spawns.claude)
+    monkeypatch.setattr(utils, "get_claude_executable", lambda: tmp_path / "cli-claude")
+    utils.claude_auth_verified(timeout=1)
+    [probe] = spawns.claude[before:]
+    for cmd in (*launcher, probe):
+        assert settings(cmd) == {"syncClaudeAiSkills": False, "syncClaudeAiPlugins": False}
+        assert "--setting-sources" not in cmd
+    for cmd in docker:
+        assert settings(cmd) == {"disableAllHooks": True, "autoMemoryEnabled": False}
+
+
+@linux_only
 def test_every_word_of_a_codex_spawn_is_on_the_lean_on_list(spawns):
     from desktop import agent_login
 
@@ -708,8 +735,8 @@ def test_every_word_of_a_codex_spawn_is_on_the_lean_on_list(spawns):
     for device in (False, True):
         words |= spawn_words(agent_login.codex_login_command("codex", device))
 
-    assert {"exec", "exec resume", "--ephemeral", "--disable", "hooks", "shell_tool", "sandbox_mode",
-            "mcp_servers.*.command", "mcp_servers.*.env.*", "mcp_servers.*.env_vars",
+    assert {"exec", "exec resume", "--ephemeral", "--disable", "hooks", "shell_tool", "shell_snapshot",
+            "sandbox_mode", "mcp_servers.*.command", "mcp_servers.*.env.*", "mcp_servers.*.env_vars",
             "mcp_optional_startup_grace_ms", "login status", "--with-api-key", "--device-auth"} <= words
     assert unnamed("codex", words) == []
 
@@ -744,6 +771,8 @@ def test_every_variable_a_spawn_sets_is_on_the_lean_on_list(tmp_path, monkeypatc
     codex = set(started[0]) | set(agent_login.native_popen_kwargs({})["env"])
 
     assert {"MAX_THINKING_TOKENS", "ENABLE_TOOL_SEARCH", "HOME"} <= claude
+    # a chat begun on another account goes on (2.1.341's notes)
+    assert runner._claude_env()["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] == "1"
     assert {"DB_PASSWORD", "HOME"} <= codex
     assert unnamed("claude", claude) == [] and unnamed("codex", codex) == []
 

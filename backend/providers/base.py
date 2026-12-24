@@ -100,8 +100,9 @@ class TurnEnd:
     what its spawn left here (`runs`), and its runner learns it when its
     process is waited for (`ran`). A turn stopped so yields no StreamDone:
     its end is the chat's to say. One whose last word came before its end
-    ran to its end. Before, a device signed out mid-turn had the turn it
-    asked for run to its end, its tools included."""
+    ran to its end (`finish`: its runner ends what is left of it). Before, a
+    device signed out mid-turn had the turn it asked for run to its end, its
+    tools included."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -135,6 +136,14 @@ class TurnEnd:
             self._kill, self._close, self._killed = kill, close, False
             if self.reason is not None:
                 self._killed = kill()
+
+    def finish(self) -> None:
+        """The turn's last word came: its process tree is ended now, not
+        waited out. The turn's own end, not one from outside: `ran` says
+        nothing killed it, and an `end` after it finds nothing to kill."""
+        with self._lock:
+            if self._kill is not None and self._kill():
+                self._kill = None
 
     def ran(self) -> bool:
         """The turn's process was waited for: nothing of it is left to kill.

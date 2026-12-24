@@ -145,7 +145,10 @@ settings of its working directory and of every folder above it), Codex
 takes no instructions from the node's own `~/.codex` or its working
 directory (the home's `AGENTS.md`, `AGENTS.override.md` and `skills/`
 removed before every spawn, the skills' listing and the project documents
-off — both since 2026-12-02, AGENT-PIN-1), and no CLI updates itself (`DISABLE_UPDATES`). No keep-file in a folder a
+off — both since 2026-12-02, AGENT-PIN-1), and no CLI updates itself (`DISABLE_UPDATES`).
+On a launcher the Claude CLI's sessions take the person's settings but not the
+skills and plugins of the claude.ai account (`agent_login.ACCOUNT_SYNC_OFF`,
+since 2026-12-24, AGENT-BUMP-2). No keep-file in a folder a
 container writes: each is ignored WHOLE (`folder/`, never `folder/*`), so
 nothing written there is a change to the checkout. The node reads no
 bytecode it cannot write (`PYTHONPYCACHEPREFIX`, root's, compiled at the

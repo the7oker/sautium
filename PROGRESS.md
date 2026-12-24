@@ -990,6 +990,29 @@ implementation details live in the code, DB and git history.
     `initialize` and a 2 s teardown grace to every turn's end (measured
     2.03 s against 0.02 s). Measure it again once our servers speak
     2026-07-28.
+  - The turn ends at its last word (since 2026-12-24, AGENT-BUMP-2): codex
+    0.178 waits up to 2 s at its exit, on Unix, for its servers' process
+    groups, that flag off too (openai/codex#66779; measured 2.04 s, 0.03 s on 0.174). At
+    `turn.completed` and `turn.failed` the runner ends the process tree, the
+    way a sign-out does. By then the thread is flushed; nothing writes
+    `auth.json` or the thread's file after (read in the source, traced on
+    ten turns), and what such a turn leaves resumes whole. On POSIX that end
+    was the CLI's process group's, and codex gives each MCP server a group
+    of its own: a server that did not leave at the end of its input stayed,
+    and a tool running at a sign-out ran on (measured on 0.174 and 0.178).
+    Since then it is the whole session's (`agent_login.end_whole`), and in
+    Docker, where the backend is the container's first process, it takes
+    the exits of what fell to it (`reap`): each stayed a zombie before.
+  - `shell_snapshot` is off (since 2026-12-24, AGENT-BUMP-2): codex wrote
+    each spawn's whole environment, the assistant login's password in it, to
+    `shell_snapshots/<thread id>.<ns>.sh` in its home and removed it at its
+    own exit alone, so every killed turn (a timeout, a sign-out) left one.
+    The files left go before the next spawn: the whole folder in Docker, on
+    a launcher, whose `~/.codex` is its person's, only those of threads a
+    chat of the node keeps. A deleted chat's stay there, so do those of a
+    thread no chat kept (a first turn a sign-out ended, a thread codex lost
+    and the chat replaced), and a node that runs codex no more keeps what
+    it has.
   - Auth is auth.json only — a bare `OPENAI_API_KEY` is ignored (measured,
     0.149) — minted by `codex login --with-api-key`; no key reaches the
     CLI's environment (`agent_login.agent_env`): billing must not silently

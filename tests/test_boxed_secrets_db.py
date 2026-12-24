@@ -1824,8 +1824,10 @@ ASKED = "Find me something"
 SAID = "Looking through the library for you"
 
 # A stand-in for both agent CLIs' chat turn: it starts a server of its own (as
-# the CLI starts the assistant's MCP server), names both processes, says its
-# first words (SAID) — with FAKE_DONE, its turn's completion too — and stays
+# the CLI starts the assistant's MCP server; in a process group of its own,
+# which codex gives each), names both processes, says its
+# first words (SAID) — with FAKE_DONE, its turn's completion too, with
+# FAKE_FAILED its failure — and stays
 FAKE_TURN = r"""
 import json, os, subprocess, sys, time
 
@@ -1835,7 +1837,7 @@ if "--help" in args:
 if args[:2] == ["login", "status"]:
     print("Logged in using ChatGPT", file=sys.stderr)
     sys.exit(0)
-server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], process_group=0)
 with open(os.environ["FAKE_TURN_PIDS"], "w", encoding="utf-8") as f:
     f.write(f"{os.getpid()} {server.pid}")
 if args[:1] == ["exec"]:
@@ -1849,6 +1851,8 @@ if os.environ.get("FAKE_DONE"):
     said.append({"type": "turn.completed", "usage": {}} if args[:1] == ["exec"] else
                 {"type": "result", "subtype": "success", "is_error": False, "session_id": "s-1",
                  "result": os.environ["FAKE_SAID"]})
+if os.environ.get("FAKE_FAILED"):
+    said.append({"type": "turn.failed", "error": {"message": os.environ["FAKE_FAILED"]}})
 for event in said:
     print(json.dumps(event), flush=True)
 time.sleep(60)
@@ -1946,6 +1950,24 @@ class _TurnProcesses:
         return bool(select.select([fd], [], [], within)[0])
 
 
+def _stand_in_turns(chat_turn, tmp_path, monkeypatch, agent):
+    """The chat's one provider `agent`, its CLI the stand-in (FAKE_TURN)."""
+    import claude_code_runner as runner
+    import codex_runner
+    from providers.claude_code import ClaudeCodeProvider
+    from providers.codex import CodexProvider
+    from test_agent_signin import _script
+    exe = _script(tmp_path / "agent-turn", FAKE_TURN)
+    monkeypatch.setattr(runner, "_resolve_claude_executable", lambda: str(exe))
+    monkeypatch.setattr(runner, "spawn_kwargs", lambda env: {"env": env})
+    monkeypatch.setattr(runner, "agent_workdir", lambda name: tmp_path)
+    monkeypatch.setattr(claude_code, "auth", claude_code.AgentAuth("Claude Code", claude_code._cli_status))
+    monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: exe)
+    for module in (runner, codex_runner):
+        monkeypatch.setattr(module, "library_turn", contextlib.nullcontext)
+    chat_turn.offer(agent, ClaudeCodeProvider() if agent == "claude_code" else CodexProvider())
+
+
 @pytest.fixture
 def turn_processes(tmp_path, monkeypatch):
     """The stand-in CLI's processes; any still running at the test's end is
@@ -2024,10 +2046,9 @@ def test_an_api_turn_whose_token_is_signed_out_stops_before_its_next_tool_and_mo
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"),
-                    reason="a session's process group, the POSIX half of the kill; pidfds are Linux's")
+                    reason="a session, the POSIX half of the kill; pidfds are Linux's")
 @pytest.mark.parametrize("node", ["password"], indirect=True)
-@pytest.mark.parametrize("agent", ["claude_code", "codex"])
-@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("agent, completed", [("claude_code", False), ("claude_code", True), ("codex", False)])
 def test_a_cli_turn_whose_token_is_signed_out_ends_with_every_process_it_started(
         node, link_node, chat_turn, codex, turn_processes, tmp_path, monkeypatch, agent, completed):
     """B-456: the CLI's turn under way at Sign out › "All other devices" is
@@ -2036,23 +2057,11 @@ def test_a_cli_turn_whose_token_is_signed_out_ends_with_every_process_it_started
     sign-out ends — and its reply keeps the words it had said, then the
     end's words. Before, the CLI ran on, and its server with it. A turn that
     had completed (its result said, the CLI not yet gone) is killed as well,
-    and is a reply as any other: its session kept, its title asked for."""
-    import claude_code_runner as runner
-    import codex_runner
-    from providers.claude_code import ClaudeCodeProvider
-    from providers.codex import CodexProvider
-    from test_agent_signin import _script
-    exe = _script(tmp_path / "agent-turn", FAKE_TURN)
+    and is a reply as any other: its session kept, its title asked for. (A
+    completed Codex turn has ended by then: the next test.)"""
     if completed:
         monkeypatch.setenv("FAKE_DONE", "1")
-    monkeypatch.setattr(runner, "_resolve_claude_executable", lambda: str(exe))
-    monkeypatch.setattr(runner, "spawn_kwargs", lambda env: {"env": env})
-    monkeypatch.setattr(runner, "agent_workdir", lambda name: tmp_path)
-    monkeypatch.setattr(claude_code, "auth", claude_code.AgentAuth("Claude Code", claude_code._cli_status))
-    monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: exe)
-    for module in (runner, codex_runner):
-        monkeypatch.setattr(module, "library_turn", contextlib.nullcontext)
-    chat_turn.offer(agent, ClaudeCodeProvider() if agent == "claude_code" else CodexProvider())
+    _stand_in_turns(chat_turn, tmp_path, monkeypatch, agent)
     send, answered = chat_turn.sender(), []
     reply = threading.Thread(target=lambda: answered.append(send(agent)))
     reply.start()
@@ -2069,10 +2078,38 @@ def test_a_cli_turn_whose_token_is_signed_out_ends_with_every_process_it_started
     if completed:
         assert chat_turn.messages() == [("user", ASKED), ("assistant", SAID)]
         assert "provider_error" not in chat_turn.done() and chat_turn.titled == [ASKED]
-        assert chat_turn.agent_session(agent) == ("s-1" if agent == "claude_code" else "t-1")
+        assert chat_turn.agent_session(agent) == "s-1"
     else:
         assert chat_turn.messages() == [("user", ASKED), ("assistant", f"{SAID}\n\n— {TURN_ENDED}")]
         assert chat_turn.done()["provider_error"] == TURN_ENDED and chat_turn.titled == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="a session, the POSIX half of the kill; pidfds are Linux's")
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("failure", [None, "the model would not have it"])
+def test_a_codex_turn_ends_with_every_process_it_started_at_its_last_word(
+        node, link_node, chat_turn, codex, turn_processes, tmp_path, monkeypatch, failure):
+    """Codex 0.178 stays 2 s after its turn's last word, waiting for its
+    servers (AGENT-BUMP-2); this stand-in stays a minute. The runner ends it
+    there, its server with it, and no one's sign-out did: a completed turn
+    is a reply as any other, a failed one says its failure, and the chat
+    keeps the thread of both."""
+    monkeypatch.setenv("FAKE_FAILED" if failure else "FAKE_DONE", failure or "1")
+    _stand_in_turns(chat_turn, tmp_path, monkeypatch, "codex")
+    r = chat_turn.sender()("codex")
+    assert r.status_code == 200, r.text
+    assert chat_turn.over.wait(30)
+    for pid in map(int, turn_processes.path.read_text().split()):
+        with contextlib.suppress(ProcessLookupError):         # gone, and waited for
+            turn_processes.fds.append(os.pidfd_open(pid))
+    assert all(turn_processes.ended(fd, 10) for fd in turn_processes.fds)
+    assert chat_turn.agent_session("codex") == "t-1"
+    if failure:
+        assert chat_turn.done()["provider_error"] == failure and chat_turn.titled == []
+    else:
+        assert chat_turn.messages() == [("user", ASKED), ("assistant", SAID)]
+        assert "provider_error" not in chat_turn.done() and chat_turn.titled == [ASKED]
 
 
 @pytest.mark.parametrize("node", ["password"], indirect=True)

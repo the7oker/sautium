@@ -605,18 +605,18 @@
    "licence": "Apache-2.0",
    "copyleft": false,
    "text": {
-    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/LICENSE",
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.178.0/LICENSE",
     "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-    "file": "codex-rust-v0.174.0-LICENSE"
+    "file": "codex-rust-v0.178.0-LICENSE"
    },
    "static": [
     {
-     "build": "the Codex CLI's rust-v0.174.0 npm packages (cargo for *-unknown-linux-musl; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
+     "build": "the Codex CLI's rust-v0.178.0 npm packages (cargo for *-unknown-linux-musl; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
      "digests": [
-      "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
-      "97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1",
-      "33a9518a5c8a23bb9e6706f57dae81db0dd48c2f7defd024edb3e060411806f7",
-      "a3b6ddf0fd15f6d67ece389ff59d3f68813f7bb6d699c76c99cf9e297d6f7f03"
+      "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
+      "306aa18f40b8c03bf9198300eba0bc9f19c59db4303c68a469dfe4fcf4541f31",
+      "fc56ff3620a5b77ec2514f989311e9fcfd5ecef297d2bd8586fa88fa39ee3511",
+      "0773310dbad6a13077377004ce94bef1d9861ea27b4bb4b94cd9bb9c0fed6fa8"
      ],
      "linked": [
       {
@@ -646,18 +646,18 @@
     "digest"
    ],
    "digests": {
-    "512b7d47b27de10e13e86525a03d43c1a85422021b013bb15dc6384ae51f6425": "rust-v0.174.0",
-    "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378": "rust-v0.174.0"
+    "512b7d47b27de10e13e86525a03d43c1a85422021b013bb15dc6384ae51f6425": "rust-v0.178.0",
+    "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378": "rust-v0.178.0"
    },
    "sources": {
-    "rust-v0.174.0": {
-     "url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.174.0.tar.gz",
-     "sha256": "e0348cac37dcd3bf0edb6802c24516f79121e80f0fc65f9ca2fba3fc3b5d5e53"
+    "rust-v0.178.0": {
+     "url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.178.0.tar.gz",
+     "sha256": "44a68c4466567396139c47c29b8e7f254f19eaf442e989246f3d06396720410a"
     }
    },
    "static": [
     {
-     "build": "the Codex CLI's rust-v0.174.0 npm packages (cargo; .github/scripts/install-musl-build-tools.sh: libcap 2.75 by digest; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
+     "build": "the Codex CLI's rust-v0.178.0 npm packages (cargo; .github/scripts/install-musl-build-tools.sh: libcap 2.75 by digest; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
      "digests": [
       "512b7d47b27de10e13e86525a03d43c1a85422021b013bb15dc6384ae51f6425",
       "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378"
@@ -704,7 +704,7 @@
    },
    "static": [
     {
-     "build": "ripgrep 16.0.0 (rev 669cb4c755), x86_64-unknown-linux-musl, as the Codex CLI's rust-v0.174.0 npm package carries it (its strings: PCRE2 10.46; static; .comment: rustc 1.102.0-nightly, its self-contained musl 1.2.5)",
+     "build": "ripgrep 16.0.0 (rev 669cb4c755), x86_64-unknown-linux-musl, as the Codex CLI's rust-v0.178.0 npm package carries it (its strings: PCRE2 10.46; static; .comment: rustc 1.102.0-nightly, its self-contained musl 1.2.5)",
      "digests": [
       "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613"
      ],
@@ -734,7 +734,7 @@
      ]
     },
     {
-     "build": "ripgrep 16.0.0 (rev 669cb4c755), aarch64-unknown-linux-gnu (glibc, dynamic), as the Codex CLI's rust-v0.174.0 npm package carries it (its strings: PCRE2 10.46; .comment: rustc 1.100.0)",
+     "build": "ripgrep 16.0.0 (rev 669cb4c755), aarch64-unknown-linux-gnu (glibc, dynamic), as the Codex CLI's rust-v0.178.0 npm package carries it (its strings: PCRE2 10.46; .comment: rustc 1.100.0)",
      "digests": [
       "f27e3e91d65cb9c31bbc607444a9d315ad5657ac4f2794991832d5d1f9e8b2f7"
      ],
