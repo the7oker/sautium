@@ -9,6 +9,7 @@ which runs the node's own tools over a CUE image."""
 
 import sys
 import threading
+import time
 import types
 import uuid
 from pathlib import Path
@@ -614,58 +615,112 @@ def test_a_received_record_and_its_files_source_are_saved_as_one(cur, node, monk
 @pytest.fixture
 def beside(cur, scratch_dsn):  # noqa: F811
     """Another session of the node's, its transaction open until it commits —
-    or for 10 s, so that a pass that waits for it fails a test, never hangs it."""
+    or for 10 s, so that a test that goes wrong fails and never hangs.
+    `waited_for()` returns once another session waits for it."""
     import psycopg2
     conn = psycopg2.connect(scratch_dsn, options="-c idle_in_transaction_session_timeout=10s")
-    yield conn
+
+    def waited_for():
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            cur.execute("SELECT 1 FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                        (conn.info.backend_pid,))
+            if cur.fetchone():
+                return
+            time.sleep(0.02)
+        pytest.fail("nothing waited for the other session")
+    yield types.SimpleNamespace(conn=conn, waited_for=waited_for)
     conn.close()
 
 
 def test_a_scan_that_reads_the_file_again_at_the_save_comes_first(cur, node, beside):  # noqa: F811
     """The scan's word on the file is not committed when the decode ends: a
     source registered then would name the new file by the old one's print, and
-    the scan's unlink, which had passed, would never see it. The track is left,
-    his word stands, and the next pass reads the file as it is."""
+    the scan's unlink, which had passed, would never see it. The same run
+    reads the file as it is now."""
     track = _received(cur, "here.flac")
 
     def rescan(name):
-        with beside.cursor() as c:
-            c.execute("UPDATE media_files SET file_size_bytes = 5, stat_mtime_ns = 7 WHERE track_id = %s", (track,))
+        if len(node.read) == 1:
+            beside.conn.cursor().execute(
+                "UPDATE media_files SET file_size_bytes = 5, stat_mtime_ns = 7 WHERE track_id = %s", (track,))
     node.on_read = rescan
     was = _everything(cur)
     one = node.make()
-    one.start()
     one.begin()
+    beside.waited_for()
+    assert _everything(cur) == was
+    beside.conn.commit()
     one.join()
-    assert _everything(cur) == was and _wanted(cur) is True and one.state()["failed"] == 0
-    beside.commit()
-    node.on_read = lambda name: None
-    one.resume()                                                # the scan's end
-    one.join()
-    assert _state(cur, track) == IS and _wanted(cur) is False
+    assert len(node.read) == len(node.printed) == 2
+    assert _state(cur, track) == IS and _wanted(cur) is False and one.state()["failed"] == 0
 
 
 def test_a_peers_record_landing_at_the_save_is_left_whole(cur, node, beside):  # noqa: F811
-    """Never a record with one node's key beside another's tempo."""
+    """Never a record with one node's key beside another's tempo, nor a source
+    row nothing was made from."""
     track = _received(cur, "here.flac")
-
-    def land(name):
-        with beside.cursor() as c:
-            c.execute("UPDATE audio_features SET bpm = 88, key = 'E', analysis_version = %s, signature = %s "
-                      "WHERE track_id = %s", (NEW, "c" * 128, track))
-    node.on_read = land
+    node.on_read = lambda name: beside.conn.cursor().execute(
+        "UPDATE audio_features SET bpm = 88, key = 'E', analysis_version = %s, signature = %s "
+        "WHERE track_id = %s", (NEW, "c" * 128, track))
     one = node.make()
     one.begin()
+    beside.waited_for()
+    beside.conn.commit()
     one.join()
-    beside.commit()
     assert _state(cur, track) == (88.0, "E", NEW, True) and _sources(cur, track)["features"] == THEIRS
-    node.read.clear()
-    one.resume()
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (0,)
+    assert len(node.read) == 1 and _wanted(cur) is False
+
+
+def test_the_sonic_pass_on_the_same_track_makes_its_record_and_the_save_leaves_it(cur, node, beside):  # noqa: F811
+    """It registers the file, then saves the record, in one transaction: the
+    save takes the two in the same order, or they would be a deadlock."""
+    track = _received(cur, "here.flac")
+    sonic = beside.conn.cursor()
+
+    def registers(name):
+        file = f"(SELECT id FROM media_files WHERE track_id = '{track}')"
+        sonic.execute("INSERT INTO analysis_sources (track_id, chromaprint, duration_seconds, media_file_id, "
+                      f"sample_rate, bit_depth, is_lossless) VALUES (%s, %s, 240, {file}, 44100, 16, true) "
+                      "RETURNING id", (track, FP))
+    node.on_read = registers
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    sonic.execute("UPDATE audio_features SET bpm = 66, key = 'F', analysis_version = %s, "
+                  "analysis_source_id = %s WHERE track_id = %s", (NEW, sonic.fetchone()[0], track))
+    beside.conn.commit()
     one.join()
-    assert node.read == [] and _wanted(cur) is False
+    assert _state(cur, track)[:3] == (66.0, "F", NEW) and one.state()["failed"] == 0
+    assert _sources(cur, track)["features"] == [False, "/music/here.flac"] and _wanted(cur) is False
 
 
-def test_a_track_renamed_since_the_queue_was_read_is_the_next_passs(cur, node):  # noqa: F811
+def test_the_canon_at_work_on_a_track_goes_on_and_the_save_waits(cur, node, beside):  # noqa: F811
+    """A merge or a rename locks the track first (canon.identity.lock_listens)
+    and rewrites its sources, its file and its records after: the save holds
+    none of them meanwhile, or one of the two would be a deadlock's victim."""
+    track, renamed = _received(cur, "here.flac"), str(uuid.uuid4())
+    canon = beside.conn.cursor()
+
+    def rewrites(name):
+        if len(node.read) == 1:
+            canon.execute("SELECT 1 FROM tracks WHERE id = %s FOR NO KEY UPDATE", (track,))
+            canon.execute("UPDATE analysis_sources SET track_id = track_id WHERE track_id = %s", (track,))
+    node.on_read = rewrites
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    canon.execute("UPDATE audio_features SET signature = NULL WHERE track_id = %s", (track,))
+    canon.execute("UPDATE media_files SET sample_rate = sample_rate WHERE track_id = %s", (track,))
+    canon.execute("UPDATE tracks SET id = %s WHERE id = %s", (renamed, track))
+    beside.conn.commit()
+    one.join()
+    assert _state(cur, renamed) == IS and _wanted(cur) is False
+
+
+def test_a_track_renamed_since_the_queue_was_read_is_read_in_the_same_run(cur, node):  # noqa: F811
     tracks = sorted(_received(cur, f"{n}.flac") for n in range(2))
     renamed = str(uuid.uuid4())
     node.on_read = lambda name: len(node.read) == 1 and cur.execute(
@@ -673,29 +728,41 @@ def test_a_track_renamed_since_the_queue_was_read_is_the_next_passs(cur, node): 
     one = node.make()
     one.begin()
     one.join()
-    assert (_state(cur, tracks[0]), _state(cur, renamed)) == (IS, WAS) and _wanted(cur) is True
-    one.resume()
+    assert (_state(cur, tracks[0]), _state(cur, renamed)) == (IS, IS)
+    assert len(node.read) == 2 and _wanted(cur) is False
+
+
+def test_a_track_whose_file_to_analyse_is_another_one_now_is_read_from_it(cur, node):  # noqa: F811
+    track = _received(cur, "here.flac")
+    other = _file(cur, track, "/music/other.flac", source=False)
+
+    def elected(name):
+        if name == "here.flac":
+            cur.execute("UPDATE media_files SET is_analysis_source = false WHERE id <> %s", (other,))
+            cur.execute("UPDATE media_files SET is_analysis_source = true WHERE id = %s", (other,))
+    node.on_read = elected
+    one = node.make()
+    one.begin()
     one.join()
-    assert _state(cur, renamed) == IS and _wanted(cur) is False and len(node.read) == 2
+    assert node.read == ["here.flac", "other.flac"] and _wanted(cur) is False
+    assert _state(cur, track) == IS and _sources(cur, track)["features"] == [False, "/music/other.flac"]
 
 
-def test_a_file_a_scan_read_again_under_the_decode_is_the_next_passs(cur, node):  # noqa: F811
-    """Its tags written by the owner in the middle of the run: no refusal, no
-    error in the log, and his word stands until the track is read."""
+def test_a_file_a_scan_read_again_under_the_decode_is_no_refusal(cur, node):  # noqa: F811
+    """Its tags written by the owner in the middle of the run: nothing marks
+    the file, and the same run reads it as it is now."""
     track = _received(cur, "here.flac")
 
     def tagged(name):
-        cur.execute("UPDATE media_files SET stat_mtime_ns = 7")
-        raise audio_analysis.ChangedUnderDecode("changed since its last read")
+        if len(node.read) == 1:
+            cur.execute("UPDATE media_files SET stat_mtime_ns = 7")
+            raise audio_analysis.ChangedUnderDecode("changed since its last read")
     node.on_read = tagged
     one = node.make()
     one.begin()
     one.join()
     cur.execute("SELECT decode_refused FROM media_files")
-    assert cur.fetchone() == (False,) and _state(cur, track) == WAS and _wanted(cur) is True
-    node.on_read = lambda name: None
-    one.resume()
-    one.join()
+    assert cur.fetchone() == (False,) and len(node.read) == 2
     assert _state(cur, track) == IS and _wanted(cur) is False
 
 

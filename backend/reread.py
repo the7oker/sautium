@@ -61,18 +61,24 @@ _QUEUE_SQL = f"""
              WHERE r.media_file_id = mf.id AND r.track_id = mf.track_id) AS source_id
     {_TO_READ}
      ORDER BY mf.track_id"""
-_STILL_SQL = f"SELECT mf.track_id::text {_TO_READ} AND mf.id = :file"
-# The track, the file and the record held for the moment of a save: a scan that
-# reads the file again, a rename and a peer's record each come wholly before it
-# or wholly after. What another holds now is not waited for: this pass is the
-# least urgent of them
+_STILL_SQL = f"""
+    SELECT mf.id = :file AND mf.track_id = :track
+    {_TO_READ} AND (mf.id = :file OR mf.track_id = :track)"""
+# A save holds the track and its file: a scan's re-read, a rename and a merge
+# (its first lock is the track's, canon.identity.lock_listens) come wholly
+# before it or wholly after. Both at once or neither, and each is waited for
+# alone, with nothing held: they take the two in orders of their own
 _HOLD_SQL = """
-    SELECT 1 FROM media_files mf
-      JOIN tracks t ON t.id = mf.track_id
-      JOIN audio_features af ON af.track_id = t.id
-     WHERE mf.id = :file
-       FOR KEY SHARE OF t SKIP LOCKED FOR SHARE OF mf SKIP LOCKED
-       FOR NO KEY UPDATE OF af SKIP LOCKED"""
+    SELECT 1 FROM media_files mf JOIN tracks t ON t.id = mf.track_id
+     WHERE mf.id = :file AND t.id = :track FOR SHARE SKIP LOCKED"""
+_WAIT_SQL = ("SELECT 1 FROM tracks WHERE id = :track FOR SHARE",
+             "SELECT 1 FROM media_files WHERE id = :file FOR SHARE")
+# The record, held after the source is registered, as the sonic pass takes the
+# two; nothing where a peer's newer one landed first
+_RECORD_SQL = f"""
+    SELECT 1 FROM audio_features
+     WHERE track_id = :track AND analysis_version < {provenance.FEATURES_ANALYSIS_VERSION}
+       FOR NO KEY UPDATE"""
 
 
 class Reread:
@@ -85,7 +91,8 @@ class Reread:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._cancelled = False         # his Stop: this run ends at its next track
-        self._asked = False             # a start or the library's word since this pass began
+        # A start, the library's word or a track changed under it since this pass began
+        self._asked = False
         self._closing = False           # the node stops
         self._woken = threading.Event()     # the accelerator fell idle, or a stop
         self._off_idle: Optional[Callable[[], None]] = None
@@ -262,6 +269,9 @@ class Reread:
 
             def count(outcome: str) -> None:
                 counts[outcome] += 1
+                if outcome == "changed":
+                    with self._lock:
+                        self._asked = True
                 self._state.update(
                     total=len(rows) - counts["skipped"] - counts["changed"], done=counts["read"],
                     failed=counts["failed"] + counts["away"] + counts["too_long"])
@@ -316,21 +326,37 @@ class Reread:
             finally:
                 finish()
         logger.info(f"The re-read of old tracks ended: {dict(counts)} of {len(rows)}")
-        return not (broken_off or counts["away"] or counts["too_long"] or counts["changed"])
+        return not (broken_off or counts["away"] or counts["too_long"])
 
     @staticmethod
     def _left(db, row) -> Optional[str]:
         """None while the queue holds the track as it was read; else the
         outcome that leaves it: "skipped", its record made anew in the hours
-        since (an analysis run, a peer's newer record) or its file no source
-        of analysis now; "changed", its file read again or its track renamed,
-        which the next pass reads."""
+        since (an analysis run, a peer's newer record) or no file here to
+        give it; "changed", its file read again, another file its source of
+        analysis or its track renamed: the next pass's, which follows."""
         from audio_analysis import still_as_read
-        track = db.execute(sa_text(_STILL_SQL), {
-            "min_seconds": provenance.MIN_MATERIAL_SECONDS, "file": row.media_file_id}).scalar()
-        if track is None:
+        queued = db.execute(sa_text(_STILL_SQL), {
+            "min_seconds": provenance.MIN_MATERIAL_SECONDS,
+            "file": row.media_file_id, "track": row.track_id}).scalars().all()
+        if not queued:
             return "skipped"
-        return None if track == str(row.track_id) and still_as_read(db, row) else "changed"
+        return None if any(queued) and still_as_read(db, row) else "changed"
+
+    @staticmethod
+    def _hold(db, row) -> Optional[str]:
+        """The track and its file held until the caller's commit, whoever
+        changes them now waited for; what _left says of the track then."""
+        rows = {"file": row.media_file_id, "track": row.track_id}
+        while db.execute(sa_text(_HOLD_SQL), rows).first() is None:
+            left = Reread._left(db, row)
+            db.commit()
+            if left:
+                return left
+            for one in _WAIT_SQL:
+                db.execute(sa_text(one), rows)
+                db.commit()
+        return Reread._left(db, row)
 
     @staticmethod
     def _read(row, longest: float) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
@@ -358,27 +384,27 @@ class Reread:
     @staticmethod
     def _save(db, row, read) -> str:
         """The outcome of one track: "read" (its record made anew), "skipped"
-        or "changed" (_left; "changed" too while another holds its rows),
-        "refused", "too_long", "away" or "failed". The file's source row and
-        the record are saved together or not at all. The database gone is no
-        track's failure: it ends the run."""
+        or "changed" (_left), "refused", "too_long", "away" or "failed". The
+        file's source row and the record are saved together or not at all. The
+        database gone is no track's failure: it ends the run."""
         from sqlalchemy.exc import InterfaceError, OperationalError
-        from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, refuse,
-                                    save_features, still_as_read)
+        from audio_analysis import ChangedUnderDecode, ShortDecode, TrackTooLong, refuse, save_features
+        left = Reread._hold(db, row)
+        if left:
+            return left
         try:
             heard = read.result()
             if heard is None:
                 return "away"
             features, fingerprint = heard
-            with db.begin_nested():
-                held = db.execute(sa_text(_HOLD_SQL), {"file": row.media_file_id}).first()
-                left = Reread._left(db, row) or (None if held else "changed")
-                if left:
-                    return left
+            with db.begin_nested() as saved:
                 source_id = provenance.get_or_create_local(
                     db, row.track_id, row.media_file_id, row.file_path, row.sample_rate,
                     row.bit_depth, row.is_lossless, row.duration_seconds,
                     row.cue_start_seconds, row.cue_end_seconds, fingerprint)
+                if db.execute(sa_text(_RECORD_SQL), {"track": row.track_id}).first() is None:
+                    saved.rollback()
+                    return "skipped"
                 if source_id is not None and save_features(db, row.track_id, features, source_id):
                     return "read"
             return "skipped"
@@ -386,8 +412,6 @@ class Reread:
             logger.info(f"The re-read: {e} — its record stays as it is")
             return "too_long"
         except (ShortDecode, ChangedUnderDecode) as e:
-            if not still_as_read(db, row):
-                return "changed"        # a scan read it again since: no refusal of that version
             refuse(db, row, e, row.source_id)
             return "refused"
         except (OperationalError, InterfaceError):
