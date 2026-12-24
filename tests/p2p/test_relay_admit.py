@@ -1510,6 +1510,9 @@ def test_a_client_let_go_is_not_announced_by_the_cycle(monkeypatch):
     sent = []
 
     class Session:
+        def status(self):
+            return SimpleNamespace(dht_nodes=80)
+
         def dht_announce(self, sha1, port, flags):
             sent.append(sha1.to_string())
 
@@ -1560,6 +1563,9 @@ def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_
     sent, granted = [], []
 
     class Session:
+        def status(self):
+            return SimpleNamespace(dht_nodes=80)
+
         def dht_announce(self, sha1, port, flags):
             sent.append(sha1)
 
@@ -1570,7 +1576,7 @@ def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_
         for cap in caps:
             dht._capabilities.add(cap)
         dht._user_invite_code = HOST.invite
-        dht._session, dht._running = Session(), True
+        dht._session, dht._running, dht.bootstrapped = Session(), True, True
         slot = dht._lane.slot
 
         async def stamped(side):

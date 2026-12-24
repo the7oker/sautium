@@ -128,7 +128,8 @@ def test_the_services_stop_saves_through_the_held_connection_and_then_lets_it_go
         write_session_params_buf=lambda state: state), raising=False)
     svc = module.DHTService(sharing_enabled=lambda: True, state_store=admin.store())
     assert svc._state_store.load() is None                     # as start() does, before the session is made
-    svc._session = SimpleNamespace(session_state=lambda flags: b"the run's routing table", pause=lambda: None)
+    svc._session = SimpleNamespace(session_state=lambda flags: b"the run's routing table", pause=lambda: None,
+                                   status=lambda: SimpleNamespace(dht_nodes=80))
     held = _others(admin)
     assert len(held) == 1
     _takes_no_new_connection(admin)
@@ -208,7 +209,8 @@ def test_the_services_stop_never_holds_the_loop_on_a_save_that_does_not_return(s
     store = admin.store()
     svc = module.DHTService(sharing_enabled=lambda: True, state_store=store)
     assert store.load() is None
-    svc._session = SimpleNamespace(session_state=lambda flags: b"the run's routing table", pause=lambda: None)
+    svc._session = SimpleNamespace(session_state=lambda flags: b"the run's routing table", pause=lambda: None,
+                                   status=lambda: SimpleNamespace(dht_nodes=80))
     store._lock.acquire()                                      # a save that does not return holds the store
 
     def let_go():

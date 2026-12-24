@@ -695,7 +695,9 @@ def _dht(monkeypatch):
     monkeypatch.setattr(dht_service, "lt", SimpleNamespace(sha1_hash=bytes), raising=False)
     sent = []
     dht = dht_service.DHTService(sharing_enabled=lambda: True, http_port=8801)
-    dht._session = SimpleNamespace(dht_announce=lambda key, port, flags: sent.append(port))
+    dht._session = SimpleNamespace(dht_announce=lambda key, port, flags: sent.append(port),
+                                   status=lambda: SimpleNamespace(dht_nodes=80))
+    dht.bootstrapped = True
     dht._running = True
     return dht, sent
 

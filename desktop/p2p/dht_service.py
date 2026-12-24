@@ -47,6 +47,8 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import random
+import socket
 import threading
 import time
 from collections import deque
@@ -118,6 +120,19 @@ TAIL_IDLE_RECHECK = 60.0
 
 # How long to wait for DHT bootstrap (seconds)
 DHT_BOOTSTRAP_TIMEOUT = 30
+# A routing table of fewer nodes is no usable one: it answers few lookups, and
+# it is never saved over the last that was
+USABLE_NODES = 20
+# How many nodes of the last usable table are asked for the way in, beside the
+# routers: a random few, for a table holds hundreds and some answer
+JOIN_NODES = 64
+# While the table fills: how often it is read (libtorrent has no event for its
+# size), how long the routers' names are waited for before the nodes known
+# already are asked alone, and how long those asked have to answer before a
+# word asks again (seconds)
+TABLE_LOOK = 1.0
+ROUTER_NAMES_S = 1.0
+ANSWER_S = 3.0
 # How long the service's stop waits for its save of the routing table: inside
 # the ten seconds a backend's stop has in all (the launcher's; the compose
 # files give fifteen), whatever the database's connection does
@@ -140,11 +155,12 @@ PEER_CACHE_TTL = 30 * 60  # 30 minutes
 # through the discovery key and /health.
 CAPABILITY_KEYS = ("mbdump", "lbdump", "relay")
 
-# Bootstrap DHT routers
+# Bootstrap DHT routers (the last is libtorrent's own default)
 DHT_ROUTERS = [
     ("router.bittorrent.com", 6881),
     ("dht.transmissionbt.com", 6881),
     ("router.utorrent.com", 6881),
+    ("dht.libtorrent.org", 25401),
 ]
 
 
@@ -186,6 +202,11 @@ def node_infohash(prefix: str = "") -> bytes:
     return hashlib.sha1(
         f"{INFOHASH_PREFIX_NODE}{prefix}".encode()
     ).digest()
+
+
+def _said_if_failed(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("DHT: filling the routing table failed", exc_info=task.exception())
 
 
 class _TraversalLane:
@@ -392,13 +413,28 @@ class DHTService:
         # ih_hex -> peers seen so far in the traversal currently in flight.
         self._lookup_buffers: dict[str, set[tuple[str, int]]] = {}
         self._state_store = state_store
+        # The last usable table as saved: its nodes are asked for the way in
+        self._last_table: Optional[bytes] = None
+        # The routers' addresses, as their names gave them and as the session
+        # has them; `_named` is set once the asking under way is over
+        self._found: set[tuple[str, int]] = set()
+        self._routers: set[tuple[str, int]] = set()
+        self._named: Optional[asyncio.Event] = None
         # Set once the routing table is usable (or the bootstrap window
         # ended) — announces and lookups wait on it, nothing else does.
         self._ready: Optional[asyncio.Event] = None
         # Whether the routing table filled from nodes that answered — the
-        # internet reached — rather than the window ending on a dead network
+        # internet reached — at the start or later
         self.bootstrapped = False
-        self._bootstrap_task: Optional[asyncio.Task] = None
+        # The start's window ended with no table: the runtime went on without
+        self._let_go = False
+        self._joined_cb: Optional[Callable[[], None]] = None
+        # A key was announced over an empty table: nobody heard it
+        self._unheard = False
+        # A word that the network is there, not yet acted on (network_answers)
+        self._word = False
+        self._fill_task: Optional[asyncio.Task] = None
+        self._window: Optional[asyncio.TimerHandle] = None
 
     @property
     def is_available(self) -> bool:
@@ -474,15 +510,17 @@ class DHTService:
         """Create the libtorrent session and start bootstrapping. Returns at
         once: the routing table warms up in the background and `_ready` is
         set when it has enough nodes (or the bootstrap window ended) — see
-        _bootstrap_watch. Announces and lookups await wait_ready(); the
-        rest of the node must not, a cold bootstrap is up to 30 s."""
+        _fill. Announces and lookups await wait_ready(); the rest of
+        the node must not, a cold bootstrap is up to 30 s."""
         if not HAS_LIBTORRENT:
             logger.warning("libtorrent not available, DHT service disabled")
             return
 
         settings = {
             "listen_interfaces": f"0.0.0.0:{self.listen_port}",
-            "enable_dht": True,
+            # Begun by _ask_the_way, with the routers' addresses in hand
+            "enable_dht": False,
+            "dht_bootstrap_nodes": "",
             "enable_lsd": False,
             "enable_upnp": False,   # Phase P3
             "enable_natpmp": False,  # Phase P3
@@ -502,38 +540,199 @@ class DHTService:
         if saved:
             try:
                 params.dht_state = lt.read_session_params(saved).dht_state
+                self._last_table = saved
                 logger.info(f"DHT: routing table restored ({len(saved)} bytes)")
             except Exception as e:
                 logger.warning(f"DHT: saved state unreadable, bootstrapping cold: {e}")
         self._session = lt.session(params)
 
-        # The public routers stay as the fallback: a restored table whose
-        # nodes all went away still needs a way in.
-        for host, port in DHT_ROUTERS:
-            self._session.add_dht_router(host, port)
-
         self._running = True
         self._ready = asyncio.Event()
+        self._window = asyncio.get_running_loop().call_later(DHT_BOOTSTRAP_TIMEOUT, self._window_over)
         self._lane.start()
         self._alert_task = asyncio.create_task(self._poll_alerts())
-        self._bootstrap_task = asyncio.create_task(self._bootstrap_watch())
-
-    async def _bootstrap_watch(self):
-        """Set `_ready` when the routing table has enough nodes — seconds
-        with a restored table, up to DHT_BOOTSTRAP_TIMEOUT cold. Set at the
-        deadline either way: a thin table still answers some lookups, and
-        waiters must not hang on a dead network."""
         logger.info(f"DHT bootstrapping on UDP port {self.listen_port}...")
-        self.bootstrapped = await self._wait_for_dht_ready()
-        logger.info("DHT bootstrap complete")
+        self._begin_fill()
+
+    def _window_over(self) -> None:
+        """The start goes on without a usable table: a thin one still answers
+        some lookups, and waiters must not hang on a dead network."""
+        logger.warning(f"DHT bootstrap: {self._nodes()} nodes (wanted {USABLE_NODES}, "
+                       f"timeout {DHT_BOOTSTRAP_TIMEOUT}s)")
+        self._window = None
+        self._let_go = True
         self._ready.set()
-        # Snapshot right away: a process that never reaches a clean stop
-        # (docker kill, a crash, a power cut) must still leave the next
-        # start a warm table, not depend on the shutdown path.
-        await asyncio.get_event_loop().run_in_executor(None, self._save_state)
+
+    def network_answers(self) -> None:
+        """A word that the network is there (on the loop): this machine's
+        address is held anew, the master's stream connected, a verdict says
+        reachable. A usable table takes nothing from it. An empty one is
+        filled now, and what was announced over it is told again: nothing in
+        libtorrent does that for a session begun with no network, nor for an
+        address it opens later (_ask_the_way)."""
+        if not self._running:
+            return
+        # libtorrent hears an address move by itself, in its own time: asked
+        # here, the table read next is the one at the addresses held now
+        self._session.reopen_network_sockets(0)       # 0: no port mapped
+        if self._nodes() < USABLE_NODES or self._unheard or not self.bootstrapped:
+            self._begin_fill()
+
+    def set_joined_listener(self, cb: Callable[[], None]) -> None:
+        """`cb()`, once, when the routing table is usable for the first time
+        after the start's window ended without: what the runtime did at the
+        start without the network gets its due. On the loop."""
+        self._joined_cb = cb
+
+    def _nodes(self) -> int:
+        return self._session.status().dht_nodes if self._session else 0
+
+    def _begin_fill(self) -> None:
+        self._word = True
+        if self._fill_task is None or self._fill_task.done():
+            self._fill_task = asyncio.create_task(self._fill())
+            self._fill_task.add_done_callback(_said_if_failed)
+
+    async def _fill(self) -> None:
+        """Fill the routing table, one try at a time: a word that comes
+        during one is its own (_join), or asks for the next."""
+        while self._word:
+            if self._nodes() < USABLE_NODES and not await self._join():
+                continue
+            self._word = False
+            late = self._let_go and not self.bootstrapped
+            self.bootstrapped = True
+            if self._window is not None:
+                self._window.cancel()
+                self._window = None
+            self._ready.set()
+            logger.info("DHT bootstrap complete (%d nodes)", self._nodes())
+            if self._unheard:
+                self._unheard = False
+                self.reannounce_now()
+            if late and self._joined_cb is not None:
+                self._joined_cb()
+            # Snapshot right away: a process that never reaches a clean stop
+            # (docker kill, a crash, a power cut) must still leave the next
+            # start a warm table, not depend on the shutdown path.
+            asyncio.get_running_loop().run_in_executor(None, self._save_state)
+
+    async def _join(self) -> bool:
+        """Whether the routing table came to be usable: True when it has the
+        nodes, False when none came for the bootstrap window, counted from
+        the last name, node or word. A node counts once it answered: a
+        restored table's nodes are only where its pings start.
+
+        While nobody answers, a word asks the way anew, and so does a
+        router's name that was answered after the last ask. Once somebody
+        did, the table fills by itself and is left to it: asking anew would
+        throw it away."""
+        loop = asyncio.get_running_loop()
+        self._word = anew = False
+        stale = not self._ask_names()        # an asking older than the word: once more when it is over
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._named.wait(), ROUTER_NAMES_S)
+        asked, most, came = None, 0, loop.time()
+        while self._running and loop.time() < came + DHT_BOOTSTRAP_TIMEOUT:
+            nodes = self._nodes()
+            if nodes >= USABLE_NODES:
+                return True
+            if nodes > most or not self._named.is_set():
+                most, came = max(most, nodes), loop.time()
+            if self._word and not nodes:
+                self._word, anew, came = False, True, loop.time()
+                stale = not self._ask_names()
+            if stale and self._named.is_set():
+                stale = False
+                if not nodes:
+                    self._ask_names()
+            if asked is None or (not nodes and loop.time() >= asked + ANSWER_S
+                                 and (anew or self._found - self._routers)):
+                if self._ask_the_way():
+                    asked = came = loop.time()
+                    anew = False
+            await asyncio.sleep(TABLE_LOOK)
+        return False
+
+    def _ask_the_way(self) -> bool:
+        """Ask for the way into the network, whoever is known: the public
+        routers, at the addresses their names have now, and nodes of the last
+        usable table. False when nobody is.
+
+        libtorrent's own way in is asked once. It looks the routers' names up
+        as a session starts and keeps a failure for 150 s, asks a restored
+        table's nodes once, and gives neither to the DHT node of an address
+        opened later: a session begun with no network, or one whose address
+        went and came back, stood with an empty table for good (measured on
+        2.1.3, 2026-12-24; 2.0.11 reads the same). So the names are asked
+        here, and the DHT is switched off and on around them, which begins it
+        once with all of them; the session, its port and its alerts stay.
+        That empties the table, so one with somebody in it is given the nodes
+        alone."""
+        begun = self._session.is_dht_running()
+        nodes = self._last_nodes()
+        new = self._found - self._routers
+        if not (self._routers or new or nodes):
+            return False
+        nodes = random.sample(nodes, min(len(nodes), JOIN_NODES))
+        if self._nodes():
+            for node in nodes:
+                self._session.add_dht_node(node)
+            return bool(nodes)
+        self._session.apply_settings({"enable_dht": False})
+        for address in new:
+            self._session.add_dht_router(*address)
+        self._routers |= new
+        if begun:                                # else they are in the state it begins from
+            for node in nodes:
+                self._session.add_dht_node(node)
+        self._session.apply_settings({"enable_dht": True})
+        return True
+
+    def _ask_names(self) -> bool:
+        """Look the routers' names up — False while that is under way: their
+        addresses land in `_found` as they come. One name after another, so on
+        a machine whose names are not there yet each is asked later than the
+        last, for as long as its resolver waits (10 s, commonly). On a thread
+        of its own, which nothing waits for: the loop's executor is the whole
+        process's, and its threads are waited for at the exit."""
+        if self._named is not None and not self._named.is_set():
+            return False
+        loop, named = asyncio.get_running_loop(), asyncio.Event()
+        self._named = named
+
+        def tell(what: Callable, *args) -> None:
+            with contextlib.suppress(RuntimeError):      # the loop closed meanwhile: nobody asks any more
+                loop.call_soon_threadsafe(what, *args)
+
+        def ask() -> None:
+            try:
+                for host, port in DHT_ROUTERS:
+                    if not self._running:
+                        return
+                    try:
+                        answers = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
+                    except OSError as e:
+                        logger.debug("DHT: the router %s has no address now: %s", host, e)
+                    else:
+                        tell(self._found.update, {address[:2] for *_, address in answers})
+            finally:
+                tell(named.set)
+
+        threading.Thread(target=ask, name="dht-router-names", daemon=True).start()
+        return True
+
+    def _last_nodes(self) -> list[tuple[str, int]]:
+        """The IPv4 nodes of the last usable table (the session listens on IPv4)."""
+        if self._last_table is None:
+            return []
+        state = lt.bdecode(self._last_table).get(b"dht state") or {}
+        return [(socket.inet_ntoa(node[:4]), int.from_bytes(node[4:6], "big"))
+                for node in state.get(b"nodes", [])]
 
     async def wait_ready(self, timeout: Optional[float] = None) -> bool:
-        """Block until the routing table is usable (see _bootstrap_watch)."""
+        """Block until the routing table is usable, or the bootstrap window
+        ended (see _fill)."""
         if not self._ready:
             return False
         try:
@@ -543,12 +742,16 @@ class DHTService:
             return False
 
     def _save_state(self) -> None:
-        """Snapshot the routing table (dht_state only) into the store.
-        Executor-safe: session_state() is a synchronous round-trip into
-        libtorrent's thread."""
+        """Snapshot the routing table (dht_state only) into the store — a
+        usable one: a table the network left empty would take the way back in
+        from the next start. Executor-safe: session_state() is a synchronous
+        round-trip into libtorrent's thread."""
         if not (self._session and self._state_store):
             return
         try:
+            if self._nodes() < USABLE_NODES:
+                logger.debug("DHT: %d nodes — the last usable table stays saved", self._nodes())
+                return
             flags = lt.save_state_flags_t.save_dht_state
             if hasattr(self._session, "session_state"):
                 buf = lt.write_session_params_buf(self._session.session_state(flags))
@@ -557,41 +760,22 @@ class DHTService:
                 # entry carries the same "dht state" dict, and
                 # read_session_params reads it back (verified 2026-09-06).
                 buf = lt.bencode(self._session.save_state(flags))
+            self._last_table = bytes(buf)
             self._state_store.save(buf)
         except Exception as e:
             logger.warning(f"DHT: state save failed: {e}")
 
-    async def _wait_for_dht_ready(self, min_nodes: int = 20) -> bool:
-        """Wait until DHT has enough nodes for reliable lookups: True when
-        it has them, False at the window's end. A node counts once it
-        answered: a restored table's nodes are only where its pings start."""
-        deadline = time.time() + DHT_BOOTSTRAP_TIMEOUT
-        while time.time() < deadline and self._running:
-            if self._session:
-                nodes = self._session.status().dht_nodes
-                if nodes >= min_nodes:
-                    logger.info(f"DHT has {nodes} nodes")
-                    return True
-            await asyncio.sleep(1)
-        if self._session:
-            nodes = self._session.status().dht_nodes
-            logger.warning(
-                f"DHT bootstrap: {nodes} nodes "
-                f"(wanted {min_nodes}, timeout {DHT_BOOTSTRAP_TIMEOUT}s)"
-            )
-        return False
-
     async def stop(self):
         """Shut down libtorrent session."""
         self._running = False
+        if self._window is not None:
+            self._window.cancel()
+            self._window = None
         await self._lane.stop()
-        for task in (self._alert_task, self._bootstrap_task):
-            if task:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+        tasks = [task for task in (self._alert_task, self._fill_task) if task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)     # a fill that failed was said as it did
         saved = True
         if self._session:
             # Off the loop, as every other save, and waited for only so long:
@@ -638,6 +822,8 @@ class DHTService:
         let go while it waited is not announced."""
         await self._lane.slot(side)
         if self._session and self._announces_enabled and still():
+            if not self._nodes():
+                self._unheard = True         # told again once the table fills (_fill)
             self._session.dht_announce(lt.sha1_hash(infohash), self._announce_port, 0)
 
     async def announce_user(self, invite_code: str):
@@ -933,7 +1119,11 @@ class DHTService:
                 await asyncio.wait_for(self._keys_now.wait(), max(0.0, REANNOUNCE_INTERVAL - took))
             except asyncio.TimeoutError:
                 pass
+            # A table being filled is told the keys once it is
+            if self._fill_task is not None and not self._fill_task.done():
+                await asyncio.wait({self._fill_task}, timeout=DHT_BOOTSTRAP_TIMEOUT)
             self._keys_now.clear()
+            self._unheard = False
             started = time.monotonic()
             if self._running and self._session and self._announces_enabled:
                 keys = self._keys()
@@ -951,6 +1141,11 @@ class DHTService:
                 # fresh so the next start rejoins from nodes that are alive.
                 await asyncio.get_event_loop().run_in_executor(
                     None, self._save_state)
+            # The word of a node no other reaches (a bridged container with no
+            # account, the master away): a table the network left without
+            # nodes heard none of the keys, and one libtorrent filled by
+            # itself is said by nobody
+            self.network_answers()
             took = time.monotonic() - started
 
     async def _reannounce_tail(self):
@@ -963,12 +1158,12 @@ class DHTService:
 
         The tail is re-read each pass, so a set that grew or shrank between
         passes re-spaces itself without any bookkeeping. Held entirely while
-        the network-size verdict says the node key still lists everyone, and
-        while P2P sharing is off."""
+        the network-size verdict says the node key still lists everyone,
+        while P2P sharing is off, and while the routing table is empty."""
         while self._running:
             uuids = sorted(self._announced)
             if (not uuids or not self._session or not self._announces_enabled
-                    or not self._tail_enabled or not self._sharing_enabled()):
+                    or not self._tail_enabled or not self._sharing_enabled() or not self._nodes()):
                 await asyncio.sleep(TAIL_IDLE_RECHECK)
                 continue
 
@@ -981,7 +1176,7 @@ class DHTService:
                 if not self._running or not self._session:
                     return
                 if (not self._announces_enabled or not self._tail_enabled
-                        or not self._sharing_enabled()):
+                        or not self._sharing_enabled() or not self._nodes()):
                     break
                 await self._lane.slot("tail")
                 if not self._running or not self._session:

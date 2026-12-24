@@ -394,19 +394,6 @@ def test_a_verdict_turned_reachable_is_one_event(monkeypatch):
     assert len(heard) == 2
 
 
-def test_the_dht_says_it_reached_the_internet_only_when_its_nodes_answered(monkeypatch):
-    from desktop.p2p import dht_service
-
-    def service(nodes: int):
-        dht = object.__new__(dht_service.DHTService)
-        dht._running = True
-        dht._session = types.SimpleNamespace(status=lambda: types.SimpleNamespace(dht_nodes=nodes))
-        return dht
-    monkeypatch.setattr(dht_service, "DHT_BOOTSTRAP_TIMEOUT", 0.3)
-    assert asyncio.run(service(25)._wait_for_dht_ready()) is True
-    assert asyncio.run(service(0)._wait_for_dht_ready()) is False
-
-
 def test_the_dhts_bootstrap_is_an_event_and_its_deadline_none(monkeypatch, tmp_path):
     monkeypatch.setattr(node_identity, "_identity_dir", lambda: tmp_path)   # no account
     for bootstrapped in (True, False):
