@@ -76,10 +76,10 @@ class WalkedPast:
 
 def new_id() -> int:
     """An id for what an output says of itself once — a play attempt
-    (playback.hqp_diagnostics), an event another controller caused
-    (`output_event`): the clock's milliseconds, never the same twice in a
-    process, a later one larger. A page tells an event by it, whichever
-    output said it."""
+    (playback.hqp_diagnostics), an event another controller caused or a sound
+    card that went (`output_event`): the clock's milliseconds, never the same
+    twice in a process, a later one larger. A page tells an event by it,
+    whichever output said it."""
     global _last_id
     with _id_lock:
         _last_id = max(_last_id + 1, int(time.time() * 1000))

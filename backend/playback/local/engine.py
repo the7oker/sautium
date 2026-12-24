@@ -6,7 +6,8 @@ Threading model (strict ownership):
   * player-loop (one daemon thread) — the ONLY owner of playback state:
     ffmpeg lifecycles, track sequencing, stream open/close, position
     emits (1 Hz while playing, from our own frame counters — no external
-    process is polled). Commands arrive on a queue.Queue.
+    process is polled). Commands arrive on a queue.SimpleQueue: its put
+    never waits, as an audio thread's word needs.
   * decode-pump (one daemon thread per live ffmpeg) — reads stdout in
     64 KiB chunks into the ring buffer, blocks when the ring is full.
   * PortAudio callback (real-time, not ours) — consumes the ring through
@@ -14,6 +15,13 @@ Threading model (strict ownership):
     samples, bit-perfect), counts frames; an underrun outputs silence and
     increments a counter instead of ever blocking.
   * uvicorn request threads — post Command objects; never touch state.
+
+A card that ends under its stream (unplugged, switched off, taken by another
+app's exclusive mode) is said by PortAudio's finished callback, which only
+posts to the loop. Not every driver says it (an ASIO one just stops calling):
+the loop's own tick counts how long no callback came while it plays. Either
+way playback stops at the second it reached, the spot held for the next Play,
+which looks for the same card by name — never another one in its place.
 
 Gapless: when the current ffmpeg hits EOF the loop immediately probes and
 spawns the next queue item; same rate/channels feed the same ring (truly
@@ -38,7 +46,7 @@ import numpy as np
 
 from config import settings
 
-from playback.base import PlaybackStatus, WalkedPast
+from playback.base import PlaybackStatus, WalkedPast, new_id
 from playback.local import devices as devices_mod
 from playback.queue import CanonicalQueue, QueueItem
 
@@ -53,6 +61,17 @@ _RING_SECONDS = 8.0        # ring capacity
 _PREFILL_SECONDS = 1.0     # buffered audio required before the stream starts
 _PREFILL_TIMEOUT = 10.0
 _PUMP_CHUNK = 65536        # bytes per ffmpeg stdout read
+_TICK = 0.25               # the loop's wait for a command
+# How long a card that plays may ask for nothing before it is taken as gone.
+# Its buffers are a fraction of a second; the rest is for a driver that starts
+# late (a receiver locking to the signal, a DAC waking with the machine).
+_STILL_LIMIT = 5.0
+_INVALID_SAMPLE_RATE = -9997    # PortAudio's paInvalidSampleRate
+
+# Streams whose close failed (Core Audio: the stop of a dead device's unit
+# fails, and Pa_CloseStream then leaves the unit as it is). The system may
+# still call them, so the objects that hold their callbacks are never let go.
+_unclosed: list = []
 
 
 def _probe(src: str) -> Optional[tuple[int, int, Optional[float]]]:
@@ -91,6 +110,9 @@ class _Ring:
         self._read = 0          # absolute frame counters (monotonic)
         self._write = 0
         self.closed = False     # producer done — drain, then CallbackStop
+        self.ended = False      # the callback was told so (end): the stream is over
+        self.calls = 0          # how often the card asked for audio
+        self.dead = False       # let go: whatever card still asks gets silence
 
     def available_read(self) -> int:
         with self._lock:
@@ -115,6 +137,9 @@ class _Ring:
         """Fill `out` from the ring; returns frames delivered (the caller
         zero-fills the rest). Callback-side."""
         with self._lock:
+            self.calls += 1
+            if self.dead:
+                return 0
             avail = self._write - self._read
             n = min(avail, len(out))
             if n:
@@ -126,6 +151,22 @@ class _Ring:
                 self._read += n
             return n
 
+    def end(self) -> bool:
+        """Drained with no more to come? For good once said: the stream ends
+        with the callback that hears it. Callback-side."""
+        with self._lock:
+            if self.closed and self._write == self._read:
+                self.ended = True
+            return self.ended
+
+    def reopen(self) -> bool:
+        """More is to come after all: taken unless the stream ended already."""
+        with self._lock:
+            if self.ended:
+                return False
+            self.closed = False
+            return True
+
     @property
     def frames_read(self) -> int:
         with self._lock:
@@ -134,10 +175,11 @@ class _Ring:
 
 @dataclass
 class Command:
-    kind: str                        # play|pause|stop|select|seek|seed|slot_ready|volume|resync|quit
+    kind: str                        # play|pause|stop|select|seek|seed|slot_ready|volume|resync|stream_over|quit
     index: Optional[int] = None      # select, seed: 1-based queue slot
     seconds: Optional[float] = None  # seek target; seed, select: the second play starts at
     level: Optional[float] = None    # volume 0..100
+    run: Optional[int] = None        # stream_over: the start of the stream that ended (Engine._run)
 
 
 class Engine:
@@ -150,7 +192,7 @@ class Engine:
         self._emit = emit
         self._device_id = device_id
         self._exclusive = exclusive
-        self._commands: "queue_lib.Queue[Command]" = queue_lib.Queue()
+        self._commands: "queue_lib.SimpleQueue[Command]" = queue_lib.SimpleQueue()
         self._thread: Optional[threading.Thread] = None
         self._running = False
 
@@ -165,11 +207,28 @@ class Engine:
         # (playback.substitute): (its item — the slot follows it through
         # queue edits — and the second); slot_ready starts it.
         self._parked: Optional[tuple[QueueItem, float]] = None
+        # The spot of a playback its card ended, or whose card did not open:
+        # (its item, the event the page is told — None for a refusal, said as
+        # `error`), stopped at `_resume` until the next play starts it there.
+        self._held: Optional[tuple[QueueItem, Optional[dict]]] = None
         self._volume: float = 100.0
         self._error: Optional[str] = None
 
         # audio pipeline (player-loop owned)
         self._stream = None
+        # Counts the stream's starts and our own stops: what a finished
+        # callback says is of the start it names, one our own stop caused
+        # names none that plays.
+        self._run = 0
+        self._from_pause = False         # this start is a paused stream's
+        self._calls = 0                  # the ring's `calls` as last looked at...
+        self._calls_from = 0             # ...and at this start
+        self._still = 0.0                # seconds they have not moved
+        self._looked = 0.0
+        # The card of the playback under way (device_id): what reopens it — a
+        # seek, a rate change — opens this one, though "the system's default"
+        # is another by now.
+        self._card: Optional[str] = None
         self._stream_rate = 0
         self._stream_channels = 0
         self._ring: Optional[_Ring] = None
@@ -226,12 +285,13 @@ class Engine:
         self._emit_status()   # announce the idle backend as soon as it attaches
         while self._running:
             try:
-                cmd = self._commands.get(timeout=0.25)
+                cmd = self._commands.get(timeout=_TICK)
             except queue_lib.Empty:
                 cmd = None
             try:
                 if cmd:
                     self._handle(cmd)
+                self._watch_card()
                 self._advance()
                 now = time.monotonic()
                 if self._state == "playing" and now - last_emit >= 0.95:
@@ -248,15 +308,18 @@ class Engine:
             self._running = False
         elif cmd.kind == "play":
             if self._state == "paused" and self._stream is not None:
-                with devices_mod.pa_lock:
-                    self._stream.start()
+                self._from_pause = True
+                try:
+                    self._start_stream()
+                except Exception as e:
+                    self._card_over(f"it did not start again: {e}")
+                    return
                 self._set_state("playing")
             elif self._state != "playing":
                 self._start_at(self._index if self._index >= 1 else 1, seek_to=self._resume)
         elif cmd.kind == "pause":
             if self._state == "playing" and self._stream is not None:
-                with devices_mod.pa_lock:
-                    self._stream.stop()
+                self._stop_stream()
                 self._set_state("paused")
             elif self._parked is not None:
                 # The wait for the slot's stream ends: paused at its second
@@ -264,7 +327,7 @@ class Engine:
                 self._set_state("paused")
         elif cmd.kind == "stop":
             self._teardown_pipeline()
-            self._resume, self._parked = 0.0, None
+            self._resume, self._parked, self._held = 0.0, None, None
             self._set_state("stopped")
         elif cmd.kind == "select":
             self._start_at(cmd.index, seek_to=cmd.seconds or 0.0)
@@ -276,7 +339,7 @@ class Engine:
             item = self._queue.item_at(cmd.index)
             self._index = cmd.index
             self._length = (item.duration_seconds or 0.0) if item is not None else 0.0
-            self._resume = cmd.seconds or 0.0
+            self._resume, self._held = cmd.seconds or 0.0, None
             self._set_state("paused")       # held, at 0 s as at any second
         elif cmd.kind == "slot_ready":
             # The parked slot's stream landed, or it is unplayable here:
@@ -288,13 +351,17 @@ class Engine:
             self._emit_status()
         elif cmd.kind == "resync":
             self._resync_index()
+        elif cmd.kind == "stream_over":
+            if (cmd.run == self._run and self._state == "playing"
+                    and self._ring is not None and not self._ring.ended):
+                self._card_over("the stream ended")
 
     # -- pipeline ------------------------------------------------------------------
 
     def _start_at(self, index: int, seek_to: float = 0.0) -> None:
         """(Re)start playback from queue slot `index` (1-based). Skips
         unplayable tracks forward, stopping loudly after the failure cap."""
-        self._resume, self._parked = 0.0, None
+        self._resume, self._parked, self._held = 0.0, None, None
         self._teardown_pipeline()
         walked = WalkedPast()
         while True:
@@ -323,20 +390,23 @@ class Engine:
             index += 1
         rate, channels, duration = probed
 
-        if not self._open_stream(rate, channels):
-            return
         cue_start = item.opener().get("cue_start") or 0.0
         cue_end = item.opener().get("cue_end")
         cue_dur = (cue_end - cue_start) if cue_end is not None else None
+        # Named before the card is opened: what a refusal holds (_hold)
         self._current = item
         self._index = index
         self._length = item.duration_seconds or cue_dur or duration or 0.0
+        self._resume = seek_to
+        if not self._open_stream(rate, channels):
+            return
         self._position_offset = seek_to
         self._boundaries = [(index, 0, self._length, item)]
         self._spawn_ffmpeg(src, rate, channels, seek_to,
                            cue_start=cue_start, cue_dur=cue_dur)
         if not self._prefill_and_start():
             return
+        self._resume = 0.0
         self._set_state("playing", error=walked.word)
 
     def _prefill_and_start(self) -> bool:
@@ -350,16 +420,27 @@ class Engine:
                and self._ffmpeg is not None and self._ffmpeg.poll() is None
                and time.monotonic() < deadline):
             time.sleep(0.02)
+        self._from_pause = False
         try:
-            with devices_mod.pa_lock:
-                self._stream.start()
+            self._start_stream()
         except Exception as e:
             logger.error("stream start failed (rate=%d exclusive=%s): %s",
                          self._stream_rate, self._exclusive, e)
-            self._teardown_pipeline()
-            self._set_state("stopped", error=f"device start failed: {e}")
+            self._hold(error=f"device start failed: {e}")
             return False
         return True
+
+    def _start_stream(self) -> None:
+        self._run += 1
+        self._calls = self._calls_from = self._ring.calls
+        self._still = 0.0
+        with devices_mod.pa_lock:
+            self._stream.start()
+
+    def _stop_stream(self) -> None:
+        self._run += 1
+        with devices_mod.pa_lock:
+            self._stream.stop()
 
     def _source_url(self, item: QueueItem) -> Optional[str]:
         # What THIS output opens (QueueItem.play, playback.substitute): a rip
@@ -427,28 +508,14 @@ class Engine:
 
     def _open_stream(self, rate: int, channels: int) -> bool:
         """Create the ring + PortAudio stream at (rate, channels) — NOT yet
-        started; _prefill_and_start does that once audio is buffered."""
+        started; _prefill_and_start does that once audio is buffered. A card
+        that does not open is looked for once more, by its name in a fresh
+        list: one that went and came back while nothing played is there, at
+        another index. One that is not there is gone; any other refusal is
+        said as it stands — a rate the card has not (exclusive mode) at once."""
         if sd is None:
-            self._set_state("stopped", error="sounddevice unavailable")
+            self._hold(error="sounddevice unavailable")
             return False
-        try:
-            with devices_mod.pa_lock:
-                device_index = devices_mod.resolve_device(self._device_id)
-                hostapi = sd.query_hostapis(
-                    sd.query_devices(device_index)["hostapi"])["name"]
-        except LookupError as e:
-            self._set_state("stopped", error=str(e))
-            return False
-
-        extra = None
-        if hostapi == "Windows WASAPI":
-            # Shared mode MUST auto-convert: the OS mixer accepts only the
-            # device mix format (typically 48k float), and a native-rate
-            # int32 stream fails at stream.start() with
-            # AUDCLNT_E_UNSUPPORTED_FORMAT. Bit-perfect shared doesn't exist
-            # anyway — exclusive is the bit-perfect path, native format only.
-            extra = (sd.WasapiSettings(exclusive=True) if self._exclusive
-                     else sd.WasapiSettings(auto_convert=True))
         ring = _Ring(int(_RING_SECONDS * rate), channels)
 
         def callback(outdata, frames, _time_info, status_flags):
@@ -458,7 +525,7 @@ class Engine:
             got = ring.read_into(out)
             if got < frames:
                 out[got:] = 0
-                if ring.closed and got == 0:
+                if got == 0 and ring.end():
                     raise sd.CallbackStop
             vol = self._volume
             if vol < 100.0:
@@ -466,22 +533,32 @@ class Engine:
                 # At 100 this branch never runs: bit-perfect passthrough.
                 np.multiply(out, vol / 100.0, out=out, casting="unsafe")
 
+        def finished():
+            # On a thread of PortAudio's, or in our own call to stop it: only
+            # said. One late from a stream let go is of nobody's.
+            if self._ring is ring:
+                self.post("stream_over", run=self._run)
+
         try:
-            # latency="high": a music player wants scheduling slack, not
-            # monitoring latency. Default (driver-preferred) ASIO buffers are
-            # 5-10 ms — GIL contention from background enrichment/prewarm
-            # blows those deadlines and stutters the first minute after boot.
-            with devices_mod.pa_lock:
-                stream = sd.RawOutputStream(
-                    samplerate=rate, channels=channels, dtype="int32",
-                    device=device_index, callback=callback,
-                    latency="high", extra_settings=extra)
+            try:
+                stream = self._open_card(rate, channels, callback, finished)
+            except LookupError:
+                raise
+            except Exception as e:
+                if e.args[1:2] == (_INVALID_SAMPLE_RATE,):
+                    raise
+                logger.warning("the sound card did not open, looked for again: %s", e)
+                devices_mod.device_lost()
+                stream = self._open_card(rate, channels, callback, finished)
+        except LookupError as e:
+            logger.warning("the sound card is not there: %s", e)
+            self._hold()
+            return False
         except Exception as e:
             logger.error("stream open failed (%s ch=%d rate=%d exclusive=%s): %s",
-                         hostapi, channels, rate, self._exclusive, e)
-            self._set_state("stopped", error=f"device open failed: {e}")
+                         self._card or self._device_id, channels, rate, self._exclusive, e)
+            self._hold(error=f"device open failed: {e}")
             return False
-        devices_mod.stream_opened()
 
         self._ring = ring
         self._stream = stream
@@ -491,6 +568,85 @@ class Engine:
         with self._written_lock:
             self._written_frames = 0
         return True
+
+    def _open_card(self, rate: int, channels: int, callback: Callable, finished: Callable):
+        """The stream on the card, resolved and opened under one lock: a
+        rescan in between would number the devices anew, and the index open
+        another card."""
+        with devices_mod.pa_lock:
+            device_index = devices_mod.resolve_device(self._card or self._device_id)
+            device = sd.query_devices(device_index)
+            hostapi = sd.query_hostapis(device["hostapi"])["name"]
+            extra = None
+            if hostapi == "Windows WASAPI":
+                # Shared mode MUST auto-convert: the OS mixer accepts only the
+                # device mix format (typically 48k float), and a native-rate
+                # int32 stream fails at stream.start() with
+                # AUDCLNT_E_UNSUPPORTED_FORMAT. Bit-perfect shared doesn't exist
+                # anyway — exclusive is the bit-perfect path, native format only.
+                extra = (sd.WasapiSettings(exclusive=True) if self._exclusive
+                         else sd.WasapiSettings(auto_convert=True))
+            # latency="high": a music player wants scheduling slack, not
+            # monitoring latency. Default (driver-preferred) ASIO buffers are
+            # 5-10 ms — GIL contention from background enrichment/prewarm
+            # blows those deadlines and stutters the first minute after boot.
+            stream = sd.RawOutputStream(
+                samplerate=rate, channels=channels, dtype="int32",
+                device=device_index, callback=callback, finished_callback=finished,
+                latency="high", extra_settings=extra)
+            # Only one that opened: the second look for "the system's default"
+            # takes the default of now, not the card that went
+            self._card = f"{hostapi}::{device['name']}"
+            devices_mod.stream_opened()
+            return stream
+
+    # -- the card's end ------------------------------------------------------------
+
+    def _watch_card(self) -> None:
+        """Player-loop tick, the net under the finished callback: a card whose
+        driver says nothing as it goes stops asking for audio. Only time the
+        loop was awake counts, one tick at most: a machine that slept, or a
+        track that opened slowly, is no still card."""
+        now = time.monotonic()
+        since, self._looked = now - self._looked, now
+        ring = self._ring
+        if self._state != "playing" or ring is None or ring.ended:
+            return
+        if ring.calls != self._calls:
+            self._calls, self._still = ring.calls, 0.0
+            return
+        self._still += min(since, _TICK)
+        if self._still >= _STILL_LIMIT:
+            self._card_over(f"it asked for no audio for {_STILL_LIMIT:.0f} s")
+
+    def _card_over(self, how: str) -> None:
+        """The card ended under the playing track: stopped there, the spot
+        held. One that was gone before a paused stream was started again — it
+        never asked for audio since — is opened anew for that press: the card
+        may be back, where the old stream is dead for good."""
+        # Silent from here: the output unit of a Mac may go on, on another card
+        self._ring.dead = True
+        devices_mod.device_lost()
+        self._walk_boundaries()
+        at = self._position()
+        if self._from_pause and self._ring.calls == self._calls_from:
+            logger.info("the sound card went while paused (%s): opened again", how)
+            self._start_at(self._index, seek_to=at)
+            return
+        logger.warning("the sound card is gone (%s): stopped at slot %d, %.1f s",
+                       how, self._index, at)
+        self._hold()
+
+    def _hold(self, error: Optional[str] = None) -> None:
+        """Stopped where playback stood, for the next play to start there: the
+        card is gone — an event, told once — or it refused (`error`). Said
+        before the stream is let go: the abort of one whose card is gone may
+        wait on its thread (WASAPI exclusive, up to 10 s)."""
+        event = {"id": new_id(), "kind": "gone"} if error is None else None
+        self._resume = self._position()
+        self._held, self._current = (self._current, event), None
+        self._set_state("stopped", error=error)
+        self._teardown_pipeline()
 
     # -- progression --------------------------------------------------------------
 
@@ -517,7 +673,14 @@ class Engine:
             self._ffmpeg = None
             self._line_up_next()
 
-        # Walk boundaries against consumed frames → current slot + position.
+        self._walk_boundaries()
+
+        if self._ring.closed and self._ring.available_read() == 0:
+            self._teardown_pipeline()
+            self._set_state("stopped", error=self._error)       # what _line_up_next walked past
+
+    def _walk_boundaries(self) -> None:
+        """Consumed frames → current slot + position."""
         consumed = self._ring.frames_read
         active = None
         for b in self._boundaries:
@@ -530,10 +693,6 @@ class Engine:
             self._position_offset = 0.0
             self._boundaries = [b for b in self._boundaries if b[1] >= active[1]]
             self._emit_status()
-
-        if self._ring.closed and self._ring.available_read() == 0:
-            self._teardown_pipeline()
-            self._set_state("stopped", error=self._error)       # what _line_up_next walked past
 
     def _line_up_next(self) -> None:
         """After the current ffmpeg finished: find the next playable queue
@@ -578,9 +737,9 @@ class Engine:
 
     def _seek(self, seconds: float) -> None:
         if self._current is None:
-            # A seeded spot, or a slot waiting for its stream: nothing open
-            # to seek in — the second it starts at moves
-            if self._index >= 1 and self._state in ("paused", "loading"):
+            # A seeded spot, one a lost card left, or a slot waiting for its
+            # stream: nothing open to seek in — the second it starts at moves
+            if self._index >= 1 and (self._state in ("paused", "loading") or self._held is not None):
                 self._resume = max(0.0, seconds)
                 if self._parked is not None:
                     self._parked = (self._parked[0], self._resume)
@@ -592,8 +751,7 @@ class Engine:
         index = self._index
         self._start_at(index, seek_to=max(0.0, seconds))
         if not was_playing and self._stream is not None:
-            with devices_mod.pa_lock:
-                self._stream.stop()
+            self._stop_stream()
             self._set_state("paused")
 
     def _resync_index(self) -> None:
@@ -603,11 +761,14 @@ class Engine:
         current item was removed play whatever took its slot — or stop at
         the queue end."""
         if self._current is None:
-            if self._parked is not None:
-                # A start waiting on its stream: its slot follows its track
-                slot = self._queue.index_of(self._parked[0])
+            waits = self._parked or self._held
+            if waits is not None:
+                # A start waiting on its stream, a spot waiting for the next
+                # play: its slot follows its track
+                slot = self._queue.index_of(waits[0])
                 if slot is None:
-                    self._parked, self._resume = None, 0.0
+                    self._parked, self._held, self._resume = None, None, 0.0
+                    self._index = min(self._index, len(self._queue.snapshot()))
                     self._set_state("stopped")
                 elif slot != self._index:
                     self._index = slot
@@ -635,12 +796,17 @@ class Engine:
                 and self._state == "playing"):
             last = self._boundaries[-1][0] if self._boundaries else self._index
             if self._queue.item_at(last + 1) is not None:
-                self._ring.closed = False
-                self._line_up_next()
+                if self._ring.reopen():
+                    self._line_up_next()
+                else:
+                    # The stream ended before this tick saw it
+                    self._start_at(last + 1)
 
     # -- state/status ---------------------------------------------------------------
 
     def _teardown_pipeline(self) -> None:
+        if self._ring is not None:
+            self._ring.dead = True
         self._pump_stop.set()
         if self._ffmpeg is not None:
             try:
@@ -652,14 +818,16 @@ class Engine:
             self._pump.join(timeout=2)
             self._pump = None
         if self._stream is not None:
-            try:
-                with devices_mod.pa_lock:
-                    self._stream.abort()
-                    self._stream.close()
-            except Exception as e:
-                logger.debug("stream close: %s", e)
-            self._stream = None
-            devices_mod.stream_closed()
+            self._run += 1
+            stream, self._stream = self._stream, None
+            with devices_mod.pa_lock:
+                try:
+                    stream.abort()
+                    stream.close(ignore_errors=False)
+                except Exception as e:
+                    logger.warning("the sound card's stream did not close: %s", e)
+                    _unclosed.append(stream)
+                devices_mod.stream_closed()
         self._ring = None
         self._stream_rate = 0
         self._stream_channels = 0
@@ -670,7 +838,7 @@ class Engine:
 
     def _position(self) -> float:
         if self._ring is None:
-            return self._resume         # a seeded spot, else 0
+            return self._resume         # a seeded spot, one a lost card left, else 0
         start = None
         for b in self._boundaries:
             if b[0] == self._index:
@@ -684,6 +852,8 @@ class Engine:
     def _set_state(self, state: str, error: Optional[str] = None) -> None:
         self._state = state
         self._error = error
+        if state == "stopped":
+            self._card = None
         if error:
             logger.error("local playback: %s", error)
         self._emit_status()
@@ -694,6 +864,12 @@ class Engine:
             extra["error"] = self._error
         if self._underruns:
             extra["underruns"] = self._underruns
+        if self._held is not None:
+            item, event = self._held
+            extra["resume"] = {"index": self._index, "position": self._resume, "item": item}
+            extra["away"] = True        # the listen goes on with the play that starts here
+            if event is not None:
+                extra["output_event"] = event
         self._emit(PlaybackStatus(
             state=self._state,
             position=self._position(),

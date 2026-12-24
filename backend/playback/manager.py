@@ -66,6 +66,9 @@ _LISTENING = ("playing", "loading")
 # never, and a Play's worker is not its to hold.
 _STAT_PATIENCE_S = 3.0
 
+# What the gate tells of an output that is not there
+_OFFLINE_HINT = "turn it on, or pick another output in Settings → Audio output"
+
 
 # The stats in flight, by path: [done, answer]. One look of one path at a
 # time — a stat already in flight for a path is the one every asker waits on.
@@ -549,7 +552,7 @@ class PlaybackManager:
         first, as a renderer is: one that does not answer is no output to
         attach (an attach of HQPlayer never fails, and the tap's queue would
         meet it in the mirror) — one attached already the gate asked
-        (answering)."""
+        (answering). So is this node's own sound card."""
         from routers.settings import _read
         otype = _read("output.type")
         renderer = None
@@ -565,15 +568,17 @@ class PlaybackManager:
                 raise OutputDown(hqp_link.NOT_CHOSEN)
             if not answers_the_gate(link, lambda: {"hqplayer": f"{link.host}:{link.port}"}):
                 raise OutputDown(f"'{self._chosen()[1]}' is offline — {HqpBackend.offline_hint}")
+        elif otype == "local" and b is None:
+            from playback.local import devices
+            if not devices.present(_read("output.local_device")):
+                raise OutputDown(f"'{self._chosen()[1]}' is offline — {_OFFLINE_HINT}")
         label = (renderer.get("name") or "DLNA renderer") if renderer is not None else None
         with ExitStack() as own:
             (own if saying is None else saying).enter_context(self._connecting_to(label))
             if renderer is not None:
                 from playback.dlna_backend import renderer_online
                 if not renderer_online(renderer):
-                    raise Nowhere(
-                        f"'{label}' is offline — turn it on, or pick another "
-                        "output in Settings → Audio output")
+                    raise Nowhere(f"'{label}' is offline — {_OFFLINE_HINT}")
             logger.info("%s '%s' output — attaching it again",
                         "unhealthy" if b is not None else "inactive", otype)
             # Where the lost instance left the queue — or where an attach that
@@ -632,9 +637,7 @@ class PlaybackManager:
             return nullcontext()
         if not b.reachable(waiting=waiting):
             b._gone = True
-            hint = getattr(b, "offline_hint",
-                           "turn it on, or pick another output in "
-                           "Settings → Audio output")
+            hint = getattr(b, "offline_hint", _OFFLINE_HINT)
             raise (Nowhere if b.id == "dlna" else OutputDown)(f"'{b.label}' is offline — {hint}")
 
     @property
@@ -1516,7 +1519,8 @@ class PlaybackManager:
         if s.extra.get("paused_on_device"):
             new_data["paused_on_device"] = True
         # What another controller did to the output — took it, stopped it, had
-        # its track refused, paused the renderer: one event with an id, said
+        # its track refused, paused the renderer — or its own card that went
+        # (playback.local.engine): one event with an id, said
         # while its state stands, told once by every page connected when it
         # was minted (ROON-COEX §12.6)
         if s.extra.get("output_event"):
@@ -1543,7 +1547,8 @@ class PlaybackManager:
             taken=bool(s.extra.get("taken")),
             # HQPlayer restarted under the listen (B-286)
             restart=bool(s.extra.get("restarted")),
-            # The tab that plays it is out of hearing (playback.browser_backend)
+            # The tab that plays it is out of hearing (playback.browser_backend),
+            # or its card went under it (playback.local.engine)
             away=bool(s.extra.get("away")),
             # ...and plays on with no node: a stop kept as it sounded may be
             # behind it at the start, or at its return
@@ -1605,7 +1610,7 @@ class PlaybackManager:
         # rotation archived the queue that ended — leaves none to close,
         # whichever of the two this thread saw first. Nor the output's own
         # restart under the last slot: no end of anyone's (B-286); nor a tab
-        # out of hearing, which may play on. Handed to the one writer: this
+        # out of hearing, which may play on, nor a card that went. Handed to the one writer: this
         # thread never waits on the canon (B-283).
         ended = self.queue.snapshot()
         if (new_data["state"] == "stopped" and new_data.get("source") != "external"

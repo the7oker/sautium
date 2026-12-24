@@ -138,7 +138,8 @@ def test_a_track_queued_behind_a_tail_that_does_not_open_is_reached(monkeypatch)
     engine, queue, said, opened = _engine(monkeypatch, [True, False, False, False, True])
     late = queue.item_at(5)
     queue.remove(5)
-    engine._ring = types.SimpleNamespace(available_read=lambda: 512, frames_read=99, closed=False)
+    engine._ring = types.SimpleNamespace(available_read=lambda: 512, frames_read=99, closed=False,
+                                         reopen=lambda: True)
     engine._index, engine._current, engine._state = 1, queue.item_at(1), "playing"
     engine._boundaries = [(1, 0, 100.0, queue.item_at(1))]
     engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)

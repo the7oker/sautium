@@ -4484,6 +4484,50 @@ merged between devices.
   one session now), and the kin's `sessions` mark moves once on every node
   (it now digests the spans).
 
+### The node's own sound card that goes (2026-12-24)
+
+OUTPUT-GONE-1 (B-600). A card that stopped asking for audio left Now Playing
+at "playing", at the same second, for good. The stream was opened with no
+finished callback, and nothing watched the count of frames it took.
+
+- **What PortAudio 19.7.0 (the build in sounddevice's wheels) does, read from
+  its source.** WASAPI: the stream's thread meets the error, calls the
+  finished callback and ends. In shared mode that takes tens of milliseconds.
+  In exclusive mode it may wait out its 10 s event timeout, and `abort` waits
+  with it. ASIO: a driver that stops calling is not noticed at all, and the
+  stream stays "active". Core Audio: the finished callback comes when the
+  output unit stops. The unit may then go on by itself, on the system's
+  default device (Apple's engineers, 2009; not tried on a Mac of today).
+  A stream paused as its card went starts again without an
+  error on WASAPI and ends before it asks for audio. An open of a card that
+  went is refused as "Insufficient memory".
+- **The finished callback is the event, the loop's tick the net under it.**
+  PortAudio calls it for our own stops too, so each start and each stop of
+  ours is numbered and only the end of the start that plays counts. The net
+  counts the time no callback came while the state said playing, 5 s of it,
+  one tick at most per turn: a machine that slept adds a quarter of a second.
+- **The spot is held as a lost renderer's is**: stopped at the second
+  reached, `resume` on the status, the listen kept (`away`), so the Play
+  after it goes on with the same listen. It is said before the stream is let
+  go, because the abort may wait on the dead card's thread.
+- **The same card or none.** PortAudio lists devices once, as it starts, so a
+  card that came back is not in that list. A loss or a failed open marks the
+  list stale; the next Play reads the hardware anew and finds the card by
+  host API and name, wherever it is numbered now. The index is read and
+  opened under one lock. With "System default output" the card is the one the
+  default was as Play was pressed: a seek or a rate change opens that one, and
+  the person's next Play from a stop takes the default of the list as it is
+  then: read anew once a card went, else as PortAudio last read it.
+- **A stream declared over gives silence until it is let go.** Up to 8 s of
+  the track are in the ring, and a unit that went on by itself would play
+  them on the other card.
+- **A close that fails keeps the stream's object.** Core Audio leaves the unit
+  of a dead device as it is when its stop fails; the callbacks sounddevice
+  holds for it must outlive it.
+- **What no software sees:** a DAC switched off whose USB receiver the bus
+  feeds, or one behind S/PDIF. The card is there, its clock runs, the sound
+  goes nowhere.
+
 ## Known Gotchas
 
 - **A database image's tag moves under the datadirs made from it.**

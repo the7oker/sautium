@@ -41,6 +41,10 @@ pa_lock = threading.RLock()
 # stream exists, whatever backend owns it.
 _open_streams = 0
 
+# PortAudio's device list may be out of date: a card ended under its stream, or
+# did not open (device_lost). The next look for a device reads the hardware anew.
+_stale = False
+
 
 def stream_opened() -> None:
     global _open_streams
@@ -52,6 +56,14 @@ def stream_closed() -> None:
     global _open_streams
     with pa_lock:
         _open_streams -= 1
+
+
+def device_lost() -> None:
+    """A card ended under its stream, or did not open: the list still names
+    it, at an index that opens nothing even once it is back."""
+    global _stale
+    with pa_lock:
+        _stale = True
 
 
 def available() -> bool:
@@ -137,6 +149,7 @@ def rescan() -> None:
     init — a DAC plugged in AFTER the backend started is invisible until a
     terminate+initialize cycle (hotplug is not tracked). Refuses while any
     stream is open: reinit would invalidate it natively."""
+    global _stale
     if sd is None:
         return
     with pa_lock:
@@ -144,6 +157,9 @@ def rescan() -> None:
             logger.warning("device rescan skipped: %d stream(s) open",
                            _open_streams)
             return
+        # As fresh as it gets here, a refused reinit's list included: asked
+        # again at the next card that does not open, never at every track
+        _stale = False
         if not _reinit_survives_elsewhere():
             return
         try:
@@ -156,24 +172,42 @@ def rescan() -> None:
 
 def resolve_device(device_id: Optional[str]) -> int:
     """PortAudio device index for a stored device_id, resolved at stream-open
-    time. None picks the default WASAPI/CoreAudio output. Raises LookupError
-    when the device is gone (unplugged) — surfaces as a loud playback error,
-    not a silent fallback."""
+    time and good only under the pa_lock it was read in: a rescan numbers the
+    devices anew. None picks the default WASAPI/CoreAudio output. A device
+    the list does not name, or a list known out of date (device_lost), has
+    the hardware looked at again: a DAC switched on since is found by its name
+    and host API. Raises LookupError when it is not there — never another
+    device in its place."""
     if sd is None:
         raise LookupError("sounddevice unavailable")
     with pa_lock:
-        if device_id is None:
-            for d in list_devices():
-                if d["is_default"] and d["hostapi"] != "ASIO":
-                    idx = _index_of(d["hostapi"], d["name"])
-                    if idx is not None:
-                        return idx
-            raise LookupError("no default output device")
-        hostapi, _, name = device_id.partition("::")
-        idx = _index_of(hostapi, name)
+        idx = None if _stale else _listed(device_id)
         if idx is None:
-            raise LookupError(f"output device not found: {device_id}")
+            rescan()
+            idx = _listed(device_id)
+        if idx is None:
+            raise LookupError("no default output device" if device_id is None
+                              else f"output device not found: {device_id}")
         return idx
+
+
+def present(device_id: Optional[str]) -> bool:
+    """Is the device there to be opened, as far as the system lists it?"""
+    try:
+        resolve_device(device_id)
+    except LookupError:
+        return False
+    return True
+
+
+def _listed(device_id: Optional[str]) -> Optional[int]:
+    if device_id is None:
+        for d in list_devices():
+            if d["is_default"] and d["hostapi"] != "ASIO":
+                return _index_of(d["hostapi"], d["name"])
+        return None
+    hostapi, _, name = device_id.partition("::")
+    return _index_of(hostapi, name)
 
 
 def _index_of(hostapi: str, name: str) -> Optional[int]:
