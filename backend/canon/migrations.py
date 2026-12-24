@@ -438,8 +438,9 @@ def normalize_artists(
     dry_run: bool = False,
 ) -> Dict:
     """
-    Run artist normalization — deterministic, offline. Splits only ALWAYS-collaboration
-    separators (feat./ft./featuring/vs./pres./aka/meets); '&'/','/'and' are kept whole
+    Run artist normalization — deterministic, offline. Splits only a credit of several
+    names (canon.split: feat., and vs./pres./… outside a name MusicBrainz registers
+    whole); '&'/','/'and' are kept whole
     (splitting them needed a non-deterministic Last.fm lookup that forked UUIDs across nodes).
 
     Args:

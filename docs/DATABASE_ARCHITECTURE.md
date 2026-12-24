@@ -243,8 +243,12 @@ and the missing albums compare titles by `discography.release_match_key`
 (`compare_key` over the title with its edition, disc and article off;
 "Диск 1" is a disc as "Disc 1" is), and a title that names no album ("CD 1")
 has no key and matches nothing — two such copies are one album only in folders
-named as discs. The key is never an id: `album_uuid` takes the title itself,
-so a different key only changes which title a folder's files get. The key of
+named as discs. A tag "Unknown Album" (a disc ripped with no network) is no
+album tag to the folder rule since 2026-12-24 (CANON-MEND-2, M6): the folder
+names the album, and three such discs in three folders are three albums, not
+one in three copies. A folder read before is put right when a scan reads a file
+in it again or anew; an HQPlayer library's sync moves none of its rows. The key
+is never an id: `album_uuid` takes the title itself, so a different key only changes which title a folder's files get. The key of
 before kept a-z0-9 alone, one empty key for every Cyrillic, Greek or Japanese
 title; `album_titles_v1` undoes once what it joined (`canon/album_titles.py`,
 the owner's yes 2026-12-22): copies of sibling folders and the albums of one
@@ -276,7 +280,7 @@ position on the release its copy is identified to, its length within
 artist read at the artist layer
 (`_ArtistReading`, the owner's three layers, artist → album → track, one
 way: the credit never names it): cleaned, a VA placeholder MB's Various
-Artists, a featuring compound's first part, a name MB registers whole
+Artists, a credit's first name (below), a name MB registers whole
 kept (its joining word spelt `&`, `and` or `+`: "Florence And The
 Machine" is "Florence + the Machine"), a compound every part of which MB
 knows its first part (its joining words in any case since 2026-12-20,
@@ -298,18 +302,46 @@ The East Side Boyz", `match.respelt_whole`). Then ONE MB artist, written as
 its name — by name (&↔and↔+, MB's punctuation, the unaccent fold), by alias
 where the name is no compound and by its own spelling (never its joining word
 respelt: MB keeps a collaboration's "X and Y" as an alias redirected onto a
-member), an inverted "Last, First" by sort name. The spellings are one copy,
+member), an inverted "Last, First" by sort name. MB's special-purpose artists
+are nobody here, in a credit head and in a similar artist's stub (since
+2026-12-24, CANON-MEND-2; until then Various Artists alone, so a file tagged
+"Unknown Artist", an alias of [unknown], was read as "[unknown]"): a word one of
+them bears names the artist whose own name it is ("Nature"), and nobody by an
+alias or as a looser candidate. The spellings are one copy,
 `mb_slice_queries.name_spellings`, which the slice server probes too. Several
 candidates: the one whose discography holds the copy's album, else whose
 recording of the file's title is of its length (2 s), or two of the copy's
 titles, while no title is another's; a name that is one candidate's own MB
 name is that artist.
+**A credit's first name** (`split.detect_compound_type`, the one rule for a
+file, a similar artist, a scrobble and a provider's search): "feat." and
+"featuring" always cut; "ft.", "vs.", "pres.", "aka" and "meets" only where MB
+registers no name around the word — the whole, or a run of the pieces about
+it of up to three joins, the most such a name of MB's holds
+(`mb_slice_queries.names_around`) —, by an artist's name, never an alias, the
+abbreviation's full stop there or not. Since 2026-12-24, CANON-MEND-2: until
+then every one always cut, so "Boy Meets Girl" was "Boy" with a guest "Girl",
+"MC 900 Ft. Jesus" was "MC 900"; `whole_names_v1` settled once the copies cut
+so. A node without the dump asks the other nodes for those names, off the tag
+as the canon cleans it, and for the other parts of a list the word stands in
+("Ann" of "Boy Meets Girl & Ann": `mb_slice_queries.names_read`, one pool with
+the rest, `pending_slice_names`), and cuts until a slice brings one: the file
+is on the first name meanwhile, the slice wakes that artist, and MusicBrainz's
+answer on the slice's row decides as in any reading here. The file then ends on
+the id a node with the dump gave it, and its album's credit goes with it,
+whatever else the first name's artist owns (`occurrence._album_credit_follows`).
+A name nobody registers is a signed zero-match and stays cut.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
 `MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
 (`name_key`: ВИА «…» for a tag without the quotes; since 2026-12-22,
 KEY-SCRIPT-2: two such artists, another's own name, a compound decide nothing
-by it), else only by the album. What is left — no fit, an
+by it), else only by the album, and since 2026-12-24 (CANON-MEND-2) only
+where that one holds one of the copy's titles too: "Stone Garden" (whom MB
+lacks) with an album "Live" was read as "Stone Gardens", who has a "Live" of
+other songs. A node fed by slices holds an artist's recordings only with his
+own slice, which nothing asks for by the tag's name: without it the album
+decides there alone. What is left — no fit, an
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
@@ -390,7 +422,16 @@ answer for its MBID bears it out (its name, alias or sort name; never a
 refuted pair), written as MusicBrainz names it, and the album, title and
 print channels read MusicBrainz's answers; an answer not here yet leaves
 the tag's spelling and is asked for the artist the file is on, whose pass
-its arrival wakes. An artist row every file left for one row hands its
+its arrival wakes. A refuted pair is remembered until MusicBrainz says other
+names of that artist (since 2026-12-24, CANON-MEND-2, M8; before, until a dump
+load, so a node without one refused the right artist for good): the answer
+that brings them (an alias added, a rename, a merge, an MBID it did not know)
+opens the pair and makes its artist due (a heard credit too), and his next
+pass weighs it by that answer (`mb_answers._forget_refuted`). A heard credit
+with no files is bound here on MusicBrainz's credits of up to three of its recordings, all asked at
+once, and only where they name one artist (M7, the same date; before, the
+first recording that answered decided, where a node with the dump calls two
+namesakes ambiguous). An artist row every file left for one row hands its
 MBIDs to that row — since 2026-12-21 (CANON-WITH-2) only those whose
 artist MB names by that row's name, or an alias where that name is no
 compound: a binding names an artist, and the files may have gone to
@@ -418,7 +459,9 @@ CANON-WITH-3, before a release carried it, each of their tracks moved or
 not rid of the featured credits below) and `name_spellings_v1` (2026-12-23,
 NAME-SPELL-1: once, the copies whose tag artist the comparison above cuts
 otherwise than `lower()` alone did; the featured credits of the moved tracks
-only).
+only) and `whole_names_v1` (2026-12-24, CANON-MEND-2: once, the copies whose
+tag artist was cut inside a name MB registers whole; the featured credits of
+each of their tracks).
 
 **Who else is on an owned track is derived from its files**
 (`credits.derive_featured`, since 2026-12-23, TAG-CREDITS-2, B-539; until
@@ -470,7 +513,7 @@ CANON-WITH-3 and CANON-WITH-4, `occurrence.settle_featured`): a renamed or
 merged track brings the old track's rows along, and those named the old key —
 the rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
 0.3.14's cut. Each tag artist of the track's files is cut as the reading cuts
-it before MB is asked (the feat./vs./pres. cut, each segment at its separators); a row the
+it before its "&" and commas (`_ArtistReading.segments`, each segment then at its separators); a row the
 tag spells as a span (a piece or a run of pieces, compared by the identity
 fold and the joining word's spellings) is contradicted where that span
 overlaps, without containing it, a part of today's cut MB registers whole —
@@ -997,7 +1040,10 @@ local only, not in his backup, and a support bundle carries its counts.
 
 A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
 2026-12-23): a value its column does not hold is left out whole, as if the
-file did not have it. Nothing is cut — of a title, an artist or an album a cut
+file did not have it, and since 2026-12-24 (CANON-MEND-2) a track, a disc or a
+total past 9,999, which is no number of an album's but a barcode or a date: a
+file declaring two thousand million tracks had the canon list every one it
+lacks. Nothing is cut — of a title, an artist or an album a cut
 value would mint the identity of a name nobody wrote. A genre tag is split
 into its genres first; an APEv2 item that is no UTF-8 text says nothing. So a
 too-long artist leaves the album artist to name the track, a too-long album

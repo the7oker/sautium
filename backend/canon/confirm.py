@@ -204,14 +204,15 @@ def part_premise(part: str, a: dict) -> bool:
     """`part` of a compound name is MusicBrainz's name or an alias of `a`, as
     the name path of a collaboration split nominates its members
     (canon.match.part_mbids: accents and punctuation aside) — a run of parts
-    (a separator inside it, canon.content.compound_parts) by its name alone,
-    its joining word in any spelling, as the whole is (registered_whole)."""
+    (a separator inside it, canon.content.compound_parts, or a joining word,
+    canon.split) by its name alone, its joining word in any spelling, as the
+    whole is (registered_whole)."""
     from canon.content import _COLLAB_RE
     from canon.match import _own_spellings
-    from desktop.p2p.mb_slice_queries import name_spellings
+    from desktop.p2p.mb_slice_queries import name_spellings, names_around
     if not (part or "").strip():
         return False
-    if _COLLAB_RE.search(part):
+    if _COLLAB_RE.search(part) or names_around(part):
         return _spelled(a, name_eq=name_spellings(part))
     return _spelled(a, both_eq=[part], unaccent_eq=_own_spellings(part))
 
@@ -526,7 +527,9 @@ def mb_name(mbid: str) -> Optional[str]:
 def withdraw(artist_id: str, mbid: str) -> None:
     """MusicBrainz's answers refute that the local artist is `mbid`: the
     binding goes, with its albums' attribution, and the pair is remembered —
-    no tier binds it again (the artist_mbids trigger refuses it)."""
+    no tier binds it again (the artist_mbids trigger refuses it) until an
+    answer of MusicBrainz's gives the artist other names
+    (mb_answers._forget_refuted) or a dump is loaded."""
     with transaction() as cur:
         cur.execute("""INSERT INTO mb_refuted_bindings (artist_id, mbid)
                        SELECT %(a)s::uuid, %(m)s::uuid

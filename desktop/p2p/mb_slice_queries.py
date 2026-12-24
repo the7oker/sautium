@@ -498,14 +498,83 @@ def mb_spelling(name: str) -> str:
     return " ".join(unicodedata.normalize("NFC", name).translate(_MB_PUNCT).split())
 
 
+def clean_artist_name(name: str) -> str:
+    """A tag's artist as the canon reads it (canon.identity): trailing
+    separators, placeholders and whitespace artifacts off. Here, because a
+    node without the dump asks the other nodes for the names the canon looks
+    up (pending_slice_names)."""
+    # Collapse multiple spaces
+    name = re.sub(r'\s{2,}', ' ', name)
+    # Remove placeholder suffixes: "X/VARIOUS", "X & Various Artists"
+    _ph = r'(?:various(?:\s+artists?)?|va|unknown(?:\s+artist)?)'
+    name = re.sub(r'\s*[/&,;]\s*' + _ph + r'\s*$', '', name, flags=re.IGNORECASE)
+    name = re.sub(r'^\s*' + _ph + r'\s*[/&,;]\s*', '', name, flags=re.IGNORECASE)
+    # Strip trailing separators: & ; , /
+    name = re.sub(r'[\s&;,/]+$', '', name)
+    # Strip trailing incomplete patterns: "feat." "feat" "ft." at end
+    name = re.sub(r'\s+(?:feat\.?|ft\.?|pres\.?)\s*$', '', name, flags=re.IGNORECASE)
+    return name.strip()
+
+
+# The words a credit joins two names by and a name of one act may hold as well
+# ("Boy Meets Girl", "Art vs Science"): (pattern, label), in the order
+# canon.split cuts at them, and only where MusicBrainz registers no name the
+# word stands inside (names_around; "feat." is no such word: always cut).
+JOINING_WORDS = ((r"ft\.?", "ft."), (r"vs\.?", "vs."), (r"pres\.?", "pres."), ("aka", "aka"), ("meets", "meets"))
+_JOINING = "|".join(w for w, _label in JOINING_WORDS)
+_JOINING_WORD = re.compile(rf"\s+(?:{_JOINING})(?=\s)", re.IGNORECASE)
+_JOINS = re.compile(rf"\s+(?:{_JOINING}|&|and|with)(?=\s)", re.IGNORECASE)
+# What no name reaches across: "feat.", and in a name shorter than the whole
+# a list's own separators
+_FEATURING = re.compile(r"\s+feat(?:uring|\.)?(?:\s+|$)", re.IGNORECASE)
+_LISTED = re.compile(r"[,;]|\s/\s")
+# How many joins a run of a tag's pieces is looked up with, the whole aside: no
+# name MusicBrainz registers with a joining word holds more (2 of its 1,231
+# hold three, 2026-12), and a DJ mix's tag names dozens
+_JOINS_IN_A_NAME = 3
+# A list's parts, its joining words left inside them
+_PARTS = re.compile(rf"{_LISTED.pattern}|\s(?:&|and|with)(?=\s)", re.IGNORECASE)
+# An abbreviation's full stop, which a tag and MusicBrainz put or leave out
+_FULL_STOP = re.compile(r"(?<=\s)(ft|vs|pres)\.?(?=\s)", re.IGNORECASE)
+
+
+def names_around(name: str) -> list:
+    """Each joining word (JOINING_WORDS) of `name` with the names it may stand
+    inside: [(where it starts, [name])] — the whole, and every run of the
+    pieces around it up to _JOINS_IN_A_NAME joins. "Boy Meets Girl & Ann" is asked as itself and as "Boy
+    Meets Girl". The canon looks them up before it cuts there (canon.split),
+    and a node without the dump asks the other nodes for them
+    (pending_slice_names): one rule, or a name the canon needs is never here.
+    None longer than the slice server answers for."""
+    out = []
+    for word in _JOINING_WORD.finditer(name):
+        at = word.start()
+        lo = max((m.end() for m in _FEATURING.finditer(name) if m.end() <= at), default=0)
+        hi = min((m.start() for m in _FEATURING.finditer(name) if m.start() >= word.end()), default=len(name))
+        spans = [(lo, hi)]
+        lo = max((m.end() for m in _LISTED.finditer(name, lo, at)), default=lo)
+        hi = min((m.start() for m in _LISTED.finditer(name, word.end(), hi)), default=hi)
+        joins = [m.span() for m in _JOINS.finditer(name, max(lo, at - NAME_MAX_CHARS),
+                                                   min(hi, word.end() + NAME_MAX_CHARS))]
+        starts = [e for _s, e in reversed(joins) if e <= at] + [lo]
+        ends = [s for s, _e in joins if s >= word.end()] + [hi]
+        spans += [(a, b) for i, a in enumerate(starts) for j, b in enumerate(ends) if 1 + i + j <= _JOINS_IN_A_NAME]
+        out.append((at, list(dict.fromkeys(" ".join(name[a:b].split()).strip(" &;,/")
+                                           for a, b in spans if b - a <= NAME_MAX_CHARS))))
+    return out
+
+
 def joiner_spellings(name: str) -> list:
     """`name` (whitespace collapsed) plus its joining word spelt the other
     ways that name the SAME entity: ' & ' <-> ' and ' <-> ' + '. MB registers
     many bands under 'and' ('Jon and Vangelis', 'Gerry and the Pacemakers')
     and some under '+' ('Florence + the Machine', 'Mike + The Mechanics'),
     while libraries and Last.fm tag them with '&' or 'and' ("+" since
-    2026-12-20, CANON-WITH-1). The one copy: the slice server probes these
-    (name_spellings) and the requester's canon reads by them (canon.match)."""
+    2026-12-20, CANON-WITH-1). And 'vs.' <-> 'vs', 'ft.' <-> 'ft', 'pres.' <->
+    'pres': MB writes a name of one act either way ('MC 900 Ft Jesus', '10 Ft.
+    Ganja Plant'; since 2026-12-24, CANON-MEND-2). The one copy: the slice
+    server probes these (name_spellings) and the requester's canon reads by
+    them (canon.match)."""
     n = " ".join(name.split())
     out = [n]
     for v in (re.sub(r"\s+&\s+", " and ", n),
@@ -515,7 +584,7 @@ def joiner_spellings(name: str) -> list:
               re.sub(r"\s+\+\s+", " & ", n)):
         if v not in out:
             out.append(v)
-    return out
+    return list(dict.fromkeys(out + [_FULL_STOP.sub(stop, v) for v in out for stop in (r"\1.", r"\1")]))
 
 
 def name_spellings(name: str) -> list:
@@ -825,6 +894,35 @@ _ASKABLE = """{name} IS NOT NULL AND btrim({name}) <> ''
                   AND lower(btrim({name})) <> 'various artists'"""
 
 
+def joined_tags(cur) -> list:
+    """The tag artists of this node's files, here or at the HQPlayer, that
+    hold a joining word (JOINING_WORDS) — by the canon's own pattern: what
+    PostgreSQL calls a space depends on the database's locale."""
+    cur.execute("""
+        SELECT DISTINCT coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)
+          FROM (SELECT raw_artist, raw_album_artist FROM media_files
+                UNION ALL
+                SELECT raw_artist, raw_album_artist FROM hqp_library_files) f
+         WHERE coalesce(nullif(f.raw_artist, ''), f.raw_album_artist) ~* %s""",
+                ("|".join(label.rstrip(".") for _word, label in JOINING_WORDS),))
+    return [tag for tag, in cur.fetchall() if _JOINING_WORD.search(tag)]
+
+
+def names_read(tag: str) -> set:
+    """The names the canon looks up to read a tag artist that holds a joining
+    word: those the word may stand inside, and the parts of the list it is in
+    and their runs ("Ann" of "Boy Meets Girl & Ann": a compound is cut only
+    where every part is an artist), none where "feat." cuts first."""
+    name = clean_artist_name(tag) or tag
+    names = {n for _at, around in names_around(name) for n in around}
+    if not _FEATURING.search(name):
+        edges = [0] + [x for m in _PARTS.finditer(name) for x in m.span()] + [len(name)]
+        parts = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if name[a:b].strip()]
+        names |= {name[a:b].strip() for i, (a, _b) in enumerate(parts)
+                  for _a, b in parts[i:i + 1 + _JOINS_IN_A_NAME]}
+    return names
+
+
 def pending_slice_names(conn, limit: int = 200) -> list:
     """The artist names the local canon pipeline waits on — up to `limit` of
     them, DRAWN AT RANDOM from all of them, each in one form (lower(btrim()),
@@ -841,6 +939,10 @@ def pending_slice_names(conn, limit: int = 200) -> list:
     - owned artists past their last_mb_sync watermark — here or at the
       HQPlayer (canonicalize_pending's feed): album canon, editions,
       discographies and carry pushability gate on them;
+    - the names a tag artist of an owned file that holds a joining word is
+      read by ("Boy Meets Girl": names_read): the file is on the credit's
+      first name until a slice brings one the word stands inside, and is read
+      again then (canon.split; mb_slice_client wakes the artist it is on);
     - the names imported Last.fm scrobbles wait on (pending_scrobble_artists)
       — canon.scrobbles places them once their slice is here — but not
       while an import's walk is reading pages: the walk reads the newest
@@ -871,8 +973,11 @@ def pending_slice_names(conn, limit: int = 200) -> list:
     lowercased), the stubs near a recent listen before the rest — which put
     the reason for each name on the wire."""
     with conn.cursor() as cur:
+        read = sorted(set().union(*map(names_read, joined_tags(cur))))
         cur.execute("""
             WITH pending AS (
+                SELECT unnest(%(read)s::text[]) AS name
+                UNION ALL
                 SELECT ar.name
                 FROM artists ar
                 WHERE EXISTS (
@@ -927,7 +1032,7 @@ def pending_slice_names(conn, limit: int = 200) -> list:
                                 AND (f.matched_ids > 0 OR f.fetched_at > now() - interval '30 days'))
             ORDER BY random()
             LIMIT %(lim)s
-        """, {"lim": limit, "name_max": NAME_MAX_CHARS})
+        """, {"lim": limit, "name_max": NAME_MAX_CHARS, "read": read})
         names = [r[0] for r in cur.fetchall()]
         # The ledger is keyed by name_key, which SQL's lower(btrim()) matches
         # for every name but a few (a non-breaking space, a dotted capital I):

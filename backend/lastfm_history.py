@@ -85,12 +85,12 @@ def _set(**fields) -> None:
 
 
 def name_key(artist: str) -> str:
-    """The waiting room's per-name key: the head of a safe compound credit
-    ("A feat. B" → "A") in the MB slice ledger's own form, so the slice cycle
-    can ask for it as it is."""
-    from canon.split import detect_compound_type
+    """The waiting room's per-name key: the first name of a credit of several
+    ("A feat. B" → "A", canon.split) in the MB slice ledger's own form, so the
+    slice cycle can ask for it as it is."""
+    from canon.split import detect_compound_type, registered_unless_loading
     from desktop.p2p.mb_slice_queries import name_key as slice_key
-    compound = detect_compound_type(artist)
+    compound = detect_compound_type(artist, registered_unless_loading)
     return slice_key(compound[2][0] if compound else artist)
 
 

@@ -77,6 +77,12 @@ def _rows(cur):
     ({"tracknumber": f"A{BIG}"}, {"track_number": None, "track_total": None}),
     ({"tracknumber": f"1/{BIG}"}, {"track_total": None}),
     ({"tracknumber": "9" * 5000}, {"track_number": None, "track_total": None}),
+    # what an integer column holds and no album numbers so far: a barcode, a date
+    ({"tracknumber": "10000"}, {"track_number": None, "track_total": None}),
+    ({"tracknumber": "20041105/10000"}, {"track_number": None, "track_total": None}),
+    ({"discnumber": "1/10000"}, {"disc_total": None}),
+    ({"discnumber": "20041105"}, {"disc_total": None}),
+    ({"tracknumber": "9999/9999"}, {"track_number": 9999, "track_total": 9999}),
     ({"discnumber": BIG}, {"disc_total": None}),
     ({"discnumber": f"1/{BIG}"}, {"disc_total": None}),
 ])
@@ -125,6 +131,65 @@ def test_an_item_that_is_no_text_costs_an_ape_tag_that_item(cur, library, main_m
     _round(main_module)
     assert [(r["track"], r["artist"], r["genres"]) for r in _rows(cur)] == ([(title, "Aurora", [])] if title else [])
     assert _list(cur) == ({} if title else {"LP/01.wv": "no_title"})
+
+
+def test_a_node_that_holds_a_huge_number_starts_and_scans(cur, library, template, main_module):  # noqa: F811
+    """A release before 2026-12-24 (CANON-MEND-2) kept a number up to the
+    column's width, and the canon built the list of every position below it:
+    the first settle after such a file ate the node's memory. A row that is
+    here already costs nothing now: no list is built, whatever the rows
+    declare."""
+    import database
+    from canon.content import arriving_albums
+    from canon.occurrence import settle_copies
+    for n, title in enumerate(("One", "Two"), 1):
+        path = _flac(template, library / "LP" / f"{n:02d}.flac", title, "Aurora", "LP")
+        audio = FLAC(path)
+        audio.update({"tracknumber": str(n)})
+        audio.save()
+    _round(main_module)
+    cur.execute("SELECT DISTINCT album_id::text FROM album_variants")
+    (album,), = cur.fetchall()
+    huge = 2 ** 31 - 1
+    for row in ({"track_number": huge}, {"track_total": huge}, {"disc_total": huge},
+                {"disc_number": huge}, {"track_number": huge, "disc_number": huge, "track_total": huge,
+                                        "disc_total": huge}):
+        cur.execute("UPDATE media_files SET track_number = 2, disc_number = 1, track_total = NULL, disc_total = NULL "
+                    "WHERE raw_track_name = 'Two'")
+        cur.execute("UPDATE media_files SET " + ", ".join(f"{c} = %({c})s" for c in row) +
+                    " WHERE raw_track_name = 'Two'", row)
+        assert arriving_albums([album]) == ({album} if row.keys() & {"track_total", "disc_total"} else set())
+        with database.SessionLocal() as db:
+            assert settle_copies(db, complete=True)["moved"] == 0
+            db.rollback()
+        _round(main_module)                     # the next start's walk
+    assert len(_rows(cur)) == 2
+
+
+def test_the_first_position_a_copy_lacks():
+    """The one hole the canon asks for, against its definition written out:
+    every position below the highest held or declared on a disc held, and the
+    first of a disc lacked whole."""
+    import random
+    from canon.occurrence import _first_lacking
+    rnd = random.Random(20261224)
+
+    def holes(files):
+        discs = {f["pos"][0] for f in files}
+        last = max(max(discs), max(f["disc_total"] or 0 for f in files))
+        out = {(d, 1) for d in range(1, last + 1) if d not in discs}
+        for d in discs:
+            held = {f["n"] for f in files if f["pos"][0] == d}
+            top = max(max(held), max(f["track_total"] or 0 for f in files if f["pos"][0] == d))
+            out |= {(d, n) for n in range(1, top + 1) if n not in held}
+        return out
+
+    for _ in range(2000):
+        files = [{"n": n, "pos": (rnd.choice((1, 1, 2, 3)), n), "track_total": rnd.choice((None, 0, 3, 5)),
+                  "disc_total": rnd.choice((None, None, 2, 4))}
+                 for n in (rnd.randint(1, 5) for _ in range(rnd.randint(1, 8)))]
+        assert _first_lacking(files) == min(holes(files), default=None)
+    assert _first_lacking([]) is None
 
 
 def test_a_sheets_odd_field_costs_that_field(cur, library, template, main_module):  # noqa: F811

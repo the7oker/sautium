@@ -53,6 +53,7 @@ an owned file between tracks for good: the folds of two copies
 that read no single file (B-134's twins, the featuring-credit fold) are
 retired, as their keeper was a function of the copies a node held."""
 
+import itertools
 import logging
 import re
 import unicodedata
@@ -199,8 +200,9 @@ class _ArtistReading:
     pass decided chooses the next pass.
 
     The tag's name is read first: cleaned (canon.identity), a placeholder
-    ("Various", "VA") MusicBrainz's Various Artists, a safe
-    compound's first part (feat./vs./pres., canon.split), a name MusicBrainz
+    ("Various", "VA") MusicBrainz's Various Artists, a credit's first name
+    (feat./vs./pres. …, canon.split: "feat." always, the others only where
+    MusicBrainz registers no name around the word), a name MusicBrainz
     registers whole kept whole, else the first part of a compound every part
     of which MusicBrainz knows, a run of parts it registers whole one part
     (canon.content.name_parts) — each compared as spelt, then with accents,
@@ -217,7 +219,9 @@ class _ArtistReading:
     common title of no fitting length decides nothing). No such
     artist: the canon's looser candidates (a prefix stripped or added, a
     reordered or re-encoded name, the trigram search) only where the copy's
-    album is one of the candidate's — the same album channel. Namesakes of
+    album is one of the candidate's — the same album channel — and so is one
+    of its titles: a similar name and an everyday album ("Live") are two
+    artists' as often as one's. Namesakes of
     one name are one artist row as ever (the uuid is the name's), and are
     asked the same channels: none of them fitting leaves the name undecided
     too ("Jon" on "The Friends of Mr. Cairo"); a name that is one of several
@@ -234,8 +238,10 @@ class _ArtistReading:
         self._db = db
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._cuts: Dict[str, List[str]] = {}
+        self._segments: Dict[str, List[str]] = {}
         self._whom: Dict[str, Named] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
+        self._nobodys: set = set()      # names a special-purpose artist bears
         self._by_alias: Dict[tuple, Optional[str]] = {}
         self._albums: Dict[frozenset, set] = {}
         self._recordings: Dict[frozenset, Dict[str, list]] = {}
@@ -344,7 +350,7 @@ class _ArtistReading:
             own = artists.get(str(artist_uuid(spelling)))
             if own:
                 return own[0]       # a name beats another artist's alias
-        else:
+        elif spelling not in self._nobodys:
             if spelling not in self._loose:
                 self._loose[spelling] = self._candidates(spelling)
             artists = self._loose[spelling]
@@ -353,9 +359,14 @@ class _ArtistReading:
             aliased = self._aliased(spelling, artists)
             if aliased:
                 return aliased
+            # an everyday title ("Live") is on another artist's shelf too: the
+            # album alone does not make a similar name his
             out = self._decide(spelling, artists, album, (), None, None)
-            if out != spelling:
+            if out != spelling and self._holds_any(artists, out, {*titles, title}):
                 return out
+            out = spelling
+        else:
+            return spelling
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
 
@@ -365,11 +376,10 @@ class _ArtistReading:
         name or alias reads so too, and none for a compound or by one (its
         alias is a credit's redirect onto a member). On a node fed by slices
         the aliases are those MusicBrainz answered."""
-        from canon.content import _VA_GID
         from canon.match import _PHANTOM_SEP
         from db_pool import db_query
         from name_key import name_key
-        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids if g != _VA_GID))
+        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids))
         if memo not in self._by_alias:
             own, named, aliased = name_key(spelling), {}, set()
             if not re.search(_PHANTOM_SEP, spelling, re.IGNORECASE):
@@ -384,7 +394,7 @@ class _ArtistReading:
                 aliased = {g for g, a in aliases if name_key(a) == own
                            and not re.search(_PHANTOM_SEP, a, re.IGNORECASE)}
                 named = {g: n for n, gids in artists.values() for g in gids
-                         if g in memo[1] and (g in aliased or name_key(n) == own)}
+                         if g in aliased or name_key(n) == own}
             self._by_alias[memo] = next(iter(named.values())) if len(named) == 1 and aliased else None
         return self._by_alias[memo]
 
@@ -494,22 +504,19 @@ class _ArtistReading:
 
     def _cut(self, cleaned: str) -> List[str]:
         """The parts the reading cuts a cleaned tag name into, its head
-        first — [the name] where it reads it whole: a safe compound's parts
-        (feat./vs./pres., canon.split), else the name whole where MusicBrainz
-        registers it so, else a compound's parts where MusicBrainz knows
-        every one (canon.content.name_parts). _Wait while a node fed by
-        slices lacks an answer the cut needs."""
+        first — [the name] where it reads it whole: the names a credit joins
+        (segments), else the name whole where MusicBrainz registers it so,
+        else a compound's parts where MusicBrainz knows every one
+        (canon.content.name_parts). _Wait while a node fed by slices lacks an
+        answer the cut needs."""
         from canon import confirm
         from canon.content import name_parts
         from canon.match import match_whole_gids
-        from canon.split import detect_compound_type
         if cleaned in self._cuts:
             return self._cuts[cleaned]
-        safe = detect_compound_type(cleaned)
-        out = [cleaned]
-        if safe:
-            out = safe[2]
-        else:
+        out = self.segments(cleaned)
+        if len(out) < 2:
+            out = [cleaned]
             whole = match_whole_gids(cleaned)
             # on a node fed by slices, a whole and a compound's parts are
             # MusicBrainz's as its answers bear them out: a slice's row alone
@@ -536,6 +543,54 @@ class _ArtistReading:
         from canon import confirm
         return not self.checked or bool(self._confirm(run, {"": (run, gids)}, confirm.part_premise))
 
+    def segments(self, tag: str) -> List[str]:
+        """A tag artist as the reading cuts it before MusicBrainz is asked of
+        its "&" and commas: cleaned, the names a credit joins by feat./vs./
+        pres. … (canon.split), else the name; a placeholder ("Various") none.
+        A joining word cuts until MusicBrainz registers a name around it. A
+        node without the dump asks the other nodes for those names
+        (mb_slice_queries.pending_slice_names) and cuts until a slice brings
+        one: most are nobody's, and the slice's arrival wakes the artist the
+        file is on meanwhile, so the file ends where a node with the dump has
+        it. _Wait while MusicBrainz's answer on the slice's row is not here."""
+        from canon.content import _VA_NAMES
+        from canon.identity import _clean_artist_name
+        from canon.split import detect_compound_type
+        if tag not in self._segments:
+            cleaned = _clean_artist_name(tag) or tag
+            if cleaned.strip().lower() in _VA_NAMES:
+                self._segments[tag] = []
+            else:
+                safe = detect_compound_type(cleaned, self._registered)
+                self._segments[tag] = safe[2] if safe else [cleaned]
+        return self._segments[tag]
+
+    def firsts(self, tag: str) -> set:
+        """The rows a tag artist's file may have stood on while a joining word
+        in it cut: each first name as spelt, as MusicBrainz names it or a
+        looser candidate of it (_choose), and as the AI canon decided it."""
+        from canon.identity import _clean_artist_name
+        from desktop.p2p.mb_slice_queries import names_around
+        name = _clean_artist_name(tag) or tag
+        heads = {name[:at] for at, _names in names_around(name)}
+        return ({str(artist_uuid(n)) for h in heads for n in (h, self._verdict(h)) if n}
+                .union(*(self._named(h) or self._candidates(h) for h in heads)))
+
+    def _registered(self, names: Iterable[str]) -> set:
+        """Those of `names` MusicBrainz registers whole (registers). _Wait
+        once every one was asked: what they all lack is asked at once."""
+        from canon.match import registered_whole
+        out, waits = set(), False
+        for name, gids in registered_whole(names).items():
+            try:
+                if self.registers(name, gids):
+                    out.add(name)
+            except _Wait:
+                waits = True
+        if waits:
+            raise _Wait
+        return out
+
     def _read(self, name: str):
         from canon.identity import _clean_artist_name
         from canon.content import _VA_GID, _VA_NAME, _VA_NAMES
@@ -550,7 +605,7 @@ class _ArtistReading:
     def head(self, tag: str) -> Optional[Named]:
         """The artist a tag names first, as _read cuts it; None for a
         placeholder ("Various"). _Wait as _cut."""
-        segments = _segments(tag)
+        segments = self.segments(tag)
         if not segments:
             return None
         return self._people([segments[0] if len(segments) > 1 else self._cut(segments[0])[0]])[0]
@@ -560,7 +615,7 @@ class _ArtistReading:
         vs./pres. cut at its own separators too ("A feat. B & C" names B and
         C). _Wait as _cut."""
         from canon.content import _COLLAB_RE
-        segments = _segments(tag)
+        segments = self.segments(tag)
         if len(segments) == 1:
             # no separator, no second name: nothing to ask MusicBrainz's rows
             return self._people(self._cut(segments[0])[1:]) if _COLLAB_RE.search(segments[0]) else []
@@ -573,7 +628,7 @@ class _ArtistReading:
         found = _TITLE_GUESTS.search(title or "")
         if not found:
             return []
-        return [n for n in self._people([p for s in _segments(found.group(1)) for p in self._cut(s)])
+        return [n for n in self._people([p for s in self.segments(found.group(1)) for p in self._cut(s)])
                 if n.gids]
 
     def _people(self, names: List[str]) -> List[Named]:
@@ -610,19 +665,23 @@ class _ArtistReading:
         """The MusicBrainz artists a name names: by name (&↔and↔+, MB's
         punctuation, the unaccent fold of each: every whole registered_whole
         finds is named here too), by alias where the name is no compound, an
-        inverted "Last, First" by sort name — {row id: (MB name, gids)},
-        Various Artists never."""
+        inverted "Last, First" by sort name — {row id: (MB name, gids)}. Never
+        a special-purpose artist: Various Artists is read off a placeholder
+        alone, on every node, and "Unknown Artist", "Intro" or "n/a", aliases of
+        [unknown] and his kin, are what a ripper writes. Such a word names an
+        artist whose name it is, and nobody by an alias or as a looser
+        candidate (_choose)."""
         from canon.match import _PHANTOM_SEP, _own_spellings
-        from canon.content import _VA_GID
+        from canon.positional import SPECIAL_PURPOSE_ARTISTS
         from db_pool import db_query
         from desktop.p2p.mb_slice_queries import name_spellings
-        rows = db_query("""
+        rows = named = db_query("""
             SELECT a.gid::text AS gid, a.name FROM mb_artist a
              WHERE lower(a.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
                 OR f_unaccent(a.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(s)s::text[]) x))""",
                         {"s": name_spellings(cleaned)})
         if not re.search(_PHANTOM_SEP, cleaned, re.IGNORECASE):
-            rows += db_query("""
+            rows = named + db_query("""
                 SELECT a.gid::text AS gid, a.name FROM mb_artist a
                   JOIN mb_artist_alias al ON al.artist = a.id
                  WHERE lower(al.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
@@ -631,10 +690,11 @@ class _ArtistReading:
         if not rows and ", " in cleaned:
             rows = db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)",
                             {"q": cleaned})
+        if any(r["gid"] in SPECIAL_PURPOSE_ARTISTS for r in rows):
+            self._nobodys.add(cleaned)
+            rows = [r for r in named if r["gid"] not in SPECIAL_PURPOSE_ARTISTS]
         artists: Dict[str, Tuple[str, list]] = {}
         for r in rows:
-            if r["gid"] == _VA_GID:
-                continue        # Various Artists is read off a placeholder alone, on every node
             u = str(artist_uuid(r["name"]))
             if u not in artists:
                 artists[u] = (r["name"], [])
@@ -678,13 +738,42 @@ class _ArtistReading:
         keys = {folded(without_remaster(t)) for t in titles if t} & self._recordings_of(gids).keys()
         return sum(self._title(name, gids, k)[0] for k in keys) >= 2
 
+    def _holds_any(self, artists: Dict[str, Tuple[str, list]], name: str, titles: Iterable[Optional[str]]) -> bool:
+        """Whether the candidate `name` holds a recording titled as one of the
+        copy's `titles`, its bracketed guests aside: MusicBrainz names them in
+        the credit. On a node fed by slices his recordings are here only with
+        his own slice, which nothing asks for by the tag's name: without it he
+        is taken as if he held one, for the copy's album is his."""
+        gids = next(gids for n, gids in artists.values() if n == name)
+        keys = ({folded(without_remaster(v)) for t in titles if t for v in (t, _TITLE_GUESTS.sub("", t))}
+                & self._recordings_of(gids).keys())
+        return any(self._title(name, gids, k)[0] for k in sorted(keys)) or self.checked and not self._sliced(gids)
+
+    @staticmethod
+    def _sliced(gids: list) -> bool:
+        """Whether each of the MBIDs is the subject of an answered slice whose
+        rows are here."""
+        from db_pool import db_query_one
+        return db_query_one("""
+            SELECT bool_and(EXISTS (
+                       SELECT 1 FROM slice_index i
+                         JOIN mb_slice_fetches sf ON sf.name_key = i.key AND NOT sf.void AND sf.matched_ids > 0
+                                                 AND sf.payload_sha256 = i.payload_sha256
+                        WHERE i.family = 'mb' AND i.subject_artists @> ARRAY[g]
+                          AND NOT EXISTS (SELECT 1 FROM mb_slice_blobs b
+                                           WHERE b.name_key = i.key AND b.contested
+                                             AND b.payload_sha256 = i.payload_sha256))) AS here
+              FROM unnest(%(g)s::uuid[]) AS g""", {"g": list(gids)})["here"]
+
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
         """The canon's looser candidates of a name no MB artist bears
         (canon.match: the probe variants' exact hits, the trigram search
-        above its score floor), by name. Kept under the MB rows' mark
-        (artist_loose_candidates): the search is the settle's dearest read."""
+        above its score floor), by name, a special-purpose artist never. Kept
+        under the MB rows' mark (artist_loose_candidates): the search is the
+        settle's dearest read."""
         import mb_backend as mb
         from canon.match import _CAND_SCORE, _exact_mbids, _probe_variants
+        from canon.positional import SPECIAL_PURPOSE_ARTISTS
         from db_pool import db_execute, db_query
         from uuid_utils import artist_uuid
         if self._mark is None:
@@ -704,7 +793,7 @@ class _ArtistReading:
                        {"n": name, "m": self._mark, "g": gids})
         out: Dict[str, Tuple[str, list]] = {}
         for r in db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE gid = ANY(%(g)s::uuid[])",
-                          {"g": gids}):
+                          {"g": [g for g in gids if g not in SPECIAL_PURPOSE_ARTISTS]}):
             out.setdefault(str(artist_uuid(r["name"])), (r["name"], []))[1].append(r["gid"])
         return out
 
@@ -925,13 +1014,14 @@ def places_of(db: Session, variant_ids: Sequence[int], read: Dict[int, tuple]) -
     return out
 
 
-def _lacking(files: list) -> set:
-    """The (disc, position) pairs a copy lacks: below the highest position
-    held or the count the tags declare on each disc it holds, and the first
-    of each disc below the highest held or the count declared that it lacks
-    whole. A copy that lacks none is held whole."""
+def _first_lacking(files: list) -> Optional[Tuple[int, int]]:
+    """The first (disc, position) a copy lacks: below the highest position
+    held or the count the tags declare on a disc it holds, or the first of a
+    disc below the highest held or the count declared that it lacks whole.
+    None: the copy is held whole. Found in as many steps as the copy has
+    files, whatever their tags declare."""
     if not files:
-        return set()
+        return None
     by_disc: Dict[int, set] = defaultdict(set)
     totals: Dict[int, int] = defaultdict(int)
     disc_total = 0
@@ -939,9 +1029,13 @@ def _lacking(files: list) -> set:
         by_disc[f["pos"][0]].add(f["n"])
         totals[f["pos"][0]] = max(totals[f["pos"][0]], f["track_total"] or 0)
         disc_total = max(disc_total, f["disc_total"] or 0)
-    out = {(d, n) for d, ns in by_disc.items() for n in range(1, max(max(ns), totals[d]) + 1)
-           if n not in ns}
-    return out | {(d, 1) for d in range(1, max(max(by_disc), disc_total) + 1) if d not in by_disc}
+    for d in range(1, max(max(by_disc), disc_total) + 1):
+        if d not in by_disc:
+            return d, 1
+        n = next(n for n in itertools.count(1) if n not in by_disc[d])
+        if n <= max(max(by_disc[d]), totals[d]):
+            return d, n
+    return None
 
 
 def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int]:
@@ -959,9 +1053,9 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     node lacks are read, and the recordings' rows by their MBIDs, a part at a time."""
     asked = []
     for _copy, files in partial:
-        lacking = _lacking(files)
+        lacking = _first_lacking(files)
         asked.extend((files, f) for f in files
-                     if f["rec"] and any(p < f["pos"][:2] for p in lacking))
+                     if f["rec"] and lacking is not None and lacking < f["pos"][:2])
     gids = sorted({f["rec"] for _fs, f in asked})
     if not gids:
         return {}
@@ -1356,7 +1450,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         moved = st["moved"]
         copies = _copies(db, vs)
         partial = [(c, [f for f in fs if not f["loose"]]) for c, fs in copies.items()
-                   if _lacking([f for f in fs if not f["loose"]])]
+                   if _first_lacking([f for f in fs if not f["loose"]])]
         extra = _completion(db, partial) if complete else {}
         part = {c for c, _fs in partial}
         waiting: Dict[str, set] = defaultdict(set)
@@ -1433,7 +1527,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         if st["moved"] == moved:
             break
     _hand_on_facts(db, left)
-    _album_credit_follows(db, copies)
+    _album_credit_follows(db, copies, read)
     # every track of the settled copies, and those their files left: a stamp
     # the pass before this settle wrote tells a slot apart only now, and the
     # artists' facts the hand-on moved are what a key's head is read by
@@ -1480,8 +1574,8 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     file names beside its artist is credits.derive_featured's, which writes
     and lets go its own rows alone (`track_artists.source`, TAG-CREDITS-2,
     2026-12-23). The tag artist of each of a track's
-    files is cut as the reading cuts it before MusicBrainz is asked
-    (_segments: the feat./vs./pres. cut, each segment at its separators); a
+    files is cut as the reading cuts it before its "&" and commas
+    (_ArtistReading.segments, each segment then at its separators); a
     row is contradicted where the tag spells it as a span (_places) that
     overlaps, without containing it, a part of today's cut MusicBrainz
     registers whole — inside it ("Levan" of "Michael & Levan & Stiven
@@ -1497,8 +1591,8 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
     part a reading leaves undecided ("Archie Belov" of "John Noir & Archie
     Belov", John Noir unknown to MusicBrainz) or reads on its own
     ("Diplo"). A track a contradicting part's answer waits for (a node fed
-    by slices), or a slot of which this node holds no key for, keeps its
-    rows until a later move or re-read reaches it. Only a track an owned
+    by slices), or its tag's cut, or a slot of which this node holds no key
+    for, keeps its rows until a later move or re-read reaches it. Only a track an owned
     file is on. Returns the rows gone.
 
     The writer behind a move (settle_copies: a renamed or merged track
@@ -1529,7 +1623,13 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
         for r in db.execute(text(_TAG_ARTISTS_SQL), {"t": part}):
             if r.artist:
                 tags[r.track].add(r.artist)
-    segments = {a: _segments(a) for a in set().union(*tags.values())}
+    segments: Dict[str, List[str]] = {}
+    for a in sorted(set().union(*tags.values())):
+        try:
+            segments[a] = read.segments(a)
+        except _Wait:
+            for t in [t for t in featured if a in tags[t]]:
+                del featured[t]
     registered = registered_whole({r for ss in segments.values() for s in ss for r in compound_runs(s) | {s}})
     places = {s: _places(s, registered) for ss in segments.values() for s in ss}
     crossed_on = {t: _crossed(featured[t], [places[s] for a in sorted(tags[t]) for s in segments[a]])
@@ -1560,20 +1660,6 @@ def settle_featured(db: Session, tracks: Iterable[str], read: Optional[_ArtistRe
         logger.info("featured credits today's reading contradicts, gone: %d on %d tracks",
                     len(gone), len({t for t, _a in gone}))
     return len(gone)
-
-
-def _segments(name: str) -> List[str]:
-    """A tag artist as the reading cuts it before MusicBrainz is asked
-    (_ArtistReading._cut): cleaned, a safe compound's parts (feat./vs./pres.,
-    canon.split), else the name; a placeholder ("Various") none."""
-    from canon.content import _VA_NAMES
-    from canon.identity import _clean_artist_name
-    from canon.split import detect_compound_type
-    cleaned = _clean_artist_name(name) or name
-    if cleaned.strip().lower() in _VA_NAMES:
-        return []
-    safe = detect_compound_type(cleaned)
-    return safe[2] if safe else [cleaned]
 
 
 def _places(segment: str, registered: dict) -> Tuple[Dict[str, set], list, set]:
@@ -1670,14 +1756,19 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
                    {"old": old, "new": new, "mbids": named[old]})
 
 
-def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
+def _album_credit_follows(db: Session, copies: Dict[tuple, list], read: _ArtistReading) -> None:
     """An album credited to its files' own tag artist (the credit the scanner
     minted from the album artist tag, the spelling of every file's artist)
     is credited to the row the reading put those files on: the canon's album
     layer runs per album artist, so an album left under the tag's spelling
     while its tracks went to MusicBrainz's name was never bound ("Kimiko
-    Ishizaka" → "Kimiko Douglass-Ishizaka"). Only a credit row that names no
-    owned file's track; never a copy that waits."""
+    Ishizaka" → "Kimiko Douglass-Ishizaka"): only a credit row that names no
+    owned file's track. So does one credited to the first name of its own
+    credit tag, cut at a joining word until a slice brought the name it stands
+    inside ("Boy" → "Boy Meets Girl"), under the tag's spelling or as
+    MusicBrainz names him ("Bjork vs. …" → "Björk"): the album came to that row
+    by this same rule, so there only the album's own files hold it, whatever
+    else he owns, and his MBID does not go along. Never a copy that waits."""
     albums: Dict[str, Tuple[set, set]] = {}
     for files in copies.values():
         if any(f["waits"] for f in files):
@@ -1686,28 +1777,36 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
             ys, raws = albums.setdefault(f["album_id"], (set(), set()))
             ys.add(str(artist_uuid(f["to"][1])))
             raws.add(normalize(f["artist"] or ""))
-    one = {a: (next(iter(ys)), next(iter(raws))) for a, (ys, raws) in albums.items()
-           if len(ys) == 1 and len(raws) == 1}
+    one = {a: (next(iter(ys)), raws) for a, (ys, raws) in albums.items() if len(ys) == 1}
     if not one:
         return
     rows = [r for part in id_batches(sorted(one)) for r in db.execute(text("""
-        SELECT aa.album_id::text AS album, aa.artist_id::text AS artist, a.name
+        SELECT aa.album_id::text AS album, aa.artist_id::text AS artist, a.name,
+               ARRAY(SELECT DISTINCT av.raw_artist FROM album_variants av
+                      WHERE av.album_id = aa.album_id AND av.raw_artist IS NOT NULL) AS tags
           FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
          WHERE aa.album_id = ANY(CAST(:ids AS uuid[])) AND aa.role = 'primary'"""),
                       {"ids": part}).mappings().all()]
     for r in rows:
-        y, raw = one[r["album"]]
-        if r["artist"] == y or normalize(r["name"]) != raw:
+        y, raws = one[r["album"]]
+        tags = {normalize(t): t for t in r["tags"]}
+        if r["artist"] == y:
+            continue
+        spelt = raws == {normalize(r["name"])}
+        if not spelt and not (len(tags) == 1 and tags.keys() <= raws
+                              and r["artist"] in read.firsts(next(iter(tags.values())))):
             continue
         db.execute(text("""
-            UPDATE album_artists aa SET artist_id = CAST(:y AS uuid)
+            UPDATE album_artists aa SET artist_id = CAST(:y AS uuid), mbid = CASE WHEN :spelt THEN aa.mbid END
              WHERE aa.album_id = CAST(:al AS uuid) AND aa.role = 'primary' AND aa.artist_id = CAST(:x AS uuid)
                AND EXISTS (SELECT 1 FROM artists WHERE id = CAST(:y AS uuid))
                AND NOT EXISTS (SELECT 1 FROM album_artists o WHERE o.album_id = aa.album_id
                                   AND o.role = 'primary' AND o.artist_id = CAST(:y AS uuid))
                AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
-                                WHERE ta.artist_id = CAST(:x AS uuid) AND ta.role = 'primary')"""),
-                   {"y": y, "al": r["album"], "x": r["artist"]})
+                                WHERE ta.artist_id = CAST(:x AS uuid) AND ta.role = 'primary'
+                                  AND (:spelt OR f.album_variant_id IN (
+                                       SELECT id FROM album_variants WHERE album_id = aa.album_id)))"""),
+                   {"y": y, "al": r["album"], "x": r["artist"], "spelt": spelt})
 
 
 def _ask_musicbrainz(asks: set, waiting: Dict[str, set]) -> None:

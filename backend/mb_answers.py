@@ -502,6 +502,37 @@ def _put_release(cur, d: dict) -> List[Item]:
     return also
 
 
+# The pairs refuted (canon.confirm.withdraw) on a word of MusicBrainz's about
+# this artist, and that word: the names of whom the pair's MBID leads to. None
+# where MusicBrainz knew nobody, or where its answer is not kept (a restore
+# brings the pairs back and no answers).
+_REFUTED_ON_SQL = """
+    SELECT DISTINCT r.mbid::text,
+           ARRAY(SELECT unnest(ARRAY[m.name, m.sort_name]) FROM mbws_artists m WHERE m.mbid = a.target
+                 UNION SELECT l.name FROM mbws_artist_aliases l WHERE l.artist = a.target
+                 ORDER BY 1)
+      FROM mb_refuted_bindings r
+      LEFT JOIN mbws_answers a ON a.kind = 'artist' AND a.mbid = r.mbid
+     WHERE r.mbid IN (%(m)s::uuid, %(t)s::uuid) OR a.target = %(t)s::uuid"""
+
+
+def _refuted_on(cur, mbid: str, target: str) -> Dict[str, list]:
+    cur.execute(_REFUTED_ON_SQL, {"m": mbid, "t": target})
+    return dict(cur.fetchall())
+
+
+def _forget_refuted(cur, mbids: List[str]) -> None:
+    """Pairs refuted on names MusicBrainz has since changed (an alias added, an
+    artist renamed, merged or made known) are open again, and their artists'
+    canon due, a heard credit's by what it was decided on (credit_head_asked):
+    the next pass weighs each by the answer now kept, which refutes it anew
+    where it still does."""
+    cur.execute("""WITH gone AS (DELETE FROM mb_refuted_bindings WHERE mbid = ANY(%s::uuid[])
+                                 RETURNING artist_id)
+                   UPDATE artists SET last_mb_sync = NULL, credit_head_asked = NULL
+                    WHERE id IN (SELECT artist_id FROM gone)""", (mbids,))
+
+
 def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
     """Keep MusicBrainz's answer for (kind, mbid): `data` is its JSON, None a
     definitive 404. Returns the other items the answer settled — the entity a
@@ -516,6 +547,7 @@ def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
         target = data["id"]
         also: List[Item] = []
         if kind == "artist":
+            refuted_on = _refuted_on(cur, mbid, target)
             _put_artist(cur, data)
         elif kind == "release_group":
             _put_release_group(cur, data)
@@ -535,6 +567,9 @@ def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
             also.append((kind, target))
         for k, m in also:
             _mark(cur, k, m, "found", m)
+        if kind == "artist" and refuted_on:
+            now = _refuted_on(cur, mbid, target)
+            _forget_refuted(cur, [m for m, names in refuted_on.items() if names != now[m]])
     return also
 
 

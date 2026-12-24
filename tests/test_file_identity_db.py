@@ -555,10 +555,66 @@ def test_a_name_of_several_artists_is_the_one_whose_discography_holds_the_files_
     assert artist_of("Live") == ["Kitaro"]
 
 
+def _sliced(cur, key, gid):
+    """The slice of the name `key`, answered with the artist `gid`, is here."""
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES (%s, 1, repeat('0', 64))",
+                (key,))
+    cur.execute("INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version, subject_artists) "
+                "VALUES ('mb', %s, repeat('a', 64), repeat('a', 64), repeat('0', 64), 'v', ARRAY[%s]::uuid[])",
+                (key, gid))
+
+
+def test_a_similar_name_whose_songs_are_not_here_is_taken_by_his_album(cur, mb, library, monkeypatch):
+    """A node fed by slices holds "Stone Gardens" as another's guest, without
+    his recordings: MusicBrainz's answer says the album is his, and what is
+    not here speaks against nobody. A node with the dump finds the song."""
+    from tests.mb_fakes import credit
+    gardens = mbid()
+    mb.artist(gardens, "Stone Gardens")
+    fake = _slice_fed(monkeypatch)
+    fake.artist(gardens, "Stone Gardens")
+    fake.release_group(mbid(), "Weathervane", credit(("Stone Gardens", gardens)))
+    _import(_md(library, "Weathervane", 1, "Harbour", "The Stone Gardens", album="Weathervane"))
+    _settle_answered()
+    assert _on(cur, "Harbour") == [str(track_uuid("Harbour", "Stone Gardens"))]
+
+
+@pytest.mark.parametrize("node", ["dump", "slices"])
+def test_a_similar_name_with_an_everyday_album_is_not_the_artist(node, cur, mb, library, monkeypatch):
+    """MusicBrainz lacks "Stone Garden" and holds "Stone Gardens", whose "Live"
+    has other songs: the album's title alone took the four files to him
+    (CANON-MEND-2, M5). It counts where he has one of the copy's songs too,
+    under the title less its guests: MusicBrainz names them in the credit."""
+    from tests.mb_fakes import credit
+    gardens, group, songs = mbid(), mbid(), {t: mbid() for t in ("Opening", "Harbour", "Kingfisher")}
+    c = mb.credit((mb.artist(gardens, "Stone Gardens"), "Stone Gardens"))
+    mb.release(mbid(), "Live", mb.release_group(group, "Live", c), c,
+               [(t, 240_000, rec) for t, rec in songs.items()])
+    if node == "slices":
+        fake = _slice_fed(monkeypatch)
+        by = credit(("Stone Gardens", gardens))
+        fake.artist(gardens, "Stone Gardens")
+        fake.release_group(group, "Live", by)
+        for t, rec in songs.items():
+            fake.recording(rec, t, 240_000, by)
+        _sliced(cur, "stone gardens", gardens)
+    _import(_md(library, "Garden Live", 1, "Wheat", "Stone Garden", album="Live"),
+            _md(library, "Garden Live", 2, "Tin Roof", "Stone Garden", album="Live"),
+            _md(library, "Gardens Live", 1, "Harbour (feat. Ann)", "The Stone Gardens", album="Live"),
+            _md(library, "Gardens Live", 2, "Encore", "The Stone Gardens", album="Live"))
+    _settle_answered()
+    assert _on(cur, "Wheat") == [str(track_uuid("Wheat", "Stone Garden"))]
+    assert _on(cur, "Tin Roof") == [str(track_uuid("Tin Roof", "Stone Garden"))]
+    for title in ("Harbour (feat. Ann)", "Encore"):
+        assert _on(cur, title) == [str(track_uuid(title, "Stone Gardens"))]
+    assert _settle()["moved"] == 0
+
+
 def test_a_name_no_artist_bears_takes_a_looser_candidate_only_by_its_album(cur, mb, library):
     """"The Neon Overdrive" is no MB artist's name; "Neon Overdrive" (the
     prefix stripped) is its looser candidate, taken where the copy's album is
-    one of its — never by a title alone. Elsewhere the tag's spelling."""
+    one of its and holds one of the copy's songs — never by a title alone.
+    Elsewhere the tag's spelling."""
     neon = mb.artist(mbid(), "Neon Overdrive")
     c = mb.credit((neon, "Neon Overdrive"))
     mb.release(mbid(), "Retro Nights", mb.release_group(mbid(), "Retro Nights", c), c,
@@ -638,6 +694,37 @@ def test_the_ai_canons_renames_of_before_are_kept_as_its_verdicts_at_the_start(c
     cur.execute("SELECT name, mbid::text AS m, mb_name FROM ai_artist_verdicts")
     assert [tuple(r.values()) for r in cur.fetchall()] == [("Jon", anderson, "Jon Anderson")]
     assert _on(cur, "State of Independence") == [str(track_uuid("State of Independence", "Jon Anderson"))]
+
+
+UNKNOWN = "125ec42a-7229-4250-afc5-e057484327fe"        # MusicBrainz's [unknown]
+
+
+def test_a_word_a_special_purpose_artist_bears_names_nobody_but_an_artist_so_called(cur, mb, library):
+    """MusicBrainz's [unknown] carries the words a ripper writes with no
+    network ("Unknown Artist") and everyday ones ("Nature") as aliases: a file
+    tagged so was read as "[unknown]". It keeps its tag's word; and an artist
+    whose name the word is ("Nature") is still found as himself, an alias or a
+    similar name of another's never (CANON-MEND-2, L1)."""
+    c = mb.credit((mb.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature", "No Name")), "[unknown]"))
+    mb.release(mbid(), "Unknown Album", mb.release_group(mbid(), "Unknown Album", c), c,
+               [("Track 1", 240_000, mbid())])
+    nature = mbid()
+    mb.artist(nature, "Nature")
+    for name, aliases in (("Somebody", ("No Name",)), ("Unknown Artists", ())):
+        his = mb.credit((mb.artist(mbid(), name, aliases=aliases), name))
+        mb.release(mbid(), "Unknown Album", mb.release_group(mbid(), "Unknown Album", his), his,
+                   [("Track 1", 240_000, mbid()), ("Track 2", 240_000, mbid())])
+    _import(_md(library, "Rip", 1, "Track 1", "Unknown Artist", album="Unknown Album"),
+            _md(library, "Rip 2", 1, "Track 2", "No Name", album="Unknown Album"),
+            _md(library, "Woods", 1, "Birds", "Nature", album="Woods"),
+            _md(library, "Bare", 1, "Hum", "[unknown]", album="Bare"))
+    for title, artist in (("Track 1", "Unknown Artist"), ("Track 2", "No Name"), ("Birds", "Nature"),
+                          ("Hum", "[unknown]")):
+        assert _on(cur, title) == [str(track_uuid(title, artist))]
+    assert _settle()["moved"] == 0
+    read = occurrence._ArtistReading()
+    assert read.head("Nature").gids == {nature}
+    assert read.head("Unknown Artist").gids == read.head("[unknown]").gids == frozenset()
 
 
 def test_a_various_placeholder_is_musicbrainz_various_artists(cur, mb, library):

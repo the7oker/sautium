@@ -3065,10 +3065,10 @@ def _credit_alts(credit: str, album_artists: tuple = ()) -> tuple:
     and a channel gate on the full credit matches nothing — then the album's
     own artist when the slot is credited to someone else. The head goes first
     among the additions: a provider's one retry searches under alts[0]."""
-    from canon.split import detect_compound_type
+    from canon.split import detect_compound_type, registered_unless_loading
     from streaming.base import norm_key
     alts = list(_artist_alts(credit))
-    compound = detect_compound_type(credit)
+    compound = detect_compound_type(credit, registered_unless_loading)
     if compound:
         head = compound[2][0]
         alts.append(head)

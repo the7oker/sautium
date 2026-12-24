@@ -321,6 +321,17 @@ reached are settled with it, as at any move. Rows the owner sees move, so it
 is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays 2:
 `normalize` did not change.
 
+The whole-names step (`whole_names_v1`, 2026-12-24, CANON-MEND-2) reads once
+more the copies whose tag artist was cut at a joining word (ft., vs., pres.,
+aka, meets) inside a name MusicBrainz registers whole: "Boy Meets Girl" was
+read as "Boy" and a guest "Girl" (canon.split). Each of their files goes to
+the track its identity names through the one settle, its listens and analysis
+with it, the album's credit after them, and wakes the artist's canon
+(_replay_whole_names). A node without the dump settles what its slices hold;
+the pool asks for the rest, and the slice's arrival has the file read again.
+Files the owner sees move from one artist to another. `IDENTITY_RULE` stays
+2: `normalize` did not change.
+
 The featured-credits step (`featured_credits_v1`, 2026-12-23, TAG-CREDITS-2
 B-539) writes once, for every track an owned file is on, who else plays on it
 by its files (credits.derive_featured, which every settle runs for its own
@@ -1904,6 +1915,12 @@ def apply_pending() -> dict:
                         "hyphen, at the track their identity names, once: %s", out["name_spellings"])
             _mark(conn, "name_spellings_v1")
 
+        if not _marked(conn, "whole_names_v1"):
+            out["whole_names"] = _replay_whole_names(conn)
+            logger.info("copies whose tag artist was cut inside a name MusicBrainz registers whole, at the "
+                        "track their identity names, once: %s", out["whole_names"])
+            _mark(conn, "whole_names_v1")
+
         # After every step that parts copies or moves files among tracks: it
         # reads who else is on a track off the files it is left with
         if not _marked(conn, "featured_credits_v1"):
@@ -2094,9 +2111,11 @@ def _replay_name_spellings(conn) -> dict:
     waits for MusicBrainz's answers where it needs them, and a part whose
     slice comes later is read then (mb_slice_client._wake_naming). Idempotent: a copy whose
     files are where their identity says moves nothing."""
-    from canon.content import compound_parts, compound_runs, name_parts
+    from canon.content import _VA_NAMES, compound_parts, compound_runs, name_parts
+    from canon.identity import _clean_artist_name
     from canon.match import _by_spelling, _exact_mbids, registered_whole
-    from canon.occurrence import _segments, settle_copies
+    from canon.occurrence import settle_copies
+    from canon.split import detect_compound_type
     from database import get_db_context
     from desktop.p2p.mb_slice_queries import joiner_spellings, name_spellings
 
@@ -2104,8 +2123,9 @@ def _replay_name_spellings(conn) -> dict:
         tags = {}
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_TAG_ARTISTS_SQL.format(t=t))
-            tags.update({r[0]: _segments(r[0]) for r in cur.fetchall()})
-    tags = {tag: cut[0] for tag, cut in tags.items() if len(cut) == 1}
+            tags.update({r[0]: _clean_artist_name(r[0]) or r[0] for r in cur.fetchall()})
+    tags = {tag: name for tag, name in tags.items()
+            if name.strip().lower() not in _VA_NAMES and not detect_compound_type(name)}
     asked = set(tags.values()).union(*map(compound_runs, tags.values()))
     registered = registered_whole(asked)
     # the comparisons of before, kept here alone: the cut's, and the one the
@@ -2142,6 +2162,37 @@ def _replay_name_spellings(conn) -> dict:
         logger.info("name_spellings_v1: settling %d copies of %d tag artists", len(variants), len(names))
         with get_db_context() as db:
             out.update(settle_copies(db, sorted(variants), complete=True))
+            db.commit()
+    return out
+
+
+def _replay_whole_names(conn) -> dict:
+    """whole_names_v1 (CANON-MEND-2): the copies holding a file whose tag
+    artist the reading cuts otherwise than it did while a joining word (ft.,
+    vs., pres., aka, meets) always cut ("Boy Meets Girl", "MC 900 Ft.
+    Jesus"), settled by the one writer, each file on the track its identity
+    names, a moved file waking its artists' canon. On a node fed by slices the
+    settle waits for MusicBrainz's answers where it needs them; a name whose
+    slice comes later is read then. Idempotent: a copy whose files are where
+    their identity says moves nothing."""
+    from canon.occurrence import settle_copies
+    from canon.split import detect_compound_type
+    from database import get_db_context
+    from desktop.p2p.mb_slice_queries import joined_tags
+
+    with conn.cursor() as cur:
+        names = sorted(tag for tag in joined_tags(cur)
+                       if detect_compound_type(tag) != detect_compound_type(tag, lambda _names: ()))
+        variants = set()
+        for t in ("media_files", "hqp_library_files"):
+            cur.execute(_COPIES_OF_SQL.format(t=t), (names,))
+            variants |= {r[0] for r in cur.fetchall()}
+    conn.commit()
+    out = {"names": len(names), "asked": len(variants)}
+    if variants:
+        logger.info("whole_names_v1: settling %d copies of %d tag artists", len(variants), len(names))
+        with get_db_context() as db:
+            out.update(settle_copies(db, sorted(variants), complete=True, recredit=True))
             db.commit()
     return out
 

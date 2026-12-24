@@ -1,36 +1,36 @@
 """Collaboration splitting (Layer 2 — specialized).
 
-Deterministic split of guaranteed-collaboration names (feat./vs./pres./…) into
+Deterministic split of a credit of several names (feat., and vs./pres./…
+outside a name MusicBrainz registers whole) into
 primary + featured members, with cascading UUID rewrites. `&`/`,`/`and` forms
-are kept whole (real duos). Future whole-match-first + split-fallback logic for
-non-entity compounds belongs here.
+are kept whole here (real duos): content.compound_parts reads them.
 """
 import logging
 import re
 from collections import defaultdict
-from typing import List, Tuple, Optional, Dict
+from typing import Callable, Container, Iterable, List, Tuple, Optional, Dict
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from desktop.p2p.mb_slice_queries import JOINING_WORDS, names_around
 from uuid_utils import artist_uuid, track_uuid, album_uuid
 from canon.identity import (
     _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
     names_a_file, recanonicalize_artist,
 )
+from canon.match import registered_whole
 
 logger = logging.getLogger(__name__)
 
-SAFE_SEPARATORS = [
+# "feat." cuts whatever MusicBrainz registers: a guest is a guest, though it
+# holds a few such credits as one artist too (main's decision, 2026-12-24)
+_FEATURING = (
     (r'\s+featuring\s+', 'featuring'),
     (r'\s+feat\.?\s+',   'feat.'),
-    (r'\s+ft\.?\s+',     'ft.'),
-    (r'\s+vs\.?\s+',     'vs.'),
-    (r'\s+pres\.?\s+',   'pres.'),
-    (r'\s+aka\s+',       'aka'),
-    (r'\s+meets\s+',     'meets'),
-]
+)
+_JOINING = tuple((rf'\s+{word}\s+', label) for word, label in JOINING_WORDS)
 
 # '&', ',', 'and', 'with', '/' are NOT split: a compound under them ("Simon & Garfunkel",
 # "Hootie & the Blowfish") is just as often a single band as a collaboration, and the only
@@ -39,22 +39,51 @@ SAFE_SEPARATORS = [
 
 
 
-def detect_compound_type(name: str) -> Optional[Tuple[str, str, List[str]]]:
+def registered_unless_loading(names: Iterable[str]) -> Container[str]:
+    """registered_whole for a reader that may not wait: none while a dump is
+    loaded, which locks MusicBrainz's artists as long as it copies them. For a
+    person's Play and an import's page; never for a canon pass, which holds the dump's
+    lock itself and would take a load waiting behind it for one under way."""
+    from discography import _mb_load_in_progress
+    return () if _mb_load_in_progress() else registered_whole(names)
+
+
+def detect_compound_type(
+    name: str, registered: Callable[[Iterable[str]], Container[str]] = registered_whole,
+) -> Optional[Tuple[str, str, List[str]]]:
     """
-    Detect if artist name is compound and classify separator type.
+    The names a credit joins by feat./ft./vs./pres./aka/meets, its head first.
+
+    A word but "feat." may stand inside the name of one act ("Boy Meets Girl",
+    "MC 900 Ft. Jesus"): it cuts only where MusicBrainz registers no name
+    around it (mb_slice_queries.names_around, the whole among them), so a name
+    with none of them asks nothing. The one rule of every reader of a credit:
+    a file's artist, a similar artist, a scrobble, a provider's search.
+
+    `registered` answers which of some names MusicBrainz registers whole
+    (canon.match.registered_whole: the rows here). A node without the dump
+    holds them once a slice brought them, and cuts until then; the reading of
+    a file's artist passes its own, which has MusicBrainz's answer bear a
+    slice's row out (canon.occurrence._ArtistReading), a reader that may not
+    wait registered_unless_loading.
 
     Returns:
-        ('safe', separator_label, [parts]) — guaranteed collaboration (feat./vs./…)
-        None — not a safe compound (incl. '&'/','/'and' forms, kept whole — see SAFE note)
+        ('safe', separator_label, [parts]) — a credit of several names
+        None — one name, or a '&'/','/'and' form, kept whole (see the note above)
     """
-    # Pre-clean the name
     cleaned = _clean_artist_name(name)
-
-    # Only the ALWAYS-collaboration separators split — deterministic, no external lookup
-    for pattern, label in SAFE_SEPARATORS:
-        if re.search(pattern, cleaned, re.IGNORECASE):
-            parts = re.split(pattern, cleaned, flags=re.IGNORECASE)
-            parts = _filter_parts([p.strip() for p in parts if p.strip()])
+    inside: Optional[set] = None    # where a joining word stands inside a registered name
+    for pattern, label in (*_FEATURING, *_JOINING):
+        cuts = list(re.finditer(pattern, cleaned, re.IGNORECASE))
+        if cuts and (pattern, label) in _JOINING:
+            if inside is None:
+                around = names_around(cleaned)
+                whole = registered({n for _at, names in around for n in names})
+                inside = {at for at, names in around if any(n in whole for n in names)}
+            cuts = [m for m in cuts if m.start() not in inside]
+        if cuts:
+            edges = [0] + [x for m in cuts for x in m.span()] + [len(cleaned)]
+            parts = _filter_parts([p for a, b in zip(edges[::2], edges[1::2]) if (p := cleaned[a:b].strip())])
             if len(parts) > 1:
                 return ('safe', label, parts)
 

@@ -215,8 +215,8 @@ def test_a_stub_its_answers_woke_is_taken_whatever_its_watermark_says(node):
         assert _binding(cur, stub) == [(gid, "phantom")] and _binding(cur, other) == []
 
 
-def _head(cur, name: str, recording: str) -> str:
-    """A credit head: a phantom slot credited to it, listened to, no files."""
+def _head(cur, name: str, *recordings: str) -> str:
+    """A credit head: phantom slots credited to it, listened to, no files."""
     head = str(uuid.uuid4())
     track = str(uuid.uuid4())
     album = str(uuid.uuid4())
@@ -226,7 +226,8 @@ def _head(cur, name: str, recording: str) -> str:
                 (track, head))
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Comp')", (album,))
     cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms) "
-                "VALUES (%s, %s, 1, %s, 200000)", (album, track, recording))
+                "SELECT %s, %s, n, r, 200000 FROM unnest(%s::uuid[]) WITH ORDINALITY AS u(r, n)",
+                (album, track, list(recordings)))
     cur.execute("INSERT INTO listening_history (track_id, started_at, ended_at, duration_listened, "
                 "completed, skipped) VALUES (%s, %s, %s, 200, TRUE, FALSE)",
                 (track, datetime(2026, 9, 1, tzinfo=timezone.utc),
@@ -252,6 +253,79 @@ def test_a_credit_head_is_anchored_on_musicbrainz_credit_of_its_recording(node):
     assert canonize_engaged_credit_heads()["canonized"] == 1
     with conn.cursor() as cur:
         assert _binding(cur, head) == [(mike, "name_exact")]
+
+
+@pytest.mark.parametrize("fed", ["the dump", "slices"])
+@pytest.mark.parametrize("two", [False, True])
+def test_a_heard_credit_of_two_namesakes_is_bound_to_neither_on_both_kinds_of_node(node, fed, two):
+    """A row named "Mike" holds two songs, credited to one Mike or to two. With
+    the dump all its recordings' credits are read; a node fed by slices took
+    the first recording that answered (CANON-MEND-2, M7)."""
+    from canon.phantom import canonize_engaged_credit_heads
+    from desktop.p2p.mb_asks import DUMP_MARKER
+    conn, fake = node
+    recs = sorted((mbid(), mbid()))
+    mikes = [mbid(), mbid()] if two else [mbid()] * 2
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        rows = {gid: s.credit((s.artist(gid, "Mike"), "Mike")) for gid in dict.fromkeys(mikes)}
+        for rec, mike in zip(recs, mikes):
+            fake.recording(rec, "Tune", 200000, credit(("Mike", mike)))
+            c = rows[mike]
+            s.release(mbid(), "Comp", s.release_group(mbid(), "Comp", c), c, [("Tune", 200000, rec)])
+        if fed == "the dump":
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"d1\"') ON CONFLICT DO NOTHING",
+                        (DUMP_MARKER,))
+        head = _head(cur, "Mike", *recs)
+    stats = canonize_engaged_credit_heads()
+    if fed == "slices":
+        assert stats["waiting"] == 1
+        cur = conn.cursor()
+        cur.execute("SELECT count(*) FROM mbws_queue WHERE kind = 'recording'")
+        assert cur.fetchone() == (2,)               # asked at once
+        drain()
+        stats = canonize_engaged_credit_heads()
+    with conn.cursor() as cur:
+        assert _binding(cur, head) == ([] if two else [(mikes[0], "name_exact")])
+        cur.execute("DELETE FROM user_settings WHERE key = %s", (DUMP_MARKER,))
+    assert stats["ambiguous"] == (1 if two else 0)
+
+
+UNKNOWN = "125ec42a-7229-4250-afc5-e057484327fe"        # MusicBrainz's [unknown]
+
+
+@pytest.mark.parametrize("fed", ["the dump", "slices"])
+def test_a_special_purpose_artist_is_nobody_s_stub_and_nobody_s_credit_head(node, fed):
+    """"[unknown]" and its aliases stand for music nobody signed: a stub or a
+    heard credit named so is bound to nobody, or the canon would derive a
+    discography of everything unsigned (CANON-MEND-2, L1). A real artist who
+    bears one of the words by name ("Nature") is bound as himself."""
+    from canon.phantom import canonize_engaged_credit_heads, canonize_phantom_similars
+    from desktop.p2p.mb_asks import DUMP_MARKER
+    conn, fake = node
+    nature, unsigned = mbid(), mbid()
+    fake.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature"))
+    fake.artist(nature, "Nature")
+    fake.recording(unsigned, "Tune", 200000, credit(("[unknown]", UNKNOWN)))
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE mb_slice_fetches")
+        s = Slice(cur)
+        nobody = s.credit((s.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature")), "[unknown]"))
+        c = s.credit((s.artist(nature, "Nature"), "Nature"))
+        s.release(mbid(), "Comp", s.release_group(mbid(), "Comp", c), c,
+                  [("Tune", 200000, unsigned, nobody)])
+        if fed == "the dump":
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"d1\"') ON CONFLICT DO NOTHING",
+                        (DUMP_MARKER,))
+        stubs = [_stub(cur, n) for n in ("[unknown]", "Unknown Artist", "Nature")]
+        head = _head(cur, "[Unknown]", unsigned)
+    for _ in range(3):
+        canonize_phantom_similars()
+        canonize_engaged_credit_heads()
+        drain()
+    with conn.cursor() as cur:
+        assert [_binding(cur, i) for i in (*stubs, head)] == [[], [], [(nature, "phantom")], []]
+        cur.execute("DELETE FROM user_settings WHERE key = %s", (DUMP_MARKER,))
 
 
 def test_a_credit_naming_someone_else_anchors_nothing(node):

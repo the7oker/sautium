@@ -173,7 +173,8 @@ class _Credits:
     """The names a scrobbled credit is read by: the one place this module reads
     one, by the rule a file's tag artist is read by
     (canon.occurrence._ArtistReading) — where a word joins two ("A feat. B",
-    "A vs. B") its first name, as canon.split cuts a file's; at an "&" or a
+    "A vs. B") its first name, as canon.split cuts a file's, a name
+    MusicBrainz registers around the word whole ("Boy Meets Girl"); at an "&" or a
     comma whole where MusicBrainz registers it so ("Simon & Garfunkel"), else
     its first part where MusicBrainz knows every part, else as spelt. A
     track's id is made of its title and that name, so a scrobble of "A & B"
@@ -217,7 +218,8 @@ class _Credits:
     def _head(self, name: str, covered: bool) -> str:
         from canon.content import _COLLAB_RE
         from canon.split import detect_compound_type
-        joined = detect_compound_type(name)
+        joined = detect_compound_type(
+            name, (lambda _names: ()) if self._loading else self._reading._registered)
         if joined:
             return joined[2][0]
         if not covered or not _COLLAB_RE.search(name):

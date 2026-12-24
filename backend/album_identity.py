@@ -44,6 +44,10 @@ VARIOUS_ARTISTS = "Various Artists"
 # A credit that names no artist: never anyone's loose tracks
 _NO_ARTIST = frozenset(normalize(n) for n in (VARIOUS_ARTISTS, "Various", "VA", "Various Artist"))
 
+# What a ripper with no network writes for an album: no album tag at all, or
+# every untagged disc of a library would be one album in as many copies
+_NO_ALBUM = normalize("Unknown Album")
+
 # An artist's loose tracks (SINGLES-1, B-400): the groups the folder rule
 # would title by a folder whose name says no album is there — the artist's
 # own name, or a bracketed mark (`[TR24]`, `[MP3]`, `[bandcamp]`) — form ONE
@@ -277,7 +281,8 @@ def assign_dir_albums(
     ``files`` is a list of ``{album, disc, track, artist_key, artist, path}``
     (``artist``, the track artist, is read only by the loose rule). A
     ``track``/``disc`` override of ``None`` means "keep the file's own value".
-    See the module docstring for the FOLD vs SPLIT decision.
+    See the module docstring for the FOLD vs SPLIT decision. An album tag
+    that says "Unknown Album" is none.
 
     A group the folder would title (a fold, or a group with no album tag) is
     an artist's loose tracks when its folder's name says no album is here
@@ -293,6 +298,8 @@ def assign_dir_albums(
     grouped by: another one than today's is album_titles_v1's alone
     (canon.album_titles), which asks what the key of before made of a folder.
     """
+    if nominate:
+        files = [{**f, "album": None} if normalize(f["album"] or "") == _NO_ALBUM else f for f in files]
     bound = bound or {}
     folder_name = os.path.basename((directory_path or "").replace("\\", "/").rstrip("/"))
     names = _folder_names(directory_path)

@@ -6,7 +6,6 @@ every higher canon layer (split, content, migrations) builds on; this module
 imports nothing from the other canon modules (it is the base of the DAG).
 """
 import logging
-import re
 from collections import defaultdict
 from typing import List, Tuple, Optional, Dict
 
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from credits import lock_credits
 from desktop.p2p import material
+from desktop.p2p.mb_slice_queries import clean_artist_name
 from uuid_utils import artist_uuid, track_uuid, album_uuid
 from play_stats import refresh_play_stats
 from provenance import ANALYSIS_KINDS, MATERIAL_RANK_SQL
@@ -22,19 +22,8 @@ from provenance import ANALYSIS_KINDS, MATERIAL_RANK_SQL
 logger = logging.getLogger(__name__)
 
 
-def _clean_artist_name(name: str) -> str:
-    """Strip trailing separators, placeholders, and fix whitespace artifacts."""
-    # Collapse multiple spaces
-    name = re.sub(r'\s{2,}', ' ', name)
-    # Remove placeholder suffixes: "X/VARIOUS", "X & Various Artists"
-    _ph = r'(?:various(?:\s+artists?)?|va|unknown(?:\s+artist)?)'
-    name = re.sub(r'\s*[/&,;]\s*' + _ph + r'\s*$', '', name, flags=re.IGNORECASE)
-    name = re.sub(r'^\s*' + _ph + r'\s*[/&,;]\s*', '', name, flags=re.IGNORECASE)
-    # Strip trailing separators: & ; , /
-    name = re.sub(r'[\s&;,/]+$', '', name)
-    # Strip trailing incomplete patterns: "feat." "feat" "ft." at end
-    name = re.sub(r'\s+(?:feat\.?|ft\.?|pres\.?)\s*$', '', name, flags=re.IGNORECASE)
-    return name.strip()
+# One rule with the slice pool, which asks for the names the canon looks up
+_clean_artist_name = clean_artist_name
 
 
 # Placeholder names that are not real artists — drop from split results
