@@ -489,8 +489,9 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
                 {"g": artist_gid})
         elif fetched.get("sharing_off"):
             return {"status": "sharing_off"}
-        elif fetched.get("retry_after"):
-            return {"status": "rate_limited", "retry_after": fetched["retry_after"]}
+        else:
+            # No node gave the artist's rows: that says nothing of the artist
+            return {"status": "rate_limited", "retry_after": fetched.get("retry_after")}
     if not row:
         return {"status": "unknown_artist"}
     name = row["name"]

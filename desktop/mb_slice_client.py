@@ -660,7 +660,9 @@ class MBSliceClient:
 # rule (canon.scrobbles._Credits) and are due again too. A name matched
 # as a word, not a substring ("Air" wakes no "Fair"), accents and punctuation
 # aside on both sides, as the reading looks it up: the name asked is often
-# MusicBrainz's ("Sinéad O’Connor"), the tag's "U2 & Sinéad O'Connor".
+# MusicBrainz's ("Sinéad O’Connor"), the tag's "U2 & Sinéad O'Connor". The
+# names' rows are taken in the names' order, as the resolver takes them
+# (canon.scrobbles._lock_names): neither waits on the other in a ring.
 _FOLDED = "f_unaccent(translate(normalize({}), '`´', ''''''))"
 _WAKE_FILES_NAMING = f"""
     UPDATE artists a SET last_mb_sync = NULL
@@ -674,8 +676,12 @@ _WAKE_FILES_NAMING = f"""
                OR f.raw_track_name ~* '[([]\\s*(feat|ft|featuring)\\M'
                   AND {_FOLDED.format("f.raw_track_name")} ~ %(word)s)"""
 _WAKE_SCROBBLES_NAMING = f"""
+    WITH naming AS MATERIALIZED (
+        SELECT n.name_key FROM pending_scrobble_artists n
+         WHERE n.artist_id IS NULL AND {_FOLDED.format("n.name_key")} ~ %(word)s
+         ORDER BY n.name_key FOR NO KEY UPDATE)
     UPDATE pending_scrobble_artists n SET touched_at = clock_timestamp()
-     WHERE n.artist_id IS NULL AND {_FOLDED.format("n.name_key")} ~ %(word)s"""
+      FROM naming WHERE n.name_key = naming.name_key"""
 
 
 def _wake_naming(conn, name_keys: list[str]) -> None:

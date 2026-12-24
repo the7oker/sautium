@@ -169,23 +169,20 @@ def _title_variants(title: str) -> List[str]:
     return out
 
 
-# The words that credit a guest, cut without a question; the others that join
-# two artists ("vs.", "meets") stand in a band's own name too.
-_GUEST_WORDS = frozenset({"featuring", "feat."})
-
-
 class _Credits:
     """The names a scrobbled credit is read by: the one place this module reads
     one, by the rule a file's tag artist is read by
-    (canon.occurrence._ArtistReading) — whole where MusicBrainz registers it so
-    ("Simon & Garfunkel"), else its first part where MusicBrainz knows every
-    part, else as spelt. A track's id is made of its title and that name, so a
-    scrobble of "A & B" names the track a file tagged so is on: no guess. On a
-    node fed by slices the parts are what the slices here hold, as
-    MusicBrainz's answers bear them out; no slice is asked for a part — the
-    pool is asked for the artists owned and heard as it is, which most first
-    parts are, and each slice names whom its artist is credited with. One
-    object per pass, each credit read once."""
+    (canon.occurrence._ArtistReading) — where a word joins two ("A feat. B",
+    "A vs. B") its first name, as canon.split cuts a file's; at an "&" or a
+    comma whole where MusicBrainz registers it so ("Simon & Garfunkel"), else
+    its first part where MusicBrainz knows every part, else as spelt. A
+    track's id is made of its title and that name, so a scrobble of "A & B"
+    names the track a file tagged so is on: no guess. On a node fed by slices
+    the parts are what the slices here hold, as MusicBrainz's answers bear
+    them out; no slice is asked for a part — the pool is asked for the
+    artists owned and heard as it is, which most first parts are, and each
+    slice names whom its artist is credited with. One object per pass, each
+    credit read once."""
 
     def __init__(self) -> None:
         from canon.occurrence import _ArtistReading
@@ -196,8 +193,8 @@ class _Credits:
         """(the credit as scrobbled, then each shorter name it is cut to — the
         last is the one it is read as; the answers of MusicBrainz's still
         lacked to read further, empty once it is read). Before MusicBrainz's
-        rows were asked for the name (not `covered`) nobody knows whether it is
-        registered whole: a guest alone is cut."""
+        rows were asked for the name (not `covered`) nobody knows whether an
+        "&" is a band's own: only the words are cut."""
         from canon.identity import _clean_artist_name
         from canon.occurrence import _Wait
         if (credit, covered) not in self._read:
@@ -215,17 +212,12 @@ class _Credits:
 
     def _head(self, name: str, covered: bool) -> str:
         from canon.content import _COLLAB_RE
-        from canon.match import match_whole_gids
         from canon.split import detect_compound_type
         joined = detect_compound_type(name)
-        if joined and joined[1] in _GUEST_WORDS:
-            return joined[2][0]
-        if not covered or not (joined or _COLLAB_RE.search(name)):
-            return name
         if joined:
-            whole = match_whole_gids(name)
-            if whole and self._reading.registers(name, whole):
-                return name
+            return joined[2][0]
+        if not covered or not _COLLAB_RE.search(name):
+            return name
         return self._reading._cut(name)[0]
 
 
@@ -396,9 +388,28 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
         fetch=True)
     touched = sorted({r[0] for r in rows})
     if touched:
+        _lock_names(cur, touched)
         cur.execute("UPDATE pending_scrobble_artists SET touched_at = now() "
                     "WHERE name_key = ANY(%s)", (touched,))
     return touched
+
+
+def _lock_names(cur, name_keys: List[str]) -> None:
+    """The rows of these names, taken before a statement writes several of
+    them: in the names' order, as every writer of many takes them
+    (mb_slice_client._wake_naming among them), so no two wait on each other."""
+    cur.execute("SELECT 1 FROM pending_scrobble_artists WHERE name_key = ANY(%s) "
+                "ORDER BY name_key FOR NO KEY UPDATE", (name_keys,))
+
+
+def _drop_empty_names(cur) -> None:
+    """The names no scrobble waits under any more go."""
+    cur.execute("""
+        WITH empty AS MATERIALIZED (
+            SELECT n.name_key FROM pending_scrobble_artists n
+             WHERE NOT EXISTS (SELECT 1 FROM pending_scrobbles p WHERE p.name_key = n.name_key)
+             ORDER BY n.name_key FOR UPDATE)
+        DELETE FROM pending_scrobble_artists n USING empty e WHERE n.name_key = e.name_key""")
 
 
 # One removal of an imported history at a time: each stops both imports'
@@ -425,8 +436,7 @@ def remove_source(cur, source: str) -> Dict[str, int]:
     refresh_play_stats(cur, tracks)
     cur.execute("DELETE FROM pending_scrobbles WHERE source = %s", (source,))
     waiting = cur.rowcount
-    cur.execute("DELETE FROM pending_scrobble_artists n WHERE NOT EXISTS "
-                "(SELECT 1 FROM pending_scrobbles p WHERE p.name_key = n.name_key)")
+    _drop_empty_names(cur)
     cur.execute("SELECT count(*) FROM listening_sessions WHERE source = %s::listen_source", (source,))
     sessions = cur.fetchone()[0]
     with cur.connection.cursor(cursor_factory=RealDictCursor) as dcur:
@@ -694,9 +704,7 @@ def _confirmed_decision(e: Row, name: str, gid: str, scored,
     if a is confirm.WAIT:
         # Asked in the same round: the recordings the decision would need first.
         for _key, rec in sorted(matched.get(gid, {}).items())[:need]:
-            ans = mb_answers.answer("recording", rec)
-            if ans is None or not ans.fresh:
-                asks.need("recording", rec)
+            asks.need("recording", rec)
         return confirm.WAIT, None
     if not a.known or not confirm.phantom_premise(name, a.data):
         return False, None
@@ -719,11 +727,11 @@ def _confirmed_decision(e: Row, name: str, gid: str, scored,
             groups = mb_answers.artist_release_groups(ans.target) if ans.known else []
             album_score = len(e["albums"] & {release_match_key(g["title"]) for g in groups})
         elif len(heard) < need:
-            asks.need("artist_release_groups", gid)
+            asks.lack("artist_release_groups", gid)
     if len(heard) + album_score >= need:
         return True, a.mbid
     for rec in unanswered[:need - len(heard) - album_score]:
-        asks.need("recording", rec)
+        asks.lack("recording", rec)
     return (confirm.WAIT if asks.waiting else False), None
 
 
@@ -759,20 +767,14 @@ def _anchor(gid: str) -> Optional[str]:
     return artist_id
 
 
-def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True) -> Row:
-    """Stage B for the names due a decision — never tried, new evidence, or new
+def names_due(limit: int = _RESOLVE_PER_PASS) -> Dict[str, datetime]:
+    """The names due a decision of stage B — never tried, new evidence, or new
     MB data (a slice for the name, a dump) since the last try — and covered by
-    MB data at all, drawn at random: what follows a decision (MusicBrainz's
-    answers asked for it, the listens it places, the lanes that feed on
-    them) must not go most-scrobbled first. With `create` off (the phantom
-    layer switched off) only a gid this node already anchors is taken.
-    Returns counts, the artists resolved, and whether names are left for
-    another pass."""
-    from canon import algo_canon, confirm
-    stats: Row = {"decided": 0, "resolved": 0, "not_in_mb": 0, "undecided": 0}
-    checked = confirm.required()
-    # A name that waits for MusicBrainz's answers is due again when they wake it.
-    touched = {r["name_key"]: r["touched_at"] for r in db_query(f"""
+    MB data at all, each with the time it was last touched. Drawn at random:
+    what follows a decision (MusicBrainz's answers asked for it, the listens
+    it places, the lanes that feed on them) must not go most-scrobbled first.
+    One that waits for MusicBrainz's answers is due again when they wake it."""
+    return {r["name_key"]: r["touched_at"] for r in db_query(f"""
         SELECT n.name_key, n.touched_at
           FROM pending_scrobble_artists n
          WHERE n.artist_id IS NULL
@@ -782,6 +784,18 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True) -> Row
            AND NOT {mb_answers.WAITING_SQL.format(subject='scrobble_name', key='n.name_key')}
          ORDER BY random()
          LIMIT %(lim)s""", {"lim": limit})}
+
+
+def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
+                  names: Optional[Dict[str, datetime]] = None) -> Row:
+    """Stage B for `names` (names_due when None). With `create` off (the phantom
+    layer switched off) only a gid this node already anchors is taken.
+    Returns counts, the artists resolved, and whether names are left for
+    another pass."""
+    from canon import algo_canon, confirm
+    stats: Row = {"decided": 0, "resolved": 0, "not_in_mb": 0, "undecided": 0}
+    checked = confirm.required()
+    touched = names_due(limit) if names is None else names
     due = list(touched)
     resolved: Dict[str, str] = {}
     waiting: Set[str] = set()
@@ -799,15 +813,12 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True) -> Row
             if not ok:
                 break
             stats["decided"] += 1
-            asks = mb_answers.Asks("scrobble_name", nk, mb_answers.PRIORITY_LISTENING)
-            names, lacking = credits.names(e["credits"].most_common(1)[0][0])
+            read_as, lacking = credits.names(e["credits"].most_common(1)[0][0])
             if lacking:
-                for kind, mbid in lacking:
-                    asks.need(kind, mbid)
-                asks.flush()
+                mb_answers.enqueue(sorted(lacking), mb_answers.PRIORITY_LISTENING, "scrobble_name", nk)
                 waiting.add(nk)
                 continue
-            gids = _candidates(names[-1])
+            gids = _candidates(read_as[-1])
             if not gids:
                 stats["not_in_mb"] += 1
                 continue
@@ -819,7 +830,8 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True) -> Row
             scored = _scored(e, gids) if gids else None
             gid = decide(e, gids, anchored, scored) if gids else None
             if gid and checked:
-                verdict, gid = _confirmed_decision(e, names[-1], gid, scored, asks)
+                asks = mb_answers.Asks("scrobble_name", nk, mb_answers.PRIORITY_LISTENING)
+                verdict, gid = _confirmed_decision(e, read_as[-1], gid, scored, asks)
                 if verdict is confirm.WAIT:
                     asks.flush()
                     waiting.add(nk)
@@ -836,14 +848,17 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True) -> Row
     if due:
         # A name touched since it was read — a slice that names one of its
         # artists landed meanwhile — is not stamped: it stays due
-        db_execute("""UPDATE pending_scrobble_artists n
-                         SET checked_at = CASE WHEN n.touched_at = v.touched_at THEN now()
-                                               ELSE n.checked_at END,
-                             artist_id = COALESCE((CAST(%(r)s AS jsonb) ->> n.name_key)::uuid, n.artist_id)
-                        FROM unnest(CAST(%(n)s AS text[]), CAST(%(t)s AS timestamptz[]))
-                             AS v(name_key, touched_at)
-                       WHERE n.name_key = v.name_key""",
-                   {"n": due, "t": [touched[nk] for nk in due], "r": json.dumps(resolved)})
+        with transaction() as cur:
+            _lock_names(cur, due)
+            cur.execute("""
+                UPDATE pending_scrobble_artists n
+                   SET checked_at = CASE WHEN n.touched_at = v.touched_at THEN now()
+                                         ELSE n.checked_at END,
+                       artist_id = COALESCE((CAST(%(r)s AS jsonb) ->> n.name_key)::uuid, n.artist_id)
+                  FROM unnest(CAST(%(n)s AS text[]), CAST(%(t)s AS timestamptz[]))
+                       AS v(name_key, touched_at)
+                 WHERE n.name_key = v.name_key""",
+                        {"n": due, "t": [touched[nk] for nk in due], "r": json.dumps(resolved)})
     stats["artists"] = sorted(set(resolved.values()))
     stats["drain"] = len(due) + len(waiting) >= limit
     return stats
@@ -1172,7 +1187,7 @@ def bind_catalogue(extra_artists: Iterable[str] = ()) -> Row:
                     if ask:
                         asks.setdefault(r["name_key"], mb_answers.Asks(
                             "scrobble_name", r["name_key"], mb_answers.PRIORITY_LISTENING)
-                        ).need("recording", ask)
+                        ).lack("recording", ask)
                         stats["waiting"] += 1
                     elif track_id:
                         entry = lengths[track_id]
@@ -1212,13 +1227,11 @@ def bind_catalogue(extra_artists: Iterable[str] = ()) -> Row:
         # A name that now waits has its attempt unstamped (as an artist's
         # watermark is, canon.confirm.unstamp): when its answers wake it, the
         # pass takes it again — its artist is no longer one the pass names.
-        if asks:
-            db_execute("UPDATE pending_scrobble_artists SET checked_at = NULL "
-                       "WHERE name_key = ANY(%(n)s)", {"n": sorted(asks)})
-        tried = [nk for nk in art["names"] if nk not in asks]
-        if tried:
-            db_execute("UPDATE pending_scrobble_artists SET checked_at = now() WHERE name_key = ANY(%(n)s)",
-                       {"n": tried})
+        with transaction() as cur:
+            _lock_names(cur, art["names"])
+            cur.execute("UPDATE pending_scrobble_artists "
+                        "SET checked_at = CASE WHEN name_key = ANY(%s) THEN NULL ELSE now() END "
+                        "WHERE name_key = ANY(%s)", (sorted(asks), art["names"]))
     return stats
 
 
@@ -1266,9 +1279,10 @@ _started = False
 
 def wake(names: Optional[Iterable[str]] = None, artist_ids: Optional[Iterable[str]] = None) -> None:
     """Ask for a pass (any thread). With no scope, stage A covers every waiting
-    scrobble — something happened that can bring any track (a scan, a sync, a
-    dump, slices, the phantom layer switched on); a scoped wake names what
-    just changed: names that got scrobbles, artists a mint just shelved."""
+    scrobble — something happened that can bring any track (a scan, a sync,
+    the phantom layer switched on); a scoped wake names what just changed:
+    names that got scrobbles, artists a mint just shelved — or nothing
+    (`names=()`): a slice or a dump makes its names due by itself (names_due)."""
     _keep_scope({"full": names is None and artist_ids is None, "names": names or (),
                  "artists": [str(a) for a in (artist_ids or ())]})
     _wake_event.set()
@@ -1344,20 +1358,24 @@ def _consume() -> None:
 
 
 def run_pass(scope: Row) -> bool:
-    """One pass: A over the scope, then B, C and D where MusicBrainz data
-    allows, then what the new listens wake. Returns whether a stage hit its cap
-    with work left (the consumer runs another pass)."""
+    """One pass: A over the scope and the names due a decision — what made one
+    due, a slice or a dump, may be what its credit is read by — then B, C and
+    D where MusicBrainz data allows, then what the new listens wake. Returns
+    whether a stage hit its cap with work left (the consumer runs another
+    pass)."""
     import mb_backend
     from discography import _mb_load_in_progress
     from routers.settings import _read as read_setting
-    known = bind_known(None if scope["full"] else scope["names"])
+    placing = mb_backend.LOCAL_DUMP and not _mb_load_in_progress()
+    due = names_due() if placing else {}
+    known = bind_known(None if scope["full"] else sorted({*scope["names"], *due}))
     stats: Row = {"echoes": drop_echoes(), "bound_known": len(known)}
     newest = max(known, default=None)
     minted = False
     drain = False
-    if mb_backend.LOCAL_DUMP and not _mb_load_in_progress():
+    if placing:
         create = bool(read_setting("discovery.phantom_layer"))
-        resolve = resolve_names(create=create)
+        resolve = resolve_names(create=create, names=due)
         mint = mint_resolved() if create else {"statuses": Counter(), "artists": [], "drain": False}
         catalogue = bind_catalogue(set(scope["artists"]) | set(resolve["artists"])
                                    | set(mint["artists"]))
@@ -1368,8 +1386,8 @@ def run_pass(scope: Row) -> bool:
         minted = bool(mint["artists"])
     if newest is not None:
         _after_binding(minted=minted, newest=newest)
-    db_execute("DELETE FROM pending_scrobble_artists n WHERE NOT EXISTS "
-               "(SELECT 1 FROM pending_scrobbles p WHERE p.name_key = n.name_key)")
+    with transaction() as cur:
+        _drop_empty_names(cur)
     import lastfm_history
     lastfm_history.resume_below_budget()
     logger.info("scrobble canon pass: %s", stats)

@@ -144,6 +144,19 @@ def test_a_click_musicbrainz_does_not_answer_in_time_is_a_retry_not_a_mint(node)
     assert _artists(conn) == []
 
 
+@pytest.mark.parametrize("wait", [None, 40])
+def test_an_artist_no_node_gave_the_rows_of_is_a_retry_not_unknown(node, monkeypatch, wait):
+    """A search on another node showed the artist a moment ago; none that was
+    asked for the rows gave them. That says nothing of the artist."""
+    conn, _fake = node
+    import mb_discovery
+    monkeypatch.setattr(mb_discovery, "remote_sources", lambda kind=None: [{"url": "", "kind": "dump", "node": ""}])
+    monkeypatch.setattr(mb_discovery, "_fetch_remote_slice", lambda name: {"ok": False, "retry_after": wait})
+    assert mb_discovery.mint(G, artist_name="Sade", asked_name="Sade") == {
+        "status": "rate_limited", "retry_after": wait}
+    assert _artists(conn) == []
+
+
 @pytest.fixture
 def dump(node, monkeypatch):
     """The same node, with the MusicBrainz database."""

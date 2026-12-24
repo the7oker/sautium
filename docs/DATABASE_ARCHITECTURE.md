@@ -117,13 +117,14 @@ B", "A, B") is read as a file's tag artist is, by the same code
 (`scrobbles._Credits` over `occurrence._ArtistReading`, 2026-12-24,
 B-623): whole where MusicBrainz registers it, else its first part where
 MusicBrainz knows every part — so the listen is on the track a file of
-that tag is on. A node fed by slices reads it by the rows its slices hold,
-once the pool was asked for the whole name; it asks the pool for no part,
-and a slice that names one makes the credit due again. A matching pass
-asks MusicBrainz for a song's recordings one at a time and stops at the
-first that can be its track; its waits end by the answer or the slice that
-comes, never by another pass. No entity is ever named
-after a service's strings or MBIDs, which are hints: a ListenBrainz
+that tag is on ("A feat. B" and "A vs. B" are cut by `canon.split`, as a
+file's tag is). A node fed by slices reads an "&" or a comma by the rows
+its slices hold, once the pool was asked for the whole name; it asks the
+pool for no part, and a slice that names one makes the credit due again.
+A matching pass asks MusicBrainz for a song's recordings one at a time
+and stops at the first that can be its track; its waits end by the
+answer or the slice that comes, never by another pass. No entity is ever
+named after a service's strings or MBIDs, which are hints: a ListenBrainz
 recording MBID places a listen only on a track here that already carries
 that recording and whose title is the listen's (stage A′), and ranks first
 only inside the resolved artist's catalogue. Sautium's own plays come back

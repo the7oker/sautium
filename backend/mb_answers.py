@@ -235,8 +235,11 @@ def artist_release_groups(target: str) -> List[dict]:
 
 class Asks:
     """The answers one decision needs. `need(kind, mbid)` returns the fresh
-    answer, or notes the MBID as missing and returns None; `flush()` queues
-    what is missing for the subject (`subject`, `key`) to wait on."""
+    answer, or notes the MBID as missing and returns None; `lack` notes one the
+    caller has looked for already — looked for again, an answer that came
+    meanwhile would leave the decision unmade and nothing to wake it; `flush()`
+    queues what is missing for the subject (`subject`, `key`) to wait on: one
+    answered meanwhile wakes it at once."""
 
     def __init__(self, subject: Optional[str], key: Optional[str],
                  priority: int, author: Optional[str] = None):
@@ -247,9 +250,12 @@ class Asks:
     def need(self, kind: str, mbid: str) -> Optional[Answer]:
         a = answer(kind, mbid)
         if a is None or not a.fresh:
-            self.missing.add((kind, str(mbid)))
+            self.lack(kind, mbid)
             return None
         return a
+
+    def lack(self, kind: str, mbid: str) -> None:
+        self.missing.add((kind, str(mbid)))
 
     @property
     def waiting(self) -> bool:

@@ -610,14 +610,26 @@ def _on(cur) -> list:
     return [r[0] for r in cur.fetchall()]
 
 
-def _passes(monkeypatch, n: int = 4) -> None:
-    """Passes with MusicBrainz's answers between them, as its waker runs them."""
+def _slot(cur, title: str, artist: str) -> str:
+    """The song here, on the track a file of that tag would be on."""
+    from uuid_utils import track_uuid
+    track = str(track_uuid(title, artist))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, title))
+    cur.execute("INSERT INTO albums (id, title) VALUES (gen_random_uuid(), 'Together') RETURNING id")
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, position, length_ms) VALUES (%s, %s, 1, 200000)",
+                (cur.fetchone()[0], track))
+    return track
+
+
+def _passes(monkeypatch, n: int = 4, full: bool = True) -> None:
+    """Passes with MusicBrainz's answers between them, as its waker runs them;
+    `full` off, as the end of a slice cycle asks for them."""
     import lastfm_history
     from canon import scrobbles
     monkeypatch.setattr(scrobbles, "_after_binding", lambda **kw: None)
     monkeypatch.setattr(lastfm_history, "resume_below_budget", lambda: None)
     for _ in range(n):
-        scrobbles.run_pass({"full": True, "names": [], "artists": []})
+        scrobbles.run_pass({"full": full, "names": [], "artists": []})
         drain()
 
 
@@ -642,16 +654,11 @@ def test_a_joined_credit_is_read_by_what_the_slices_here_hold(node, monkeypatch)
 def test_a_joined_credit_is_not_cut_before_its_whole_name_was_asked_for(node, monkeypatch):
     """Nobody asked the pool for "Mary Main & John Other" yet, so nobody
     knows it is no band: the song here under Mary takes no listen."""
-    from uuid_utils import track_uuid
     conn, fake = node
     _musicbrainz_has_the_duo(fake)
     with conn.cursor() as cur:
         _duo(cur)
-        tune = str(track_uuid("Tune", "Mary Main"))
-        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Tune')", (tune,))
-        cur.execute("INSERT INTO albums (id, title) VALUES (gen_random_uuid(), 'Together') RETURNING id")
-        cur.execute("INSERT INTO album_tracks (album_id, track_id, position, length_ms) VALUES (%s, %s, 1, 200000)",
-                    (cur.fetchone()[0], tune))
+        tune = _slot(cur, "Tune", "Mary Main")
         _wait(cur, 0, "Tune", artist="Mary Main & John Other")
 
     _passes(monkeypatch)
@@ -662,6 +669,39 @@ def test_a_joined_credit_is_not_cut_before_its_whole_name_was_asked_for(node, mo
     _passes(monkeypatch)
     with conn.cursor() as cur:
         assert _on(cur) == [tune]
+
+
+@pytest.mark.parametrize("word", ["feat.", "ft.", "vs.", "pres.", "meets"])
+def test_a_credit_joined_by_a_word_needs_no_slice(node, monkeypatch, word):
+    """A file's tag is cut there by its words, and so is the credit."""
+    conn, fake = node
+    with conn.cursor() as cur:
+        tune = _slot(cur, "Tune", "Mary Main")
+        _wait(cur, 0, "Tune", artist=f"Mary Main {word} John Other")
+    _passes(monkeypatch, 1)
+    with conn.cursor() as cur:
+        assert _on(cur) == [tune]
+    assert fake.asked == []
+
+
+def test_a_slice_that_lands_has_the_credits_naming_it_read_again(node, monkeypatch):
+    """The song is here by a title MusicBrainz does not have, so only its
+    credit places it, and the credit is readable once Mary's slice is here."""
+    from desktop import mb_slice_client
+    conn, fake = node
+    _musicbrainz_has_the_duo(fake)
+    with conn.cursor() as cur:
+        _asked_for(cur, "mary main & john other")
+        tape = _slot(cur, "Home Tape", "Mary Main")
+        _wait(cur, 0, "Home Tape", artist="Mary Main & John Other")
+    _passes(monkeypatch)
+    with conn.cursor() as cur:
+        assert _on(cur) == []
+        _duo(cur)
+    mb_slice_client._wake_naming(conn, ["mary main"])
+    _passes(monkeypatch, full=False)
+    with conn.cursor() as cur:
+        assert _on(cur) == [tape]
 
 
 def test_a_part_whose_slice_comes_later_makes_its_credits_due_again(node, monkeypatch):
@@ -731,3 +771,119 @@ def test_an_act_musicbrainz_registers_whole_is_not_cut(node, monkeypatch):
         assert cur.fetchone() == (0,)
         cur.execute("SELECT artist_id FROM pending_scrobble_artists")
         assert cur.fetchone() == (None,)
+
+
+def test_an_answer_that_comes_while_the_catalogue_is_read_wakes_its_scrobble(node, consumer, monkeypatch):
+    """The recording is answered — another question's answer carried it —
+    after the pass looked and before it asks: the scrobble waits for no answer
+    that is already here."""
+    import mb_answers
+    from canon import scrobbles
+    conn, fake = node
+    _musicbrainz_has_sade(fake)
+    with conn.cursor() as cur:
+        _wait(cur, 0, "Kiss of Life")
+        _resolved_artist(cur)
+        cur.execute("UPDATE artists SET last_album_sync = now() - interval '1 day'")
+    real, stored = scrobbles._answered_recordings, []
+
+    def meanwhile(recordings):
+        out = real(recordings)
+        if not stored:
+            stored.append(mb_answers.store("recording", KISS, fake.lookup("recording", KISS)))
+        return out
+    monkeypatch.setattr(scrobbles, "_answered_recordings", meanwhile)
+    monkeypatch.setattr(mb_answers, "_wakers", {})
+    mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
+    scrobbles.wake(names=())
+    ran = _passes_settle(consumer, 1)
+    drain()
+    _passes_settle(consumer, ran + 1)
+    with conn.cursor() as cur:
+        assert len(_on(cur)) == 1
+
+
+def test_an_answer_that_comes_while_a_name_is_decided_wakes_it(node, consumer, monkeypatch):
+    import mb_answers
+    from canon import scrobbles
+    conn, fake = node
+    _musicbrainz_has_sade(fake)
+    mb_answers.store("artist", SADE, fake.lookup("artist", SADE))
+    with conn.cursor() as cur:
+        _wait(cur, 0, "Kiss of Life")
+    real, stored = mb_answers.answer, []
+
+    def meanwhile(kind, gid):
+        out = real(kind, gid)
+        if kind == "recording" and not stored:
+            stored.append(mb_answers.store("recording", KISS, fake.lookup("recording", KISS)))
+        return out
+    monkeypatch.setattr(mb_answers, "answer", meanwhile)
+    monkeypatch.setattr(mb_answers, "_wakers", {})
+    mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
+    scrobbles.wake(names=())
+    ran = _passes_settle(consumer, 1)
+    drain()
+    _passes_settle(consumer, ran + 1)
+    with conn.cursor() as cur:
+        cur.execute("SELECT mbid::text FROM artist_mbids")
+        assert cur.fetchall() == [(SADE,)]
+
+
+@pytest.mark.parametrize("writer", ["the slice client", "the resolver"])
+def test_the_names_rows_are_taken_in_their_order_by_every_writer(node, scratch_dsn, writer):
+    """The slice client and the resolver write many names at once on two
+    connections. Each takes them in the names' order: one that waits for the
+    first holds no later one, whatever order the rows lie in."""
+    import threading
+    import time
+    import psycopg2
+    from canon import scrobbles
+    from desktop import mb_slice_client
+    conn, _fake = node
+    with conn.cursor() as cur:
+        for key in ("mary c", "mary b", "mary a"):
+            cur.execute("INSERT INTO pending_scrobble_artists (name_key, touched_at) VALUES (%s, %s)",
+                        (key, T0))
+
+    def write():
+        if writer == "the resolver":
+            scrobbles.resolve_names(names={k: T0 for k in ("mary c", "mary b", "mary a")})
+            return
+        other = psycopg2.connect(scratch_dsn)
+        try:
+            mb_slice_client._wake_naming(other, ["mary"])
+            other.commit()
+        finally:
+            other.close()
+
+    holder = psycopg2.connect(scratch_dsn)
+    thread = threading.Thread(target=write)
+    try:
+        with holder.cursor() as cur, conn.cursor() as seen:
+            cur.execute("SELECT 1 FROM pending_scrobble_artists WHERE name_key = 'mary a' FOR UPDATE")
+            thread.start()
+            until = time.monotonic() + 10
+            blocked = False
+            while not blocked and time.monotonic() < until:
+                seen.execute("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE "
+                             "datname = current_database() AND wait_event_type = 'Lock')")
+                blocked = seen.fetchone()[0]
+                time.sleep(0.02)
+            assert blocked
+            seen.execute("SELECT name_key FROM pending_scrobble_artists WHERE name_key > 'mary a' "
+                         "ORDER BY 1 FOR UPDATE NOWAIT")
+            assert [r[0] for r in seen.fetchall()] == ["mary b", "mary c"]
+            # what the holder wrote is no obstacle: the waiting one goes on
+            cur.execute("UPDATE pending_scrobble_artists SET checked_at = %s WHERE name_key = 'mary a'",
+                        (T0,))
+            holder.commit()
+        thread.join(10)
+        assert not thread.is_alive()
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pending_scrobble_artists WHERE name_key LIKE 'mary%%' AND "
+                        + ("checked_at > %s" if writer == "the resolver" else "touched_at > %s"), (T0,))
+            assert cur.fetchone() == (3,)
+    finally:
+        holder.close()
+        thread.join(10)

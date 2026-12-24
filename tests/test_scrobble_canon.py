@@ -611,17 +611,18 @@ def _duet(cur, whole=None):
         cur.execute("INSERT INTO mb_artist (id, gid, name) VALUES (4, %s, %s)", (WHOLE, whole))
 
 
-def _pass(monkeypatch):
+def _pass(monkeypatch, full=True):
     import lastfm_history
     import mb_backend
     monkeypatch.setattr(scrobbles, "_after_binding", lambda **kw: None)
     monkeypatch.setattr(lastfm_history, "resume_below_budget", lambda: None)
     monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
-    return scrobbles.run_pass({"full": True, "names": [], "artists": []})
+    return scrobbles.run_pass({"full": full, "names": [], "artists": []})
 
 
 JOINED = ["Sade & Barry Low", "Sade, Barry Low", "Sade and Barry Low", "Sade with Barry Low",
-          "Sade & Barry Low feat. Cleo", "Sade vs. Barry Low", "Sade feat. Barry Low & Cleo"]
+          "Sade & Barry Low feat. Cleo", "Sade feat. Barry Low & Cleo", "Sade ft. Barry Low",
+          "Sade vs. Barry Low", "Sade pres. Barry Low", "Sade meets Barry Low"]
 
 
 @pytest.mark.parametrize("credit", JOINED)
@@ -657,8 +658,6 @@ def test_a_joined_credit_is_resolved_as_its_first_artist(db, monkeypatch, credit
 @pytest.mark.parametrize("whole,credit", [("Sade & Barry Low", "Sade & Barry Low"),
                                           ("Sade and Barry Low", "Sade & Barry Low"),
                                           ("Sade, Barry Low", "Sade, Barry Low"),
-                                          ("Sade Meets Barry Low", "Sade Meets Barry Low"),
-                                          ("Sade vs. Barry Low", "Sade vs. Barry Low"),
                                           (None, "Sade & Nobody Known"),
                                           (None, "Sade, Nobody Known & Barry Low")])
 def test_a_band_of_that_name_and_an_unknown_part_are_not_cut(db, monkeypatch, whole, credit):
@@ -672,6 +671,25 @@ def test_a_band_of_that_name_and_an_unknown_part_are_not_cut(db, monkeypatch, wh
         assert _listens(cur) == []
         cur.execute("SELECT artist_id FROM pending_scrobble_artists")
         assert cur.fetchone() == (None,)
+
+
+def test_a_dump_that_lands_has_the_waiting_credits_read_again(db, monkeypatch):
+    """The song is here, on the track of a file so tagged, by a title
+    MusicBrainz does not have: only its credit places it, and that could not be
+    read before MusicBrainz's names were here. The dump's end names nothing."""
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _slot(cur, str(track_uuid("Home Tape", "Sade")), "Home Tape", 240)
+        _wait(cur, 0, "Home Tape", artist="Sade & Barry Low")
+        cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+    _pass(monkeypatch)
+    with db.cursor() as cur:
+        assert _listens(cur) == []
+        _duet(cur)
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"x\"')")
+    _pass(monkeypatch, full=False)
+    with db.cursor() as cur:
+        assert [t for t, *_ in _listens(cur)] == [str(track_uuid("Home Tape", "Sade"))]
 
 
 def test_the_names_tried_before_are_due_once_more(db):
