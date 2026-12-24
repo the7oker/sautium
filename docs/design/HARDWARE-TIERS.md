@@ -452,8 +452,12 @@ finds the memory; its analysis can come from the network meanwhile. The page
 says so (Library › Enrichment, `analysis_pace.waiting`): how many tracks
 wait, what they need (`needed_gb`) and what is free now; so do the run's
 outcome and its log, and a run that left tracks for the memory and analysed
-none is no success. Nothing tells a program that memory came free, and the
-node does not ask over and over: the next run is the owner's tap.
+none is no success. The page's lines and the trail's mark go by one reading,
+held until the machine's is 0.25 GB away from it (`analysis_pace
+.said_memory_gb`): a page asks at every library event, and a line that stood
+by its bound would come and go with each; the passes read the memory as it
+is, and a run's end sets the reading. Nothing tells a program that memory came
+free, and the node does not ask over and over: the next run is the owner's tap.
 
 A stream is decoded whole at its native rate and channels before its resample
 (`librosa.load`), so its own header bounds it (`analysis_pace.stream_fits`):

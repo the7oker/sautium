@@ -35,6 +35,7 @@ lite Pi included.
 import math
 import os
 import sys
+import threading
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import text as sa_text
@@ -288,6 +289,29 @@ def grantable_memory_gb() -> float:
         return available
 
 
+# How far what is available moves from the reading the screens went by last
+# before they go by a new one, in GB: more than an idle machine's own coming
+# and going
+SAID_STEP_GB = 0.25
+_said_gb: Optional[float] = None
+_said_lock = threading.Lock()
+
+
+def said_memory_gb(fresh: bool = False) -> float:
+    """What is available as the screens go by it: the reading of last time
+    until the machine's is SAID_STEP_GB away from it. A page asks at every
+    library event, several a second while a pass drains, and a line that
+    stands by a bound — the tracks that wait, the trail's Analyse library —
+    came and went with each. `fresh`: the machine's own, which the screens
+    then go by — a run's end, which met it."""
+    global _said_gb
+    now = available_memory_gb()
+    with _said_lock:
+        if fresh or _said_gb is None or abs(now - _said_gb) >= SAID_STEP_GB:
+            _said_gb = now
+        return _said_gb
+
+
 # The share of what is available a track may take: the rest is left, as the
 # batch budget leaves it
 HEADROOM = 0.85
@@ -301,10 +325,12 @@ def _overhead_mb(kinds, seconds: float) -> float:
                                 for k in kinds)
 
 
-def _left_mb(kinds) -> float:
-    """What is available now less the headroom and the passes' own models
-    (reserve_gb), in MiB."""
-    return (available_memory_gb() * HEADROOM - reserve_gb(kinds)) * 1e3 / 1.048576
+def _left_mb(kinds, available: Optional[float] = None) -> float:
+    """What is available — now, or as the caller read it, in GB — less the
+    headroom and the passes' own models (reserve_gb), in MiB."""
+    if available is None:
+        available = available_memory_gb()
+    return (available * HEADROOM - reserve_gb(kinds)) * 1e3 / 1.048576
 
 
 def room_mb(kinds, seconds: float) -> float:
@@ -314,9 +340,9 @@ def room_mb(kinds, seconds: float) -> float:
     return _left_mb(kinds) - _overhead_mb(kinds, seconds)
 
 
-def longest_track_seconds(kinds) -> float:
+def longest_track_seconds(kinds, available: Optional[float] = None) -> float:
     """The longest track the passes `kinds` (SONIC, INSTRUMENTS, or both)
-    may take on this machine now: room_mb at what one track holds per minute
+    may take on this machine now, or with `available` GB free: room_mb at what one track holds per minute
     of its audio (TRACK_MB_PER_MINUTE, the larger of the kinds). The decode
     and its resamples scale with the track's length, so a track past this is
     left out — by its known duration where the queue reads it, at each
@@ -325,7 +351,7 @@ def longest_track_seconds(kinds) -> float:
     never deleted; it waits for the memory (needed_gb, waiting), and its
     analysis can come from the network."""
     per_minute = max(TRACK_MB_PER_MINUTE[k] for k in kinds)
-    left, device = _left_mb(kinds), _machine()[0]
+    left, device = _left_mb(kinds, available), _machine()[0]
     # by the forward's steps, the shortest tracks first: past a step the
     # forward takes more, so the longest held may stand at the step itself
     longest = 0.0
@@ -448,27 +474,28 @@ def beyond_reach_sql(alias: str = "mf") -> str:
 _QUEUES = {SONIC: PENDING_SQL, INSTRUMENTS: INSTRUMENTS_PENDING_SQL}
 
 
-def _wait(kind: str, tracks: int, shortest, longest) -> Dict[str, Any]:
+def _wait(kind: str, tracks: int, shortest, longest, available: float) -> Dict[str, Any]:
     """`tracks` of a pass's queue that wait for free memory, the shortest and
     the longest of them in seconds, as the screens and the run say it:
     `needs_gb`, what the shortest and the longest need, rounded up, and
-    `free_gb`, what is available now, rounded down — so the two never read
+    `free_gb`, the reading they were held against, rounded down — so the two never read
     alike while a track waits."""
     needs: List[float] = [] if not tracks else [
         math.ceil(needed_gb([kind], float(s)) * 10) / 10 for s in (shortest, longest)]
     return {"tracks": int(tracks), "needs_gb": needs,
-            "free_gb": math.floor(available_memory_gb() * 10) / 10}
+            "free_gb": math.floor(available * 10) / 10}
 
 
-def waiting(db: Session, kind: str, reanalyze: bool) -> Dict[str, Any]:
-    """The tracks of a pass's queue this machine cannot hold now, and what
-    they need (_wait)."""
+def waiting(db: Session, kind: str, reanalyze: bool, fresh: bool = False) -> Dict[str, Any]:
+    """The tracks of a pass's queue this machine cannot hold, and what they
+    need (_wait), by the reading the screens go by (said_memory_gb)."""
+    available = said_memory_gb(fresh)
     row = db.execute(sa_text(f"""
         SELECT count(*), min(q.duration_seconds), max(q.duration_seconds)
           FROM ({_QUEUES[kind]}) q WHERE true{beyond_reach_sql("q")}"""),
         {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
-         "longest": longest_track_seconds([kind])}).one()
-    return _wait(kind, *row)
+         "longest": longest_track_seconds([kind], available)}).one()
+    return _wait(kind, *row, available)
 
 
 def waiting_said(wait: Dict[str, Any]) -> str:
@@ -484,18 +511,21 @@ def waiting_said(wait: Dict[str, Any]) -> str:
 
 
 def sonic_work_now(db: Session, reanalyze: bool) -> bool:
-    """Whether the sonic pass has a track to take on this machine now: its
-    queue less the tracks that wait for memory. EXISTS, not a count: it stops
+    """Whether the sonic pass has a track to take on this machine: its queue
+    less the tracks that wait for memory (waiting). EXISTS, not a count: it stops
     at the first hit."""
     return bool(db.execute(sa_text(
         f"SELECT EXISTS (SELECT 1 FROM ({PENDING_SQL}) q WHERE true{within_reach_sql('q')})"),
         {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
-         "longest": longest_track_seconds([SONIC])}).scalar())
+         "longest": longest_track_seconds([SONIC], said_memory_gb())}).scalar())
 
 
-def instruments_pending(db: Session, reanalyze: bool, longest: float) -> tuple:
+def instruments_pending(db: Session, reanalyze: bool) -> tuple:
     """(tracks, seconds of audio) in the instrument pass's queue that this
-    machine can hold (`longest`), and the tracks past it (_wait)."""
+    machine can hold, and the tracks past it (_wait), by the reading the
+    screens go by (said_memory_gb)."""
+    available = said_memory_gb()
+    longest = longest_track_seconds([INSTRUMENTS], available)
     params = {"min_seconds": provenance.MIN_MATERIAL_SECONDS, "reanalyze": reanalyze,
               "unknown": UNKNOWN_SECONDS, "longest": longest}
     within = "(q.duration_seconds IS NULL OR q.duration_seconds <= :longest)"
@@ -506,7 +536,7 @@ def instruments_pending(db: Session, reanalyze: bool, longest: float) -> tuple:
                min(q.duration_seconds) FILTER (WHERE NOT {within}),
                max(q.duration_seconds) FILTER (WHERE NOT {within})
           FROM ({INSTRUMENTS_PENDING_SQL}) q"""), params).one()
-    return int(row[0]), float(row[1]), _wait(INSTRUMENTS, *row[2:])
+    return int(row[0]), float(row[1]), _wait(INSTRUMENTS, *row[2:], available)
 
 
 def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
@@ -519,8 +549,7 @@ def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
     start from — MPS, or a CUDA node before its first sonic batch: the first
     batch says); `waiting`, the pending tracks this machine cannot hold now (_wait),
     left out of the rest."""
-    tracks, audio, beyond = instruments_pending(
-        db, reanalyze, longest_track_seconds([INSTRUMENTS]))
+    tracks, audio, beyond = instruments_pending(db, reanalyze)
     measured = pace(db, INSTRUMENTS)
     device = _machine()[0]
     ratio = tagger_to_sonic(device) if measured is None else None

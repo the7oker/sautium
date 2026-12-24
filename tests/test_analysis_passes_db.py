@@ -75,6 +75,7 @@ def _profile(name="full", device="cpu", ml=True, cores=4):
 def cur(scratch_dsn, monkeypatch):
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(analysis_pace, "_said_gb", None)
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
@@ -2267,7 +2268,7 @@ def test_a_track_longer_than_this_machine_holds_is_left_out_and_counted(cur, pri
     _file(cur, short, "/music/short.flac", duration=120)
     _file(cur, long_, "/music/long.flac", duration=2700)
     prints.update({"/music/short.flac": FP, "/music/long.flac": OTHER})
-    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds: 600.0)
+    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds, available=None: 600.0)
     sonic = models.sonic()
     assert (sonic["success"], sonic["too_long"]) == (1, 1)
     instruments = models.instruments()
@@ -2371,6 +2372,31 @@ def test_the_guidance_trail_leaves_out_a_track_past_reach(cur, monkeypatch):
     assert settings_router._analysis_pending() is True
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 1.5)
     assert settings_router._analysis_pending() is False
+
+
+def test_the_screens_lines_do_not_come_and_go_with_every_reading(cur, models, monkeypatch):
+    """The page asks at every library event, several a second while a pass
+    drains: by a bound, the line under Features and the trail's mark
+    followed each reading of an idle machine's memory."""
+    monkeypatch.chdir(BACKEND)
+    import main  # noqa: F401
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite"))
+    monkeypatch.setattr(analysis_pace, "resident", lambda model: False)
+    _file(cur, _track(cur), "/music/a.flac", duration=240)
+    bound = analysis_pace.needed_gb([analysis_pace.SONIC], 240)
+
+    def said(free):
+        monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: free)
+        return settings_router._memory_wait() is not None, settings_router._analysis_pending()
+    assert [said(bound + d) for d in (0.05, -0.05, 0.1, -0.15)] == [(False, True)] * 4
+    assert said(bound - 0.3) == (True, False)               # the memory did move
+    assert [said(bound + d) for d in (-0.1, -0.07, -0.4)] == [(True, False)] * 3
+    # a run's end says what it met, and the page after it says the same
+    assert said(bound - 0.1) == (True, False)
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: bound + 0.01)
+    with database.get_db_context() as db:
+        assert analysis_pace.waiting(db, analysis_pace.SONIC, False, fresh=True)["tracks"] == 0
+    assert said(bound - 0.1) == (False, True)
 
 
 def test_the_cli_caps_torch_at_the_profiles_threads(monkeypatch):
@@ -2639,7 +2665,7 @@ def test_a_track_past_reach_is_counted_once_in_a_run_that_gave_way(cur, prints, 
                                                                    monkeypatch):
     """R3.L1, the reviewer's P1: each pass of a run that gave way counted the
     track past reach again — 2 for 1."""
-    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds: 600.0)
+    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds, available=None: 600.0)
     for name in ("a", "b"):
         _file(cur, _track(cur, name), f"/music/{name}.flac")
         prints[f"/music/{name}.flac"] = encode(noise(950, ord(name)))
