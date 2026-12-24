@@ -331,11 +331,36 @@ const out = {};
     seekTo(150); seen.ahead = player();                           // drawn ahead of a node that is there
     p.seeks.answer(false); await null; await null; seen.notTaken = player();
     seekTo(150); p.seeks.answer(true); await null; await null; seen.taken = player();
+    // two drags in a row: back to where the node has it, never to what the first one drew
+    const twice = async (first, second) => { seekTo(60); const one = p.seeks.answer; seekTo(90); const two = p.seeks.answer;
+      seen.drawn = player(); one(first); await null; await null; two(second); await null; await null; return player(); };
+    seen.bothLost = await twice(false, false);
+    seen.secondLost = await twice(true, false);
     seekTo(240); say({ state: 'disconnected' }); seen.onItsWay = player();
     seen.seeks = p.seeks.slice();
+    // a start in flight takes no tap — and is not known to be one once the node is not heard
+    let taps = 0; p.win.togglePlayPause = () => { taps += 1; };
+    say({ ...status, state: 'loading' }); id('npPlayPauseBtn').click(); seen.taps = [taps];
+    say({ state: 'disconnected' }); id('npPlayPauseBtn').click(); seen.taps.push(taps);
     return seen;
   })();
 }
+
+// -- a section opened from over Now Playing (a toast's way to it) is where the person is: the player leaves
+out.section = Object.fromEntries(['phone', 'tablet'].map(mode => {
+  const p = page(mode === 'tablet' ? { width: 818 } : {}), { np, document } = p;
+  let hash = 'home';
+  document.body.appendChild(Object.assign(document.createElement('main'), { id: 'app' }));
+  Object.assign(p.ctx, { layoutMode: () => mode, parseHash: () => hash, _windowHash: '', _windowDepth: 0, _windowIntent: 'back',
+    _windowLeaving: false, _routeRoot: null, _lastRenderedHash: '', WIDE_WINDOW_ROUTE: /^$/, location: { href: '' },
+    history: { state: null, replaceState() {} }, leaveWindow() {}, routes: { home() {}, more() {}, browse() {} } });
+  p.win.scrollTo = () => {};
+  const go = to => { hash = to; vm.runInContext('mountRoute()', p.ctx); return np.isOpen; };
+  np.init(); go('home'); np.show();
+  const seen = [go('browse'), go('more/machine')];
+  np.show(); seen.push(go('more/machine'));                    // the screen under it read anew
+  return [mode, seen];
+}));
 
 // -- a settle ends at its transitionend, never sooner
 {
@@ -460,6 +485,9 @@ def _run() -> dict:
         "  const FAB_HIDDEN_ROUTES = new Set(['friends']);",
         _function("updateFabVisibility"),
         _function("transportBusy"),
+        _function("mountWindowBody"),
+        _function("removeWindow"),
+        _function("mountRoute"),
         _object("sheet"),
         _object("moreDrawer"),
     ])
@@ -568,8 +596,17 @@ def test_a_node_that_is_not_heard_leaves_the_player_as_it_last_said(run):
     assert away["said"] == away["away"] == away["dragged"] == away["refused"] == said
     assert away["back"] == away["notTaken"] == ["01:16", "05:00", "25.5%", "Play", "on"]
     assert away["ahead"] == away["taken"] == ["2:30", "05:00", "50%", "Play", "on"]
-    assert away["onItsWay"] == away["taken"]
-    assert away["seeks"] == [150, 150, 150, 240]
+    assert away["drawn"] == ["1:30", "05:00", "30%", "Play", "on"]
+    assert away["bothLost"] == away["taken"]
+    assert away["secondLost"] == away["onItsWay"] == ["1:00", "05:00", "20%", "Play", "on"]
+    assert away["seeks"] == [150, 150, 150, 60, 90, 60, 90, 240]
+    assert away["taps"] == [0, 1]
+
+
+def test_a_section_opened_from_over_now_playing_is_seen(run):
+    """On the phone the player would cover it, on the tablet the section's
+    window has the player's own layer: they are never open together."""
+    assert run["section"] == {"phone": [True, False, True], "tablet": [True, False, True]}
 
 
 def test_now_playing_gives_way_to_the_strip():

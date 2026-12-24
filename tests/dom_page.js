@@ -88,6 +88,7 @@ class Node_ extends Target {
     return n;
   }
   append(...ns) { for (const n of ns) this.appendChild(typeof n === 'string' ? new Text(this.ownerDocument, n) : n); }
+  replaceWith(n) { this.parentNode.insertBefore(n, this); this.remove(); }
   replaceChildren(...ns) { for (const c of [...this.childNodes]) c.remove(); this.append(...ns); }
   remove() {
     if (!this.parentNode) return;

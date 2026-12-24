@@ -1007,8 +1007,13 @@
     const app = document.getElementById('app');
     if (!app) return;
 
-    if (layoutMode() === 'tablet' && route === 'more' && segments.length >= 2
-        && !ENTITY_KINDS.has(segments[1])) {
+    // A section opened anew is where the person goes (a toast's way to it):
+    // Now Playing would cover it on the phone, and stands on its window's
+    // layer on the tablet
+    const toSection = route === 'more' && segments.length >= 2 && !ENTITY_KINDS.has(segments[1]);
+    if (toSection && hash !== (_windowHash || _lastRenderedHash) && sheet.isOpen) sheet.hide();
+
+    if (layoutMode() === 'tablet' && toSection) {
       _windowLeaving = false;
       const deepLink = !_routeRoot;
       if (deepLink) {
@@ -2001,7 +2006,8 @@
       this._scrubbing = false;
       this._trackLength = 0;
       this._seekHoldUntil = 0;
-      this._seekBack = null;      // what puts back a drag the node has not taken yet
+      this._stood = null;         // where the bar stood by the node's word, while a drag it has not taken is drawn
+      this._drags = 0;
 
       const fracAt = (e) => {
         const r = track.getBoundingClientRect();
@@ -2018,13 +2024,8 @@
       track.addEventListener('pointerdown', (e) => {
         if (!this._trackLength) return;   // nothing playing / unknown length
         this._scrubbing = true;
-        const at = this.progressFill.style.width, time = this.timeCurrent.textContent;
-        this._seekBack = () => {
-          this._seekBack = null;
-          this._seekHoldUntil = 0;
-          this._paintProgress(parseFloat(at) || 0);
-          this.timeCurrent.textContent = time;
-        };
+        this._drags += 1;
+        this._stood = this._stood || { at: parseFloat(this.progressFill.style.width) || 0, time: this.timeCurrent.textContent };
         track.classList.add('scrubbing');
         try { track.setPointerCapture(e.pointerId); } catch (_) {}
         preview(fracAt(e));
@@ -2042,29 +2043,40 @@
         preview(frac);
         const pos = Math.round(frac * this._trackLength);
         this._seekHoldUntil = Date.now() + 1500;
-        const back = this._seekBack;
+        const mine = this._drags, to = { at: frac * 100, time: this.timeCurrent.textContent };
         window.playerSeek(pos).then(({ ok }) => {
-          if (this._seekBack !== back) return;     // put back already, or dragged anew
-          if (ok) this._seekBack = null;
-          else back();
+          // One taken under a newer drag is what the newer goes back to
+          if (ok) this._stood = mine !== this._drags && this._stood ? to : null;
+          else if (mine === this._drags) this._putBack();
         });
-        if (this._away) back();
+        if (this._away) this._putBack();
       };
       track.addEventListener('pointerup', finish);
       track.addEventListener('pointercancel', () => {
         if (!this._scrubbing) return;
         this._scrubbing = false;
         track.classList.remove('scrubbing');
-        this._seekBack();
+        this._putBack();
       });
+    },
+
+    _putBack() {
+      if (!this._stood) return;
+      const { at, time } = this._stood;
+      this._stood = null;
+      this._seekHoldUntil = 0;
+      this._paintProgress(at);
+      this.timeCurrent.textContent = time;
     },
 
     // While the node is not heard the strip over the sheet says so, and the
     // player stands as the node last said it: no 0:00, no Play, and no second
-    // a seek of now would draw.
+    // a seek of now would draw. A start it was in the middle of is not known
+    // to go on, and would spin for as long as the node is away.
     nodeAway(away) {
       this._away = away;
-      if (away && !this._scrubbing && this._seekBack) this._seekBack();
+      if (away && !this._scrubbing) this._putBack();
+      if (away && this.playPause) this.playPause.classList.remove('is-loading');
     },
 
     onStatus(data) {
@@ -2084,6 +2096,7 @@
       const holding = this._scrubbing
         || (this._seekHoldUntil && Date.now() < this._seekHoldUntil);
       if (!holding) {
+        this._stood = null;
         this._paintProgress(data.progress_percent || 0);
         if (this.timeCurrent) this.timeCurrent.textContent = data.position_formatted || '0:00';
       }
