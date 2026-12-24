@@ -153,7 +153,7 @@ class Reread:
             thread.join()
 
     def state(self) -> Dict[str, Any]:
-        """For the Library's payload: `running`, `stopping`; of this run, or
+        """For the Library's payload: `running`, `stopping`; of this pass, or
         the last, `done` and `total`, `line` (why it waits) and `failed`, the
         tracks it could not read, which stay in the queue."""
         with self._lock:
