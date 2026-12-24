@@ -1719,7 +1719,9 @@ a play, the stream's lyrics enricher, `GET /api/player/lyrics`), the owned
 library's ahead only under the owner's switch "Lyrics for the whole library"
 (`enrichment.lyrics_whole_library`, off by default), the background loop's
 lyrics step, which waits while HQPlayer plays as every self-initiated pass
-does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
+does; it takes the tracks not asked yet first, then those whose ask failed,
+the longest ago first (since 2026-12-24: a batch of tracks that fail for
+good held the pass at itself). A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner

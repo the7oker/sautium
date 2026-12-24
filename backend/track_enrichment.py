@@ -539,13 +539,19 @@ def _fetch_lyrics_batch(
         # runaway query. DISTINCT ON folds a track's several files (CUE
         # slices, duplicate rips, the copy at the HQPlayer) to one row, a
         # file here first; a processed track gains a lyrics row or a
-        # 'not_found' marker and drops out of the next batch.
+        # 'not_found' marker and drops out of the next batch. One whose ask
+        # failed stays, behind every track not asked yet and those that
+        # failed before it: tracks that fail for good never hold the batch.
         query_sql = """
+            SELECT * FROM (
             SELECT DISTINCT ON (t.id)
                    t.id as track_id, t.title,
                    a.name as artist,
                    al.title as album,
-                   mf.duration_seconds
+                   mf.duration_seconds,
+                   (SELECT em.updated_at FROM external_metadata em
+                     WHERE em.entity_type = 'track' AND em.entity_id = t.id::text
+                       AND em.source = 'lrclib' AND em.metadata_type = 'lyrics') AS failed_at
             FROM owned_files mf
             JOIN tracks t ON t.id = mf.track_id
             JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
@@ -571,6 +577,8 @@ def _fetch_lyrics_batch(
                 AND em.fetch_status = 'not_found'
             )
             ORDER BY t.id, (mf.location = 'local') DESC
+            ) due
+            ORDER BY failed_at NULLS FIRST, track_id
         """
         if limit:
             query_sql += f" LIMIT {int(limit)}"
@@ -608,6 +616,7 @@ def _fetch_lyrics_batch(
             except Exception:
                 # One track's failure never ends the pass
                 logger.warning("Lyrics: the ask for a track failed", exc_info=True)
+                lrclib_service._store_external_metadata(db, str(row.track_id), "error", None)
                 stats["processed"] += 1
                 stats["errors"] += 1
                 continue
