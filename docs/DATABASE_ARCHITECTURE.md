@@ -314,7 +314,10 @@ the trigram search — `artist_loose_candidates`, kept under
 `MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
 (`name_key`: ВИА «…» for a tag without the quotes; since 2026-12-22,
 KEY-SCRIPT-2: two such artists, another's own name, a compound decide nothing
-by it), else only by the album. What is left — no fit, an
+by it), else only by the album, and since 2026-12-24 (CANON-MEND-2) only
+where that one holds one of the copy's titles too: "Stone Garden" (whom MB
+lacks) with an album "Live" was read as "Stone Gardens", who has a "Live" of
+other songs. What is left — no fit, an
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.

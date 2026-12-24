@@ -555,10 +555,41 @@ def test_a_name_of_several_artists_is_the_one_whose_discography_holds_the_files_
     assert artist_of("Live") == ["Kitaro"]
 
 
+@pytest.mark.parametrize("node", ["dump", "slices"])
+def test_a_similar_name_with_an_everyday_album_is_not_the_artist(node, cur, mb, library, monkeypatch):
+    """MusicBrainz lacks "Stone Garden" and holds "Stone Gardens", whose "Live"
+    has other songs: the album's title alone took the four files to him
+    (CANON-MEND-2, M5). It counts where he has one of the copy's songs too,
+    under the title less its guests: MusicBrainz names them in the credit."""
+    from tests.mb_fakes import credit
+    gardens, group, songs = mbid(), mbid(), {t: mbid() for t in ("Opening", "Harbour", "Kingfisher")}
+    c = mb.credit((mb.artist(gardens, "Stone Gardens"), "Stone Gardens"))
+    mb.release(mbid(), "Live", mb.release_group(group, "Live", c), c,
+               [(t, 240_000, rec) for t, rec in songs.items()])
+    if node == "slices":
+        fake = _slice_fed(monkeypatch)
+        by = credit(("Stone Gardens", gardens))
+        fake.artist(gardens, "Stone Gardens")
+        fake.release_group(group, "Live", by)
+        for t, rec in songs.items():
+            fake.recording(rec, t, 240_000, by)
+    _import(_md(library, "Garden Live", 1, "Wheat", "Stone Garden", album="Live"),
+            _md(library, "Garden Live", 2, "Tin Roof", "Stone Garden", album="Live"),
+            _md(library, "Gardens Live", 1, "Harbour (feat. Ann)", "The Stone Gardens", album="Live"),
+            _md(library, "Gardens Live", 2, "Encore", "The Stone Gardens", album="Live"))
+    _settle_answered()
+    assert _on(cur, "Wheat") == [str(track_uuid("Wheat", "Stone Garden"))]
+    assert _on(cur, "Tin Roof") == [str(track_uuid("Tin Roof", "Stone Garden"))]
+    for title in ("Harbour (feat. Ann)", "Encore"):
+        assert _on(cur, title) == [str(track_uuid(title, "Stone Gardens"))]
+    assert _settle()["moved"] == 0
+
+
 def test_a_name_no_artist_bears_takes_a_looser_candidate_only_by_its_album(cur, mb, library):
     """"The Neon Overdrive" is no MB artist's name; "Neon Overdrive" (the
     prefix stripped) is its looser candidate, taken where the copy's album is
-    one of its — never by a title alone. Elsewhere the tag's spelling."""
+    one of its and holds one of the copy's songs — never by a title alone.
+    Elsewhere the tag's spelling."""
     neon = mb.artist(mbid(), "Neon Overdrive")
     c = mb.credit((neon, "Neon Overdrive"))
     mb.release(mbid(), "Retro Nights", mb.release_group(mbid(), "Retro Nights", c), c,

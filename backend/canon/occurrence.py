@@ -219,7 +219,9 @@ class _ArtistReading:
     common title of no fitting length decides nothing). No such
     artist: the canon's looser candidates (a prefix stripped or added, a
     reordered or re-encoded name, the trigram search) only where the copy's
-    album is one of the candidate's — the same album channel. Namesakes of
+    album is one of the candidate's — the same album channel — and so is one
+    of its titles: a similar name and an everyday album ("Live") are two
+    artists' as often as one's. Namesakes of
     one name are one artist row as ever (the uuid is the name's), and are
     asked the same channels: none of them fitting leaves the name undecided
     too ("Jon" on "The Friends of Mr. Cairo"); a name that is one of several
@@ -356,9 +358,12 @@ class _ArtistReading:
             aliased = self._aliased(spelling, artists)
             if aliased:
                 return aliased
+            # an everyday title ("Live") is on another artist's shelf too: the
+            # album alone does not make a similar name his
             out = self._decide(spelling, artists, album, (), None, None)
-            if out != spelling:
+            if out != spelling and self._holds_any(artists, out, {*titles, title}):
                 return out
+            out = spelling
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
 
@@ -714,6 +719,15 @@ class _ArtistReading:
             return True
         keys = {folded(without_remaster(t)) for t in titles if t} & self._recordings_of(gids).keys()
         return sum(self._title(name, gids, k)[0] for k in keys) >= 2
+
+    def _holds_any(self, artists: Dict[str, Tuple[str, list]], name: str, titles: Iterable[Optional[str]]) -> bool:
+        """Whether the candidate `name` holds a recording titled as one of the
+        copy's `titles`, its bracketed guests aside: MusicBrainz names them in
+        the credit."""
+        gids = next(gids for n, gids in artists.values() if n == name)
+        keys = ({folded(without_remaster(v)) for t in titles if t for v in (t, _TITLE_GUESTS.sub("", t))}
+                & self._recordings_of(gids).keys())
+        return any(self._title(name, gids, k)[0] for k in sorted(keys))
 
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
         """The canon's looser candidates of a name no MB artist bears
