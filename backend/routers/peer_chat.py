@@ -47,7 +47,6 @@ relay_router = APIRouter(prefix="/api/relay", tags=["peer-relay"])
 # Token friendships accepted in any hour, all tokens together — sized for an
 # announcement's newcomers, each of whom has mined its own identity proof.
 TOKEN_FRIENDS_PER_HOUR = 600
-PROBE_COOLDOWN = 60            # seconds per pubkey
 # Forwarding: how many forwards one sender may have in flight (how long one
 # waits for the recipient's signed receipt is chat_wire.FORWARD_ACK_TIMEOUT). The envelope
 # queue per stream (wake_registry.QUEUE_MAX) is the ONLY resource a relay
@@ -980,12 +979,12 @@ async def probe_connect(request: Request):
     now = time.monotonic()
     with _probe_lock:
         last = _probe_last.get(pubkey, 0)
-        if now - last < PROBE_COOLDOWN:
+        if now - last < relay_admit.PROBE_COOLDOWN:
             return _err("probe cooldown", 429)
         _probe_last[pubkey] = now
         if len(_probe_last) > 10_000:     # bound the table under a flood
             for k in [k for k, v in _probe_last.items()
-                      if now - v > PROBE_COOLDOWN]:
+                      if now - v > relay_admit.PROBE_COOLDOWN]:
                 _probe_last.pop(k, None)
 
     result = await relay_admit.call_back(source_ip, port, pubkey, ident["public_key_hex"])

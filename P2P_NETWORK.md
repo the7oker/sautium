@@ -712,6 +712,12 @@ document of another key is moved whole to `replaced-<when>/`.
   `same_router: true` and spends no cooldown. The verdict is then
   `unknown` — announces stay on, no relay is recruited — until a vantage
   outside the router exists.
+  The master answers one key once in 60 s (`relay_admit.PROBE_COOLDOWN`),
+  and since 2026-12-25 (DHT-SEEN-1) the prober asks no oftener
+  (`ChatClient._rest`): a recheck wanted within the minute is the probe at
+  its end, one for all that asked meanwhile. A value that flaps, an address
+  or a mapping, costs the master one question a minute; each cost it one
+  before, refused with a 429.
 
 The mapper never takes a port that is not its own (since 2026-11-22,
 `upnp_service.add_mapping`): it reads the router's mapping of the external
