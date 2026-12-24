@@ -739,11 +739,29 @@ class _ArtistReading:
     def _holds_any(self, artists: Dict[str, Tuple[str, list]], name: str, titles: Iterable[Optional[str]]) -> bool:
         """Whether the candidate `name` holds a recording titled as one of the
         copy's `titles`, its bracketed guests aside: MusicBrainz names them in
-        the credit."""
+        the credit. On a node fed by slices his recordings are here only with
+        his own slice, which nothing asks for by the tag's name: without it he
+        is taken as if he held one, for the copy's album is his."""
         gids = next(gids for n, gids in artists.values() if n == name)
         keys = ({folded(without_remaster(v)) for t in titles if t for v in (t, _TITLE_GUESTS.sub("", t))}
                 & self._recordings_of(gids).keys())
-        return any(self._title(name, gids, k)[0] for k in sorted(keys))
+        return any(self._title(name, gids, k)[0] for k in sorted(keys)) or self.checked and not self._sliced(gids)
+
+    @staticmethod
+    def _sliced(gids: list) -> bool:
+        """Whether each of the MBIDs is the subject of an answered slice whose
+        rows are here."""
+        from db_pool import db_query_one
+        return db_query_one("""
+            SELECT bool_and(EXISTS (
+                       SELECT 1 FROM slice_index i
+                         JOIN mb_slice_fetches sf ON sf.name_key = i.key AND NOT sf.void AND sf.matched_ids > 0
+                                                 AND sf.payload_sha256 = i.payload_sha256
+                        WHERE i.family = 'mb' AND i.subject_artists @> ARRAY[g]
+                          AND NOT EXISTS (SELECT 1 FROM mb_slice_blobs b
+                                           WHERE b.name_key = i.key AND b.contested
+                                             AND b.payload_sha256 = i.payload_sha256))) AS here
+              FROM unnest(%(g)s::uuid[]) AS g""", {"g": list(gids)})["here"]
 
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
         """The canon's looser candidates of a name no MB artist bears

@@ -555,6 +555,30 @@ def test_a_name_of_several_artists_is_the_one_whose_discography_holds_the_files_
     assert artist_of("Live") == ["Kitaro"]
 
 
+def _sliced(cur, key, gid):
+    """The slice of the name `key`, answered with the artist `gid`, is here."""
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES (%s, 1, repeat('0', 64))",
+                (key,))
+    cur.execute("INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version, subject_artists) "
+                "VALUES ('mb', %s, repeat('a', 64), repeat('a', 64), repeat('0', 64), 'v', ARRAY[%s]::uuid[])",
+                (key, gid))
+
+
+def test_a_similar_name_whose_songs_are_not_here_is_taken_by_his_album(cur, mb, library, monkeypatch):
+    """A node fed by slices holds "Stone Gardens" as another's guest, without
+    his recordings: MusicBrainz's answer says the album is his, and what is
+    not here speaks against nobody. A node with the dump finds the song."""
+    from tests.mb_fakes import credit
+    gardens = mbid()
+    mb.artist(gardens, "Stone Gardens")
+    fake = _slice_fed(monkeypatch)
+    fake.artist(gardens, "Stone Gardens")
+    fake.release_group(mbid(), "Weathervane", credit(("Stone Gardens", gardens)))
+    _import(_md(library, "Weathervane", 1, "Harbour", "The Stone Gardens", album="Weathervane"))
+    _settle_answered()
+    assert _on(cur, "Harbour") == [str(track_uuid("Harbour", "Stone Gardens"))]
+
+
 @pytest.mark.parametrize("node", ["dump", "slices"])
 def test_a_similar_name_with_an_everyday_album_is_not_the_artist(node, cur, mb, library, monkeypatch):
     """MusicBrainz lacks "Stone Garden" and holds "Stone Gardens", whose "Live"
@@ -573,6 +597,7 @@ def test_a_similar_name_with_an_everyday_album_is_not_the_artist(node, cur, mb, 
         fake.release_group(group, "Live", by)
         for t, rec in songs.items():
             fake.recording(rec, t, 240_000, by)
+        _sliced(cur, "stone gardens", gardens)
     _import(_md(library, "Garden Live", 1, "Wheat", "Stone Garden", album="Live"),
             _md(library, "Garden Live", 2, "Tin Roof", "Stone Garden", album="Live"),
             _md(library, "Gardens Live", 1, "Harbour (feat. Ann)", "The Stone Gardens", album="Live"),

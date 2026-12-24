@@ -328,7 +328,9 @@ KEY-SCRIPT-2: two such artists, another's own name, a compound decide nothing
 by it), else only by the album, and since 2026-12-24 (CANON-MEND-2) only
 where that one holds one of the copy's titles too: "Stone Garden" (whom MB
 lacks) with an album "Live" was read as "Stone Gardens", who has a "Live" of
-other songs. What is left — no fit, an
+other songs. A node fed by slices holds an artist's recordings only with his
+own slice, which nothing asks for by the tag's name: without it the album
+decides there alone. What is left — no fit, an
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
