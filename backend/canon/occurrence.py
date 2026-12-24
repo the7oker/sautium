@@ -53,6 +53,7 @@ an owned file between tracks for good: the folds of two copies
 that read no single file (B-134's twins, the featuring-credit fold) are
 retired, as their keeper was a function of the copies a node held."""
 
+import itertools
 import logging
 import re
 import unicodedata
@@ -961,13 +962,14 @@ def places_of(db: Session, variant_ids: Sequence[int], read: Dict[int, tuple]) -
     return out
 
 
-def _lacking(files: list) -> set:
-    """The (disc, position) pairs a copy lacks: below the highest position
-    held or the count the tags declare on each disc it holds, and the first
-    of each disc below the highest held or the count declared that it lacks
-    whole. A copy that lacks none is held whole."""
+def _first_lacking(files: list) -> Optional[Tuple[int, int]]:
+    """The first (disc, position) a copy lacks: below the highest position
+    held or the count the tags declare on a disc it holds, or the first of a
+    disc below the highest held or the count declared that it lacks whole.
+    None: the copy is held whole. Found in as many steps as the copy has
+    files, whatever their tags declare."""
     if not files:
-        return set()
+        return None
     by_disc: Dict[int, set] = defaultdict(set)
     totals: Dict[int, int] = defaultdict(int)
     disc_total = 0
@@ -975,9 +977,13 @@ def _lacking(files: list) -> set:
         by_disc[f["pos"][0]].add(f["n"])
         totals[f["pos"][0]] = max(totals[f["pos"][0]], f["track_total"] or 0)
         disc_total = max(disc_total, f["disc_total"] or 0)
-    out = {(d, n) for d, ns in by_disc.items() for n in range(1, max(max(ns), totals[d]) + 1)
-           if n not in ns}
-    return out | {(d, 1) for d in range(1, max(max(by_disc), disc_total) + 1) if d not in by_disc}
+    for d in range(1, max(max(by_disc), disc_total) + 1):
+        if d not in by_disc:
+            return d, 1
+        n = next(n for n in itertools.count(1) if n not in by_disc[d])
+        if n <= max(max(by_disc[d]), totals[d]):
+            return d, n
+    return None
 
 
 def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int]:
@@ -995,9 +1001,9 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     node lacks are read, and the recordings' rows by their MBIDs, a part at a time."""
     asked = []
     for _copy, files in partial:
-        lacking = _lacking(files)
+        lacking = _first_lacking(files)
         asked.extend((files, f) for f in files
-                     if f["rec"] and any(p < f["pos"][:2] for p in lacking))
+                     if f["rec"] and lacking is not None and lacking < f["pos"][:2])
     gids = sorted({f["rec"] for _fs, f in asked})
     if not gids:
         return {}
@@ -1392,7 +1398,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         moved = st["moved"]
         copies = _copies(db, vs)
         partial = [(c, [f for f in fs if not f["loose"]]) for c, fs in copies.items()
-                   if _lacking([f for f in fs if not f["loose"]])]
+                   if _first_lacking([f for f in fs if not f["loose"]])]
         extra = _completion(db, partial) if complete else {}
         part = {c for c, _fs in partial}
         waiting: Dict[str, set] = defaultdict(set)

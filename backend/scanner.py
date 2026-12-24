@@ -1757,13 +1757,16 @@ _TAG_WIDTHS = {"title": Track.title.type.length, "artist": Artist.name.type.leng
                "label": Album.label.type.length, "catalog_number": Album.catalog_number.type.length,
                "isrc": MediaFile.isrc.type.length}
 _COMPOSER_BYTES = 2600
-_INTEGER_MAX = 2 ** 31 - 1
+# No album numbers so far: what is past it is a barcode or a broken tag. The
+# canon counts the positions a copy lacks up to the count its files declare.
+_NUMBER_MAX = 9999
 
 
 def fit_tags(md: Dict[str, Any]) -> Dict[str, Any]:
     """A file's tags as their columns take them: a value that does not fit is
     left out whole, as if the file did not have it, so an odd tag costs that
-    tag and never the file. Nothing is cut: of a title, an artist or an album
+    tag and never the file; a track, a disc or a total past _NUMBER_MAX is no
+    number. Nothing is cut: of a title, an artist or an album
     a cut value would mint the identity of a name nobody wrote, and of the
     others it would say what the file does not. A list is split before it is
     measured, a genre tag at its genres (_genres_of). A title, or the last of
@@ -1778,16 +1781,16 @@ def fit_tags(md: Dict[str, Any]) -> Dict[str, Any]:
     # a cue sheet's text may hold a NUL, which no text column takes
     out = long | {key for key in (*_TAG_WIDTHS, "date", "genre") if "\x00" in (md.get(key) or "")}
     out |= {key for key in ("track_number", "track_total", "disc_total")
-            if not 0 <= (md.get(key) or 0) <= _INTEGER_MAX}
+            if not 0 <= (md.get(key) or 0) <= _NUMBER_MAX}
     fitting = {**md, **dict.fromkeys(out), "too_long": long}
     if "title" in out and md.get("cue_start_seconds") is not None:
         fitting["title"] = cue_sheet.numbered(md["track_number"])
-    if not 0 <= (md.get("disc_number") or 0) <= _INTEGER_MAX:
+    if not 0 <= (md.get("disc_number") or 0) <= _NUMBER_MAX:
         fitting["disc_number"] = 1              # as a disc number that is no number
     fitting["composers"] = [c for c in md.get("composers") or []
                             if len(c.encode()) <= _COMPOSER_BYTES and "\x00" not in c]
     if out:
-        logger.info("Tags left out of %s, which no column holds: %s", md.get("file_path"), ", ".join(sorted(out)))
+        logger.info("Tags left out of %s, which do not fit: %s", md.get("file_path"), ", ".join(sorted(out)))
     return fitting
 
 

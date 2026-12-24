@@ -806,13 +806,13 @@ def arriving_albums(album_ids) -> set:
         for f in files:
             discs.setdefault(f["disc"], []).append(f)
         declared_discs = max((f["disc_total"] or 0) for f in files)
-        if declared_discs and len(set(discs) & set(range(1, declared_discs + 1))) < declared_discs:
+        if sum(1 <= d <= declared_discs for d in discs) < declared_discs:
             out.add(album)
             continue
         for disc_files in discs.values():
             total = max((f["track_total"] or 0) for f in disc_files)
             present = {f["track"] for f in disc_files}
-            if total and len(present & set(range(1, total + 1))) < total:
+            if sum(1 <= t <= total for t in present if t) < total:
                 out.add(album)
                 break
     return out

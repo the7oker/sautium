@@ -1004,7 +1004,10 @@ local only, not in his backup, and a support bundle carries its counts.
 
 A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
 2026-12-23): a value its column does not hold is left out whole, as if the
-file did not have it. Nothing is cut — of a title, an artist or an album a cut
+file did not have it, and since 2026-12-24 (CANON-MEND-2) a track, a disc or a
+total past 9,999, which is no number of an album's but a barcode or a date: a
+file declaring two thousand million tracks had the canon list every one it
+lacks. Nothing is cut — of a title, an artist or an album a cut
 value would mint the identity of a name nobody wrote. A genre tag is split
 into its genres first; an APEv2 item that is no UTF-8 text says nothing. So a
 too-long artist leaves the album artist to name the track, a too-long album
