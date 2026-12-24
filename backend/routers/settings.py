@@ -1370,7 +1370,8 @@ def start_quiet_hours() -> None:
     Settings row's "quiet now"; a held pass's line is its own), and the
     hours said for a launcher's process."""
     load_meter.listening.subscribe_quiet(lambda _on: _tell_library_streams("quiet"))
-    # The night's window sleeps to a time of day too: a set clock wakes it
+    # The night's window sleeps to a time of day too: a set clock or the
+    # machine's wake wakes it
     load_meter.on_clock_step(nightly.changed)
     quiet_hours.start()
     quiet_changed()

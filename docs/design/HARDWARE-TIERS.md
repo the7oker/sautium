@@ -947,7 +947,16 @@ waiters last read it, the sets adding up — a VM's time sync sets the wall
 every 32–34 s while its monotonic clock runs slow, on a WSL2 lab by
 +0.4..0.6 s a set on 2026-12-21 and +1.4..2.4 s on 2026-12-20 (B-525): no
 set alone is a step, and a wait to a time of day lands within 30 s of it,
-never a night's drift late —; the dumps' night hears it too). The hours, the music and a
+never a night's drift late —; the dumps' night hears it too). On Windows and
+macOS a timed wait counts only the time the machine was awake, so a laptop
+closed over the hours' end held the night's work as many hours more; since
+2026-12-24 (BACKGROUND-1) `on_clock_step` hears there the system's own word
+that the machine woke, given to a process with no window too: the power
+manager's callback (`PowerRegisterSuspendResumeNotification`,
+`PBT_APMRESUMEAUTOMATIC`) and IOKit's (`IORegisterForSystemPower`, on a
+thread with its own run loop, which answers the two messages before a sleep
+at once: unanswered, each holds it 30 s). A set of the clock with no sleep is
+still not heard on those two. The hours, the music and a
 Stop hold the analysis run at its next track (since 2026-12-09, QUIET-WORDS-1,
 B-295; before it, at its next batch — on a Pi's CPU up to an hour of
 instruments): each pass asks before every track of a batch

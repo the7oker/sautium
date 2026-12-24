@@ -18,6 +18,7 @@
   process, which reads them back."""
 
 import ast
+import ctypes
 import json
 import logging
 import os
@@ -288,6 +289,108 @@ def test_the_kernel_is_asked_to_say_when_the_wall_clock_is_set():
         assert load_meter._clock_thread.is_alive()
     finally:
         off()
+
+
+class _Powrprof:
+    """Windows' power manager as far as a registration goes: it calls what it
+    was given, on a thread of its own."""
+
+    def __init__(self, refused=0):
+        self.word, outer = None, self
+
+        def register(flags, params, handle):
+            assert flags == 2                       # DEVICE_NOTIFY_CALLBACK: no window
+            outer.word = params._obj
+            return refused
+        self.PowerRegisterSuspendResumeNotification = register
+
+    def says(self, event):
+        t = threading.Thread(target=lambda: self.word.Callback(None, event, None))
+        t.start()
+        t.join(5)
+
+
+class _IOKit:
+    """macOS' IOKit and CoreFoundation in one: the run loop says `messages`
+    and ends."""
+
+    def __init__(self, *messages, root=77):
+        self.allowed, word = [], []
+        self.IORegisterForSystemPower = lambda refcon, port, said, notifier: word.append(said) or root
+        self.IOAllowPowerChange = lambda port, argument: self.allowed.append((port, argument))
+        self.IONotificationPortGetRunLoopSource = lambda port: 1
+        self.CFRunLoopGetCurrent = lambda: 1
+        self.sources = []
+        self.CFRunLoopAddSource = lambda *a: self.sources.append(a)
+        self.CFRunLoopRun = lambda: [word[0](None, 0, message, argument) for message, argument in messages]
+
+
+def _closed_from_2330_to_0830(night):
+    """The hours' thread on a laptop closed at 23:30 and opened at 08:30: its
+    wait counted none of it."""
+    n = night()
+    n.to(23, 30)
+    n.hours.start()
+    n.step.rest()
+    n.clock.jump(9 * 3600, monotonic=0)
+    n.step.wake_if_due(n.clock.monotonic())
+    assert n.switch.quiet and n.step.passes == 1        # held, and 8.5 h of waking time still to wait
+    return n
+
+
+def test_a_windows_laptop_that_slept_through_the_hours_end_reads_them_at_its_resume(night, monkeypatch):
+    """H2 of PRECHECK-1: on Windows and macOS nothing woke the wait: an
+    analysis held for 08:00 stood until about 17:00."""
+    n = _closed_from_2330_to_0830(night)
+    monkeypatch.setattr(load_meter, "_clock_subs", [n.hours.changed])
+    power = _Powrprof()
+    kept = load_meter._hear_resumes(power, ctypes.CFUNCTYPE)
+    assert kept[0] is power.word
+    power.says(0x4)                                     # PBT_APMSUSPEND: going to sleep
+    power.says(0x7)                                     # PBT_APMRESUMESUSPEND: the person is there, said after
+    assert n.step.passes == 1
+    power.says(0x12)
+    n.step.rest()
+    assert not n.switch.quiet and n.step.passes == 2
+
+
+def test_a_mac_that_slept_through_the_hours_end_reads_them_at_its_wake(night, monkeypatch):
+    """The two messages before a sleep are answered: unanswered, each holds
+    the Mac's sleep for 30 s."""
+    n = _closed_from_2330_to_0830(night)
+    monkeypatch.setattr(load_meter, "_clock_subs", [n.hours.changed])
+    monkeypatch.setattr(ctypes.c_void_p, "in_dll", lambda lib, name: name, raising=False)
+    mac = _IOKit((0xE0000270, 5), (0xE0000280, 6), (0xE0000320, 0), (0xE0000300, 0))
+    load_meter._watch_wakes(mac, mac)
+    assert mac.allowed == [(77, 5), (77, 6)] and mac.sources == [(1, 1, "kCFRunLoopCommonModes")]
+    n.step.rest()
+    assert not n.switch.quiet and n.step.passes == 2
+
+
+@pytest.mark.parametrize("platform, listens", [("win32", "_hear_resumes"), ("darwin", "_watch_wakes"),
+                                               ("linux", "_watch_clock_steps")])
+def test_each_system_is_asked_once_a_process(monkeypatch, platform, listens):
+    heard = []
+    monkeypatch.setattr(load_meter.sys, "platform", platform)
+    for name in ("_hear_resumes", "_watch_wakes", "_watch_clock_steps"):
+        monkeypatch.setattr(load_meter, name, lambda *a, name=name: heard.append(name) or (1, 2))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: name, raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    for name, value in (("_clock_subs", []), ("_clock_thread", None), ("_resume_word", None)):
+        monkeypatch.setattr(load_meter, name, value)
+    offs = [load_meter.on_clock_step(lambda: None) for _ in range(3)]
+    assert _until(lambda: heard) and heard == [listens]
+    for off in offs:
+        off()
+    assert load_meter._clock_subs == []
+
+
+def test_a_system_that_refuses_its_word_is_said(caplog):
+    load_meter._hear_resumes(_Powrprof(refused=87), ctypes.CFUNCTYPE)
+    mac = _IOKit(root=0)
+    load_meter._watch_wakes(mac, mac)
+    assert "Windows gives no word of its resumes (error 87)" in caplog.text
+    assert "macOS gives no word of its wakes" in caplog.text and mac.sources == []
 
 
 def test_the_hours_end_on_their_own_clock_in_the_persons_zone(night):

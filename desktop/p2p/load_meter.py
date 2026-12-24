@@ -527,14 +527,19 @@ class Window:
         return self._local(at).strftime("%H:%M")
 
 
-# The wall clock set — an NTP step at the boot of a machine whose clock came
-# from a file (a Pi with no RTC battery), a resume — while a wait to a time
-# of day runs on the monotonic clock: the waiters read the time again. On
-# Linux the kernel says it (a timerfd armed with TFD_TIMER_CANCEL_ON_SET, the
-# one thread "clock-steps"); elsewhere nothing does.
+# The wall clock moved — an NTP step at the boot of a machine whose clock came
+# from a file (a Pi with no RTC battery), a laptop's night with its lid
+# closed — while a wait to a time of day runs, which counts only the time the
+# machine was awake: the waiters read the time again. The system says it:
+# on Linux the kernel, at a set of the clock, a resume's included (a timerfd
+# armed with TFD_TIMER_CANCEL_ON_SET, the thread "clock-steps"); on Windows
+# the power manager's callback at a resume, on macOS IOKit's at a wake (the
+# thread "system-wakes"), both heard by a process with no window. A set of the
+# clock with no sleep is not heard on those two.
 _clock_subs: list = []
 _clock_lock = threading.Lock()
 _clock_thread: Optional[threading.Thread] = None
+_resume_word: Optional[tuple] = None        # what Windows calls back into, kept for the process's life
 _TFD_TIMER_ABSTIME, _TFD_TIMER_CANCEL_ON_SET = 1, 2
 # How far the wall may move from the monotonic clock, since the waiters last
 # read it, before they read it again: the most a wait to a time of day (the
@@ -558,13 +563,19 @@ class _Itimerspec(ctypes.Structure):
 
 
 def on_clock_step(fn: Callable[[], None]) -> Callable[[], None]:
-    """`fn()`, on the watcher's thread, whenever the wall clock is set; it
-    only hands the word on. Returns the call that unsubscribes."""
-    global _clock_thread
+    """`fn()`, on the watcher's thread or the system's own, whenever the wall
+    clock is set or the machine woke; it only hands the word on. Returns the
+    call that unsubscribes."""
+    global _clock_thread, _resume_word
     with _clock_lock:
         _clock_subs.append(fn)
-        if _clock_thread is None and sys.platform.startswith("linux"):
-            _clock_thread = threading.Thread(target=_watch_clock_steps, name="clock-steps", daemon=True)
+        if sys.platform == "win32":
+            if _resume_word is None:
+                _resume_word = _hear_resumes(ctypes.WinDLL("powrprof"), ctypes.WINFUNCTYPE)
+        elif _clock_thread is None:
+            watch, name = ((_watch_wakes, "system-wakes") if sys.platform == "darwin"
+                           else (_watch_clock_steps, "clock-steps"))
+            _clock_thread = threading.Thread(target=watch, name=name, daemon=True)
             _clock_thread.start()
 
     def off() -> None:
@@ -631,6 +642,74 @@ def _watch_clock_steps() -> None:
         read, last = _heard_set(read, last)
 
 
+def _woke() -> None:
+    logger.info("the machine woke: the waits to a time of day read the clock again")
+    _clock_stepped()
+
+
+_DEVICE_NOTIFY_CALLBACK = 2
+_PBT_APMRESUMEAUTOMATIC = 0x12      # sent at every resume, a person there or not
+
+
+def _hear_resumes(powrprof, functype) -> tuple:
+    """Windows: `_woke` at each resume, on a thread of the system's. Returns
+    what the system calls into, which the caller keeps."""
+    routine = functype(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p)
+
+    class Subscribe(ctypes.Structure):      # DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+        _fields_ = [("Callback", routine), ("Context", ctypes.c_void_p)]
+
+    def said(_context, event, _setting):
+        if event == _PBT_APMRESUMEAUTOMATIC:
+            _woke()
+        return 0
+
+    word, handle = Subscribe(routine(said), None), ctypes.c_void_p()
+    register = powrprof.PowerRegisterSuspendResumeNotification
+    register.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+    register.restype = ctypes.c_ulong
+    refused = register(_DEVICE_NOTIFY_CALLBACK, ctypes.byref(word), ctypes.byref(handle))
+    if refused:
+        logger.error("Windows gives no word of its resumes (error %d): a wait to a time of day is "
+                     "late by a sleep", refused)
+    return word, handle
+
+
+# IOKit's messages (IOMessage.h). The two before a sleep hold it up to 30 s
+# until each process that listens has answered
+_CAN_SYSTEM_SLEEP, _SYSTEM_WILL_SLEEP, _SYSTEM_HAS_POWERED_ON = 0xE0000270, 0xE0000280, 0xE0000300
+
+
+def _watch_wakes(iokit=None, cf=None) -> None:
+    """macOS: `_woke` at each wake, on this thread's run loop."""
+    frameworks = "/System/Library/Frameworks/{0}.framework/{0}"
+    iokit = iokit or ctypes.CDLL(frameworks.format("IOKit"))
+    cf = cf or ctypes.CDLL(frameworks.format("CoreFoundation"))
+    interest = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    iokit.IORegisterForSystemPower.argtypes = [ctypes.c_void_p, ctypes.c_void_p, interest, ctypes.c_void_p]
+    iokit.IORegisterForSystemPower.restype = ctypes.c_uint32
+    iokit.IOAllowPowerChange.argtypes = [ctypes.c_uint32, ctypes.c_long]
+    iokit.IONotificationPortGetRunLoopSource.argtypes = [ctypes.c_void_p]
+    iokit.IONotificationPortGetRunLoopSource.restype = ctypes.c_void_p
+    cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+    cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+
+    def said(_refcon, _service, message, argument):
+        if message in (_CAN_SYSTEM_SLEEP, _SYSTEM_WILL_SLEEP):
+            iokit.IOAllowPowerChange(root, argument or 0)
+        elif message == _SYSTEM_HAS_POWERED_ON:
+            _woke()
+
+    word, port, notifier = interest(said), ctypes.c_void_p(), ctypes.c_uint32()
+    root = iokit.IORegisterForSystemPower(None, ctypes.byref(port), word, ctypes.byref(notifier))
+    if not root:
+        logger.error("macOS gives no word of its wakes: a wait to a time of day is late by a sleep")
+        return
+    cf.CFRunLoopAddSource(cf.CFRunLoopGetCurrent(), iokit.IONotificationPortGetRunLoopSource(port),
+                          ctypes.c_void_p.in_dll(cf, "kCFRunLoopCommonModes"))
+    cf.CFRunLoopRun()
+
+
 class QuietHours:
     """The quiet hours' one thread (QUIET-PI-1): it reads the hours
     (`read`: a Window, or None while they are off), sets the switch's quiet
@@ -638,8 +717,8 @@ class QuietHours:
     person chose is the event, as the dumps' night is (NightlyCheck). The
     end's edge wakes every pass held on it (`Listening.set_quiet`); nothing
     samples the clock between. A change of the setting wakes it
-    (`changed`), and so does a set of the wall clock (`clock_steps`: the
-    kernel's word, or a test's for the clock it drives)."""
+    (`changed`), and so does a set of the wall clock or the machine's wake
+    (`clock_steps`: the system's word, or a test's for the clock it drives)."""
 
     # A read that failed (the database restarting) is tried again after
     # this, or at the next change
