@@ -1273,9 +1273,10 @@ async def lifespan(app: FastAPI):
             from desktop.p2p import mailbox_client
             from p2p_identity import load_signing_key
             from routers.peer_chat import mailbox_import
+            from routers.support import mail_guard_read
             _mailbox = mailbox_client.MasterMailbox(
                 MASTER_PUBKEY_HEX, load_signing_key(settings).sign, mailbox_import,
-                peer_port=_peer_port())
+                on_guard=mail_guard_read, peer_port=_peer_port())
             _mailbox_task = asyncio.create_task(_mailbox.run(lambda: not _mailbox_stop.is_set()))
             logger.info("master mailbox: wake socket task started")
             # The support desk (routers/support, routers/peer_diag): parked

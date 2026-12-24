@@ -25,6 +25,11 @@ import refuses is dropped and acked with its page; an import that could not
 be made (the database did not answer) leaves the page unacked, to be read
 again. Nothing here polls; a lost socket reconnects with backoff.
 
+The same socket says "guard" when the Worker's mail guard shuts or opens
+(MAIL-BOUNCE-1: too many of the network's letters came back, so new
+addresses get theirs slowly); the master reads its state then and at every
+connect (`GET /mail-guard`), and hands it to its support desk.
+
 The sender's half is shared by the launcher and the Docker backend; the
 drain runs on the master's backend alone (backend/main.py).
 """
@@ -43,6 +48,7 @@ WORKER_URL = "https://sautium-verify.sautium.workers.dev"
 RECONNECT_MIN_S = 5.0
 RECONNECT_MAX_S = 300.0
 WS_HEARTBEAT_S = 30.0
+GUARD_READ_TIMEOUT_S = 15.0
 
 Signer = Callable[[bytes], bytes]      # raw Ed25519 signature over raw bytes
 
@@ -98,18 +104,22 @@ class MasterMailbox:
 
     def __init__(self, pubkey_hex: str, sign: Signer,
                  on_message: Callable[[dict], object], *,
+                 on_guard: Optional[Callable[[Optional[dict]], object]] = None,
                  peer_port: Optional[int] = None,
                  worker_url: str = WORKER_URL, clock: Callable[[], float] = time.time):
         """`on_message(m)` runs in a worker thread (it hits the DB) for every
         drained message: {message_uuid, from_public_key, encrypted,
         timestamp, received_at, id}. Raising skips the ack — the batch is
-        served again on the next drain. `peer_port` (the master's public
+        served again on the next drain. `on_guard(state)`, in a worker
+        thread too, takes the mail guard as it was read: the Worker's answer
+        while it is shut, None while it is open. `peer_port` (the master's public
         peer port) makes every wake connect double as the master ADDRESS
         HINT the Worker serves at /master-hint — the port rides inside the
         signature (see the Worker's replay guard)."""
         self.pubkey = pubkey_hex.lower()
         self._sign = sign
         self._on_message = on_message
+        self._on_guard = on_guard
         self._peer_port = peer_port
         self._worker_url = worker_url
         self._clock = clock
@@ -154,9 +164,30 @@ class MasterMailbox:
                 if not body.get("more"):
                     return imported
 
+    async def read_guard(self, session) -> None:
+        """Hand the mail guard's state to `on_guard`. A Worker that keeps
+        none (an older one, or one with no webhook secret: 404) has it open;
+        one that cannot be read leaves the last word standing, and never
+        the mail waiting."""
+        if self._on_guard is None:
+            return
+        import aiohttp
+        try:
+            async with session.get(f"{self._worker_url}/mail-guard?{self._signed_query('mail-guard')}",
+                                   timeout=aiohttp.ClientTimeout(total=GUARD_READ_TIMEOUT_S)) as resp:
+                state = await resp.json(content_type=None) if resp.status == 200 else None
+                if resp.status not in (200, 404):
+                    logger.warning("mail guard not read: HTTP %s", resp.status)
+                    return
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+            logger.warning("mail guard not read: %s", type(e).__name__)
+            return
+        await asyncio.to_thread(self._on_guard, state if isinstance(state, dict) and state.get("shut") is True else None)
+
     async def run(self, running: Callable[[], bool]) -> None:
-        """Hold the wake socket while `running()`; drain on connect and on
-        every "mail"; reconnect with backoff."""
+        """Hold the wake socket while `running()`; drain and read the mail
+        guard on connect, each again on its word ("mail", "guard");
+        reconnect with backoff."""
         import aiohttp
         backoff = RECONNECT_MIN_S
         while running():
@@ -183,9 +214,12 @@ class MasterMailbox:
                         backoff = RECONNECT_MIN_S
                         logger.info("mailbox wake socket connected")
                         await self.drain(session)
+                        await self.read_guard(session)
                         async for msg in ws:
                             if msg.type == aiohttp.WSMsgType.TEXT and msg.data == "mail":
                                 await self.drain(session)
+                            elif msg.type == aiohttp.WSMsgType.TEXT and msg.data == "guard":
+                                await self.read_guard(session)
                             elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                                 break
             except asyncio.CancelledError:

@@ -286,6 +286,7 @@ BODIES = {    # who reads a request's bytes: everything else takes them decoded
 REDIRECTS = {  # who may follow one: the other end is no peer
     ("desktop/p2p/mailbox_client.py", "deposit"): "the Worker",
     ("desktop/p2p/mailbox_client.py", "MasterMailbox.drain"): "the Worker",
+    ("desktop/p2p/mailbox_client.py", "MasterMailbox.read_guard"): "the Worker",
     ("desktop/p2p/sync_server.py", "SyncServer._wake_backend_sse"): "this node's own backend",
 }
 

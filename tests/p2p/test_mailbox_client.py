@@ -176,6 +176,57 @@ def test_wake_socket_drains_on_connect_and_on_mail():
     asyncio.run(run())
 
 
+SHUT = {"shut": True, "since": "2026-12-26T10:00:00.000Z", "opens": "2027-01-02T10:00:00.000Z",
+        "sent": 96, "back": 4, "days": 7}
+
+
+def _guard_heard(answers, wanted):
+    """The states handed over by a client whose Worker answers /mail-guard
+    with `answers`, one a read — the connect's, then one at each "guard" —
+    and what mail it took meanwhile; ends once `wanted` were read."""
+    async def run():
+        fake, reads, read = FakeWorker(), [], asyncio.Event()
+
+        async def guard(request):
+            assert fake._master(request, "mail-guard")
+            answer = answers[len(reads)]
+            reads.append(answer)
+            read.set()
+            return answer() if callable(answer) else web.json_response(answer)
+        fake.app.router.add_get("/mail-guard", guard)
+        heard, mail = [], []
+        async with TestServer(fake.app) as server:
+            box = mc.MasterMailbox(MASTER_PUB, MASTER.sign, lambda m: mail.append(m["message_uuid"]),
+                                   on_guard=heard.append, worker_url=str(server.make_url("")).rstrip("/"))
+            task = asyncio.create_task(box.run(lambda: True))
+            for n in range(wanted):
+                await asyncio.wait_for(read.wait(), 5)
+                read.clear()
+                if n + 1 < wanted:
+                    await fake.sockets[0].send_str("guard")
+            async with aiohttp.ClientSession() as s:                     # and the socket still brings the mail
+                assert (await _deposit(s, box._worker_url, "u-9", "after")).kept
+            await asyncio.wait_for(fake.acked.wait(), 5)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert mail == ["u-9"]
+        return heard
+    return asyncio.run(run())
+
+
+def test_the_mail_guard_is_read_at_connect_and_at_the_workers_word():
+    assert _guard_heard([{"shut": False, "sent": 3, "back": 0}, SHUT, {"shut": False}], 3) == [None, SHUT, None]
+
+
+def test_a_worker_that_keeps_no_guard_or_fails_to_say_it_never_holds_the_mail():
+    """An older Worker (404) has it open; one that fails, or answers what is
+    no state, leaves the last word standing."""
+    assert _guard_heard([lambda: web.Response(status=404, text="not found")], 1) == [None]
+    assert _guard_heard([SHUT, lambda: web.Response(status=503, text="{}"),
+                         lambda: web.Response(text="<html>")], 3) == [SHUT]
+    assert _guard_heard([[1]], 1) == [None]
+
+
 def test_the_nodes_stop_during_a_drain_waits_for_no_answer_to_the_close():
     """B-155: the backend's stop cancels the wake socket's task. Cancelled
     while it drains, the socket's close waited for the Worker's answer —

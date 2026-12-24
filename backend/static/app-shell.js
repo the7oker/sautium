@@ -17167,6 +17167,17 @@
           'and a disk can lose what it was writing. Use the board\'s official power supply.',
     action: { label: 'This machine', run: () => navigate('more/machine') },
   });
+  // The network's Worker serves new addresses slowly, too many letters having
+  // come back (backend/routers/support.py mail_guard_notice): on the
+  // maintainer's node alone, a report. Draft words.
+  NOTICE_COPY['mail.guard'] = n => {
+    const d = n.data || {}, num = v => `<span class="num">${Number(v) || 0}</span>`;
+    return {
+      title: 'Newcomers verify their email slowly now',
+      text: `${num(d.back)} of the last ${num(d.days)} days' ${num(d.sent)} letters came back, and Resend pauses an account `
+          + `at 4 %. New addresses get a code one an hour until this ends by itself: on ${fmtDayHm(d.opens)}, if no more come back.`,
+    };
+  };
   // The curated albums' import cut off before its end (backend/seed_import.py
   // notice): a lasting toast at its onset, its standing state on the
   // Beyond your library screen (NOTICE_STATES.seed); Load again runs it now

@@ -166,6 +166,31 @@ def test_the_workers_own_reason_reaches_the_person(monkeypatch, answer, status, 
     assert (refused.value.status_code, refused.value.detail) == (status, said)
 
 
+@pytest.mark.parametrize("why, wait, said", [
+    ("key", 86400, "Mail to more than one address you gave came back. Check the address and try again in about 24 hours."),
+    ("key", 604800, "Mail to more than one address you gave came back. Check the address and try again in about 7 days."),
+    ("network", 82800, "Mail to more than one address given from your network came back. Try again in about 23 hours, "
+                       "or now from another connection."),
+    ("guard", 5400, "Too much of Sautium's mail came back lately, so new addresses get theirs slowly. "
+                    "Try again in about 2 hours. Everything else works without it."),
+    ("something newer", 172800, "The verification service is busy — please try again in about 2 days."),
+    (["key"], 60, "The verification service is busy — please try again in a minute."),
+])
+def test_mail_held_back_for_what_came_back_says_why(monkeypatch, why, wait, said):
+    monkeypatch.setattr(p2p.httpx, "AsyncClient", _OneAnswer)
+    monkeypatch.setattr(_OneAnswer, "answer", httpx.Response(
+        429, headers={"Retry-After": str(wait)}, json={"error": "the Worker's words", "retry_after": wait, "why": why}))
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(p2p._worker_post("/send-verification", {}))
+    assert (refused.value.status_code, refused.value.detail) == (429, said)
+
+
+def test_every_reason_for_mail_held_back_is_one_the_worker_gives():
+    source = (BACKEND.parent / "worker" / "verify.js").read_text(encoding="utf-8")
+    reasons = re.search(r"const CAME_BACK = \{\n(.*?)\};", source, re.S).group(1)
+    assert set(re.findall(r"^  (\w+):", reasons, re.M)) == set(p2p._CAME_BACK)
+
+
 def test_every_reason_translated_here_is_one_the_worker_gives():
     source = (BACKEND.parent / "worker" / "verify.js").read_text(encoding="utf-8")
     assert [reason for reason in p2p._WORKER_REASONS if f'"{reason}"' not in source] == []
