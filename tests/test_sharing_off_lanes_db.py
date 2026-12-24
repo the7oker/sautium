@@ -239,3 +239,28 @@ def test_a_page_s_request_made_while_no_one_listened_is_asked_once_the_listen_is
     asyncio.run(cycle.pages_waiting())
     assert cycle._reasons == {"request"}
 
+
+
+def test_the_assistant_s_resolve_names_the_neighbours_of_an_artist_who_is_not_there(monkeypatch):
+    """The backend mints nobody but the artist asked for (mb_discovery.mint):
+    the tool says he was not found, and who is spelt alike (B-623)."""
+    pytest.importorskip("mcp")
+    found = [{"gid": GID, "name": "Chris Rea", "comment": "singer"},
+             {"gid": GID, "name": "Chris Read", "comment": None}]
+    assistant = _assistant(monkeypatch, {
+        "/api/discovery/mb-search": {"available": True, "artists": found, "albums": []}})
+    posted = []
+
+    def refused(path, body, timeout):
+        posted.append(body)
+        raise assistant.BackendRefused(404, "artist not in the dump")
+    monkeypatch.setattr(assistant, "_backend_post", refused)
+    assert json.loads(assistant.mb_resolve("Chris Reed")) == {
+        "status": "not_found", "query": "Chris Reed",
+        "similar": [{"name": "Chris Rea", "comment": "singer"}, {"name": "Chris Read", "comment": None}]}
+    assert posted[0]["asked_name"] == "Chris Reed"
+
+    def broken(path, body, timeout):
+        raise assistant.BackendRefused(500, "the database is away")
+    monkeypatch.setattr(assistant, "_backend_post", broken)
+    assert "the database is away" in assistant.mb_resolve("Chris Reed")

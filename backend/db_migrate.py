@@ -35,7 +35,11 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      kept: the rule finds a folder's copy by them. The
      scrobble step (`scrobble_title_key_v1`) reopens every waiting
      imported-scrobble name once, the day titles came to be compared by a
-     folded key (accents, typography, a store's annotation — 2026-09-24).
+     folded key (accents, typography, a store's annotation — 2026-09-24), and
+     once more (`scrobble_credit_v1`, 2026-12-24, IMPORT-PLACE-1 B-623) the day
+     a credit came to be read as a file's tag artist is ("A & B" is on the
+     track a file tagged so is on): nothing is removed, a name still
+     unplaceable waits on.
      The support step (`diag_scrubbed_v1`) scrubs what was kept for support
      before its text was: the node's events, the master's received reports
      (no path, address or email — 2026-11-03). The consent step
@@ -988,9 +992,11 @@ def _lyrics_text_hashes(conn) -> int:
 
 
 def _reopen_waiting_scrobble_names(conn) -> int:
-    """Every name with scrobbles still waiting is due again: decided and
-    placed under exact lowered titles, it gets another look under the folded
-    title key — the resolver's consumer starts on them at startup."""
+    """Every name with scrobbles still waiting is due again, under the rules
+    it was not tried by yet: the folded title key (scrobble_title_key_v1); a
+    credit read as a file's tag artist is, a song's recording without a length
+    passed over for one that has it (scrobble_credit_v1). The resolver's
+    consumer starts on them at startup."""
     with conn.cursor() as cur:
         cur.execute("UPDATE pending_scrobble_artists SET checked_at = NULL "
                     "WHERE checked_at IS NOT NULL")
@@ -1679,6 +1685,10 @@ def apply_pending() -> dict:
             out["scrobble_names_reopened"] = _reopen_waiting_scrobble_names(conn)
             _mark(conn, "scrobble_title_key_v1")
 
+        if not _marked(conn, "scrobble_credit_v1"):
+            out["scrobble_credits_reopened"] = _reopen_waiting_scrobble_names(conn)
+            _mark(conn, "scrobble_credit_v1")
+
         if not _marked(conn, "diag_scrubbed_v1"):
             out["support_records_scrubbed"] = _scrub_support_records(conn)
             _mark(conn, "diag_scrubbed_v1")
@@ -2082,7 +2092,7 @@ def _replay_name_spellings(conn) -> dict:
     artists' canon. A name with a feat./vs./pres. is no compound of these (the reading
     cuts it before it asks MusicBrainz). On a node fed by slices the settle
     waits for MusicBrainz's answers where it needs them, and a part whose
-    slice comes later is read then (mb_slice_client._wake_files_naming). Idempotent: a copy whose
+    slice comes later is read then (mb_slice_client._wake_naming). Idempotent: a copy whose
     files are where their identity says moves nothing."""
     from canon.content import compound_parts, compound_runs, name_parts
     from canon.match import _by_spelling, _exact_mbids, registered_whole
