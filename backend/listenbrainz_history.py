@@ -414,7 +414,9 @@ def _run(user: str, reason: str) -> None:
             return
         db_execute("UPDATE listenbrainz_import SET last_error = NULL WHERE username = %s", (user,))
         row = _row(user)
-        logger.info("ListenBrainz history: session for %s (%s)", user, reason)
+        # The account's name stays out of every line from INFO up: it opens a
+        # public listening history, and a log may go to Support
+        logger.info("ListenBrainz history: session (%s)", reason)
         if row["watermark_at"] is None:
             if not _from_export(user, name, token, row):
                 return

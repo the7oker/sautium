@@ -147,7 +147,7 @@ def connect(new_token: str, name: str, submit: bool) -> None:
         cur.execute("DELETE FROM user_settings WHERE key = %s", (REFUSED_KEY,))
     _held = True
     _bump()
-    logger.info("ListenBrainz connected as %s", name)
+    logger.info("ListenBrainz connected")
 
 
 def disconnect() -> None:

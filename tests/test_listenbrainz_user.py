@@ -260,6 +260,11 @@ def node(scratch_dsn, fake, monkeypatch, tmp_path, caplog):
             t.join(10)
     # The token rides one header and nothing else: no log line, no URL, no body
     assert TOKEN not in caplog.text and OTHER_TOKEN not in caplog.text
+    # Nor does a line that may go to Support name the account: its name opens
+    # a public listening history (H8 of PRECHECK-1)
+    named = [r.getMessage() for r in caplog.records
+             if r.levelno >= logging.INFO and NAME.lower() in r.getMessage().lower().split()]
+    assert not named
     assert TOKEN not in json.dumps(fake.calls) and OTHER_TOKEN not in json.dumps(fake.calls)
     conn.close()
     pool.closeall()
