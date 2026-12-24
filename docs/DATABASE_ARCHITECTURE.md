@@ -232,7 +232,11 @@ and the missing albums compare titles by `discography.release_match_key`
 (`compare_key` over the title with its edition, disc and article off;
 "Диск 1" is a disc as "Disc 1" is), and a title that names no album ("CD 1")
 has no key and matches nothing — two such copies are one album only in folders
-named as discs. The key is never an id: `album_uuid` takes the title itself,
+named as discs. A tag "Unknown Album" (a disc ripped with no network) is no
+album tag to the folder rule since 2026-12-24 (CANON-MEND-2, M6): the folder
+names the album, and three such discs in three folders are three albums, not
+one in three copies. A folder read before is put right when a scan reads a file
+in it again or anew; an HQPlayer library's sync moves none of its rows. The key is never an id: `album_uuid` takes the title itself,
 so a different key only changes which title a folder's files get. The key of
 before kept a-z0-9 alone, one empty key for every Cyrillic, Greek or Japanese
 title; `album_titles_v1` undoes once what it joined (`canon/album_titles.py`,

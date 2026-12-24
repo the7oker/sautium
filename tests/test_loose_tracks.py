@@ -71,6 +71,21 @@ def test_a_release_named_folder_stays_and_a_tagged_album_keeps_its_tags():
     assert assign_dir_albums(d, tagged) is None
 
 
+def test_a_disc_ripped_without_a_name_is_named_by_its_folder():
+    """"Unknown Album" is what a ripper writes with no network, not a title
+    (CANON-MEND-2, M6)."""
+    def rip(d, album):
+        return [_f(f"{d}/{n:02d}.flac", "Unknown Artist", album=album, track=n) for n in (1, 2)]
+    for album in ("Unknown Album", " unknown  album ", None):
+        assert _assigned("/m/Tape 7", rip("/m/Tape 7", album)) == {("Tape 7", "Unknown Artist")}
+    assert assign_dir_albums("/m/Tape 7", rip("/m/Tape 7", "The Unknown Album")) is None
+    # beside a tagged album, in one folder
+    both = rip("/m/Tape 7", "Unknown Album") + [_f("/m/Tape 7/s.flac", "Kino", album="Surface", track=1)]
+    assert _assigned("/m/Tape 7", both) == {("Tape 7", "Unknown Artist"), ("Surface", "Kino")}
+    # what an older copy was minted under is read as it was
+    assert assign_dir_albums("/m/Tape 7", rip("/m/Tape 7", "Unknown Album"), nominate=False) is None
+
+
 def test_a_various_artists_pile_that_names_no_artist_stays():
     d = "/m/Trap/[VA]"
     files = [_f(f"{d}/{a}.flac", a, album=f"{a} EP", track=1) for a in ("Ana", "Bo", "Cy")]

@@ -109,6 +109,37 @@ def test_a_numbered_untagged_album_a_release_folder_and_a_pile_naming_no_artist_
     assert cur.fetchone() == (0,)
 
 
+def test_a_disc_ripped_without_a_name_is_the_album_of_its_folder(cur, library, template, monkeypatch):
+    """Discs tagged "Unknown Artist / Unknown Album / Track 1…" in folders of
+    their own were one album in as many copies (CANON-MEND-2, M6). One read so
+    before is put right as its folder is read again, here for a new file in
+    it; its tracks keep their ids, and a second scan moves nothing."""
+    def rip(folder, numbers=(1, 2)):
+        for n in numbers:
+            _flac(template, library / folder / f"{n:02d}.flac", f"Track {n}", "Unknown Artist",
+                  album="Unknown Album", track=n)
+    _clean(cur)
+    rip("Tape 1")
+    rip("Tape 2")
+    real = _old_rule(monkeypatch)
+    _scan()
+    monkeypatch.setattr(scanner, "assign_dir_albums", real)
+    one = _copies(cur)
+    assert {c[1] for c in one.values()} == {"Unknown Album"} and len({c[0] for c in one.values()}) == 1
+    tracks = _track_ids(cur)
+    rip("Tape 1", (3,))
+    rip("Tape 3")
+    _scan()
+    assert {d: c[1] for d, c in _copies(cur).items()} == {
+        "Music/Tape 1": "Tape 1", "Music/Tape 2": "Unknown Album", "Music/Tape 3": "Tape 3"}
+    assert set(tracks) <= set(_track_ids(cur))
+    rip("Tape 2", (3,))
+    _scan()
+    apart = _copies(cur)
+    assert {d: c[1] for d, c in apart.items()} == {f"Music/Tape {n}": f"Tape {n}" for n in (1, 2, 3)}
+    assert _scan()["added"] == 0 and _copies(cur) == apart
+
+
 def test_the_data_step_moves_what_the_rule_makes_loose_once_and_no_track_id(cur, library, template,
                                                                              monkeypatch):
     """loose_tracks_v1 on a library an older scan read: the copies the rule
