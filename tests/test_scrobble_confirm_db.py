@@ -352,6 +352,8 @@ def consumer(node, monkeypatch):
     from canon import scrobbles
     monkeypatch.setattr(lastfm_history, "resume_below_budget", lambda: None)
     monkeypatch.setattr(scrobbles, "_after_binding", lambda **kw: None)
+    # its own event: another file's test may have left the module's set
+    monkeypatch.setattr(scrobbles, "_wake_event", threading.Event())
     passes, over = [], threading.Event()
     real = scrobbles.run_pass
 
@@ -369,7 +371,6 @@ def consumer(node, monkeypatch):
     scrobbles.wake(names=())
     thread.join(10)
     assert not thread.is_alive()
-    scrobbles._wake_event.clear()
 
 
 def _passes_settle(passes, at_least: int) -> int:
