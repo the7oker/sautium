@@ -431,7 +431,8 @@ def _run(user: str, reason: str) -> None:
     except SourceUnavailable as e:
         logger.info("Last.fm history: source unavailable after %d pages (%s) — the walk resumes "
                     "on the next sync", pages, e)
-        _set(paused="Last.fm is not answering — Sync again later; the import resumes where it stopped.")
+        # Last.fm did not answer, or the Worker's lane is full: the words name neither
+        _set(paused="Last.fm cannot be read right now — Sync again later; the import resumes where it stopped.")
     except Exception as e:
         if not (lastfm_auth.rejects_session(e) or isinstance(e, LastFmError)):
             logger.error("Last.fm history walk failed: %s", e, exc_info=True)

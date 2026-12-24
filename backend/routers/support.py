@@ -23,6 +23,8 @@ import re
 import shutil
 import tarfile
 import tempfile
+import threading
+import time
 import zlib
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +34,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from config import settings
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import db_execute, db_query, db_query_one, get_conn
 from desktop.p2p import diag_protocol, wire
 from desktop.p2p.master_node import is_master
 from p2p_identity import load_signing_key
@@ -44,6 +46,18 @@ router = APIRouter(prefix="/api/support", tags=["support"])
 SUPPORT_DIR = Path(os.getenv("SAUTIUM_SUPPORT_DIR", "/app/data/support"))
 REPORT_KEEP_DAYS = 180
 BUNDLE_KEEP_DAYS = 30
+# How many events the desk keeps of one node, its newest, and of all of them
+# together: whoever holds a friend's key may report, so what is kept has a
+# bound that no node's writing moves. An event is 4 KB at most
+# (diag_protocol.EVENT_DETAIL_MAX_CHARS), so the whole is some 0.4 GB.
+REPORTS_PER_NODE = 500
+REPORTS_IN_ALL = 100_000
+# The desk is swept at the master's start, once a day by the background loop,
+# and as soon as this many events came since the last time.
+SWEEP_EVERY_S = 86_400
+SWEEP_EVERY_EVENTS = 1_000
+# The assistants a node runs: a sign-in to any other is no word of ours
+AGENTS = ("claude", "codex")
 PROBLEM_KINDS = ("service.start_failed", "p2p.start_failed", "backend.crashed",
                  "backend.gave_up", "agent.signin_failed", "agent.signin_timeout",
                  "chat.error", "sync.failed", "sync.import_failed", "update.failed",
@@ -117,7 +131,8 @@ last_report AS (
 signins AS (
     SELECT DISTINCT ON (node_pubkey, detail->>'agent')
            node_pubkey, detail->>'agent' AS agent, ts
-      FROM support_reports WHERE kind = 'agent.signin_opened'
+      FROM support_reports
+     WHERE kind = 'agent.signin_opened' AND detail->>'agent' = ANY(%(agents)s)
      ORDER BY node_pubkey, detail->>'agent', ts DESC
 ),
 unresolved AS (
@@ -206,7 +221,7 @@ def _started_summary(detail: Optional[dict]) -> Optional[dict]:
 @router.get("/nodes")
 def support_nodes() -> List[Dict[str, Any]]:
     _require_master()
-    rows = db_query(_NODES_SQL, {"problems": list(PROBLEM_KINDS)})
+    rows = db_query(_NODES_SQL, {"problems": list(PROBLEM_KINDS), "agents": list(AGENTS)})
     out = []
     for row in rows:
         row["started"] = _started_summary(row.pop("started"))
@@ -505,18 +520,81 @@ def delete_bundle(bundle_id: str) -> Dict[str, Any]:
     return {"deleted": bundle_id}
 
 
+_sweep_lock = threading.Lock()
+_swept_at = time.monotonic()       # the master sweeps at its start (main)
+_stored_since = 0
+
+# An event's place in what the desk keeps: what _NODES_SQL reads of a node
+# before all (the earliest of each of its first steps' kinds, and its last
+# start, which says the version it runs), then every
+# node's newest, every node's second newest, and so on. So the bound for all
+# together falls on whoever wrote the most, and many keys that each write
+# much leave a quiet node its events; the first steps of more nodes than the
+# bound holds go by who came first.
+_TRIM_SQL = """
+    DELETE FROM support_reports WHERE id IN (
+        SELECT id FROM (
+            SELECT id, turn, row_number() OVER (ORDER BY turn, id) AS place FROM (
+                SELECT id, CASE WHEN kind = ANY(%(first)s)
+                                 AND row_number() OVER (PARTITION BY node_pubkey, kind ORDER BY ts, id) = 1
+                                  OR kind = 'node.started'
+                                 AND row_number() OVER (PARTITION BY node_pubkey, kind ORDER BY ts DESC, id DESC) = 1
+                                THEN 0
+                                ELSE row_number() OVER (PARTITION BY node_pubkey ORDER BY id DESC) END AS turn
+                  FROM support_reports
+                 WHERE %(node)s IS NULL OR node_pubkey = %(node)s) turns) places
+         WHERE turn > %(per_node)s OR place > %(in_all)s)
+"""
+
+
+def trim_reports(cur, node: Optional[str] = None) -> int:
+    """What the desk keeps of `node`'s reports, or of everyone's; the events
+    dropped."""
+    cur.execute(_TRIM_SQL, {"node": node, "per_node": REPORTS_PER_NODE, "in_all": REPORTS_IN_ALL,
+                            "first": ["node.started", *diag_protocol.FIRST_RUN_KINDS]})
+    return cur.rowcount
+
+
+def sweep_if_due(stored: int = 0) -> None:
+    """The sweep, once a day or once SWEEP_EVERY_EVENTS were stored: called
+    with each report stored and by the background loop's daily part."""
+    global _swept_at, _stored_since
+    if not is_master():
+        return
+    with _sweep_lock:
+        _stored_since += stored
+        if _stored_since < SWEEP_EVERY_EVENTS and time.monotonic() - _swept_at < SWEEP_EVERY_S:
+            return
+        _swept_at, _stored_since = time.monotonic(), 0
+    sweep_retention()
+
+
 def sweep_retention() -> None:
-    """Master startup: reports past REPORT_KEEP_DAYS, bundles past
-    BUNDLE_KEEP_DAYS together with their unpacked files."""
+    """Reports past REPORT_KEEP_DAYS or past the desk's bounds, bundles past
+    BUNDLE_KEEP_DAYS together with their unpacked files. A folder the disk
+    does not let go keeps its bundle's row, for the next sweep to ask again,
+    and holds nothing else back."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM support_reports WHERE received_at < now() - make_interval(days => %s)",
+                    (REPORT_KEEP_DAYS,))
+        dropped = trim_reports(cur)
+    if dropped:
+        logger.warning("support: %d event(s) past what the desk keeps dropped (%d a node, %d in all)",
+                       dropped, REPORTS_PER_NODE, REPORTS_IN_ALL)
     old = db_query("""
         SELECT id::text AS id, extract_path FROM support_bundles
          WHERE received_at < now() - make_interval(days => %s)
     """, (BUNDLE_KEEP_DAYS,))
+    removed = 0
     for bundle in old:
-        if bundle["extract_path"] and Path(bundle["extract_path"]).exists():
-            shutil.rmtree(bundle["extract_path"])
+        try:
+            if bundle["extract_path"] and Path(bundle["extract_path"]).exists():
+                shutil.rmtree(bundle["extract_path"])
+        except OSError as e:
+            logger.error("support: bundle %s past retention stays, its files could not be removed: %s",
+                         bundle["id"], e)
+            continue
         db_execute("DELETE FROM support_bundles WHERE id = %s", (bundle["id"],))
-    db_execute("DELETE FROM support_reports WHERE received_at < now() - make_interval(days => %s)",
-               (REPORT_KEEP_DAYS,))
-    if old:
-        logger.info("support: %d bundle(s) past retention removed", len(old))
+        removed += 1
+    if removed:
+        logger.info("support: %d bundle(s) past retention removed", removed)

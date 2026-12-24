@@ -18146,15 +18146,9 @@
           msg.textContent = r.error;
           return;
         }
-        const data = r.data;
-        if (data.verified) {
-          msg.style.color = 'var(--color-positive)';
-          msg.textContent = 'Verified.';
-          setTimeout(() => { close(); render(); }, 600);
-        } else {
-          msg.style.color = 'var(--color-negative)';
-          msg.textContent = data.error || 'Invalid code.';
-        }
+        msg.style.color = 'var(--color-positive)';
+        msg.textContent = 'Verified.';
+        setTimeout(() => { close(); render(); }, 600);
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
         msg.textContent = err.message;

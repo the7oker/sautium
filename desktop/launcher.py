@@ -1600,7 +1600,7 @@ class LauncherApp(ctk.CTk):
     def _import_share(self, path: str):
         """Two runs of the CLI: a dry run that verifies the file and says what
         it holds, a confirmation (with the carry budget in view), the import."""
-        from desktop.backup_task import CliRun, fmt_bytes
+        from desktop.backup_task import CliRun, left_out_words
 
         def planned(ev):
             if ev.get("phase") != "plan":
@@ -1614,6 +1614,8 @@ class LauncherApp(ctk.CTk):
                      f"{summ.get('analysed_tracks', 0):,} with audio analysis. Already here: "
                      f"{have.get('artists', 0):,} of {named.get('artists', 0):,} artists, "
                      f"{have.get('albums', 0):,} of {named.get('albums', 0):,} albums."]
+            if ev.get("left_out"):
+                lines.append(left_out_words(ev["left_out"]))
             if ev.get("needs_confirm"):
                 lines.append(f"More than this node's carry budget of {ev.get('budget', 0):,} "
                              "analysed tracks — import anyway?")
@@ -1631,7 +1633,7 @@ class LauncherApp(ctk.CTk):
         parent = self._dialog_parent()
         dialog = ctk.CTkToplevel(parent)
         dialog.title("Import enrichment")
-        dialog.geometry("480x330")
+        dialog.geometry("480x360")
         dialog.resizable(False, False)
         dialog.transient(parent)
         dialog.grab_set()

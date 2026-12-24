@@ -111,6 +111,9 @@ _waiting = [0, 0, 0]          # callers waiting for a slot, by Lane.rank
 # (up to an hour) never holds a page, which the reserve serves
 # (LASTFM-WORKER-2)
 _busy_until: Dict[Lane, float] = {}
+# When the network's day ends, where that wait was its bound on session
+# exchanges (WorkerBusy.day_ends); None or absent for any other
+_day_ends: Dict[Lane, Optional[datetime]] = {}
 _said_spent: set = set()
 # The Worker's clock less this machine's, in whole seconds, as its last answer
 # said it (`now`, in every one): every request is signed by it, and every
@@ -146,7 +149,7 @@ def _take_slot(lane: Lane) -> None:
     while True:
         busy = _busy_until.get(lane, 0.0) - time.monotonic()
         if busy > lane.patience:
-            raise WorkerBusy(busy)
+            raise WorkerBusy(busy, _day_ends.get(lane))
         if busy > 0:
             time.sleep(busy)
             continue
@@ -211,11 +214,14 @@ class SourceUnavailable(Exception):
 
 class WorkerBusy(SourceUnavailable):
     """The Worker said to come back later than the lane would wait: in
-    `retry_after` seconds."""
+    `retry_after` seconds. `day_ends`: for a session exchange, when this
+    network's own day ends — it made as many today as the Worker takes from
+    one; None for every other wait."""
 
-    def __init__(self, retry_after: float):
+    def __init__(self, retry_after: float, day_ends: Optional[datetime] = None):
         super().__init__(f"the Last.fm proxy is busy for {retry_after:.0f} s")
         self.retry_after = retry_after
+        self.day_ends = day_ends
 
 
 class Unreachable(SourceUnavailable):
@@ -472,10 +478,11 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
                 if status == 429:
                     wait = float(body.get("retry_after") or 60)
                     _busy_until[lane] = max(_busy_until.get(lane, 0.0), time.monotonic() + wait)
+                    _day_ends[lane] = _when(body.get("frees_at")) if body.get("why") == "network" else None
                     if wait <= lane.patience and attempt < retries:
                         attempt += 1
                         continue
-                    raise WorkerBusy(wait)
+                    raise WorkerBusy(wait, _day_ends[lane])
                 if body.get("error") == "ticket":
                     raise TicketRefused("the Last.fm proxy did not take this session's ticket")
                 if status == 401 and body.get("error") == "stale" and not resigned and told:

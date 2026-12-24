@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -129,6 +130,60 @@ def test_a_refusal_for_volume_says_how_long_to_wait(monkeypatch, retry_after, sa
             asyncio.run(request)
         assert refused.value.status_code == 429
         assert refused.value.detail == f"The verification service is busy — please try again {said}."
+
+
+class _OneAnswer(_Refusing):
+    """httpx.AsyncClient giving one answer, or losing the connection."""
+    answer = None
+
+    def _answer(self):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize("answer, status, said", [
+    (httpx.Response(403, json={"error": "too many wrong codes: request a new one"}), 400,
+     "Too many wrong codes. Send a new one and enter it."),
+    (httpx.Response(502, json={"error": "email send failed"}), 502,
+     "The mail could not be sent. Try again later."),
+    (httpx.Response(403, json={"error": "invalid signature"}), 400,
+     "The verification service refused this: invalid signature."),
+    (httpx.Response(503, json={"error": "temporarily unavailable"}), 502,
+     "The verification service is closed for a while. Try again later."),
+    (httpx.Response(520, text="<html>a page of the network's</html>"), 502, p2p._ODD_ANSWER),
+    (httpx.Response(200, text="<html>a page of the network's</html>"), 502, p2p._ODD_ANSWER),
+    (httpx.ConnectError("no route"), 502,
+     "The verification service cannot be reached. Check the internet connection and try again."),
+])
+def test_the_workers_own_reason_reaches_the_person(monkeypatch, answer, status, said):
+    """Never the Worker's own 401 or 403 — here those mean the page's sign-in
+    — nor a 503, which the page reads as a node still starting."""
+    monkeypatch.setattr(p2p.httpx, "AsyncClient", _OneAnswer)
+    monkeypatch.setattr(_OneAnswer, "answer", answer)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(p2p._worker_post("/register-email", {}))
+    assert (refused.value.status_code, refused.value.detail) == (status, said)
+
+
+def test_every_reason_translated_here_is_one_the_worker_gives():
+    source = (BACKEND.parent / "worker" / "verify.js").read_text(encoding="utf-8")
+    assert [reason for reason in p2p._WORKER_REASONS if f'"{reason}"' not in source] == []
+
+
+def test_a_node_whose_key_the_worker_cannot_certify_now_holds_no_certificate(monkeypatch):
+    """The certificate's own caller waits for it, whatever kept the Worker
+    from giving it: a refusal is no error there, a busy Worker's wait is."""
+    async def refuses(path, payload):
+        raise HTTPException(502, "unreachable")
+
+    async def none_yet(path, params):
+        return None
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": "ab" * 32})
+    monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
+    monkeypatch.setattr(p2p, "_worker_get", none_yet)
+    monkeypatch.setattr(p2p, "_worker_post", refuses)
+    assert asyncio.run(p2p._get_own_birth_cert(refresh=True)) is None
 
 
 def test_the_friends_screen_asks_the_worker_once_a_minute_and_forty_times_a_day(monkeypatch):

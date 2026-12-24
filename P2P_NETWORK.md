@@ -477,6 +477,15 @@ Cloudflare Worker (`sautium-verify.sautium.workers.dev`) + Resend:
 - Invite emails go out only from a key with a certificate and a verified
   email, and name that address (since 2026-11-02); every mail is capped per
   key, per mailbox and per route, the email code is spent by five wrong tries
+- No code and no invite goes to a domain the DNS says for certain takes no
+  mail (no mail server and no address, or a null MX: `verify.js takesMail`,
+  Cloudflare's resolver asked about the domain alone; the Worker code of
+  2026-12-23, in force from its deploy): the person is told at once, and no
+  counter is spent. Any doubt is a mail sent. A mailbox that does not exist
+  at a domain that takes mail still bounces
+- A Worker's refusal reaches the person with its reason
+  (`routers/p2p._refused`, since 2026-12-23): a wrong code, an address that
+  takes no mail, a clock that is off
 - Each invite email carries a single-use token, which the Worker keeps only
   as its hash (the same Worker code): `/accept-invite` spends it once, and the
   inviter's node reads its accepted invites, each with its acceptor's signed
@@ -881,7 +890,9 @@ identity's event and at every move of the sharing or relay switch (a Docker
 node's `sharing_hooks` and `routers/settings.relay_hooks`, through one hook,
 `main._offer_follows`, that has the DHT read the offer too; a launcher's
 `NOTIFY sautium_sharing`, `sautium_relay_on` and `sautium_relay_off`), and
-renewed hourly. The Worker keeps an entry 2 h and has no withdrawal: a node
+renewed hourly. The Worker keeps an entry 2 h (past them the row, address
+included, is deleted at whatever is asked of the directory next, a client's
+question too: the Worker code of 2026-12-24) and has no withdrawal: a node
 gone, no longer reachable or with nothing left to offer drops out at its
 entry's end — up to 2 h after its last renewal — and one whose offer shrank
 is registered again at once with what is left. A registration the Worker
@@ -2544,7 +2555,16 @@ drained at the next start.
 The insert trigger NOTIFYs `sautium_diag`; the node's worker boxes
 the unreported rows — content-free: `LOCAL_ONLY_FIELDS` (log tails) never
 leave the node — and POSTs `/api/diag/report` (256 KiB, 30/h per node,
-friend-only). Since 2026-11-03 an event's detail is stored scrubbed
+friend-only). Since 2026-12-23 (SERVICES-1) what the desk keeps is bounded
+beside its 180 days: a node's newest 500 events, its first steps and its last
+start, trimmed
+as each report lands, and 100 000 in all, which fall on whoever wrote the
+most, down to one level, so a node that wrote little loses nothing
+(`support._TRIM_SQL`; the sweep runs at the start, once a day in the
+background loop and after each 1 000 events). A node whose events were
+dropped is answered as before. Under the disk's floor (`intake.has_room`) a
+report or a bundle is refused 503 before its body is read, and the node
+keeps it and sends it again. Since 2026-11-03 an event's detail is stored scrubbed
 (`diag_protocol.scrub_detail`, in `diag_events.record`; the master's decoder
 does the same for a node a release behind), `node.started` is an allow-list
 (the music folder as there or not, the reachability as its kind, the hardware
@@ -2552,8 +2572,8 @@ by named fields since 2026-12-23: `diag_bundle.HARDWARE_FACTS`), and one SQL
 rule, `diag_events.SWITCH_ALLOWS`, holds the toggle: nothing is recorded
 while it is off, and nothing recorded — or bundle collected — before its
 last change leaves after it. They land decrypted in `support_reports`, which is what
-`support_nodes` reads: last start, version, agents, unresolved sign-ins,
-problem count. Reachability is the trigger for retries: a master
+`support_nodes` reads: last start, version, agents, unresolved sign-ins (of
+the agents a node runs, `support.AGENTS`), problem count. Reachability is the trigger for retries: a master
 reconnect resumes staged uploads and unshipped reports — no timers.
 
 **First steps** (since 2026-12-20, FIRST-RUN-MILESTONES-1, B-512, release

@@ -185,11 +185,44 @@ def _busy(resp) -> HTTPException:
                          headers={"Retry-After": str(wait)} if wait else None)
 
 
-async def _worker_post(path: str, payload: dict) -> Optional[dict]:
-    """POST to the Cloudflare Worker. Returns the response dict, or None on a
-    non-200. A 429 (Worker anti-spam) surfaces as HTTPException so the calling
-    endpoint returns a clear 'service busy, retry' instead of a misleading
-    result (e.g. register-email would otherwise read as 'invalid code')."""
+# The Worker's own reasons for a refusal (worker/verify.js), as the person
+# reads them. One not here is a request of ours the Worker holds malformed,
+# or a node it will not serve: said with its own word, for a report.
+_WORKER_REASONS = {
+    "invalid or expired code": "Invalid or expired code",
+    "too many wrong codes: request a new one": "Too many wrong codes. Send a new one and enter it.",
+    "invalid email": "Mail cannot be sent to this address. Check it.",
+    "a verified email is required to send invites":
+        "Verify your email in Profile first — an invite goes out under your verified address.",
+    "email send failed": "The mail could not be sent. Try again later.",
+    "this name is reserved": "This username is kept for Sautium itself, so no mail goes out under it.",
+    "stale timestamp": "This node's clock is wrong. Set it, then try again.",
+    "temporarily unavailable": "The verification service is closed for a while. Try again later.",
+}
+
+
+_ODD_ANSWER = "The verification service did not answer as it should. Try again later."
+
+
+def _refused(answer: Any) -> HTTPException:
+    """The Worker's refusal, with its reason: the request's, by a 4xx of its,
+    is this node's 400 (its own 401 and 403 mean the page's sign-in), else
+    a 502."""
+    try:
+        reason = answer.json().get("error")
+    except (ValueError, AttributeError):
+        reason = None
+    if not isinstance(reason, str):
+        return HTTPException(502, _ODD_ANSWER)
+    return HTTPException(400 if 400 <= answer.status_code < 500 else 502,
+                         _WORKER_REASONS.get(reason) or f"The verification service refused this: {reason[:200]}.")
+
+
+async def _worker_post(path: str, payload: dict) -> dict:
+    """POST to the Cloudflare Worker: its answer. Anything else raises an
+    HTTPException whose detail is for the person who waits: the time to come
+    back at (429, _busy), the Worker's own reason (_refused), or that it
+    could not be reached. A caller nobody waits on catches it."""
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0),
                                      verify=tls_trust.context()) as client:
@@ -198,18 +231,20 @@ async def _worker_post(path: str, payload: dict) -> Optional[dict]:
                 json=payload,
                 headers=_WORKER_HEADERS,
             )
-            if resp.status_code == 200:
-                return resp.json()
-            if resp.status_code == 429:
-                logger.warning(f"Worker {path} rate-limited (429): {resp.text}")
-                raise _busy(resp)
-            logger.warning(f"Worker {path} returned {resp.status_code}: {resp.text}")
-            return None
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Worker {path} failed: {e}")
-        return None
+    except httpx.HTTPError as e:
+        logger.error(f"Worker {path} failed: {type(e).__name__}: {e}")
+        raise HTTPException(502, "The verification service cannot be reached. Check the internet connection "
+                                 "and try again.") from e
+    if resp.status_code == 429:
+        logger.warning(f"Worker {path} rate-limited (429): {resp.text}")
+        raise _busy(resp)
+    if resp.status_code == 200:
+        try:
+            return resp.json()
+        except ValueError:
+            pass
+    logger.warning(f"Worker {path} returned {resp.status_code}: {resp.text[:500]}")
+    raise _refused(resp)
 
 
 async def _worker_get(path: str, params: dict) -> Optional[dict]:
@@ -1115,7 +1150,7 @@ async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[s
             status_code=400,
             detail="Verify your email in Profile first — an invite goes out under your verified address.")
     if not await _born():
-        raise HTTPException(status_code=502, detail="Birth certificate unavailable")
+        raise HTTPException(status_code=502, detail=_NOT_BORN)
 
     invite_code = identity["invite_code"]
     public_key_hex = identity["public_key_hex"]
@@ -1138,12 +1173,10 @@ async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[s
             "signature": signature,
             "message": req.message,
         })
-        if result and result.get("error"):
-            raise HTTPException(status_code=400, detail=result["error"])
         try:
-            inviteid = str(uuid.UUID(str((result or {}).get("invite_id"))))
+            inviteid = str(uuid.UUID(str(result.get("invite_id"))))
         except ValueError:
-            raise HTTPException(status_code=502, detail="Worker request failed") from None
+            raise HTTPException(status_code=502, detail=_ODD_ANSWER) from None
     except HTTPException:
         # Busy, refused, or no answer to read: no id to keep, and the
         # reservation goes (a mail sent all the same adds nobody here)
@@ -1305,10 +1338,15 @@ async def _get_own_birth_cert(refresh: bool = False) -> Optional[dict]:
         signature = _sign_message(f"birth:{pubkey}")
         if not signature:
             return None
-        cert = await _worker_post("/birth-certificate", {
-            "pubkey_hex": pubkey,
-            "signature": signature,
-        })
+        try:
+            cert = await _worker_post("/birth-certificate", {
+                "pubkey_hex": pubkey,
+                "signature": signature,
+            })
+        except HTTPException as e:
+            if e.status_code == 429:
+                raise
+            return None
     if cert and cert.get("pubkey") == pubkey and verify_certificate(cert):
         if p2p_identity.save_certificate(settings, cert):
             _certificate_stored()
@@ -1323,6 +1361,11 @@ async def _born() -> bool:
     A Worker too busy to answer raises its 429 (_busy), as every route's
     own call does; a caller with no person waiting catches it."""
     return await _get_own_birth_cert() is not None
+
+
+# Its certificate is asked for again at each try.
+_NOT_BORN = ("This node's Sautium account has not reached the network yet. Check the internet "
+             "connection and try again.")
 
 
 async def _born_quietly() -> bool:
@@ -1696,23 +1739,20 @@ async def email_send_code(opened=boxed(EmptyPayload)) -> Dict[str, Any]:
         raise HTTPException(400, "No email configured: set one in Profile first")
 
     if not await _born():
-        raise HTTPException(502, "Birth certificate unavailable")
+        raise HTTPException(502, _NOT_BORN)
     email = identity["email"]
     invite_code = identity["invite_code"]
     signature = _sign_message(f"sendcode:{invite_code}:{email}")
     if not signature:
         raise HTTPException(500, "Cannot sign request")
 
-    result = await _worker_post("/send-verification", {
+    await _worker_post("/send-verification", {
         "to": email,
         "invite_code": invite_code,
         "public_key_hex": identity["public_key_hex"],
         "signature": signature,
         "from_username": identity["username"],
     })
-
-    if not result or result.get("status") != "sent":
-        raise HTTPException(502, "Failed to send verification email")
 
     return reply({"status": "sent", "email": email})
 
@@ -1729,7 +1769,7 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
 
     cert = await _get_own_birth_cert()
     if cert is None:
-        raise HTTPException(502, "Birth certificate unavailable")
+        raise HTTPException(502, _NOT_BORN)
 
     email = identity["email"]
     invite_code = identity["invite_code"]
@@ -1745,9 +1785,6 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
         "code": req.code.strip().upper(),
         "birth_cert": cert,
     })
-
-    if not result or result.get("status") != "registered":
-        return reply({"verified": False, "error": "Invalid or expired code"})
 
     changed = False
     if result.get("birth_cert") and result["birth_cert"] != cert:

@@ -1280,7 +1280,8 @@ async def lifespan(app: FastAPI):
             logger.info("master mailbox: wake socket task started")
             # The support desk (routers/support, routers/peer_diag): parked
             # warrants go down a node's wake stream the moment it subscribes;
-            # old reports and bundles are swept once per start.
+            # old reports and bundles are swept at the start (and after it by
+            # support.sweep_if_due).
             from routers import peer_chat, peer_diag, support
             peer_chat.set_subscribe_hook(peer_diag.on_wake_subscribed)
             await asyncio.to_thread(support.sweep_retention)

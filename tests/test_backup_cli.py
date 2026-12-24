@@ -160,6 +160,13 @@ def test_describe_event_and_latest_backup(tmp_path):
     assert last["name"] == "new.sbk" and last["username"] == "vale" and last["created_at"] == "2026-09-14T00:00:00Z"
 
 
+def test_what_an_import_leaves_out_is_said_by_kind_and_one_as_one():
+    assert backup_task.left_out_words({"albums": 55, "tracks": 2}) == (
+        "Not imported, as their ids do not match their names: 55 albums, 2 tracks.")
+    assert backup_task.left_out_words({"albums": 1, "tracks": 1, "artists": 1, "genres": 1_200}) == (
+        "Not imported, as their ids do not match their names: 1 album, 1 track, 1 artist, 1,200 genres.")
+
+
 def test_head_commit_reads_git_files_without_spawning(tmp_path):
     from desktop import updater
     sha = "0123456789abcdef0123456789abcdef01234567"

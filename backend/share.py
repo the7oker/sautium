@@ -55,10 +55,19 @@ created, link rows and records land only where every entity they reference
 already exists,
 the rest of the file is dropped. The plan reports how much of the file the
 node already holds, so the choice is an informed one.
+
+The signature says who packed the file, never that what it says is so (since
+2026-12-23, SERVICES-1). In both modes an entity whose id is not the one its
+name makes (uuid_utils) is left out with the rows that name it, and music
+with a file here keeps what this node's files and canon gave it: no credit
+and no tracklist row of the file lands on it, nor an MBID on an artist of
+such music (_own_word_stands). What a file may hold is bounded
+(LINE_MAX_BYTES, ROWS_MAX).
 """
 
 import gzip
 import hashlib
+import itertools
 import json
 import logging
 import threading
@@ -69,7 +78,8 @@ from typing import Callable, Iterator, List, Optional
 import psycopg2
 
 from desktop.p2p import sync_queries as sq
-from uuid_utils import IDENTITY_RULE
+from sql_queries import ARTIST_OWNED
+from uuid_utils import IDENTITY_RULE, album_uuid, artist_uuid, genre_uuid, track_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +88,20 @@ VERSION = 2
 FILE_SUFFIX = ".jsonl.gz"
 SIGN_PREFIX = b"sautium-export:v1:"
 ROWS_PER_LINE = 500
+# What a line holds, uncompressed: as written, whole records up to a network
+# answer's bytes; as read, enough for the 500 tracks a line was given by count
+# alone until 2026-12-23 (75 MB of songs), whose length nothing bounded.
+LINE_BYTES = sq.PULL_ANSWER_MAX_BYTES
+LINE_MAX_BYTES = 128 * 1024 * 1024
+# The values of one line, by its marks: a bare `{}` costs Python some twenty
+# times its bytes, a vector is one string (160 000 marks are the most in a
+# line of a real file, its tracks' segments).
+LINE_MAX_VALUES = 2_000_000
+# The structural rows of one file: the first pass holds a name for each
+# entity (a real library's file of 107 826 tracks has 437 000 rows), none
+# longer than its column takes.
+ROWS_MAX = 3_000_000
+NAME_MAX = 500
 SCOPES = ("analysed", "engaged", "owned", "artists", "albums")
 
 ProgressFn = Callable[..., None]
@@ -125,7 +149,15 @@ class ExportWriter:
             self._write({"section": name, "rows": []})
 
     def envelope(self, category: str, data: dict) -> None:
-        self._write({"envelope": category, "data": data})
+        part, size = [], 0
+        for item in data["items"]:
+            weight = len(_json_line(item).encode("utf-8"))
+            if part and size + weight > LINE_BYTES:
+                self._write({"envelope": category, "data": {**data, "items": part}})
+                part, size = [], 0
+            part.append(item)
+            size += weight
+        self._write({"envelope": category, "data": {**data, "items": part}})
 
     def finish(self, summary: dict) -> dict:
         self._write({"summary": summary})
@@ -150,16 +182,20 @@ def read_export(path: Path, form: str = FORMAT) -> Iterator[dict]:
     trailer against the running digest and the header's key before the
     summary is handed out. Raises ShareError on any defect — a file that
     stops before its trailer is truncated, one whose bytes do not match the
-    signed digest was edited."""
+    signed digest was edited, a line longer than LINE_MAX_BYTES is not read
+    to its end, and one of more than LINE_MAX_VALUES is not parsed."""
     digest = hashlib.sha256()
     header = None
     ended = False
-    with gzip.open(path, "rt", encoding="utf-8", newline="\n") as fp:
-        for raw in fp:
+    with gzip.open(path, "rb") as fp:
+        while raw := fp.readline(LINE_MAX_BYTES + 1):
             if ended:
                 raise ShareError("data after the trailer")
+            if len(raw) > LINE_MAX_BYTES or sum(raw.count(mark) for mark in (b",", b"[", b"{")) > LINE_MAX_VALUES:
+                raise ShareError("a line of the file is longer than Sautium reads; if an older "
+                                 "Sautium packed it, have it packed again by the current one")
             try:
-                obj = json.loads(raw)
+                obj = json.loads(raw.decode("utf-8"))
             except ValueError:
                 raise ShareError("not a Sautium export (a line is not JSON)")
             if header is None:
@@ -186,7 +222,7 @@ def read_export(path: Path, form: str = FORMAT) -> Iterator[dict]:
                                      "exporter's key")
                 ended = True
                 continue
-            digest.update(raw.encode("utf-8"))
+            digest.update(raw)
             yield obj
     if header is None:
         raise ShareError("empty file")
@@ -194,11 +230,111 @@ def read_export(path: Path, form: str = FORMAT) -> Iterator[dict]:
         raise ShareError("truncated: the file ends before its signed trailer")
 
 
+_JOINED_MAX = 3             # artists of one credit: each order of them is tried
+
+
+def _an_id(value) -> str:
+    """An id as the first pass keeps it: no longer than a uuid."""
+    if not isinstance(value, str) or len(value) > 36:
+        raise ShareError("a row of the file has no id Sautium makes")
+    return value
+
+
+class _Names:
+    """Which of the file's entities carry the id their name makes. An album's
+    and a track's are made with the artist their primary credit names, which
+    comes lines later, so the names wait for it; an album of several artists
+    may be made with their names as one, as a scan reads a tag that joins them
+    (_joined). What nothing in the file makes is misnamed, as is a row told
+    twice in two ways, a name longer than NAME_MAX, and a kind that is no
+    kind. An honest file has a few such albums: 55 of the 9 305 of a real
+    library's file, no track, artist or genre of it. What made their ids is
+    not known: with the titles they carry, no artist's name in the file and
+    no joining of their own artists' does."""
+
+    def __init__(self):
+        self._artists: dict = {}
+        self._minted = {"albums": {}, "tracks": {}}
+        self._made = {"albums": set(), "tracks": set()}
+        self._heads: dict = {}
+        self._wrong = {t: set() for t in ("artists", "albums", "tracks", "genres")}
+        self.rows = 0
+
+    @staticmethod
+    def _makes(uid, mint: Callable, *words) -> bool:
+        return (all(isinstance(w, str) and len(w) <= NAME_MAX for w in words)
+                and str(mint(*words)) == uid)
+
+    @staticmethod
+    def _said(section: str, row: dict) -> Optional[tuple]:
+        """(title, kind) of an album's or a track's row, None for one no node
+        writes: Python and PostgreSQL read `"false"` two ways."""
+        title, kind = row.get("title"), row.get("loose" if section == "albums" else "occurrence")
+        if kind is None:                                    # a file of before the column
+            kind = False if section == "albums" else 1
+        good = type(kind) is bool if section == "albums" else type(kind) is int and kind > 0
+        return (title, kind) if good and isinstance(title, str) and len(title) <= NAME_MAX else None
+
+    def _joined(self, uid: str) -> bool:
+        """Whether an album's id is made with its artists' names as one credit:
+        "A & B", "A / B" and "A, B" make the id "A B" does."""
+        names = self._heads.get(uid, ())
+        if not 2 <= len(names) <= _JOINED_MAX:
+            return False
+        title, loose = self._minted["albums"][uid]
+        return any(str(album_uuid(title, " ".join(credit), loose)) == uid
+                   for order in itertools.permutations(names)
+                   for credit in (order, (*order[:-1], "and", order[-1])))
+
+    def read(self, section: str, rows: list) -> None:
+        self.rows += len(rows)
+        if self.rows > ROWS_MAX:
+            raise ShareError("the file holds more rows than Sautium imports")
+        if section == "artists":
+            for r in rows:
+                uid = _an_id(r.get("id"))
+                if self._makes(uid, artist_uuid, r.get("name")):
+                    self._artists[uid] = r["name"]
+                else:
+                    self._wrong["artists"].add(uid)
+        elif section == "genres":
+            self._wrong["genres"].update(_an_id(r.get("id")) for r in rows
+                                         if not self._makes(r.get("id"), genre_uuid, r.get("name")))
+        elif section in self._minted:
+            for r in rows:
+                uid, said = _an_id(r.get("id")), self._said(section, r)
+                if self._minted[section].setdefault(uid, said) != said or said is None:
+                    self._wrong[section].add(uid)
+        elif section in ("album_artists", "track_artists"):
+            of, key = ("albums", "album_id") if section == "album_artists" else ("tracks", "track_id")
+            for r in rows:
+                uid, artist = r.get(key), self._artists.get(r.get("artist_id"))
+                if (r.get("role") != "primary" or artist is None or uid in self._made[of]
+                        or not self._minted[of].get(uid)):
+                    continue
+                title, kind = self._minted[of][uid]
+                if self._makes(uid, lambda t, a: (album_uuid if of == "albums" else track_uuid)(t, a, kind),
+                               title, artist):
+                    self._made[of].add(uid)
+                    self._heads.pop(uid, None)
+                elif of == "albums":
+                    heads = self._heads.setdefault(uid, [])
+                    if len(heads) <= _JOINED_MAX and artist not in heads:
+                        heads.append(artist)
+
+    def misnamed(self) -> dict:
+        self._made["albums"].update([uid for uid in self._heads if self._joined(uid)])
+        self._heads.clear()
+        return {**self._wrong, **{t: self._wrong[t] | (self._minted[t].keys() - self._made[t])
+                                  for t in self._minted}}
+
+
 def verify_export(path: Path, *, progress: Optional[ProgressFn] = None) -> dict:
     """Pass one: the whole file through read_export. Returns {"header",
-    "summary", "size", "ids", "ai"} — the summary is what the import will
-    do, the ids ({"artists", "albums", "tracks"} the structure names) are
-    what the import checks against the local database, `ai` the exporter's
+    "summary", "size", "ids", "misnamed", "ai"} — the summary is what the
+    import will do, the ids ({"artists", "albums", "tracks"} the structure
+    names) are what the import checks against the local database, `misnamed`
+    the ones that are not their names' (_Names), `ai` the exporter's
     AI canon verdicts, (artist, MBID) pairs its artist_mbids rows bind at
     'ai', which the import drops (seed_import._without_ai: a file of 0.3.12
     or before carries them, and an album's credit naming one comes before
@@ -207,21 +343,26 @@ def verify_export(path: Path, *, progress: Optional[ProgressFn] = None) -> dict:
     progress = progress or (lambda *_a, **_k: None)
     header = summary = None
     ids = {t: set() for t in _ENTITY_TABLES}
+    names = _Names()
     ai: set = set()
     for i, obj in enumerate(read_export(path)):
         if i == 0:
             header = obj
         elif "summary" in obj:
             summary = obj["summary"]
-        elif obj.get("section") in ids:
-            ids[obj["section"]].update(r["id"] for r in obj["rows"])
-        elif obj.get("section") == "artist_mbids":
-            ai |= {(r.get("artist_id"), r.get("mbid")) for r in obj["rows"] if r.get("confidence") == "ai"}
+        elif "section" in obj:
+            names.read(obj["section"], obj["rows"])
+            if obj["section"] in ids:
+                ids[obj["section"]].update(r["id"] for r in obj["rows"])
+            elif obj["section"] == "artist_mbids":
+                ai |= {(_an_id(r.get("artist_id")), _an_id(r.get("mbid")))
+                       for r in obj["rows"] if r.get("confidence") == "ai"}
         if i % 50 == 0:
             progress("verifying", lines=i)
     if summary is None:
         raise ShareError("the file has no summary line")
-    return {"header": header, "summary": summary, "size": path.stat().st_size, "ids": ids, "ai": ai}
+    return {"header": header, "summary": summary, "size": path.stat().st_size, "ids": ids,
+            "misnamed": names.misnamed(), "ai": ai}
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +597,9 @@ _ITEM_REFS = {
     "instruments": (("track_uuid", "tracks"),),
     "track_mbids": (("track_uuid", "tracks"),),
 }
+# What a row names, itself included: what an entity's own id may take down
+_NAME_REFS = {**{t: (("id", t),) for t in (*_ENTITY_TABLES, "genres")}, **_ROW_REFS, **_ITEM_REFS,
+              "album_genres": (("album_id", "albums"), ("genre_id", "genres"))}
 
 
 def existing_entities(conn, ids: dict) -> dict:
@@ -476,6 +620,55 @@ def keep_existing(refs: tuple, rows: list, have: dict) -> list:
     return [r for r in rows if all(r.get(col) in have[table] for col, table in refs)]
 
 
+def drop_misnamed(section: str, rows: list, misnamed: dict) -> list:
+    """Rows of a section or a category that name none of the file's misnamed
+    entities."""
+    refs = [(col, misnamed[table]) for col, table in _NAME_REFS.get(section, ()) if misnamed.get(table)]
+    return [r for r in rows if not any(r.get(col) in wrong for col, wrong in refs)]
+
+
+# This node's own word stands on music with a file here (owned_files): an
+# album's and a track's credits and the album's tracklist are its files' and
+# this node's canon's, the MBID of an artist of such music the canon's — the
+# artist an album here is credited to too, who may perform on none of it.
+_ALBUM_HERE = """EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+                          WHERE av.album_id = a.id)"""
+_TRACK_HERE = "EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = a.id)"
+_ARTIST_HERE = f"""({ARTIST_OWNED} OR EXISTS (
+    SELECT 1 FROM album_artists aa JOIN album_variants av ON av.album_id = aa.album_id
+             JOIN owned_files f ON f.album_variant_id = av.id
+     WHERE aa.artist_id = a.id))"""
+_OWN_WORD = {"album_tracks": ("album_id", _ALBUM_HERE), "album_artists": ("album_id", _ALBUM_HERE),
+             "track_artists": ("track_id", _TRACK_HERE), "artist_mbids": ("artist_id", _ARTIST_HERE)}
+
+
+def _places(conn, ids: list, condition: str) -> set:
+    """Where in `ids` the ones of `condition` (on a.id) stand."""
+    rows = sq.db_query(conn, f"SELECT a.n FROM unnest(%s::uuid[]) WITH ORDINALITY AS a(id, n) WHERE {condition}",
+                       [ids])
+    return {r["n"] - 1 for r in rows}
+
+
+def _own_word_stands(conn, section: str, rows: list) -> list:
+    """The file's `rows` less those that would add to what this node says of
+    its own music (_OWN_WORD). The credit of another album names an artist of
+    this music by an MBID only where that MBID is bound to him here."""
+    if section not in _OWN_WORD or not rows:
+        return rows
+    key, condition = _OWN_WORD[section]
+    ours = _places(conn, [r.get(key) for r in rows], condition)
+    rows = [r for n, r in enumerate(rows) if n not in ours]
+    if section != "album_artists" or not rows:
+        return rows
+    bound = sq.db_query(conn, f"""
+        SELECT a.n FROM unnest(%s::uuid[], %s::uuid[]) WITH ORDINALITY AS a(id, mbid, n)
+         WHERE a.mbid IS NOT NULL AND {_ARTIST_HERE}
+           AND NOT EXISTS (SELECT 1 FROM artist_mbids own WHERE own.mbid = a.mbid AND own.artist_id = a.id)""",
+                        [[r.get("artist_id") for r in rows], [r.get("mbid") for r in rows]])
+    unsaid = {r["n"] - 1 for r in bound}
+    return [{**r, "mbid": None} if n in unsaid else r for n, r in enumerate(rows)]
+
+
 def plan_import(path: Path, db_dsn: str, *, progress: Optional[ProgressFn] = None) -> dict:
     """Pass one plus what the node thinks of it: the header and summary, how
     much of the file's structure is already here, the carry budget, and
@@ -484,20 +677,26 @@ def plan_import(path: Path, db_dsn: str, *, progress: Optional[ProgressFn] = Non
     import seed_import
 
     info = verify_export(path, progress=progress)
-    ids = info.pop("ids")
+    ids, misnamed = info.pop("ids"), info.pop("misnamed")
     conn = psycopg2.connect(db_dsn)
     try:
         budget = carry_budget(conn)
         layer_off = seed_import.phantom_layer_off(conn)
-        have = existing_entities(conn, ids)
+        have = existing_entities(conn, {**ids, "genres": misnamed["genres"]})
     finally:
         conn.close()
+    # one this node holds is under its own name here, whatever the file calls it
+    misnamed = {t: wrong - have[t] for t, wrong in misnamed.items()}
+    left_out = {t: len(wrong) for t, wrong in misnamed.items() if wrong}
+    if left_out:
+        logger.warning("share import: left out for an id that is not its name's: %s",
+                       ", ".join(f"{n} {t}" for t, n in left_out.items()))
     analysed = int(info["summary"].get("analysed_tracks") or 0)
     info.update(budget=budget, over_budget=analysed > budget, phantom_layer_off=layer_off,
                 needs_confirm=analysed > budget,
                 existing={t: len(have[t]) for t in _ENTITY_TABLES},
                 named={t: len(ids[t]) for t in _ENTITY_TABLES},
-                have=have)
+                left_out=left_out, have=have, misnamed=misnamed)
     return info
 
 
@@ -523,9 +722,9 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         raise ShareError(f"{plan['summary']['analysed_tracks']:,} analysed tracks exceed this "
                          f"node's carry budget of {plan['budget']:,} — confirm to import anyway")
 
-    total_tracks = int(plan["summary"].get("tracks") or 0)
+    analysed = int(plan["summary"].get("analysed_tracks") or 0)
     imported: dict = {}
-    have, ai = plan.pop("have"), plan.pop("ai")
+    have, misnamed, ai = plan.pop("have"), plan.pop("misnamed"), plan.pop("ai")
     conn = psycopg2.connect(db_dsn)
     client = SyncClient(api_client=None, db_dsn=db_dsn)
     try:
@@ -542,6 +741,8 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     continue
                 if existing_only and section in _ROW_REFS:
                     rows = keep_existing(_ROW_REFS[section], rows, have)
+                rows = drop_misnamed(section, rows, misnamed)
+                rows = _own_word_stands(conn, section, rows)
                 held += seed_import.insert_structural(conn, {section: rows}, fold=False, ai=ai)
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
@@ -554,13 +755,16 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     landed |= slotted
                     held = []
                 category, data = obj["envelope"], obj["data"]
+                if category == "segments":
+                    done += len(data["items"])
+                items = drop_misnamed(category, data["items"], misnamed)
                 if existing_only:
-                    data = {**data, "items": keep_existing(_ITEM_REFS[category], data["items"], have)}
+                    items = keep_existing(_ITEM_REFS[category], items, have)
+                data = {**data, "items": items}
                 n = client._import_items(category, data) if data["items"] else 0
                 imported[category] = imported.get(category, 0) + n
                 if category == "segments":
-                    done = min(done + sq.PULL_MAX_UUIDS, total_tracks)
-                    progress("importing", tracks_done=done, tracks=total_tracks)
+                    progress("importing", tracks_done=done, tracks=analysed)
         # the mint's rule over the tracklists it landed, once their tracks'
         # credits are in (a section is a chunk; insert_structural's own pass
         # saw the slots before the credits): canon.occurrence; and this

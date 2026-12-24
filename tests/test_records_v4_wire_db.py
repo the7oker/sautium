@@ -491,12 +491,22 @@ def test_a_share_file_of_newer_features_lands_the_rest_on_a_release_behind(
     and the binding land, the features do not, the import ends well; the same
     file after the update brings them."""
     import share
+    from uuid_utils import album_uuid, artist_uuid, track_uuid
     newest = rs.FEATURES_ANALYSIS_VERSION
+    artist, album, track = (str(u) for u in (artist_uuid("Solar Fields"), album_uuid("Movements", "Solar Fields"),
+                                             track_uuid("Sol", "Solar Fields")))
     with conn.cursor() as cur:
-        track = _track(cur)
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Solar Fields')", (artist,))
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Movements')", (album,))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Sol')", (track,))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, position, length_ms) VALUES (%s, %s, 1, 95000)",
+                    (album, track))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (album, artist))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (track, artist))
         seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
                    analysis_version=newest)
-        _pick(cur, track)
     exporter = Ed25519PrivateKey.generate()
     made = share.export_file(conn, tmp_path, kind="analysed",
                              exporter={"pubkey": pub(exporter), "username": "test"}, sign=exporter.sign)

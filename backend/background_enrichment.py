@@ -925,6 +925,9 @@ def _loop() -> None:
                 # Once a day, on a node with a host agent: newer releases
                 from routers import host as host_router
                 host_router.check_if_due()
+                # And on the master: what its support desk no longer keeps
+                from routers import support
+                support.sweep_if_due()
                 batch, backlog = _run_network_steps()
                 # In the quiet hours the heavy halves wait for their end, and
                 # the text half for the wait after the music's: the encoder

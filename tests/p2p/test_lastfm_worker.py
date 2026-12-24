@@ -22,7 +22,7 @@ DAY_MS = 86_400_000
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 
-LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
+LOOKUP = "lookup: { cap: 20_000, min: 60, max: 5_000, waitMs: 10_000 },"
 CACHE_CAP = "const CACHE_CAP_BYTES = 50_000_000;"
 # A lane's bucket holds a day of its pace, ~cap/33: a test of the caps or the
 # shares on a lane of 100 makes its buckets 40 days long, so none binds first.
@@ -526,6 +526,14 @@ def test_the_lanes_add_up_to_the_network_cap():
     assert len(caps) == 5 and sum(caps) == 49_000
 
 
+def test_no_key_may_take_more_of_a_lane_than_the_lane_holds():
+    src = (WORKER / "lastfm.js").read_text()
+    lanes = {name: [int(n.replace("_", "")) for n in numbers] for name, *numbers in re.findall(
+        r"^  (\w+): \{ cap: ([\d_]+), min: ([\d_]+), max: ([\d_]+),", src, re.M)}
+    assert set(lanes) == {"lookup", "scrobble", "connect", "nowplaying"}       # the history's follow its bound
+    assert all(least <= most <= cap for cap, least, most in lanes.values()), lanes
+
+
 def _lanes() -> dict:
     return _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 2, max: 5, waitMs: 10_000 },", **LONG_BUCKETS})
 
@@ -555,12 +563,12 @@ def test_a_lane_at_its_cap_borrows_a_token_a_full_bucket_lends_charged_to_that_l
 def _caps_patches(caps: dict, network: int) -> dict:
     return {
         LOOKUP: f"lookup: {{ cap: {caps['lookup']}, min: 2, max: {caps['lookup']}, waitMs: 10_000 }},",
-        "history: { cap: 5_000, waitMs: 10_000 },": f"history: {{ cap: {caps['history']}, waitMs: 10_000 }},",
-        "scrobble: { cap: 5_500, min: 60, max: 600, waitMs: 20_000 },":
+        "history: { cap: 12_000, waitMs: 10_000 },": f"history: {{ cap: {caps['history']}, waitMs: 10_000 }},",
+        "scrobble: { cap: 13_500, min: 60, max: 600, waitMs: 20_000 },":
             f"scrobble: {{ cap: {caps['scrobble']}, min: 2, max: {caps['scrobble']}, waitMs: 20_000 }},",
-        "connect: { cap: 500, min: 10, max: 20, waitMs: 20_000 },":
+        "connect: { cap: 2_500, min: 10, max: 20, waitMs: 20_000 },":
             f"connect: {{ cap: {caps['connect']}, min: 2, max: {caps['connect']}, waitMs: 20_000 }},",
-        "nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
+        "nowplaying: { cap: 1_000, min: 0, max: 1_000, waitMs: 2_000 },":
             f"nowplaying: {{ cap: {caps['nowplaying']}, min: 2, max: {caps['nowplaying']}, waitMs: 2_000 }},",
         "const NETWORK_CAP = 49_000;": f"const NETWORK_CAP = {network};",
         "const BUCKET_MS = DAY;": "const BUCKET_MS = 10 * DAY;",
@@ -622,8 +630,8 @@ def test_a_key_with_no_count_hears_its_word_again_the_next_day():
     spends: its word holds a day, a refused one's too — even a share of none."""
     other = _run("renews")["otherCached"]
     assert other["spent"] == 0 and _day(other["renews_at"]) == _run("renews")["day0"] + 1
-    r = _patched("zero", {"nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
-                          "nowplaying: { cap: 5_000, min: 0, max: 0, waitMs: 2_000 },"})
+    r = _patched("zero", {"nowplaying: { cap: 1_000, min: 0, max: 1_000, waitMs: 2_000 },":
+                          "nowplaying: { cap: 1_000, min: 0, max: 0, waitMs: 2_000 },"})
     assert r["status"] == 403 and r["body"]["error"] == "share_spent"
     assert (r["body"]["share"]["spent"], r["body"]["share"]["share"]) == (0, 0)
     assert r["body"]["frees_at"] == r["body"]["share"]["renews_at"]
@@ -643,7 +651,7 @@ def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
     the key's share each read by key alone: the lane's level is computed again
     only once a call in it was counted (or time moved it: the test below),
     the window's totals once a day."""
-    r = _patched("reads", {LOOKUP: "lookup: { cap: 33_000, min: 1, max: 1, waitMs: 10_000 },"})
+    r = _patched("reads", {LOOKUP: "lookup: { cap: 20_000, min: 1, max: 1, waitMs: 10_000 },"})
     assert r["called"]["statuses"] == [200] and r["firstHit"]["statuses"] == [200]
     assert r["hits"]["statuses"] == [200] * 5 and r["refused"]["statuses"] == [403] * 5
     level = "SEARCH node_spend USING PRIMARY KEY (lane=?)"          # every key's count in the lane
@@ -753,7 +761,7 @@ def test_a_lanes_bucket_fills_by_the_instant_at_the_pace_its_32_days_allow():
     (test_a_lanes_tokens_are_stored_without_an_instant), and a new instance
     reads it back (test_a_new_instance_keeps_the_refill_the_idle_time_gave)."""
     r = _run("buckets")
-    caps = {"lookup": 33_000, "history": 5_000, "scrobble": 5_500, "connect": 500, "nowplaying": 5_000}
+    caps = {"lookup": 20_000, "history": 12_000, "scrobble": 13_500, "connect": 2_500, "nowplaying": 1_000}
     for lane, cap in caps.items():
         assert cap / 33 - 1e-9 <= r["fresh"][lane] <= cap / 32.5 + 1e-9
     before, after = r["around"]["before"], r["around"]["after"]
@@ -864,6 +872,66 @@ def test_a_new_instance_and_a_key_of_this_week_grant_no_persons_claim():
     assert r["youngStatuses"] == [200] * 3 and r["youngClasses"] == ["background"] * 3
 
 
+# --- The session exchange: a day's bound for each network -------------------
+
+def test_one_network_makes_five_session_exchanges_a_day():
+    """Nine at once from one address, each of a key of its own: five reach
+    Last.fm, whatever Last.fm says of them, and are counted as they are given
+    their turns. The next is told the UTC day's end — with the lane's own
+    tokens gone and other lanes' to lend, and by a desk started again — and
+    asks nothing."""
+    r = _run("networks")
+    assert Counter(r["burst"]) == {200: 5, 429: 4} and r["burstCalls"] == 5
+    assert (r["sixth"]["status"], r["sixth"]["error"], r["sixth"]["why"]) == (429, "busy", "network")
+    assert r["sixth"]["frees_at"] == r["midnight"] and 0 < r["sixth"]["retry_after"] <= 3600
+    assert r["afterRestart"] == [429, None, "network"]
+    assert r["calls"][0] == r["calls"][1]                # what was asked is what is counted
+
+
+def test_a_network_at_its_bound_holds_nobody_else_back():
+    r = _run("networks")
+    assert r["elsewhere"] == [200, True, None] and r["lent"] == [["connect", 1]]
+    assert r["lookup"] == 200
+    assert r["v6"] == [None] * 5 + ["network"] and r["otherV6"] == [200, True, None]
+    assert r["networks"] == [1, 1, 5, 5]
+
+
+def test_the_days_exchanges_are_counted_by_how_they_ended_and_name_no_one():
+    r = _run("networks")
+    assert dict(r["days"]) == {"connected": 7, "denied": 5, "network": 7}
+    assert r["columns"] == [["asks", "day", "n", "network"], ["day", "ended", "n"]]
+
+
+def test_a_new_day_gives_a_network_its_exchanges_again_and_forgets_the_last():
+    r = _run("networks")
+    assert r["nextDay"] == [200, True, None] and r["sameToken"] is False
+    assert r["swept"] == [1, 2]
+
+
+def test_newcomers_connect_as_well_with_a_stranger_at_work_as_without_one():
+    quiet, busy = _run("newcomers"), _run("newcomers", "--stranger")
+    assert quiet["connected"] == busy["connected"] == 10
+    assert busy["asked"] == 600 and busy["calls"] == 15
+    assert busy["days"] == {"connected": 10, "denied": 5, "network": 595}
+
+
+def test_an_exchange_given_back_is_not_its_networks():
+    r = _run("networkGivenBack")
+    assert r["answer"] == [503, "stopped"] and r["calls"] == 0
+    assert r["networks"] == [0] and r["days"] == [["stopped", 1]]
+
+
+def test_an_exchange_lastfm_failed_is_none_of_its_networks_five():
+    """Last.fm down, or its 29: once it is back the network connects. The
+    asks themselves have a bound, so a network that asks on through an outage
+    does not take the lane."""
+    r = _run("networkFailures")
+    assert r["failed"] == [[502, None]] * 5 and r["limited"] == [429, None] and r["after"] == [[0, 6]]
+    assert r["up"] == [200, None] and r["upRow"] == [[1, 7]]
+    assert r["atTheAsks"] == [[1, 10]]
+    assert r["eleventh"] == [429, "network"] and r["eleventhCalls"] == 0
+
+
 # --- Stops: fail closed at 33, 26, 10 or the owner's word; back off at 29 ----
 
 def test_a_rate_limit_backs_the_pace_off_and_the_backoff_outlives_a_restart():
@@ -921,7 +989,42 @@ def test_a_call_on_its_way_when_a_29_came_answers_within_that_backoff():
     assert r["after"] == 200 and r["afterKept"] == []
 
 
-def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_backoff():
+def test_one_ask_lastfm_answers_oddly_is_held_back_alone():
+    """A page that is not the API's: the item is held, for every asker, under
+    a word that ends the node's ask and not its lane; nobody else's ask
+    waits. Odd again, held twice as long; answered well, held no more."""
+    r = _run("oddPage")
+    odd = [200, False, 0]
+    assert r["first"] == odd and r["held"] == odd and r["heldCalls"] == 0
+    assert r["others"] == [[200, True, None], [200, True, None], 200] and r["backoff"] == []
+    assert r["again"] == odd and r["stillHeld"] == odd and r["stillHeldCalls"] == 0
+    assert r["wellAtLast"] == [200, True, None]
+
+
+def test_a_persons_own_ask_lastfm_answers_oddly_waits_and_only_that_one():
+    r = _run("oddPage")
+    assert r["ownExchange"] is None and r["ownStillHeld"] == [429, None, "busy"] and r["ownStillHeldCalls"] == 0
+    assert r["othersGoOn"] == 200
+
+
+def test_a_second_different_ask_answered_oddly_backs_everyone_off():
+    """Two asks in a row that Last.fm answers with no API answer: a block, not
+    what they hold. The whole desk waits, and twice as long while it lasts."""
+    r = _run("oddPage")
+    assert r["one"] == [200, False, 0] and r["two"] == [429, None, "busy"] and 30 <= r["wait"] <= 120
+    assert r["everyone"] == [429, None, "busy"] and r["everyoneCalls"] == 0 and r["kept"] == [30_000]
+    assert r["three"] == [429, None, "busy"] and r["keptThen"] == [60_000]
+    assert r["over"] == [200, True, None] and r["backoffAfter"] == []
+
+
+def test_a_nodes_second_odd_name_does_not_begin_everyones_wait_again():
+    r = _run("oddPage")
+    assert r["twice"] == [[200, False, 0], [429, None, "busy"]]
+    assert r["afterTheWait"] == [200, False, 0] and r["afterTheWaitCalls"] == 0
+    assert r["goesOn"] == [200, True, None] and r["backoffAtLast"] == []
+
+
+def test_a_refusal_after_a_refusal_doubles_the_backoff_and_an_answer_ends_it():
     r = _run("stops")
     # the backoff doubled to 60 s: told the whole minute it ends in, and up
     # to half a minute more
@@ -1055,6 +1158,7 @@ def test_no_user_scoped_answer_is_cached_or_served_to_another_node():
 def test_nothing_a_node_sent_is_kept_anywhere_in_the_workers_store():
     r = _run("privacy")
     assert r["leakedInStore"] == []
+    assert r["connects"] == [[1], [["connected", 1]]]    # the network's row is there, its address is not
     assert r["nodeRow"][0] == ["lane", "n", "pubkey", "started"]
 
 

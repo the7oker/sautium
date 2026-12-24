@@ -262,7 +262,7 @@ const MAIL_VOUCHER_MAX_LIFE_S = 90 * 86400;
 const MAIL_UNVOUCHED_PER_ADDR_DAY = 10;
 const MAIL_UNVOUCHED_PER_DAY = 250;
 // Capability directory (Ф16c): reachable volunteers re-register on their
-// existing periodic cycles; an entry older than the TTL is dead. K keeps
+// existing periodic cycles; an entry older than the TTL is dead, and deleted. K keeps
 // the answer a SAMPLE, not a map of the network.
 const DIRECTORY_TTL_MS = 2 * 3600 * 1000;
 // Volunteers per answer. A client asks once per sync run (cached 10 min on
@@ -921,6 +921,7 @@ export class BirthLedger {
   }
 
   async fetch(request) {
+    this._forget(Date.now());
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/birth") {
       return Response.json(this.recordBirth(await request.json()));
@@ -951,6 +952,13 @@ export class BirthLedger {
       return Response.json(this.stats(Date.now()));
     }
     return new Response("not found", { status: 404 });
+  }
+
+  _forget(now) {
+    // At whatever is asked of the ledger, a read included: a row past its
+    // term goes then, not when the next birth or stamp comes.
+    this.sql.exec("DELETE FROM births WHERE ts < ?", now - LEDGER_RETENTION_MS);
+    this.sql.exec("DELETE FROM stamps WHERE ts < ?", now - LEDGER_RETENTION_MS);
   }
 
   _count(query, ...params) {
@@ -988,7 +996,6 @@ export class BirthLedger {
       pubkey, ts, asn, cc, sub, m_shadow, counts.n_sub24, counts.n_asn1,
       counts.n_asn24, counts.n_glob1, counts.n_glob24, addr, counts.n_addr24,
       Number(fam) === 6 ? 6 : 4);
-    this.sql.exec("DELETE FROM births WHERE ts < ?", ts - LEDGER_RETENTION_MS);
     this._bump("births", ts);
     return { m_shadow, ...counts };
   }
@@ -1054,7 +1061,6 @@ export class BirthLedger {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       pubkey, now, addr, sub, Number(asn) || 0, n_new, n_roots, verdict.m,
       verdict.budget_per_day ?? 0, verdict.allowed ? 1 : 0);
-    this.sql.exec("DELETE FROM stamps WHERE ts < ?", now - LEDGER_RETENTION_MS);
     return verdict;
   }
 
@@ -2020,6 +2026,9 @@ export class NodeDirectory {
   }
 
   async fetch(request) {
+    // An entry past the term holds an address nobody is told any more: it
+    // goes at whatever is asked of the directory next.
+    this.sql.exec("DELETE FROM nodes WHERE ts <= ?", Date.now() - DIRECTORY_TTL_MS);
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/register") {
       const body = await request.json();
@@ -2090,7 +2099,6 @@ export class NodeDirectory {
          net4 = excluded.net4, net6 = excluded.net6`,
       pubkey, host4, host6, port, caps, now,
       host4 ? subnetOf(host4) : null, host6 ? subnetOf(host6) : null);
-    this.sql.exec("DELETE FROM nodes WHERE ts < ?", now - 7 * 24 * 3600 * 1000);
     return { status: 200, body: { registered: true } };
   }
 }
@@ -2132,6 +2140,8 @@ export class MasterMailbox {
   }
 
   async fetch(request) {
+    // At whatever is asked of the mailbox: the master's own drain and wake too
+    this.sql.exec("DELETE FROM mail WHERE expires_at <= ?", Date.now());
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/put") {
       const body = await request.json();
@@ -2178,7 +2188,6 @@ export class MasterMailbox {
       return { status: 503, body: { error: "temporarily unavailable" } };   // an older Worker's call
     }
     now = Number(now) || Date.now();
-    this.sql.exec("DELETE FROM mail WHERE expires_at <= ?", now);
     if (this.sql.exec("SELECT id FROM mail WHERE uuid = ?", uuid).toArray().length) {
       return { status: 200, body: { stored: false, duplicate: true } };
     }
@@ -2417,7 +2426,7 @@ async function handleTimestamp(request, env) {
 // -----------------------------------------------------------------------
 
 // The invite wire: one shape for the Worker and both node runtimes (MIRRORS
-// desktop/p2p/invite_wire.py; the vectors both test suites assert pin the
+// desktop/p2p/chat_wire.py; the vectors both test suites assert pin the
 // two). Codes travel in the short form a client builds (ownInviteName),
 // keys in lower-case hex, `ts` in integer seconds; no field can hold ':'.
 function sendText(ts, inviteCode, to, messageSha256) {
@@ -2532,6 +2541,7 @@ async function handleVerification(request, env) {
   const caller = await inviteCaller(env, invite_code, public_key_hex,
                                     `sendcode:${invite_code}:${to}`, signature);
   if (caller.refusal) return caller.refusal;
+  if (!await takesMail(to)) return json({ error: "invalid email" }, 400);
 
   const refusal = await admit(env, [
     daily("code", "key", caller.pubkey),
@@ -2700,6 +2710,7 @@ async function handleInvite(request, env) {
   if (!verified || verified.pubkey !== caller.pubkey) {
     return json({ error: "a verified email is required to send invites" }, 403);
   }
+  if (!await takesMail(to)) return json({ error: "invalid email" }, 400);
 
   const refusal = await admit(env, [
     daily("invite", "key", caller.pubkey),
@@ -3085,6 +3096,38 @@ async function getVerified(env, inviteCode) {
 // -----------------------------------------------------------------------
 // Email sending
 // -----------------------------------------------------------------------
+
+const DNS_URL = "https://cloudflare-dns.com/dns-query";
+const DNS_WAIT_MS = 2000;
+
+async function takesMail(email) {
+  // False only where the DNS says for certain that no mail reaches the
+  // address's domain: it names no mail server and has no address to try in
+  // its place (RFC 5321 § 5.1; so does a domain that does not exist), or says
+  // it takes none (RFC 7505). No answer, none in time, a server's failure or
+  // a domain that cannot be asked about is a yes: a mail that bounces costs
+  // the provider's patience, a wrong no a person's sign-up. Asked before the
+  // day's counters, so a mistyped address spends none of them; the resolver
+  // hears the domain alone.
+  const records = async (domain, type, number) => {
+    const res = await fetch(`${DNS_URL}?name=${encodeURIComponent(domain)}&type=${type}`, {
+      headers: { "Accept": "application/dns-json" }, signal: AbortSignal.timeout(DNS_WAIT_MS),
+    });
+    const answer = await res.json();
+    if (answer.Status !== 0 && answer.Status !== 3) throw new Error(`status ${answer.Status}`);
+    return (answer.Answer || []).filter((r) => r.type === number).map((r) => String(r.data));
+  };
+  try {
+    const domain = new URL(`http://${email.slice(email.lastIndexOf("@") + 1)}`).hostname;
+    const servers = await records(domain, "MX", 15);
+    if (servers.length) return servers.some((server) => !/^\d+ \.$/.test(server));
+    const hosts = await Promise.all([records(domain, "A", 1), records(domain, "AAAA", 28)]);
+    return hosts.some((found) => found.length > 0);
+  } catch (e) {
+    console.error("mail domain not looked up:", e.message);
+    return true;
+  }
+}
 
 async function sendEmail(env, to, subject, html) {
   // → the provider's Response, or {ok: false} when it could not be reached

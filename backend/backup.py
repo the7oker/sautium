@@ -79,6 +79,7 @@ if __name__ == "__main__":
 
 from config import build_identity, settings  # noqa: E402
 from desktop import node_backup as nb  # noqa: E402
+from desktop.backup_task import left_out_words  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -907,6 +908,7 @@ def _cmd_import(args) -> int:
                        "needs_confirm": plan["needs_confirm"],
                        "phantom_layer_off": plan["phantom_layer_off"],
                        "existing": plan["existing"], "named": plan["named"],
+                       "left_out": plan["left_out"],
                        "existing_only": plan.get("existing_only", False),
                        "imported": plan.get("imported")})
     else:
@@ -917,6 +919,9 @@ def _cmd_import(args) -> int:
               f"tracks, {summ['analysed_tracks']:,} with analysis (carry budget {plan['budget']:,})")
         print(f"already here: {ex_['artists']:,}/{nm['artists']:,} artists, "
               f"{ex_['albums']:,}/{nm['albums']:,} albums, {ex_['tracks']:,}/{nm['tracks']:,} tracks")
+        if plan["left_out"]:
+            words = left_out_words(plan["left_out"])
+            print(words[0].lower() + words[1:])
         if args.dry_run:
             print("needs confirmation" if plan["needs_confirm"] else "ready to import")
         else:

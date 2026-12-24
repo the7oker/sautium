@@ -254,8 +254,9 @@ line below says. What leaves, and where:
   And every request to Last.fm: your node's address and key, the artist or tag asked, and, once you
   connect Last.fm, your account's session key, each play you scrobble, the now-playing if you turn it on, and
   your newest listens as your node imports them. It keeps no record of which node asked for what — only counts
-  per key over 32 days, the network's per lane and day, and per address over seconds, for each node's share and
-  its limits — and Last.fm's answers for up to 30 days, tied to no node, with the day each was last asked;
+  per key over 32 days, the network's per lane and day, per address over seconds and, for a day, how many nodes
+  connected Last.fm from one address (under a keyed hash, not the address itself), for each node's share and its
+  limits — and Last.fm's answers for up to 30 days, tied to no node, with the day each was last asked;
   session keys, plays and listens pass through and are never kept or logged. What it tells a node of the others
   is in that node's share — the level their counts leave it and, once the node has spent its share, the first
   day one of their 32 days ends that would give it more — and in an answer it kept: that the artist or tag was

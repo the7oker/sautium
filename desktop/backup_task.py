@@ -60,6 +60,13 @@ def fmt_bytes(n: int) -> str:
     return f"{n / 1024 ** 2:.0f} MB"
 
 
+def left_out_words(counts: dict) -> str:
+    """What an import takes nothing of, by kind (its plan's `left_out`), as
+    the launcher says it and the command line."""
+    return ("Not imported, as their ids do not match their names: "
+            + ", ".join(f"{n:,} {kind if n != 1 else kind[:-1]}" for kind, n in counts.items()) + ".")
+
+
 def describe_event(ev: dict, job: str = "Backup") -> str:
     """One line of launcher UI per CLI event; `job` names the task."""
     phase = ev.get("phase")
