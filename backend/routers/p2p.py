@@ -179,14 +179,13 @@ def _said(answer: Any, field: str) -> Optional[str]:
 
 
 # Why the Worker holds this node's mail back for a while (`why` of its 429,
-# worker/verify.js admitLetter): letters that came back. Drafts for the
-# owner's words review.
+# worker/verify.js admitLetter): letters that came back.
 _CAME_BACK = {
     "key": "Mail to more than one address you gave came back. Check the address and try again {when}.",
     "network": "Mail to more than one address given from your network came back. Try again {when}, "
                "or now from another connection.",
-    "guard": "Too much of Sautium's mail came back lately, so new addresses get theirs slowly. "
-             "Try again {when}. Everything else works without it.",
+    "guard": "Too many of Sautium's emails came back lately, so new addresses have to wait. "
+             "Try again {when}. Everything else works without a verified email.",
 }
 
 

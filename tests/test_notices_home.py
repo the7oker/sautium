@@ -216,8 +216,8 @@ def test_the_mail_guards_words_give_its_figures_and_its_end():
         capture_output=True, text=True, check=True).stdout)
     assert out[0] == {"title": "Newcomers verify their email slowly now", "text": (
         '<span class="num">4</span> of the last <span class="num">7</span> days\' <span class="num">96</span> letters '
-        "came back, and Resend pauses an account at 4 %. New addresses get a code one an hour at most until this "
-        "ends by itself: on [2027-01-02T10:00:00.000Z], if no more come back.")}
+        "came back, and Resend pauses an account at 4 %. Only one new address an hour gets a code until this "
+        "ends by itself, on [2027-01-02T10:00:00.000Z] if no more come back.")}
     assert "<b>" not in out[1]
 
 
