@@ -812,22 +812,24 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     (e.g. an MB-canonical "Björk" / "Jean‐Michel Jarre"). Target row absent
     → rename via CASCADE; present → merge into it (track/album UUIDs are
     recomputed and merged, preserving listening_history + play stats via
-    _update_track_uuid). Stamps last_mb_sync. Returns the canonical artist id.
-    The MB merge primitive (reused by merge-on-MBID-collision).
+    _update_track_uuid). Returns the canonical artist id. The MB merge
+    primitive (reused by merge-on-MBID-collision). Stamps last_mb_sync where
+    neither row names a file: of one that does it says what its own canon pass
+    decided, which a merge must not (L2 — it marked done an artist no pass had
+    taken, and nothing asked his new album again).
 
     Similar/bio/tag rows pointing at the deleted source fall away by
     CASCADE — same as the existing clean-pass merge; they re-derive on
     enrichment of the canonical artist.
 
     An artist a file's identity names (names_a_file) is never moved: it is
-    stamped and returned as it is, the caller's facts (its MBID) written
+    returned as it is, the caller's facts (its MBID) written
     onto it — except by `rekey`, the identity rule's own merge of rows one
     name folds to under the new rule (canon.migrations), which the reading
     would reach the same way.
     """
     source_str = str(source_id)
     if not rekey and source_str != str(artist_uuid(canonical_name)) and names_a_file(db, source_str):
-        db.execute(text("UPDATE artists SET last_mb_sync = now() WHERE id = :id"), {"id": source_str})
         return source_str
     # The derives' lock first, before any row the merge writes: a derive that
     # names the source row commits before the re-point reads, or comes after
@@ -836,10 +838,20 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     lock_credits(db)
     canonical_id = str(_ensure_artist(db, canonical_name))
 
+    # The watermark of a row that names a file is its own canon pass's word (L2):
+    # the merged row keeps the older of the two, due where either was
+    files, due, mark = db.execute(text("""
+        SELECT count(*), bool_or(a.last_mb_sync IS NULL), min(a.last_mb_sync) FROM artists a
+         WHERE a.id IN (CAST(:s AS uuid), CAST(:t AS uuid)) AND EXISTS (
+               SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                WHERE ta.artist_id = a.id AND ta.role = 'primary')"""),
+        {"s": source_str, "t": canonical_id}).fetchone()
+
     def _stamp():
         # MBID lives in artist_mbids now — name-normalization no longer assigns it.
-        db.execute(text("UPDATE artists SET last_mb_sync = now() WHERE id = :id"),
-                   {"id": canonical_id})
+        db.execute(text("UPDATE artists SET last_mb_sync = CASE WHEN :files THEN CAST(:mark AS timestamptz) "
+                        "ELSE now() END WHERE id = :id"),
+                   {"id": canonical_id, "files": files > 0, "mark": None if due else mark})
 
     if source_str == canonical_id:
         _stamp()

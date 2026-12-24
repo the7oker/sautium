@@ -206,6 +206,12 @@ def _group_name(comp: List[dict]) -> str:
     return split_edition(primary["title"])[0] or primary["title"]
 
 
+def edition_clusters(rows: List[dict]) -> List[List[dict]]:
+    """The rows (id, title, mbid, arts, loose) of one artist's albums, each
+    release group's editions together."""
+    return _components([_mk(r) for r in rows])
+
+
 def release_group_cluster(album_id) -> List[str]:
     """Edition album ids of the release group `album_id` belongs to, primary
     first. ``[album_id]`` for a standalone album; ``[]`` if it doesn't exist.
