@@ -1748,7 +1748,8 @@ LASTFM-WORKER-1's shipped in `backend/app_keys.py` stay valid until the
 owner deletes them, once the Worker is live and its release out: a node
 that never updated loses Last.fm then (LASTFM-WORKER-1's record).
 Last.fm's album images are asked no more: its terms forbid storing them
-(4.1, 5.1.8), and an album's outside cover is the Cover Art Archive's front
+(4.1, 5.1.8), those kept until 2026-12-09 go with the update to 0.3.20
+(delta 139, the owner's yes of 2026-12-24), and an album's outside cover is the Cover Art Archive's front
 of its release group, where its disk has none ("An album's cover", below),
 fetched through the phantom covers' own
 cache and breaker (`routers/covers._art_lookup`). A share spent is said once

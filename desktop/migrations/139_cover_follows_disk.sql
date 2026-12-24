@@ -16,6 +16,10 @@
 -- cover_processed_at says nothing of it: no look ever filled it in. A sleeve
 -- that changed in its folder is seen by the first scan to hand the sleeves in
 -- (folder_pictures.SEEN_REV).
+--
+-- And the album images Last.fm gave until 2026-12-09 go, their files to look
+-- for as well (ON DELETE SET NULL): its terms exclude images (4.1, 5.1.8), and
+-- nothing asks it for one since. The owner's yes to this step: 2026-12-24.
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'media_files'
@@ -36,3 +40,5 @@ END $$;
 
 DROP INDEX IF EXISTS idx_media_files_cover_pending;
 ALTER TABLE media_files DROP COLUMN IF EXISTS cover_processed_at;
+
+DELETE FROM covers WHERE starts_with(source_path, 'lastfm:');

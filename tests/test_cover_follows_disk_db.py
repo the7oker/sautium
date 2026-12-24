@@ -415,7 +415,7 @@ def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
     """On the node as the older code left it: cover_processed_at was filled in
     by nothing, so it is empty beside the good covers too."""
     delta = (Path(covers.__file__).parents[1] / "desktop/migrations/139_cover_follows_disk.sql").read_text()
-    names = ("none", "front", "written", "replaced", "kept", "sleeve")
+    names = ("none", "front", "lastfm", "written", "replaced", "kept", "sleeve")
     for name in names[:-1]:
         node.album(name, picture(name))
     (node.album("sleeve") / "cover.jpg").write_bytes(picture("sleeve"))
@@ -424,6 +424,7 @@ def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
         show(files(node, name)[0])
     with get_db_context() as db:
         front = covers.ingest_cover(db, picture("front of the archive"), "external", f"caa:{uuid.uuid4()}")
+        image = covers.ingest_cover(db, picture("an image of Last.fm's"), "external", "lastfm:Artist/Album")
     before = {name: worn(node, name) for name in names}
     # a tag editor wrote one file; the album was replaced by files of older days
     embed(node.root / "written" / "02.flac", picture("another"))
@@ -439,14 +440,18 @@ def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
     node.cur.execute("CREATE INDEX idx_media_files_cover_pending ON media_files(id) WHERE cover_processed_at IS NULL")
     node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/none/%%'", (NONE,))
     node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/front/%%'", (str(front),))
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/lastfm/%%'", (str(image),))
     for _ in range(2):                      # a node that ran it runs it again
         node.cur.execute(delta)
         assert {name: worn(node, name) for name in names} == {
-            "none": [None] * 2, "front": [None] * 2, "written": [before["written"][0], None],
+            "none": [None] * 2, "front": [None] * 2, "lastfm": [None] * 2, "written": [before["written"][0], None],
             "replaced": [None] * 2, "kept": before["kept"], "sleeve": before["sleeve"]}
     node.cur.execute("SELECT count(*) FROM information_schema.columns "
                      "WHERE table_name = 'media_files' AND column_name = 'cover_processed_at'")
     assert node.cur.fetchone()[0] == 0
+    node.cur.execute("SELECT count(*) FILTER (WHERE id = %s), count(*) FILTER (WHERE id = %s) FROM covers",
+                     (str(front), str(image)))
+    assert node.cur.fetchone() == (1, 0)                # the archive's stays, Last.fm's is gone
     show(files(node, "front")[0])
     assert worn(node, "front") == [cover_of(picture("front"))] * 2      # the file's own, never looked at before
 
