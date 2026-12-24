@@ -1038,6 +1038,14 @@ not tested on a Mac. A path that is no Unicode is
 kept with each such byte as `//xE9`. The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
+A tag is read by its container's names, from one table (`scanner.TAG_NAMES`,
+since 2026-12-24, SCAN-MORE-1): until then an APEv2 was asked for the Vorbis
+names, and no APE or WavPack file had a track, a disc or a date, which the
+format calls Track, Disc and Year (B-587). An MP3 or a TTA may hold an APEv2
+beside its ID3: the ID3's word stands, and the APEv2 is opened only where the
+ID3 lacks a title, an artist, an album or a track number, and then fills
+whatever the ID3 leaves out.
+
 A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
 2026-12-23): a value its column does not hold is left out whole, as if the
 file did not have it, and since 2026-12-24 (CANON-MEND-2) a track, a disc or a

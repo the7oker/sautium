@@ -19,11 +19,14 @@ from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Callable, Collection, Dict, Any, Iterable, Iterator, List, Sequence, Set, Tuple
+from typing import (Any, Callable, Collection, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence,
+                    Set, Tuple)
 
 import mutagen
-from mutagen.apev2 import APEBinaryValue, APETextValue
+from mutagen.apev2 import APEBinaryValue, APETextValue, APEv2, error as APETagError
 from mutagen.flac import FLAC
+from mutagen.id3 import ID3
+from mutagen.mp4 import MP4Tags
 from mutagen import MutagenError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -1794,52 +1797,116 @@ def fit_tags(md: Dict[str, Any]) -> Dict[str, Any]:
     return fitting
 
 
-def tag_values(audio, vorbis_key: str, id3_key: str = None, mp4_key: str = None) -> List[str]:
-    """A tag's values as the container keeps them, in its order, empty ones
-    dropped: a Vorbis field list, an ID3 frame's text list (a v2.4
-    multi-value frame — its `str()` joins with NUL, which PostgreSQL
-    refuses; v2.3's `/` is never split), an MP4 atom list (a trkn/disk pair
-    keeps its first number), an APE item's NUL-separated values (a binary
-    item is no text)."""
-    for key, of_tags in ((vorbis_key, False), (id3_key, True), (mp4_key, True)):
-        if not key or (of_tags and audio.tags is None):
-            continue
+class TagNames(NamedTuple):
+    """What a tag is called in each kind of container."""
+    vorbis: Tuple[str, ...]             # FLAC, Ogg
+    id3: Tuple[str, ...]                # MP3, WAV, AIFF, DSF, DFF, TTA
+    mp4: Tuple[str, ...]                # M4A
+    ape: Tuple[str, ...]                # APE, WavPack; beside ID3's in an MP3, a TTA
+
+
+# Every tag the scan reads, by its names, the first that says something taken.
+# APEv2's own are the format's list (Track, Year, Catalog, EAN/UPC) and its
+# taggers' (Disc, Album Artist, Label), upper and lower case alike; until
+# 2026-12-24 it was asked for the Vorbis names alone, and no APE or WavPack
+# file had a number, a disc or a date (B-587).
+TAG_NAMES = {
+    "title": TagNames(("title",), ("TIT2",), ("\xa9nam",), ("title",)),
+    "artist": TagNames(("artist",), ("TPE1",), ("\xa9ART",), ("artist",)),
+    "album": TagNames(("album",), ("TALB",), ("\xa9alb",), ("album",)),
+    "album_artist": TagNames(("albumartist", "album artist"), ("TPE2",), ("aART",),
+                             ("albumartist", "album artist")),
+    "genre": TagNames(("genre",), ("TCON",), ("\xa9gen",), ("genre",)),
+    "date": TagNames(("date",), ("TDRC",), ("\xa9day",), ("date", "year")),
+    "track_number": TagNames(("tracknumber",), ("TRCK",), ("trkn",), ("tracknumber", "track")),
+    "track_total": TagNames(("tracktotal", "totaltracks"), (), (), ("tracktotal", "totaltracks")),
+    "disc_number": TagNames(("discnumber",), ("TPOS",), ("disk",), ("discnumber", "disc")),
+    "disc_total": TagNames(("disctotal", "totaldiscs"), (), (), ("disctotal", "totaldiscs")),
+    "label": TagNames(("label", "publisher"), ("TPUB",), (), ("label", "publisher")),
+    "catalog_number": TagNames(("catalognumber",), (), (), ("catalognumber", "catalog")),
+    "isrc": TagNames(("isrc",), ("TSRC",), (), ("isrc",)),
+    "barcode": TagNames(("barcode", "upc", "ean"), (), (), ("barcode", "upc", "ean", "ean/upc")),
+    "composers": TagNames(("composer",), ("TCOM",), ("\xa9wrt",), ("composer",)),
+}
+
+# The formats mutagen reads the ID3 of alone, and taggers write an APEv2 to too.
+_APE_BESIDE_ID3 = {".mp3", ".tta"}
+_ID3_OUGHT_TO_NAME = ("title", "artist", "album", "track_number")
+
+
+def _names_in(tags, field: str) -> Tuple[str, ...]:
+    names = TAG_NAMES[field]
+    if isinstance(tags, APEv2):
+        return names.ape
+    if isinstance(tags, ID3):
+        return names.id3
+    if isinstance(tags, MP4Tags):
+        return names.mp4
+    return names.vorbis
+
+
+def file_tags(path: Path, audio) -> list:
+    """A file's tags, in the order they are asked: its container's own, then
+    the APEv2 an MP3 or a TTA carries beside its ID3 — read (one more look at
+    the file's end) only where the ID3 leaves out what the file is known by.
+    A damaged one says nothing, and the file keeps its ID3."""
+    tags = [audio.tags] if audio.tags is not None else []
+    if path.suffix.lower() in _APE_BESIDE_ID3 and not all(tag_values(tags, f) for f in _ID3_OUGHT_TO_NAME):
         try:
-            val = audio.tags.get(key) if of_tags else audio.get(key)
-        except (ValueError, KeyError):
-            # VorbisComment refuses a non-ASCII key such as ©nam
-            continue
-        if not val or isinstance(val, APEBinaryValue):
-            continue
-        if hasattr(val, "text"):
-            items = val.text
-        elif isinstance(val, str) or not isinstance(val, Sequence):
-            items = [val]
-        else:
-            items = val
-        out = []
-        for item in items:
-            if isinstance(item, tuple):
-                item = item[0]
-            out += [v for v in str(item).split("\x00") if v.strip()]
-        if out:
-            return out
-    return []
+            tags.append(APEv2(path))
+        except APETagError:
+            pass
+    return tags
 
 
-def composer_names(audio) -> List[str]:
+def _values_by_name(tags: list, field: str) -> Iterator[List[str]]:
+    """A tag's values under each of its names that has any, in the names'
+    order, as the container keeps them, empty ones dropped: a Vorbis field
+    list, an ID3 frame's text list (a v2.4 multi-value frame — its `str()`
+    joins with NUL, which PostgreSQL refuses; v2.3's `/` is never split), an
+    MP4 atom list (a trkn/disk pair keeps its first number), an APE item's
+    NUL-separated values (a binary item is no text)."""
+    for container in tags:
+        for name in _names_in(container, field):
+            val = container.get(name)
+            if not val or isinstance(val, APEBinaryValue):
+                continue
+            if hasattr(val, "text"):
+                items = val.text
+            elif isinstance(val, str) or not isinstance(val, Sequence):
+                items = [val]
+            else:
+                items = val
+            out = []
+            for item in items:
+                if isinstance(item, tuple):
+                    item = item[0]
+                out += [v for v in str(item).split("\x00") if v.strip()]
+            if out:
+                yield out
+
+
+def tag_values(tags: list, field: str) -> List[str]:
+    """A tag's values: the first of file_tags' list that has the tag, by the
+    first of its names there, gives all of them."""
+    return next(_values_by_name(tags, field), [])
+
+
+def composer_names(tags: list) -> List[str]:
     """The composers a file's tags name (CREDITS-1-DESIGN §2.1–§2.3): every
     COMPOSER field (Vorbis, APE), every TCOM value (ID3v2.4's list — v2.3
     has none, and its spec separates the composers of one string with `/`),
     every ©wrt; a publishing credit read away as from an artist
     (without_rights_societies); split on `;` and a spaced ` / `, no
     placeholder among them (credits.split_names)."""
-    values = [v for v in map(without_rights_societies,
-                             tag_values(audio, "composer", "TCOM", "\xa9wrt")) if v]
-    version = getattr(audio.tags, "version", None)
-    if isinstance(version, tuple) and version[:2] < (2, 4):
-        values = [part for v in values for part in v.split("/")]
-    return split_names(values)
+    for container in tags:
+        values = [v for v in map(without_rights_societies, tag_values([container], "composers")) if v]
+        if values:
+            version = getattr(container, "version", None)
+            if isinstance(version, tuple) and version[:2] < (2, 4):
+                values = [part for v in values for part in v.split("/")]
+            return split_names(values)
+    return []
 
 
 def joined_title(values: List[str]) -> Optional[str]:
@@ -1897,30 +1964,26 @@ def _barcode(value: Optional[str]) -> Optional[str]:
     return digits or None
 
 
-def _declared_totals(audio, get_tag) -> Tuple[Optional[int], Optional[int]]:
+def _declared_totals(tags: list) -> Tuple[Optional[int], Optional[int]]:
     """The track and disc totals the file's own tags declare — "n/N" in the
-    number tags (Vorbis, ID3 TRCK/TPOS, MP4 trkn/disk), or TRACKTOTAL /
+    number tags (Vorbis, ID3 TRCK/TPOS, MP4 trkn/disk, APE), or TRACKTOTAL /
     TOTALTRACKS and DISCTOTAL / TOTALDISCS. None where nothing declares one:
     an album whose files declare nothing is complete as soon as it is read
     (few tracks is no incomplete album)."""
-    def total_of(vorbis_key, id3_key, mp4_key, *total_keys):
-        for key in total_keys:
-            n = _int_or_none(get_tag(key))
-            if n:
+    def total_of(number_field, total_field):
+        for values in _values_by_name(tags, total_field):
+            if n := _int_or_none(values[0]):
                 return n
-        number = get_tag(vorbis_key, id3_key)
-        if number and "/" in str(number):
-            return _int_or_none(str(number).split("/", 1)[1])
-        if audio.tags is not None:
-            try:
-                pair = audio.tags.get(mp4_key)
-            except (ValueError, KeyError):
-                pair = None
-            if pair and isinstance(pair[0], tuple) and len(pair[0]) > 1:
-                return _int_or_none(pair[0][1])
+        for container in tags:
+            if isinstance(container, MP4Tags):
+                pair = container.get(TAG_NAMES[number_field].mp4[0])
+                if pair and isinstance(pair[0], tuple) and len(pair[0]) > 1:
+                    return _int_or_none(pair[0][1])
+            for number in tag_values([container], number_field)[:1]:
+                if "/" in number:
+                    return _int_or_none(number.split("/", 1)[1])
         return None
-    return (total_of("tracknumber", "TRCK", "trkn", "tracktotal", "totaltracks"),
-            total_of("discnumber", "TPOS", "disk", "disctotal", "totaldiscs"))
+    return total_of("track_number", "track_total"), total_of("disc_number", "disc_total")
 
 
 class LibraryScanner:
@@ -1985,10 +2048,10 @@ class LibraryScanner:
             if info and hasattr(info, 'bits_per_sample'):
                 bit_depth = info.bits_per_sample
 
-            def get_tag(vorbis_key: str, id3_key: str = None,
-                        mp4_key: str = None, default=None):
-                values = tag_values(audio, vorbis_key, id3_key, mp4_key)
-                return values[0] if values else default
+            tags = file_tags(file_path, audio)
+
+            def get_tag(field: str) -> Optional[str]:
+                return next(iter(tag_values(tags, field)), None)
 
             metadata = {
                 # File information — translate to native OS path for DB storage
@@ -2011,24 +2074,22 @@ class LibraryScanner:
                 "bitrate": int(info.bitrate / 1000) if info and hasattr(info, 'bitrate') and info.bitrate else None,
 
                 # Metadata tags — universal across formats
-                "title": joined_title(tag_values(audio, "title", "TIT2", "\xa9nam")),
-                "artist": without_rights_societies(get_tag("artist", "TPE1", "\xa9ART")),
-                "album": get_tag("album", "TALB", "\xa9alb"),
-                "album_artist": without_rights_societies(get_tag("albumartist", "TPE2", "aART")
-                                                         or get_tag("album artist")),
-                "genre": get_tag("genre", "TCON", "\xa9gen"),
-                "date": get_tag("date", "TDRC", "\xa9day"),
-                "track_number": get_tag("tracknumber", "TRCK", "trkn"),
-                "disc_number": get_tag("discnumber", "TPOS", "disk") or "1",
-                "label": (get_tag("label", "TPUB")
-                          or get_tag("publisher", "TPUB")),
-                "catalog_number": get_tag("catalognumber"),
-                "isrc": get_tag("isrc", "TSRC"),
-                "barcode": _barcode(get_tag("barcode") or get_tag("upc") or get_tag("ean")),
-                "composers": composer_names(audio),
+                "title": joined_title(tag_values(tags, "title")),
+                "artist": without_rights_societies(get_tag("artist")),
+                "album": get_tag("album"),
+                "album_artist": without_rights_societies(get_tag("album_artist")),
+                "genre": get_tag("genre"),
+                "date": get_tag("date"),
+                "track_number": get_tag("track_number"),
+                "disc_number": get_tag("disc_number") or "1",
+                "label": get_tag("label"),
+                "catalog_number": get_tag("catalog_number"),
+                "isrc": get_tag("isrc"),
+                "barcode": _barcode(get_tag("barcode")),
+                "composers": composer_names(tags),
             }
 
-            metadata["track_total"], metadata["disc_total"] = _declared_totals(audio, get_tag)
+            metadata["track_total"], metadata["disc_total"] = _declared_totals(tags)
 
             # Parse track number (handle "1/12" format and vinyl "A1"/"B02")
             if metadata["track_number"]:
