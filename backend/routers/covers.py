@@ -4,18 +4,22 @@ Routes:
 
   GET /api/covers/{cover_id}             — direct UUID lookup, instant.
   GET /api/covers/by-media/{media_file_id}
-                                          — lazy resolution: extract from
-                                            disk, fall back to the Cover
-                                            Art Archive, cache result, mark
-                                            sentinel on permanent failure.
+                                          — what the file wears now: the
+                                            cover it is known by, else one
+                                            looked for on its disk
+                                            (covers.look_on_disk), else the
+                                            Cover Art Archive's front of its
+                                            album.
   GET /api/covers/photo/{artist_id}      — the photo an artist wears
                                             (artist_photo). One this node has
                                             still to read from the owner's
-                                            folders or to fetch from Wikimedia
-                                            Commons is answered at once ("not
+                                            folders is answered at once ("not
                                             yet") and brought by the one
                                             worker (_fill_photos), whose word
-                                            has the page ask again.
+                                            has the page ask again. One to
+                                            fetch from Wikimedia Commons is
+                                            asked for by a signed request
+                                            (want_photos) alone.
   GET /api/covers/own-album/{artist_id}  — the sleeve that stands in the
                                             place of a photo he has not: his
                                             best-known own album's.
@@ -28,12 +32,18 @@ Routes:
                                             track's provider art), fetched
                                             only from covers.ART_SOURCES.
 
-Resolved album covers carry an `immutable` Cache-Control (an artist's
-photo does not: the owner may change it; it is asked again each time, and
-answered 304 where it is the same). The sentinel
-404 is served with a short max-age so a manual rescan / new disk file can
-unblock the next request. Every route here is whitelisted from the request
-signature (auth_hmac.WHITELIST_PREFIX "/api/covers/"): an <img> cannot sign.
+A cover by its own id carries an `immutable` Cache-Control. What a file or an
+artist wears does not: another may come, so it is asked again each time and
+answered 304 where it is the same. "None" is a 404 with a short max-age, so a
+rescan / new disk file can unblock the next request. Every route here is
+whitelisted from the request signature (auth_hmac.WHITELIST_PREFIX
+"/api/covers/"): an <img> cannot sign.
+
+So none of them reads the database or a disk but on the cover lanes (db_pool,
+since 2026-12-23, DOORS-1): as many as ask, no more run at once than the lanes
+have threads, and the player and the tracker have the rest. Nothing here runs
+on the loop but the wait, no thread waits for the loop, and no connection is
+held while a disk or the archive is asked.
 """
 
 import asyncio
@@ -43,11 +53,9 @@ import time
 import uuid
 from collections import OrderedDict
 from itertools import count
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
-import anyio
 from fastapi import APIRouter, HTTPException, Path as FPath, Query, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy import text
 
@@ -60,21 +68,17 @@ from covers import (
     art_source,
     fetch_art,
     ingest_cover,
-    resolve_cover_for_folder,
-    _split_folder,
+    keep_front,
+    look_on_disk,
+    standing,
 )
 from database import get_db_context
+from db_pool import db_query_one, in_covers_lane, in_looks_lane
+from scanner import gone_prefixes
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/covers", tags=["covers"])
-
-# Single-flight: while one request is resolving covers for a folder, any
-# concurrent /api/covers/by-media/<id> for siblings of the same folder
-# waits on the same lock. After the leader finishes, the followers
-# re-check the DB (cover_id is now populated) and serve directly.
-_folder_locks: Dict[str, asyncio.Lock] = {}
-_folder_locks_master = asyncio.Lock()
 
 # The pace of the pictures asked of Wikimedia: one at a time, this long after
 # the last one's end — a page of 30 artists asked at once would open them all.
@@ -255,139 +259,152 @@ def _defer_cover() -> Response:
     )
 
 
-async def _get_folder_lock(folder_key: str) -> asyncio.Lock:
-    async with _folder_locks_master:
-        lock = _folder_locks.get(folder_key)
-        if lock is None:
-            lock = asyncio.Lock()
-            _folder_locks[folder_key] = lock
-        return lock
-
-
 def _serve_cover_bytes(cover_id: str) -> Response:
-    """Look up cover bytes by UUID; raise 404 with short cache on sentinel /
-    missing, return Response with immutable cache on success."""
-    with get_db_context() as db:
-        row = db.execute(
-            text("SELECT data, content_hash FROM covers WHERE id = :id"),
-            {"id": cover_id},
-        ).first()
-
+    """The cover of this id; a 404 with a short cache for the sentinel."""
+    row = db_query_one("SELECT data, content_hash FROM covers WHERE id = %(id)s::uuid", {"id": cover_id})
     if not row:
         raise HTTPException(status_code=404, detail="cover not found")
-
-    data, content_hash = row
-
-    # Sentinel row carries empty bytes — serve as 404 with short cache.
-    if cover_id == str(SENTINEL_COVER_ID) or not data:
-        # Headers on HTTPException don't propagate easily; raise with a
-        # custom Response instead.
-        return Response(
-            status_code=404,
-            content=b"",
-            headers={"Cache-Control": "public, max-age=300"},
-        )
-
-    etag = f'"{content_hash.hex()[:16]}"'
+    if cover_id == str(SENTINEL_COVER_ID) or not row["data"]:
+        return _no_cover()
     return Response(
-        content=bytes(data),
+        content=bytes(row["data"]),
         media_type="image/webp",
         headers={
             "Cache-Control": "public, max-age=31536000, immutable",
-            "ETag": etag,
+            "ETag": f'"{bytes(row["content_hash"]).hex()[:16]}"',
         },
     )
 
 
-def _ask_art_from_worker(source: str, url: str) -> tuple[int, str, bytes]:
-    """Outside art for a folder resolving in a worker thread, through the
-    one policy the phantom covers take (_art_lookup: cache, single flight,
-    per-source cap and breaker) on the event loop: an archive.org outage
-    defers a folder at once instead of holding a worker for a timeout."""
-    return anyio.from_thread.run(_art_lookup, source, url)
+def _no_cover() -> Response:
+    return Response(status_code=404, content=b"", headers={"Cache-Control": "public, max-age=300"})
 
 
-def _resolve_sync(media_file_id: int):
-    """Folder-level resolution under one DB transaction. Runs in a worker
-    thread so the FastAPI event loop is not blocked on I/O."""
-    with get_db_context() as db:
-        cover_id = resolve_cover_for_folder(db, media_file_id, _ask_art_from_worker)
-        # get_db_context auto-commits on clean exit.
-    return cover_id
+# What a browser keeps of a cover or a photo asked for by who wears it: the
+# picture, but it asks each time whether it is still the one (the ETag is the
+# picture's: 304, no bytes). So a cover that follows its file, "Not this
+# photo" and a photo the owner set hold at the next page on every device.
+_WORN_CACHE = "private, no-cache"
+
+
+def _worn(cover_id: str, seen: Optional[str] = None, etag: Optional[str] = None) -> Response:
+    """The cover of this id as what somebody wears now. `seen`: the browser's
+    If-None-Match, against the picture's `etag`."""
+    if etag is not None and seen == f'"{etag}"':
+        return Response(status_code=304, headers={"Cache-Control": _WORN_CACHE, "ETag": f'"{etag}"'})
+    answer = _serve_cover_bytes(cover_id)
+    if answer.status_code == 200:
+        answer.headers["Cache-Control"] = _WORN_CACHE
+    return answer
+
+
+def _standing_sync(media_file_id: int, seen: Optional[str]):
+    """(what the file wears, the answer where that is a picture that is here)."""
+    now = standing(media_file_id, gone_prefixes())
+    if now is None or now.cover_id in (None, str(SENTINEL_COVER_ID)):
+        return now, None
+    return now, _worn(now.cover_id, seen, now.etag)
+
+
+# The looks for covers under way, each asked once however many wait for it:
+# one of a copy of an album on its disk, one for a release group's front. A
+# look is a task of its own, so a browser that goes away strands nobody. Past
+# the bound a cover is deferred like upstream trouble: the route takes no
+# signature, and what it may leave waiting in the lane is not the asker's to
+# say.
+_LOOKS_MAX = 200
+_looks: Dict[Tuple[str, object], asyncio.Task] = {}
+
+
+async def _once(key, look):
+    """What `look()` — a coroutine function — comes to, shared by everybody
+    who asks for `key` meanwhile; None where too many are under way. One that
+    ended is under way no more: it takes itself off as it ends."""
+    async def looked():
+        try:
+            return await look()
+        except Exception as e:
+            logger.error("a look for a cover failed (%s %s): %s", *key, e, exc_info=True)
+            raise
+        finally:
+            del _looks[key]
+    task = _looks.get(key)
+    if task is None:
+        if len(_looks) >= _LOOKS_MAX:
+            return None
+        task = _looks[key] = asyncio.create_task(looked())
+    return await asyncio.shield(task)
+
+
+async def _looked_for(media_file_id: int, copy: int) -> Optional[str]:
+    """The file's cover as its disk has it, the sentinel for none, by the one
+    look of its copy; None where nobody can say now."""
+    while True:
+        found = await _once(("copy", copy), lambda: in_looks_lane(look_on_disk, get_db_context, media_file_id))
+        if found is None:
+            return None
+        if media_file_id in found:
+            cover_id = found[media_file_id]
+            return str(cover_id) if cover_id else None
+        # Another tile's look, of a part of a long copy this file is not in
+
+
+async def _front(group: str) -> Tuple[int, Optional[str]]:
+    """(status, cover) of the Cover Art Archive's front of a release group,
+    kept for every file of its albums whose disk has none."""
+    def kept(*image):
+        with get_db_context() as db:
+            return keep_front(db, group, *image)
+    cover_id = await in_looks_lane(kept)
+    if cover_id is None:
+        status, _mime, image = await _art_lookup("caa", CAA_FRONT_URL.format(rg=group))
+        if status != 200:
+            return status, None
+        cover_id = await in_looks_lane(kept, image)
+    return (200, str(cover_id)) if cover_id else (404, None)
 
 
 @router.get("/by-media/{media_file_id}")
-async def get_cover_by_media(media_file_id: int):
-    """Lazy cover resolution for a media_file.
-
-    Fast path: media_files.cover_id is already set → serve bytes.
-    Slow path: cover_id is NULL → enter folder-wide resolution under a
-    per-folder lock; first caller does the work, siblings benefit from
-    the populated cover_id and serve fast on retry.
-    """
-    # Fast path — single round-trip if cover already resolved.
-    with get_db_context() as db:
-        row = db.execute(
-            text("SELECT cover_id, file_path FROM media_files WHERE id = :id"),
-            {"id": media_file_id},
-        ).first()
-
-    if not row:
+async def get_cover_by_media(media_file_id: int, request: Request = None):
+    """What the file wears. A cover known answers in one read. Else its disk
+    is looked at — for the whole copy of its album, once however many tiles
+    ask — and where the disk has none, the archive's front of the album is
+    asked for. Nothing known now (the disk is away, the archive does not
+    answer) is a deferred 404, and nothing is kept."""
+    seen = request.headers.get("if-none-match") if request is not None else None
+    now, answer = await in_covers_lane(_standing_sync, media_file_id, seen)
+    if now is None:
         raise HTTPException(status_code=404, detail="media_file not found")
-
-    cover_id, file_path = row
-    if cover_id is not None:
-        return _serve_cover_bytes(str(cover_id))
-
-    # Slow path — single-flight per folder.
-    folder_prefix, _ = _split_folder(file_path or "")
-    lock_key = folder_prefix or f"mf:{media_file_id}"
-    lock = await _get_folder_lock(lock_key)
-
-    async with lock:
-        # Re-check after acquiring lock — sibling request may have just
-        # finished resolution and populated our cover_id.
-        with get_db_context() as db:
-            row = db.execute(
-                text("SELECT cover_id FROM media_files WHERE id = :id"),
-                {"id": media_file_id},
-            ).first()
-        if row and row[0] is not None:
-            return _serve_cover_bytes(str(row[0]))
-
+    if answer is not None:
+        return answer
+    cover_id = now.cover_id
+    if cover_id is None and now.here:
         try:
-            resolved = await run_in_threadpool(_resolve_sync, media_file_id)
-        except Exception as e:
-            logger.error(f"cover resolution failed for media_file {media_file_id}: {e}")
-            raise HTTPException(status_code=500, detail="cover resolution failed")
-
-    if resolved is None:
-        # The Cover Art Archive did not answer (or its breaker is open): the
-        # cover is left unresolved (NULL, not SENTINEL). Defer so a later
-        # request retries once it answers.
+            cover_id = await _looked_for(media_file_id, now.copy)
+        except Exception as e:      # said in the log by the look itself
+            raise HTTPException(status_code=500, detail="cover resolution failed") from e
+    if not cover_id:
         return _defer_cover()
-
-    return _serve_cover_bytes(str(resolved))
-
-
-# What a browser keeps of a photo: the picture, but it asks each time whether
-# it is still the one (the ETag is the cover's: 304, no bytes), so "Not this
-# photo" and a photo the owner set hold at the next page on every device.
-_PHOTO_CACHE = "private, no-cache"
+    if cover_id == str(SENTINEL_COVER_ID):
+        if now.group is None:
+            return _no_cover()
+        status, cover_id = await _once(("front", now.group), lambda: _front(now.group)) or (503, None)
+        if status != 200:
+            return _no_cover() if status == 404 else _defer_cover()
+    return await in_covers_lane(_worn, cover_id)
 
 
 def _choices(artist_id: str):
-    """What he may wear, and whether Commons may hold a picture of him this
-    node has not."""
+    """What he may wear, what he wears, and whether a picture of the owner's
+    own folders ahead of that is still to be read."""
     with get_db_context() as db:
         found = artist_photo.choices(db, artist_id)
-        wears = artist_photo.worn(found or [])
-        # a picture of the owner's own folders ahead of the one worn is read
-        # first; Commons is asked only where there is none to wear
-        due = bool(found) and found[0].cover_id is None
-        if found is not None and wears is None and not due and cooling_down(commons.COOLDOWN_SOURCE) is None:
-            due = artist_photo.on_commons(db, artist_id)
-    return found, wears, due
+    return found, artist_photo.worn(found or []), bool(found) and found[0].cover_id is None
+
+
+def _wanting(artist_ids: List[str]) -> set:
+    with get_db_context() as db:
+        return artist_photo.wanting(db, artist_ids)
 
 
 # The artists whose photo a page showed and this node has still to bring
@@ -400,6 +417,7 @@ _PHOTO_ASKS_MAX = 200      # a page's tiles and the ones before it
 
 class _Ask(NamedTuple):
     page: bool              # the artist page's own photo, the person's act
+    commons: bool           # asked for by a signer: Commons may be asked too
     round: int              # how many pictures had been brought when it was asked
     turn: int               # its place among all asks
 
@@ -423,21 +441,21 @@ class _PhotoAsks:
     def __len__(self) -> int:
         return len(self._asked)
 
-    def ask(self, artist_id: str, page: bool) -> None:
+    def ask(self, artist_id: str, page: bool, commons: bool = False) -> None:
         old = self._asked.get(artist_id)
         turn = next(self._turns)
         if old is not None:
-            page = page or old.page
+            page, commons = page or old.page, commons or old.commons
             if old.round == self._round:
                 turn = old.turn     # one page asking twice (its stream connected): its order stands
-        self._asked[artist_id] = _Ask(page, self._round, turn)
+        self._asked[artist_id] = _Ask(page, commons, self._round, turn)
         if len(self._asked) > _PHOTO_ASKS_MAX:
             del self._asked[min(self._asked, key=lambda i: (self._asked[i].page, self._asked[i].turn))]
 
-    def take(self) -> str:
+    def take(self) -> Tuple[str, bool]:
+        """The next artist, and whether Commons may be asked for him."""
         artist_id = min(self._asked, key=lambda i: self._asked[i].order)
-        del self._asked[artist_id]
-        return artist_id
+        return artist_id, self._asked.pop(artist_id).commons
 
     def ended(self) -> None:
         self._round += 1
@@ -496,20 +514,20 @@ def _fetch_sync(artist_id: str, mbid: str, file: str) -> Optional[str]:
         return artist_photo.name_of(artist_photo.worn(artist_photo.choices(db, artist_id) or []))
 
 
-async def _bring_photo(artist_id: str) -> None:
-    """One artist's turn: his folders' picture read, else Commons' fetched at
-    the pace; what he wears now is said to the pages where it is another than
-    before. A miss is no news."""
+async def _bring_photo(artist_id: str, ask_commons: bool) -> None:
+    """One artist's turn: his folders' picture read, else — for a signer —
+    Commons' fetched at the pace; what he wears now is said to the pages where
+    it is another than before. A miss is no news."""
     global _photo_last_call
-    before, now, fetch = await run_in_threadpool(_bring_sync, artist_id)
-    if fetch is not None and cooling_down(commons.COOLDOWN_SOURCE) is None:
+    before, now, fetch = await in_looks_lane(_bring_sync, artist_id)
+    if fetch is not None and ask_commons and cooling_down(commons.COOLDOWN_SOURCE) is None:
         pause = _photo_last_call + _PHOTO_MIN_INTERVAL - time.monotonic()
         if pause > 0:
             await asyncio.sleep(pause)
         if _photos_stopped:
             return
         try:
-            now = await run_in_threadpool(_fetch_sync, artist_id, *fetch)
+            now = await in_looks_lane(_fetch_sync, artist_id, *fetch)
         finally:
             _photo_last_call = time.monotonic()
     if now != before:
@@ -522,12 +540,30 @@ async def _fill_photos() -> None:
     time, until nothing is left or the node stops (stop_photos). One artist's
     failure never stops the rest: he is asked for again at his next showing."""
     while _photo_asks and not _photos_stopped:
-        artist_id = _photo_asks.take()
+        artist_id, ask_commons = _photo_asks.take()
         try:
-            await _bring_photo(artist_id)
+            await _bring_photo(artist_id, ask_commons)
         except Exception as e:
             logger.error(f"artist photo not brought for {artist_id}: {e}", exc_info=True)
         _photo_asks.ended()
+
+
+async def want_photos(shown: List[Tuple[str, bool]]) -> None:
+    """The artists a page shows with no photo, each (id, whether it is his
+    own page's), as a signed request names them (routers/artists): the one
+    way Wikimedia Commons is asked for a picture: the photo route takes no
+    signature, so it names nobody outside. The order is the page's; what
+    comes is said to the pages (`photos`)."""
+    commons.missed()
+    if cooling_down(commons.COOLDOWN_SOURCE) is not None:
+        return      # Wikimedia told the node to wait: the next showing asks
+    wanting = await in_covers_lane(_wanting, [artist_id for artist_id, _page in shown])
+    if not wanting or _photos_stopped:
+        return
+    for artist_id, page in shown:
+        if artist_id in wanting:
+            _photo_asks.ask(artist_id, page, commons=True)
+    _work_photos()
 
 
 async def stop_photos() -> None:
@@ -553,29 +589,24 @@ async def get_artist_photo(request: Request, artist_id: str = FPath(..., min_len
                            shown: str = Query("tile", pattern="^(tile|page)$")):
     """The photo an artist wears (artist_photo's one order), answered at once.
 
-    Where a picture of the owner's own folders is still to be read, or he
-    wears none and Commons may have one, the one worker (_fill_photos) is
-    asked for it, and what he wears meanwhile — or "none" — is the answer; the
-    photo that comes is said to every page (`photos`, routers/settings.py),
-    whose <img> of the artist asks again. While Wikimedia cools down it is
-    asked for nothing: the next showing asks.
+    Where a picture of the owner's own folders is still to be read, the one
+    worker (_fill_photos) is asked for it, and what he wears meanwhile — or
+    "none" — is the answer; the photo that comes is said to every page
+    (`photos`, routers/settings.py), whose <img> of the artist asks again. A
+    page that is told "none" asks for more itself, signed (want_photos).
     `shown=page`: the artist page's own photo, the person's act — brought
     first. A page that heard the word asks with `picture=`, the picture it
     names: a name for the browser's cache alone, read by nobody here."""
     artist_id = _artist_uuid(artist_id)
-    found, wears, due = await run_in_threadpool(_choices, artist_id)
+    found, wears, unread = await in_covers_lane(_choices, artist_id)
     if found is None:
         raise HTTPException(status_code=404, detail="artist not found")
-    if due and not _photos_stopped:
+    if unread and not _photos_stopped:
         _photo_asks.ask(artist_id, shown == "page")
         _work_photos()
     if wears is None:
-        commons.missed()
-        return Response(status_code=404, content=b"", headers={"Cache-Control": _PHOTO_CACHE})
-    if request.headers.get("if-none-match") == f'"{wears.cover_id}"':
-        return Response(status_code=304, headers={"Cache-Control": _PHOTO_CACHE, "ETag": f'"{wears.cover_id}"'})
-    answer = await run_in_threadpool(_serve_cover_bytes, wears.cover_id)
-    answer.headers["Cache-Control"] = _PHOTO_CACHE
+        return Response(status_code=404, content=b"", headers={"Cache-Control": _WORN_CACHE})
+    answer = await in_covers_lane(_worn, wears.cover_id, request.headers.get("if-none-match"), wears.cover_id)
     answer.headers["ETag"] = f'"{wears.cover_id}"'
     return answer
 
@@ -607,7 +638,7 @@ async def _find_sleeve(artist_id: str) -> tuple[int, str, bytes]:
     files', else the Cover Art Archive's front, by the routes above and under
     their policy. 404 where none has, 503 where nobody can say now."""
     try:
-        albums = await run_in_threadpool(_own_albums_sync, artist_id)
+        albums = await in_covers_lane(_own_albums_sync, artist_id)
         if albums is None:
             return 503, "", b""
         for album in albums:
@@ -666,9 +697,7 @@ async def get_own_album_cover(artist_id: str = FPath(..., min_length=36, max_len
 async def get_cover(cover_id: str = FPath(..., min_length=36, max_length=36)):
     """Serve WebP cover bytes by UUID. Long-cache headers."""
     try:
-        return _serve_cover_bytes(cover_id)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"cover lookup failed for {cover_id}: {e}")
-        raise HTTPException(status_code=500, detail="cover lookup failed")
+        cover_id = str(uuid.UUID(cover_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="cover not found")
+    return await in_covers_lane(_serve_cover_bytes, cover_id)

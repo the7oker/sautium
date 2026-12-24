@@ -35,7 +35,7 @@ carried, shared or seeded; the owner's backup holds them.
 import hashlib
 import logging
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Set
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -171,19 +171,27 @@ def _refused_file(alias: str) -> str:
             f"AND r.file = {alias}.file)")
 
 
-# A picture on Commons of an MBID of his that is neither here nor refused
-_ON_COMMONS = f"""
+def _on_commons(artist: str) -> str:
+    """The pictures on Commons of an MBID of his that are neither here nor
+    refused."""
+    return f"""
     SELECT cp.mbid::text AS mbid, cp.file FROM artist_mbids am
       JOIN commons_pictures cp ON cp.mbid = am.mbid AND NOT cp.gone
-     WHERE am.artist_id = :id AND NOT {_refused_file("cp")}
+     WHERE am.artist_id = {artist} AND NOT {_refused_file("cp")}
        AND NOT EXISTS (SELECT 1 FROM artist_photos p
                         WHERE p.artist_id = am.artist_id AND p.mbid = cp.mbid AND p.file = cp.file)"""
 
 
-def on_commons(db: Session, artist_id: str) -> bool:
-    """Commons may have a picture for him that this node has not: whether it
-    is worth the worker's turn, which decides on whose (`to_fetch`)."""
-    return db.execute(text(f"SELECT EXISTS ({_ON_COMMONS})"), {"id": artist_id}).scalar()
+def wanting(db: Session, artist_ids: List[str]) -> Set[str]:
+    """Of these artists those who wear no photo and may have one: a picture of
+    the owner's folders still to be read, or one on Commons — whether it is
+    worth the worker's turn, which decides on whose (`to_fetch`)."""
+    return set(db.execute(text(f"""
+        SELECT a.id::text FROM artists a
+         WHERE a.id = ANY(CAST(:ids AS uuid[]))
+           AND NOT EXISTS (SELECT 1 FROM artist_photo_choices c WHERE c.artist_id = a.id AND c.cover_id IS NOT NULL)
+           AND (EXISTS (SELECT 1 FROM artist_photo_choices c WHERE c.artist_id = a.id)
+                OR EXISTS ({_on_commons("a.id")}))"""), {"ids": list(artist_ids)}).scalars())
 
 
 def to_fetch(db: Session, artist_id: str) -> Optional[tuple]:
@@ -195,7 +203,7 @@ def to_fetch(db: Session, artist_id: str) -> Optional[tuple]:
         if not got:
             return None
         mbid = decide(db, [artist_id])[artist_id]
-    return next(((r.mbid, r.file) for r in db.execute(text(_ON_COMMONS), {"id": artist_id}) if r.mbid == mbid), None)
+    return next(((r.mbid, r.file) for r in db.execute(text(_on_commons(":id")), {"id": artist_id}) if r.mbid == mbid), None)
 
 
 def photo_mbid(db: Session, artist_id: str) -> Optional[str]:

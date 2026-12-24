@@ -163,6 +163,9 @@ def scan(no_skip, path, prune, yes):
     click.echo(f"   • Read again: {stats.get('reread', 0)} files")
     click.echo(f"   • Skipped: {stats.get('skipped', 0)} tracks")
     click.echo(f"   • Errors: {stats.get('errors', 0)} files")
+    if stats.get("left_out"):
+        import left_out
+        click.echo(f"   • {left_out.said(stats['left_out'])}")
     if stats.get("unread"):
         click.echo(f"   • Unread folders: {stats['unread']} (named in the log)")
     if not prune:
@@ -183,6 +186,9 @@ def scan(no_skip, path, prune, yes):
         return
     if asked["copies"]:
         click.echo(f"   • Found again elsewhere: {asked['copies']} album copies whose old entries go")
+    if asked["uncut"]:
+        click.echo(f"   • Cut by a cue sheet that names no track now: {asked['uncut']} audio files; "
+                   "their tracks go and each file comes back as one track")
     click.echo(f"   • Missing: {asked['files']} files; removing them also deletes")
     click.echo(f"     {asked['tracks']} tracks with no analysis and no listens,")
     click.echo(f"     {asked['albums']} albums and {asked['artists']} artists that nothing else holds")

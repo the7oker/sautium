@@ -393,6 +393,25 @@ def test_a_sheet_taller_than_the_screen_keeps_its_top_in_reach():
     assert _rule(css, ".confirm-overlay[open]")["display"] == "flex"
 
 
+def test_the_link_lost_strip_stands_over_the_windows_it_would_be_dimmed_by():
+    """B-576: on a wide screen the strip that says the node is away lay under
+    a section's window and its scrim. There it stands over the More card and
+    the window — whose cards start beneath it — and under the task overlays;
+    the phone's strip stays where it was, a window left open as the browser
+    shrinks starting beneath it. Drawn at 1440 and 360 in the record."""
+    css = _css()
+    tablet = css[css.index("@media (min-width: 600px) {"):css.index("@media (min-width: 1024px) {")]
+    phone = css.replace(tablet, "")
+    layer = lambda part, selector: int(_rule(part, selector)["z-index"])          # noqa: E731
+    assert layer(phone, ".notice-strip") < layer(phone, ".more-overlay")
+    assert (layer(tablet, ".more-overlay") < layer(tablet, ".route-window") < layer(tablet, ".notice-strip")
+            < layer(phone, ".add-gear-overlay"))
+    assert _rule(phone, ".route-window")["inset"] == "var(--strip-h) 0 0"
+    assert "var(--strip-h)" in _rule(tablet, ".route-window")["padding-top"]
+    drawer = _rule(tablet, ".more-overlay .drawer")
+    assert "var(--strip-h)" in drawer["top"] and "var(--strip-h)" in drawer["max-height"]
+
+
 _VOID = {"area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
 
@@ -507,7 +526,7 @@ def test_every_section_draws_its_header_before_its_first_read():
     src = (STATIC / "app-shell.js").read_text(encoding="utf-8")
     table = src[src.index("const MORE_SCREENS = new Map(["):src.index("]);", src.index("const MORE_SCREENS"))]
     renderers = re.findall(r"\b(render\w+)\(root", table)
-    assert len(renderers) == 16
+    assert len(renderers) == 17
     for name in renderers:
         body = _renderer(src, name)
         first_await = body.index("await ")

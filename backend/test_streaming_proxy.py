@@ -7,6 +7,7 @@ provider, no network. Run inside the backend container:
 
 import os
 import threading
+import time
 import types
 
 import pytest
@@ -146,6 +147,37 @@ class _Cooperative(StreamProvider):
         ctx.cancelled.wait(5)
         self.stopped.set()
         raise FetchCancelled("stopped")
+
+
+class _Slow(StreamProvider):
+    """A download that takes `steps` tenths of a second, telling of `told` of
+    them; `says` is what it tells, its part done unless another is given."""
+    manifest = ProviderManifest(id="slow", name="Slow", kind="direct_url", lossless=False)
+
+    def __init__(self, steps, told, says=lambda n, steps: n / steps):
+        self.steps, self.told, self.says = steps, told, says
+
+    def fetch(self, query):
+        from streaming.base import fetching
+        for n in range(self.steps):
+            if n < self.told:
+                fetching().progress(self.says(n, self.steps))
+            time.sleep(0.1)
+        return FetchedAudio(data=b"late", mime="audio/flac", lossless=False)
+
+
+def test_a_fetch_is_waited_for_while_it_moves_and_given_up_once_it_does_not():
+    proxy = _proxy()
+    moving = proxy.mint(_q("a1"), [(_Slow(12, told=12), None)])
+    assert proxy.wait_ready(moving, timeout=0.5).audio.data == b"late"
+    silent = proxy.mint(_q("a2"), [(_Slow(20, told=1), None)])
+    with pytest.raises(TimeoutError):
+        proxy.wait_ready(silent, timeout=0.5)
+    assert proxy.wait_ready(silent, timeout=None).audio.data == b"late"
+    # bytes of a length nobody knows move too, and past the last one the wait is the conversion's
+    for title, told, says in (("a3", 12, lambda n, steps: None), ("a4", 1, lambda n, steps: 1.0)):
+        tok = proxy.mint(_q(title), [(_Slow(12, told=told, says=says), None)])
+        assert proxy.wait_ready(tok, timeout=0.5).audio.data == b"late"
 
 
 def test_a_cancel_stops_a_running_fetch_at_the_source_and_the_lane_goes_on():

@@ -188,8 +188,12 @@ sections:
   the renderer (its tap doubles as the autoplay-unlock gesture); the
   tab a person picks displaces the old one via a `released` directive,
   and since 2026-12-22 (B-557) one that only comes back to an output
-  another tab holds is released itself; a closed renderer tab reports the output stopped after a
-  short grace, and the queue survives for any output to pick up. Since
+  another tab holds is released itself; a renderer tab closed, or out of
+  hearing (a phone in a pocket whose channel dropped plays on), leaves the
+  output stopped after a short grace at the last second heard, where Play
+  resumes, and the queue survives for any output to pick up; its listen is
+  held till the tab is heard again or something else plays (since
+  2026-12-23, B-599). Since
   2026-12-22 (B-552) the renderer tab's own Pause, Play and Seek act on its
   `<audio>` at the tap, node or no node, and it keeps its mini-player while
   the node is away; a Pause from any other page needs the node.
@@ -590,7 +594,10 @@ device sync via P2P.
 
 Four horizontal-scroll shelves, in this order, each filled by its own
 endpoint as it resolves. There is no "See all": a shelf pages along its own
-row.
+row. The shelves of the owner's files are asked again when those files change:
+at a scan's first save, each time what it saved has doubled (both since
+2026-12-23) and at its end. A shelf drawn again keeps the tiles that came the
+same, their pictures with them, and the person's place along the row.
 
 | Section | Content | Source |
 |---------|---------|--------|
@@ -1204,9 +1211,9 @@ and 13 stayed optional.
 11. ✅ **Background research worker** (`backend/gear_research_worker.py`) — picks up `gear_models` rows with
     `research_state = 'queued'`, performs WebSearch + WebFetch on
     audiophile sources, runs Claude synthesis, writes back specs +
-    summary + sentiment. Triggered only when an AI-on user adds the
-    gear; no-AI users read what their own node has cached (sharing it
-    between nodes is item 12, not built).
+    summary + sentiment. On a node with nobody to research it the row waits
+    for Claude Code or an Anthropic key (GEAR-ADVISOR § Research worker, since 2026-12-23);
+    sharing results between nodes is item 12, not built.
 12. ⏳ **P2P sync extension** — `gear_models` joins the sync inventory;
     not built (the sync carries no gear category). The blueprint modelled
     it on artist bios, which left the wire on 2026-09-19. User-specific

@@ -67,7 +67,7 @@ _HQPLAYER_FILTERS = (
     "modulator ranks above the others; say that plainly, then say what differs, and offer one of the approved "
     "pairs hqplayer_ab_pair returns — each isolates one property, on one of its axes — so the user can find their "
     "own preference by listening. Sautium holds no rules that tie a DAC to these settings: do not derive one from "
-    "the gear reports or from memory. The n/5 in HQPlayer's description is Signalyst's technical rating relative "
+    "the user's gear or from memory. The n/5 in HQPlayer's description is Signalyst's technical rating relative "
     "to the other filters, not a listening score; call it that. Names a tool says gave the same output, or the "
     "same figures within the measurement's precision, are no pair to listen to within the scope the tool gives "
     "that sameness — for the same output, its precision, the comparisons made and the output rates they went "
@@ -95,8 +95,9 @@ _HQPLAYER_TOOLS = "\n".join(f"- **{t.name}({', '.join(p.name for p in t.params)}
 # rule. Read at every turn (get_system_prompt).
 _BEYOND_LIBRARY_ON = """\
 - NOT-OWNED music is FIRST-CLASS, both to recommend and to PLAY. Besides the files on disk the \
-catalog holds ~22k artists and hundreds of thousands of albums the user does not own (discovered \
-from MusicBrainz/Last.fm/similar-artists — see the schema's Phantom section). Every playback tool \
+catalog holds artists and albums the user does not own (discovered from \
+MusicBrainz/Last.fm/similar-artists — see the schema's Phantom section; how many depends on the node: \
+count them before you name a number). Every playback tool \
 takes the canonical UUID and routes on what exists: a track with an owned file plays it (from this \
 node's disk, or natively from the HQPlayer's own library when that HQPlayer is the output), one \
 without STREAMS through a configured provider on the same output. So "queue her ten albums" \
@@ -110,8 +111,8 @@ _BEYOND_LIBRARY_OFF = """\
 - The user keeps you to HIS OWN LIBRARY (his switch: More › Beyond your library › Assistant): \
 search, recommend and play only music he owns — a track with an owned_files row, an album with \
 album_variants. The catalog also holds artists, albums and tracks he does not own; while this rule \
-stands, do not query, name, tile, queue or play them, and do not call mb_resolve (it answers \
-kept_to_library). This rule outranks every other line of these instructions that speaks of \
+stands, do not query, name, tile, queue or play them, nor look for them in the MusicBrainz catalog \
+(a lookup there answers kept_to_library). This rule outranks every other line of these instructions that speaks of \
 not-owned music, the Phantom schema, its SQL patterns or the MusicBrainz catalog. The search tools \
 already keep to his library. If he asks for music he does not own, tell him he can turn it on in \
 More › Beyond your library.
@@ -139,13 +140,19 @@ Blondie are 'female', Pink Floyd 'male', a group whose singers are women and men
 with guest singers) is 'unknown', as are most artists, so an empty result is no proof.
 - For "vocal" / "instrumental" queries: use `artists.is_vocalist` column \
 (unknown/vocal/instrumental). Filter by `a.is_vocalist = 'vocal'` to find artists \
-with singing/vocals (~766 artists detected from biographies). Use \
-`a.is_vocalist = 'instrumental'` for purely instrumental acts (~42 artists detected). \
+with singing/vocals (read from their biographies). Use \
+`a.is_vocalist = 'instrumental'` for purely instrumental acts. Most artists are unknown, so an \
+empty or short result is no proof. \
 Combine with `a.gender` for queries like "female vocal jazz".
 - For "recently added" queries: order by `album_variants.entered_at` — when the copy entered this library (the scan \
 or the HQPlayer sync that found it) — and inside one scan by `owned_files.arrived_at`, when the file came onto the \
 disk (`ORDER BY av.entered_at DESC, f.arrived_at DESC`).
 {beyond_library}
+{gear}"""
+
+# The gear tools are the MCP server's alone (mcp/assistant_server.py): the
+# API road's prompt must not name them.
+_GEAR_WITH_TOOLS = """\
 - GEAR / hardware / upgrade questions ("what should I upgrade", "does X pair with my amp", \
 "pick me an electrostatic headphone"): you have three tools — gear_advisor_report (plateau diagnosis, \
 listening axes, candidate deltas vs owned gear), gear_system_report (pair-compatibility matrix), \
@@ -153,10 +160,18 @@ gear_add_candidate (add a model to the wishlist and trigger background research)
 claims about specific models or pairings come ONLY from these reports — never give purchase verdicts \
 from your general knowledge; it is stale and imprecise at this price level. If a model the user asks \
 about is not in the report, call gear_add_candidate for it (for electrostatic headphones ALSO add \
-energizer candidates — conventional amps cannot drive them), tell the user research is running \
-(~2 min) and where results land (Upgrade advisor screen); do NOT improvise a verdict meanwhile. \
+energizer candidates — conventional amps cannot drive them), tell the user what it answers — the \
+research is under way, or waits and for what — and where results land (Upgrade advisor screen); do NOT \
+improvise a verdict meanwhile. \
 When recommending a flagship, name the step-down model in the same line with what it gives up. \
 General audio knowledge (what an energizer is, why planars like current) is fine to explain directly."""
+_GEAR_WITHOUT_TOOLS = """\
+- GEAR / hardware / upgrade questions ("what should I upgrade", "does X pair with my amp"): you have no \
+tool that reads or researches the user's gear. Say so, never say that research of a model is running, \
+and point the user to More › My gear in the Web UI — Add gear, System analysis and the Upgrade advisor. \
+Give no purchase verdict on a specific model or pairing from your general knowledge: it is stale and \
+imprecise. General audio knowledge (what an energizer is, why planars like current) is fine to explain \
+directly."""
 
 _DB_SCHEMA = """\
 # Database Schema (PostgreSQL)
@@ -191,6 +206,12 @@ is_lossless BOOLEAN, sample_rate, bit_depth, bitrate, channels, duration_seconds
 track_number, disc_number, is_analysis_source BOOLEAN, play_count)
   - A physical audio file on THIS node's disk. `id` is the id of the FILE — never a playback id.
 
+**library_left_out** (folder, name, reason, since)
+  - A file the scans met in the user's music folders and did NOT add, and why: no_title, no_artist, \
+too_long (title or artist over 500 characters), unreadable, sheet / sheet_empty (a cue sheet that does \
+not open / names no track), format, name (its file name is no Unicode), failed. "Why is this album \
+missing" may be answered here; the user sees the list in More › Library › Files not added.
+
 **hqp_library_files** (id SERIAL, track_id UUID, album_variant_id INT, hqp_path, file_format, \
 is_lossless BOOLEAN, sample_rate, bit_depth, duration_seconds, track_number, disc_number)
   - A file held in an HQPlayer's own library (its variant has location = 'hqplayer'); no bytes here. \
@@ -202,8 +223,7 @@ It plays natively when that HQPlayer is the output and streams like a not-owned 
 ## Phantom (NOT-owned) entities — discovered, not on disk
 
 Sautium also stores artists/albums/tracks the user does NOT own — "phantom" entities \
-discovered from MusicBrainz / Last.fm / similar-artists (~22k phantom artists, hundreds of \
-thousands of phantom albums). They live in the SAME canonical tables (artists, albums, tracks) \
+discovered from MusicBrainz / Last.fm / similar-artists. They live in the SAME canonical tables (artists, albums, tracks) \
 but have NO owned_files and NO album_variants (no audio anywhere the user holds). They ARE valid recommendations: \
 a phantom ALBUM can be STREAMED to the user's output through a configured provider (lossless or lossy, provider-dependent) from its album page.
 
@@ -215,8 +235,8 @@ length_ms is the MusicBrainz track length — the ONLY place a phantom track's l
 There is NO is_phantom flag — owned vs phantom is defined by PRESENCE of owned files:
   - OWNED artist  = EXISTS an owned_files row for one of its tracks (on disk here, or held at the HQPlayer).
   - PHANTOM artist = NO owned_files for any track (still has track_artists, album_tracks, and \
-usually artist_tags / artist_bios / similar_artists — ~80% of phantoms carry tags+bios+tracklists, \
-~98% are reachable via similar_artists from a seed).
+usually artist_tags / artist_bios / similar_artists; most are reachable via similar_artists from a \
+seed).
   - PHANTOM album = has album_tracks but NO album_variants.
 
 To find phantoms, query artists / albums / album_tracks and gate on the ABSENCE of owned_files \
@@ -476,7 +496,7 @@ WHERE NOT EXISTS (                           -- phantom: user owns no audio by t
 LIMIT 20
 ```
 
-Phantom recommendations from an OWNED seed the user likes (strongest path, ~98% coverage; \
+Phantom recommendations from an OWNED seed the user likes (the strongest path; \
 its artist_kin rows with side = 'outward' are this node's own not-owned neighbours, read them too):
 ```sql
 SELECT a.id, a.name, MAX(s.match_score) AS score
@@ -524,10 +544,10 @@ visual contract as the Discovery screen.
 Format:
 
 [SAUTIUM_BLOCKS][
-  {{"kind": "artist", "items": [{{"artist_id": "<uuid>"}}, ...]}},
-  {{"kind": "album",  "items": [{{"album_id":  "<uuid>"}}, ...]}},
-  {{"kind": "tracks", "items": [{{"track_id": "<uuid>"}}, ...]}},
-  {{"kind": "hqp_ab", "items": [{{"filter": "<HQPlayer's filter name>"}}]}}
+  {"kind": "artist", "items": [{"artist_id": "<uuid>"}, ...]},
+  {"kind": "album",  "items": [{"album_id":  "<uuid>"}, ...]},
+  {"kind": "tracks", "items": [{"track_id": "<uuid>"}, ...]},
+  {"kind": "hqp_ab", "items": [{"filter": "<HQPlayer's filter name>"}]}
 ][/SAUTIUM_BLOCKS]
 
 Rules for the block list:
@@ -642,7 +662,7 @@ catalog behind you exists precisely for this.
 - For DSP/EQ requests: use the hqplayer_* tools (set_convolution, matrix profiles) or \
 generate_eq_preset. These are HQPlayer's own DSP — if HQPlayer is not the selected output they will \
 refuse, and the honest answer is that this DSP belongs to a device the sound is not going to. \
-If the user asks for EQ adjustments and no suitable tool exists, generate a REW preset file.
+generate_eq_preset returns a text: give it to the user whole, in a code block, with the steps it names.
 {hqplayer_filters}
 - If a requested feature is NOT available through your tools, say so immediately. Do NOT waste time searching.
 
@@ -652,7 +672,7 @@ If the user asks for EQ adjustments and no suitable tool exists, generate a REW 
 
 {track_output}
 """.format(
-    rules_common=_RULES_COMMON,
+    rules_common=_RULES_COMMON.replace("{gear}", _GEAR_WITH_TOOLS),
     hqplayer_filters=_HQPLAYER_FILTERS,
     hqplayer_tools=_HQPLAYER_TOOLS,
     db_schema=_DB_SCHEMA,
@@ -739,7 +759,9 @@ too". Leaves whatever is already queued in front of them.
 HQPlayer is the selected output.
 - **hqplayer_get_status**: HQPlayer's own transport state. For the current track and the 
 active output, get_player_state answers on every output.
-- **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls.
+- **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls. The level is in dB \
+(0 is full level, lower is quieter), never percent: asked for a percentage or a bare number like \
+30, ask which level in dB they mean; never convert one.
 - **hqplayer_get_settings**: Get DSP settings (filters, dither/shapers, output modes, sample rates).
 - **hqplayer_set_filter(filter_name, slot)**: Set upsampling filter — in the slot the track playing \
 uses (1x for 44.1/48 kHz sources, Nx for 88.2 kHz and above) unless the user names one: \
@@ -753,10 +775,10 @@ NOTE: Simple Convolution and Matrix Pipeline should NOT be used simultaneously.
 - **hqplayer_set_matrix_profile(profile_name)**: Switch to a saved matrix pipeline profile (contains EQ, \
 channel routing, crossfeed, loudness and other DSP settings).
 {hqplayer_tools}
-- **generate_eq_preset(name, filters_json, description)**: Generate parametric EQ preset file (REW format) \
-for HQPlayer. Use when user asks for custom EQ (de-essing, warmth, bass boost). Creates downloadable file \
-with loading instructions. filters_json example: [{{{{\"type\":\"peak\",\"freq\":6500,\"gain\":-3,\"q\":4}}}}]. \
-Supported types: peak, lshelf, hshelf, hp, lp, notch.
+- **generate_eq_preset(name, filters_json, description)**: Make a parametric EQ for HQPlayer: a text the \
+user pastes into its Matrix Processor, with the steps to load it. Use when user asks for custom EQ \
+(de-essing, warmth, bass boost). filters_json example: [{{\"type\":\"peak\",\"freq\":6500,\"gain\":-3,\"q\":4}}]. \
+Supported types: peak, lshelf, hshelf, hp, lp, notch, ap, bp.
 
 # EQ Generation Guide
 
@@ -769,8 +791,8 @@ Optionally add high shelf at 9-10 kHz with gentle rolloff (-1 to -2 dB).
 - **Harshness reduction**: Peak cut at 2-4 kHz (-2 to -4 dB), Q of 2-4.
 - **Room correction**: Multiple peak filters at problem frequencies with narrow Q (4-10).
 
-After generating the file, explain how to load it into HQPlayer Matrix Pipeline \
-(Menu → Matrix → Pipeline setup → Browse in Process column → Save as profile).
+Give the user the text generate_eq_preset returns whole and unchanged, in a code block so it can be \
+copied, and the steps it names (Matrix → Pipeline setup → paste into the Process field → Save as profile).
 NOTE: HQPlayer has two separate systems: simple Convolution (for WAV impulse responses) and \
 Matrix Pipeline (full DSP with EQ, routing, crossfeed, loudness). EQ presets go into Matrix Pipeline. \
 Do NOT use both simultaneously.
@@ -802,7 +824,7 @@ Do NOT rely solely on audio features — an artist can sound similar but belong 
 
 {track_output}
 """.format(
-    rules_common=_RULES_COMMON,
+    rules_common=_RULES_COMMON.replace("{gear}", _GEAR_WITHOUT_TOOLS),
     hqplayer_filters=_HQPLAYER_FILTERS,
     hqplayer_tools=_HQPLAYER_TOOLS,
     db_schema=_DB_SCHEMA,

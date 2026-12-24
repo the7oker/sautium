@@ -29,10 +29,14 @@ import psycopg2.extras
 from psycopg2 import sql
 
 from desktop import vc_runtime
-from desktop.config_manager import LOOPBACK
-from desktop.downloads import ARTIFACTS, MACOS_PG, Refused, fetch
+from desktop.config_manager import (LOOPBACK, START_NOTES, SettingsError, get_config_path, last_start_env,
+                                    save_config, write_whole)
+from desktop.downloads import ARTIFACTS, MACOS_PG, THEN_TRY_AGAIN, Refused, advice, fetch
 
 logger = logging.getLogger(__name__)
+
+# How an error ends whose cause is a file another program holds
+_CLOSE_IT = f"Close what uses it, {THEN_TRY_AGAIN}"
 
 # Migration tracking table
 MIGRATIONS_TABLE = "_schema_migrations"
@@ -73,7 +77,7 @@ ASSISTANT_READS = (
     "gear_technologies", "genre_desc_embeddings", "genre_descriptions",
     "genres", "hqp_ab_slow_starts", "hqp_benchmark_points", "hqp_benchmark_runs", "hqp_dsp_samples",
     "hqp_dsp_speed", "hqp_endpoints", "hqp_library_files", "lb_artist",
-    "lb_recording", "library_stats", "listening_history", "listening_sessions",
+    "lb_recording", "library_left_out", "library_stats", "listening_history", "listening_sessions",
     "local_play_stats", "lyrics_embeddings", "mb_area", "mb_artist",
     "mb_artist_alias", "mb_artist_credit", "mb_artist_credit_name",
     "mb_artist_tag", "mb_genre", "mb_l_artist_artist", "mb_l_artist_recording",
@@ -353,7 +357,7 @@ def _settle_tree(progress_cb: Optional[Callable]) -> Optional[str]:
             os.replace(retired, pgsql)
         except OSError as e:
             logger.error("The previous PostgreSQL could not be put back from %s: %s", retired, e)
-            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+            return f"PostgreSQL could not be updated: {e}. {_CLOSE_IT}"
         logger.warning("A start cut short left PostgreSQL in %s: put back", retired)
     if _tree_record(pgsql).get(name) == artifact.sha256:
         _remove_leftover(staging)
@@ -410,7 +414,7 @@ def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional
         try:
             _write_tree_record(staging / "pgsql", {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
         except OSError as e:
-            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+            return f"PostgreSQL could not be updated: {e}. {_CLOSE_IT}"
     if IS_WINDOWS:
         # The runtime too, so a swap never leaves the node a tree whose
         # programs cannot load
@@ -419,13 +423,12 @@ def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional
 
 
 def _not_downloaded(e: Exception) -> str:
-    return (f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: "
-            "check the internet connection, then start Sautium again.")
+    return f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: {advice(e)}"
 
 
 def _not_unpacked(e: Exception) -> str:
     return (f"PostgreSQL could not be unpacked ({e}). Sautium cannot start without it: check the free "
-            "disk space, then start Sautium again.")
+            f"disk space, {THEN_TRY_AGAIN}")
 
 
 def _place_runtime(bin_dir: Path, progress_cb: Optional[Callable], in_place: bool) -> Optional[str]:
@@ -474,7 +477,7 @@ def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Opt
         try:
             shutil.rmtree(staging)
         except OSError as e:
-            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+            return f"PostgreSQL could not be updated: {e}. {_CLOSE_IT}"
 
     if moving_from_homebrew():
         what = f"Moving the database to Sautium's own PostgreSQL {MACOS_PG['postgresql'].split('-')[0]} (once)"
@@ -534,7 +537,7 @@ def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
             os.replace(pgsql, retired)
     except OSError as e:
         logger.error("The previous PostgreSQL could not be moved aside: %s", e)
-        return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+        return f"PostgreSQL could not be updated: {e}. {_CLOSE_IT}"
     try:
         os.replace(staging / "pgsql", pgsql)
     except OSError as e:
@@ -547,7 +550,7 @@ def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
             except OSError as back:
                 logger.error("The previous PostgreSQL stays in %s until the next start puts it back: %s",
                              retired, back)
-        return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+        return f"PostgreSQL could not be updated: {e}. {_CLOSE_IT}"
     _remove_leftover(staging)
     _remove_leftover(retired)
     return None
@@ -555,7 +558,10 @@ def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
 
 def _running_postmaster(data_dir: Path):
     """The PostgreSQL server postmaster.pid names while it runs, as a
-    psutil.Process: None for no file, or a pid file a crash left whose
+    psutil.Process — the one rule for "our PostgreSQL runs": pg_ctl status
+    asks only whether the number is somebody's, so on macOS a file a power
+    cut left was a running server for as long as another program held it
+    (until 2026-12-23). None for no file, or a pid file a crash left whose
     number is gone or another process's now — another program's, another
     server's or one of its backends (all named postgres), told by the start
     time the file records (its third line, the postmaster's own, in epoch
@@ -563,7 +569,8 @@ def _running_postmaster(data_dir: Path):
     only for the server this is. The slack is wide (a process's start as the
     OS dates it and the time the server read moments later, a clock stepped
     since): a number taken again was taken after its first holder ended,
-    long after that holder's start."""
+    long after that holder's start. A clock stepped by more is told by the
+    process's own arguments."""
     import psutil
     try:
         lines = (data_dir / "postmaster.pid").read_text().split("\n")
@@ -575,11 +582,38 @@ def _running_postmaster(data_dir: Path):
         created = process.create_time()
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
-    if abs(created - started) > 60:
+    if abs(created - started) > 60 and not _started_on(process, data_dir):
         logger.warning("postmaster.pid in %s names PID %d, a process started at %.0f, not the server's %d: "
                        "no PostgreSQL server runs there", data_dir, pid, created, started)
         return None
     return process
+
+
+def _started_on(process, data_dir: Path) -> bool:
+    """Whether a process was started as the server of `data_dir`."""
+    import psutil
+    try:
+        words = process.cmdline()
+    except (psutil.Error, OSError):
+        return False            # another account's: no server of ours
+    return any(flag == "-D" and Path(folder) == data_dir for flag, folder in zip(words, words[1:]))
+
+
+# How long a stop may take: the server writes everything it holds to the disk
+# first. Above pg_ctl's own 60 s.
+_STOP_SECONDS = 90
+
+
+def _pg_ctl_stop(pg_bin: Path, data_dir: Path) -> Optional[str]:
+    """None once the server of `data_dir` ended, else pg_ctl's word."""
+    try:
+        result = _run_pg_cmd([str(pg_bin / "pg_ctl"), "stop", "-D", str(data_dir), "-m", "fast", "-w",
+                              "-t", str(_STOP_SECONDS)], timeout=_STOP_SECONDS + 30)
+    except subprocess.TimeoutExpired as e:
+        return f"no answer in {e.timeout:.0f} s"
+    except OSError as e:
+        return str(e)
+    return None if result.returncode == 0 else (result.stderr or result.stdout).strip()
 
 
 def _stop_on_data_dir(pg_bin: Path) -> Optional[str]:
@@ -593,14 +627,7 @@ def _stop_on_data_dir(pg_bin: Path) -> Optional[str]:
         return None
     logger.warning("A PostgreSQL server (PID %d) still runs on %s, from binaries about to be replaced: "
                    "stopping it", server.pid, data_dir)
-    said = None
-    try:
-        result = _run_pg_cmd([str(pg_bin / "pg_ctl"), "stop", "-D", str(data_dir), "-m", "fast", "-w",
-                              "-t", "60"], timeout=90)
-        if result.returncode != 0:
-            said = (result.stderr or result.stdout).strip()
-    except (OSError, subprocess.TimeoutExpired) as e:
-        said = str(e)
+    said = _pg_ctl_stop(pg_bin, data_dir)
     if said is None and IS_WINDOWS:
         # pg_ctl returns once the pid file is gone; Windows frees the files
         # of the binaries only at the process's end (a wait on its handle)
@@ -647,7 +674,7 @@ def _install_pgvector_windows(pgsql_dir: Path, progress_cb: Optional[Callable]) 
     except (OSError, http.client.HTTPException, zipfile.BadZipFile, Refused) as e:
         logger.error(f"pgvector was not installed: {e}")
         return (f"pgvector, the database's search extension, did not download ({e}). Sautium cannot "
-                "start without it: check the internet connection, then start Sautium again.")
+                f"start without it: {advice(e)}")
     finally:
         _remove_file(zip_path)
     logger.info("pgvector extension installed successfully")
@@ -937,6 +964,12 @@ def get_pg_data_dir() -> Path:
     return get_data_dir() / "pgdata"
 
 
+def cluster_made() -> bool:
+    """Whether the data folder holds a cluster: pg_control is initdb's word
+    that it finished."""
+    return (get_pg_data_dir() / "global" / "pg_control").exists()
+
+
 def _which(name: str) -> Optional[str]:
     """Find executable in PATH, with .exe suffix on Windows."""
     if IS_WINDOWS and not name.endswith(".exe"):
@@ -1037,7 +1070,7 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
     refusal = data_folder_refusal()
     if refusal is not None:
         return refusal
-    if (data_dir / "global" / "pg_control").exists():
+    if cluster_made():
         _remove_leftover(staging)
         logger.info(f"PostgreSQL cluster already exists at {data_dir}")
         return None
@@ -1047,8 +1080,8 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
             os.replace(data_dir, aside)
         except OSError as e:
             logger.error("The data folder %s holds no cluster and could not be moved aside: %s", data_dir, e)
-            return (f"The database folder was incomplete and could not be moved aside ({e}). Close what uses "
-                    "it, then start Sautium again.")
+            return (f"The database folder was incomplete and could not be moved aside ({e}). "
+                    f"{_CLOSE_IT}")
         # Said now: a start that stops before the new cluster is made finds
         # no folder to move, and this line is where the old one went
         line = f"The database folder was incomplete: it was moved aside to {aside}, and a new database was made."
@@ -1065,7 +1098,7 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
         data_dir.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         logger.error("initdb's folder %s could not be made ready: %s", staging, e)
-        return f"The database could not be created: {e}. Close what uses it, then start Sautium again."
+        return f"The database could not be created: {e}. {_CLOSE_IT}"
 
     if progress_cb:
         progress_cb("Initializing PostgreSQL database cluster...")
@@ -1113,7 +1146,7 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
             # A file initdb wrote still held (a scanner, Windows): the next
             # start makes the cluster again
             logger.error("The new cluster in %s was not renamed to %s: %s", staging, data_dir, e)
-            return f"The database could not be created: {e}. Close what uses it, then start Sautium again."
+            return f"The database could not be created: {e}. {_CLOSE_IT}"
         logger.info("PostgreSQL cluster initialized successfully")
     finally:
         pw_file.unlink(missing_ok=True)
@@ -1222,7 +1255,7 @@ jit = off
     if "hnsw.iterative_scan" not in existing:
         additions += "\n" + _PGVECTOR_SETTINGS
     if additions:
-        conf_path.write_text(existing + additions)
+        write_whole(conf_path, (existing + additions).encode("utf-8"))
         logger.info("postgresql.conf: appended missing Sautium settings")
 
 
@@ -1241,116 +1274,164 @@ def _log_server_log_tail(data_dir: Path, lines: int = 15) -> None:
 
 
 def start_postgres(port: int = 5432) -> bool:
-    """Start PostgreSQL server using pg_ctl."""
-    pg_bin = get_pg_bin_dir()
+    """Whether a server runs on the node's data folder, started now unless
+    one does. Running is not yet taking connections (wait_until_accepting)."""
     data_dir = get_pg_data_dir()
-    pg_ctl = str(pg_bin / "pg_ctl")
     _ensure_conf_settings(data_dir)
-
-    # Check if already running
-    result = _run_pg_cmd([pg_ctl, "status", "-D", str(data_dir)])
-    if result.returncode == 0:
+    if _running_postmaster(data_dir) is not None:
         logger.info("PostgreSQL is already running")
         return True
 
-    logger.info(f"Starting PostgreSQL on port {port}...")
-
-    # Remove stale postmaster.pid if PostgreSQL was killed ungracefully
     pid_file = data_dir / "postmaster.pid"
     if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().split("\n")[0].strip())
-            import psutil
-            if not psutil.pid_exists(pid):
-                logger.warning(f"Removing stale postmaster.pid (PID {pid} not running)")
-                pid_file.unlink()
-        except Exception:
-            pid_file.unlink(missing_ok=True)
+        # PostgreSQL would refuse to start by a number that is somebody's
+        logger.warning("Removing postmaster.pid: it names no server of this data folder")
+        pid_file.unlink()
 
-    # On Windows, pg_ctl start -w hangs with captured output because
-    # the child postgres process inherits pipe handles. Use Popen
-    # without capturing output and poll for readiness instead.
-    env = _get_pg_env()
-    cmd = [
-        pg_ctl, "start",
-        "-D", str(data_dir),
-        "-l", str(data_dir / "server.log"),
-        "-o", f"-p {port}",
-    ]
-    kwargs = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    logger.info(f"Starting PostgreSQL on port {port}...")
+    # Its output is never captured: on Windows the server inherits the pipe,
+    # and reading it would wait for the server's end
+    kwargs = {"env": _get_pg_env(), "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if IS_WINDOWS:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-    proc = subprocess.Popen(cmd, **kwargs)
+    # Back as soon as the server takes connections or ends; one that recovers
+    # for longer is waited for by wait_until_accepting
+    proc = subprocess.Popen([str(get_pg_bin_dir() / "pg_ctl"), "start", "-D", str(data_dir),
+                             "-l", str(data_dir / "server.log"), "-o", f"-p {port}", "-w", "-t", "30"], **kwargs)
     try:
-        proc.wait(timeout=30)
+        proc.wait(timeout=45)
     except subprocess.TimeoutExpired:
-        logger.warning("pg_ctl start timed out, checking if server started anyway...")
+        logger.warning("pg_ctl start did not end; looking for the server it started")
         proc.kill()
-
-    if wait_until_accepting(port):
-        logger.info("PostgreSQL started successfully")
-        return True
-
-    logger.error("PostgreSQL did not become ready in time")
-    _log_server_log_tail(data_dir)
-    return False
+    if _running_postmaster(data_dir) is None:
+        logger.error("PostgreSQL did not start")
+        _log_server_log_tail(data_dir)
+        return False
+    return True
 
 
-def wait_until_accepting(port: int) -> bool:
-    """Whether the server on `port` takes connections within 30 tries, a
-    second apart. A login it refuses is a server that is up; its "not yet"
-    (57P03: starting up, in recovery after a crash) and no answer are waited
-    out. `pg_ctl status` alone says running for a server still recovering."""
-    for _ in range(30):
+RECOVERING = "The database is recovering from a sudden stop. This can take several minutes…"
+CLOSING = "Waiting for the database to finish closing…"
+
+
+def await_closing(progress_cb: Optional[Callable] = None) -> None:
+    """A server still on its way out — asked to stop by a launcher that is
+    gone — waited for to its end: no other can start beside it, and it takes
+    no connection. The state is the server's own word in postmaster.pid."""
+    data_dir = get_pg_data_dir()
+    server = _running_postmaster(data_dir)
+    if server is None:
+        return
+    try:
+        if "stopping" not in (data_dir / "postmaster.pid").read_text():
+            return
+    except FileNotFoundError:           # its last act: the process ends next
+        pass
+    logger.info("PostgreSQL (PID %d) is still stopping: waiting for its end", server.pid)
+    if progress_cb:
+        progress_cb(CLOSING)
+    server.wait()
+
+
+def wait_until_accepting(port: int, progress_cb: Optional[Callable] = None) -> bool:
+    """Whether our server, listening on `port`, takes connections. A login it
+    refuses is a server that is up. One that says "not yet" (57P03: starting
+    up, recovering after a crash) is waited for as long as it lives: a
+    recovery reads back up to max_wal_size, minutes on a slow disk, and one
+    given up on begins again from its start (until 2026-12-23 it was given
+    30 tries). One that gives no answer has 30 s. Asked once a second: a
+    server that admits nobody has no event to give, but its end is one."""
+    import psutil
+    silent, told = 0, False
+    while silent < 30:
         try:
-            conn = psycopg2.connect(
-                host=LOOPBACK, port=port,
-                user="postgres", password="dummy",
-                dbname="postgres", connect_timeout=1,
-            )
-            conn.close()
+            psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password="dummy", dbname="postgres",
+                             connect_timeout=1).close()
             return True
         except psycopg2.OperationalError as e:
-            err = str(e)
-            # Auth failure means server is up (just wrong password)
-            if "password authentication failed" in err or "authentication failed" in err:
+            if _login_refused(e):
                 return True
-            time.sleep(1)
+            # The cluster speaks English (initdb --locale=C)
+            not_yet = "the database system is" in str(e)
+        silent = 0 if not_yet else silent + 1
+        if not_yet and not told:
+            told = True
+            logger.info("PostgreSQL is not ready yet: it is recovering, and is waited for")
+            if progress_cb:
+                progress_cb(RECOVERING)
+        server = _running_postmaster(get_pg_data_dir())
+        if server is None:
+            break
+        try:
+            server.wait(timeout=1)
+        except psutil.TimeoutExpired:
+            continue
+        break
+    logger.error("PostgreSQL does not take connections")
+    _log_server_log_tail(get_pg_data_dir())
     return False
+
+
+def _login_refused(e: psycopg2.OperationalError) -> bool:
+    """The server is up and refuses the login. A failed connection carries no
+    SQLSTATE; the cluster's messages are English (initdb --locale=C)."""
+    return "authentication failed" in str(e)
+
+
+def _takes_password(password: str, port: int) -> bool:
+    try:
+        psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password=password,
+                         dbname="postgres").close()
+    except psycopg2.OperationalError as e:
+        if not _login_refused(e):
+            raise
+        return False
+    return True
+
+
+def settle_password(config: dict, port: int) -> Optional[str]:
+    """`config`'s password held against the server on `port`, which accepts
+    connections (wait_until_accepting): None once the cluster takes it,
+    otherwise why the start stops. One it refuses gives way to the last
+    start's (config_manager.last_start_env) where the cluster takes that:
+    until 0.3.20 a settings file that did not read was written over with a
+    password of its own."""
+    if _takes_password(config["postgres_password"], port):
+        return None
+    if not is_postgres_running():
+        return (f"Another PostgreSQL answers on port {port}, not Sautium's. Stop it, or change Sautium's "
+                "database port, and start again.")
+    try:
+        last = last_start_env().get("POSTGRES_PASSWORD")
+        if last and _takes_password(last, port):
+            config["postgres_password"] = last
+            config.setdefault(START_NOTES, []).append(
+                "The database did not take the password in the settings file. The one from the last start "
+                "fits and was put back.")
+            save_config(config)
+            logger.warning("PostgreSQL refused the settings' password and took the last start's: put back")
+            return None
+    except SettingsError as e:
+        return str(e)
+    return (f"PostgreSQL is running, but it refuses the password in {get_config_path()}. Your database is still "
+            "there and nothing was changed. Put back an earlier copy of that file if you have one.")
 
 
 def stop_postgres() -> bool:
-    """Stop PostgreSQL server."""
-    pg_bin = get_pg_bin_dir()
+    """Whether no server runs on the node's data folder any more."""
     data_dir = get_pg_data_dir()
-    pg_ctl = str(pg_bin / "pg_ctl")
-
-    result = _run_pg_cmd(
-        [pg_ctl, "stop", "-D", str(data_dir), "-m", "fast", "-w"],
-        timeout=30,
-    )
-
-    if result.returncode != 0:
-        logger.warning(f"pg_ctl stop: {result.stderr}")
+    if _running_postmaster(data_dir) is None:
+        return True
+    said = _pg_ctl_stop(get_pg_bin_dir(), data_dir)
+    if said is not None:
+        logger.warning(f"pg_ctl stop: {said}")
         return False
-
     logger.info("PostgreSQL stopped")
     return True
 
 
 def is_postgres_running() -> bool:
-    """Check if PostgreSQL is running."""
-    try:
-        pg_bin = get_pg_bin_dir()
-    except FileNotFoundError:
-        return False
-
-    data_dir = get_pg_data_dir()
-    pg_ctl = str(pg_bin / "pg_ctl")
-
-    result = _run_pg_cmd([pg_ctl, "status", "-D", str(data_dir)])
-    return result.returncode == 0
+    return _running_postmaster(get_pg_data_dir()) is not None
 
 
 # The launcher's cluster is made with --locale=C (initialize_cluster); its
@@ -1401,8 +1482,15 @@ def create_database(
     password: str,
     port: int = 5432,
     progress_cb: Optional[Callable] = None,
+    notes: Optional[list] = None,
+    restored: Callable[[], None] = lambda: None,
 ) -> None:
-    """Create the sautium role, sautium database, and install pgvector."""
+    """Create the sautium role, sautium database, and install pgvector. A
+    database missing because a restore's swap was cut is put back, never made
+    empty (node_backup.settle_swap: its words go to `notes`). `restored` is
+    called as soon as that finished the restore: no later start finds anything
+    to finish, whatever stops this one."""
+    from desktop import node_backup
     if progress_cb:
         progress_cb("Creating database and user...")
 
@@ -1430,9 +1518,19 @@ def create_database(
                 logger.info("Created role 'sautium'")
 
             # Create database if not exists
-            cur.execute(
-                "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
-            )
+            held = "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
+            cur.execute(held)
+            if not cur.fetchone():
+                settled = node_backup.settle_swap(node_backup.PgTarget(
+                    host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
+                    admin_user="postgres", admin_password=password))
+                if settled is not None:
+                    logger.warning(settled.words)
+                    if settled.finished:
+                        restored()
+                    if notes is not None:
+                        notes.append(settled.words)
+            cur.execute(held)
             if not cur.fetchone():
                 cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
                     launcher_locale(cur)))
@@ -1863,8 +1961,7 @@ def run_migrations(
 
 
 def full_init(
-    password: str,
-    port: int = 5432,
+    config: dict,
     progress_cb: Optional[Callable] = None,
     notes: Optional[list] = None,
 ) -> None:
@@ -1877,6 +1974,7 @@ def full_init(
     3. Create database/role/pgvector (if needed), fit it to the engine
     4. Run migrations
     """
+    password, port = config["postgres_password"], config["ports"]["postgres"]
     if IS_WINDOWS or IS_MACOS:
         failure = ensure_postgres(progress_cb)
         if failure is not None:
@@ -1889,29 +1987,20 @@ def full_init(
     failure = initialize_cluster(password, progress_cb=progress_cb, notes=notes)
     if failure is not None:
         raise RuntimeError(failure)
-    start_postgres(port=port)
-
-    # Wait for PostgreSQL to be ready
+    from desktop.utils import port_refusal
+    await_closing(progress_cb)
     if progress_cb:
-        progress_cb("Waiting for PostgreSQL to be ready...")
+        progress_cb("Starting PostgreSQL...")
+    if not start_postgres(port=port):
+        raise RuntimeError(port_refusal(port, LOOPBACK) or "PostgreSQL did not start")
+    if not wait_until_accepting(port, progress_cb):
+        raise RuntimeError("PostgreSQL does not accept connections")
+    failure = settle_password(config, port)
+    if failure is not None:
+        raise RuntimeError(failure)
+    password = config["postgres_password"]
 
-    for i in range(30):
-        try:
-            conn = psycopg2.connect(
-                host=LOOPBACK,
-                port=port,
-                user="postgres",
-                password=password,
-                dbname="postgres",
-            )
-            conn.close()
-            break
-        except psycopg2.OperationalError:
-            time.sleep(1)
-    else:
-        raise RuntimeError("PostgreSQL did not start within 30 seconds")
-
-    create_database(password, port=port, progress_cb=progress_cb)
+    create_database(password, port=port, progress_cb=progress_cb, notes=notes)
     failure = settle_engine(password, port=port, progress_cb=progress_cb)
     if failure is not None:
         raise RuntimeError(failure)

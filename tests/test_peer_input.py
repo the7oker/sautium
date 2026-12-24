@@ -4,6 +4,7 @@ no reader of a peer comes in beside them. What the database does with it is in
 test_peer_input_db.py."""
 
 import ast
+import copy
 import json
 import logging
 import socket
@@ -137,7 +138,7 @@ def test_a_refused_peer_port_has_a_spare_and_is_taken_back_when_it_is_free(monke
     from desktop import config_manager
     from desktop.p2p import p2p_manager
     kept = []
-    monkeypatch.setattr(config_manager, "update_config", kept.append)
+    monkeypatch.setattr(config_manager, "save_config", lambda c: kept.append(copy.deepcopy(c)))
     with socket.socket() as other:
         other.bind(("0.0.0.0", 0))
         other.listen()
@@ -147,7 +148,7 @@ def test_a_refused_peer_port_has_a_spare_and_is_taken_back_when_it_is_free(monke
             spare = p2p_manager.settled_port(config)
         assert spare != taken and 20000 <= spare < 30000
         assert config["p2p"] == {"listen_port": taken, "spare_port": spare, "node_name": "n"}
-        assert kept == [{"p2p": {"spare_port": spare}}]
+        assert kept == [config]
         assert str(taken) in caplog.text and str(spare) in caplog.text
         assert p2p_manager.settled_port(config) == spare and len(kept) == 1       # the next start: the same one
         with socket.socket() as another:                                          # and that one held too
@@ -169,7 +170,7 @@ def test_the_manager_opens_the_port_it_is_given():
 def test_a_machine_that_gives_no_port_keeps_the_one_drawn(monkeypatch):
     from desktop import config_manager
     from desktop.p2p import p2p_manager
-    monkeypatch.setattr(config_manager, "update_config", lambda _: pytest.fail("kept"))
+    monkeypatch.setattr(config_manager, "save_config", lambda _: pytest.fail("kept"))
     monkeypatch.setattr(p2p_manager, "_opens", lambda *a: False)
     config = {"p2p": {"listen_port": 20123}}
     assert p2p_manager.settled_port(config) == 20123 and config["p2p"]["listen_port"] == 20123

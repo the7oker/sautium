@@ -27,6 +27,7 @@ import psycopg2
 import psycopg2.extensions
 from config import settings
 from desktop import tls_trust
+from desktop.node_identity import read_account, write_account, write_info
 from routers.auth import EmptyPayload, act_as_signer, boxed
 from db_pool import Listener, db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute, get_conn as _get_conn
 
@@ -314,7 +315,11 @@ def _write_email(info_path, email: str) -> None:
     data = _node_info(info_path)
     data["email"] = email
     data["email_verified"] = False
-    info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")   # resolve_identity re-reads on mtime change
+    folder = info_path.parent
+    write_info(folder, data)             # resolve_identity re-reads on mtime change
+    account = read_account(folder)
+    if account is not None:              # what a lost node_info.json is made again from (mend_info)
+        write_account(folder, {**account, "email": email})
     _record_email_verified(False)
 
 
@@ -327,7 +332,7 @@ def _email_verified(info_path, email: str, pubkey: str) -> bool:
     if data.get("email") != email or str(data.get("public_key_hex", "")).lower() != pubkey:
         return False
     data["email_verified"] = True
-    info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    write_info(info_path.parent, data)
     _record_email_verified(True)
     return True
 

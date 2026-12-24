@@ -74,6 +74,11 @@ Whitelisted paths (no signature required):
     /lastfm/auth/callback/*  (Last.fm's redirect back, on its nonce)
     /api/csp-report      (the browser's own Content-Security-Policy reports)
 
+What needs no signature needs no other site's page either: every answer of
+this port says that only its own pages may load it
+(`Cross-Origin-Resource-Policy: same-origin`, since 2026-12-23, DOORS-1), so
+a page elsewhere cannot tell by an <img> what this node holds.
+
 Replay window: ±60 seconds. A request older than 60s or 60s in the
 future is rejected even with a valid signature, and a signature this node
 has already accepted is refused while the window could still take it, and
@@ -102,6 +107,7 @@ from starlette.datastructures import Headers
 
 import device_auth
 import host_channel
+import other_address
 from serving import BodyBudget, refuse, replaying, request_target, streams_follow_grant
 
 logger = logging.getLogger(__name__)
@@ -169,6 +175,8 @@ WHITELIST_EXACT = {
     # the route bounds the body and logs each kind once, so many at most.
     "/api/csp-report",
 }
+
+_SAME_ORIGIN = (b"cross-origin-resource-policy", b"same-origin")
 
 # -- Host guard ---------------------------------------------------------------
 #
@@ -240,7 +248,7 @@ def is_own_address(host: Optional[str]) -> bool:
 # What a Host header may be: a name or an IPv4 literal, or a bracketed IPv6
 # literal, then at most a port. Anything else — a path, a query, userinfo, a
 # port that is not digits — is no address of ours, whatever it starts with.
-_HOST_FORM = re.compile(r"(?:\[(?P<v6>[0-9a-f:.]+)\]|(?P<name>[a-z0-9._-]+))(?::[0-9]{1,5})?")
+_HOST_FORM = re.compile(r"(?:\[(?P<v6>[0-9a-f:.]+)\]|(?P<name>[a-z0-9._-]+))(?::(?P<port>[0-9]{1,5}))?")
 
 
 def host_allowed(host_header: str) -> bool:
@@ -455,6 +463,23 @@ def _auth_error(kind: str) -> tuple:
     return ((b"x-sautium-auth-error", kind.encode()),)
 
 
+def _to_this_origin(send):
+    """`send`, each response saying that only a page of its own origin may
+    load it."""
+    async def to_this_origin(message):
+        if message["type"] == "http.response.start":
+            message = {**message, "headers": [*message.get("headers", ()), _SAME_ORIGIN]}
+        await send(message)
+    return to_this_origin
+
+
+def _other_address_page(host_header: str) -> str:
+    form = _HOST_FORM.fullmatch(host_header.strip().lower())
+    if form is None:
+        return other_address.page("", "8800")
+    return other_address.page(form["v6"] or form["name"], form["port"] or "8800")
+
+
 class HMACAuthMiddleware:
     """Pure ASGI, the app's outermost: the Web UI port's door (the module
     doc). `signed_bodies` and `open_bodies` size its two body budgets."""
@@ -475,13 +500,18 @@ class HMACAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        await self._answer(scope, receive, _to_this_origin(send))
+
+    async def _answer(self, scope, receive, send):
         headers = Headers(scope=scope)
         method, path = scope["method"], scope["path"]
 
-        if not host_allowed(headers.get("host", "")):
+        host = headers.get("host", "")
+        if not host_allowed(host):
             # Refuse before anything else, whitelist included — the whitelist
             # is precisely what a rebinding attack has to work with.
-            return await self._refused(scope, receive, send, 421, "unrecognised Host")
+            page = _other_address_page(host) if path == "/" and method in ("GET", "HEAD") else None
+            return await self._refused(scope, receive, send, 421, "unrecognised Host", page=page)
 
         if _is_whitelisted(path):
             return await self._admit(scope, receive, send, self._open_bodies)
@@ -521,12 +551,13 @@ class HMACAuthMiddleware:
         return await self._admit(scope, receive, send, self._signed_bodies, digest=digest, taken=taken)
 
     async def _refused(self, scope, receive, send, status: int, detail: str,
-                       kind: Optional[str] = None) -> None:
+                       kind: Optional[str] = None, page: Optional[str] = None) -> None:
         """A refusal the headers decided. A body on its way that fits the small
         cap is read and dropped first, held by no budget (BodyBudget.dropping):
         a page must read a refusal's kind (stale-ts) to sign again."""
         await self._open_bodies.dropping(scope, receive)
-        await refuse(send, status, detail, _auth_error(kind) if kind else ())
+        headers = _auth_error(kind) if kind else other_address.HEADERS if page else ()
+        await refuse(send, status, detail, headers, page)
 
     def _judge(self, scope, method, path, target, ts_raw, ts_int, nonce, digest, sig) -> tuple:
         """(None, the signature's entry) for a signature that verifies and is

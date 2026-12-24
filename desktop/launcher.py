@@ -22,10 +22,13 @@ import customtkinter as ctk
 
 from desktop import vc_runtime
 from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
-from desktop.config_manager import load_config, save_config, update_config
+from desktop.config_manager import START_NOTES, SettingsError, load_config, save_config
+from desktop.downloads import TRY_AGAIN
 from desktop.node_identity import IdentitySettling
+from desktop.one_launcher import OneLauncher
 from desktop.service_manager import ServiceManager
-from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
+from desktop import home_network
+from desktop.utils import (get_project_root, get_tailscale_ip,
                            generate_qr_ctk, watch_session_end, watch_signals)
 
 logger = logging.getLogger(__name__)
@@ -61,14 +64,28 @@ WINDOW_WIDTH, WINDOW_HEIGHT = 480, 668
 # spend, and a ~30-module code at 150px is still 5px per module — well
 # inside what a phone camera reads.
 QR_SIZE = 150
-# A code and its caption (CTkLabel's default 28 px). What takes the block's
+# A code, its caption and its address, a line each. What takes the block's
 # place keeps its height, or every button below it moves.
-QR_BLOCK_HEIGHT = QR_SIZE + 28
+QR_LINE = 16
+QR_BLOCK_HEIGHT = QR_SIZE + 2 * QR_LINE
 WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 # What pairing gives, under the QR codes: backend/pairing.PAIRED_DEVICE's
 # words (tests/test_pairing_words.py holds them equal).
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
+
+# Under the codes while it holds: the code is drawn, and leads nowhere. The
+# firewall rule of the web port is for Private networks alone
+# (service_manager._firewall_rules). It goes by itself once Windows says so.
+NETWORK_IS_PUBLIC = (
+    "Windows treats this network as Public, so phones and other devices on it cannot open Sautium. "
+    "If it is your home network, set it to Private: Settings › Network & internet › Properties.")
+NO_NETWORK = "This computer is not connected to a network, so no other device can reach it."
+
+# pystray's notification: the body, then the title
+TRAY_WORD = ("Closing the window does not stop it. Click this icon to open the window again, "
+             "right-click it to quit. While Sautium runs, this computer does not go to sleep by itself.",
+             "Sautium is still running")
 
 # What the identity notice says: the identity folder holds none while the
 # database says this node had one (node_identity.ensure_identity).
@@ -124,8 +141,10 @@ ctk.set_default_color_theme("blue")
 class LauncherApp(ctk.CTk):
     """Main Sautium launcher window."""
 
-    def __init__(self):
+    def __init__(self, one: OneLauncher):
+        """`one`: this process's hold on the data folder, taken (main)."""
         super().__init__()
+        self._one = one
 
         self.title("Sautium")
         if sys.platform == "win32":
@@ -147,6 +166,7 @@ class LauncherApp(ctk.CTk):
         # _on_services_ready call (from a Scan-driven backend restart) from
         # launching a parallel P2PManager that races on the same listen port.
         self._p2p_starting = False
+        self._restore_offered = False
         # The identity P2P starts on, settled one operation at a time — a
         # check at a backend start, or the owner's choice of a new one — and
         # P2P starts on its "ready" alone (node_identity.IdentitySettling).
@@ -156,7 +176,8 @@ class LauncherApp(ctk.CTk):
             lambda work: threading.Thread(target=work, daemon=True, name="node-identity").start(),
             self.ui_call, lambda: self._shutting_down,
             ready=self._identity_ready, unborn=self._identity_unborn, missing=self._identity_missing,
-            unsettled=self._identity_unsettled, failed=self._identity_failed)
+            unsettled=self._identity_unsettled, failed=self._identity_failed,
+            told=lambda words: self._show_notes("Sautium", [words]))
         # The account's key, made in this process (desktop/identity_birth):
         # by the wizard's account step, or by this window when a stop came
         # before it was made. One process makes a node's key — in launcher
@@ -172,8 +193,10 @@ class LauncherApp(ctk.CTk):
         # stop and is stopped, or sees the quit and does not begin.
         self._p2p_lifecycle = threading.Lock()
         self.tray = None
+        self._wizard = None           # the set-up's window while it is the one there is
         self._update_thread = None
         self._update_in_progress = False
+        self._tree_moved = False      # an update moved the tree under this process and stopped there
         self._shutting_down = False   # gates the stats worker from touching Tk after the loop is torn down
         self._quit_asked = False      # a quit came: an update relaunch under way ends instead
         # Cross-thread UI marshaling (see ui_call): started before any worker
@@ -183,6 +206,7 @@ class LauncherApp(ctk.CTk):
         self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
         self.after(100, self._drain_ui_queue)
         self._streams_started = False
+        self._network_watched = False
         self._scan_active = False     # a Library wake is only ours while a scan we started runs
         self._folders: list = []      # the library's folders as the node last listed them
         self._qr_timer = None
@@ -207,6 +231,7 @@ class LauncherApp(ctk.CTk):
             self.after(200, self._run_wizard)
         else:
             self._build_ui()
+            self._watch_other_starts()
             self.after(100, self._startup_sequence)
 
         # Close → keep running in the background
@@ -218,6 +243,15 @@ class LauncherApp(ctk.CTk):
         # quit Quit makes; the console's close stops the services at once
         # (utils.watch_signals)
         watch_signals(lambda: self.ui_call(self._quit), self._stop_for_session_end)
+
+    def _watch_other_starts(self) -> None:
+        """Another start of Sautium shows this launcher's window and ends
+        (one_launcher). From the moment there is a window to show: a word
+        said earlier waits."""
+        def asked():
+            logger.info("Sautium was started again: this launcher's window comes forward")
+            self.ui_call(self._show_from_tray)
+        self._one.watch(asked)
 
     def _pin_window_size(self):
         """Lock the launcher to its design size — min/max, not just the
@@ -232,6 +266,7 @@ class LauncherApp(ctk.CTk):
         from desktop.wizard import SetupWizard
 
         def on_wizard_complete(config):
+            self._wizard = None
             self.config = config
             self.service_manager = ServiceManager(self.config)
             if sys.platform == "darwin":
@@ -248,9 +283,10 @@ class LauncherApp(ctk.CTk):
             self.after(200, lambda: self._show_notes("Sautium", wiz.start_notes))
 
         self.update_idletasks()
-        wiz = SetupWizard(self, on_complete=on_wizard_complete)
+        wiz = self._wizard = SetupWizard(self, on_complete=on_wizard_complete)
         wiz.after(50, wiz.lift)
         wiz.after(50, wiz.focus_force)
+        self._watch_other_starts()
 
     def _build_ui(self):
         """Build the main launcher UI."""
@@ -262,7 +298,7 @@ class LauncherApp(ctk.CTk):
             # rather than in __init__ because both handlers drive widgets this
             # method creates.
             self.createcommand("::tk::mac::ReopenApplication", self._show_from_tray)
-            self.createcommand("::tk::mac::Quit", self._quit)
+            self.createcommand("::tk::mac::Quit", lambda: self._quit_by("macOS' Quit (Cmd+Q, the Dock, a log-out)"))
 
         # Title
         ctk.CTkLabel(
@@ -294,16 +330,16 @@ class LauncherApp(ctk.CTk):
         self._qr_frame = ctk.CTkFrame(self, fg_color="transparent")
         self._qr_frame.pack(pady=5)
         self._qr_labels: dict = {}
-        self._qr_drawn: Optional[list] = None   # targets the row currently shows
+        self._qr_drawn: Optional[tuple] = None   # what _reach answered for the row on show
         # The block's height is reserved before the first code is drawn: an
-        # empty CTkFrame is 200 px by default and the drawn block is 178, so
+        # empty CTkFrame is 200 px by default and the drawn block is not, so
         # every button below — and Quit's margin — moved the moment the
         # services came up. One blank column, the shape _draw_pairing_qr
         # builds, until it rebuilds the row with the real ones.
-        placeholder = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
-        placeholder.pack(side="left", padx=8)
-        ctk.CTkLabel(placeholder, text="", width=QR_SIZE, height=QR_SIZE).pack()
-        ctk.CTkLabel(placeholder, text="", font=ctk.CTkFont(size=11)).pack()
+        self._code_column("", "")
+        # What keeps other devices from this computer's address, while something does
+        self._network_words = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11),
+                                           wraplength=WINDOW_WIDTH - 60, justify="center")
         # Whoever scans a code here is this node's owner to it (STEP-UP-PIN-1
         # §7.3): said once, under the codes, whatever their count
         ctk.CTkLabel(self, text=PAIRED_DEVICE, text_color="gray", font=ctk.CTkFont(size=11),
@@ -377,9 +413,31 @@ class LauncherApp(ctk.CTk):
         # Quit button
         ctk.CTkButton(
             self, text="Quit", width=100,
-            command=self._quit,
+            command=lambda: self._quit_by("Quit in the window"),
             fg_color="#8B0000", hover_color="#A52A2A",
         ).pack(pady=(5, 15))
+
+    def _code_column(self, caption: str, address: str):
+        """One code's column: the picture's label, which the caller fills, over
+        what it achieves — not the technology: the person holding the phone
+        knows where they will be, not which interface the packet leaves by —
+        and the address, for a device that has nothing to scan with."""
+        column = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
+        column.pack(side="left", padx=8)
+        picture = ctk.CTkLabel(column, text="", width=QR_SIZE, height=QR_SIZE)
+        picture.pack()
+        for text, look in ((caption, {"text_color": "gray"}), (address, {})):
+            ctk.CTkLabel(column, text=text, height=QR_LINE, font=ctk.CTkFont(size=11), **look).pack()
+        return picture
+
+    def _say_network(self, words: str) -> None:
+        """Between the codes and what pairing gives; no room is taken while
+        there is nothing to say."""
+        self._network_words.configure(text=words)
+        if words:
+            self._network_words.pack(after=self._qr_frame, padx=20, pady=(0, 4))
+        else:
+            self._network_words.pack_forget()
 
     def ui_call(self, fn):
         """THE way a worker thread touches the UI. Tcl binds its interpreter
@@ -418,6 +476,14 @@ class LauncherApp(ctk.CTk):
         or Explorer does not have: the log keeps it, and with it the report."""
         logger.error("Tk callback failed", exc_info=(exc, val, tb))
 
+    def _keep_config(self) -> None:
+        """The launcher's own bookkeeping onto the disk. A save the disk
+        refuses costs that note, never the start or the update it is part of."""
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            logger.warning("Kept in this session alone: %s", e)
+
     def _show_pending_changelog(self):
         """An update that restarted the launcher left its changelog behind
         (_restart_self) — this process is the one with a window to show it
@@ -425,7 +491,8 @@ class LauncherApp(ctk.CTk):
         changelog = self.config.get("_pending_changelog")
         if not changelog:
             return
-        self.config = update_config({"_pending_changelog": None})
+        self.config["_pending_changelog"] = None
+        self._keep_config()
         self._show_changelog(changelog)
 
     def _startup_sequence(self):
@@ -451,32 +518,72 @@ class LauncherApp(ctk.CTk):
                 logger.warning(f"diag: session marker not written — {e}")
                 previous = None
             self._session_start = (data_dir, previous)
-
-            def progress(msg):
-                self.ui_call(lambda: self._progress_text.configure(text=msg))
-
-            self._agents_to_pin(progress)
-            try:
-                success = self.service_manager.start_all(progress_cb=progress)
-            except Exception as e:
-                logger.error(f"Startup failed: {e}", exc_info=True)
-                err_msg = str(e)[:200]
-                # The panel before the spool: the spool writes to the disk
-                # that may be what failed.
-                self.ui_call(lambda: self._show_node_down("Startup failed", err_msg))
-                diag_events.spool(data_dir, "service.start_failed",
-                                  {"step": "start_all", "error": str(e)[:500]})
-                return
-            if not success:
-                diag_events.spool(data_dir, "service.start_failed",
-                                  {"step": "start_all",
-                                   "error": self.service_manager.last_failure
-                                   or "a service did not start"})
+            self._agents_to_pin(self._say_progress)
+            self._start_services()
 
         threading.Thread(target=_start, daemon=True).start()
 
         # Check for updates in background (non-blocking)
         self._check_updates_background()
+
+    def _say_progress(self, msg: str) -> None:
+        self.ui_call(lambda: self._progress_text.configure(text=msg))
+
+    def _start_services(self) -> None:
+        """Every service, on the caller's worker thread; one that did not
+        start is on the panel and in the diagnostics' spool."""
+        from desktop.config_manager import get_data_dir
+        from desktop.p2p import diag_events
+        if self._mend_tree():
+            return
+        data_dir = get_data_dir()
+        try:
+            success = self.service_manager.start_all(progress_cb=self._say_progress)
+        except Exception as e:
+            logger.error(f"Startup failed: {e}", exc_info=True)
+            err_msg = str(e)[:200]
+            # The panel before the spool: the spool writes to the disk
+            # that may be what failed.
+            self.ui_call(lambda: self._show_node_down("Startup failed", err_msg))
+            diag_events.spool(data_dir, "service.start_failed",
+                              {"step": "start_all", "error": str(e)[:500]})
+            return
+        if not success:
+            diag_events.spool(data_dir, "service.start_failed",
+                              {"step": "start_all",
+                               "error": self.service_manager.last_failure
+                               or "a service did not start"})
+
+    def _mend_tree(self) -> bool:
+        """An update that was cut left the program's files of two versions:
+        finished or undone before anything starts on them, and this process,
+        which has loaded some of the mix, comes back as a new one. Whether
+        the start ends here."""
+        from desktop.updater import FINISHING, TreeCut, settle, tree_cut
+        if not tree_cut():
+            return False
+        self._say_progress(FINISHING)
+        try:
+            if settle() is None:
+                return False            # a git that was at work a moment ago, and no move
+        except TreeCut as e:
+            logger.error(f"A cut update could not be settled: {e}")
+            words = e.words
+            self.ui_call(lambda: self._show_node_down("Update failed", words))
+        else:
+            self.ui_call(self._restart_self)
+        return True
+
+    def _try_again(self, button) -> None:
+        """The node-down panel's own start. Closing the window and clicking
+        the shortcut is none: that shows this same window (one_launcher)."""
+        if self._tree_moved:
+            self._restart_self()
+            return
+        button.configure(state="disabled")
+        self._set_status("starting", "Starting services...")
+        self._progress_text.configure(text="")
+        threading.Thread(target=self._start_services, daemon=True, name="start-again").start()
 
     def _agents_to_pin(self, progress) -> None:
         """An update that moved an agent CLI's pin, or a prefix without the
@@ -579,7 +686,10 @@ class LauncherApp(ctk.CTk):
         # What the start did that is said once (the database's move, a data
         # folder moved aside): in a window of its own, as a restore's notes —
         # the line here is the models' (_on_models_stage)
-        self._show_notes("Sautium", self.service_manager.take_start_notes())
+        kept = self.config.pop(START_NOTES, [])
+        if kept:
+            self._keep_config()
+        self._show_notes("Sautium", kept + self.service_manager.take_start_notes())
 
         # Connect API client to the right port
         self.api_client.set_port(port)
@@ -593,6 +703,9 @@ class LauncherApp(ctk.CTk):
         # from here on, scheduled against the code's own deadline.
         self._start_event_streams()
         self._refresh_pairing_qr()
+        if not self._network_watched:
+            self._network_watched = True
+            home_network.watch(self._network_moved)
 
         # Start P2P services only if not already running, and only on an
         # identity — the check starts them once one is on disk (_identity_ready);
@@ -609,38 +722,46 @@ class LauncherApp(ctk.CTk):
         if self.p2p_manager is None and not self._p2p_starting:
             self._identity.check()
 
-        # Catalogue download the wizard asked for. One-shot: the flag is
-        # cleared as soon as the job starts, so a later restart never
-        # re-triggers a multi-GB download behind the user's back.
-        self._check_mb_dump_pending()
-        self._check_lb_dump_pending()
+        self._start_wished_downloads()
+        self._offer_unfinished_restore()
 
-    def _check_mb_dump_pending(self):
-        if not self.config.get("mb_slice", {}).get("download_dump"):
+    def _offer_unfinished_restore(self):
+        """The backup the set-up was to restore and did not — a failure, the
+        app closed under it — offered until the owner answers, once a start."""
+        path = self.config.get("restore_pending")
+        if not path or self._restore_offered:
             return
-        self.config.setdefault("mb_slice", {})["download_dump"] = False
-        save_config(self.config)
-        result = self.api_client.mb_dump_start()
-        if result and result.get("success"):
-            self._progress_text.configure(
-                text="Downloading the music catalogue in the background…")
-        else:
-            logger.warning("MB dump auto-start failed: %s", result)
+        self._restore_offered = True
+        from desktop.restore import RestoreDialog
+        RestoreDialog(self, on_ready=self._restore_from_backup, confirm_replace=True, unfinished=Path(path),
+                      on_leave=self._forget_unfinished_restore)
 
-    def _check_lb_dump_pending(self):
-        """Same one-shot contract as the catalogue; the backend queues this
-        job behind a running MusicBrainz load — two bulk loads on one
-        volume never run at once."""
-        if not self.config.get("lb_slice", {}).get("download_dump"):
-            return
-        self.config.setdefault("lb_slice", {})["download_dump"] = False
-        save_config(self.config)
-        result = self.api_client.lb_dump_start()
-        if result and result.get("success"):
-            self._progress_text.configure(
-                text="Downloading the listening statistics in the background…")
-        else:
-            logger.warning("LB dump auto-start failed: %s", result)
+    def _forget_unfinished_restore(self):
+        if self.config.get("restore_pending"):
+            self.config["restore_pending"] = ""
+            self._keep_config()
+
+    def _start_wished_downloads(self):
+        """The offline databases the wizard was asked for, the catalogue
+        first (the backend queues the statistics behind it: two bulk loads on
+        one volume never run at once). A wish is over once its job starts, so
+        no later start begins a multi-GB download by itself; one the node
+        refused (no room, say) is asked again at the next start."""
+        for section, ask, name in (
+                ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
+                ("lb_slice", self.api_client.lb_dump_start, "listening statistics")):
+            if not self.config.get(section, {}).get("download_dump"):
+                continue
+            answer = ask() or {}
+            if answer.get("success"):
+                self.config[section]["download_dump"] = False
+                self._keep_config()
+                self._progress_text.configure(text=f"Downloading the {name} in the background…")
+            else:
+                why = answer.get("detail") or "Sautium's node did not answer"
+                logger.warning("The %s did not start downloading: %s", name, why)
+                self._progress_text.configure(
+                    text=f"The {name} did not start downloading: {why}. Sautium asks again at its next start.")
 
     def _start_event_streams(self):
         """Subscribe to the backend's wake channels — once per process, not
@@ -691,7 +812,17 @@ class LauncherApp(ctk.CTk):
         if self._scan_active:
             self._refresh_scan()
 
-    def _refresh_pairing_qr(self):
+    def _network_moved(self):
+        """The system's word that a network came, went or changed
+        (home_network.watch, on its thread): the codes are drawn again where
+        they are not what they were."""
+        if self._shutting_down or not self._services_ready:
+            return                          # the next services-ready draws them
+        seen = self._reach()
+        if seen != self._qr_drawn:
+            self.ui_call(lambda: self._services_ready and self._refresh_pairing_qr(seen))
+
+    def _refresh_pairing_qr(self, seen: Optional[tuple] = None):
         """Draw the QR with a code that is current, and arrange to redraw it
         before that stops being true: expiry is a deadline the server hands
         us, so we schedule against it — no polling, we are not asking whether
@@ -706,17 +837,17 @@ class LauncherApp(ctk.CTk):
             # spawns a process, and a frozen window is a worse bug than a
             # slightly late QR.
             info = self.api_client.request_pairing_code() or {}
-            targets = self._qr_targets()
+            reach = seen or self._reach()
             if self._shutting_down:
                 return
             try:
-                self.ui_call(lambda: self._draw_pairing_qr(info, targets))
+                self.ui_call(lambda: self._draw_pairing_qr(info, reach))
             except RuntimeError:
                 pass
 
         threading.Thread(target=_fetch, daemon=True).start()
 
-    def _draw_pairing_qr(self, info: dict, targets: list):
+    def _draw_pairing_qr(self, info: dict, reach: tuple):
         # A fetch in flight when the node went down lands after the panel:
         # codes for a backend that is gone must not draw over the way out.
         if self._shutting_down or self._node_down:
@@ -724,38 +855,26 @@ class LauncherApp(ctk.CTk):
         code = info.get("code")
         port = self.config.get("ports", {}).get("web", 8000)
         fragment = f"#pair={code}" if code else ""
+        targets, words = reach
 
         # Rebuild whenever the set of addresses changes, rather than adding to
         # what is there. The addresses are not fixed: Tailscale can be
         # installed (or stopped) while the launcher runs, and a DHCP renewal
         # or a Wi-Fi/Ethernet switch moves the LAN one. Growing the row only
         # ever forwards left a column for a tunnel that was gone.
-        if targets != self._qr_drawn:
+        if reach != self._qr_drawn:
             for child in self._qr_frame.winfo_children():
                 child.destroy()
-            self._qr_labels = {}
-            for _, caption in targets:
-                column = ctk.CTkFrame(self._qr_frame, fg_color="transparent")
-                column.pack(side="left", padx=8)
-                widget = ctk.CTkLabel(column, text="")
-                widget.pack()
-                # Captioned by what it achieves, not by the technology: the
-                # person holding the phone knows where they will be, not which
-                # interface the packet leaves by.
-                ctk.CTkLabel(column, text=caption, text_color="gray",
-                             font=ctk.CTkFont(size=11)).pack()
-                self._qr_labels[caption] = widget
-            self._qr_drawn = list(targets)
+            self._qr_labels = {ip: self._code_column(caption, f"http://{ip}:{port}") for ip, caption in targets}
+            if not targets:
+                self._code_column("", "")
+            self._say_network(words)
+            self._qr_drawn = reach
 
-        for ip, caption in targets:
-            widget = self._qr_labels.get(caption)
-            if widget is None:
-                continue
+        for ip, widget in self._qr_labels.items():
             img = generate_qr_ctk(f"http://{ip}:{port}/{fragment}", size=QR_SIZE)
             if img:
-                widget.configure(image=img, text="")
-            else:
-                widget.configure(text=f"Scan: http://{ip}:{port}")
+                widget.configure(image=img)
 
         # Redraw at 80% of the code's life, so what is on screen is never the
         # code that just died.
@@ -763,19 +882,23 @@ class LauncherApp(ctk.CTk):
         if ttl > 0:
             self._qr_timer = self.after(int(ttl * 800), self._refresh_pairing_qr)
 
-    def _qr_targets(self) -> list:
-        """(address, caption) per way this node can be reached.
+    def _reach(self) -> tuple:
+        """The ways other devices reach this node, [(address, caption), …],
+        and what keeps them from it, "" for nothing.
 
         Tailscale is offered only when it is actually up, so the second code
         appears for the people who set it up and for nobody else — which is
         also why no switch is needed: the state that would need explaining
         only exists for someone who built it. Home first: it works for more
         devices, including the ones with no Tailscale at all."""
-        targets = [(get_local_ip(), "In this network")]
+        home = home_network.reach()
+        if home.address is None:
+            return [], NO_NETWORK
+        targets = [(home.address, "In this network")]
         ts = get_tailscale_ip()
         if ts:
             targets.append((ts, "From anywhere (Tailscale)"))
-        return targets
+        return targets, NETWORK_IS_PUBLIC if home.public else ""
 
     def _identity_ready(self):
         """An identity is on disk: the notice has nothing left to say, the
@@ -1088,23 +1211,14 @@ class LauncherApp(ctk.CTk):
                         logger.error("The launcher's C++ runtime is not in %s: %s", runtime, e)
                 from desktop.p2p.p2p_manager import P2PManager, settled_port
                 from desktop.node_identity import get_node_id
-                from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
 
                 db_dsn = self._get_local_db_dsn()
                 node_id = get_node_id() or ""
 
                 sync_port = settled_port(self.config)
-
-                # Open firewall for P2P ports (Windows), and clear the ones
-                # earlier ports left behind — the draw is per install, so a
-                # rebuilt node otherwise keeps every port it has ever used
-                # open forever.
-                self.service_manager._ensure_firewall_rule(
-                    LAN_DISCOVERY_PORT, "UDP")
-                self.service_manager._ensure_firewall_rule(
-                    sync_port, "TCP")
-                self.service_manager._prune_stale_p2p_rules(sync_port)
-
+                if sync_port != self.config["p2p"]["listen_port"]:
+                    # A spare drawn just now has no rule in Windows' firewall yet
+                    self.service_manager._open_firewall(progress)
                 with self._p2p_lifecycle:
                     if self._shutting_down:
                         return
@@ -1164,6 +1278,7 @@ class LauncherApp(ctk.CTk):
             child.destroy()
         self._qr_labels = {}
         self._qr_drawn = None
+        self._say_network("")
         panel = ctk.CTkFrame(self._qr_frame, fg_color="transparent",
                              width=WINDOW_WIDTH - 40, height=QR_BLOCK_HEIGHT)
         panel.pack_propagate(False)
@@ -1171,17 +1286,23 @@ class LauncherApp(ctk.CTk):
         ctk.CTkLabel(
             panel, font=ctk.CTkFont(size=12), justify="center",
             wraplength=WINDOW_WIDTH - 80,
-            text=("Sautium is not running. Save a report (the logs, without "
-                  "passwords or keys) and send it to support by email or any "
-                  "messenger."),
+            text=("Sautium is not running. If trying again does not help, save a "
+                  "report (the logs, without passwords or keys) and send it to "
+                  "support by email or any messenger."),
         ).pack(pady=(16, 10))
         # The report's outcome has a line of its own: the progress line
         # keeps the failure it explains.
         note = ctk.CTkLabel(panel, text="", text_color="gray", font=ctk.CTkFont(size=11),
                             wraplength=WINDOW_WIDTH - 80, justify="center")
-        button = ctk.CTkButton(panel, text="Save Report for Support", width=200)
+        row = ctk.CTkFrame(panel, fg_color="transparent")
+        row.pack()
+        again = ctk.CTkButton(row, text=TRY_AGAIN, width=110)
+        again.configure(command=lambda: self._try_again(again))
+        again.pack(side="left", padx=(0, 8))
+        button = ctk.CTkButton(row, text="Save Report for Support", width=200,
+                               fg_color="transparent", border_width=1)
         button.configure(command=lambda: self._save_report(status, detail, button, note))
-        button.pack()
+        button.pack(side="left")
         note.pack(pady=(6, 0))
 
     def _save_report(self, status: str, detail: str, button, note) -> None:
@@ -1322,8 +1443,8 @@ class LauncherApp(ctk.CTk):
                 self.api_client.add_folder(old)
                 folders = self.api_client.library_folders() or folders
             if listed():                  # forgotten only once the node holds it
-                self.config = update_config({"music_path": ""})
-                self.service_manager.config = self.config
+                self.config["music_path"] = ""
+                self._keep_config()
         self._folders = folders
         self.ui_call(lambda: (self._btn_scan.configure(text=self._scan_button_label())
                               if not self._scan_active else None,
@@ -1574,6 +1695,7 @@ class LauncherApp(ctk.CTk):
             self.ui_call(lambda: self._progress_text.configure(text=msg))
 
         def _run():
+            from desktop import node_backup
             from desktop.restore import restore_launcher_node
             if self.p2p_manager:
                 try:
@@ -1589,7 +1711,7 @@ class LauncherApp(ctk.CTk):
                                                progress=progress)
             except Exception as e:
                 logger.error(f"Restore failed: {e}", exc_info=True)
-                failure = str(e)[:200]
+                failure = node_backup.said_failure(e, "read", path)[:200]
                 self.ui_call(lambda: self._set_status("error", "Restore failed"))
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
             else:
@@ -1598,6 +1720,7 @@ class LauncherApp(ctk.CTk):
                         + (" — the previous database is kept as sautium__previous"
                            if result.get("previous") else ""))
                 logger.info(note)
+                self.ui_call(self._forget_unfinished_restore)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
                 self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
@@ -1858,7 +1981,7 @@ class LauncherApp(ctk.CTk):
         self._set_status("updating", "Updating...")
 
         def _update():
-            from desktop.updater import perform_update
+            from desktop.updater import UpdateStopped, perform_update
 
             def progress(msg):
                 self.ui_call(lambda: self._progress_text.configure(text=msg))
@@ -1876,8 +1999,15 @@ class LauncherApp(ctk.CTk):
                     except Exception as e:
                         logger.warning(f"P2P stop during update: {e}")
                 self.p2p_manager = None
-            success, changelog, relaunch, services_up = perform_update(
-                self.service_manager, self.config, progress_cb=progress)
+            try:
+                success, changelog, relaunch, services_up = perform_update(
+                    self.service_manager, self.config, progress_cb=progress)
+            except UpdateStopped as stopped:
+                self._tree_moved = stopped.moved
+                words = str(stopped)
+                self.ui_call(lambda: self._show_node_down("Update failed", words))
+                self.ui_call(self._update_flow_idle)
+                return
 
             if relaunch:
                 self.ui_call(lambda: self._restart_self(changelog))
@@ -1889,7 +2019,8 @@ class LauncherApp(ctk.CTk):
             else:
                 def keep_changelog():
                     # Installed but not running: the next start shows it.
-                    self.config = update_config({"_pending_changelog": changelog})
+                    self.config["_pending_changelog"] = changelog
+                    self._keep_config()
                 self.ui_call(keep_changelog)
             self.ui_call(self._update_flow_idle)
 
@@ -1944,14 +2075,39 @@ class LauncherApp(ctk.CTk):
                 on_show=lambda: self.ui_call(self._show_from_tray),
                 on_open_ui=lambda: self.ui_call(self._open_web_ui),
                 on_check_updates=lambda: self.ui_call(self._check_updates),
-                on_quit=lambda: self.ui_call(self._quit),
+                on_quit=lambda: self.ui_call(lambda: self._quit_by("Quit in the tray")),
+                first_word=None if self.config.get("tray_word_said") else self._say_in_tray,
             )
 
+    def _say_in_tray(self, icon) -> None:
+        """The first time the X puts the launcher away, once ever: it runs on,
+        and where. On the icon's own thread (tray.create_tray)."""
+        if not icon.HAS_NOTIFICATION:
+            return
+        icon.notify(*TRAY_WORD)
+
+        def said():
+            self.config["tray_word_said"] = True
+            self._keep_config()
+        self.ui_call(said)
+
     def _show_from_tray(self):
-        """Restore window from tray."""
-        self.deiconify()
-        self.lift()
-        self.focus_force()
+        """The window there is, in front: the set-up's while it runs (this
+        one stays hidden behind it), else this one — out of the tray, or with
+        the cover of a quit or a restart on it."""
+        window = self._wizard or self
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+
+    def _quit_by(self, way: str) -> None:
+        """A person's quit, by the way it came: said in launcher.log before
+        anything stops — a node that went away with no line of why read as a
+        crash (2026-12-22). A signal says its own (utils.watch_signals), and
+        a second quit is the first one's (_quit)."""
+        if not self._quit_asked:
+            logger.info("%s: the launcher stops its services and ends", way)
+        self._quit()
 
     def _quit(self):
         """Full quit: stop services and exit. Every way in — the button,
@@ -1994,6 +2150,7 @@ class LauncherApp(ctk.CTk):
         for window in self.winfo_children():
             if isinstance(window, tkinter.Toplevel):
                 window.destroy()
+        self._wizard = None
         if self.tray is not None:
             self.tray.stop()
             self.tray = None
@@ -2073,10 +2230,12 @@ class LauncherApp(ctk.CTk):
             # The successor is the one that can show it: a dialog here would
             # hold the node down — services already stopped — until somebody
             # walked back and clicked OK.
-            self.config = update_config({"_pending_changelog": changelog})
+            self.config["_pending_changelog"] = changelog
+            self._keep_config()
         if self._shutting_down:
             return      # Quit came during the update and wins; the next start shows the changelog
         self._shutting_down = True
+        logger.info("The update restarts the launcher: it stops its services first")
         self.service_manager.closing()      # as a quit does: see _quit
         self._cover("Restarting Sautium…")
         self.api_client.close_streams()
@@ -2108,6 +2267,7 @@ class LauncherApp(ctk.CTk):
                 cmd = [sys.executable, "-m", "desktop"]
             logger.info("Relaunching: %s (cwd=%s)", " ".join(cmd),
                         get_project_root())
+            self._one.let_go()          # the successor asks for the folder as it starts
             try:
                 if cmd[0] == "open":
                     # `open` returns once LaunchServices took the launch, and
@@ -2138,6 +2298,11 @@ class LauncherApp(ctk.CTk):
             logger.info("Relaunch failed, and a quit came during it: the launcher ends")
             self._final_quit()
             return
+        if not self._one.take():
+            logger.info("Relaunch failed, and Sautium was started again meanwhile: this launcher ends")
+            self._final_quit()
+            return
+        self._watch_other_starts()
         from desktop.config_manager import get_data_dir
         from desktop.p2p import diag_events
         self._shutting_down = False
@@ -2186,6 +2351,9 @@ class LauncherApp(ctk.CTk):
                 self.tray.stop()
             except Exception:
                 pass
+        # Everything is stopped and no window can be shown from here: a start
+        # of Sautium is a start again
+        self._one.let_go()
         # Cancel ALL pending Tcl after-events to avoid
         # "invalid command name" errors from CustomTkinter internals
         try:
@@ -2206,6 +2374,22 @@ def main():
     shows what stopped it before its window could)."""
     from desktop.config_manager import get_data_dir
 
+    # Before anything in the data folder is touched, its log included: two
+    # processes rotating one file lose each other's lines
+    data_dir = get_data_dir()
+    one = OneLauncher(data_dir)
+    if not one.take():
+        one.show_the_first()
+        return
+    try:
+        _run(one, data_dir)
+    finally:
+        # A launcher that broke offers its report (__main__), a window that
+        # shows nothing else: the next start is a start
+        one.let_go()
+
+
+def _run(one: OneLauncher, data_dir: Path) -> None:
     # A GUI launch (Finder .app, Explorer shortcut) inherits stdout/stderr on
     # /dev/null — or, on a windowed interpreter, nothing at all — so every P2P
     # line — the only record of sync, DHT and relay work, which no other
@@ -2216,7 +2400,7 @@ def main():
         handlers.append(logging.StreamHandler())
     try:
         handlers.append(RotatingFileHandler(
-            get_data_dir() / "launcher.log",
+            data_dir / "launcher.log",
             maxBytes=8 * 1024 * 1024, backupCount=3, encoding="utf-8",
         ))
     except OSError as e:
@@ -2242,10 +2426,15 @@ def main():
     # carries, the mutex Setup waits on, the icon every window gets.
     claim_windows_app_identity()
     from desktop.icon import brand_windows
-    brand_windows(get_data_dir())
+    brand_windows(data_dir)
 
-    app = LauncherApp()
-    app.mainloop()
+    app = LauncherApp(one)
+    try:
+        app.mainloop()
+    except BaseException:
+        # The folder is let go of next: nothing of this launcher's may run on it
+        app.service_manager.close()
+        raise
 
 
 if __name__ == "__main__":

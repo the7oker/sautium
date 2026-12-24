@@ -109,7 +109,7 @@ class ChangedUnderDecode(Exception):
 # an Ogg stream's last granule, MP4's media header). An MP3 is left out: its
 # length is mutagen's estimate unless a Xing/VBRI/LAME header carries it,
 # which the scan does not record.
-EXACT_LENGTH_FORMATS = {".flac", ".ape", ".wv", ".tta", ".dsf", ".dff", ".wav", ".aiff",
+EXACT_LENGTH_FORMATS = {".flac", ".ape", ".wv", ".tta", ".dsf", ".dff", ".wav", ".aiff", ".aif",
                         ".ogg", ".m4a"}
 # A damaged frame the decoder drops mid-file, or an AAC encoder's priming,
 # is a fraction of a second; a copy caught mid-way is the rest of the track.

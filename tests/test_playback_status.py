@@ -14,7 +14,7 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend  # noqa: E402
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, WalkedPast  # noqa: E402
 from async_upnp_client.exceptions import (  # noqa: E402
     UpnpConnectionError, UpnpConnectionTimeoutError)
 from playback.dlna_backend import DlnaBackend, renderer_online  # noqa: E402
@@ -185,7 +185,7 @@ def test_a_library_gone_from_disk_is_walked_past_without_recursing(monkeypatch):
                                     "location": "http://127.0.0.1:9/desc.xml"})
     backend._dmr = types.SimpleNamespace(is_subscribed=True, transport_state=None,
                                          volume_level=None, sink_protocol_info=[])
-    assert asyncio.run(backend._load_seq(1, halts=backend._halts)) is False
+    assert asyncio.run(backend._load_seq(1, halts=backend._halts, walked=WalkedPast())) is False
     assert backend._error.startswith("1200 queued track(s) could not be read")
     assert backend._gone is False
     assert statuses[-1].state == "stopped"
@@ -463,7 +463,7 @@ def test_a_renderer_names_as_a_gap_the_very_slots_its_load_walks_past(monkeypatc
     monkeypatch.setattr(backend, "_avt", sent)
     assert {s: backend.gap(it) for s, it in enumerate(queue.snapshot(), 1)
             if backend.gap(it) is not None} == GAPS
-    assert asyncio.run(backend._load_seq(1, halts=backend._halts)) is True
+    assert asyncio.run(backend._load_seq(1, halts=backend._halts, walked=WalkedPast())) is True
     assert tried == [s for s in range(1, 6) if s not in GAPS] == [1, 5]
     assert backend._parked == (queue.item_at(6), 0.0)                   # waits on the stream to come
     assert [backend.beside(queue.snapshot(), s, 1) for s in (1, 4)] == [5, 5]

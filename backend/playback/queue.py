@@ -19,7 +19,7 @@ import logging
 import sys
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 from db_pool import db_query as _db_query
@@ -945,15 +945,14 @@ def _item_from_hqp_row(r: dict) -> QueueItem:
     )
 
 
-def items_for_hqp_ids(ids: list[int]) -> list[QueueItem]:
-    """QueueItems for files held at an HQPlayer (hqp_library_files ids),
-    order-preserving — the album's cover when a local rip carries one, else
-    the album's cover URL."""
+def items_for_hqp_ids(ids: list[int]) -> dict[int, QueueItem]:
+    """QueueItems for files held at an HQPlayer, keyed by hqp_library_files
+    id — the album's cover when a local rip carries one, else the album's
+    cover URL."""
     if not ids:
-        return []
-    rows = _db_query(_HQP_ITEM_SQL + " WHERE hf.id = ANY(%(ids)s) ORDER BY array_position(%(ids)s, hf.id)",
-                     {"ids": ids})
-    return [_item_from_hqp_row(r) for r in rows]
+        return {}
+    rows = _db_query(_HQP_ITEM_SQL + " WHERE hf.id = ANY(%(ids)s)", {"ids": ids})
+    return {r["id"]: _item_from_hqp_row(r) for r in rows}
 
 
 def items_for_hqp_paths(paths: list[str], endpoint_id: Optional[int]) -> dict[str, QueueItem]:
@@ -976,13 +975,14 @@ def items_for_owned_rows(rows: list[dict]) -> list[QueueItem]:
     loc = lambda r: r.get("location") or "local"
     local = {it.media_file_id: it
              for it in items_for_media_ids([r["id"] for r in rows if loc(r) == "local"])}
-    hqp_ids = [r["id"] for r in rows if loc(r) == "hqplayer"]
-    held = dict(zip(hqp_ids, items_for_hqp_ids(hqp_ids)))
+    held = items_for_hqp_ids([r["id"] for r in rows if loc(r) == "hqplayer"])
     out = []
     for r in rows:
         it = local.get(r["id"]) if loc(r) == "local" else held.get(r["id"])
         if it is not None:
-            out.append(it)
+            # An item is one slot (index_of goes by the object): a file named
+            # twice is two
+            out.append(replace(it))
     return out
 
 

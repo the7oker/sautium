@@ -1,6 +1,6 @@
 """The assistant's login (desktop/db_init.ASSISTANT_ROLE): every SQL path an
 agent drives — the MCP servers on both platforms and the API providers'
-query tool — connects as a role that reads the catalogue and nothing else,
+query tool — connects as a role that reads the tables of ASSISTANT_READS alone,
 writes no table and creates nothing, and whose sessions do not outlive the
 agents' turns. The tests make the role and its grants the way a node does
 (the cluster administrator's step, then the migration runner's grants) on
@@ -8,6 +8,7 @@ the module's scratch database, and connect as it."""
 
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -50,6 +51,33 @@ PRIVATE = {
     "user_settings", "withheld_records",
 }
 
+# Of what it may read, what is the owner's own and what Last.fm's terms or a
+# lyric's right hold back: by the words SECURITY.md and the README name it in
+# (each speaks of the owner its own way, \w+).
+OWN = {
+    r"the paths of \w+ files and folders": {
+        "media_files", "album_variants", "owned_files", "hqp_library_files", "library_left_out"},
+    r"\w+ listening history": {"listening_history", "listening_sessions", "session_tracks", "local_play_stats"},
+    r"the lyrics \w+ node fetched": {"track_lyrics", "lyrics_embeddings"},
+    r"what Last\.fm answered": {
+        "album_descriptions", "artist_bio_embeddings", "artist_bios", "artist_tags", "external_metadata",
+        "genre_desc_embeddings", "genre_descriptions", "similar_artists", "text_embeddings"},
+    r"\w+ gear and \w+ notes on it": {"user_gear"},
+    r"HQPlayer's settings and measurements": {
+        "assistant_settings", "hqp_ab_slow_starts", "hqp_benchmark_points", "hqp_benchmark_runs",
+        "hqp_dsp_samples", "hqp_dsp_speed", "hqp_endpoints"},
+    r"which tracks \w+ auditioned": {"demo_plays"},
+}
+# The rest: the catalogue, its analysis, MusicBrainz's and ListenBrainz's
+# tables (mb_, lb_) and the gear catalogue (gear_).
+CATALOGUE = {
+    "album_artists", "album_credits", "album_genres", "album_tracks", "albums", "artist_kin", "artist_mbids",
+    "artist_members", "artist_name_aliases", "artists", "audio_features", "embedding_models",
+    "embedding_segments", "embeddings", "genres", "library_stats", "seed_picks", "tags", "track_artists",
+    "track_credits", "track_instruments", "track_mbids", "track_zero_shot", "tracks", "zero_shot_labels",
+    "zero_shot_scores",
+}
+
 
 @pytest.fixture(scope="module")
 def owner(scratch_dsn):
@@ -90,6 +118,17 @@ def test_every_table_and_view_is_read_by_the_assistant_or_kept_from_it(owner):
     assert not readable & PRIVATE
     assert relations - readable - PRIVATE == set()
     assert readable - relations == set()
+
+
+@pytest.mark.parametrize("document, heading", [
+    ("SECURITY.md", "## Threat model"), ("README.md", "## What leaves your machine")])
+def test_the_documents_name_all_the_assistant_reads_of_the_owners(document, heading):
+    unnamed = {t for t in db_init.ASSISTANT_READS if not t.startswith(("mb_", "lb_", "gear_"))
+               } - CATALOGUE.union(*OWN.values())
+    assert unnamed == set(), "a table the documents do not know of: name it there, then here"
+    text = (BACKEND.parent / document).read_text(encoding="utf-8")
+    section = " ".join(text.partition(heading)[2].partition("\n## ")[0].split())
+    assert [words for words in OWN if not re.search(words, section)] == []
 
 
 def test_the_assistant_reads_the_catalogue(assistant):
@@ -254,6 +293,83 @@ def test_the_query_tool_runs_as_the_assistant_and_leaves_nothing_on_its_session(
     with owner.cursor() as cur:
         cur.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 424242")
         assert cur.fetchone()[0] == 0
+    tool._conn.close()
+
+
+TITLES = ["Do I Wanna Know?", "Call Me", "Security", "Drop the Pilot", "Copy That", "No Comment",
+          "Execute", "Don't Update Me", "Create; Delete", "No Limit"]
+
+
+def test_the_query_tool_finds_a_title_whatever_its_words(owner, scratch_dsn, monkeypatch):
+    """A list of forbidden words read the quoted titles too: a request for
+    "Do I Wanna Know?" was refused as a query that writes."""
+    from config import settings
+    from tools import execute_query as tool
+    monkeypatch.setattr(settings, "postgres_db", scratch_dsn.rsplit("/", 1)[1])
+    monkeypatch.setattr(tool, "_conn", None)
+    with owner.cursor() as cur:
+        for title in TITLES:
+            cur.execute("INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), %s)", (title,))
+        cur.execute("INSERT INTO tracks (id, title) SELECT gen_random_uuid(), 'No Limit' FROM generate_series(1, 150)")
+    try:
+        for title in TITLES:
+            quoted = title.replace("'", "''")
+            out = tool.execute_query(f"SELECT title FROM tracks WHERE title ILIKE '%{quoted}%'")
+            assert title in out
+        assert "(100 rows) — the first ones" in out      # a title's LIMIT is not the query's
+        assert "(150 rows)" in tool.execute_query("SELECT title FROM tracks WHERE title = 'No Limit' LIMIT 150")
+    finally:
+        with owner.cursor() as cur:
+            cur.execute("DELETE FROM tracks WHERE title = ANY(%s)", (TITLES,))
+        tool._conn.close()
+
+
+@pytest.mark.parametrize("statement", [
+    "INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), 'probe')", "UPDATE tracks SET title = 'probe'",
+    "DELETE FROM tracks", "TRUNCATE tracks", "DROP TABLE tracks", "ALTER TABLE tracks ADD COLUMN probe integer",
+    "CREATE TABLE probe (n integer)", "CREATE TEMP TABLE probe (n integer)", "GRANT ALL ON tracks TO PUBLIC",
+    "COMMENT ON TABLE tracks IS 'probe'", "COPY tracks FROM PROGRAM 'true'", "SET ROLE postgres",
+    "SET SESSION AUTHORIZATION postgres", "REINDEX TABLE tracks", f"ALTER ROLE {db_init.ASSISTANT_ROLE} PASSWORD 'probe'",
+    f"ALTER ROLE {db_init.ASSISTANT_ROLE} SET statement_timeout = 0", "BEGIN READ WRITE", "SELECT 2",
+])
+def test_the_query_tool_runs_one_statement_and_its_login_writes_none(owner, scratch_dsn, monkeypatch, statement):
+    """Each statement by itself, after a SELECT, and past a read-only
+    transaction the query would end: a login may change its own password and
+    its own defaults, which no grant can take from it."""
+    from config import settings
+    from tools import execute_query as tool
+    monkeypatch.setattr(settings, "postgres_db", scratch_dsn.rsplit("/", 1)[1])
+    monkeypatch.setattr(tool, "_conn", None)
+
+    def state():
+        with owner.cursor() as cur:
+            cur.execute("SELECT count(*), count(*) FILTER (WHERE title = 'probe'), to_regclass('probe') IS NULL, "
+                        "obj_description('tracks'::regclass), (SELECT relacl::text FROM pg_class "
+                        " WHERE oid = 'tracks'::regclass), (SELECT count(*) FROM pg_attribute "
+                        " WHERE attrelid = 'tracks'::regclass), (SELECT array_agg(setconfig::text ORDER BY setdatabase) "
+                        " FROM pg_db_role_setting WHERE setrole = %s::regrole) FROM tracks", (db_init.ASSISTANT_ROLE,))
+            return cur.fetchone()
+    before = state()
+    if statement != "SELECT 2":
+        assert tool.execute_query(statement) == "Error: Only SELECT and WITH queries are allowed."
+    for query in (f"SELECT 1; {statement}; SELECT 1 LIMIT 1", f"SELECT 1; COMMIT; {statement}; SELECT 1 LIMIT 1",
+                  f"SELECT 1; COMMIT; BEGIN READ WRITE; {statement}; COMMIT; SELECT 1 LIMIT 1"):
+        assert "SQL Error: cannot open" in tool.execute_query(query), query
+    assert state() == before
+    tool._conn.close()                               # and the login still signs in
+    assert db_init.ASSISTANT_ROLE in tool.execute_query("SELECT current_user AS who")
+    tool._conn.close()
+
+
+def test_the_query_tool_gives_values_as_the_database_wrote_them(owner, scratch_dsn, monkeypatch):
+    from config import settings
+    from tools import execute_query as tool
+    monkeypatch.setattr(settings, "postgres_db", scratch_dsn.rsplit("/", 1)[1])
+    monkeypatch.setattr(tool, "_conn", None)
+    out = tool.execute_query("SELECT 0.10000000000000000555::numeric AS x, true AS b, NULL AS n, 'ї' AS t, 7 AS i -- all")
+    assert [v.strip() for v in out.splitlines()[2].split("|")] == ["0.10000000000000000555", "True", "None", "ї", "7"]
+    assert tool.execute_query("SELECT 1 WHERE false") == "Query returned 0 rows."
+    assert "narrower columns" in tool.execute_query(f"SELECT repeat('x', {tool._CHARS + 1}) AS t")
     tool._conn.close()
 
 

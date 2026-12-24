@@ -29,6 +29,14 @@ git clone https://github.com/the7oker/sautium.git sautium
 cd sautium
 ```
 
+The clone stands on the tip of `main`, which is no release. Put it on the
+newest one: [Updating](#updating-a-node-set-up-by-hand), step 1, prints its
+name, which goes where this line says `v<version>`:
+
+```
+git checkout v<version>
+```
+
 ### 2. Configure environment
 
 ```bash
@@ -44,9 +52,27 @@ Edit `.env`:
   write there: look in `~/.claude/settings.json` (hooks) and
   `~/.codex/config.toml` (`mcp_servers`, `notify`) for entries you did not
   add; the node's old Codex threads stay in `~/.codex/sessions`.
-- `MUSIC_LIBRARY_PATH` — host path Docker mounts read-only (e.g. `E:\Music`).
-- `MUSIC_HOST_PATH` — native OS path stored in the DB so HQPlayer can open
-  files directly (e.g. `E:/Music`).
+- `COMPOSE_FILE` — this node's compose file, which every `docker compose` line
+  on this page then reads by itself:
+
+  | Your machine | The line |
+  |---|---|
+  | Windows, `docker compose` run from PowerShell | none: `docker-compose.yml` is Compose's own choice |
+  | Linux with an NVIDIA card | none |
+  | Windows, `docker compose` run from a WSL shell | `COMPOSE_FILE=docker-compose.wsl.yml` |
+  | macOS (Apple Silicon, CPU-only PyTorch) | `COMPOSE_FILE=docker-compose.mac.yml` |
+  | Linux without an NVIDIA card: a Raspberry Pi 5, an x86-64 mini-PC | `COMPOSE_FILE=docker-compose.pi.yml` |
+
+  A node set up before 2026-12-23 was started with `-f <its file>` and has no
+  such line: add it once. Until you do, keep the `-f`: without either,
+  `docker compose up -d` starts the NVIDIA file. With both, `-f` counts.
+- `MUSIC_LIBRARY_PATH` — your music folder as Docker finds it, mounted
+  read-only: `E:\Music` from PowerShell, `/mnt/e/Music` from a WSL shell,
+  `/Users/you/Music`, `/home/you/Music`.
+- `MUSIC_HOST_PATH` — the same folder as the programs on this computer name
+  it: HQPlayer opens the files by it. On Windows `E:/Music`, from either
+  shell; on macOS and Linux the same path as above. Set it before the first
+  scan: the files are stored under it.
 - `POSTGRES_PASSWORD` — database password.
 - `SAUTIUM_HOST_IPS` — your host's LAN IP, so the backend accepts requests
   addressed to it (the Host guard) and phones can open
@@ -59,24 +85,11 @@ Edit `.env`:
 
 ### 3. Start services
 
-Pick the Compose file for your host:
-
 ```bash
-# Windows / Linux with an NVIDIA GPU (compose run from PowerShell or a Linux shell)
 docker compose up -d --build
-
-# Windows with compose run from a WSL shell
-docker compose -f docker-compose.wsl.yml up -d --build
-
-# macOS (Apple Silicon, CPU-only PyTorch)
-docker compose -f docker-compose.mac.yml up -d --build
-
-# Linux without an NVIDIA card — a Raspberry Pi 5, an x86-64 mini-PC
-# (CPU-only; MUSIC_LIBRARY_PATH in .env)
-docker compose -f docker-compose.pi.yml up -d --build
 ```
 
-On such a Linux machine `./sautium` does all of it from the clone (since
+On a Linux machine without an NVIDIA card `./sautium` does all of it from the clone (since
 2026-11-19; `scripts/setup.py`, standard-library Python, run as yourself):
 it checks the machine, writes `.env`, downloads the image its release names
 (or builds it where the release names none), installs the host
@@ -128,8 +141,8 @@ not start. Install it as the user who cloned the folder (not root):
 
 ```bash
 python3 -I scripts/host_agent.py install
-docker compose -f docker-compose.pi.yml up -d    # the node learns of the agent
-sudo loginctl enable-linger "$USER"              # once: the agent runs with nobody logged in
+docker compose up -d                     # the node learns of the agent
+sudo loginctl enable-linger "$USER"      # once: the agent runs with nobody logged in
 ```
 
 An update also writes PostgreSQL's memory lines of `.env` (the five `PG_*`
@@ -162,8 +175,8 @@ and with or without its hyphen (the last screen of `./sautium` shows it, with a 
 past five wrong tries the form waits out a growing delay, and the code stays the same. The form's
 optional email, once verified, gives the node its network identity at once — the only way to one
 on a Nano node, which never earns it by computing. The code dies with the account's creation. To
-start over, stop the stack, empty that folder and start it again: the node
-writes a new code. A node whose database names the key it signed with —
+start over, stop the stack, move that folder aside and start it again: the
+node writes a new code. Keep the folder: it opens this node's backups. A node whose database names the key it signed with —
 every node that started with one — then asks for that identity's nickname and
 password, which bring it back (its key is made again, in the background, for
 some minutes), or takes its identity file (`./sautium identity import FILE`; an
@@ -176,6 +189,69 @@ are not served: they load their scripts from a CDN.)
 
 The backend is also reachable from phones/tablets on the same Wi-Fi at
 `http://<host-LAN-IP>:8800/` — list that address in `SAUTIUM_HOST_IPS`.
+
+**On Windows with Docker Desktop** a phone may need two things more. Try it
+first: where it opens the page, you need neither. Else, in a PowerShell opened
+as administrator, let the port in through the Windows firewall:
+
+```
+netsh advfirewall firewall add rule name="Sautium (TCP 8800)" dir=in action=allow protocol=TCP localport=8800 profile=private
+```
+
+The rule holds on a network Windows calls Private: set your home network so in
+Settings › Network & internet › Properties. If the phone still gets no answer,
+Docker Desktop publishes the port on IPv6 alone there, and Windows has to
+forward it, with the first address `wsl hostname -I` prints in place of
+`<wsl-ip>`:
+
+```
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=8800 connectaddress=<wsl-ip> connectport=8800
+```
+
+That address may change when Windows starts again: then run the line again. A
+DLNA player, or an HQPlayer on another machine, needs the same for ports 8830
+and 8831.
+
+## Save the identity file
+
+A node's backups open with its key alone. On a node with no password that key
+is random, and once the identity folder is gone only this file brings it back:
+save it before you need it, and keep it away from this machine. (On a node with
+a password the same nickname and password make the key again.) Where
+`./sautium` serves, `./sautium identity export` does all of this; on Windows,
+macOS and the NVIDIA file three commands do, in PowerShell or any other shell.
+
+1. Write the file. It draws a phrase for you and asks for a passphrase twice —
+   that phrase or your own — then takes some minutes. Without the passphrase
+   nobody opens the file, you included:
+
+```bash
+docker exec -it -u agent sautium-backend python -m desktop.identity_file export --out /tmp/identity.sautium-identity
+```
+
+2. Copy it into your home folder:
+
+```bash
+docker cp sautium-backend:/tmp/identity.sautium-identity "$HOME"
+```
+
+3. Remove the copy left in the container:
+
+```bash
+docker exec -u agent sautium-backend rm /tmp/identity.sautium-identity
+```
+
+To bring it back to a node that has no identity, with the file in your home
+folder (the second command hands it to the node's user in the container, the
+third asks for the passphrase):
+
+```bash
+docker cp "$HOME/identity.sautium-identity" sautium-backend:/tmp/
+docker exec sautium-backend chown agent /tmp/identity.sautium-identity
+docker exec -it -u agent sautium-backend python -m desktop.identity_file import --in /tmp/identity.sautium-identity
+docker exec -u agent sautium-backend rm /tmp/identity.sautium-identity
+docker restart sautium-backend
+```
 
 ## Updating a node set up by hand
 
@@ -198,13 +274,13 @@ git fetch --tags origin
 git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*'
 ```
 
-The second line prints the newest release, `v0.3.7` here: put yours where
-the lines below say `v0.3.7`.
+The second line prints the newest release's name, `v` and three numbers: put
+it where the lines below say `v<version>`.
 
 **2. Check that the release holds what your checkout runs:**
 
 ```
-git log --oneline v0.3.7..HEAD
+git log --oneline v<version>..HEAD
 ```
 
 It prints nothing when the release holds everything your checkout has. Any
@@ -217,7 +293,7 @@ database that newer code has already changed.
 
 ```
 cp desktop/release_signers .git/release_signers
-git -c gpg.ssh.allowedSignersFile=.git/release_signers verify-tag v0.3.7
+git -c gpg.ssh.allowedSignersFile=.git/release_signers verify-tag v<version>
 ```
 
 The first line keeps your checkout's list of release keys as it is now,
@@ -236,7 +312,7 @@ After such a change a genuine release is refused here; the release notes on
 GitHub say which release changed the keys. Take that release first, by these
 same steps, then the newer one: each is then checked against the list the
 release before it brought. Where a Python 3 with the `cryptography` package
-runs, `python3 scripts/release.py verify 0.3.7` walks that chain as the
+runs, `python3 scripts/release.py verify <version>` (without the `v`) walks that chain as the
 launcher does. Without a starting point recorded in this checkout, it takes
 the chain's root from the first key list in `main`'s history as `origin`
 serves it, and says so.
@@ -244,20 +320,19 @@ serves it, and says so.
 **4. Stop the node, move to the release, and start it:**
 
 ```
-docker compose -f docker-compose.yml stop backend
-git checkout v0.3.7
-docker compose -f docker-compose.yml up -d --build
+docker compose stop backend
+git checkout v<version>
+docker compose up -d --build
 ```
 
-Name your own compose file in each `docker compose` line, here and below:
-`docker-compose.yml` (Windows from PowerShell, or Linux with an NVIDIA card),
-`docker-compose.wsl.yml` (Windows from a WSL shell), `docker-compose.mac.yml`
-(macOS) or `docker-compose.pi.yml` (Linux without an NVIDIA card). The node
+Each `docker compose` line reads your compose file from `.env`
+([step 2](#2-configure-environment) says which line that is, and what to do
+on a node that has none). The node
 reads its code from the folder as it runs, so it stops before the folder
 moves. It rebuilds its image from the release's tree and brings its
 database's schema up to the release at its start. Should the build fail,
-`git checkout -` takes the folder back and `docker compose -f
-docker-compose.yml up -d` starts the node as it was: its database has not
+`git checkout -` takes the folder back and `docker compose up -d` starts the
+node as it was: its database has not
 moved. Later releases are taken the same way: the checkout stays on the
 release's tag until you move it again.
 
@@ -266,9 +341,12 @@ release's tag until you move it again.
 - **GPU not detected** — verify the runtime:
   `docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi`.
 - **Phone can't reach the Web UI** — confirm `SAUTIUM_HOST_IPS` lists the host's
-  LAN IP (the Host guard answers 421 to any address that is not the node's
-  own), then `docker compose up -d`: Compose reads `.env` when it makes the
-  container, so a `docker restart` keeps the old value.
+  LAN IP (the Host guard answers any address that is not the node's own with
+  a 421: a page that says how to open the node, since 2026-12-23), then
+  `docker compose up -d`: Compose reads `.env` when it makes the container, so
+  a `docker restart` keeps the old value. A Mac, WSL or Pi node needs its
+  `COMPOSE_FILE` line there first ([step 2](#2-configure-environment)). On
+  Windows see [step 4](#4-verify) for the port and the firewall.
 - **"Claude Code is signed out" / "Codex is signed out"** (the assistant
   says so, gear research waits for Claude Code, a notice names it and an
   amber trail leads to the Sign in button) — the node's own `data/claude` or

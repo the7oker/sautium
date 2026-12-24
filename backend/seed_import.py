@@ -1036,6 +1036,8 @@ def load_again(by_owner: bool = True) -> dict | None:
     if not _running.acquire(blocking=False):
         return None
     try:
+        # Under way from here, its download included: what offered it lets go
+        _notify_notices()
         conn = psycopg2.connect(settings.database_url)
         try:
             if marked(conn, info["version"]):
@@ -1050,6 +1052,25 @@ def load_again(by_owner: bool = True) -> dict | None:
     finally:
         _running.release()
         _notify_notices()
+
+
+def standing() -> str | None:
+    """Where the curated albums stand on this node: "here", "loading",
+    "missing" (no import began: their bundle is not here, which a start
+    downloads), "stopped" (one began and did not bring them all) — None
+    where none are due: a tree with no seed, the streaming library off."""
+    info = bundle_info()
+    if info is None:
+        return None
+    if _running.locked():
+        return "loading"
+    from db_pool import get_conn
+    with get_conn() as conn:
+        if marked(conn, info["version"]):
+            return "here"
+        if phantom_layer_off(conn):
+            return None
+        return "missing" if attempt(conn, info["version"]) is None else "stopped"
 
 
 def _notify_notices() -> None:

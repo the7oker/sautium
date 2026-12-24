@@ -727,7 +727,8 @@ def test_every_variable_a_spawn_sets_is_on_the_lean_on_list(tmp_path, monkeypatc
     from desktop import agent_login
     from providers.base import TurnEnd
 
-    monkeypatch.setattr(os.environ, "copy", lambda: {})
+    monkeypatch.setattr(agent_login, "agent_env", lambda: {})
+    monkeypatch.setattr(codex_runner, "agent_env", lambda: {})
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(runner.pwd, "getpwnam",
                         lambda name: SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir=str(tmp_path)))

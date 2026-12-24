@@ -730,26 +730,32 @@ def _cmd_create(args) -> int:
     token = CancelToken()
     if args.cancel_on_stdin:
         watch_stdin_for_cancel(token)
-    try:
-        result = create(out_dir=Path(args.out) if args.out else None,
-                        progress=printer, cancel=token, beside_music=args.now)
-    except nb.Cancelled:
-        printer.cancelled()
-        return 1
-    except nb.BackupError as e:
-        printer.failed(str(e))
-        return 1
-    except psycopg2.Error as e:
-        printer.failed(_db_error(e))
+    out = Path(args.out) if args.out else None
+    result = _told(printer, token, "written", out or backup_dir(),
+                   lambda: create(out_dir=out, progress=printer, cancel=token, beside_music=args.now))
+    if result is None:
         return 1
     printer.done(result)
+    if not args.progress_json:                  # a launcher's window and the page say it themselves
+        from backup_job import identity_words
+        words = identity_words()
+        if words:
+            TERMINAL.say(words)
     return 0
 
 
-def _db_error(e: psycopg2.Error) -> str:
-    """The database's own first line — a stopped node reads as 'connection
-    refused', not as a traceback in the launcher's row."""
-    return "database: " + (str(e).strip().splitlines() or ["unavailable"])[0]
+def _told(printer, token: CancelToken, act: str, path: Path, run: Callable, *also):
+    """What `run()` gives; None where it ended otherwise and the printer has
+    said it: cancelled, or why it failed (node_backup.said_failure). `also`:
+    what else ends it with words of its own."""
+    try:
+        return run()
+    except (*nb.FAILURES, *also) as e:
+        if isinstance(e, nb.Cancelled) or token.event.is_set():
+            printer.cancelled()
+        else:
+            printer.failed(nb.said_failure(e, act, path))
+        return None
 
 
 def _cmd_inspect(args) -> int:
@@ -793,21 +799,24 @@ def _cmd_restore(args) -> int:
             if answer.strip().lower() != "y":
                 return 1
         identity: Dict[str, bytes] = {}
+        d, filled = identity_dir(), {}
+
+        def fill_identity() -> None:
+            if d is not None:
+                filled.update(nb.write_identity(d, identity, backup_key=reader.node["pubkey"],
+                                                live_key=nb.seed_pubkey(seeds[0])))
         result = nb.restore_database(reader, target, manifest=manifest, replace=args.replace,
                                      progress=printer, file_size=path.stat().st_size,
-                                     identity_sink=identity.__setitem__, machine=this_machine())
+                                     identity_sink=identity.__setitem__, before_swap=fill_identity,
+                                     machine=this_machine())
     TERMINAL.say(f"restored {result['database']} in {nb.said_duration(result['elapsed'])}; "
                  f"{result['migrations_applied']} newer migration(s) applied"
                  + (f"; previous database kept as {result['previous']}" if result["previous"] else ""))
     for line in result["fit"]["notes"]:
         print(line)
-    d = identity_dir()
-    if d is not None:
-        out = nb.write_identity(d, identity, backup_key=reader.node["pubkey"],
-                                live_key=nb.seed_pubkey(seeds[0]))
-        if out["files"] or out["retired_added"]:
-            print(f"identity folder {d}: {len(out['files'])} document(s) and "
-                  f"{out['retired_added']} retired identity record(s) added from the backup")
+    if filled and (filled["files"] or filled["retired_added"]):
+        print(f"identity folder {d}: {len(filled['files'])} document(s) and "
+              f"{filled['retired_added']} retired identity record(s) added from the backup")
     return 0
 
 
@@ -825,15 +834,29 @@ def _share_exporter() -> tuple:
 def _cmd_export(args) -> int:
     import share
     printer = JsonProgress() if args.progress_json else HumanProgress()
-    if args.plan:
+    token = CancelToken()
+    out = Path(args.out) if args.out else Path(settings.export_dir)
+
+    def count() -> dict:
+        conn = pg_target().connect()
         try:
-            conn = pg_target().connect()
-            try:
-                scopes = share.scope_counts(conn)
-            finally:
-                conn.close()
-        except psycopg2.Error as e:
-            printer.failed(_db_error(e))
+            return share.scope_counts(conn)
+        finally:
+            conn.close()
+
+    def export() -> dict:
+        exporter, sign = _share_exporter()
+        conn = pg_target().connect()
+        try:
+            return share.export_file(
+                conn, out, kind="artists" if args.artist else "albums" if args.album else args.scope,
+                exporter=exporter, sign=sign, artists=args.artist, albums=args.album,
+                app=build_identity(), progress=printer, cancel=token.event)
+        finally:
+            conn.close()
+    if args.plan:
+        scopes = _told(printer, token, "written", out, count)
+        if scopes is None:
             return 1
         if args.progress_json:
             printer._emit({"phase": "plan", "scopes": scopes, "export_dir": settings.export_dir})
@@ -842,28 +865,10 @@ def _cmd_export(args) -> int:
                   f"to: {scopes['engaged']:,}; owned: {scopes['owned']:,}; exports go to "
                   f"{settings.export_dir}")
         return 0
-    token = CancelToken()
     if args.cancel_on_stdin:
         watch_stdin_for_cancel(token)
-    kind = "artists" if args.artist else "albums" if args.album else args.scope
-    try:
-        exporter, sign = _share_exporter()
-        conn = pg_target().connect()
-        try:
-            result = share.export_file(
-                conn, Path(args.out) if args.out else Path(settings.export_dir), kind=kind,
-                exporter=exporter, sign=sign, artists=args.artist, albums=args.album,
-                app=build_identity(), progress=printer, cancel=token.event)
-        finally:
-            conn.close()
-    except (share.ShareError, nb.BackupError) as e:
-        if token.event.is_set():
-            printer.cancelled()
-        else:
-            printer.failed(str(e))
-        return 1
-    except psycopg2.Error as e:
-        printer.failed(_db_error(e))
+    result = _told(printer, token, "written", out, export, share.ShareError)
+    if result is None:
         return 1
     summ = result["summary"]
     if args.progress_json:
@@ -884,22 +889,14 @@ def _cmd_import(args) -> int:
         watch_stdin_for_cancel(token)
     path = Path(args.file)
     dsn = settings.database_url
-    try:
+
+    def read() -> dict:
         if args.dry_run:
-            plan = share.plan_import(path, dsn, progress=printer)
-            plan.pop("have", None)
-        else:
-            plan = share.apply_import(path, dsn, confirmed=args.yes,
-                                      existing_only=args.existing_only,
-                                      progress=printer, cancel=token.event)
-    except share.ShareError as e:
-        if token.event.is_set():
-            printer.cancelled()
-        else:
-            printer.failed(str(e))
-        return 1
-    except psycopg2.Error as e:
-        printer.failed(_db_error(e))
+            return share.plan_import(path, dsn, progress=printer)
+        return share.apply_import(path, dsn, confirmed=args.yes, existing_only=args.existing_only,
+                                  progress=printer, cancel=token.event)
+    plan = _told(printer, token, "read", path, read, share.ShareError)
+    if plan is None:
         return 1
     ex, summ = plan["header"]["exporter"], plan["summary"]
     if args.progress_json:
@@ -955,18 +952,10 @@ def _cmd_merge(args) -> int:
         watch_stdin_for_cancel(token)
     idir = identity_dir()
     previous = [str(e.get("public_key_hex", "")) for e in previous_identities(idir)] if idir else []
-    try:
-        result = life_merge.merge_backup(
-            path, target=pg_target(), seeds=held_seeds("merge"), previous=previous,
-            identity_dir=idir, progress=printer, cancel=token.event, dry_run=args.dry_run)
-    except nb.Cancelled:
-        printer.cancelled()
-        return 1
-    except nb.BackupError as e:
-        printer.failed(str(e))
-        return 1
-    except psycopg2.Error as e:
-        printer.failed(_db_error(e))
+    result = _told(printer, token, "read", path, lambda: life_merge.merge_backup(
+        path, target=pg_target(), seeds=held_seeds("merge"), previous=previous,
+        identity_dir=idir, progress=printer, cancel=token.event, dry_run=args.dry_run))
+    if result is None:
         return 1
     manifest = result["manifest"]
     if args.progress_json:
@@ -1081,9 +1070,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "restore": _cmd_restore, "selftest": _cmd_selftest,
                 "export": _cmd_export, "import": _cmd_import,
                 "merge": _cmd_merge}[args.cmd](args)
-    except nb.BackupError as e:
+    except nb.FAILURES as e:        # of the commands with no printer: inspect, restore, selftest
         TERMINAL.end()
-        sys.exit(f"error: {e}")
+        act, path = ("read", args.file) if "file" in args else ("written", args.out or backup_dir())
+        sys.exit(f"error: {nb.said_failure(e, act, Path(path))}")
 
 
 if __name__ == "__main__":

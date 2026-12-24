@@ -890,11 +890,14 @@ def test_one_pick_of_apply_all_that_fails_costs_the_others_nothing(node, monkeyp
 
 # ── display-only: nothing is read off the AI's group ──────────────────────
 
-def test_nothing_is_derived_from_a_group_the_ai_gave(node, scratch_dsn):
+def test_nothing_is_derived_from_a_group_the_ai_gave(node, scratch_dsn, monkeypatch):
     """No cover (a held album's Cover Art Archive front, a file's fallback),
     no MusicBrainz genre, no album credit is read off a group the AI canon
     gave, and its bind wakes no derive; the same group verified by another
-    tier gives each, and the replacement wakes the album's credit."""
+    tier gives each, and the replacement wakes the album's credit. The held
+    album's front is not given to one with files here: those may have a
+    picture of their own, not looked for yet."""
+    import asyncio
     import select
 
     import psycopg2
@@ -902,13 +905,18 @@ def test_nothing_is_derived_from_a_group_the_ai_gave(node, scratch_dsn):
     import caa
     import covers
     import credits
-    from canon import ai_album, genres
+    from canon import genres
+    from routers import covers as covers_route
     conn, _fake = node
     with conn.cursor() as cur:
         _lib, album, rg, _rel, _recs = _lantern(cur)
         cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
-        cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
-                    "VALUES (%s, '/box/Lantern Nine', 'hqplayer', %s)", (album, cur.fetchone()[0]))
+        box = cur.fetchone()[0]
+        cur.execute("INSERT INTO albums (id, title) VALUES (gen_random_uuid(), 'Lantern Nine, held') RETURNING id::text")
+        only_held = cur.fetchone()[0]
+        for held_id in (album, only_held):
+            cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                        "VALUES (%s, '/box/' || %s, 'hqplayer', %s)", (held_id, held_id, box))
         cur.execute("SELECT id FROM mb_release_group WHERE gid = %s", (rg,))
         rg_id = cur.fetchone()[0]
         cur.execute("INSERT INTO mb_genre (id, name) VALUES (90001, 'minimalism')")
@@ -924,20 +932,29 @@ def test_nothing_is_derived_from_a_group_the_ai_gave(node, scratch_dsn):
         lc.execute(f"LISTEN {credits.ALBUM_CREDITS_CHANNEL}")
     asked = []
 
-    def ask_art(source, url):
+    async def ask_art(source, url, quiet=False):
         asked.append(url)
         return 404, "", b""
+    monkeypatch.setattr(covers_route, "fetch_art", ask_art)
 
     def derived():
         with conn.cursor() as cur:
             cur.execute("UPDATE media_files mf SET cover_id = NULL FROM album_variants av "
                         "WHERE av.id = mf.album_variant_id AND av.album_id = %s", (album,))
-            cur.execute("UPDATE albums SET cover_url = NULL WHERE id = %s", (album,))
+            cur.execute("UPDATE albums SET cover_url = NULL WHERE id::text IN (%s, %s)", (album, only_held))
+            cur.execute("UPDATE albums h SET musicbrainz_id = al.musicbrainz_id, "
+                        "mb_match_confidence = al.mb_match_confidence FROM albums al "
+                        "WHERE h.id = %s AND al.id = %s", (only_held, album))
         asked.clear()
         held = caa.fill_held_album_covers()
-        with ai_album.SessionLocal() as db:
-            covers.resolve_cover_for_folder(db, mf, ask_art)
-            db.commit()
+        with conn.cursor() as cur:
+            cur.execute("SELECT cover_url FROM albums WHERE id = %s", (album,))
+            assert cur.fetchone()[0] is None
+        with conn.cursor() as cur:
+            cur.execute("UPDATE media_files mf SET cover_id = %s FROM album_variants av "
+                        "WHERE av.id = mf.album_variant_id AND av.album_id = %s",
+                        (str(covers.SENTINEL_COVER_ID), album))
+        assert asyncio.run(covers_route.get_cover_by_media(mf)).status_code == 404
         genres.refresh_album_mb_genres()
         genres.materialize_album_genres([album])
         credits.derive_album_credits([album])

@@ -135,6 +135,36 @@ def test_a_backend_that_answers_after_its_window_is_reported_up(tmp_path, monkey
         proc.wait()
 
 
+@pytest.mark.parametrize("comes_up", [True, False])
+def test_try_again_beside_a_backend_that_is_only_late_waits_on_for_it(tmp_path, monkeypatch, comes_up):
+    """The panel's button beside a backend minutes into a data migration said
+    all was up, and closed the panel. It is never stopped for a press."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(service_manager, "_READY_PATIENCE_SECONDS", 0.3)
+    monkeypatch.setattr(ServiceManager, "_backend_up", lambda self, proc: None)
+    sm = ServiceManager({"ports": {"web": 18999}})
+    listener = FakeListener()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    sm.backend_proc = proc
+    try:
+        assert sm._await_ready(proc, listener, "tok")
+        said = []
+        assert "No answer" in sm._start_backend(said.append)        # still late, and still its own process
+        assert said == ["Waiting for backend to be ready..."] and proc.poll() is None
+        monkeypatch.setattr(service_manager, "_READY_PATIENCE_SECONDS", 10)
+        answers = []
+        pressed = threading.Thread(target=lambda: answers.append(sm._start_backend(None)))
+        pressed.start()
+        listener.notify("tok") if comes_up else proc.kill()
+        pressed.join(10)
+        assert answers == [None if comes_up else "The backend stopped while starting"]
+        assert not comes_up or sm._start_backend(None) is None
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_a_backend_that_dies_after_its_window_is_not_reported_up(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))

@@ -127,21 +127,21 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
         reader = nb.BackupReader(fp)
         reader.unlock_with_seeds(seeds)
         manifest = reader.read_manifest()
+        filled: Dict[str, object] = {}
+
+        def fill_identity() -> None:
+            progress("Completing the identity folder…")
+            filled.update(nb.write_identity(identity_dir(), identity_files,
+                                            backup_key=reader.node["pubkey"],
+                                            live_key=nb.seed_pubkey(seeds[0])))
         result = nb.restore_database(reader, target, manifest=manifest, replace=replace,
                                      progress=show, file_size=total,
-                                     identity_sink=identity_files.__setitem__,
+                                     identity_sink=identity_files.__setitem__, before_swap=fill_identity,
                                      machine=nb.machine_facts(get_data_dir()))
-    progress("Completing the identity folder…")
-    result["identity"] = nb.write_identity(identity_dir(), identity_files,
-                                           backup_key=reader.node["pubkey"],
-                                           live_key=nb.seed_pubkey(seeds[0]))
+    result["identity"] = filled
     for line in result["fit"]["notes"]:
         logger.info("restore: %s", line)
     return result
-
-
-def _said(e: Exception) -> str:
-    return str(e) if isinstance(e, nb.BackupError) else f"Cannot read the file: {e}"
 
 
 class RestoreDialog(ctk.CTkToplevel):
@@ -153,10 +153,13 @@ class RestoreDialog(ctk.CTkToplevel):
     manifest — or with why it cannot open: no identity here yet, the key
     still being made, another identity's backup. `on_ready(path, manifest)`
     fires once the file is open and compatible — the caller decides what
-    happens next."""
+    happens next. `unfinished`: the backup chosen in the set-up whose restore
+    did not finish, offered as if picked; `on_leave` fires when the owner
+    says no to it (closing the window is no answer)."""
 
     def __init__(self, parent, *, on_ready: Callable[[Path, dict], None],
-                 confirm_replace: bool = False):
+                 confirm_replace: bool = False, unfinished: Optional[Path] = None,
+                 on_leave: Callable[[], None] = lambda: None):
         super().__init__(parent)
         self.title("Restore from backup")
         self.geometry("520x300")
@@ -164,6 +167,7 @@ class RestoreDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
         self._on_ready = on_ready
+        self._on_leave = on_leave
         self._confirm_replace = confirm_replace
         self._path: Optional[Path] = None
         self._manifest: Optional[dict] = None
@@ -172,7 +176,9 @@ class RestoreDialog(ctk.CTkToplevel):
                      font=ctk.CTkFont(size=18, weight="bold")).pack(pady=(16, 4))
         ctk.CTkLabel(
             self, text_color="gray", justify="left", wraplength=470,
-            text=("A .sbk file written by Settings › Library › Backup. It opens on a node that "
+            text=("The backup you chose in the set-up was not restored. Restore it now, or later in "
+                  "Settings & Tools › Backup & Restore.") if unfinished else (
+                  "A .sbk file written by Settings › Library › Backup. It opens on a node that "
                   "holds its identity: on a new machine, bring the identity here first (its "
                   "identity file, or the account made with the same nickname and password)."),
         ).pack(padx=24, anchor="w")
@@ -192,17 +198,24 @@ class RestoreDialog(ctk.CTkToplevel):
         self._btn_go = ctk.CTkButton(btns, width=140, command=self._finish, state="disabled",
                                      text="Restore now" if confirm_replace else "Use this backup")
         self._btn_go.pack(side="right")
-        ctk.CTkButton(btns, text="Cancel", width=100, command=self.destroy,
+        ctk.CTkButton(btns, text="Not now" if unfinished else "Cancel", width=100, command=self._leave,
                       fg_color="transparent", border_width=1).pack(side="right", padx=(0, 8))
+        if unfinished:
+            self._take(unfinished)
+
+    def _leave(self) -> None:
+        self.destroy()
+        self._on_leave()
 
     def _choose(self) -> None:
         from tkinter import filedialog
         chosen = filedialog.askopenfilename(
             title="Sautium backup", parent=self,
             filetypes=[("Sautium backup", "*" + nb.FILE_SUFFIX), ("All files", "*.*")])
-        if not chosen:
-            return
-        path = Path(chosen)
+        if chosen:
+            self._take(Path(chosen))
+
+    def _take(self, path: Path) -> None:
         self._path, self._manifest = path, None
         self._btn_go.configure(state="disabled")
         self._file_label.configure(text=path.name, text_color=("black", "white"))
@@ -210,14 +223,14 @@ class RestoreDialog(ctk.CTkToplevel):
             with open(path, "rb") as fp:
                 header, _ = nb.read_header(fp)
         except (nb.BackupError, OSError) as e:
-            self._status.configure(text=_said(e), text_color="#ef4444")
+            self._status.configure(text=nb.said_failure(e, "read", path), text_color="#ef4444")
             return
         facts = (f"Backup of {header['node']['username']} from "
                  f"{header.get('created_at', '')[:10]}, key {header['node']['pubkey'][:12]}…")
         try:
             manifest = open_backup(path)
         except (nb.BackupError, OSError) as e:
-            self._status.configure(text=f"{facts}\n\n{_said(e)}", text_color="#ef4444")
+            self._status.configure(text=f"{facts}\n\n{nb.said_failure(e, 'read', path)}", text_color="#ef4444")
             return
         self._manifest = manifest
         text = f"{facts}\nContents: " + describe(manifest)

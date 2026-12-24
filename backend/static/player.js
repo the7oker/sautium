@@ -58,12 +58,31 @@
   let _disconnectPaint = null;
   // Mirrors the painted state for the shell's strip: down once the grace
   // ran out, up again on the first message the reconnect delivers.
+  // A node that refuses this page over the two clocks (auth.js) answers: the
+  // stream is refused with the rest, and what the shell hears is no lost link.
   let _linkDown = false;
+  let _lostSaid = false;
   function announceLink(up) {
-    if (_linkDown === !up) return;
     _linkDown = !up;
-    window.dispatchEvent(new CustomEvent('sautium:link', { detail: { up } }));
+    const lost = _linkDown && !window.Sautium.auth.clocksApart();
+    if (lost === _lostSaid) return;
+    _lostSaid = lost;
+    window.dispatchEvent(new CustomEvent('sautium:link', { detail: { up: !lost } }));
   }
+  // Refused no more, the stream has the grace anew to open: the link is
+  // called lost if it does not, not for the moment it takes.
+  window.addEventListener('sautium:clocks', () => {
+    if (window.Sautium.auth.clocksApart()) announceLink(!_linkDown);
+    else if (_linkDown) { _linkDown = false; armDisconnectPaint(); }
+  });
+  // Said to a page whose stream opened before the clocks parted, it would
+  // stand until that page's next request, and an idle one makes none. A clock
+  // is put right in another window: this one back in focus asks once. A page
+  // that was hidden meanwhile asks as its stream re-opens (`sautium:wake`).
+  window.addEventListener('focus', () => {
+    if (!window.Sautium.auth.clocksApart()) return;
+    fetch('/api/player/status').catch(err => console.debug('the window is back:', err.message));
+  });
 
   // One id per page load — never sessionStorage, which Duplicate Tab
   // copies. The server binds what this page asks of its event stream (the
@@ -208,6 +227,9 @@
           if (_chainRead) _chainRead.abort();
           _statusSeq++;
           meterInterest.restate();
+          // A message that came while there was no connection was said to
+          // nobody: the badge, the friends list and an open thread read anew.
+          window.dispatchEvent(new CustomEvent('sautium:chat-changed'));
         } else if (msg.t === 'library') {
           window.dispatchEvent(new CustomEvent('sautium:library', { detail: msg.d }));
         } else if (msg.t === 'meter') {
@@ -234,6 +256,7 @@
   function armDisconnectPaint() {
     console.debug('events stream down; painting disconnected in',
       DISCONNECT_GRACE_MS / 1000 + 's');
+    clearTimeout(_disconnectPaint);
     _disconnectPaint = setTimeout(() => {
       _disconnectPaint = null;
       console.debug('events stream still down; painting disconnected');
@@ -254,10 +277,7 @@
   // to be current — and armed whatever the stream said before, so a
   // re-open that does not get through is said (the link strip) instead of
   // leaving the old state on screen in silence.
-  window.addEventListener('sautium:wake', () => {
-    if (_disconnectPaint) clearTimeout(_disconnectPaint);
-    armDisconnectPaint();
-  });
+  window.addEventListener('sautium:wake', armDisconnectPaint);
 
   // SSE events are dispatched as soon as the message lands; if we made
   // the handler async directly, two rapid playlist mutations would race

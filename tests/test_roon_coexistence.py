@@ -2348,7 +2348,8 @@ def test_next_previous_or_a_seek_once_roon_stopped_an_hqplayer_it_took_idle_is_r
         _read_on(fake, lambda: _statuses(fake, k) >= 2)
         _observed("L11-roon-stopped-idle", refused=refused, mirror=b._mirror,
                   node_commands=_node_commands(fake, n, roon))
-        assert refused == (False, False, False) and "another app is playing through" in words
+        # nothing plays there now: the words say what it holds, not that it plays
+        assert refused == (False, False, False) and "holds a playlist from elsewhere" in words
         assert _node_commands(fake, n, roon) == [] and fake.playlist[0].endswith("/stream.raw")
     finally:
         b.shutdown()
@@ -6607,7 +6608,8 @@ def _a_music_folder_that_answers(monkeypatch, tmp_path, missing: tuple) -> list:
     def look(path=None, wait=False):
         looks.append(wait)
         folder = scanner._look_of(path)
-        scanner._record(folder, scanner._answer(path), scanner._next_ticket(folder), wake=False)
+        unreachable, reason = scanner._answer(path)
+        scanner._record(folder, unreachable, scanner._next_ticket(folder), wake=False, reason=reason)
 
     def not_here(it) -> bool:
         path = it.source.get("path") if it.source.get("kind") == "file" else None
@@ -6783,3 +6785,20 @@ def test_while_a_start_waits_on_an_hqplayer_that_rests_on_another_controllers_pl
         prov.land("stream-1", "stream-2")
         b.shutdown()
         other.close()
+
+
+@pytest.mark.parametrize("word", ["stop", "pause"])
+def test_play_after_a_word_that_halted_a_take_back_takes_it_back(tmp_path, proxy, renderers, nodes, quality,
+                                                                 monkeypatch, word):
+    """Pressed while the halted load still waited for its stream, Play waited on
+    that load, and ended with it."""
+    r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("taken") and _said_spot(n.last) is not None, timeout=5, what="the spot")
+    gate = _gated_serve(n, monkeypatch)
+    assert n.backend.play()
+    wait_for(lambda: n.last.state == "loading", timeout=5, what="the load under way")
+    assert getattr(n.backend, word)() and n.backend.play()
+    gate.set()
+    plays_until(r, lambda: r.state == "PLAYING" and "raat://" not in r.uri and n.last.state == "playing",
+                seconds=10, what="taken back")

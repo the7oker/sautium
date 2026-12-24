@@ -34,6 +34,7 @@ from models import (
     ArtistBio, Tag, ArtistTag, Album, TrackArtist
 )
 from lastfm_layer import pin_bio_digests, pin_genre_digests
+from outside_text import web_address
 from uuid_utils import tag_uuid
 
 logger = logging.getLogger(__name__)
@@ -712,7 +713,7 @@ def _artist_info(data: Dict[str, Any]) -> Dict[str, Any]:
     bio = data.get("bio") or {}
     return {
         "bio": {"summary": bio.get("summary") or None, "content": bio.get("content") or None,
-                "url": data.get("url") or None},
+                "url": web_address(data.get("url"))},
         "stats": {"listeners": int(data.get("listeners") or 0),
                   "playcount": int(data.get("playcount") or 0)},
         # Last.fm's canonical MBID for this name — disambiguates namesakes
@@ -1478,7 +1479,7 @@ class LastFmService:
         summary, content = wiki.get("summary") or None, wiki.get("content") or None
         if not summary and not content:
             return None
-        return {"summary": summary, "content": content, "url": data.get("url") or None,
+        return {"summary": summary, "content": content, "url": web_address(data.get("url")),
                 "expires_at": kept_until(answer)}
 
     def enrich_genre(self, db: Session, genre_id: int, genre_name: str) -> Dict[str, Any]:

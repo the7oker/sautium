@@ -13,15 +13,16 @@ import sys
 import threading
 import time
 import zlib
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, Iterable, Iterator, List, Sequence, Set, Tuple
+from typing import Optional, Callable, Collection, Dict, Any, Iterable, Iterator, List, Sequence, Set, Tuple
 
 import mutagen
+from mutagen.apev2 import APEBinaryValue, APETextValue
 from mutagen.flac import FLAC
 from mutagen import MutagenError
 from sqlalchemy import text
@@ -41,11 +42,13 @@ from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
 import file_stat
 import folder_pictures
+import left_out
 from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
+from wavpack import WavPack
 import cue_sheet
 
 logger = logging.getLogger(__name__)
@@ -62,7 +65,14 @@ _ALBUM_GENRE_UPSERT = text("""
 """)
 
 # Supported audio extensions
-AUDIO_EXTENSIONS = {'.flac', '.ape', '.wav', '.aiff', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
+AUDIO_EXTENSIONS = {'.flac', '.ape', '.wav', '.aiff', '.aif', '.wv', '.tta', '.dsf', '.dff', '.mp3', '.ogg', '.m4a'}
+
+
+def audio_format(suffix: str) -> str:
+    """A file's format as the catalogue names it (audio_file_format), by its
+    suffix: `.aif` is the short spelling of `.aiff`."""
+    name = suffix.lstrip(".").upper()
+    return "AIFF" if name == "AIF" else name
 
 
 def hidden_name(name: str) -> bool:
@@ -120,8 +130,18 @@ UNREACHABLE = {
 }
 
 
-def unreachable_words() -> str:
-    """The refusal's sentence on this node (UNREACHABLE)."""
+# A folder that is there and that the system does not let this node read: a
+# folder of another account, a share with rights of its own, macOS' refused
+# permission. Nothing is reconnected there, so the sentence is its own.
+NOT_ALLOWED = ("The system does not let Sautium read the music folder ({reason}), so nothing was scanned. "
+               "Allow it to read the folder, then scan again.")
+
+
+def unreachable_words(refused: str = "") -> str:
+    """A refused scan's sentence on this node: UNREACHABLE, or NOT_ALLOWED
+    with the system's word."""
+    if refused:
+        return NOT_ALLOWED.format(reason=refused)
     import library_root
     from claude_code import is_launcher_mode
     return UNREACHABLE["pick" if library_root.picks()
@@ -132,6 +152,12 @@ def unreachable_words() -> str:
 # the Away rows' Remove, the yes of a removal's question, the removal itself:
 # a removal's own sentence, not a scan's (the owner, FOLDER-AWAY-1 Q5)
 REMOVAL_UNREACHABLE = "The folder is not connected, so nothing was removed. Connect it, then remove them."
+REMOVAL_NOT_ALLOWED = ("The system does not let Sautium read the folder ({reason}), so nothing was removed. "
+                       "Allow it to read the folder, then remove them.")
+
+
+def removal_words(refused: str = "") -> str:
+    return REMOVAL_NOT_ALLOWED.format(reason=refused) if refused else REMOVAL_UNREACHABLE
 
 
 # Each folder of the library has its state, two ways (LIBRARY-FOLDERS-1: a
@@ -160,7 +186,8 @@ class _Look:
         self.path = path
         self.cond = threading.Condition()
         self.unreachable = False
-        self.shown = False
+        self.refused = ""             # the system's word, of a folder it does not let us read
+        self.shown = (False, "")      # (unreachable, refused), as the notices last had them
         self.ticket = 0
         self.recorded = 0             # the ticket the recorded answer is from
         self.wanted = False           # the worker's queue of one,
@@ -208,20 +235,32 @@ def _holds(path: str) -> bool:
                              (path.rstrip("/") + "/",))["x"])
 
 
-def _answer(path: str) -> bool:
-    """The look itself: the folder is not there (a disk pulled, its mount
-    point gone with it; a folder removed), or is there and holds nothing
-    while the catalogue knows files under it — a drvfs mount that dropped
-    under a running node, a Docker bind that came up on an empty directory.
-    An unreadable path counts as not there. A walk over such a folder finds
-    nothing and reads as a scan, or as every file deleted. An empty folder
-    the catalogue holds nothing of is a folder with nothing in it yet."""
+def _answer(path: str) -> Tuple[bool, Optional[OSError]]:
+    """The look itself, whether the folder is unreachable and the system's
+    reason: the folder is not there (a disk pulled, its mount point gone with
+    it; a folder removed), it is there and may not be read (_refusal), or it
+    is there and holds nothing while the catalogue knows files under it — a
+    drvfs mount that dropped under a running node, a Docker bind that came up
+    on an empty directory. A walk over such a folder finds nothing and reads
+    as a scan, or as every file deleted. An empty folder the catalogue holds
+    nothing of is a folder with nothing in it yet."""
     try:
         with os.scandir(settings.translate_to_local_path(path)) as it:
             empty = next(it, None) is None
-    except OSError:
-        return True
-    return empty and _holds(path)
+    except OSError as e:
+        return True, e
+    return empty and _holds(path), None
+
+
+def _refusal(reason: Optional[OSError]) -> str:
+    """The system's word where it keeps this node from a folder that is
+    there, "" for any other reason: such a folder is never "reconnected".
+    Windows says a share's wrong password by a number of its own, which
+    Python gives no class."""
+    ERROR_LOGON_FAILURE = 1326
+    if isinstance(reason, PermissionError) or getattr(reason, "winerror", None) == ERROR_LOGON_FAILURE:
+        return reason.strerror
+    return ""
 
 
 def _next_ticket(look: "_Look") -> int:
@@ -242,17 +281,21 @@ def _reach_moved() -> None:
         router.notify_library_subscribers()
 
 
-def _record(look: "_Look", unreachable: bool, ticket: int, wake: bool) -> None:
+def _record(look: "_Look", unreachable: bool, ticket: int, wake: bool, reason: Optional[OSError] = None) -> None:
+    refused = _refusal(reason)
     with look.cond:
         if ticket < look.recorded:
             return
         look.recorded = ticket
         back = look.unreachable and not unreachable
-        moved = look.unreachable != unreachable
-        look.unreachable = unreachable
-        wake = wake and unreachable != look.shown
+        moved = (look.unreachable, look.refused) != (unreachable, refused)
+        look.unreachable, look.refused = unreachable, refused
+        wake = wake and (unreachable, refused) != look.shown
         if wake:
-            look.shown = unreachable
+            look.shown = (unreachable, refused)
+    if moved and unreachable:
+        logger.warning("Music folder %s does not answer: %s", look.path,
+                       reason or "it is empty, and the library holds files under it")
     if wake:
         db_execute("NOTIFY sautium_notices")
     if back:
@@ -271,9 +314,15 @@ def folder_unreachable(path: str, wake: bool = True) -> bool:
     they show."""
     look = _look_of(path)
     ticket = _next_ticket(look)          # ordered by when it started, not when it ended
-    answer = _answer(path)
-    _record(look, answer, ticket, wake)
+    answer, reason = _answer(path)
+    _record(look, answer, ticket, wake, reason)
     return answer
+
+
+def folder_refused(path: str) -> str:
+    """The system's word where the last look found the folder there and not
+    to be read; "" for a folder that answers, or is not connected."""
+    return _look_of(path).refused
 
 
 def look_all(wake: bool = True) -> Dict[str, bool]:
@@ -364,7 +413,7 @@ def folders_unreachable_now() -> Dict[str, bool]:
             else:
                 look.given_up = True
                 answer = True
-            look.shown = answer
+            look.shown = (answer, look.refused if answer else "")
         answers[look.path] = answer
     return answers
 
@@ -391,17 +440,17 @@ def _look_worker(look: "_Look") -> None:
             look.ticket += 1
             look.looking, look.look_ticket, look.look_started = True, look.ticket, time.monotonic()
         try:
-            answer = _answer(look.path)
-            _record(look, answer, look.look_ticket, wake=False)
+            answer, reason = _answer(look.path)
+            _record(look, answer, look.look_ticket, wake=False, reason=reason)
         except Exception as e:
             logger.error(f"Music folder look failed: {e}", exc_info=True)
             answer = None
         with look.cond:
             wake = (answer is not None and look.recorded == look.look_ticket
-                    and answer != look.shown
+                    and (answer, look.refused) != look.shown
                     and (look.look_wakes or (look.given_up and not answer)))
             if wake:
-                look.shown = answer
+                look.shown = (answer, look.refused)
             look.looking = False
             look.done += 1
             look.cond.notify_all()
@@ -411,7 +460,12 @@ def _look_worker(look: "_Look") -> None:
 
 class LibraryUnreachable(RuntimeError):
     """A scan refused: no folder of its scope answers (folder_unreachable).
-    An expected condition, not a failure of the scan."""
+    An expected condition, not a failure of the scan. `refused`: the system's
+    word where it keeps this node from one of them."""
+
+    def __init__(self, refused: str = ""):
+        super().__init__(unreachable_words(refused))
+        self.refused = refused
 
 
 def refuse_if_unreachable(folders: Optional[Sequence[str]] = None) -> List[str]:
@@ -424,7 +478,7 @@ def refuse_if_unreachable(folders: Optional[Sequence[str]] = None) -> List[str]:
     folders = list(library_root.paths() if folders is None else folders)
     answering = [path for path in folders if not folder_unreachable(path)]
     if folders and not answering:
-        raise LibraryUnreachable(unreachable_words())
+        raise LibraryUnreachable(next(filter(None, map(folder_refused, folders)), ""))
     return answering
 
 
@@ -727,7 +781,8 @@ def _ensure_album(db: Session, album_id: str, title: str, credit: str,
 def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink,
                     stats: Dict[str, int], progress_cb: Optional[callable] = None,
                     cancel_check: Optional[callable] = None,
-                    entered_at: Optional[datetime] = None) -> None:
+                    entered_at: Optional[datetime] = None,
+                    not_taken: Optional[Dict[str, str]] = None) -> None:
     """Phase 2 of a scan: canonical entities and file rows from extracted
     metadata. ``entries`` = ``(dir_path, metadata)`` — the directory in DB
     form (the variant key) and the metadata as extract_metadata returns it
@@ -741,7 +796,11 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
     that one instant (album_variants.entered_at), written at the copy's
     insert and never after. An import called on its own is a round of its
     own.
+
+    ``not_taken``: filled with the path of each entry no row was made of and
+    the reason (left_out).
     """
+    not_taken = {} if not_taken is None else not_taken
     for key in ("added", "errors", "unique_tracks"):
         stats.setdefault(key, 0)
     entered_at = entered_at or datetime.now(timezone.utc)
@@ -791,9 +850,11 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
             file_path = metadata.get("file_path")
             try:
                 # Validate required fields
+                too_long = metadata.get("too_long") or ()
                 if not metadata.get("title"):
                     logger.warning(f"Missing title for {file_path}, skipping")
                     stats["errors"] += 1
+                    not_taken[file_path] = left_out.TOO_LONG if "title" in too_long else left_out.NO_TITLE
                     continue
                 # Per-track artist owns the TRACK identity — compilation cuts
                 # belong to their real artists, not 'Various Artists'; the
@@ -804,6 +865,8 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                 if not track_artist_name:
                     logger.warning(f"Missing artist for {file_path}, skipping")
                     stats["errors"] += 1
+                    not_taken[file_path] = (left_out.TOO_LONG if {"artist", "album_artist"} & set(too_long)
+                                            else left_out.NO_ARTIST)
                     continue
                 if not metadata.get("album"):
                     logger.info(f"No album tag, using title as album: {metadata['title']}")
@@ -1042,6 +1105,9 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                 if stats["added"] % 100 == 0:
                     derive_composers(db, derive_due)
                     derive_due.clear()
+                    saves = stats["added"] // 100
+                    if saves & (saves - 1) == 0:        # the first save, then each time they doubled
+                        db.execute(text(f"NOTIFY {library_counts.FILES_ADDED}"))
                     db.commit()
                     library_counts.moved()
                     lock_credits(db)
@@ -1050,6 +1116,7 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
             except Exception as e:
                 logger.error(f"Error processing {file_path}: {e}")
                 stats["errors"] += 1
+                not_taken[file_path] = left_out.FAILED
         derive_composers(db, derive_due)
         settle_copies(db, [v.id for v in caches["variant"].values()], fresh=frozenset(fresh))
         db.commit()
@@ -1062,6 +1129,8 @@ def _genres_of(genre_tag: str, caches, pending_cache, db: Session) -> List[Genre
     out: Dict[Any, Genre] = {}
     for gn in parse_genre_string(genre_tag):
         gn = normalize_genre_name(gn)
+        if len(gn) > Genre.name.type.length:
+            continue                # a sentence, no genre's name (fit_tags)
         g_uid = genre_uuid(gn)
         genre = caches["genre"].get(g_uid)
         if genre is None:
@@ -1148,10 +1217,11 @@ _REREAD_SQL = text(f"""
         raw_track_name = :raw_track_name, raw_artist = :raw_artist,
         raw_album_artist = :raw_album_artist, raw_album = :raw_album, raw_year = :raw_year,
         raw_genre = :raw_genre, raw_composers = CAST(:raw_composers AS text[]),
-        -- a file that changed is decoded and read for art again; a file read
-        -- again only because the reader sees more (tags_read_rev) keeps both
+        -- a file that changed is decoded again and its cover looked for again;
+        -- a file read again only because the reader sees more (tags_read_rev)
+        -- keeps both
         decode_refused = CASE WHEN {_SAME_STAT} THEN decode_refused ELSE false END,
-        cover_processed_at = CASE WHEN {_SAME_STAT} THEN cover_processed_at END,
+        cover_id = CASE WHEN {_SAME_STAT} THEN cover_id END,
         -- the canon reads the file again when what it decides on moved: a
         -- name, a number, a total (the right-hand columns are the old row's)
         content_at = CASE WHEN stat_mtime_ns IS NOT NULL AND (
@@ -1668,12 +1738,66 @@ def reread_due() -> bool:
         return (walked or 0) < TAGS_READ_REV or folder_pictures.walk_due(db)
 
 
+def _utf8_or_nothing(value: APETextValue, data: bytes) -> None:
+    try:
+        value.value = data.decode("utf-8")
+    except UnicodeDecodeError:
+        value.value = ""
+
+
+# APEv2's text is UTF-8, and mutagen refuses the whole file for one item that
+# is not (a genre an old tagger wrote in cp1251): such an item says nothing,
+# and the file keeps the rest of its tags.
+APETextValue._parse = _utf8_or_nothing
+
+# What a tag's column holds of it, in characters; a composer waits for its
+# derive as written (credits._names_of), in an index entry of 2 712 bytes.
+_TAG_WIDTHS = {"title": Track.title.type.length, "artist": Artist.name.type.length,
+               "album": Album.title.type.length, "album_artist": Artist.name.type.length,
+               "label": Album.label.type.length, "catalog_number": Album.catalog_number.type.length,
+               "isrc": MediaFile.isrc.type.length}
+_COMPOSER_BYTES = 2600
+_INTEGER_MAX = 2 ** 31 - 1
+
+
+def fit_tags(md: Dict[str, Any]) -> Dict[str, Any]:
+    """A file's tags as their columns take them: a value that does not fit is
+    left out whole, as if the file did not have it, so an odd tag costs that
+    tag and never the file. Nothing is cut: of a title, an artist or an album
+    a cut value would mint the identity of a name nobody wrote, and of the
+    others it would say what the file does not. A list is split before it is
+    measured, a genre tag at its genres (_genres_of). A title, or the last of
+    the artists, left out is what keeps a file out: ``too_long`` names what
+    went for its length, and the file is said with that reason (left_out).
+    Every reader hands its metadata through here: the scan's and the
+    HQPlayer library's."""
+    long = set()
+    for key, value in md.items():
+        if isinstance(value, str) and key in _TAG_WIDTHS and len(value) > _TAG_WIDTHS[key]:
+            long.add(key)
+    # a cue sheet's text may hold a NUL, which no text column takes
+    out = long | {key for key in (*_TAG_WIDTHS, "date", "genre") if "\x00" in (md.get(key) or "")}
+    out |= {key for key in ("track_number", "track_total", "disc_total")
+            if not 0 <= (md.get(key) or 0) <= _INTEGER_MAX}
+    fitting = {**md, **dict.fromkeys(out), "too_long": long}
+    if "title" in out and md.get("cue_start_seconds") is not None:
+        fitting["title"] = cue_sheet.numbered(md["track_number"])
+    if not 0 <= (md.get("disc_number") or 0) <= _INTEGER_MAX:
+        fitting["disc_number"] = 1              # as a disc number that is no number
+    fitting["composers"] = [c for c in md.get("composers") or []
+                            if len(c.encode()) <= _COMPOSER_BYTES and "\x00" not in c]
+    if out:
+        logger.info("Tags left out of %s, which no column holds: %s", md.get("file_path"), ", ".join(sorted(out)))
+    return fitting
+
+
 def tag_values(audio, vorbis_key: str, id3_key: str = None, mp4_key: str = None) -> List[str]:
     """A tag's values as the container keeps them, in its order, empty ones
     dropped: a Vorbis field list, an ID3 frame's text list (a v2.4
     multi-value frame — its `str()` joins with NUL, which PostgreSQL
     refuses; v2.3's `/` is never split), an MP4 atom list (a trkn/disk pair
-    keeps its first number), an APE item's NUL-separated values."""
+    keeps its first number), an APE item's NUL-separated values (a binary
+    item is no text)."""
     for key, of_tags in ((vorbis_key, False), (id3_key, True), (mp4_key, True)):
         if not key or (of_tags and audio.tags is None):
             continue
@@ -1682,7 +1806,7 @@ def tag_values(audio, vorbis_key: str, id3_key: str = None, mp4_key: str = None)
         except (ValueError, KeyError):
             # VorbisComment refuses a non-ASCII key such as ©nam
             continue
-        if not val:
+        if not val or isinstance(val, APEBinaryValue):
             continue
         if hasattr(val, "text"):
             items = val.text
@@ -1817,6 +1941,17 @@ class LibraryScanner:
         # did not answer — not walked, named in its outcome
         self.last_scopes: List[Tuple[str, bool]] = []
         self.last_out: List[str] = []
+        # The files the last scan met and did not add, by host path with the
+        # reason (left_out), and those it left to a writer; its walk: the
+        # audio files' walk paths by host path, and their stats by walk path
+        self.last_not_taken: Dict[str, str] = {}
+        self.last_held: Set[str] = set()
+        # The images it met whose slices the catalogue holds and whose cue
+        # sheet gives no track any more, by stored path: left as they are,
+        # for a Rescan's question (plan_prune)
+        self.last_uncut: Set[str] = set()
+        self._walked: Dict[str, Path] = {}
+        self._walk_stats: Dict[str, file_stat.FileStat] = {}
 
     @staticmethod
     def extract_metadata(file_path: Path) -> Optional[Dict[str, Any]]:
@@ -1833,12 +1968,13 @@ class LibraryScanner:
             # were not read from (LIBRARY-WATCH-DESIGN §6.1).
             stat = file_stat.stat_of(str(file_path))
             birth_ns = file_stat.birth_ns(str(file_path))
-            audio = mutagen.File(file_path)
+            audio = (WavPack(file_path) if file_path.suffix.lower() == ".wv"
+                     else mutagen.File(file_path))
             if audio is None:
                 logger.warning(f"Unsupported format: {file_path}")
                 return None
 
-            file_format = file_path.suffix.lstrip('.').upper()
+            file_format = audio_format(file_path.suffix)
 
             # Audio properties — not all formats expose all fields
             info = audio.info if hasattr(audio, 'info') and audio.info else None
@@ -1942,6 +2078,7 @@ class LibraryScanner:
         stats: Optional[Dict[str, "file_stat.FileStat"]] = None,
         gone: Optional[List[str]] = None,
         pictures: Optional[Dict[str, "folder_pictures.Seen"]] = None,
+        not_taken: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[Path], List[Path], List[str]]:
         """
         Recursively find all audio files (and cue sheets) in the scanner's
@@ -1965,8 +2102,12 @@ class LibraryScanner:
             gone: filled with the scopes whose folder no longer exists —
                   every file the catalogue holds under it is missing.
             pictures: filled with the size and time of each picture that may
-                  be an artist's photo (folder_pictures.candidate), by its
-                  walk path. None is opened.
+                  be an artist's photo or is an album's sleeve
+                  (folder_pictures.candidate), by its walk path. None is
+                  opened.
+            not_taken: filled with each audio file no scan can take, by its
+                  walk path, and why: a format this node does not read, or a
+                  path that is no Unicode, which no text column holds.
 
         Returns:
             (audio file Paths, .cue file Paths, folders that could not be
@@ -2010,7 +2151,7 @@ class LibraryScanner:
                 if gone is not None:
                     gone.append(scope)
                 continue
-            logger.info(f"Searching for audio files in {root}")
+            logger.info(f"Searching for audio files in {left_out.storable(str(root))}")
             folders.append((str(root.absolute()), recursive))
         while folders:
             if cancel_check and cancel_check():
@@ -2020,6 +2161,7 @@ class LibraryScanner:
             here_audio: List[Path] = []
             here_cues: List[Path] = []
             here_pictures: Dict[str, folder_pictures.Seen] = {}
+            here_not_taken: Dict[str, str] = {}
             subfolders: List[str] = []
             try:
                 with os.scandir(folder) as it:
@@ -2031,14 +2173,20 @@ class LibraryScanner:
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
                             picture = pictures is not None and folder_pictures.candidate(entry.name)
-                            if suffix not in AUDIO_EXTENSIONS and suffix != ".cue" and not picture:
+                            other = suffix in left_out.OTHER_AUDIO
+                            if (suffix not in AUDIO_EXTENSIONS and suffix != ".cue" and not picture
+                                    and not other):
                                 continue
                             if entry.is_symlink() and not link_admitted(entry.path):
-                                logger.warning(f"Not scanned: {entry.path} is a link that "
+                                logger.warning(f"Not scanned: {left_out.storable(entry.path)} is a link that "
                                                "leaves the folders this node reads")
                                 continue
-                            if suffix in AUDIO_EXTENSIONS:
-                                if stat_entry(entry):
+                            if other:
+                                here_not_taken[entry.path] = left_out.FORMAT
+                            elif suffix in AUDIO_EXTENSIONS:
+                                if left_out.storable(entry.path) != entry.path:
+                                    here_not_taken[entry.path] = left_out.NAME
+                                elif stat_entry(entry):
                                     here_audio.append(Path(entry.path))
                             elif suffix == ".cue":
                                 if stat_entry(entry):
@@ -2054,13 +2202,17 @@ class LibraryScanner:
                 # it: the cue it could not see would turn its image into one
                 # track and supersede the slices, and the prune keeps what
                 # lies under it.
-                logger.warning(f"Could not read {folder}: {err}")
-                unread.append(folder)
+                # In a text column's words: nothing the catalogue holds lies
+                # under a folder whose name is no Unicode
+                unread.append(left_out.storable(folder))
+                logger.warning(f"Could not read {unread[-1]}: {err}")
                 continue
             audio_files.extend(here_audio)
             cue_files.extend(here_cues)
             if pictures is not None:
                 pictures.update(here_pictures)
+            if not_taken is not None:
+                not_taken.update(here_not_taken)
             if recursive:
                 folders.extend((f, True) for f in subfolders)
             if limit and len(audio_files) >= limit:
@@ -2086,7 +2238,34 @@ class LibraryScanner:
                 whole=not self.last_out and set(self.folders) <= {s for s, r in judged if r})
             db.commit()
         if met["changed"] or met["gone"]:
-            logger.info("Pictures in the library's folders that may be artists' photos: %s", met)
+            logger.info("Pictures in the library's folders, artists' photos and sleeves: %s", met)
+
+    def keep_left_out(self, says: bool) -> Dict[str, int]:
+        """The last scan's word on the files it did not add, kept
+        (left_out.record): after a whole round, once its files are in the
+        library. `says`: a person's or the start's round, which may put a
+        file on the list; a watcher's hands its own to the burst's end
+        (left_out.Landed). Returns the counts by reason, for the outcome."""
+        import library_root
+        import library_watch
+        scopes = _still_answering(self.last_scopes)
+        unread = [settings.translate_to_host_path(u) for u in self.last_unread]
+        written = library_watch.being_written()
+
+        def arriving(host: str) -> bool:
+            fp = self._walked.get(host)
+            # none: its name decided, not its contents
+            return fp is not None and left_out.moves(fp, self._walk_stats[str(fp)], written)
+
+        left_out.landed.round(
+            {} if says else {host: (why, fp, self._walk_stats[str(fp)] if fp is not None else None)
+                             for host, why in self.last_not_taken.items() for fp in [self._walked.get(host)]},
+            {host: self._walked[host] for host in self.last_held}, scopes, unread)
+        with get_db_context() as db:
+            counts = left_out.record(
+                db, self.last_not_taken, scopes=scopes, unread=unread, held=self.last_held, library=library_root.paths(), says=says, arriving=arriving)
+            db.commit()
+        return counts
 
     @staticmethod
     def get_or_create_genre(db: Session, genre_name: str) -> Genre:
@@ -2143,6 +2322,7 @@ class LibraryScanner:
         cancel_check: Optional[callable] = None,
         scopes: Optional[Sequence[Tuple[str, bool]]] = None,
         leave: Set[str] = frozenset(),
+        watched: bool = False,
     ) -> Dict[str, int]:
         """
         Scan library and import metadata to database.
@@ -2174,6 +2354,14 @@ class LibraryScanner:
                     when none of the scope's folders answers.
             leave: walk paths a watcher knows a writer still holds: their
                    close brings them back.
+            watched: the folder watcher's round, which runs because something
+                     is being written: a sheet that names fewer tracks than its
+                     image is held as is taken for one still arriving.
+
+        A cue sheet that could not be read, or that gives no track where
+        slices of its image are held, says nothing of the image: its rows
+        stay as they are (`_sheet_waits`). Only a sheet that is gone, or one
+        that names other tracks, replaces them.
 
         Returns:
             Dictionary with statistics (processed, added, skipped, reread,
@@ -2208,7 +2396,10 @@ class LibraryScanner:
         self.last_out = sorted({f for f in of.values() if f is not None and f not in answering})
         if self.last_out:
             logger.info("Not scanned, not connected: %s", ", ".join(self.last_out))
-        self.last_scopes = [(scope, r) for scope, r in wanted if of[scope] in answering]
+        walk = [(scope, r) for scope, r in wanted if of[scope] in answering]
+        # what the walk says to the database is said in a text column's words:
+        # a folder a watcher named may have a name that is no Unicode
+        self.last_scopes = [(left_out.storable(scope), r) for scope, r in walk]
 
         # ── Discover files ──────────────────────────────────────────
         if progress_cb:
@@ -2216,12 +2407,16 @@ class LibraryScanner:
         disk_stats: Dict[str, file_stat.FileStat] = {}
         gone: List[str] = []
         pictures: Dict[str, folder_pictures.Seen] = {}
+        never: Dict[str, str] = {}
         audio_files, cue_files, unread = self.find_audio_files(
-            limit=limit, cancel_check=cancel_check, scopes=self.last_scopes,
-            stats=disk_stats, gone=gone, pictures=pictures)
+            limit=limit, cancel_check=cancel_check, scopes=walk,
+            stats=disk_stats, gone=gone, pictures=pictures, not_taken=never)
+        self.last_not_taken = {settings.translate_to_host_path(path): why for path, why in never.items()}
+        self.last_held = set()
+        self.last_uncut = set()
         stats["unread"] = len(unread)
         self.last_unread = unread
-        self.last_gone = gone
+        self.last_gone = [left_out.storable(scope) for scope in gone]
         if audio_files or cue_files:
             # music found in the folder: a watch waiting for it is armed — the
             # look cannot say so while the catalogue is empty (a first scan)
@@ -2241,6 +2436,8 @@ class LibraryScanner:
         # deleted.
         walked = {settings.translate_to_host_path(str(fp.absolute())): fp for fp in audio_files}
         self.last_disk_paths = None if limit else set(walked)
+        sheets = {settings.translate_to_host_path(str(c.absolute())): c for c in cue_files}
+        self._walked, self._walk_stats = {**walked, **sheets}, disk_stats
         if not audio_files:
             logger.warning("No audio files found")
             return stats
@@ -2251,7 +2448,24 @@ class LibraryScanner:
         total_files = len(audio_files)
 
         # str(walk path) -> CueSheet for every image a usable cue governs.
-        cue_map = cue_sheet.build_cue_map(cue_files, AUDIO_EXTENSIONS)
+        cue_map, *no_word = cue_sheet.build_cue_map(cue_files, AUDIO_EXTENSIONS)
+        sheet_waits = _sheet_waits(audio_files, *no_word)
+        for cue in no_word[0]:
+            self.last_not_taken[settings.translate_to_host_path(str(cue.absolute()))] = left_out.SHEET
+
+        def written(path: Path) -> bool:
+            """A writer holds it: its close notifies again, and this stat
+            would be the copy's middle. A round asked for reads what the
+            watcher alone saw written: a person's word is now."""
+            return (watched and str(path) in leave) or file_stat.writer_holds(str(path))
+
+        def sheet_moves(cue: Path) -> bool:
+            """A sheet still being written, or changed since the walk: what
+            was read of it may be its half, and no round takes tracks on that."""
+            try:
+                return str(cue) in leave or written(cue) or file_stat.stat_of(str(cue)) != disk_stats[str(cue)]
+            except OSError:
+                return True
 
         def sheet_stat(fp: Path) -> Optional[List[int]]:
             sheet = cue_map.get(str(fp))
@@ -2282,17 +2496,31 @@ class LibraryScanner:
             sheet = cue_map.get(str(fp))
             want = ({t.start_seconds for t in sheet.tracks} if sheet is not None else {None})
             h = held.get(host)
-            if (h is not None and skip_existing and set(h.starts) == want and not h.changed
+            slices = set(h.starts) - {None} if h is not None else set()
+            waits = sheet_waits(fp, bool(slices)) if sheet is None else []
+            if (h is not None and skip_existing and not waits and set(h.starts) == want and not h.changed
                     and (sheet is None or list(h.cue_stat or []) == (sheet_stat(fp) or []))):
                 stats["skipped"] += 1
-            elif str(fp) in leave or file_stat.writer_holds(str(fp)):
-                # a writer holds it: its close notifies again, and this
-                # stat would be the copy's middle
+            elif (written(fp) or any(sheet_moves(cue) for cue in waits or ([sheet.cue_path] if sheet else []))
+                    or (watched and sheet is not None and len(want) < len(slices))):
                 stats["held"] += 1
+                self.last_held.add(host)
+                self.last_held.update(settings.translate_to_host_path(str(cue.absolute())) for cue in waits)
+            elif waits:
+                stats["errors"] += 1
+                # whole paths: a support bundle knows a path of the library, not a bare name
+                logger.warning("%s: %s, waits for its cue sheet: %s",
+                               "Tracks kept as they are" if slices else "Not added", host,
+                               ", ".join(str(c) for c in waits))
+                for cue in waits:       # the sheet is what the list names: its image is whole
+                    self.last_not_taken[settings.translate_to_host_path(str(cue.absolute()))] = (
+                        left_out.SHEET if cue in no_word[0] else left_out.SHEET_EMPTY)
+                if slices and not any(c in no_word[0] for c in waits):
+                    self.last_uncut.add(host)
             else:
                 files_to_process.append(fp)
 
-        stats["processed"] = stats["skipped"] + stats["held"]
+        stats["processed"] = stats["skipped"] + stats["held"] + stats["errors"]
 
         if not files_to_process:
             stats["processed"] = total_files
@@ -2332,13 +2560,14 @@ class LibraryScanner:
 
                 try:
                     meta = future.result()
-                    if meta:
-                        metadata_results.append((fp, meta))
-                    else:
-                        stats["errors"] += 1
                 except Exception as e:
                     logger.error(f"Error extracting metadata from {fp}: {e}")
+                    meta = None
+                if meta:
+                    metadata_results.append((fp, meta))
+                else:
                     stats["errors"] += 1
+                    self.last_not_taken[settings.translate_to_host_path(str(fp.absolute()))] = left_out.UNREADABLE
 
                 if extract_done % 100 == 0:
                     _report(f"Extracting metadata: {extract_done}/{len(files_to_process)}")
@@ -2385,7 +2614,7 @@ class LibraryScanner:
         # will stop the import (keeping what was already committed).
         _report(f"Importing {len(metadata_results)} files to database...")
         # The variant key is the file's directory in DB form.
-        entries = [(settings.translate_to_host_path(str(fp.parent)), md)
+        entries = [(settings.translate_to_host_path(str(fp.parent)), fit_tags(md))
                    for fp, md in metadata_results]
         # ── Cue reconciliation pre-pass ─────────────────────────────
         # Deletes committed before the import starts: if the scan dies in
@@ -2441,7 +2670,7 @@ class LibraryScanner:
                 reread_metadata(rereads, assignments, stats, moves, touched_albums)
             import_metadata(new_entries, sink=LOCAL_FILES, stats=stats, progress_cb=progress_cb,
                             cancel_check=None if cancelled_in_phase1 else cancel_check,
-                            entered_at=round_started)
+                            entered_at=round_started, not_taken=self.last_not_taken)
             # The rows of the same folders whose folder now makes another album
             # of them: the shape changed as files arrived or were re-tagged.
             if existing:
@@ -2546,12 +2775,38 @@ class LibraryScanner:
         return stats
 
 
+def _sheet_waits(audio_files: Sequence[Path], unread: Sequence[Path],
+                 empty: Sequence[Path]) -> Callable[[Path, bool], List[Path]]:
+    """What an image no usable sheet cuts waits for. An image held as slices
+    was cut by a sheet of its folder: every one there that could not be read
+    or gives no track may be the one, and until one says otherwise its tracks
+    stay (PRECHECK-1 E4: a sheet that did not open for one scan took the
+    album's tracks and their analysis). One held as no slices waits for an
+    unread sheet that is named after it, or that it stands alone with. No
+    sheet of either kind in the folder: it waits for none."""
+    unread_in: Dict[Path, List[Path]] = {}
+    empty_in: Dict[Path, List[Path]] = {}
+    for cues, by_folder in ((unread, unread_in), (empty, empty_in)):
+        for cue in cues:
+            by_folder.setdefault(cue.parent, []).append(cue)
+    beside = Counter(fp.parent for fp in audio_files if fp.parent in unread_in)
+
+    def waits(fp: Path, sliced: bool) -> List[Path]:
+        here = unread_in.get(fp.parent, [])
+        if sliced:
+            return here + empty_in.get(fp.parent, [])
+        return [cue for cue in here if beside[fp.parent] == 1 or cue_sheet.named_after(cue, fp)]
+    return waits
+
+
 def prune_counts(stats: Dict[str, Any]) -> Dict[str, int]:
     """What a plan asks about, from a prune's stats: the files that go
-    (`files`, a copy found again elsewhere counted apart as `copies`), what
-    only they held (tracks, albums, artists), and the copies a Rescan just
-    set aside as away (`away`, nothing removed)."""
-    return {"files": stats["pruned"] - stats["copy_files"], "copies": stats["copies"],
+    (`files`, a copy found again elsewhere counted apart as `copies`, the
+    images whose sheet gives no track any more as `uncut`), what only they
+    held (tracks, albums, artists), and the copies a Rescan just set aside as
+    away (`away`, nothing removed)."""
+    return {"files": stats["pruned"] - stats["copy_files"] - stats["uncut_slices"],
+            "copies": stats["copies"], "uncut": stats["uncut"],
             "tracks": stats["orphan_tracks"], "albums": stats["orphan_albums"],
             "artists": stats["orphan_artists"], "away": stats["away"]}
 
@@ -2602,7 +2857,8 @@ def _mark_present(paths: Set[str]) -> int:
 def _prune_stats() -> Dict[str, Any]:
     return {"checked": 0, "pruned": 0, "kept_unread": 0, "orphan_tracks": 0,
             "orphan_variants": 0, "orphan_albums": 0, "orphan_artists": 0,
-            "copies": 0, "copy_files": 0, "away": 0, "set_aside": 0, "back": 0, "relinked": 0}
+            "copies": 0, "copy_files": 0, "uncut": 0, "uncut_slices": 0, "away": 0, "set_aside": 0,
+            "back": 0, "relinked": 0}
 
 
 # The local copies whose files are ALL among a walk's missing ones, and
@@ -2757,6 +3013,7 @@ def plan_prune(
     cancel_check: Optional[callable] = None,
     disk_paths: Optional[Set[str]] = None,
     unread: Sequence[str] = (),
+    uncut: Set[str] = frozenset(),
 ) -> Dict[str, Any]:
     """What removing the DB records of files no longer on disk would delete.
 
@@ -2779,11 +3036,16 @@ def plan_prune(
     with `unread`, the paths that walk could not read: whatever lies under
     them keeps its rows, whoever walked the tree.
 
+    uncut: the images that walk found held as slices whose cue sheet gives no
+    track any more (LibraryScanner.last_uncut). They are on the disk, so they
+    are neither missing nor away; whether their slices go is asked here, and
+    nowhere else.
+
     cancel_check is forwarded to find_audio_files so a Cancel tap takes
     effect during the slow disk-discovery phase.
     """
     stats = _prune_stats()
-    stats["file_ids"] = []
+    stats["file_ids"], stats["uncut_ids"] = [], []
 
     if scopes is None:
         import library_root
@@ -2842,9 +3104,11 @@ def plan_prune(
         if progress_cb:
             progress_cb(f"Comparing {len(all_files)} DB records against {len(disk_paths)} files on disk...")
 
-        missing_ids = []
+        missing_ids, slices = [], []
         for mf_id, file_path in all_files:
             if file_path in disk_paths:
+                if file_path in uncut:
+                    slices.append(mf_id)
                 continue
             if under_unverified(file_path):
                 stats["kept_unread"] += 1
@@ -2852,7 +3116,7 @@ def plan_prune(
             missing_ids.append(mf_id)
             logger.info(f"Missing: {file_path}")
 
-    return _prune_files(_set_aside(missing_ids, stats), stats, dry_run=True,
+    return _prune_files(_set_aside(missing_ids, stats), stats, dry_run=True, uncut=slices,
                         progress_cb=progress_cb, cancel_check=cancel_check)
 
 
@@ -2964,6 +3228,7 @@ def remove_folder(folder: Optional[Dict[str, Any]], counts: Dict[str, int],
     def drop_row(db):
         db.execute(text("DELETE FROM library_folders WHERE id = :id"), {"id": folder["id"]})
         folder_pictures.forget(db, folder["path"])
+        left_out.forget(db, folder["path"])
     import library_root
     out = _prune_files(ids, stats, dry_run=False, bound=counts,
                        then=drop_row if folder is not None and folder.get("id") is not None else None,
@@ -2975,11 +3240,18 @@ def remove_folder(folder: Optional[Dict[str, Any]], counts: Dict[str, int],
     return out
 
 
-def prune_missing_files(file_ids: Sequence[int], counts: Dict[str, int],
+def prune_missing_files(file_ids: Sequence[int], counts: Dict[str, int], uncut_ids: Collection[int] = (),
                         progress_cb: Optional[callable] = None,
-                        cancel_check: Optional[callable] = None) -> Dict[str, Any]:
+                        cancel_check: Optional[callable] = None,
+                        read_again: Optional[Callable[[Set[str]], Any]] = None) -> Dict[str, Any]:
     """Remove the DB records of a plan's files (plan_prune) — of them only
     those still missing: a file that came back since keeps its rows.
+    `uncut_ids`: those of them whose image is there and no sheet cuts, as the
+    question said (plan_prune) — they stay when a sheet names tracks again.
+
+    `read_again(folders)`: called with the commit of a removal that took an
+    image's slices — its file is there, held by nothing now, and the scan of
+    its folder takes it whole.
 
     The yes covers what the question named (`counts`, the plan's). When the
     removal would now take more tracks, albums or artists — the catalogue
@@ -2992,11 +3264,15 @@ def prune_missing_files(file_ids: Sequence[int], counts: Dict[str, int],
     is not this function's business. DB-level ON DELETE CASCADE handles child
     tables (embeddings, stats, etc)."""
     stats = _prune_stats()
-    return _prune_files(_still_missing(file_ids, stats), stats, dry_run=False, bound=counts,
+    missing, uncut = _still_missing(file_ids, set(uncut_ids), stats)
+    folders = {path.rpartition("/")[0] for path in uncut.values()}
+    return _prune_files(missing, stats, dry_run=False, bound=counts, uncut=list(uncut),
+                        committed=(lambda: read_again(folders)) if folders and read_again else None,
                         progress_cb=progress_cb, cancel_check=cancel_check)
 
 
-def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
+def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
+                   stats: Dict[str, Any]) -> Tuple[List[int], Dict[int, str]]:
     """Of a plan's files, those still in the catalog and still missing now,
     judged as the plan's walk judged them: from its folder down, every
     folder of the path listed by its exact name as a folder (not a link to
@@ -3007,15 +3283,19 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
     cannot be listed keeps what lies under it, as the walk keeps unread
     folders. Each folder is asked first: one that does not answer keeps
     every file of it — and where no file's folder answers, nothing goes and
-    the refusal is said (`refused`)."""
+    the refusal is said (`refused`).
+
+    Apart from them, by id with its path: the slices of an image that is
+    there, whose folder's cue sheets are read now and give it no track."""
     import library_root
     with get_db_context() as db:
         rows = [r for part in id_batches(list(file_ids)) for r in db.execute(text(
-            "SELECT id, file_path FROM media_files WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})]
+            "SELECT id, file_path, cue_start_seconds IS NOT NULL FROM media_files "
+            "WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})]
     stats["checked"] = len(rows)
     folders = library_root.paths()
     out: Dict[str, bool] = {}
-    for _id, path in rows:
+    for _id, path, _slice in rows:
         folder = library_root.folder_of(path, folders)
         if folder is not None and folder not in out:
             out[folder] = folder_unreachable(folder)
@@ -3023,8 +3303,8 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
         # the yes's route refused this already (main.scan_prune): only a
         # folder gone since then reaches here — an expected state
         logger.warning("Prune aborted at the yes: no folder of its files answers")
-        stats["refused"] = REMOVAL_UNREACHABLE
-        return []
+        stats["refused"] = removal_words(next(filter(None, map(folder_refused, out)), ""))
+        return [], {}
     listings: Dict[Tuple[str, ...], Optional[Dict[str, str]]] = {}
 
     def listing(parts: Tuple[str, ...]) -> Optional[Dict[str, str]]:
@@ -3055,8 +3335,25 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
                 return False
         return True
 
-    missing = []
-    for mf_id, path in rows:
+    import library_watch
+    written = library_watch.being_written()
+    sheets: Dict[Path, cue_sheet.CueMap] = {}
+
+    def cuts_nothing(image: Path) -> bool:
+        """The sheets beside it, as the walk that asked read them: one or
+        more, each readable, none that names its tracks or is being written."""
+        if image.parent not in sheets:
+            kinds = listing(image.parent.parts) or {}
+            sheets[image.parent] = cue_sheet.build_cue_map(
+                [image.parent / name for name, kind in kinds.items()
+                 if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], AUDIO_EXTENSIONS)
+        said = sheets[image.parent]
+        return (bool(said.empty) and not said.unread and str(image) not in said.images
+                and not any(str(cue) in written or file_stat.writer_holds(str(cue)) for cue in said.empty))
+
+    missing: List[int] = []
+    uncut: Dict[int, str] = {}
+    for mf_id, path, is_slice in rows:
         folder = library_root.folder_of(path, folders)
         if folder is None:
             missing.append(mf_id)
@@ -3066,10 +3363,13 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
             stats["kept_unread"] += 1
         elif not there:
             missing.append(mf_id)
-    if len(missing) < len(file_ids):
-        logger.info(f"Prune at the yes: {len(file_ids) - len(missing)} of the plan's "
+        elif mf_id in asked_uncut and is_slice and cuts_nothing(Path(settings.translate_to_local_path(path)).absolute()):
+            uncut[mf_id] = path
+    left = len(file_ids) - len(missing) - len(uncut)
+    if left:
+        logger.info(f"Prune at the yes: {left} of the plan's "
                     f"{len(file_ids)} files are back, unread, not connected or already gone, and are left")
-    return missing
+    return missing, uncut
 
 
 # An album a removal of its copy leaves held by nothing — no copy, no
@@ -3087,13 +3387,16 @@ ALBUM_HELD_BY_NOTHING = """NOT EXISTS (SELECT 1 FROM album_variants h_av WHERE h
 def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool,
                  progress_cb: Optional[callable], cancel_check: Optional[callable],
                  bound: Optional[Dict[str, int]] = None,
+                 uncut: Collection[int] = (),
                  then: Optional[callable] = None,
                  committed: Optional[callable] = None) -> Dict[str, Any]:
-    """`then(db)`: a last statement of the removal's own transaction (a
+    """`uncut`: the slices that go with `missing_ids` though their image is on
+    the disk (plan_prune). `then(db)`: a last statement of the removal's own transaction (a
     folder's row, which goes with its files or not at all); `committed()`,
     what follows its commit at once (the folders' rows read again)."""
+    missing_ids = [*missing_ids, *uncut]
     if dry_run:
-        stats["file_ids"] = missing_ids
+        stats["file_ids"], stats["uncut_ids"] = missing_ids, list(uncut)
     if not missing_ids:
         logger.info("Prune: no missing files found")
         if then is not None and not dry_run:
@@ -3137,6 +3440,16 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
                 files_of[vid] = files_of.get(vid, 0) + n
         tracks_named = sorted(str(t) for t in track_ids)
         variants_named = sorted(v for v in variant_ids if v is not None)
+        # an image's slices are no copy that went: its file is there
+        images: set = set()
+        uncut_variants: set = set()
+        for part in id_batches(list(uncut)):
+            for path, vid in db.execute(text("""
+                SELECT DISTINCT file_path, album_variant_id FROM media_files WHERE id = ANY(CAST(:ids AS int[]))
+            """), {"ids": part}):
+                images.add(path)
+                uncut_variants.add(vid)
+        stats["uncut"], stats["uncut_slices"] = len(images), len(uncut)
 
         album_ids: set = set()
         for part in id_batches(variants_named):
@@ -3195,7 +3508,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         stats["orphan_albums"] = len(gone_albums)
         # A copy that goes while its album stays is a copy, not music: the
         # question names it apart from the files.
-        copies = [vid for vid, album in gone_variants if album not in gone_albums]
+        copies = [vid for vid, album in gone_variants if album not in gone_albums and vid not in uncut_variants]
         stats["copies"] = len(copies)
         stats["copy_files"] = sum(files_of.get(v, 0) for v in copies)
 
@@ -3212,11 +3525,11 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
 
         if dry_run:
             db.rollback()
-            logger.info("Prune plan: %s", {k: v for k, v in stats.items() if k != "file_ids"})
+            logger.info("Prune plan: %s", {k: v for k, v in stats.items() if k not in ("file_ids", "uncut_ids")})
             return stats
         if bound is not None and any(prune_counts(stats)[k] > bound[k] for k in _BOUND):
             db.rollback()
-            stats["grew"], stats["file_ids"] = True, missing_ids
+            stats["grew"], stats["file_ids"], stats["uncut_ids"] = True, missing_ids, list(uncut)
             logger.info("Prune at the yes would remove more than it asked about "
                         f"({prune_counts(stats)} > {bound}): nothing removed, asked again")
             return stats

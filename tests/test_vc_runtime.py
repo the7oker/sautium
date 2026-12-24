@@ -270,12 +270,12 @@ def test_the_launchers_children_end_on_a_missing_dll_rather_than_wait_behind_a_d
 
 
 def test_the_launcher_sets_the_error_mode_before_its_first_window():
-    """In main(), before the window whose steps start every program."""
+    """In _run(), before the window whose steps start every program."""
     import ast
     source = (Path(__file__).parent.parent / "desktop" / "launcher.py").read_text(encoding="utf-8")
-    main = next(node for node in ast.walk(ast.parse(source))
-                if isinstance(node, ast.FunctionDef) and node.name == "main")
-    line = {node.func.id: node.lineno for node in ast.walk(main)
+    run = next(node for node in ast.walk(ast.parse(source))
+               if isinstance(node, ast.FunctionDef) and node.name == "_run")
+    line = {node.func.id: node.lineno for node in ast.walk(run)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert line["fail_critical_errors"] < line["claim_windows_app_identity"] < line["LauncherApp"]
 

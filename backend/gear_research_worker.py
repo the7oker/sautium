@@ -20,9 +20,12 @@ the whole queue on every wake-up. On startup it re-queues rows left
 in 'researching' by a dead process, then drains any backlog — safe
 because every write below is upsert-shaped (idempotent enrichment).
 
+A model's answer is saved in one transaction with its state: all of it or
+none. An answer that cannot be saved — a list where text belongs — fails its
+own model, and the drain goes on to the next.
+
 'failed' rows stay failed: research costs real tokens, so retries are
-a deliberate user action (re-add the model or a future Retry button),
-never an automatic loop.
+a deliberate user action (the Retry button), never an automatic loop.
 
 Research runs on the Claude Code subscription. While its sign-in is lost
 (claude_code.auth — the CLI's own verdict) the drain claims nothing
@@ -32,7 +35,9 @@ it, and nothing falls back to the pay-as-you-go key — a sign-in is the
 owner's to restore, and the notices channel tells them (settings
 `claude_code.signed_out`). The key is used where the owner chose it: a
 node without the CLI, or one whose agent is the Anthropic API
-(waits_for_claude).
+(waits_for_claude). A node with neither the CLI nor a key has nobody to
+ask (nobody_researches): its queue waits too, the gear pages say for what
+(held), and the assistant's setting up wakes it (assistant_changed).
 
 CLI (inside the backend container):
     python gear_research_worker.py --list
@@ -41,14 +46,18 @@ CLI (inside the backend container):
 
 import json
 import logging
+import math
 import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from psycopg2.extras import RealDictCursor
+
 import claude_code
 from config import settings
-from db_pool import Listener, db_execute, db_query, db_query_one
+from db_pool import Listener, db_execute, db_query, db_query_one, transaction
+from outside_text import web_address
 from uuid_utils import (gear_caveat_uuid, gear_pair_uuid,
                         gear_spec_attribute_uuid, gear_technology_uuid)
 
@@ -63,7 +72,7 @@ logger = logging.getLogger(__name__)
 # stranded freshly-added models in 'queued' forever (observed live). With an
 # Event the consumer clears-then-drains, so a set() that races an in-flight
 # drain is never lost: the next wait() returns immediately and re-drains.
-# NOTIFY + the LISTEN thread remain purely the cross-process / P2P wake path,
+# NOTIFY + the LISTEN thread remain purely the cross-process wake path,
 # folded into the same Event.
 _drain_wake = threading.Event()
 
@@ -85,6 +94,16 @@ def _on_signin_change(signed_in: bool) -> None:
 claude_code.auth.on_change(_on_signin_change)
 
 
+def assistant_changed() -> None:
+    """An agent was installed or an API key set or taken away: what the queue
+    waits for may be another thing now, or nothing. The gear pages read it
+    again at once, the drain where it has someone to ask."""
+    if not nobody_researches():
+        request_drain()
+    from routers.gear_models import wake_research_pages
+    wake_research_pages()
+
+
 RESEARCH_TIMEOUT_SECONDS = 600   # one model = many web fetches; chat's 150s is far too small.
                                  # 480 proved too tight for review-rich categories (Empyrean II
                                  # timed out on the first live drain) — headphones carry the
@@ -92,6 +111,7 @@ RESEARCH_TIMEOUT_SECONDS = 600   # one model = many web fetches; chat's 150s is 
 RESEARCH_MODEL = "sonnet"        # Claude Code alias; measured-cheap and good enough for extraction
 ANTHROPIC_RESEARCH_MODEL = "claude-sonnet-5"
 ANTHROPIC_MAX_TURNS = 8          # pause_turn continuations for server-side web_search
+ANTHROPIC_MAX_TOKENS = 16000     # the model's thinking counts in it, beside the JSON
 PAUSE_BETWEEN_MODELS = 3         # seconds; politeness between research calls
 
 _VALID_VALUE_TYPES = {"number", "string", "enum", "boolean"}
@@ -121,7 +141,17 @@ class ResearchInfraPause(Exception):
 
 
 class ResearchSignedOut(Exception):
-    """Claude Code refused the call — requeue; the queue waits for the sign-in."""
+    """Claude Code refused the call, or there is nobody to ask — requeue; the
+    queue waits for the sign-in, or for an assistant."""
+
+
+# What a queued model waits for while Claude Code is signed out: the words of
+# the device's card (static/app-shell.js)
+SIGNED_OUT_LINE = ("Research runs on Claude Code, and Claude Code on this node is signed out. "
+                   "Sign in again — the queue resumes on its own.")
+# And on a node where nobody can research it
+NO_ASSISTANT_LINE = ("Gear research runs on Claude Code or on an Anthropic API key, and this node has neither. "
+                     "The research starts by itself once one is set up.")
 
 
 _consumer_thread: Optional[threading.Thread] = None
@@ -180,6 +210,12 @@ def waits_for_claude(look: bool = True) -> bool:
     return (not signed_in or refused) and not _api_chosen()
 
 
+def nobody_researches() -> bool:
+    """This node has no road to a research call: no Claude Code program and
+    no Anthropic key. Codex and an OpenAI key do not research gear."""
+    return claude_code.get_claude_executable() is None and not settings.anthropic_api_key
+
+
 def _call_claude_code_research(system_prompt: str, user_msg: str) -> Optional[Dict[str, Any]]:
     from claude_code_runner import RESEARCH, call_claude_code
     res = call_claude_code(
@@ -206,7 +242,7 @@ def _call_claude_code_research(system_prompt: str, user_msg: str) -> Optional[Di
 
 def _call_anthropic_research(system_prompt: str, user_msg: str) -> Optional[Dict[str, Any]]:
     if not settings.anthropic_api_key:
-        return None
+        return None                       # Claude Code answered without JSON, and there is no second road
     import anthropic
     from desktop import tls_trust
     client = anthropic.Anthropic(
@@ -218,7 +254,7 @@ def _call_anthropic_research(system_prompt: str, user_msg: str) -> Optional[Dict
     for _ in range(ANTHROPIC_MAX_TURNS):
         response = client.messages.create(
             model=ANTHROPIC_RESEARCH_MODEL,
-            max_tokens=8000,
+            max_tokens=ANTHROPIC_MAX_TOKENS,
             system=system_prompt,
             messages=messages,
             tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 12}],
@@ -228,6 +264,10 @@ def _call_anthropic_research(system_prompt: str, user_msg: str) -> Optional[Dict
             continue
         break
     if response is None:
+        return None
+    if response.stop_reason != "end_turn":
+        # Cut at its limit, declined, or still searching at the last turn: no whole answer
+        logger.warning(f"gear research: the Anthropic API stopped for {response.stop_reason!r}")
         return None
     text = "".join(
         block.text for block in response.content if getattr(block, "type", "") == "text"
@@ -239,7 +279,10 @@ def _research(system_prompt: str, user_msg: str) -> Optional[Dict[str, Any]]:
     """One research call on the route the node allows: the Claude Code
     subscription while it is signed in, the Anthropic key when the CLI is
     absent or the owner chose the API (and as the fallback for an answer
-    without JSON); signed out otherwise, the job waits for the sign-in."""
+    without JSON); signed out otherwise, the job waits for the sign-in, and
+    with nobody to ask for an assistant."""
+    if nobody_researches():
+        raise ResearchSignedOut("no assistant here researches gear")
     if waits_for_claude():
         refused = claude_code.auth.version_refused()
         raise ResearchSignedOut(refused["words"] if refused
@@ -259,16 +302,26 @@ def _run_research_call(brand: str, model: str, category: str) -> Optional[Dict[s
 
 
 # ─── persistence ────────────────────────────────────────────────────────────
+# Every write of one answer is on one cursor, its caller's transaction.
 
-def _resolve_attribute(key: str, category: str,
+def _number(value: Any) -> Optional[float]:
+    """A number the answer gives, or None for one it words ("~400", "late
+    1997", "8.7/10"): the column takes a number, and none is guessed."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if math.isfinite(n) else None
+
+
+def _resolve_attribute(cur, key: str, category: str,
                        proposed: Dict[str, Dict[str, Any]]) -> Optional[str]:
     """Attribute id for `key`, creating an AI-proposed one (seeded=FALSE)
     when the payload carries its definition. Unknown key with no
     definition is skipped — the prompt demands reuse-or-propose, and
     silently minting half-defined attributes would rot the catalog."""
-    row = db_query_one(
-        "SELECT id::text AS id FROM gear_spec_attributes WHERE key = %(k)s", {"k": key}
-    )
+    cur.execute("SELECT id::text AS id FROM gear_spec_attributes WHERE key = %(k)s", {"k": key})
+    row = cur.fetchone()
     if row:
         return row["id"]
 
@@ -284,7 +337,7 @@ def _resolve_attribute(key: str, category: str,
     applies_to = spec.get("applies_to") or [category]
 
     attr_id = str(gear_spec_attribute_uuid(key))
-    db_execute(
+    cur.execute(
         """
         INSERT INTO gear_spec_attributes
             (id, key, label, description, unit, value_type, enum_values, applies_to, seeded)
@@ -306,7 +359,7 @@ def _resolve_attribute(key: str, category: str,
     return attr_id
 
 
-def _persist_specs(model_id: str, category: str, payload: Dict[str, Any]) -> int:
+def _persist_specs(cur, model_id: str, category: str, payload: Dict[str, Any]) -> int:
     proposed = {
         a.get("key"): a for a in payload.get("new_attributes") or [] if a.get("key")
     }
@@ -315,14 +368,14 @@ def _persist_specs(model_id: str, category: str, payload: Dict[str, Any]) -> int
         key, value = spec.get("key"), spec.get("value")
         if not key or value is None:
             continue
-        source_url = spec.get("source_url")
+        source_url = web_address(spec.get("source_url"))
         if not source_url:
-            logger.warning(f"gear research: spec {key!r} has no source_url — skipped (unverifiable)")
+            logger.warning(f"gear research: spec {key!r} names no web address as its source — skipped (unverifiable)")
             continue
-        attr_id = _resolve_attribute(key, category, proposed)
+        attr_id = _resolve_attribute(cur, key, category, proposed)
         if not attr_id:
             continue
-        db_execute(
+        cur.execute(
             """
             INSERT INTO gear_specs (gear_model_id, attribute_id, value_text, raw_value, source_url)
             VALUES (%(m)s::uuid, %(a)s::uuid, %(v)s, %(raw)s, %(src)s)
@@ -338,24 +391,24 @@ def _persist_specs(model_id: str, category: str, payload: Dict[str, Any]) -> int
     return written
 
 
-def _persist_technologies(model_id: str, payload: Dict[str, Any]) -> int:
+def _persist_technologies(cur, model_id: str, payload: Dict[str, Any]) -> int:
     written = 0
     for tech in payload.get("technologies") or []:
         key = tech.get("key")
         if not key:
             continue
-        row = db_query_one(
-            "SELECT id::text AS id FROM gear_technologies WHERE key = %(k)s", {"k": key}
-        )
+        cur.execute("SELECT id::text AS id FROM gear_technologies WHERE key = %(k)s", {"k": key})
+        row = cur.fetchone()
         if row:
             tech_id = row["id"]
         else:
-            brand_row = db_query_one(
+            cur.execute(
                 "SELECT id::text AS id FROM gear_brands WHERE LOWER(name) = LOWER(%(b)s)",
                 {"b": tech.get("brand") or ""},
             )
+            brand_row = cur.fetchone()
             tech_id = str(gear_technology_uuid(key))
-            db_execute(
+            cur.execute(
                 """
                 INSERT INTO gear_technologies
                     (id, key, label, description, brand_id, patent_or_source,
@@ -371,11 +424,11 @@ def _persist_technologies(model_id: str, payload: Dict[str, Any]) -> int:
                     "descr": tech.get("description") or "",
                     "brand": brand_row["id"] if brand_row else None,
                     "patent": tech.get("patent_or_source"),
-                    "year": tech.get("introduced_year"),
+                    "year": _number(tech.get("introduced_year")),
                     "applies": tech.get("applies_to") or [],
                 },
             )
-        db_execute(
+        cur.execute(
             """
             INSERT INTO gear_model_technologies (gear_model_id, technology_id)
             VALUES (%(m)s::uuid, %(t)s::uuid)
@@ -390,27 +443,22 @@ def _persist_technologies(model_id: str, payload: Dict[str, Any]) -> int:
 _VALID_CAVEAT_ROLES = {"hp_out", "line_out", "transducer"}
 
 
-def _persist_caveats(model_id: str, payload: Dict[str, Any]) -> int:
-    db_execute(
+def _persist_caveats(cur, model_id: str, payload: Dict[str, Any]) -> int:
+    cur.execute(
         "DELETE FROM gear_measured_caveats WHERE gear_model_id = %(m)s::uuid",
         {"m": model_id},
     )
     written = 0
     for cv in payload.get("measured_caveats") or []:
         text = (cv.get("text") or "").strip()
-        source_url = cv.get("source_url")
+        source_url = web_address(cv.get("source_url"))
         if not text or not source_url:
             continue  # measurement-tier claims are citation-mandatory
         role = cv.get("role")
         if role not in _VALID_CAVEAT_ROLES:
             role = None
         severity = cv.get("severity") if cv.get("severity") in ("info", "warn") else "warn"
-        def _f(key):
-            try:
-                return float(cv[key]) if cv.get(key) is not None else None
-            except (TypeError, ValueError):
-                return None
-        db_execute(
+        cur.execute(
             """
             INSERT INTO gear_measured_caveats
                 (id, gear_model_id, role, severity, load_z_below, only_above_vrms, text, source_url)
@@ -423,16 +471,16 @@ def _persist_caveats(model_id: str, payload: Dict[str, Any]) -> int:
                 source_url = EXCLUDED.source_url
             """,
             {"id": str(gear_caveat_uuid(model_id, text)), "m": model_id,
-             "role": role, "sev": severity, "lz": _f("load_z_below"),
-             "oav": _f("only_above_vrms"), "t": text, "src": source_url},
+             "role": role, "sev": severity, "lz": _number(cv.get("load_z_below")),
+             "oav": _number(cv.get("only_above_vrms")), "t": text, "src": source_url},
         )
         written += 1
     return written
 
 
-def _persist_sentiment(model_id: str, payload: Dict[str, Any]) -> None:
+def _persist_sentiment(cur, model_id: str, payload: Dict[str, Any]) -> None:
     sentiment = payload.get("sentiment") or {}
-    db_execute(
+    cur.execute(
         "DELETE FROM gear_sentiment_terms WHERE gear_model_id = %(m)s::uuid",
         {"m": model_id},
     )
@@ -441,7 +489,7 @@ def _persist_sentiment(model_id: str, payload: Dict[str, Any]) -> None:
             term = str(term).strip()[:80]
             if not term:
                 continue
-            db_execute(
+            cur.execute(
                 """
                 INSERT INTO gear_sentiment_terms (gear_model_id, polarity, term)
                 VALUES (%(m)s::uuid, %(p)s::gear_polarity, %(t)s)
@@ -449,7 +497,7 @@ def _persist_sentiment(model_id: str, payload: Dict[str, Any]) -> None:
                 """,
                 {"m": model_id, "p": polarity, "t": term},
             )
-    db_execute(
+    cur.execute(
         """
         UPDATE gear_models
         SET sentiment_score       = %(score)s,
@@ -457,8 +505,40 @@ def _persist_sentiment(model_id: str, payload: Dict[str, Any]) -> None:
             sentiment_updated_at  = now()
         WHERE id = %(m)s::uuid
         """,
-        {"m": model_id, "score": sentiment.get("score"), "n": sentiment.get("sample_size")},
+        {"m": model_id, "score": _number(sentiment.get("score")),
+         "n": _number(sentiment.get("sample_size"))},
     )
+
+
+def _save_model(model_id: str, category: str, payload: Dict[str, Any]) -> str:
+    """The whole of a model's answer and its state, or none of it. Returns
+    what was written, for the log."""
+    with transaction(RealDictCursor) as cur:
+        n_specs = _persist_specs(cur, model_id, category, payload)
+        n_techs = _persist_technologies(cur, model_id, payload)
+        n_caveats = _persist_caveats(cur, model_id, payload)
+        _persist_sentiment(cur, model_id, payload)
+        cur.execute(
+            """
+            UPDATE gear_models
+            SET research_state   = 'cached',
+                research_summary = %(summary)s,
+                researched_at    = now()
+            WHERE id = %(m)s::uuid
+            """,
+            {"m": model_id, "summary": (payload.get("research_summary") or "").strip() or None},
+        )
+    return f"{n_specs} specs, {n_techs} technologies, {n_caveats} caveats"
+
+
+def _fail_model(model_id: str, name: str, why: str) -> bool:
+    db_execute(
+        "UPDATE gear_models SET research_state = 'failed' WHERE id = %(m)s::uuid",
+        {"m": model_id},
+    )
+    _notify_state(model_id, "failed")
+    logger.error(f"gear research: FAILED {name} ({why})")
+    return False
 
 
 def research_one(model_id: str) -> bool:
@@ -489,33 +569,13 @@ def research_one(model_id: str) -> bool:
         payload = None
 
     if not payload:
-        db_execute(
-            "UPDATE gear_models SET research_state = 'failed' WHERE id = %(m)s::uuid",
-            {"m": model_id},
-        )
-        _notify_state(model_id, "failed")
-        logger.error(f"gear research: FAILED {brand} {model} (no parseable payload)")
-        return False
-
-    n_specs = _persist_specs(model_id, category, payload)
-    n_techs = _persist_technologies(model_id, payload)
-    n_caveats = _persist_caveats(model_id, payload)
-    _persist_sentiment(model_id, payload)
-    db_execute(
-        """
-        UPDATE gear_models
-        SET research_state   = 'cached',
-            research_summary = %(summary)s,
-            researched_at    = now()
-        WHERE id = %(m)s::uuid
-        """,
-        {"m": model_id, "summary": (payload.get("research_summary") or "").strip() or None},
-    )
+        return _fail_model(model_id, f"{brand} {model}", "no parseable payload")
+    try:
+        written = _save_model(model_id, category, payload)
+    except Exception as e:
+        return _fail_model(model_id, f"{brand} {model}", f"its answer could not be saved: {e!r}")
     _notify_state(model_id, "cached")
-    logger.info(
-        f"gear research: done {brand} {model} — {n_specs} specs, {n_techs} technologies, "
-        f"{n_caveats} caveats, {time.time() - started:.0f}s"
-    )
+    logger.info(f"gear research: done {brand} {model} — {written}, {time.time() - started:.0f}s")
     return True
 
 
@@ -575,40 +635,47 @@ def research_pair(pair_id: str) -> bool:
         logger.error(f"gear research: pair call failed: {e}")
         payload = None
 
+    name = f"{head['name_a']} + {head['name_b']}"
     if payload is None:
-        db_execute(
-            "UPDATE gear_pair_notes SET research_state = 'failed' WHERE id = %(id)s::uuid",
-            {"id": pair_id},
-        )
-        logger.error(f"gear research: pair FAILED {head['name_a']} + {head['name_b']}")
-        return False
-
+        return _fail_pair(pair_id, name, "no parseable payload")
     discussed = bool(payload.get("discussed"))
-    db_execute(
-        """
-        UPDATE gear_pair_notes
-        SET research_state = 'cached',
-            summary     = %(summary)s,
-            terms       = %(terms)s,
-            sample_size = %(n)s,
-            source_urls = %(srcs)s,
-            researched_at = now()
-        WHERE id = %(id)s::uuid
-        """,
-        {
-            "id": pair_id,
-            "summary": (payload.get("summary") or "").strip() or None if discussed else None,
-            "terms": [str(t)[:80] for t in (payload.get("terms") or [])][:6] if discussed else None,
-            "n": payload.get("sample_size") if discussed else None,
-            "srcs": (payload.get("source_urls") or [])[:6] if discussed else None,
-        },
-    )
+    try:
+        db_execute(
+            """
+            UPDATE gear_pair_notes
+            SET research_state = 'cached',
+                summary     = %(summary)s,
+                terms       = %(terms)s,
+                sample_size = %(n)s,
+                source_urls = %(srcs)s,
+                researched_at = now()
+            WHERE id = %(id)s::uuid
+            """,
+            {
+                "id": pair_id,
+                "summary": (payload.get("summary") or "").strip() or None if discussed else None,
+                "terms": [str(t)[:80] for t in (payload.get("terms") or [])][:6] if discussed else None,
+                "n": _number(payload.get("sample_size")) if discussed else None,
+                "srcs": [u for u in map(web_address, payload.get("source_urls") or []) if u][:6] if discussed else None,
+            },
+        )
+    except Exception as e:
+        return _fail_pair(pair_id, name, f"its answer could not be saved: {e!r}")
     db_execute("SELECT pg_notify('sautium_gear_state', %(p)s)", {"p": f"pair:{pair_id}:cached"})
     logger.info(
-        f"gear research: pair done {head['name_a']} + {head['name_b']} — "
+        f"gear research: pair done {name} — "
         f"{'discussed' if discussed else 'not discussed'}, {time.time() - started:.0f}s"
     )
     return True
+
+
+def _fail_pair(pair_id: str, name: str, why: str) -> bool:
+    db_execute(
+        "UPDATE gear_pair_notes SET research_state = 'failed' WHERE id = %(id)s::uuid",
+        {"id": pair_id},
+    )
+    logger.error(f"gear research: pair FAILED {name} ({why})")
+    return False
 
 
 def _claim_next_pair() -> Optional[str]:
@@ -673,11 +740,13 @@ def _requeue(model_id: Optional[str], pair_id: Optional[str]) -> None:
 
 
 def _park() -> None:
-    """The queue waits for the Claude Code sign-in (waits_for_claude) and
-    claims nothing more — the sign-in wakes the drain again
-    (_on_signin_change). Queued work waiting on it is a notice (settings
-    `claude_code.signed_out`), so the notices channel hears every time the
-    queue parks with work in it."""
+    """The queue waits for the Claude Code sign-in (waits_for_claude), or for
+    an assistant that researches at all (nobody_researches), and claims
+    nothing more — either wakes the drain again (_on_signin_change,
+    assistant_changed). Queued work waiting on the sign-in is a notice
+    (settings `claude_code.signed_out`), so the notices channel hears every
+    time the queue parks with work in it; the gear pages say the other
+    (held)."""
     row = db_query_one(
         """
         SELECT EXISTS (SELECT 1 FROM gear_models WHERE research_state = 'queued')
@@ -686,7 +755,8 @@ def _park() -> None:
         """
     )
     if row["waiting"]:
-        logger.info("gear research: the queue waits for the Claude Code sign-in")
+        logger.info("gear research: the queue waits for %s", "an assistant that researches gear"
+                    if nobody_researches() else "the Claude Code sign-in")
         db_execute("NOTIFY sautium_notices")
 
 
@@ -694,12 +764,25 @@ _held: Optional[Dict[str, str]] = None
 
 
 def held() -> Optional[Dict[str, str]]:
-    """Why the drain waits before its next claim, or None: `line`, the
-    hold's own words (the music's, or the quiet hours' with their end), and
-    `for`, which of the two ("music" | "quiet") — what the gear chip has
-    room for. A model still queued says it in place of "Awaiting research"
-    (B-296)."""
+    """Why the drain waits before its next claim, or None: `for`, what it
+    waits for ("claude" | "music" | "quiet") — what the gear chip has room
+    for — and `line`, that in words: nobody here can research
+    (nobody_researches), whatever plays or is quiet, or the hold's own (the
+    music's, or the quiet hours' with their end). A model still queued says
+    it in place of "Awaiting research" (B-296)."""
+    if nobody_researches():
+        return {"for": "claude", "line": NO_ASSISTANT_LINE}
     return _held
+
+
+def waits_now() -> Optional[Dict[str, str]]:
+    """What a model queued now waits for, all told: held's, or the Claude
+    Code sign-in, which the gear pages say by its notice
+    (`claude_code.signed_out`) and an answer in words must say itself."""
+    if waits_for_claude():
+        refused = claude_code.auth.version_refused()
+        return {"for": "signin", "line": refused["words"] if refused else SIGNED_OUT_LINE}
+    return held()
 
 
 def _said(line: Optional[str]) -> None:
@@ -723,7 +806,7 @@ def _drain_queue() -> None:
                                   on_wait=lambda held: None if held else _said(None))
         if not _worker_running:
             return
-        if waits_for_claude():
+        if nobody_researches() or waits_for_claude():
             _park()
             return
         model_id = _claim_next()
@@ -739,7 +822,7 @@ def _drain_queue() -> None:
                 research_pair(pair_id)
         except ResearchSignedOut as e:
             _requeue(model_id, pair_id)
-            logger.warning(f"gear research: Claude Code refused the call ({e})")
+            logger.warning(f"gear research: the call was refused ({e})")
             _park()
             return
         except ResearchInfraPause as e:
@@ -757,8 +840,9 @@ def _drain_queue() -> None:
 
 
 def _requeue_orphans() -> None:
-    """Rows stuck in 'researching' mean a previous process died mid-call —
-    the claim is process-local, so on startup they go back to the queue."""
+    """Rows stuck in 'researching' mean a process, or a drain of this one,
+    died with them claimed — the claim is the one consumer's, so before its
+    next drain they go back to the queue."""
     n = db_query(
         """
         UPDATE gear_models SET research_state = 'queued'
@@ -782,8 +866,9 @@ def _consumer_loop() -> None:
     LISTEN thread) signals work, then drain to empty. clear() precedes the
     drain so a set() racing an in-flight drain survives for the next pass —
     the row is already committed, so the worst case is one harmless empty
-    re-drain, never a lost wake-up."""
-    _requeue_orphans()
+    re-drain, never a lost wake-up. A drain that crashed (the database gone
+    from under it) leaves its claim to the next one, as a dead process does."""
+    orphans = True
     _drain_wake.set()  # sweep anything already queued at startup
     while _worker_running:
         _drain_wake.wait()
@@ -791,12 +876,16 @@ def _consumer_loop() -> None:
             break
         _drain_wake.clear()
         try:
+            if orphans:
+                _requeue_orphans()
+                orphans = False
             _drain_queue()
         except Exception:
+            orphans = True
             logger.exception("gear research: drain crashed; will re-drain on next wake")
 
 
-# Bridges cross-process / P2P NOTIFY into the wake Event. In-process
+# Bridges cross-process NOTIFY into the wake Event. In-process
 # producers set the Event directly via request_drain(); this listener exists
 # so a NOTIFY fired from another process still wakes the consumer. Every
 # (re)connect re-sweeps: anything queued while the socket was down would
@@ -858,7 +947,11 @@ if __name__ == "__main__":
             "UPDATE gear_models SET research_state = 'researching' WHERE id = %(m)s::uuid",
             {"m": args.one},
         )
-        ok = research_one(args.one)
+        try:
+            ok = research_one(args.one)
+        except (ResearchInfraPause, ResearchSignedOut) as e:
+            _requeue(args.one, None)
+            raise SystemExit(f"Not researched, and back in the queue: {e}")
         raise SystemExit(0 if ok else 1)
     else:
         parser.print_help()

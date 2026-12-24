@@ -1,7 +1,8 @@
 """PHOTO-FILL-1: a shown artist's photo arrives on the page that shows it.
 
-The photo route (routers/covers.py) answers at once and leaves the artist it
-has still to bring a picture for to the one worker, which brings them — the
+The photo route (routers/covers.py) answers at once; the artists a page shows
+with none it asks for by a signed request (want_photos), and they are left to
+the one worker, which brings them — the
 artist page's own photo first, then what was shown last — one at a time, a
 picture of the owner's folders as fast as his disk gives it, one from
 Wikimedia Commons at the pace, and says each photo that came to every page as
@@ -56,7 +57,10 @@ class Node:
     def choices(self, artist_id):
         wears = self.wears.get(artist_id)
         return ([] if artist_id in self.known else None, wears and SimpleNamespace(cover_id=wears),
-                artist_id in self.folder or (wears is None and artist_id in self.commons and not self.cooling))
+                artist_id in self.folder)
+
+    def wanting(self, artist_ids):
+        return {i for i in artist_ids if i not in self.wears and i in self.folder | self.commons}
 
     def bring(self, artist_id):
         before = self.wears.get(artist_id)
@@ -79,6 +83,7 @@ def node(monkeypatch):
     import routers.settings as settings_router
     node = Node()
     monkeypatch.setattr(covers_route, "_choices", node.choices)
+    monkeypatch.setattr(covers_route, "_wanting", node.wanting)
     monkeypatch.setattr(covers_route, "_bring_sync", node.bring)
     monkeypatch.setattr(covers_route, "_fetch_sync", node.fetch)
     monkeypatch.setattr(covers_route, "_serve_cover_bytes",
@@ -93,8 +98,17 @@ def node(monkeypatch):
     return node
 
 
-def ask(artist_id, shown="tile"):
+def look(artist_id, shown="tile"):
+    """What an <img> of his asks, and whoever is on the LAN may."""
     return covers_route.get_artist_photo(SimpleNamespace(headers={}), artist_id, shown=shown)
+
+
+async def ask(artist_id, shown="tile"):
+    """What a page does: the <img>, and his photo asked for where it has none."""
+    answer = await look(artist_id, shown)
+    if answer.status_code == 404:
+        await covers_route.want_photos([(artist_id, shown == "page")])
+    return answer
 
 
 async def worked():
@@ -160,6 +174,33 @@ def test_nothing_is_asked_for_where_there_is_nothing_to_bring(node):
         asyncio.run(ask(ids(3)[2]))
 
 
+def test_an_img_alone_asks_wikimedia_for_nobody(node):
+    """The photo route takes no signature: it has the owner's own picture read
+    and names no artist to Commons — also where his own turns out to be no
+    picture, and though a page asked for others."""
+    a, b, c = ids(3)
+    node.add(a, c)
+    node.add(b, folder=True)
+
+    def unreadable(artist_id):
+        node.folder.discard(artist_id)
+        node.read.append(artist_id)
+        return None, None, ("mbid", artist_id)
+
+    async def run():
+        assert (await look(a, shown="page")).status_code == 404 and covers_route._photo_worker is None
+        covers_route._bring_sync = unreadable
+        await look(b)
+        await worked()
+        assert (node.read, node.fetched) == ([b], [])
+        covers_route._bring_sync = node.bring
+        await ask(c)
+        await look(a)
+        await worked()
+    asyncio.run(run())
+    assert node.fetched == [c]
+
+
 # ── the order ────────────────────────────────────────────────────────────────
 
 def test_the_artist_page_first_then_what_was_shown_last(node):
@@ -204,7 +245,7 @@ def test_an_artist_shown_again_moves_and_is_brought_once():
     asks.ended()
     asks.ask(b, False)
     assert len(asks) == 3
-    assert [asks.take() for _ in range(3)] == [b, a, c]
+    assert [asks.take()[0] for _ in range(3)] == [b, a, c]
 
 
 def test_a_page_that_asks_twice_at_once_keeps_its_order():
@@ -216,7 +257,7 @@ def test_a_page_that_asks_twice_at_once_keeps_its_order():
         asks.ask(i, False)
     for i in page[:3]:
         asks.ask(i, False)
-    assert [asks.take() for _ in range(5)] == page
+    assert [asks.take()[0] for _ in range(5)] == page
 
 
 def test_an_artist_whose_page_was_opened_stays_first_when_his_tile_is_shown():
@@ -225,7 +266,7 @@ def test_an_artist_whose_page_was_opened_stays_first_when_his_tile_is_shown():
     asks.ask(a, True)
     asks.ask(b, False)
     asks.ask(a, False)
-    assert asks.take() == a
+    assert asks.take()[0] == a
 
 
 def test_past_the_bound_the_tile_asked_longest_ago_falls_out(monkeypatch):
@@ -238,7 +279,7 @@ def test_past_the_bound_the_tile_asked_longest_ago_falls_out(monkeypatch):
     for i in (a, b, c, d):
         asks.ask(i, False)
     assert len(asks) == 3
-    assert [asks.take() for _ in range(3)] == [hero, c, d]
+    assert [asks.take()[0] for _ in range(3)] == [hero, c, d]
 
 
 # ── the worker ───────────────────────────────────────────────────────────────

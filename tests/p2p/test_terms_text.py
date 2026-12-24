@@ -25,13 +25,17 @@ REPO = Path(__file__).resolve().parents[2]
 # its languages gone with the Ukrainian). A wording change before the
 # version ships changes the file, the code's hash and this line together.
 V1_SHA256 = "af4e74d912985a5b3cd5ca932ec5aa20232c9f72270f1a4d26749617ada8b026"
+# Version 2 as the owner approved it (2026-12-23, TERMS-2): clause 6 says that
+# a lyric vector's signature names the terms and an audio analysis's names
+# none, clause 10 that only lyric vectors wait for an acceptance.
+V2_SHA256 = "4db2ace7e48be7eb5c31ae7ce7ce104f7b88e77e9ab733ef4c59025091ee14b9"
 
 
 def test_the_file_is_the_text_whose_hash_the_code_holds():
     raw = terms.path().read_bytes()
     assert terms.path() == REPO / "desktop" / "p2p" / "TERMS.md"
     assert hashlib.sha256(raw).hexdigest() == terms.TEXTS[terms.current_version()]
-    assert terms.current_version() == 1 and terms.TEXTS[1] == V1_SHA256
+    assert terms.current_version() == 2 and terms.TEXTS == {1: V1_SHA256, 2: V2_SHA256}
 
 
 def test_the_text_names_no_commercial_licence_of_the_code():
@@ -81,7 +85,7 @@ def test_a_crlf_checkout_keeps_the_bytes(tmp_path, attribute, converted):
         assert b"\r\n" in out and out != raw
     else:
         assert out == raw
-        assert hashlib.sha256(out).hexdigest() == terms.TEXTS[1]
+        assert hashlib.sha256(out).hexdigest() == terms.TEXTS[2]
 
 
 def test_the_text_is_one_english_text_under_its_one_heading():
@@ -89,8 +93,8 @@ def test_the_text_is_one_english_text_under_its_one_heading():
     line's heading, twelve clauses after the preamble — no clause on
     languages, no second text."""
     shown = terms.current_text()
-    assert shown["version"] == 1 and shown["sha256"] == terms.TEXTS[1]
-    assert shown["title"] == "Sautium network data terms — version 1"
+    assert shown["version"] == 2 and shown["sha256"] == terms.TEXTS[2]
+    assert shown["title"] == "Sautium network data terms — version 2"
     body = shown["body"]
     assert not any(line.startswith("#") for line in body.splitlines())
     assert re.findall(r"^\*\*(\d+)\. ", body, re.M) == [str(n) for n in range(1, 13)]
@@ -105,7 +109,7 @@ def test_a_node_whose_file_is_not_the_text_offers_nothing(tmp_path, monkeypatch,
     where = tmp_path / "TERMS.md"
     raw = terms.path().read_bytes()
     if spoil == "changed":
-        where.write_bytes(raw.replace(b"version 1", b"version I", 1))
+        where.write_bytes(raw.replace(b"version 2", b"version II", 1))
     elif spoil == "folder":
         where.mkdir()
     monkeypatch.setattr(terms, "path", lambda: where)

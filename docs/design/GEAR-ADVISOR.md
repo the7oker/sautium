@@ -95,6 +95,14 @@ AI call, in preference order:
    owner made the Anthropic API the node's agent, or as the fallback for an
    answer without parseable JSON.
 
+Neither road here — no Claude Code and no Anthropic key; Codex and the
+other API providers research no gear — is a wait, not a failure (since
+2026-12-23, ASSIST-1: every model added on such a node had read "Research
+failed" at once): the row stays `queued`, `held()` says what it waits for
+("Waits for Claude" on the chip, the whole line on the device's page and
+in `gear_add_candidate`'s answer), and Claude Code's install or the key's save
+wakes the drain (`assistant_changed`).
+
 A lost subscription is never a reason to bill the API key instead. While
 Claude Code is installed but signed out (`claude_code.auth`, the CLI's own
 verdict: `claude auth status` plus every refused call) on a node whose agent
@@ -115,6 +123,12 @@ injection, reuse-or-propose attribute keys, citations required
 specs without `source_url` are skipped; unknown attribute keys without an
 accompanying `new_attributes` definition are skipped; AI-proposed attributes
 and technologies land with `seeded=FALSE` for later review.
+
+One answer is one transaction (`_save_model`, since 2026-12-23): a number the
+model worded ("~400") is left out and the rest is kept, a shape the tables
+refuse fails its own model or pair, writes nothing of it and never stops the
+queue. A drain the database cut off gives its claimed row back at the next
+wake, not at the next start.
 
 `failed` rows stay failed — research burns real tokens/time, so retry is a
 deliberate user action (the Retry button on a failed model and Refresh on a

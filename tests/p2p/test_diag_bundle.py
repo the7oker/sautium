@@ -3,6 +3,7 @@ and the node-local spool / session marker (desktop/p2p/diag_events.py).
 The SQL paths run in `python -m desktop.p2p.diag_events --selftest`."""
 
 import json
+from pathlib import Path
 
 from desktop import diag_bundle
 from desktop.p2p import diag_events
@@ -40,6 +41,24 @@ def test_settings_allowlist_never_names_a_credential_key():
         assert not key.startswith(diag_bundle.SETTINGS_KEY_PREFIXES)
     assert "ai.provider" in diag_bundle.SETTINGS_KEYS
     assert "sync.last_at".startswith(diag_bundle.SETTINGS_KEY_PREFIXES)
+
+
+def test_the_hardware_block_goes_by_named_fields():
+    """The report of every start took the screen's answer whole: a field the
+    screen gained went to the master unseen, as the quiet hours with the
+    owner's time zone did (B-607 c)."""
+    class Backend:
+        def get(self, path, timeout=5):
+            return {"/api/settings/hardware": {
+                "profile": "lite", "models_stage": None,
+                "detected": {"device": "cpu", "ram_gb": 16.0, "serial": "new"},
+                "quiet": {"on": True, "zone": "Europe/Kyiv"}, "dumps_window": {"zone": "Europe/Kyiv"},
+                "of_a_later_release": "new"}}.get(path)
+
+    sources = diag_bundle.launcher_sources({}, Path("/nonexistent"))
+    sources.backend = Backend()
+    assert diag_bundle.system_facts(sources)["hardware"] == {
+        "profile": "lite", "models_stage": None, "detected": {"device": "cpu", "ram_gb": 16.0}}
 
 
 def test_tail_cuts_at_a_line_boundary(tmp_path):

@@ -243,6 +243,10 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
+    CREATE TYPE reply_end AS ENUM ('whole', 'cut', 'declined', 'empty', 'failed');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
     CREATE TYPE message_direction AS ENUM ('in', 'out');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
@@ -1347,9 +1351,9 @@ CREATE TABLE IF NOT EXISTS covers (
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
--- Sentinel cover row. Referenced by media_files.cover_id when lazy
--- resolution has been attempted but no cover was found anywhere
--- (embedded → external file → Last.fm). Required for FK integrity.
+-- Sentinel cover row. Referenced by media_files.cover_id when the file was
+-- looked at and neither it nor its folder holds a picture (backend/covers.py;
+-- a disk that did not answer keeps nothing). Required for FK integrity.
 INSERT INTO covers (
     id, content_hash, source_type, source_path,
     width, height, data, bytes
@@ -1395,15 +1399,36 @@ CREATE TABLE IF NOT EXISTS commons_pictures (
 );
 
 -- The pictures a scan saw in the library's folders (backend/folder_pictures.py),
--- by their stored path, but those every player reads as an album's sleeve
--- (cover.*, folder.*, front.*). `cover_id`: its picture, read when a page
--- first shows the artist it is of; NULL until then and once the file changed.
+-- by their stored path: those that may be an artist's photo, and the albums'
+-- sleeves (cover.*, folder.*, front.*), by which an album's cover follows its
+-- folder. `cover_id`: a photo's picture, read when a page first shows the
+-- artist it is of; NULL until then and once the file changed.
 CREATE TABLE IF NOT EXISTS library_pictures (
     path       TEXT PRIMARY KEY,
     bytes      BIGINT NOT NULL,
     mtime_ns   BIGINT NOT NULL,
     cover_id   UUID REFERENCES covers(id) ON DELETE SET NULL,
     unreadable BOOLEAN NOT NULL DEFAULT FALSE   -- no picture this node decodes, as the file is now
+);
+
+-- The files a scan met and did not add, and why (SCAN-LEFT-1, 2026-12-23,
+-- B-572, B-573; backend/left_out.py): the walk's word. A row goes once a file
+-- of its path is in the library, or is gone from its folder. The folder and
+-- the name as media_files.file_path spells them; a byte of a name that is no
+-- UTF-8 is written //xE9 (no path holds //). `since`: the scan that put it
+-- here, one instant for all it put. Local only: the owner's file names —
+-- never synced, shared or seeded, nor in his backup (a scan makes it again).
+DO $$ BEGIN
+    CREATE TYPE left_out_reason AS ENUM ('no_title', 'no_artist', 'too_long', 'unreadable', 'sheet',
+                                         'sheet_empty', 'format', 'name', 'failed');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE TABLE IF NOT EXISTS library_left_out (
+    folder TEXT NOT NULL,
+    name   TEXT NOT NULL,
+    reason left_out_reason NOT NULL,
+    since  TIMESTAMPTZ NOT NULL,
+    -- the path's own hash: a btree entry holds 2,704 bytes, a path 4,096
+    path_key UUID GENERATED ALWAYS AS (md5(folder || '/' || name)::uuid) STORED PRIMARY KEY
 );
 
 -- Every picture an artist may wear. One of his folders is derived again
@@ -1500,8 +1525,7 @@ CREATE TABLE IF NOT EXISTS media_files (
     -- NULL = read by a reader before CREDITS-1. track_credits' tag rows derive from it
     raw_composers TEXT[],
     recording_mbid UUID,                            -- materialized MB recording for THIS file (its concrete performance)
-    cover_id UUID REFERENCES covers(id) ON DELETE SET NULL,
-    cover_processed_at TIMESTAMPTZ,                  -- NULL = pending cover resolution
+    cover_id UUID REFERENCES covers(id) ON DELETE SET NULL,  -- NULL = to look for at its next showing
     -- The file's stat at its last read (backend/file_stat.py: the change time
     -- is POSIX ctime / NTFS ChangeTime, which a tag editor that restores the
     -- mtime still moves). A scan reads a file again when its stat differs;
@@ -2708,7 +2732,11 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     is_not_relevant BOOLEAN DEFAULT FALSE,
     feedback_comment TEXT,
     feedback_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ DEFAULT now()
+    created_at TIMESTAMPTZ DEFAULT now(),
+    -- How an assistant's reply ended (backend/providers/base.ReplyEnd): the
+    -- fact alone — which replies go back to the model as history is
+    -- routers/chat._history's rule. A user's message is always 'whole'.
+    ended reply_end NOT NULL DEFAULT 'whole'
 );
 
 -- Idempotent column-add for existing installs that pre-date blocks_data.
@@ -3390,8 +3418,6 @@ CREATE INDEX IF NOT EXISTS idx_media_files_raw_composers ON media_files USING gi
 CREATE UNIQUE INDEX IF NOT EXISTS uq_media_files_analysis_source
     ON media_files(track_id) WHERE is_analysis_source;
 CREATE INDEX IF NOT EXISTS idx_media_files_cover_id ON media_files(cover_id);
-CREATE INDEX IF NOT EXISTS idx_media_files_cover_pending ON media_files(id)
-    WHERE cover_processed_at IS NULL;
 
 -- One definition of "this node holds the track" for the canon and the gates:
 -- a file on this node's disk or a file the HQPlayer it drives holds.
@@ -3751,7 +3777,7 @@ DO $$ BEGIN CREATE TRIGGER trg_covers_updated_at BEFORE UPDATE ON covers
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- Cover resolution is lazy (on /api/covers/by-media/<id> request) — no
+-- A cover is looked for when it is shown (/api/covers/by-media/<id>) — no
 -- background worker, no LISTEN/NOTIFY plumbing.
 
 DO $$ BEGIN CREATE TRIGGER update_embeddings_updated_at BEFORE UPDATE ON embeddings

@@ -610,9 +610,8 @@ class MediaFile(Base):
     raw_composers = Column(ARRAY(Text))   # split, before naming; NULL = read before CREDITS-1
     recording_mbid = Column(UUID(as_uuid=False))  # materialized MB recording for THIS file's performance
 
-    # Cover art (resolved by background worker)
+    # What it wears (covers.look_on_disk). NULL: to look for at its next showing
     cover_id = Column(UUID(as_uuid=True), ForeignKey("covers.id", ondelete="SET NULL"))
-    cover_processed_at = Column(DateTime(timezone=True))  # NULL = pending
 
     # The stat at the last read (file_stat.FileStat); NULL = read before it was kept
     stat_mtime_ns = Column(BigInteger)
@@ -641,8 +640,6 @@ class MediaFile(Base):
         Index("uq_media_files_analysis_source", "track_id", unique=True,
               postgresql_where="is_analysis_source"),
         Index("idx_media_files_cover_id", "cover_id"),
-        Index("idx_media_files_cover_pending", "id",
-              postgresql_where="cover_processed_at IS NULL"),
         UniqueConstraint("file_path", "cue_start_seconds",
                          name="uq_media_files_path_cue",
                          postgresql_nulls_not_distinct=True),

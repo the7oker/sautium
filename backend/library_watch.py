@@ -42,12 +42,13 @@ WATCHING, NO_EVENTS, UNREACHABLE, NOT_SET = "watching", "no_events", "unreachabl
 # kernel. ntfs-3g mounts as fuseblk.
 _ARMED_FSTYPES = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "vfat", "exfat",
                   "ntfs3", "fuseblk", "hfsplus", "apfs", "hfs", "msdos"}
-_WATCHED_SUFFIXES = None     # the scanner's audio extensions and ".cue", read at arm
+_WATCHED_SUFFIXES = None     # the scanner's audio extensions, ".cue" and left_out's, read at arm
 
 
 def _watched(name: str) -> bool:
-    """A file a scan reads: music, a cue sheet, a picture that may be an
-    artist's photo."""
+    """A file a scan has a word on: music, a cue sheet, audio in a format it
+    does not read (left_out), a picture that may be an artist's photo, an
+    album's sleeve."""
     from folder_pictures import candidate
     from scanner import hidden_name
     return ((os.path.splitext(name)[1].lower() in _WATCHED_SUFFIXES or candidate(name))
@@ -172,6 +173,10 @@ class _Inotify:
                 pass        # the walk names a folder it cannot read
 
     def _drop_under(self, top: str) -> None:
+        """A folder that went: its watches, and what was being written in
+        it — no close of those comes under this path."""
+        with self._lock:
+            self.writing = {path for path in self.writing if not path.startswith(top + "/")}
         for wd, path in list(self.paths.items()):
             if path == top or path.startswith(top + "/"):
                 self._libc.inotify_rm_watch(self.fd, wd)
@@ -455,9 +460,10 @@ def start(request: Callable) -> None:
     Called at the backend's start."""
     global _request, _WATCHED_SUFFIXES
     import library_root
+    from left_out import OTHER_AUDIO
     from scanner import AUDIO_EXTENSIONS
     _request = request
-    _WATCHED_SUFFIXES = set(AUDIO_EXTENSIONS) | {".cue"}
+    _WATCHED_SUFFIXES = AUDIO_EXTENSIONS | OTHER_AUDIO | {".cue"}
     for path in library_root.paths():
         _start_folder(path)
 
@@ -479,7 +485,7 @@ def forget(path: str) -> None:
 
 def _start_folder(path: str) -> None:
     from config import settings
-    from scanner import folder_unreachable
+    from scanner import folder_refused, folder_unreachable
     local = os.path.abspath(settings.translate_to_local_path(path))
     with _lock:
         w = _watches.setdefault(path, {"state": NOT_SET, "why": None, "source": None})
@@ -499,7 +505,7 @@ def _start_folder(path: str) -> None:
     try:
         if folder_unreachable(path, wake=False):
             with _lock:
-                w.update(state=UNREACHABLE, why=None)
+                w.update(state=UNREACHABLE, why=folder_refused(path) or None)
             return
         try:
             why = mount_kind(local)

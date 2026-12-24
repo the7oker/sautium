@@ -352,8 +352,12 @@ def test_the_route_adds_arms_the_watch_and_scans_the_folder_alone(tree, db, monk
     import library_watch
     import main
     import scanner
-    done = []
-    monkeypatch.setattr(library_watch, "add", lambda path: done.append(("watch", path)))
+    done, coming = [], []
+
+    def arm(path):
+        done.append(("watch", path))
+        coming.append(settings_router.folder_coming.locked())
+    monkeypatch.setattr(library_watch, "add", arm)
     monkeypatch.setattr(library_watch, "forget", lambda path: done.append(("unwatch", path)))
     monkeypatch.setattr(scanner, "drop_look", lambda path: done.append(("unlook", path)))
     monkeypatch.setattr(main, "request_scan", lambda scopes, **kw: done.append((scopes, kw)))
@@ -364,6 +368,8 @@ def test_the_route_adds_arms_the_watch_and_scans_the_folder_alone(tree, db, monk
     answer = settings_router.add_library_folder(settings_router.LibraryFolderAdd(path=jazz), page)
     assert answer == {"folder": {"id": answer["folder"]["id"], "path": jazz, "label": None, "name": jazz},
                       "merged": []}
+    # an empty Home knows meanwhile that a scan comes (routers/home.why_empty)
+    assert coming == [True] and not settings_router.folder_coming.locked()
     # a person's: it runs while HQPlayer plays here (LISTEN-YIELD-1)
     assert done == [("watch", jazz), "offer", ({jazz: True}, {"explicit": True, "by_person": True}), "wake"]
     done.clear()

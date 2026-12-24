@@ -33,8 +33,16 @@
 //     replacement that uses fetch+ReadableStream so we can attach
 //     auth headers (EventSource API can't), and awaitReconnectWindow(ms),
 //     the backoff wait every stream reconnect sits out,
-//   • raises `sautium:reached` on window at the first answer the node gives
-//     after a request that did not get through to it,
+//   • gives a request the node did not answer one error, NodeSilent, in the
+//     page's words and marked, so the page can say it where nobody caught it,
+//   • knows when the node refuses this page because their clocks disagree:
+//     its requests throw ClocksApart, a NodeSilent with words of its own,
+//     Sautium.auth.clocksApart() gives those words while it lasts, and
+//     `sautium:clocks` is raised on window as it begins and as it ends,
+//   • raises `sautium:reached` on window at the first sign of the node (an
+//     answer, a byte of a stream) after a request that did not get through to
+//     it, and at the first request it takes after refusing them over the
+//     clocks: what a screen could not read, it asks again then,
 //   • raises `sautium:wake` on window when the page comes back from the
 //     background — the one signal everything that must re-read listens to,
 //   • exports Sautium.auth for the login screen (login / pair) and for
@@ -206,24 +214,131 @@
 
   const _origFetch = window.fetch.bind(window);
 
-  // The node's return is an event: the first request it answers after one that
-  // did not get through (`sautium:reached`, window) — whichever of the page's
-  // that is, a tab that plays posts one a second. Every stream sitting out a
-  // backoff reconnects at it. Once per outage: raised at every answer, two
-  // streams the node turns away would end each other's waits without a pause.
+  // What a request the node did not answer throws (it stopped, the network
+  // dropped), in the browser's place: every browser words its own ("Failed
+  // to fetch", "Load failed"), and a screen that shows an error's message
+  // shows these words. `change`: the request would have changed something at
+  // the node. It may have — an answer lost on its way back is thrown alike —
+  // so no word of it says that nothing was done. One that a tap or a change
+  // threw and nobody caught is said to the person by app-shell.js
+  // (`nodeSilent` is what it knows it by).
+  class NodeSilent extends Error {
+    constructor(change, cause, words = "The node is not answering right now. Try again.") {
+      super(words, { cause });
+      this.name = "NodeSilent";
+      this.nodeSilent = true;
+      this.change = change;
+    }
+  }
+
+  // What every signed request throws while this device's clock and the node's
+  // are further apart than a signature lives: the node answers, and refuses
+  // all of them. Handled as its silence is — no screen can do more about it —
+  // in words that name both clocks, for neither side can tell which is wrong.
+  // We never sign by a time the node gives: over plain HTTP a false one would
+  // have this page sign for a moment to come.
+  const CLOCKS_APART = "The clocks of this device and of the node are more than a minute apart, "
+    + "so the node refuses this page. Check the time on both.";
+  class ClocksApart extends NodeSilent {
+    constructor(change) {
+      super(change, undefined, CLOCKS_APART);
+      this.name = "ClocksApart";
+    }
+  }
+  // How long the node takes a signature for (auth_hmac.py REPLAY_WINDOW_SECONDS)
+  const REPLAY_WINDOW_S = 60;
+  // The paths whose answer is no word on the time a request was signed: the
+  // door lets them by unread (auth_hmac.py WHITELIST_PREFIX). The browser
+  // output reads its audio ahead from one of them.
+  const OPEN_PATHS = ["/static/", "/api/covers/", "/api/player/media/", "/lastfm/auth/callback/"];
+  let clocksApart = false;
+  function setClocksApart(apart) {
+    if (clocksApart === apart) return;
+    clocksApart = apart;
+    window.dispatchEvent(new CustomEvent("sautium:clocks"));
+  }
+
+  // The node's return is an event: its first sign after a request that did not
+  // get through (`sautium:reached`, window) — an answer to whichever of the
+  // page's requests, a tab that plays posts one a second, or a byte of a stream
+  // that stayed open all the while (parseSSE). Every stream sitting out a
+  // backoff reconnects at it, and a screen that said "reconnecting…" asks
+  // again. Once per outage: raised at every answer, two streams the node turns
+  // away would end each other's waits without a pause.
   let unreached = false;
-  async function send(input, init) {
+  let lastSign = 0;
+  function heard() {
+    lastSign = Date.now();
+    if (!unreached) return;
+    unreached = false;
+    window.dispatchEvent(new CustomEvent("sautium:reached"));
+  }
+
+  // A read on a connection that died without a word waits for as long as the
+  // browser likes, minutes, and holds one of the six it opens to a node: with
+  // all six held the stream that would tell the node's return cannot open. So
+  // a stream that finds its connection dead (sseStream) ends the reads that
+  // went out on the same link, as ones the node did not answer: those since
+  // which the node gave no sign on any connection, each once it has had as
+  // long as an opening has. Where it did give one, a stream died and not the
+  // link. `opening`: the signal of the stream's own, which ends in any case.
+  // A change is left to the browser: the node may be at it.
+  const unanswered = new Set();
+  function linkDied(opening) {
+    const now = Date.now();
+    for (const read of unanswered) {
+      if (opening && read.signal === opening) read.ctrl.abort();
+      else if (read.sent >= lastSign) {
+        setTimeout(() => { if (unanswered.has(read)) read.ctrl.abort(); },
+                   Math.max(0, read.sent + SSE_OPEN_MS - now));
+      }
+    }
+  }
+
+  // An answer that breaks off in its body did not get through either: whoever
+  // reads it meets the same error, and the node's next sign is its return.
+  function toItsEnd(resp, read) {
+    for (const how of ["text", "json"]) {
+      const take = resp[how];
+      resp[how] = async () => {
+        unanswered.add(read);
+        try {
+          return await take.call(resp);
+        } catch (e) {
+          if (e.name === "SyntaxError" || (read.signal && read.signal.aborted)) throw e;
+          unreached = true;
+          throw new NodeSilent(false, e);
+        } finally {
+          unanswered.delete(read);
+        }
+      };
+    }
+  }
+
+  async function send(input, init, change) {
+    const { signal } = init;           // the caller's: what it lets go is no silence
+    const read = change ? null : { ctrl: new AbortController(), signal, sent: Date.now() };
+    if (read) {
+      const letGo = () => read.ctrl.abort(signal.reason);
+      if (signal && signal.aborted) letGo();
+      else if (signal) signal.addEventListener("abort", letGo, { once: true });
+      init = { ...init, signal: read.ctrl.signal };
+      unanswered.add(read);
+    }
     let resp;
     try {
       resp = await _origFetch(input, init);
     } catch (e) {
-      if (!(init.signal && init.signal.aborted)) unreached = true;
-      throw e;
+      if (signal && signal.aborted) throw e;
+      unreached = true;
+      // Away now, whatever its clock says: the link's own words are the true ones
+      setClocksApart(false);
+      throw new NodeSilent(change, e);
+    } finally {
+      unanswered.delete(read);
     }
-    if (unreached) {
-      unreached = false;
-      window.dispatchEvent(new CustomEvent("sautium:reached"));
-    }
+    heard();
+    if (read) toItsEnd(resp, read);
     return resp;
   }
 
@@ -263,11 +378,13 @@
     // init.body is always present when body matters.
     const body = init.body != null ? init.body : "";
     const signed = await signRequest(method, pathAndQuery, body);
+    const read = method === "GET" || method === "HEAD";
 
-    let resp = await send(input, { ...init, headers: signedHeaders(init, signed) });
+    let resp = await send(input, { ...init, headers: signedHeaders(init, signed) }, !read);
 
     // Three 401s say nothing about the token itself, and each is repaired by
-    // signing again, once (a second refusal is the caller's to read):
+    // signing again, once (a second refusal is the caller's to read, but for
+    // the clocks', below):
     //   stale-ts, for a read — the request sat in the browser past the replay
     //     window: a phone that leaves the browser holds what the page had just
     //     signed (a stream reconnecting as its socket died) and sends it when
@@ -290,7 +407,7 @@
     // not wait for it (ROTATING): it waits for them.
     const authError = resp.status === 401 && signed
       ? resp.headers.get("X-Sautium-Auth-Error") : null;
-    const read = method === "GET" || method === "HEAD";
+    let last = signed;
     let again = (authError === "stale-ts" || authError === "replayed") && read;
     if (authError === "bad-sig") {
       if (rotation && !ROTATING.has(url.pathname)) await rotation;
@@ -301,7 +418,23 @@
     if (again) {
       const fresh = await signRequest(method, pathAndQuery, body);
       if (fresh) {
-        resp = await send(input, { ...init, headers: signedHeaders(init, fresh) });
+        last = fresh;
+        resp = await send(input, { ...init, headers: signedHeaders(init, fresh) }, !read);
+      }
+    }
+    // Refused as too old while this device's clock still calls it young: the
+    // browser did not hold it, the two clocks disagree. One held past the
+    // window (or signed before this clock was put right) says nothing of them.
+    // Any other answer does, for the door judges the time first.
+    if (last && !OPEN_PATHS.some((p) => url.pathname.startsWith(p))) {
+      const old = resp.status === 401 && resp.headers.get("X-Sautium-Auth-Error") === "stale-ts";
+      if (!old && clocksApart) {
+        setClocksApart(false);
+        // It takes this page's requests again: a stream it refused opens now
+        window.dispatchEvent(new CustomEvent("sautium:reached"));
+      } else if (old && Math.abs(Date.now() / 1000 - last.ts) < REPLAY_WINDOW_S) {
+        setClocksApart(true);
+        throw new ClocksApart(!read);
       }
     }
     return resp;
@@ -338,9 +471,10 @@
   }
 
   // `creating`: the exchange creates the node's account, the one moment a
-  // node answers with no identity of its own.
+  // node answers with no identity of its own. The read is the first half of
+  // the change that asked for it, and fails as that change.
   async function handshake(creating = false) {
-    const r = await _origFetch("/api/auth/handshake", { cache: "no-store" });
+    const r = await send("/api/auth/handshake", { cache: "no-store" }, true);
     if (!r.ok) throw new Error("handshake HTTP " + r.status);
     const hs = await r.json();
     const eph = unb64(hs.eph);
@@ -422,12 +556,13 @@
     const kp = nacl.box.keyPair();
     const nonce = nacl.randomBytes(nacl.box.nonceLength);
     const sealed = nacl.box(padded(payload), nonce, hs.eph, kp.secretKey);
-    const r = await (viaSigned ? fetch : _origFetch)(path, {
+    const init = {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ eph: hs.ephB64, client: b64(kp.publicKey),
                              nonce: b64(nonce), box: b64(sealed) }),
-    });
+    };
+    const r = await (viaSigned ? fetch(path, init) : send(path, init, true));
     if (again && r.status === 400 && r.headers.get("X-Sautium-Auth-Error") === "channel") {
       return boxedPost(path, payload, viaSigned, false, method);
     }
@@ -544,9 +679,10 @@
 
   // -- login surface ---------------------------------------------------------
 
-  // status / login / pair / create-account go out through the ORIGINAL fetch.
-  // They are whitelisted server-side (a client with no token cannot sign), and
-  // the wrapper would make them wait on a boot that is waiting on them.
+  // status / login / pair / create-account go out by `send`, past the
+  // signing wrapper. They are whitelisted server-side (a client with no token
+  // cannot sign), and the wrapper would make them wait on a boot that is
+  // waiting on them.
   //
   // login / pair / createAccount resolve false (or a message) on a refusal
   // and throw NodeChanged when the node answering is not the one this
@@ -556,6 +692,9 @@
   window.Sautium = window.Sautium || {};
   window.Sautium.auth = {
     hasToken: () => !!storedToken(),
+    // The words for it while the node refuses this page over the two clocks,
+    // "" at any other time (`sautium:clocks` tells the change)
+    clocksApart: () => (clocksApart ? CLOCKS_APART : ""),
     // Sign out › This device (B-251), and an account undone by "Set up
     // again": the browser forgets its token, the one thing that signs for it,
     // and the page goes with what it holds in memory (the host's code it was
@@ -575,7 +714,7 @@
       restartSignedOut();
     },
     status: async () => {
-      const st = await (await _origFetch("/api/auth/status")).json();
+      const st = await (await send("/api/auth/status", {}, false)).json();
       launcherHost = st.launcher === true;
       pageWords = st.words || pageWords;
       unborn = !!st.key && st.key !== "ready";
@@ -901,7 +1040,10 @@
       offer.hidden = phraseRow.hidden = false;
     };
     let drawing = false;
-    async function draw() {
+    // `tapped`: Another. The first phrase, and one drawn as the field is left,
+    // the form asks for by itself: a node that does not answer those leaves
+    // the offer hidden, and only the tap is said not to be heard
+    async function draw(tapped = false) {
       if (drawing) return;
       drawing = true;
       try {
@@ -911,7 +1053,8 @@
         // A node this browser has not accepted yet (NodeChanged) or one with
         // no identity at a signed form (NodeUnset): the offer stays hidden,
         // and the form's own submit asks the question
-        if (!(e instanceof NodeChanged || e instanceof NodeUnset)) throw e;
+        if (!(e instanceof NodeChanged || e instanceof NodeUnset
+              || (e instanceof NodeSilent && !tapped))) throw e;
       } finally {
         drawing = false;
       }
@@ -934,7 +1077,10 @@
         r = await boxedPost(signed ? "/api/auth/estimate" : "/api/auth/setup-estimate",
                             { password: text, ...inputs() }, signed);
       } catch (e) {
-        if (!(e instanceof NodeChanged || e instanceof NodeUnset)) { inFlight = false; throw e; }
+        if (!(e instanceof NodeChanged || e instanceof NodeUnset || e instanceof NodeSilent)) {
+          inFlight = false;
+          throw e;
+        }
       }
       inFlight = false;
       // A change while it was out, asked now — unless the field was typed in
@@ -942,7 +1088,7 @@
       if (again) { if (againAt === edits) measure(); return; }
       // Typed in since: the meter waits for the field to be left again
       if (at !== edits) return;
-      // No answer (busy, a node not accepted): no time rather than an old one
+      // No answer (busy, silent, a node not accepted): no time rather than an old one
       if (!r || !r.ok) { tell("", ""); return; }
       tell(r.data.zone, r.data.meter);
     }
@@ -956,7 +1102,7 @@
       if (!drawn) draw();
       ask();
     });
-    root.querySelector("[data-pw-another]").addEventListener("click", draw);
+    root.querySelector("[data-pw-another]").addEventListener("click", () => draw(true));
     root.querySelector("[data-pw-use]").addEventListener("click", () => {
       if (!drawn) return;
       field.value = drawn.phrase;
@@ -1149,7 +1295,8 @@
             "start it again; the first visit sets it up, and the same nickname and password make a " +
             "new key."
           : "This node's identity folder holds a key without its account. To start over, stop the " +
-            "node, empty that folder and start it again; the first visit then sets it up.";
+            "node, move that folder aside and start it again. Keep the folder: it opens this node's " +
+            "backups.";
         fields.innerHTML = "";
       } else {
         // Nothing to ask for but the PIN: this node's account was created
@@ -1226,6 +1373,7 @@
         res = await retry();
       } catch (e) {
         if (e instanceof NodeUnset) { msg.textContent = e.message; return; }
+        if (e instanceof NodeSilent) { msg.textContent = "Cannot reach the server."; return; }
         if (!(e instanceof NodeChanged)) throw e;
         askNodeChanged(e, redeem);
         return;
@@ -1297,6 +1445,7 @@
         if (e instanceof NodeChanged) { askNodeChanged(e, attempt); return; }
         if (e instanceof NodeUnset) { msg.textContent = e.message; return; }
         msg.textContent = "Cannot reach the server.";
+        if (e instanceof NodeSilent) return;      // said, here
         throw e;
       }
       if (ok) { location.reload(); return; }
@@ -1506,6 +1655,14 @@
   // re-open on `sautium:wake` is; this is for a socket that dies while the
   // page looks on.
   const SSE_IDLE_MS = 45000;
+  // A stream's opening is answered at once, whatever the node is at. One that
+  // is not went out on a dead connection, or waits behind reads that did: it
+  // had no bound until 2026-12-23, and a page that lost the node so said
+  // "reconnecting…" with nothing trying (B-586). A link may be that slow, too:
+  // after one given up the next has twice the time, and keeps it while the
+  // openings take more than half of the first bound. No more than that: on a
+  // link that is dead it is how long its return goes unseen.
+  const SSE_OPEN_MS = 15000;
 
   // Reads the SSE wire format from a ReadableStream reader and yields
   // one { data, type } per event: the raw `data:` payload (joined with
@@ -1532,10 +1689,12 @@
         // A rejection here is the already-dead body objecting; nothing
         // to act on.
         reader.cancel().catch(() => {});
+        linkDied();
         return;
       }
       const { value, done } = read;
       if (done) return;
+      heard();
       buf += decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n\n")) >= 0) {
@@ -1613,7 +1772,7 @@
       reopen();
     });
     (async () => {
-      let backoff = 1000;
+      let backoff = 1000, patience = SSE_OPEN_MS;
       const waitOut = async () => {
         const why = await window.awaitReconnectWindow(backoff);
         backoff = why === "timer" ? Math.min(backoff * 2, 30000) : 1000;
@@ -1622,13 +1781,20 @@
         conn = new AbortController();
         const { signal } = conn;
         const url = typeof path === "function" ? path() : path;
+        // The opening has a bound, and the reads that wait with it end by it
+        const asked = Date.now();
+        const unopened = setTimeout(() => {
+          patience = 2 * SSE_OPEN_MS;
+          linkDied(signal);
+        }, patience);
         try {
           const resp = await fetch(url, {
             method: "GET",
             headers: { Accept: "text/event-stream" },
             signal,
             cache: "no-store",
-          });
+          }).finally(() => clearTimeout(unopened));
+          patience = Date.now() - asked > SSE_OPEN_MS / 2 ? 2 * SSE_OPEN_MS : SSE_OPEN_MS;
           if (!resp.ok) {
             if (onError) onError(new Error("SSE HTTP " + resp.status));
             await waitOut();

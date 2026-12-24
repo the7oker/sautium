@@ -146,7 +146,7 @@ def test_every_cover_the_page_shows_comes_from_the_node():
 
     caa = f"/api/covers/caa/{_RG}"
     assert out["cover"] == [caa, art(_DEEZER), art(_DEEZER_OLD), art(odd), *map(art, hostile),
-                            "/api/covers/c0ffee00-0000-4000-8000-000000000001", "/api/covers/by-media/7"]
+                            "/api/covers/c0ffee00-0000-4000-8000-000000000001", "/api/covers/by-media/7?v=2"]
     assert out["paint"] == [[caa, art(_DEEZER)], [caa, art(_YOUTUBE)]]
     assert out["mini"] == [caa, art(_DEEZER)]
     assert out["session"] == [caa, art(_DEEZER), art(_YOUTUBE)]

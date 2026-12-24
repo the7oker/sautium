@@ -14,9 +14,10 @@ def fill_held_album_covers(artist_id: str | None = None) -> int:
     Cover Art Archive front, the way a phantom album carries it — after a
     library sync, and again whenever an artist's discography is reconciled
     (the canon binds an album to its release group after the import, on
-    its own clock). Never touches an album with a file cover or an existing
-    url, nor one whose group the AI canon gave (a judgment nothing derives
-    from). Returns the number of albums given a cover."""
+    its own clock). Never touches an album with a file here, whose cover is
+    looked for as it is shown (routers/covers), or with an existing url, nor
+    one whose group the AI canon gave (a judgment nothing derives from).
+    Returns the number of albums given a cover."""
     from db_pool import db_query
     rows = db_query(f"""
         UPDATE albums al
@@ -28,7 +29,7 @@ def fill_held_album_covers(artist_id: str | None = None) -> int:
                       WHERE av.album_id = al.id AND av.location = 'hqplayer')
           AND NOT EXISTS (SELECT 1 FROM media_files mf
                           JOIN album_variants av ON av.id = mf.album_variant_id
-                          WHERE av.album_id = al.id AND mf.cover_id IS NOT NULL)
+                          WHERE av.album_id = al.id)
           {"AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id AND aa.artist_id = %(artist)s::uuid)" if artist_id else ""}
         RETURNING al.id
     """, {"prefix": _CAA_PREFIX, "suffix": _CAA_SUFFIX, "artist": artist_id})

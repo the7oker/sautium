@@ -10,6 +10,7 @@ Manages three processes:
 import json
 import logging
 import os
+import re
 import secrets
 import select
 import shutil
@@ -27,9 +28,11 @@ import psycopg2
 
 from desktop import vc_runtime
 from desktop.node_stop import STOP_CEILING_S
+from desktop.utils import PORT_ADVICE, port_refusal
 
 logger = logging.getLogger(__name__)
 
+BACKEND_MODULE = "desktop.backend_serve"
 # A backend that survived this long crashed on its own trouble, not a boot
 # loop — the restart budget resets.
 _STABLE_UPTIME_SECONDS = 300
@@ -83,6 +86,54 @@ def _named(proc: psutil.Process) -> str:
         return str(proc.pid)
 
 
+def _argv(proc: psutil.Process) -> list:
+    """A process's command line, or none where it cannot be read — whatever
+    psutil raises for one process (_stop_left_backends says which)."""
+    try:
+        return proc.cmdline()
+    except (psutil.Error, RuntimeError, OSError, SystemError):
+        return []
+
+
+def _same_folder(a, b) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+_NETSH = ("netsh", "advfirewall", "firewall")
+
+
+def _netsh(*words: str) -> subprocess.CompletedProcess:
+    """errors="replace": it speaks the console's code page, which is not the
+    one Python reads by; the rules' own names are ASCII."""
+    return subprocess.run([*_NETSH, *words], capture_output=True, text=True, errors="replace",
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+FIREWALL_ASKED = ("Windows is about to ask for permission, for its “Windows Command Processor”: this lets phones and "
+                  "players on your network reach Sautium.")
+# ShellExecute's answer to a UAC prompt that was declined
+_SE_ERR_ACCESSDENIED = 5
+_FIREWALL_DECLINED = (
+    "Windows was not allowed to open its firewall for Sautium, so phones and players on your network cannot reach "
+    "this computer. Sautium will not ask again. To allow it: Windows Security › Firewall & network protection › "
+    "Allow an app through firewall › Change settings › Allow another app…, and add {python}")
+
+
+class _LateStart:
+    """A backend that missed its start window, and the wait that goes on for
+    it: `ended` once it is known how, `failure` then why not, None if up."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self.proc = proc
+        self.ended = threading.Event()
+        self.failure: Optional[str] = None
+
+
+_START_FAILED = {"exited": "The backend stopped while starting",
+                 "lost": "The database connection broke while the backend started",
+                 None: f"No answer from the backend for {_READY_PATIENCE_SECONDS // 60} minutes"}
+
+
 class ServiceManager:
     """Manages the lifecycle of backend services."""
 
@@ -102,6 +153,7 @@ class ServiceManager:
         # services are up (take_start_notes): the database moved off
         # Homebrew's PostgreSQL, a data folder moved aside
         self.start_notes: list = []
+        self._late_start: Optional[_LateStart] = None
         self._backend_stopping = False
         self._backend_started_at = 0.0
         self._crash_restarts = 0
@@ -132,10 +184,12 @@ class ServiceManager:
 
     def _start_postgres(self, progress_cb: Optional[Callable]) -> Optional[str]:
         """None once PostgreSQL is up and migrated, otherwise why not."""
+        from desktop.config_manager import LOOPBACK
         from desktop.db_init import (
             start_postgres, is_postgres_running, run_migrations,
             get_pg_bin_dir, ensure_postgres, initialize_cluster, moving_from_homebrew,
-            create_database, ensure_pgvector_windows, wait_until_accepting, settle_engine,
+            create_database, ensure_pgvector_windows, await_closing, wait_until_accepting, settle_engine,
+            settle_password,
         )
 
         port = self.ports.get("postgres", 5432)
@@ -169,31 +223,34 @@ class ServiceManager:
         if failure is not None:
             return failure
 
+        await_closing(progress_cb)
         with self._lifecycle:
             if self._closed:
                 logger.info("PostgreSQL not started: the launcher is quitting")
                 return "The launcher is quitting"
-            running = is_postgres_running()
-            if running:
+            if is_postgres_running():
                 logger.info("PostgreSQL already running")
             else:
                 if progress_cb:
                     progress_cb("Starting PostgreSQL...")
                 if not start_postgres(port=port):
-                    return "PostgreSQL did not start"
+                    return port_refusal(port, LOOPBACK) or "PostgreSQL did not start"
         # Running is not yet taking connections: a server that crashed answers
-        # "not yet" (57P03) while it recovers. The wait a start has, before
-        # create_database connects; it spawns nothing, so close() need not
-        # wait for it.
-        if running and not wait_until_accepting(port):
-            logger.error("PostgreSQL is running but does not accept connections")
+        # "not yet" (57P03) while it recovers. Not under the lifecycle lock:
+        # it spawns nothing, and close() ends the wait by stopping the server.
+        if not wait_until_accepting(port, progress_cb):
             return "PostgreSQL does not accept connections"
+        failure = settle_password(self.config, port)
+        if failure is not None:
+            return failure
+        password = self.config["postgres_password"]
 
         # Create database/role if needed (first run)
         if progress_cb:
             progress_cb("Checking database...")
         try:
-            create_database(password, port=port, progress_cb=progress_cb)
+            create_database(password, port=port, progress_cb=progress_cb, notes=self.start_notes,
+                            restored=self._restore_done)
         except Exception as e:
             logger.error(f"create_database: {e}")
             return f"The database could not be set up: {str(e)[:200]}"
@@ -206,7 +263,7 @@ class ServiceManager:
         # sweep is later). Never this launcher's own backend.
         def before_rebuild():
             if not (self.backend_proc and self.backend_proc.poll() is None):
-                self._kill_orphan_on_port(self.ports.get("web", 8000))
+                self._stop_left_backends(self.ports.get("web", 8000))
 
         try:
             failure = settle_engine(password, port=port, progress_cb=progress_cb, before_rebuild=before_rebuild)
@@ -232,6 +289,19 @@ class ServiceManager:
             return f"A database migration failed: {str(e)[:200]}"
 
         return None
+
+    def _restore_done(self) -> None:
+        """The set-up's restore, cut in its swap, was finished by this start:
+        the window has nothing left to offer
+        (LauncherApp._offer_unfinished_restore)."""
+        if not self.config.get("restore_pending"):
+            return
+        from desktop.config_manager import SettingsError, save_config
+        self.config["restore_pending"] = ""
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            logger.warning("Kept in this session alone: %s", e)
 
     def take_start_notes(self) -> list:
         notes, self.start_notes = self.start_notes, []
@@ -445,7 +515,7 @@ class ServiceManager:
         try:
             files = downloads.fetch_wheels(wanted, folder, progress)
         except (OSError, downloads.Refused) as e:
-            return f"Sautium's packages did not download: {e}"
+            return f"Sautium's packages did not download ({e}): {downloads.advice(e)}"
         for path, entry in zip(files, sorted(wanted, key=lambda e: -e.size)):
             if downloads.sha256_of(path) != entry.sha256:
                 path.unlink()
@@ -506,15 +576,27 @@ class ServiceManager:
         import psycopg2
 
         if self.backend_proc and self.backend_proc.poll() is None:
-            logger.info("Backend already running")
-            return None
+            late = self._late_start
+            if late is None or late.proc is not self.backend_proc:
+                logger.info("Backend already running")
+                return None
+            # Asked for again: never stopped for it, it may be minutes into a
+            # data migration; Quit is the way out of one that hangs
+            logger.info("The backend that missed its start window is still waited for")
+            if progress_cb:
+                progress_cb("Waiting for backend to be ready...")
+            if not late.ended.wait(_READY_PATIENCE_SECONDS):
+                return _START_FAILED[None]
+            return late.failure
 
         port = self.ports.get("web", 8000)
 
-        # Kill orphan backend from a previous launcher session — before the
-        # packages are laid in: on Windows the files it holds open (torch's
-        # DLLs in an old copy, a core .pyd) cannot be replaced or removed
-        self._kill_orphan_on_port(port)
+        # Before the packages are laid in: on Windows the files a backend left
+        # from an earlier launcher holds open (torch's DLLs in an old copy, a
+        # core .pyd) cannot be replaced or removed
+        failure = self._free_port(port)
+        if failure is not None:
+            return failure
 
         # Auto-install dependencies if missing
         failure = self._ensure_backend_deps(progress_cb)
@@ -537,9 +619,9 @@ class ServiceManager:
         # The launcher's backend does not need the file found — backend_env
         # below puts every key into the child's real environment, which
         # pydantic prefers over any file anyway.
-        from desktop.config_manager import (generate_env_file, generate_mcp_config,
+        from desktop.config_manager import (backend_env_path, generate_env_file, generate_mcp_config,
                                             get_data_dir)
-        env_path = get_data_dir() / "backend.env"
+        env_path = backend_env_path()
         stale = self._backend_dir / ".env"
         if stale.exists():
             try:
@@ -579,7 +661,9 @@ class ServiceManager:
         # "HTTP on the LAN"): no certificate a phone would trust can exist for
         # a LAN address, so there is none, and the credential exchange is
         # boxed end to end instead.
-        cmd = [backend_python, "-m", "desktop.backend_serve", str(port)]
+        # The data folder is for the sweep: it says whose backend this is
+        # once its launcher is gone (_left_backend).
+        cmd = [backend_python, "-m", BACKEND_MODULE, str(port), str(get_data_dir())]
 
         # The backend's own peer surface (p2p_app.py), when this install runs
         # one, mints its pinned TLS cert itself — point it at the data dir, or
@@ -587,19 +671,7 @@ class ServiceManager:
         from desktop.config_manager import get_data_dir
         env["SAUTIUM_TLS_DIR"] = str(get_data_dir() / "tls")
 
-        # Ensure Windows Firewall allows LAN access
-        self._ensure_firewall_rule(port)
-        # Media surfaces (DLNA renderers fetch audio / send GENA events):
-        # profile=any, or renderers on a "Public"-classified Wi-Fi can
-        # control playback but never pull the bytes.
-        self._ensure_firewall_rule(
-            f"{self.ports.get('media', 8832)},{self.ports.get('gena', 8833)}",
-            profile="any")
-        # Backend peer surface, only if this install runs one (0 = off, the
-        # launcher default — its own sync server serves peers instead and
-        # opens its own rule).
-        if self.ports.get("p2p_sync"):
-            self._ensure_firewall_rule(self.ports["p2p_sync"])
+        self._open_firewall(progress_cb)
 
         from desktop.config_manager import get_data_dir
         log_dir = get_data_dir()
@@ -675,17 +747,18 @@ class ServiceManager:
         if verdict is None:
             logger.error(f"Backend did not become ready within {_READY_PATIENCE_SECONDS}s "
                          f"— still waiting for it. Log: {self._read_backend_log_tail()}")
-            threading.Thread(target=self._late_ready, args=(proc, listener, wake_r, token),
+            self._late_start = _LateStart(proc)
+            threading.Thread(target=self._late_ready, args=(self._late_start, listener, wake_r, token),
                              daemon=True, name="backend-late-ready").start()
-            return f"No answer from the backend for {_READY_PATIENCE_SECONDS // 60} minutes"
+            return _START_FAILED[None]
         listener.close()
         wake_r.close()
         if verdict == "exited":
             logger.error(f"Backend exited early: {self._read_backend_log_tail()}")
-            return "The backend stopped while starting"
+            return _START_FAILED["exited"]
         if verdict == "lost":
             self._stop_unheard(proc)
-            return "The database connection broke while the backend started"
+            return _START_FAILED["lost"]
         self._backend_up(proc)
         return None
 
@@ -712,7 +785,7 @@ class ServiceManager:
             if token in tokens:
                 return "ready"
 
-    def _late_ready(self, proc: subprocess.Popen, listener, wake_r: socket.socket,
+    def _late_ready(self, late: _LateStart, listener, wake_r: socket.socket,
                     token: str) -> None:
         """The rest of _await_ready's wait, after its caller stopped waiting."""
         try:
@@ -722,11 +795,13 @@ class ServiceManager:
             wake_r.close()
         if verdict == "ready":
             logger.info("Backend answered after its start window")
-            self._backend_up(proc)
+            self._backend_up(late.proc)
         elif verdict == "lost":
-            self._stop_unheard(proc)
+            self._stop_unheard(late.proc)
         else:
             logger.info("The backend that missed its start window did not come up")
+        late.failure = _START_FAILED.get(verdict)
+        late.ended.set()
 
     def _stop_unheard(self, proc: subprocess.Popen) -> None:
         """The LISTEN connection broke while the backend started: its
@@ -991,124 +1066,94 @@ class ServiceManager:
 
         logger.info(f"{name} stopped")
 
-    @staticmethod
-    def _prune_stale_p2p_rules(current_port: int) -> None:
-        """Delete firewall rules left behind by earlier P2P ports.
+    def _firewall_rules(self) -> dict:
+        """The Windows Firewall rules this node needs, by name: netsh's words
+        for each. The media surfaces (DLNA renderers fetch audio, send GENA
+        events) are open on every profile: Windows calls a home Wi-Fi Public
+        often enough that a renderer could play and never pull the bytes (the
+        2026-07-12 DLNA lesson). The backend's own peer surface only where
+        this install runs one (0 = off, the launcher's default: its sync
+        server serves the peers)."""
+        from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
+        ports = [(self.ports.get("web", 8000), "TCP", "private"),
+                 (f"{self.ports.get('media', 8832)},{self.ports.get('gena', 8833)}", "TCP", "any"),
+                 (self.ports.get("p2p_sync"), "TCP", "private"),
+                 (LAN_DISCOVERY_PORT, "UDP", "private"),
+                 (self.config["p2p"]["listen_port"], "TCP", "private"),
+                 (self.config["p2p"].get("spare_port"), "TCP", "private")]
+        return {f"Sautium ({protocol} {port})": ["dir=in", "action=allow", f"protocol={protocol}",
+                                                 f"localport={port}", f"profile={profile}"]
+                for port, protocol, profile in ports if port}
 
-        The P2P port is drawn once per install and kept, so a normal user
-        accumulates one rule. Reinstalling — or wiping the config, which is
-        how a test node is rebuilt — draws a new one and leaves the old rule
-        behind forever. Sixty-five had piled up on the development machine:
-        sixty-four open inbound ports with nothing listening on them, waiting
-        for some unrelated program to bind one and find itself exposed to the
-        LAN.
-
-        Only the 20000-29999 range is swept, which is exactly where the random
-        draw lands. The fixed-port rules (web UI, media, GENA, peer surface)
-        are named the same way and must survive."""
+    def _open_firewall(self, progress_cb: Optional[Callable] = None) -> None:
+        """Windows: the rules that are missing added, in one administrator's
+        prompt for all of them, said in the window before it comes. A No is an
+        answer: kept by the rules' names in the data folder, never asked
+        again, and said once with where to allow it."""
         if sys.platform != "win32":
             return
-        import re
+        from desktop.config_manager import get_data_dir
+        rules = self._firewall_rules()
         try:
-            out = subprocess.run(
-                ["netsh", "advfirewall", "firewall", "show", "rule", "name=all"],
-                capture_output=True, text=True, errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            stale = sorted({
-                m.group(1) for m in re.finditer(r"Sautium \(TCP (2\d{4})\)", out.stdout)
-                if m.group(1) != str(current_port)
-            })
-            if not stale:
+            missing = [name for name in rules if name not in _netsh("show", "rule", f"name={name}").stdout]
+            if not missing:
                 return
-            batch = " & ".join(
-                f'netsh advfirewall firewall delete rule name="Sautium (TCP {p})"'
-                for p in stale)
-            done = subprocess.run(["cmd", "/c", batch], capture_output=True,
-                                  text=True, errors="replace",
-                                  creationflags=subprocess.CREATE_NO_WINDOW)
-            if done.returncode == 0:
-                logger.info("Removed %d stale P2P firewall rule(s)", len(stale))
+            declined = get_data_dir() / "firewall-declined.txt"
+            kept = declined.read_text(encoding="utf-8").splitlines() if declined.exists() else []
+            asked = [name for name in missing if name not in kept]
+            if not asked:
+                logger.info("Firewall rules not asked for again, they were declined: %s", ", ".join(missing))
                 return
-            # One elevation for the whole batch — a prompt per rule would be
-            # sixty-five prompts, which is the same as not offering it.
+            commands = ([["add", "rule", f"name={name}", *rules[name]] for name in asked]
+                        + self._stale_p2p_rules(rules))
+            if all(_netsh(*words).returncode == 0 for words in commands):       # an administrator already
+                logger.info("Firewall rules added: %s", ", ".join(asked))
+                return
+            if progress_cb:
+                progress_cb(FIREWALL_ASKED)
             import ctypes
-            ret = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", "cmd", f'/c "{batch}"', None, 0)
-            if ret > 32:
-                logger.info("Removed %d stale P2P firewall rule(s) (elevated)",
-                            len(stale))
+            batch = " & ".join(subprocess.list2cmdline([*_NETSH, *words]) for words in commands)
+            answer = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd", f'/c "{batch}"', None, 0)
+            if answer > 32:
+                logger.info("Firewall rules added (elevated): %s", ", ".join(asked))
+            elif answer == _SE_ERR_ACCESSDENIED:
+                logger.warning("Firewall rules declined: %s", ", ".join(asked))
+                with open(declined, "a", encoding="utf-8") as out:
+                    out.writelines(name + "\n" for name in asked)
+                self.start_notes.append(_FIREWALL_DECLINED.format(python=self._get_backend_python()))
             else:
-                logger.warning("Firewall cleanup declined — %d stale rule(s) "
-                               "remain", len(stale))
-        except Exception as e:
-            logger.debug(f"Firewall cleanup skipped: {e}")
+                logger.warning("Firewall rules not added: %s (ShellExecute: %s)", ", ".join(asked), answer)
+        except OSError as e:
+            logger.warning("Firewall rules not added: %r", e)
 
     @staticmethod
-    def _ensure_firewall_rule(port, protocol: str = "TCP",
-                              profile: str = "private") -> None:
-        """Add Windows Firewall rule, with UAC elevation if needed.
+    def _stale_p2p_rules(rules: dict) -> list:
+        """netsh's words that delete the rules of earlier P2P ports. The port
+        is drawn once an install and kept, so a reinstall, or a config wiped,
+        left its rule behind for ever: sixty-five had piled up on the
+        development machine, each an inbound port with nothing listening on
+        it, waiting for some unrelated program to bind it and be exposed to
+        the LAN. Only the range the draw lands in is swept (20000-29999): the
+        fixed ports' rules bear the same name. Asked when a rule is missing
+        alone, which a new port's is: it shares that prompt."""
+        listed = set(re.findall(r"Sautium \(TCP 2\d{4}\)", _netsh("show", "rule", "name=all").stdout))
+        return [["delete", "rule", f"name={name}"] for name in sorted(listed - rules.keys())]
 
-        `port` is an int or a netsh port list ("8832,8833"). Media-surface
-        rules need profile="any": Windows misclassifies networks as Public
-        often enough that a private-locked rule silently breaks renderer
-        fetches (the 2026-07-12 DLNA lesson).
+    def _free_port(self, port: int) -> Optional[str]:
+        """The web port ready for a backend, or why it is not. What an earlier
+        launcher left running is stopped; anybody else's program is named and
+        left alone. With one launcher a data folder (desktop/one_launcher) the
+        two cannot be taken for each other."""
+        strangers = self._stop_left_backends(port)
+        if strangers:
+            return f"Port {port} is used by another program: {', '.join(map(_named, strangers))}. {PORT_ADVICE}"
+        # Not every holder can be read: another account's, on a Mac
+        return port_refusal(port, "0.0.0.0")
 
-        Skips silently if the rule already exists.  Tries without elevation
-        first; on failure requests admin via ShellExecuteW (one-time UAC
-        prompt per missing rule).
-        """
-        if sys.platform != "win32":
-            return
-
-        rule_name = f"Sautium ({protocol} {port})"
-        try:
-            check = subprocess.run(
-                ["netsh", "advfirewall", "firewall", "show", "rule",
-                 f"name={rule_name}"],
-                capture_output=True, text=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if check.returncode == 0 and rule_name in check.stdout:
-                return  # rule already exists
-
-            # Try without elevation (works if already admin)
-            add = subprocess.run(
-                ["netsh", "advfirewall", "firewall", "add", "rule",
-                 f"name={rule_name}",
-                 "dir=in", "action=allow", f"protocol={protocol}",
-                 f"localport={port}", f"profile={profile}"],
-                capture_output=True, text=True,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            if add.returncode == 0:
-                logger.info(f"Firewall rule created: {rule_name}")
-                return
-
-            # Elevate via UAC
-            import ctypes
-            args = (
-                f'advfirewall firewall add rule name="{rule_name}" '
-                f"dir=in action=allow protocol={protocol} "
-                f"localport={port} profile={profile}"
-            )
-            ret = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", "netsh", args, None, 0,
-            )
-            if ret > 32:
-                logger.info(f"Firewall rule created (elevated): {rule_name}")
-            else:
-                logger.warning(
-                    f"Firewall elevation declined: {rule_name}"
-                )
-        except Exception as e:
-            logger.debug(f"Could not create firewall rule: {e}")
-
-    @staticmethod
-    def _kill_orphan_on_port(port: int) -> None:
-        """Kill any process listening on the given port (orphan from previous
-        session). Never fails the start: what the sweep cannot settle, the
-        backend's own bind says ("stopped while starting", its log tail).
+    def _stop_left_backends(self, port: int) -> list:
+        """Stop the backends whose launcher is gone, on the port or not on it
+        yet, and answer the other processes that listen on it. Never fails
+        the start: what the sweep cannot settle, the bind says (_free_port).
 
         Enumerated per process rather than through psutil.net_connections():
         that call needs root on macOS and raises AccessDenied for the WHOLE
@@ -1118,31 +1163,30 @@ class ServiceManager:
         code. Per-process sockets are readable without privileges for
         processes this user owns, which the orphan always is.
 
-        A process whose sockets cannot be read is not the orphan, whatever
-        psutil says: AccessDenied for another user's — and on Linux for a
-        zombie, whose /proc/<pid>/fd is root's once it has no memory —
-        NoSuchProcess for one that ended (on macOS a zombie's ZombieProcess
-        among them: it holds no socket), an OSError for an errno psutil
-        passes on, and on macOS a RuntimeError for a live process of this
-        user's whose descriptors the kernel will not list. Xcode's
-        DTServiceHub raised it on every read (psutil 7.2.2, macOS 27,
-        2026-10-25), and every start failed while it ran. The Process is
-        made inside the same guard: a process gone between the table and the
-        read is not the orphan either. Neither pid 0 nor the launcher itself
-        can be the orphan, and neither counts as a process read: a sweep that
-        read no other says so. An orphan backend is given the stop's whole
-        time, as the launcher's own stop gives it (_STOP_SECONDS).
+        A process that cannot be read is not the orphan, whatever psutil
+        says: AccessDenied for another user's — and on Linux for a zombie,
+        whose /proc/<pid>/fd is root's once it has no memory — NoSuchProcess
+        for one that ended (on macOS a zombie's ZombieProcess among them: it
+        holds no socket), an OSError for an errno psutil passes on, and on
+        macOS a RuntimeError for a live process of this user's whose
+        descriptors the kernel will not list. Xcode's DTServiceHub raised it
+        on every read (psutil 7.2.2, macOS 27, 2026-10-25), and every start
+        failed while it ran. The Process is made inside the same guard: a
+        process gone between the table and the read is not the orphan either.
+        Neither pid 0 nor the launcher itself can be the orphan, and neither
+        counts as a process read: a sweep that read no other says so.
         """
         try:
             pids = psutil.pids()
         except (RuntimeError, OSError) as e:
             logger.warning(f"Orphan sweep: the process table could not be read ({e!r}) — "
                            f"nothing on port {port} was checked")
-            return
-        own = os.getpid()
+            return []
+        mine = (0, os.getpid(), self.backend_proc.pid if self.backend_proc else 0)
         readable = 0
+        strangers = []
         for pid in pids:
-            if pid in (0, own):
+            if pid in mine:
                 continue
             try:
                 proc = psutil.Process(pid)
@@ -1153,28 +1197,60 @@ class ServiceManager:
                 logger.debug(f"Orphan sweep: PID {pid} not read: {e!r}")
                 continue
             readable += 1
-            if not any(conn.status == psutil.CONN_LISTEN and conn.laddr.port == port
-                       for conn in conns):
+            listening = any(conn.status == psutil.CONN_LISTEN and conn.laddr.port == port for conn in conns)
+            if not self._left_backend(proc, listening):
+                if listening:
+                    logger.error(f"Port {port} is held by PID {_named(proc)}: not a backend of this node's")
+                    strangers.append(proc)
                 continue
-            logger.warning(f"Killing orphan process on port {port}: PID {_named(proc)}")
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=_STOP_SECONDS)
-                except psutil.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=_KILLED_SECONDS)
-            except psutil.NoSuchProcess:
-                pass
-            except (psutil.AccessDenied, psutil.TimeoutExpired, OSError) as e:
-                # Another user's process, which Windows lists with the rest
-                # (its sockets come from the system's table, not the
-                # process); one that outlives its kill; an errno psutil
-                # passes on as it is (Windows' TerminateProcess, its wait)
-                logger.warning(f"Orphan PID {pid} on port {port} not stopped: {e!r}")
+            logger.warning(f"Stopping the backend an earlier launcher left: PID {_named(proc)}")
+            if not self._stop_left(proc) and listening:
+                strangers.append(proc)
         if not readable:
             logger.warning(f"Orphan sweep: no process's sockets could be read — "
                            f"nothing on port {port} was checked")
+        return strangers
+
+    @staticmethod
+    def _left_backend(proc: psutil.Process, listening: bool) -> bool:
+        """Whether this is a backend an earlier launcher left. Its command
+        line names the data folder it serves, and this process is that
+        folder's one launcher: no other owns it."""
+        from desktop.config_manager import get_data_dir
+        argv = _argv(proc)
+        if BACKEND_MODULE not in argv:
+            return False
+        named = argv[argv.index(BACKEND_MODULE) + 2:]
+        if named:
+            return _same_folder(named[0], get_data_dir())
+        # Started by a release before the folder was named (2026-12): ours
+        # only on our port, and once no launcher owns it
+        try:
+            parent = proc.parent()
+        except (psutil.Error, RuntimeError, OSError):
+            parent = None
+        return listening and (parent is None or "desktop" not in _argv(parent))
+
+    @staticmethod
+    def _stop_left(proc: psutil.Process) -> bool:
+        """The stop's whole time, as the launcher gives its own backend
+        (_STOP_SECONDS), then a kill; whether it is gone."""
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=_STOP_SECONDS)
+            except psutil.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=_KILLED_SECONDS)
+        except psutil.NoSuchProcess:
+            pass
+        except (psutil.AccessDenied, psutil.TimeoutExpired, OSError) as e:
+            # One above this process's integrity level; one that outlives its
+            # kill; an errno psutil passes on as it is (Windows'
+            # TerminateProcess, its wait)
+            logger.warning(f"Orphan PID {proc.pid} not stopped: {e!r}")
+            return False
+        return True
 
     def backend_env(self, tool_dirs: Optional[list] = None) -> dict:
         """Environment for a process on the backend interpreter — the backend
@@ -1189,14 +1265,14 @@ class ServiceManager:
         stdout (backend.log is read as UTF-8; a Windows console code page
         turned every em dash into U+FFFD in support bundles), and the media
         tool dirs on PATH."""
-        from desktop.config_manager import get_data_dir, load_env_file
+        from desktop.config_manager import backend_env_path, load_env_file
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(
             [str(self._backend_dir), str(self._project_root)])
         env["PYTHONUTF8"] = "1"
         if tool_dirs:
             env["PATH"] = os.pathsep.join(list(tool_dirs) + [env.get("PATH", "")])
-        env.update(load_env_file(get_data_dir() / "backend.env"))
+        env.update(load_env_file(backend_env_path()))
         # CUDA caching-allocator: expandable segments curb the VRAM
         # fragmentation that otherwise balloons reserved memory over a
         # long-lived backend (measured −71% frag gap). setdefault so an

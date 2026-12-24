@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from db_pool import db_query, id_batches, transaction
 from name_key import name_key
-from sql_queries import ARTIST_UNCREDITED
+from sql_queries import ARTIST_PHOTO_NOT_HIS, ARTIST_UNCREDITED
 from streaming.base import norm_key
 from transliterate import latinize
 from uuid_utils import artist_uuid, normalize
@@ -104,8 +104,10 @@ CREDITS_LOCK_KEY = 0x636D7073  # "cmps"
 
 # What keeps an artist row a derive's sweep would otherwise remove: a fact
 # about it beyond the credits that named it — an MBID, a refuted binding, a
-# Last.fm similar edge, a compound's membership (canon.split's member rows)
-_KNOWN_BEYOND_CREDITS = """NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+# Last.fm similar edge, a compound's membership (canon.split's member rows),
+# the owner's word on his photo
+_KNOWN_BEYOND_CREDITS = f"""{ARTIST_PHOTO_NOT_HIS.format(a='a')}
+              AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
               AND NOT EXISTS (SELECT 1 FROM mb_refuted_bindings rb WHERE rb.artist_id = a.id)
               AND NOT EXISTS (SELECT 1 FROM similar_artists sa
                               WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)
