@@ -20,6 +20,7 @@ import serving
 from config import settings
 from db_pool import db_query_one
 from streaming import transcode
+from streaming.local import source_is_lossless
 from streaming.proxy import MIME_BY_FORMAT, UNSATISFIABLE, parse_byte_range, shown
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/player/media", tags=["media"])
 
 _CHUNK = 262144
+# What no browser plays, or Safari alone (AIFF, and ALAC in an m4a): a tab is
+# given it as a FLAC of the whole file, the way a DLNA renderer that lacks a
+# format is (B-594). Until 2026-12-24 it got the file itself, and silence.
+_NO_BROWSER_PLAYS = frozenset({"APE", "WV", "TTA", "DSF", "DFF", "AIFF"})
+
+
+def _plays_in_a_tab(file_format: str, path: str) -> bool:
+    if file_format == "M4A":
+        return not source_is_lossless(path)
+    return file_format not in _NO_BROWSER_PLAYS
 
 
 def _unsatisfiable(total: int) -> Response:
@@ -91,7 +102,8 @@ def media_file(media_file_id: int, request: Request,
                exp: Optional[str] = None, sig: Optional[str] = None,
                q: Optional[str] = None):
     """Owned file bytes for the browser <audio> element. `q` (Opus tier)
-    serves a cached transcode instead of the lossless original."""
+    serves a cached transcode instead of the lossless original; a format no
+    browser plays is served as a cached FLAC of the whole file."""
     if not media_urls.verify("file", str(media_file_id), exp, sig):
         raise HTTPException(status_code=401, detail="invalid or expired media signature")
 
@@ -112,8 +124,8 @@ def media_file(media_file_id: int, request: Request,
     if not row:
         raise HTTPException(status_code=404, detail="media file not found")
     path = settings.translate_to_local_path(row["file_path"])
-    mime = MIME_BY_FORMAT.get((row["file_format"] or "").upper(),
-                               "application/octet-stream")
+    file_format = (row["file_format"] or "").upper()
+    mime = MIME_BY_FORMAT.get(file_format, "application/octet-stream")
 
     if row["cue_start_seconds"] is not None:
         # CUE slice: the cached FLAC cut IS the resource (the raw image would
@@ -137,6 +149,15 @@ def media_file(media_file_id: int, request: Request,
             opus = None
         if opus:
             return _serve_disk(opus, transcode.MIME, request)
+
+    # A file gone from the disk is _serve_disk's to say, with its folder
+    if row["cue_start_seconds"] is None and os.path.isfile(path) and not _plays_in_a_tab(file_format, path):
+        try:
+            flac = transcode.flac_path_for_file(path)
+        except Exception as e:
+            logger.error("flac of %s %s failed: %s", file_format, media_file_id, e)
+            raise HTTPException(status_code=500, detail="transcode failed")
+        return _serve_disk(flac, transcode.FLAC_MIME, request)
 
     # the original itself, unless a CUE slice's cached cut stands in for it
     return _serve_disk(path, mime, request, library=row["cue_start_seconds"] is None)

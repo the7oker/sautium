@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 TRANSCODE_FORMATS = {"M4A"}
 
 
-def _source_is_lossless(path: str) -> bool:
+def source_is_lossless(path: str) -> bool:
     """True if the m4a holds ALAC (lossless), False for AAC — sets the served
     audio's provenance + the quality badge. The scanner's format-only is_lossless
     guess is wrong for m4a, so probe the real codec here."""
@@ -57,7 +57,7 @@ class LocalTranscodeProvider(StreamProvider):
     def _download(self, container_path: str) -> FetchedAudio:
         if not container_path or not os.path.isfile(container_path):
             raise ProviderError(f"local file not found: {container_path}")
-        lossless = _source_is_lossless(container_path)
+        lossless = source_is_lossless(container_path)
         # ffmpeg to a temp file (seekable → proper FLAC STREAMINFO with total
         # samples, which a stdout pipe can't give), then read into memory.
         fd, out = tempfile.mkstemp(prefix="sautium-xcode-", suffix=".flac")
