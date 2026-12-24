@@ -39,6 +39,15 @@ _JOINING = tuple((rf'\s+{word}\s+', label) for word, label in JOINING_WORDS)
 
 
 
+def registered_unless_loading(names: Iterable[str]) -> Container[str]:
+    """registered_whole for a reader that may not wait: none while a dump is
+    loaded, when MusicBrainz's tables are locked for minutes. For a person's
+    Play and an import's page; never for a canon pass, which holds the dump's
+    lock itself and would take a load waiting behind it for one under way."""
+    from discography import _mb_load_in_progress
+    return () if _mb_load_in_progress() else registered_whole(names)
+
+
 def detect_compound_type(
     name: str, registered: Callable[[Iterable[str]], Container[str]] = registered_whole,
 ) -> Optional[Tuple[str, str, List[str]]]:
@@ -55,7 +64,8 @@ def detect_compound_type(
     (canon.match.registered_whole: the rows here). A node without the dump
     holds them once a slice brought them, and cuts until then; the reading of
     a file's artist passes its own, which has MusicBrainz's answer bear a
-    slice's row out (canon.occurrence._ArtistReading).
+    slice's row out (canon.occurrence._ArtistReading), a reader that may not
+    wait registered_unless_loading.
 
     Returns:
         ('safe', separator_label, [parts]) — a credit of several names

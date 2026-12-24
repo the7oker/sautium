@@ -30,7 +30,7 @@ pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
 from desktop.p2p.mb_slice_queries import joiner_spellings, name_key, names_around, names_read  # noqa: E402
-from mb_fakes import FakeMusicBrainz, Slice, drain, mbid  # noqa: E402
+from mb_fakes import FakeMusicBrainz, Slice, credit, drain, mbid  # noqa: E402
 from tests.slice_certs import Peer, Subtree, dump_version, mb_entry, pub, trust  # noqa: E402
 from tests.test_canon_with_db import _canon, _cur, node  # noqa: E402,F401
 from tests.test_copy_removal_db import library  # noqa: E402,F401
@@ -456,3 +456,103 @@ def test_an_album_of_the_first_name_s_own_keeps_its_credit(node):  # noqa: F811
             "bit_depth": 16})], sink=scanner.LOCAL_FILES, stats={})
         (_track, artists, _guests, album) = _settled(cur)["Song"]
         assert (artists, album) == (["boy meets girl"], ["boy"])
+
+
+# -- the slice that wakes a file, and the readers beside the files -------------
+
+def _file(title, artist, album):
+    import scanner
+    from config import settings
+    root = f"{settings.music_library_path}/Pop/{album} {title}"
+    scanner.import_metadata([(root, {
+        "file_path": f"{root}/01. {title}.flac", "title": title, "artist": artist, "album_artist": artist,
+        "album": album, "track_number": 1, "disc_number": 1, "duration_seconds": 240.0, "file_format": "FLAC",
+        "is_lossless": True, "sample_rate": 44100, "bit_depth": 16})], sink=scanner.LOCAL_FILES, stats={})
+
+
+@pytest.mark.parametrize("tag, first, whole", [("Boy  Meets   Girl", "boy", "boy meets girl"),
+                                               ("MC 900 Ft. Jesus", "mc 900 ft jesus", "mc 900 ft jesus")])
+def test_a_file_is_read_again_when_the_slice_of_its_whole_name_comes(node, scratch_dsn, monkeypatch,  # noqa: F811
+                                                                     tag, first, whole):
+    """`first`: the slice that comes before the tag's own."""
+    slices = Slices(node, scratch_dsn, monkeypatch)
+    with _cur(node) as cur:
+        _file("Song", tag, "Reel")
+        slices.bring([first])
+        _settled(cur, slices)
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        slices.bring([" ".join(tag.lower().split())])
+        _canon(take_arriving=False)
+        while slices.answered():
+            pass
+        assert _state(cur)["Song"][1] == [whole]
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_similar_name_is_left_once_his_own_slice_holds_no_such_song(node, scratch_dsn, monkeypatch,  # noqa: F811
+                                                                      late):
+    """A file of "Stone Garden" stands on "Stone Gardens" by the album's title
+    alone until the slice of Stone Gardens says what he recorded."""
+    gardens, name = mbid(), "Stone Gardens"
+    monkeypatch.setitem(WORLD, name, gardens)
+    slices = Slices(node, scratch_dsn, monkeypatch)
+    slices.mb.release_group(mbid(), "Live", credit((name, gardens)))
+    with _cur(node) as cur:
+        cur.execute("INSERT INTO mb_artist (id, gid, name, sort_name) VALUES (%s, %s, %s, %s)",
+                    (slices.ids[name], gardens, name, name))      # another's guest
+        if not late:
+            slices.bring(["stone gardens"])
+        _file("Wheat", "Stone Garden", "Live")
+        _settled(cur, slices)
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        assert _state(cur)["Wheat"][1] == (["stone gardens"] if late else ["stone garden"])
+        if late:
+            assert "stone gardens" in slices.pending()
+            slices.bring(["stone gardens"])
+        _canon(take_arriving=False)
+        while slices.answered():
+            pass
+        assert _state(cur)["Wheat"][1] == ["stone garden"]
+
+
+def test_a_scrobble_s_credit_is_read_as_a_file_s_is(node, scratch_dsn, monkeypatch):  # noqa: F811
+    """On a node fed by slices MusicBrainz's answer bears the slice's row out
+    before the name is whole; while a dump is loaded the word cuts."""
+    from canon.scrobbles import _Credits
+    with _cur(node) as cur:
+        slices = Slices(node, scratch_dsn, monkeypatch)
+        assert _Credits().names("Boy Meets Girl") == (["Boy Meets Girl", "Boy"], set())
+        slices.bring(["boy meets girl"])
+        names, lacking = _Credits().names("Boy Meets Girl")
+        assert names == ["Boy Meets Girl"] and lacking == {("artist", WORLD["Boy Meets Girl"])}
+        import mb_answers
+        mb_answers.enqueue(sorted(lacking), mb_answers.PRIORITY_LISTENING, "scrobble_name", "boy")
+        drain()
+        assert _Credits().names("Boy Meets Girl") == (["Boy Meets Girl"], set())
+        assert _Credits(loading=True).names("Boy Meets Girl")[0] == ["Boy Meets Girl", "Boy"]
+        _dump_rows(cur)
+        assert _Credits().names("Boy Meets Girl feat. Ann")[0][-1] == "Boy Meets Girl"
+        assert _Credits().names("Ann vs. Bob")[0][-1] == "Ann"
+
+
+def test_a_play_and_an_import_s_page_wait_for_no_load(node, scratch_dsn):  # noqa: F811
+    """A dump's load holds MusicBrainz's tables for minutes; a provider's
+    search and the waiting room's key read the credit by its words meanwhile."""
+    from concurrent.futures import ThreadPoolExecutor
+    import psycopg2
+    from lastfm_history import name_key as waiting_key
+    from mb_dump_load import MB_LOAD_LOCK_KEY
+    from routers.player import _credit_alts
+    with _cur(node) as cur:
+        _dump_rows(cur)
+    assert waiting_key("Boy Meets Girl") == "boy meets girl" and "Boy" not in _credit_alts("Boy Meets Girl")
+    load = psycopg2.connect(scratch_dsn)
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            with load.cursor() as cur:
+                cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
+                cur.execute("LOCK TABLE mb_artist IN ACCESS EXCLUSIVE MODE")
+            assert pool.submit(waiting_key, "Boy Meets Girl").result(20) == "boy"
+            assert "Boy" in pool.submit(_credit_alts, "Boy Meets Girl").result(20)
+        finally:
+            load.close()

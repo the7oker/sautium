@@ -661,7 +661,10 @@ class MBSliceClient:
 # identity and its guests read MusicBrainz's rows by that name (canon.occurrence.file_identity — a compound's parts, a
 # name registered whole, a spelling, a bound recording's credit), so the
 # canon's pass of the artist its track is on, which ends by putting every
-# file of its copies where its identity says, is due again. The names of the
+# file of its copies where its identity says, is due again. So is an owned
+# artist who bears the name: a file may be on him by a similar name and its
+# album alone, until his own slice says what he recorded ("Stone Garden" on
+# "Stone Gardens": canon.occurrence._ArtistReading._holds_any). The names of the
 # owner's imported history that no artist was found for are read by the same
 # rule (canon.scrobbles._Credits) and are due again too. A name matched
 # as a word, not a substring ("Air" wakes no "Fair"), accents and punctuation
@@ -680,7 +683,12 @@ _WAKE_FILES_NAMING = f"""
              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
             WHERE {_FOLDED.format("coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)")} ~ %(word)s
                OR f.raw_track_name ~* '[([]\\s*(feat|ft|featuring)\\M'
-                  AND {_FOLDED.format("f.raw_track_name")} ~ %(word)s)"""
+                  AND {_FOLDED.format("f.raw_track_name")} ~ %(word)s
+           UNION
+           SELECT ta.artist_id FROM artists o
+             JOIN track_artists ta ON ta.artist_id = o.id AND ta.role = 'primary'
+             JOIN owned_files f ON f.track_id = ta.track_id
+            WHERE lower(btrim(o.name)) = ANY(%(names)s))"""
 _WAKE_SCROBBLES_NAMING = f"""
     WITH naming AS MATERIALIZED (
         SELECT n.name_key FROM pending_scrobble_artists n
@@ -699,7 +707,7 @@ def _wake_naming(conn, name_keys: list[str]) -> None:
         # it, so no file's tag is rewritten to be compared
         named = "|".join(sorted({r"\s+".join(map(re.escape, r[0].split())) for r in cur.fetchall()}))
         word = f"(^|[^[:alnum:]])({named})($|[^[:alnum:]])"
-        cur.execute(_WAKE_FILES_NAMING, {"word": word})
+        cur.execute(_WAKE_FILES_NAMING, {"word": word, "names": name_keys})
         cur.execute(_WAKE_SCROBBLES_NAMING, {"word": word})
 
 
