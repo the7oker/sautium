@@ -1158,7 +1158,11 @@ group track with a length only within the layer's tolerance; an album's
 group set or changed wakes the track-only artists of its files
 (`trg_albums_group_wakes_track_layer`; not one whose only albums are loose
 copies, whom the track layer takes since 2026-12-14 — B-451); `db_migrate`'s `canon_cost2_v1`
-woke the owned canon).
+woke the owned canon; 4 since 2026-12-24, CANON-MEND-1: an album's group is
+asked for by its files' own tag, a lone inexact hit is no proof of the artist
+nor one remix of another, a special-purpose artist is nobody's candidate; it
+woke nobody: an artist's bindings are restated, and sealed anew, at his next
+pass).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
 never this node's own — when a share or the seed brings it: the walk
