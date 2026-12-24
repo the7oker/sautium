@@ -132,7 +132,8 @@ def lab(monkeypatch):
             bdecode=lambda buf: {b"dht state": {b"nodes": [buf[i:i + 6] for i in range(0, len(buf), 6)]}},
             write_session_params_buf=lambda state: state,
             save_state_flags_t=SimpleNamespace(save_dht_state=1), sha1_hash=bytes,
-            alert=SimpleNamespace(category_t=SimpleNamespace(dht_notification=1, dht_operation_notification=2)),
+            alert=SimpleNamespace(category_t=SimpleNamespace(dht_notification=1, dht_operation_notification=2,
+                                                             status_notification=4)),
         ), raising=False)
         monkeypatch.setattr(dht_service, "HAS_LIBTORRENT", True)
         monkeypatch.setattr(dht_service, "MIN_ANNOUNCE_SPACING", 0.0)

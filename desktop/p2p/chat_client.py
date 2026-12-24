@@ -143,8 +143,8 @@ def public_addresses(upnp, dht=None) -> frozenset:
     theirs, and a node choosing whom to ask for its verdict gives none at
     all (`dht` None): a forged master's address would leave the master out."""
     wan = upnp.external_ip if upnp else None
-    known = (wan,) if wan and is_internet_vantage(wan) else (getattr(dht, "observed_external_ip", None),)
-    return frozenset(canon_host(a) for a in known if a and is_internet_vantage(a))
+    known = {wan} if wan and is_internet_vantage(wan) else dht.seen_addresses if dht else ()
+    return frozenset(canon_host(a) for a in known if is_internet_vantage(a))
 
 
 # Where a relay's knock reached us, as its refusal says it: an address and a

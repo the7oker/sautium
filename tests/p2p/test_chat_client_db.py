@@ -463,12 +463,12 @@ def test_a_routers_word_stands_against_the_dhts():
     votes can be forged, so they are heard only where no router names an
     internet address — none at all, one behind another router, one whose WAN
     is down."""
-    dht = SimpleNamespace(observed_external_ip="9.9.9.9")
+    dht = SimpleNamespace(seen_addresses=frozenset({"9.9.9.9"}))
     assert cc.public_addresses(SimpleNamespace(external_ip="8.8.8.8"), dht) == {"8.8.8.8"}
     for silent in (None, *(SimpleNamespace(external_ip=ip) for ip in (None, "192.168.1.1", "100.64.0.9", "0.0.0.0"))):
         assert cc.public_addresses(silent, dht) == {"9.9.9.9"}
         assert cc.public_addresses(silent) == cc.public_addresses(silent, None) == frozenset()
-        assert cc.public_addresses(silent, SimpleNamespace(observed_external_ip=None)) == frozenset()
+        assert cc.public_addresses(silent, SimpleNamespace(seen_addresses=frozenset())) == frozenset()
     assert cc.public_addresses(SimpleNamespace(external_ip="2A00:1450:4001:0::1"), dht) == {"2a00:1450:4001::1"}
 
 
@@ -482,7 +482,7 @@ def test_votes_forged_to_name_the_master_leave_it_asked_and_the_verdict_its_own(
     monkeypatch.chdir(REPO / "backend")              # main mounts static/ from its folder
     import main
     monkeypatch.setattr(main, "_upnp", SimpleNamespace(external_ip=router))
-    monkeypatch.setattr(main, "_dht_service", SimpleNamespace(observed_external_ip="9.9.9.9"))
+    monkeypatch.setattr(main, "_dht_service", SimpleNamespace(seen_addresses=frozenset({"9.9.9.9"})))
     client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], main._router_address(),
                                answer={"reachable": True})
     client._heuristic = main._upnp_heuristic

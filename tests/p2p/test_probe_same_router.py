@@ -199,7 +199,7 @@ def test_votes_forged_to_name_a_stranger_do_not_have_it_refused(vantage, monkeyp
     from desktop.p2p import chat_client
     monkeypatch.setattr(chat_client, "is_internet_vantage", lambda host: True)
     prober, router = Node("prober"), SimpleNamespace(external_ip="145.40.1.2")
-    forged = SimpleNamespace(observed_external_ip="127.0.0.1")       # the prober's own address, here
+    forged = SimpleNamespace(seen_addresses={"127.0.0.1"})       # the prober's own address, here
     there = _answering(prober)
     try:
         vantage.know(lambda: chat_client.public_addresses(None, forged))

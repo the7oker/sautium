@@ -204,6 +204,20 @@ def node_infohash(prefix: str = "") -> bytes:
     ).digest()
 
 
+def _drawn_from(node_id: bytes, address: str) -> bool:
+    """Whether a DHT node id was drawn from this IPv4 address (BEP 42): its
+    first 21 bits are the CRC-32C of the address, masked, with the low three
+    bits of the id's last byte on top."""
+    masked = bytearray(a & m for a, m in zip(socket.inet_aton(address), (0x03, 0x0F, 0x3F, 0xFF)))
+    masked[0] |= (node_id[19] & 7) << 5
+    crc = 0xFFFFFFFF
+    for byte in masked:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return (crc ^ 0xFFFFFFFF) >> 11 == int.from_bytes(node_id[:3], "big") >> 3
+
+
 def _said_if_failed(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.error("DHT: filling the routing table failed", exc_info=task.exception())
@@ -375,8 +389,10 @@ class DHTService:
         self._tail_enabled = False
         self._pace = lambda: 1.0     # load_meter.announce_pace when installed
         self._lane = _TraversalLane(MIN_ANNOUNCE_SPACING, lambda: self._pace())
-        # The internet address the DHT's peers see this node at (external_ip_alert)
-        self.observed_external_ip: Optional[str] = None
+        # Where the DHT's peers see this node (_peers_see), for each address
+        # it listens on, each a way out of its own — None: at an address
+        # nobody could name
+        self._seen: dict[bytes, Optional[str]] = {}
         self._seen_elsewhere_cb: Optional[Callable[[], None]] = None
         self._session: Optional[object] = None  # lt.session
         self._announced: set[str] = set()  # artist UUIDs currently announced
@@ -522,9 +538,14 @@ class DHTService:
             # Cap aggregate DHT UDP egress — a get_peers traversal fans out
             # exponentially and bursts above the paced initiation rate.
             "dht_upload_rate_limit": 16000,
+            # status_notification for external_ip_alert alone (_peers_see): in
+            # a session with no torrent it brings two listen_succeeded_alert
+            # per address opened beside it, and nothing by the hour (measured
+            # 2026-12-25)
             "alert_mask": int(
                 lt.alert.category_t.dht_notification
                 | lt.alert.category_t.dht_operation_notification
+                | lt.alert.category_t.status_notification
             ),
         }
         params = lt.session_params(settings)
@@ -747,18 +768,57 @@ class DHTService:
             if self._nodes() < USABLE_NODES:
                 logger.debug("DHT: %d nodes — the last usable table stays saved", self._nodes())
                 return
-            flags = lt.save_state_flags_t.save_dht_state
-            if hasattr(self._session, "session_state"):
-                buf = lt.write_session_params_buf(self._session.session_state(flags))
-            else:
-                # libtorrent 2.0.x bindings: the deprecated save_state()
-                # entry carries the same "dht state" dict, and
-                # read_session_params reads it back (verified 2026-09-06).
-                buf = lt.bencode(self._session.save_state(flags))
+            buf = self._dht_state()
             self._last_table = bytes(buf)
             self._state_store.save(buf)
         except Exception as e:
             logger.warning(f"DHT: state save failed: {e}")
+
+    def _dht_state(self) -> bytes:
+        """The session's DHT, bencoded: its ids and its nodes."""
+        flags = lt.save_state_flags_t.save_dht_state
+        if hasattr(self._session, "session_state"):
+            return lt.write_session_params_buf(self._session.session_state(flags))
+        # libtorrent 2.0.x bindings: the deprecated save_state() entry
+        # carries the same "dht state" dict, and read_session_params reads it
+        # back (verified 2026-09-06).
+        return lt.bencode(self._session.save_state(flags))
+
+    @property
+    def seen_addresses(self) -> frozenset[str]:
+        """The internet addresses the DHT's peers see this node at: one,
+        commonly; two on a machine with two ways out (a VPN beside its
+        router); none before the first of them spoke. The word of strangers:
+        chat_client.public_addresses says where it counts."""
+        return frozenset(address for address in self._seen.values() if address)
+
+    def _peers_see(self, named: str) -> None:
+        """An external_ip_alert: the peers' vote on where they see this node
+        has another outcome, at one of the addresses it listens on. The alert
+        does not say at which, and `named` is the LAST voter's word, not the
+        outcome (libtorrent 2.0.11 and 2.1.3): a voter that says nonsense,
+        where its vote is the one that turns it, names its nonsense. The
+        session does know the outcome: it draws its node id at each address
+        from it (BEP 42). So the word is taken where an id was drawn from it,
+        and what was held is let go where the id no longer is: a wrong word
+        leaves the address unknown until the next change, never a stranger's
+        in its place."""
+        state = lt.bdecode(self._dht_state()).get(b"dht state") or {}
+        before, seen = self._seen, {}
+        for entry in state.get(b"node-id", ()):
+            node_id, at = entry[:20], entry[20:]
+            if _drawn_from(node_id, named):
+                seen[at] = named
+            elif at in before:
+                held = before[at]
+                seen[at] = held if held and _drawn_from(node_id, held) else None
+        self._seen = seen
+        moved = [at for at in seen if at in before and seen[at] != before[at]]
+        for at in moved:
+            logger.info("DHT: peers see this node at %s now (it was %s)",
+                        seen[at] or "another address, not named", before[at] or "not named")
+        if moved and self._seen_elsewhere_cb is not None:
+            self._seen_elsewhere_cb()
 
     async def stop(self):
         """Shut down libtorrent session."""
@@ -1191,12 +1251,7 @@ class DHTService:
     def _handle_alert(self, alert):
         """Handle a libtorrent alert."""
         if isinstance(alert, lt.external_ip_alert):
-            seen, before = str(alert.external_address), self.observed_external_ip
-            self.observed_external_ip = seen
-            if before is not None and seen != before:
-                logger.info("DHT: peers see this node at %s now (it was %s)", seen, before)
-                if self._seen_elsewhere_cb is not None:
-                    self._seen_elsewhere_cb()
+            self._peers_see(str(alert.external_address))
             return
         if isinstance(alert, lt.dht_get_peers_reply_alert):
             ih_hex = alert.info_hash.to_string().hex()

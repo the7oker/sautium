@@ -842,6 +842,19 @@ address is private or 100.64/10 says "cgnat" as before (`upnp_heuristic`).
 - **A node choosing whom to ask for its verdict** gives the DHT's word no
   weight at all: a forged address of the master's would leave the master out.
   It asks, and the master says itself that it stands behind the same router.
+- **The alert is heard since 2026-12-25** (`DHTService._peers_see`), and its
+  word is checked. It names the last voter's address, not the outcome of the
+  vote: with voters that say nonsense, 1% of them named 6 moves of 400 wrong,
+  5% 25, 20% 96. The outcome is in the session's own node ids, each drawn from
+  it (BEP 42), so an address no id was drawn from is not taken, and one held
+  from before goes. The address is then unknown until the next change.
+- **A change asks the verdict again** (`DHTService.set_seen_elsewhere_listener`),
+  never the first sighting at an address this node listens on. libtorrent
+  holds a vote for each, so a tunnel beside the router is a second address,
+  not a move.
+- **The vote is slow on a quiet node.** An outcome turns at 50 votes, or at
+  five minutes with a clear majority. In a closed network a busy node heard
+  its move after 10 to 21 s, a quiet one after three to four minutes.
 
 What the follow does not see:
 - a VPN carrying the default route (only the address toward the router can
