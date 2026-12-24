@@ -1080,17 +1080,29 @@ of Albrecht and Shanahan —, and the tempo of the middle 30 s is read between
 the grid's steps. On 373 held-out tracks of known key it is right on 271,
 where method 2 was on 148; the tempo is within 1 % on 144 of 264, where it was
 on 84. The amplitude values are as they were. A record of method 2 is valid,
-served and taken as before, and no pass makes it anew by itself: what the node
-made from its own files the owner may have read again whole, by the switch
+served and taken as before, and no pass makes it anew by itself: what the
+files here can give the owner may have read again whole, by the switch
 "Read key and tempo again" (`reread.py`, HARDWARE-TIERS § 7); a stream's
 record of method 2 has no file to read and stays. An imported one gives way to
-a peer's 3 by the rule above, when a walk asks about its track (P2P_NETWORK). An owner whose files are on another of his nodes
-carries the readings by hand (`python -m readings give` there, `take … --from
-<its id>` here): the key and the tempo go into this node's own records of
-method 2 made from a file — by the very print and length, else on the same
-track where the material rule holds the prints for one — and the node signs
-them itself; the loudness stays its own. No route leads there: it is the one
-place a node signs what another heard, and only on the word of a person at it.
+a peer's 3 by the rule above, when a walk asks about its track (P2P_NETWORK),
+and since 2026-12-24 (REREAD-ALL-1) to the re-read, where the file here is of
+its material: a track holds one features record, so the received one is
+written over by this node's own, under the file's own source row and unsigned
+until the notary signs it, as wherever a first-hand analysis comes after an
+import. Where the file here is lossy only a record its author calls lossy is
+read anew: the rank puts every imported row last
+(`provenance.MATERIAL_RANK_SQL`), so a poorer copy's record would stand over a
+better one's for good. A file whose print turns out to be another recording's
+gets its own record too, and its received embeddings and instruments are the
+passes' work from then on, by `pending_sql`. An owner whose files are on
+another of his nodes carries the readings by hand (`python -m readings give`
+there, `take … --from <its id>` here): the key and the tempo go into this
+node's own records of method 2 made from a file — by the very print and
+length, else on the same track where the material rule holds the prints for
+one — and the node signs them itself; the loudness stays its own. `give`
+writes what its node read itself: a track whose 3 came to it from a peer is
+not among them. No route leads there: it is the one place a node signs what
+another heard, and only on the word of a person at it.
 Two passes make them, one decode a track each (since 2026-11-11): the
 **sonic pass** (segments + features — `embeddings.AudioEmbeddingGenerator.
 sonic_pass`, every profile with the ML stack, lite included) and, after

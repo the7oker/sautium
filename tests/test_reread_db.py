@@ -2,11 +2,14 @@
 PostgreSQL built from the migrations (conftest.scratch_dsn), skipped without a
 cluster: what its queue holds, that it starts by the owner's word alone and
 goes on after a restart, that a second run repeats nothing, when it rests, and
-what a file that cannot be read leaves. The decode and librosa are fakes, as in
-the passes' tests."""
+what a file that cannot be read leaves; which received records it reads anew
+from the files here, and what becomes of them (REREAD-ALL-1). The decode, the
+print and librosa are fakes, as in the passes' tests, but in the last one,
+which runs the node's own tools over a CUE image."""
 
 import sys
 import threading
+import time
 import types
 import uuid
 from pathlib import Path
@@ -28,20 +31,24 @@ import hardware_profile  # noqa: E402
 import library_counts  # noqa: E402
 import notary  # noqa: E402
 import record_sig  # noqa: E402
+import provenance  # noqa: E402
 import reread as reread_module  # noqa: E402
 from desktop.p2p import load_meter  # noqa: E402
 from routers import settings as settings_router  # noqa: E402
 from tests.test_analysis_passes_db import (  # noqa: E402,F401
-    FP, _embedding, _file, _instruments, _profile, _source, _track, cur)
+    FP, NEAR, OTHER, _embedding, _file, _instruments, _profile, _queued, _source, _track, cur, models, prints)
 
+_REAL_DECODE_AS_READ = audio_analysis.decode_as_read
 NEW = record_sig.FEATURES_ANALYSIS_VERSION
 OLD = NEW - 1
 
 
 @pytest.fixture
-def node(cur, monkeypatch):  # noqa: F811
+def node(cur, prints, monkeypatch):  # noqa: F811
     """A node that analyses, its decodes and librosa stood in for: `read` the
-    files decoded, `on_read` called at each, `fails` how a file's decode ends."""
+    files decoded, `on_read` called at each, `fails` how a file's decode ends,
+    `prints` what fpcalc says of a file, FP where nothing is said, and
+    `printed` the files it was asked about, with their slice."""
     monkeypatch.chdir(REPO / "backend")                         # main mounts ./static at its import
     ns = types.SimpleNamespace(read=[], fails={}, on_read=lambda name: None, wakes=[], told=[])
     switch = load_meter.Listening()
@@ -72,6 +79,11 @@ def node(cur, monkeypatch):  # noqa: F811
         one = reread_module.Reread()
         ns.passes.append(one)
         return one
+    def print_of(path, *cue):
+        ns.printed.append((path.rsplit("/", 1)[-1], *cue))
+        return prints.get(path, FP)
+    ns.printed, ns.prints = [], prints
+    monkeypatch.setattr(provenance, "chromaprint_file", print_of)
     ns.make, ns.switch = make, switch
     yield ns
     for one in ns.passes:
@@ -86,13 +98,46 @@ def _old(cur, path, version=OLD, **source) -> str:  # noqa: F811
     method, sealed as far as the guard reads (a signature stands)."""
     track = _track(cur, path)
     file = _file(cur, track, "/music/" + path)
-    src = _source(cur, track, FP, **{"media_file": file, **source})
+    src = _source(cur, track, source.pop("fingerprint", FP), **{"media_file": file, **source})
     _embedding(cur, track, src)
     _instruments(cur, track, src)
     cur.execute("INSERT INTO audio_features (track_id, bpm, key, analysis_source_id, analysis_version, "
                 "author_pubkey, signature) VALUES (%s, 99, 'C', %s, %s, %s, %s)",
                 (track, src, version, "a" * 64, "b" * 128))
     return track
+
+
+def _received(cur, path, lossless=True, here=True, **source) -> str:  # noqa: F811
+    """A track whose whole analysis came from another node, by an older method,
+    of a copy its author calls `lossless`, and whose file `path` is here."""
+    track = _old(cur, path, **{"media_file": None, "imported": True, **source})
+    cur.execute("UPDATE analysis_sources SET is_lossless = %s WHERE track_id = %s", (lossless, track))
+    if not here:
+        cur.execute("DELETE FROM media_files WHERE track_id = %s", (track,))
+    elif path.endswith(".mp3"):
+        cur.execute("UPDATE media_files SET is_lossless = false, bit_depth = NULL WHERE track_id = %s", (track,))
+    return track
+
+
+def _sources(cur, track) -> dict:  # noqa: F811
+    """Each record's source: whether it is another node's, and the file it names."""
+    cur.execute("""SELECT k.kind, s.imported, f.file_path
+                     FROM (SELECT 'embeddings' AS kind, analysis_source_id FROM embeddings WHERE track_id = %(t)s
+                           UNION ALL SELECT 'features', analysis_source_id FROM audio_features WHERE track_id = %(t)s
+                           UNION ALL SELECT 'instruments', analysis_source_id FROM track_instruments
+                                      WHERE track_id = %(t)s) k
+                     JOIN analysis_sources s ON s.id = k.analysis_source_id
+                     LEFT JOIN media_files f ON f.id = s.media_file_id""", {"t": track})
+    return {kind: rest for kind, *rest in cur.fetchall()}
+
+
+def _everything(cur) -> list:  # noqa: F811
+    """Every analysis row as it was last written."""
+    out = []
+    for table in ("analysis_sources", "embeddings", "embedding_segments", "audio_features", "track_instruments"):
+        cur.execute(f"SELECT '{table}', id, xmin::text FROM {table} ORDER BY id")
+        out += cur.fetchall()
+    return out
 
 
 def _state(cur, track) -> tuple:  # noqa: F811
@@ -128,9 +173,10 @@ def test_only_the_owners_word_starts_it_and_its_end_clears_the_word(cur, node): 
     assert node.read == [] and [_state(cur, t) for t in tracks] == [IS] * 3
 
 
-def test_the_queue_is_this_nodes_own_records_of_its_own_files(cur, node):  # noqa: F811
+def test_the_queue_is_the_older_records_the_files_here_can_give_anew(cur, node):  # noqa: F811
     mine = _old(cur, "mine.flac")
-    left = [_old(cur, "new.flac", version=NEW), _old(cur, "peer.flac", media_file=None, imported=True),
+    left = [_old(cur, "new.flac", version=NEW), _received(cur, "new-peer.flac", version=NEW),
+            _received(cur, "longer.flac", duration=250),         # another performance: the passes' work
             _old(cur, "stream.flac", media_file=None, provider="lossless-test")]
     refused, away = _old(cur, "refused.flac"), _old(cur, "away.flac")
     cur.execute("UPDATE media_files SET decode_refused = true WHERE track_id = %s", (refused,))
@@ -140,11 +186,11 @@ def test_the_queue_is_this_nodes_own_records_of_its_own_files(cur, node):  # noq
     import main
     figures = main.library_figures()
     assert figures["tracks_read_older"] == 1
-    assert figures["tracks_with_features"] == figures["analysable_tracks"] - 1      # the stream's: the file waits
+    assert figures["tracks_with_features"] == figures["analysable_tracks"] - 2      # the last two's files wait
     one = node.make()
     one.begin()
     one.join()
-    assert node.read == ["mine.flac"] and _state(cur, mine) == IS
+    assert node.read == ["mine.flac"] and node.printed == [] and _state(cur, mine) == IS
     assert [_state(cur, t) for t in left + [refused, away]] == before
     assert main.library_figures()["tracks_read_older"] == 0
 
@@ -388,3 +434,436 @@ def test_the_switch_on_the_library_screen(cur, node, monkeypatch):  # noqa: F811
     with pytest.raises(HTTPException):
         settings_router.set_reread(settings_router.RereadReq(on=True))
     assert _wanted(cur) is False
+
+
+# -- the records received from another node (REREAD-ALL-1) ------------------------
+
+THEIRS = [True, None]
+
+
+def test_a_received_record_of_the_file_here_is_read_anew_and_is_this_nodes_own(cur, node):  # noqa: F811
+    """The file is registered as what it is and the record is made from it,
+    whole and unsigned: this node's to sign. The received embedding and
+    instruments stay as they came, and no pass is owed anything for it."""
+    track = _received(cur, "here.flac")
+    node.prints["/music/here.flac"] = NEAR                      # this machine's decoder moved the print
+    import main
+    assert main.library_figures()["tracks_read_older"] == 1
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _state(cur, track) == IS and one.state()["done"] == 1 and _wanted(cur) is False
+    assert _sources(cur, track) == {"embeddings": THEIRS, "instruments": THEIRS,
+                                    "features": [False, "/music/here.flac"]}
+    cur.execute("SELECT chromaprint, duration_seconds, sample_rate, bit_depth, is_lossless, material_of IS NOT NULL "
+                "FROM analysis_sources WHERE track_id = %s AND NOT imported", (track,))
+    assert cur.fetchall() == [(NEAR, 240, 44100, 16, True, True)]
+    assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
+    library_counts.moved()
+    figures = main.library_figures()
+    assert (figures["tracks_read_older"], figures["tracks_to_analyse_again"]) == (0, 0)
+
+    was = _everything(cur)                                      # a second run reads and writes nothing
+    node.read.clear()
+    one.begin()
+    one.join()
+    assert node.read == [] and node.printed == [("here.flac", None, None)] and _everything(cur) == was
+
+
+@pytest.mark.parametrize("path,lossless,read", [
+    ("a.flac", True, True), ("a.flac", False, True), ("a.flac", None, True),
+    ("a.mp3", False, True), ("a.mp3", None, False), ("a.mp3", True, False)])
+def test_a_received_record_of_a_better_copy_never_loses_to_a_poorer_file(
+        cur, node, path, lossless, read):  # noqa: F811
+    track = _received(cur, path, lossless)
+    import main
+    was = _everything(cur)
+    assert main.library_figures()["tracks_read_older"] == int(read)
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _state(cur, track) == (IS if read else WAS)
+    assert read or (_everything(cur) == was and node.printed == [])
+
+
+def test_of_a_tracks_two_files_its_analysis_source_is_read(cur, node):  # noqa: F811
+    track = _received(cur, "best.flac")
+    _file(cur, track, "/music/other.mp3", bit_depth=None, lossless=False, source=False)
+    gone = _received(cur, "phantom.flac", here=False)           # no file here at all
+    one = node.make()
+    one.begin()
+    one.join()
+    assert node.read == ["best.flac"] and _sources(cur, track)["features"] == [False, "/music/best.flac"]
+    assert _state(cur, gone) == WAS
+
+
+def test_each_slice_of_a_cue_image_is_its_own_material(cur, node):  # noqa: F811
+    slices = {}
+    for start in (0, 240):
+        track = _received(cur, f"image-{start}.flac")
+        cur.execute("UPDATE media_files SET file_path = '/music/image.flac', cue_start_seconds = %s, "
+                    "cue_end_seconds = %s WHERE track_id = %s", (start, start + 240, track))
+        slices[start] = track
+    one = node.make()
+    one.begin()
+    one.join()
+    assert sorted(node.printed) == [("image.flac", 0.0, 240.0), ("image.flac", 240.0, 480.0)]
+    assert all(_state(cur, t) == IS for t in slices.values())
+    cur.execute("SELECT count(DISTINCT media_file_id), count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (2, 2)
+
+
+def test_a_file_registered_before_is_not_printed_again(cur, node):  # noqa: F811
+    """Its embedding was made here, its features came: the file's row is
+    there, and the record joins it."""
+    track = _received(cur, "half.flac")
+    cur.execute("SELECT id FROM analysis_sources WHERE track_id = %s", (track,))
+    root = cur.fetchone()[0]
+    cur.execute("SELECT id FROM media_files WHERE track_id = %s", (track,))
+    mine = _source(cur, track, FP, media_file=cur.fetchone()[0], material_of=root)
+    cur.execute("UPDATE embeddings SET analysis_source_id = %s WHERE track_id = %s", (mine, track))
+    one = node.make()
+    one.begin()
+    one.join()
+    assert node.printed == [] and _state(cur, track) == IS
+    cur.execute("SELECT analysis_source_id FROM audio_features WHERE track_id = %s", (track,))
+    assert cur.fetchone() == (mine,)
+
+
+def test_a_received_record_that_is_another_recording_is_replaced_and_the_passes_say_so(cur, node):  # noqa: F811
+    """The lengths agreed, the prints do not: the file's own record stands,
+    and its registration tells the passes that the received embedding and
+    instruments are of another recording — their work, as wherever a pass
+    registers such a file."""
+    track = _received(cur, "other.flac")
+    node.prints["/music/other.flac"] = OTHER
+    assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _state(cur, track) == IS and _sources(cur, track)["embeddings"] == THEIRS
+    assert _queued(track) == {"embeddings": True, "features": False, "instruments": True}
+
+
+@pytest.mark.parametrize("newer", ["an analysis run's", "a peer's"])
+def test_a_track_made_anew_by_another_since_the_queue_was_read_is_not_read(cur, node, newer):  # noqa: F811
+    """With "Re-analyze synced audio" on the sonic pass wants the same tracks,
+    and a peer's record of this method may land in the hours a run takes:
+    whichever comes first makes the record, the other leaves it."""
+    settings_router._write("enrichment.reanalyze_imported", True)
+    tracks = [_received(cur, f"{n}.flac") for n in range(3)]
+    assert all(_queued(t, reanalyze=True)["features"] for t in tracks)
+    one = node.make()
+
+    def on_read(name):
+        for t in tracks:
+            if newer == "a peer's":
+                cur.execute("UPDATE audio_features SET bpm = 88, analysis_version = %s WHERE track_id = %s", (NEW, t))
+                continue
+            cur.execute("SELECT id FROM media_files WHERE track_id = %s", (t,))
+            cur.execute("UPDATE audio_features SET bpm = 88, analysis_version = %s, analysis_source_id = %s "
+                        "WHERE track_id = %s", (NEW, _source(cur, t, FP, media_file=cur.fetchone()[0]), t))
+    node.on_read = on_read
+    one.begin()
+    one.join()
+    assert len(node.read) == 1 and [_state(cur, t)[0] for t in tracks] == [88.0] * 3
+    assert (one.state()["done"], one.state()["total"]) == (0, 0) and _wanted(cur) is False
+
+
+def test_the_sonic_pass_after_it_makes_the_embedding_alone(cur, node, models, monkeypatch):  # noqa: F811
+    """"Re-analyze synced audio" on: what the re-read made stands, and the
+    sonic pass owes the track its embedding."""
+    monkeypatch.setattr(provenance, "reanalyze_imported", lambda: True)
+    track = _received(cur, "here.flac")
+    one = node.make()
+    one.begin()
+    one.join()
+    cur.execute("SELECT xmin::text, analysis_version FROM audio_features WHERE track_id = %s", (track,))
+    made = cur.fetchone()
+    assert made[1] == NEW
+    assert _queued(track, reanalyze=True) == {"embeddings": True, "features": False, "instruments": True}
+    models.calls.clear()
+    stats = models.sonic([uuid.UUID(track)])
+    assert (stats["embeddings"], stats["features"]) == (1, 0) and ("librosa", None) not in models.calls
+    cur.execute("SELECT xmin::text, analysis_version FROM audio_features WHERE track_id = %s", (track,))
+    assert cur.fetchone() == made
+    assert _sources(cur, track) == {"embeddings": [False, "/music/here.flac"], "instruments": THEIRS,
+                                    "features": [False, "/music/here.flac"]}
+
+
+def test_a_received_record_and_its_files_source_are_saved_as_one(cur, node, monkeypatch):  # noqa: F811
+    """A run cut between the two — the database gone, the process killed —
+    leaves neither, and the next one makes both."""
+    from sqlalchemy.exc import OperationalError
+    track, saved = _received(cur, "here.flac"), audio_analysis.save_features
+    was = _everything(cur)
+
+    def cut(*args):
+        raise OperationalError("UPDATE", {}, Exception("server closed the connection unexpectedly"))
+    monkeypatch.setattr(audio_analysis, "save_features", cut)
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _everything(cur) == was and _wanted(cur) is True
+    monkeypatch.setattr(audio_analysis, "save_features", saved)
+    after = node.make()                                         # the node's next start
+    after.start()
+    after.join()
+    assert _state(cur, track) == IS and _wanted(cur) is False
+
+
+@pytest.fixture
+def beside(cur, scratch_dsn):  # noqa: F811
+    """Another session of the node's, its transaction open until it commits —
+    or for 10 s, so that a test that goes wrong fails and never hangs.
+    `waited_for()` returns once another session waits for it."""
+    import psycopg2
+    conn = psycopg2.connect(scratch_dsn, options="-c idle_in_transaction_session_timeout=10s")
+
+    def waited_for():
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            cur.execute("SELECT 1 FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                        (conn.info.backend_pid,))
+            if cur.fetchone():
+                return
+            time.sleep(0.02)
+        pytest.fail("nothing waited for the other session")
+    yield types.SimpleNamespace(conn=conn, waited_for=waited_for)
+    conn.close()
+
+
+def test_a_scan_that_reads_the_file_again_at_the_save_comes_first(cur, node, beside):  # noqa: F811
+    """The scan's word on the file is not committed when the decode ends: a
+    source registered then would name the new file by the old one's print, and
+    the scan's unlink, which had passed, would never see it. The same run
+    reads the file as it is now."""
+    track = _received(cur, "here.flac")
+
+    def rescan(name):
+        if len(node.read) == 1:
+            beside.conn.cursor().execute(
+                "UPDATE media_files SET file_size_bytes = 5, stat_mtime_ns = 7 WHERE track_id = %s", (track,))
+    node.on_read = rescan
+    was = _everything(cur)
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    assert _everything(cur) == was
+    beside.conn.commit()
+    one.join()
+    assert len(node.read) == len(node.printed) == 2
+    assert _state(cur, track) == IS and _wanted(cur) is False and one.state()["failed"] == 0
+
+
+def test_a_peers_record_landing_at_the_save_is_left_whole(cur, node, beside):  # noqa: F811
+    """Never a record with one node's key beside another's tempo, nor a source
+    row nothing was made from."""
+    track = _received(cur, "here.flac")
+    node.on_read = lambda name: beside.conn.cursor().execute(
+        "UPDATE audio_features SET bpm = 88, key = 'E', analysis_version = %s, signature = %s "
+        "WHERE track_id = %s", (NEW, "c" * 128, track))
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    beside.conn.commit()
+    one.join()
+    assert _state(cur, track) == (88.0, "E", NEW, True) and _sources(cur, track)["features"] == THEIRS
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (0,)
+    assert len(node.read) == 1 and _wanted(cur) is False
+
+
+def test_the_sonic_pass_on_the_same_track_makes_its_record_and_the_save_leaves_it(cur, node, beside):  # noqa: F811
+    """It registers the file, then saves the record, in one transaction: the
+    save takes the two in the same order, or they would be a deadlock."""
+    track = _received(cur, "here.flac")
+    sonic = beside.conn.cursor()
+
+    def registers(name):
+        file = f"(SELECT id FROM media_files WHERE track_id = '{track}')"
+        sonic.execute("INSERT INTO analysis_sources (track_id, chromaprint, duration_seconds, media_file_id, "
+                      f"sample_rate, bit_depth, is_lossless) VALUES (%s, %s, 240, {file}, 44100, 16, true) "
+                      "RETURNING id", (track, FP))
+    node.on_read = registers
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    sonic.execute("UPDATE audio_features SET bpm = 66, key = 'F', analysis_version = %s, "
+                  "analysis_source_id = %s WHERE track_id = %s", (NEW, sonic.fetchone()[0], track))
+    beside.conn.commit()
+    one.join()
+    assert _state(cur, track)[:3] == (66.0, "F", NEW) and one.state()["failed"] == 0
+    assert _sources(cur, track)["features"] == [False, "/music/here.flac"] and _wanted(cur) is False
+
+
+def test_the_canon_at_work_on_a_track_goes_on_and_the_save_waits(cur, node, beside):  # noqa: F811
+    """A merge or a rename locks the track first (canon.identity.lock_listens)
+    and rewrites its sources, its file and its records after: the save holds
+    none of them meanwhile, or one of the two would be a deadlock's victim."""
+    track, renamed = _received(cur, "here.flac"), str(uuid.uuid4())
+    canon = beside.conn.cursor()
+
+    def rewrites(name):
+        if len(node.read) == 1:
+            canon.execute("SELECT 1 FROM tracks WHERE id = %s FOR NO KEY UPDATE", (track,))
+            canon.execute("UPDATE analysis_sources SET track_id = track_id WHERE track_id = %s", (track,))
+    node.on_read = rewrites
+    one = node.make()
+    one.begin()
+    beside.waited_for()
+    canon.execute("UPDATE audio_features SET signature = NULL WHERE track_id = %s", (track,))
+    canon.execute("UPDATE media_files SET sample_rate = sample_rate WHERE track_id = %s", (track,))
+    canon.execute("UPDATE tracks SET id = %s WHERE id = %s", (renamed, track))
+    beside.conn.commit()
+    one.join()
+    assert _state(cur, renamed) == IS and _wanted(cur) is False
+
+
+def test_a_track_renamed_since_the_queue_was_read_is_read_in_the_same_run(cur, node):  # noqa: F811
+    tracks = sorted(_received(cur, f"{n}.flac") for n in range(2))
+    renamed = str(uuid.uuid4())
+    node.on_read = lambda name: len(node.read) == 1 and cur.execute(
+        "UPDATE tracks SET id = %s WHERE id = %s", (renamed, tracks[1]))
+    one = node.make()
+    one.begin()
+    one.join()
+    assert (_state(cur, tracks[0]), _state(cur, renamed)) == (IS, IS)
+    assert len(node.read) == 2 and _wanted(cur) is False
+
+
+def test_a_track_whose_file_to_analyse_is_another_one_now_is_read_from_it(cur, node):  # noqa: F811
+    track = _received(cur, "here.flac")
+    other = _file(cur, track, "/music/other.flac", source=False)
+
+    def elected(name):
+        if name == "here.flac":
+            cur.execute("UPDATE media_files SET is_analysis_source = false WHERE id <> %s", (other,))
+            cur.execute("UPDATE media_files SET is_analysis_source = true WHERE id = %s", (other,))
+    node.on_read = elected
+    one = node.make()
+    one.begin()
+    one.join()
+    assert node.read == ["here.flac", "other.flac"] and _wanted(cur) is False
+    assert _state(cur, track) == IS and _sources(cur, track)["features"] == [False, "/music/other.flac"]
+
+
+def test_a_file_a_scan_read_again_under_the_decode_is_no_refusal(cur, node):  # noqa: F811
+    """Its tags written by the owner in the middle of the run: nothing marks
+    the file, and the same run reads it as it is now."""
+    track = _received(cur, "here.flac")
+
+    def tagged(name):
+        if len(node.read) == 1:
+            cur.execute("UPDATE media_files SET stat_mtime_ns = 7")
+            raise audio_analysis.ChangedUnderDecode("changed since its last read")
+    node.on_read = tagged
+    one = node.make()
+    one.begin()
+    one.join()
+    cur.execute("SELECT decode_refused FROM media_files")
+    assert cur.fetchone() == (False,) and len(node.read) == 2
+    assert _state(cur, track) == IS and _wanted(cur) is False
+
+
+def test_the_print_and_the_sound_are_of_one_version_of_the_file(cur, node, tmp_path, monkeypatch):  # noqa: F811
+    """The file changes while it is printed: neither is kept."""
+    from config import settings
+    from file_stat import stat_of
+    file = tmp_path / "here.flac"
+    file.write_bytes(b"as it was read")
+    monkeypatch.setattr(audio_analysis, "decode_as_read", _REAL_DECODE_AS_READ)
+    monkeypatch.setattr(type(settings), "translate_to_local_path", lambda self, path: str(file))
+    track, st = _received(cur, "here.flac"), stat_of(str(file))
+    cur.execute("UPDATE media_files SET file_size_bytes = %s, stat_mtime_ns = %s, stat_ctime_ns = %s", tuple(st))
+
+    def printed(path, *cue):
+        file.write_bytes(b"another recording's bytes")
+        return FP
+    monkeypatch.setattr(provenance, "chromaprint_file", printed)
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _state(cur, track) == WAS and _sources(cur, track)["features"] == THEIRS
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (0,)
+
+
+def test_a_stop_leaves_the_received_records_it_did_not_reach_as_they_came(cur, node):  # noqa: F811
+    tracks = [_received(cur, f"{n}.flac") for n in range(3)]
+    one = node.make()
+    node.on_read = lambda name: one.cancel()
+    one.begin()
+    one.join()
+    done = [t for t in tracks if _state(cur, t) == IS]
+    assert len(done) == 1
+    assert all(_sources(cur, t)["features"] == THEIRS and _state(cur, t) == WAS for t in tracks if t not in done)
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (1,)
+
+
+def test_a_received_record_whose_file_fails_or_gives_no_print_stays_as_it_came(cur, node):  # noqa: F811
+    bad, short, mute = (_received(cur, f"{n}.flac") for n in ("bad", "short", "mute"))
+    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.ShortDecode("short")}
+    node.prints["/music/mute.flac"] = None
+    one = node.make()
+    one.begin()
+    one.join()
+    assert [_state(cur, t) for t in (bad, short, mute)] == [WAS] * 3 and one.state()["failed"] == 2
+    assert "mute.flac" not in node.read                         # nothing decoded that could not be saved
+    cur.execute("SELECT count(*) FILTER (WHERE imported), count(*) FROM analysis_sources")
+    assert cur.fetchone() == (3, 3)
+
+
+def test_with_no_fingerprinter_the_received_ones_wait_and_keep_his_word(cur, node, monkeypatch):  # noqa: F811
+    """No print, no address: nothing read of them could be saved, so none is
+    decoded; this node's own have their address already."""
+    mine, theirs = _old(cur, "mine.flac"), _received(cur, "theirs.flac")
+    works = provenance.fingerprinter
+    monkeypatch.setattr(provenance, "fingerprinter", lambda: provenance.Fingerprinter("missing", None))
+    one = node.make()
+    one.begin()
+    one.join()
+    assert node.read == ["mine.flac"] and (_state(cur, mine), _state(cur, theirs)) == (IS, WAS)
+    assert _wanted(cur) is True and one.state()["failed"] == 1
+    monkeypatch.setattr(provenance, "fingerprinter", works)
+    one.resume()
+    one.join()
+    assert _state(cur, theirs) == IS and _wanted(cur) is False
+
+
+def test_the_nodes_own_tools_read_a_received_cue_slice(cur, tmp_path, monkeypatch):  # noqa: F811
+    """Nothing stood in for but the author: an image of two tones a fourth
+    apart, printed, decoded and heard by this machine's fpcalc, ffmpeg and
+    librosa. Each slice's record is its own sound's."""
+    import shutil
+    import wave
+    if not (shutil.which("ffmpeg") and provenance.fingerprinter().ok):
+        pytest.skip("no ffmpeg, or no fpcalc that prints as the release's")
+    from config import settings
+    image, half, rate = tmp_path / "image.wav", 30, 44100
+    t = np.arange(half * rate) / rate
+    triad = lambda root: sum(np.sin(2 * np.pi * root * r * t) for r in (1, 1.2599, 1.4983)) * 0.2   # noqa: E731
+    with wave.open(str(image), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(rate)
+        out.writeframes((np.concatenate([triad(261.63), triad(349.23)]) * 32767).astype("<i2").tobytes())
+    monkeypatch.setattr(type(settings), "translate_to_local_path", lambda self, path: str(image))
+    monkeypatch.setattr(notary, "wake", lambda reason, **kw: None)
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    monkeypatch.setattr(device, "_lane", device._Lane())
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(cores=2))
+    monkeypatch.setattr(hardware_profile, "reshare", lambda: None)
+    tracks = {}
+    for start, key in ((0, "C"), (half, "F")):
+        fp = provenance.chromaprint_file(str(image), start, start + half)
+        tracks[key] = _received(cur, f"{key}.flac", fingerprint=fp, duration=half)
+        cur.execute("UPDATE media_files SET cue_start_seconds = %s, cue_end_seconds = %s, duration_seconds = %s "
+                    "WHERE track_id = %s", (start, start + half, half, tracks[key]))
+    one = reread_module.Reread()
+    one.begin()
+    one.join()
+    assert one.state()["done"] == 2, one.state()
+    for key, track in tracks.items():
+        assert _state(cur, track)[1:] == (key, NEW, False)
+        assert _sources(cur, track)["features"][0] is False
+        assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}   # one material
