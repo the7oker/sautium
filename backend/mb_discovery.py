@@ -375,10 +375,11 @@ def _fetch_remote_slice(artist_name: str) -> dict:
     mint/discography path reads the freshly-landed rows.
 
     Returns {"ok": True} on import, else {"ok": False, "retry_after": s}
-    where `retry_after` is set when every source that answered was
-    rate-limited — the UI then says "busy, try in N s" instead of "not in
-    the dump", which is a lie about the catalog — or {"ok": False,
-    "sharing_off": True}: P2P sharing is off, and no node is asked."""
+    where `retry_after` is set when a source was rate-limited — the UI says
+    "busy, try again", with those seconds or a minute, whatever kept the slice
+    from coming: "not in the dump" would be a lie about the catalog — or
+    {"ok": False, "sharing_off": True}: P2P sharing is off, and no node is
+    asked."""
     if not _sharing():
         return {"ok": False, "sharing_off": True}
     try:

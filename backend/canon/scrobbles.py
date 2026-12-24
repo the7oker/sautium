@@ -182,10 +182,13 @@ class _Credits:
     them out; no slice is asked for a part — the pool is asked for the
     artists owned and heard as it is, which most first parts are, and each
     slice names whom its artist is credited with. One object per pass, each
-    credit read once."""
+    credit read once. While a dump is loaded (`loading`) MusicBrainz's tables
+    are locked for minutes, and a pass would hold the listens lock as long:
+    only the words are cut, and the names are due again when the load ends."""
 
-    def __init__(self) -> None:
+    def __init__(self, loading: bool = False) -> None:
         from canon.occurrence import _ArtistReading
+        self._loading = loading
         self._reading = _ArtistReading()
         self._read: Dict[Tuple[str, bool], Tuple[List[str], Set[Tuple[str, str]]]] = {}
 
@@ -197,6 +200,7 @@ class _Credits:
         "&" is a band's own: only the words are cut."""
         from canon.identity import _clean_artist_name
         from canon.occurrence import _Wait
+        covered = covered and not self._loading
         if (credit, covered) not in self._read:
             name = _clean_artist_name(credit) or credit
             names, lacking = [credit] + [name] * (name != credit), set()
@@ -396,8 +400,9 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
 
 def _lock_names(cur, name_keys: List[str]) -> None:
     """The rows of these names, taken before a statement writes several of
-    them: in the names' order, as every writer of many takes them
-    (mb_slice_client._wake_naming among them), so no two wait on each other."""
+    them: in the names' order, as the slice client takes them on a connection
+    of its own (mb_slice_client._wake_naming), so the two never wait on each
+    other."""
     cur.execute("SELECT 1 FROM pending_scrobble_artists WHERE name_key = ANY(%s) "
                 "ORDER BY name_key FOR NO KEY UPDATE", (name_keys,))
 
@@ -551,10 +556,11 @@ def _bind_known(cur, rows: List[Row], credits: _Credits) -> List[Row]:
     return binds
 
 
-def bind_known(name_keys: Optional[List[str]] = None) -> List[datetime]:
-    """Stages A′ and A over the waiting scrobbles of `name_keys` (all when None);
-    returns the starts of the listens written."""
-    credits = _Credits()
+def bind_known(name_keys: Optional[List[str]] = None, loading: bool = False) -> List[datetime]:
+    """Stages A′ and A over the waiting scrobbles of `name_keys` (all when None),
+    `loading` while a dump is being loaded; returns the starts of the listens
+    written."""
+    credits = _Credits(loading)
     return [at for cur, rows in _chunks(name_keys)
             for at in _commit_binds(cur, _bind_known(cur, rows, credits))]
 
@@ -1366,9 +1372,10 @@ def run_pass(scope: Row) -> bool:
     import mb_backend
     from discography import _mb_load_in_progress
     from routers.settings import _read as read_setting
-    placing = mb_backend.LOCAL_DUMP and not _mb_load_in_progress()
+    loading = _mb_load_in_progress()
+    placing = mb_backend.LOCAL_DUMP and not loading
     due = names_due() if placing else {}
-    known = bind_known(None if scope["full"] else sorted({*scope["names"], *due}))
+    known = bind_known(None if scope["full"] else sorted({*scope["names"], *due}), loading)
     stats: Row = {"echoes": drop_echoes(), "bound_known": len(known)}
     newest = max(known, default=None)
     minted = False

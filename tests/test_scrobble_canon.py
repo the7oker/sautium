@@ -622,7 +622,7 @@ def _pass(monkeypatch, full=True):
 
 JOINED = ["Sade & Barry Low", "Sade, Barry Low", "Sade and Barry Low", "Sade with Barry Low",
           "Sade & Barry Low feat. Cleo", "Sade feat. Barry Low & Cleo", "Sade ft. Barry Low",
-          "Sade vs. Barry Low", "Sade pres. Barry Low", "Sade meets Barry Low"]
+          "Sade vs. Barry Low", "Sade pres. Barry Low", "Sade meets Barry Low", "Sade aka Barry Low"]
 
 
 @pytest.mark.parametrize("credit", JOINED)
@@ -690,6 +690,38 @@ def test_a_dump_that_lands_has_the_waiting_credits_read_again(db, monkeypatch):
     _pass(monkeypatch, full=False)
     with db.cursor() as cur:
         assert [t for t, *_ in _listens(cur)] == [str(track_uuid("Home Tape", "Sade"))]
+
+
+def test_a_pass_while_a_dump_is_loaded_waits_for_none_of_its_tables(db, dsn, monkeypatch):
+    """The loader holds a table for as long as its copy takes; a pass that
+    waited for it would hold the listens lock as long. A guest's credit is cut
+    without MusicBrainz and is placed meanwhile."""
+    import threading
+    from mb_dump_load import MB_LOAD_LOCK_KEY
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _duet(cur)
+        _slot(cur, str(track_uuid("Duet", "Sade")), "Duet", 240)
+        _wait(cur, 0, "Duet", artist="Sade & Barry Low")
+        _wait(cur, 9, "Duet", artist="Sade feat. Barry Low")
+    loader = psycopg2.connect(dsn)
+    run = threading.Thread(target=_pass, args=(monkeypatch,), daemon=True)
+    try:
+        with loader.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
+            cur.execute("LOCK TABLE mb_artist, mb_artist_alias IN ACCESS EXCLUSIVE MODE")
+            run.start()
+            run.join(15)
+            rested = not run.is_alive()
+    finally:
+        loader.close()
+        run.join(15)
+    assert rested
+    with db.cursor() as cur:
+        assert len(_listens(cur)) == 1
+    _pass(monkeypatch, full=False)
+    with db.cursor() as cur:
+        assert len(_listens(cur)) == 2
 
 
 def test_the_names_tried_before_are_due_once_more(db):

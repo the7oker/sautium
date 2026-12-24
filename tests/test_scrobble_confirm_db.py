@@ -686,10 +686,14 @@ def test_a_credit_joined_by_a_word_needs_no_slice(node, monkeypatch, word):
 
 def test_a_slice_that_lands_has_the_credits_naming_it_read_again(node, monkeypatch):
     """The song is here by a title MusicBrainz does not have, so only its
-    credit places it, and the credit is readable once Mary's slice is here."""
+    credit places it, and the credit is readable once Mary's slice is here:
+    MusicBrainz answered for both long ago, so no answer wakes it."""
+    import mb_answers
     from desktop import mb_slice_client
     conn, fake = node
     _musicbrainz_has_the_duo(fake)
+    for gid in (MARY, JOHN):
+        mb_answers.store("artist", gid, fake.lookup("artist", gid))
     with conn.cursor() as cur:
         _asked_for(cur, "mary main & john other")
         tape = _slot(cur, "Home Tape", "Mary Main")

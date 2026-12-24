@@ -498,7 +498,7 @@ class MBSliceClient:
             if slice_checks.source_refused(conn, relay):
                 return {"error": "source carries a penalty"}
             penalized_now = slice_trust.penalized_keys(conn)
-            brought = []                    # the names whose rows are new here
+            brought = []                    # the names that say something new here
             for name, (core, blob_gz, entry, tables, full) in verified.items():
                 if entry["author_pubkey"].lower() in penalized_now:
                     stats["missing"].append(name)
@@ -546,7 +546,10 @@ class MBSliceClient:
                     tables: Dict[str, list], full: Dict[str, list], relay: str, stats: dict) -> bool:
         """One verified name into the catalogue, its ledger row, the subject
         index and the replica inventory, in the caller's transaction. Returns
-        whether it brought rows this node had not."""
+        whether a reader of this name has something new: rows this node had
+        not, or the name's first matching answer — another spelling of it
+        ("Simon and Garfunkel") may have brought the rows, and woke its own
+        readers alone."""
         from desktop.p2p import slice_checks
         author = entry["author_pubkey"].lower()
         payload = hashlib.sha256(blob_gz).hexdigest()
@@ -573,7 +576,7 @@ class MBSliceClient:
             # it closes nothing for good — re-asked in a month, of another
             # author first.
             n_matched = 0
-        self._ledger(conn, name, core, author, entry, payload, relay, matched=n_matched)
+        unanswered = self._ledger(conn, name, core, author, entry, payload, relay, matched=n_matched)
         artists, groups = slice_trust.subjects(core, full)
         slice_trust.index(conn, "mb", nk, author, relay or author, self.source_addr,
                           payload, core.get("dump_version") or "", artists, groups)
@@ -606,10 +609,11 @@ class MBSliceClient:
                 # closed for good — re-asked in a month, of another author first.
                 self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
                 slice_checks.apply_subjects(conn, [nk])
-        return inserted > 0
+        return inserted > 0 or (unanswered and n_matched > 0 and not clashed)
 
     def _ledger(self, conn, name: str, core: dict, author: str, entry: dict, payload: str,
-                relay: str, matched: int) -> None:
+                relay: str, matched: int) -> bool:
+        """The name's row; returns whether it had no matching answer before."""
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO mb_slice_fetches
@@ -628,10 +632,12 @@ class MBSliceClient:
                     relay = EXCLUDED.relay,
                     void = FALSE,
                     fetched_at = now()
+                RETURNING old.void OR coalesce(old.matched_ids, 0) = 0
             """, (lower_key(name), self.source_node or author,
                   core.get("dump_version"), matched,
                   author, entry["sig"], payload,
                   self.source_addr, relay or author))
+            return cur.fetchone()[0]
 
     def finalize(self):
         """After the last batch of a run: refresh planner stats and hand the
@@ -689,7 +695,9 @@ def _wake_naming(conn, name_keys: list[str]) -> None:
     and no index serves it."""
     with conn.cursor() as cur:
         cur.execute(f"SELECT {_FOLDED.format('n')} FROM unnest(%s::text[]) AS n", (name_keys,))
-        named = "|".join(sorted({re.escape(r[0]) for r in cur.fetchall()}))
+        # A run of spaces is one space to the reading: the pattern allows for
+        # it, so no file's tag is rewritten to be compared
+        named = "|".join(sorted({r"\s+".join(map(re.escape, r[0].split())) for r in cur.fetchall()}))
         word = f"(^|[^[:alnum:]])({named})($|[^[:alnum:]])"
         cur.execute(_WAKE_FILES_NAMING, {"word": word})
         cur.execute(_WAKE_SCROBBLES_NAMING, {"word": word})

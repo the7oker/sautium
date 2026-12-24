@@ -1420,3 +1420,27 @@ def test_a_batch_of_names_reads_the_files_tags_once(conn, scratch_dsn, monkeypat
         assert len(passes) == 1
     finally:
         client.close()
+
+
+def test_a_name_whose_rows_another_spelling_brought_wakes_its_files_once(conn, scratch_dsn):
+    """"Mary and John" brought the artist; the slice of the files' own "Mary &
+    John" brings no row, and is the first that names them (B-623)."""
+    key = _key()
+    act = Subtree("Mary and John")
+    asked = {"Mary and John": act.one(),
+             "Mary & John": dict(act.one(), artists_matched={"Mary & John": [act.artist_id]})}
+    _local_artist(conn, "Mary & John", owned=True)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE media_files SET raw_artist = 'Mary & John'")
+    client = MBSliceClient(Peer({n: mb_entry(key, n, one) for n, one in asked.items()}, pub(key)),
+                           db_dsn=scratch_dsn)
+
+    def woken(name: str) -> bool:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE artists SET last_mb_sync = now()")
+        client.run([name])
+        return _count(conn, "artists WHERE last_mb_sync IS NULL") == 1
+    try:
+        assert [woken("Mary and John"), woken("Mary & John"), woken("Mary & John")] == [False, True, False]
+    finally:
+        client.close()
