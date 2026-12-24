@@ -332,6 +332,42 @@ def test_the_background_asks_nothing_until_the_whole_library_switch_is_on(cur, l
     assert len(_asked(lrclib_fake)) == 2
 
 
+def test_tracks_that_fail_for_good_do_not_hold_the_whole_librarys_batch(cur, lrclib_fake, monkeypatch):
+    """H11 of PRECHECK-1: the batch took the first tracks by id, and one whose
+    ask failed stayed among them: as many as a batch holds, and nothing after
+    them was ever asked."""
+    import background_enrichment
+    from routers import settings
+    settings.set_lyrics(settings.LyricsReq(whole_library=True))
+    by_id = sorted(_owned(cur, f"Song {n}") for n in range(6))
+    title = {}
+    for track, _file in by_id:
+        cur.execute("SELECT title FROM tracks WHERE id = %s", (track,))
+        title[track] = cur.fetchone()[0]
+    order = [title[track] for track, _ in by_id]
+    refused, broken = order[0], order[1]
+    asked = []
+    real = lrclib.LrclibService.fetch_and_store
+
+    def fetch(self, db, track_id, track_name, **kw):
+        asked.append(track_name)
+        if track_name == broken:                # a failure of our own, which records nothing itself
+            raise ValueError("a text no table takes")
+        # a front that refuses one of them each time
+        monkeypatch.setattr(lrclib_fake, "search_status", 400 if track_name == refused else None)
+        return real(self, db, track_id=track_id, track_name=track_name, **kw)
+    monkeypatch.setattr(lrclib.LrclibService, "fetch_and_store", fetch)
+
+    assert background_enrichment._step_lyrics(2)["errors"] == 2 and asked == [refused, broken]
+    for batch in (order[2:4], order[4:6]):
+        asked.clear()
+        assert background_enrichment._step_lyrics(2)["not_found"] == 2 and asked == batch
+    asked.clear()                               # nothing else is left: they are tried again
+    background_enrichment._step_lyrics(1)
+    background_enrichment._step_lyrics(1)
+    assert asked == [refused, broken]           # the one that failed longest ago first
+
+
 def test_the_whole_library_waits_while_hqplayer_plays_and_a_play_does_not(cur, lrclib_fake,
                                                                           monkeypatch):
     """CLAUDE.md: background work waits at an item's seam while HQPlayer

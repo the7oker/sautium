@@ -41,8 +41,8 @@ import time
 from typing import Dict, Optional, Tuple
 
 from desktop import db_init, tls_trust
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, disk_room, download_resumable,
-                         noop as _noop, rebuild_indexes, table_stats,
+from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, discard_other_versions, disk_room,
+                         download_resumable, noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
 
 logger = logging.getLogger("lb_dump_load")
@@ -95,6 +95,9 @@ DB_VERSION_KEY = "listenbrainz.db_version"
 
 def _archive_path(version: str) -> str:
     return os.path.join(_DATA, f"listenbrainz-statistics-dump-{version}.tar.zst")
+
+
+_ANY_VERSION = re.compile(r"listenbrainz-statistics-dump-.+\.tar\.zst")
 
 
 # ── version ──────────────────────────────────────────────────────────────────
@@ -163,6 +166,7 @@ def download(version: str, url: str, progress_cb: ProgressCb = _noop,
     the next attempt must start over, never resume into a corrupt archive."""
     path = _archive_path(version)
     expected = expected_sha256(url)   # before the 21 GB, not after
+    discard_other_versions(_DATA, _ANY_VERSION, path)
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
                        headers=_HEADERS, hold=hold)
     size = os.path.getsize(path)
@@ -484,7 +488,8 @@ def stats() -> Dict:
 def disk_budget() -> Dict:
     """Can this volume take the dump (dump_common.disk_room)? Peak = archive +
     staging + the new tables (built beside the old ones until the swap);
-    bytes already on disk count toward the download."""
+    bytes already on disk count toward the download (another version's are
+    freed before it: discard_other_versions)."""
     free_gb, kept_gb = disk_room(_DATA)
     have_archive = 0.0
     if os.path.isdir(_DATA):

@@ -173,7 +173,7 @@ def _counts(triples: Sequence[Tuple[int, int, float]], rows: int):
     return sp.coo_matrix((v, (r, c)), shape=(rows, len(keys)), dtype=np.float64).tocsr(), keys
 
 
-def vote_graph(T: np.ndarray, art: np.ndarray, track: np.ndarray, n: int):
+def vote_graph(T: np.ndarray, art: np.ndarray, track: np.ndarray, n: int, ends=lambda: False):
     """Sound (§ 2.4, C4): every track votes for the artists of its KNN_K
     nearest tracks by centred cosine, a vote weighing its similarity;
     votes(a, b) = (a's for b + b's for a) / sqrt(tracks of a * tracks of b).
@@ -182,7 +182,9 @@ def vote_graph(T: np.ndarray, art: np.ndarray, track: np.ndarray, n: int):
     primarily by is a row of each, and the two never vote for each other —
     that they share it is a link's fact, never a sound. The one step
     quadratic in tracks: it goes in blocks of KNN_CELLS similarities, so its
-    memory does not grow with the library."""
+    memory does not grow with the library, and `ends()` is asked before each
+    (ten minutes of them at 200,000 tracks on a fast laptop): None where it
+    says so."""
     import scipy.sparse as sp
     rows = len(T)
     votes = sp.csr_matrix((n, n), dtype=np.float64)
@@ -206,6 +208,8 @@ def vote_graph(T: np.ndarray, art: np.ndarray, track: np.ndarray, n: int):
         return votes + sp.coo_matrix((v, (a, b)), shape=(n, n)).tocsr()
 
     for lo in range(0, rows, step):
+        if ends():
+            return None
         S = T[lo:lo + step] @ T.T
         here = np.arange(len(S))
         S[here, lo + here] = -np.inf
@@ -353,14 +357,19 @@ def build_library(ids: List[str], tracks: np.ndarray, sings: np.ndarray,
                   tags: Sequence[Tuple[int, int, float]], tag_genres: Dict[int, str],
                   langs: Sequence[Tuple[int, int, float]], years: np.ndarray,
                   moods: Sequence[Tuple[int, str, float]],
-                  instruments: Sequence[Tuple[int, str, float, int]], instrument_rows: Dict[int, int]) -> Library:
+                  instruments: Sequence[Tuple[int, str, float, int]], instrument_rows: Dict[int, int],
+                  ends=lambda: False) -> Optional[Library]:
     """The library side from its inputs: `T`/`art`/`track` the track means,
     each one's artist index and its track; `tags` (artist, MusicBrainz tag, votes) with
     `tag_genres` naming the tags that are genres; `langs` (artist, language,
     releases); `moods` (artist, mood, mean score); `instruments` (artist,
     label, the sum of its scores, the tracks showing it) over
-    `instrument_rows` tracks with a row per artist."""
+    `instrument_rows` tracks with a row per artist. None where `ends()` said
+    so meanwhile (vote_graph)."""
     n = len(ids)
+    votes = vote_graph(T, art, track, n, ends)
+    if votes is None:
+        return None
     pool = tracks >= POOL_MIN_TRACKS
     C, tag_ids = _counts(tags, n)
     L, lang_ids = _counts(langs, n)
@@ -397,7 +406,7 @@ def build_library(ids: List[str], tracks: np.ndarray, sings: np.ndarray,
 
     return Library(
         ids=ids, tracks=tracks, sings=sings, pool=pool,
-        votes=vote_graph(T, art, track, n),
+        votes=votes,
         tags=tfidf(C, pool), has_tags=np.diff(C.indptr) > 0,
         tag_names=[tag_genres.get(t) for t in tag_ids],
         tag_named=np.array([t in tag_genres for t in tag_ids], dtype=bool),
@@ -1434,8 +1443,9 @@ def run_round(force: bool = False, ends=lambda: False, since: Optional[Dict[str,
     current one get it computed again — the lists in chunks, each written as
     a diff with its mark, the links in one statement each. A round with
     every mark current reads the inputs' digests and computes nothing.
-    `ends()` is asked between chunks and parts: True ends the round there,
-    its arrays given back. `force`: every seed again, whatever its marks.
+    `ends()` is asked between chunks and parts, and between the blocks of
+    the library's vote graph: True ends the round there, its arrays given
+    back. `force`: every seed again, whatever its marks.
     `since`: the inputs of an earlier round, to name what moved."""
     from db_pool import transaction
     from psycopg2.extras import RealDictCursor
@@ -1470,8 +1480,11 @@ def run_round(force: bool = False, ends=lambda: False, since: Optional[Dict[str,
                 outward = load_outward(cur) if "outward" in sides else None
         for side in sides:
             if side == "library":
-                built = build_library(*library)
+                built = build_library(*library, ends=ends)
                 del library
+                if built is None:
+                    done.held = True
+                    return done
                 rows = _library_rows
             else:
                 built = build_outward(*outward)
@@ -1655,8 +1668,9 @@ class ArtistKin:
     round of this worker's.
     Background work (HARDWARE-TIERS § 7): in the share on a CPU node, held
     while HQPlayer plays here, in the quiet hours and through the wait after
-    the music (since 2026-12-12, LISTEN-YIELD-2) — before a round and
-    between its chunks, never in a transaction; a round held mid-way gives
+    the music (since 2026-12-12, LISTEN-YIELD-2) — before a round, between
+    its chunks and between the vote graph's blocks (since 2026-12-24), never
+    in a transaction; a round held mid-way gives
     its arrays back, and the next takes the seeds it left."""
 
     def __init__(self) -> None:

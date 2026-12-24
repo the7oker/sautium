@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -71,9 +72,9 @@ def disk_room(data_dir: str) -> Tuple[float, float]:
 class Hold:
     """Where a load gives way to the music (LISTEN-YIELD-1). A loader asks at
     its item boundaries only — between a download's chunks, a checksum's
-    blocks, two tables, two index builds, two statistics passes — never
-    inside a transaction: `due()` says HQPlayer plays here now, and calling
-    the hold waits until it stops. This one never waits (the command line's
+    blocks, two tables, two statistics passes — never inside a transaction,
+    nor while a table others read stands without its indexes: `due()` says
+    HQPlayer plays here now, and calling the hold waits until it stops. This one never waits (the command line's
     loads, a checkpoint's download); the dump job passes its own."""
 
     def due(self) -> bool:
@@ -121,6 +122,19 @@ class ProgressReader:
 
 # ── download (resumable) ─────────────────────────────────────────────────────
 
+# A connection's pace is judged over this many seconds at a time, against half
+# of what the line has given: this many bytes a second until it is known, then
+# its own best, a quarter less at each window that does not reach it
+PACE_WINDOW_S = 45.0
+PACE_AT_FIRST = 1_200_000
+# The wait before the first try after one that brought nothing; doubled at
+# each such try in a row
+RETRY_WAIT_S = 3.0
+# What reaches the disk at once: a connection that drops loses what it brought
+# since the last of these
+_CHUNK = 1 << 18
+
+
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                        label: str, attempts: int = 5,
                        headers: Optional[Dict[str, str]] = None,
@@ -129,21 +143,36 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     transport/timeout errors, RESUMING from the bytes already on disk (Range)
     — the MetaBrainz mirror intermittently drops the TLS handshake or stalls
     mid-stream, and a multi-GB transfer must survive a blip instead of
-    restarting. A 416 means the file on disk is already complete. While the
-    music plays (``hold``) the connection is closed at a chunk's end and the
-    transfer resumes by Range at the stop — an idle connection held open for
-    a listen would be dropped by the mirror — and that costs no attempt."""
+    restarting. ``attempts`` bounds the tries in a row that brought nothing:
+    one that took the file further than it ever was starts the count anew, so
+    a line that drops every hour still ends with the whole file. A 416 means
+    the file on disk is already complete.
+
+    A connection whose data trickles never meets the read timeout, and a
+    fresh one is often fast (mirror throughput is variable), so one under
+    half of the line's pace is left for another. But a slow line is no
+    fault: the pace expected follows what the line gives, so a line of
+    0.3 MB/s changes its connection three times and is then left to its work.
+    None of that counts as a try.
+
+    While the music plays (``hold``) the connection is closed at a chunk's
+    end and the transfer resumes by Range at the stop — an idle connection
+    held open for a listen would be dropped by the mirror — and that costs no
+    attempt."""
     import httpx
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
-    attempt = 0
+    fruitless = 0
+    furthest = os.path.getsize(path) if os.path.exists(path) else 0
+    expected = float(PACE_AT_FIRST)
     while True:
         hold()
         have = os.path.getsize(path) if os.path.exists(path) else 0
         hdrs = dict(headers or {})
         if have:
             hdrs["Range"] = f"bytes={have}-"
-        gave_way = False
+        left = ""
+        done = have
         try:
             with httpx.stream("GET", url, headers=hdrs,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
@@ -154,20 +183,14 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                 r.raise_for_status()
                 total = (have if resuming else 0) + int(r.headers.get("Content-Length", 0))
                 done = have if resuming else 0
-                a_start, a_bytes = time.monotonic(), 0
+                window, in_window = time.monotonic(), 0
                 with open(path, "ab" if resuming else "wb") as fh:
                     last = 0.0
-                    for chunk in r.iter_bytes(1 << 20):
+                    for chunk in r.iter_bytes(_CHUNK):
                         fh.write(chunk)
                         done += len(chunk)
-                        a_bytes += len(chunk)
+                        in_window += len(chunk)
                         now = time.monotonic()
-                        # Reconnect on a stuck-slow connection (data trickles, so
-                        # the read timeout never fires): a fresh TCP path is often
-                        # fast (mirror throughput is variable). Resumes via Range.
-                        el = now - a_start
-                        if el > 45 and a_bytes / el < 600_000:  # < 0.6 MB/s sustained
-                            raise httpx.ReadTimeout(f"{label} download too slow — reconnecting")
                         if now - last > 0.5:  # throttle progress emits
                             last = now
                             pct = round(done / total * 100, 1) if total else 0
@@ -175,21 +198,32 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                                          "downloaded_mb": round(done / 1e6),
                                          "total_mb": round(total / 1e6)})
                         if hold.due():
-                            gave_way = True
+                            left = "gives way to the music"
                             break
-            if gave_way:
-                logger.info("%s download gives way to the music at %d bytes", label, done)
+                        if now - window > PACE_WINDOW_S:
+                            pace = in_window / (now - window)
+                            slow = pace < expected / 2
+                            expected = max(pace, expected * 0.75)
+                            window, in_window = now, 0
+                            if slow and done != total:
+                                left = f"takes another connection (this one gave {pace / 1e6:.2f} MB/s)"
+                                break
+            if left:
+                logger.info("%s download %s at %d bytes", label, left, done)
                 continue
             logger.info("%s download done in %.0fs (%.2f GB)", label,
                         time.monotonic() - t0, os.path.getsize(path) / 1e9)
             return
         except (httpx.TransportError, httpx.TimeoutException) as e:
-            attempt += 1
-            logger.warning("%s download interrupted at %d bytes (try %d/%d): %s",
-                           label, have, attempt, attempts, e)
-            if attempt == attempts:
+            if done > furthest:
+                furthest, fruitless = done, 0
+            else:
+                fruitless += 1
+            logger.warning("%s download interrupted at %d bytes (%d of %d tries in a row brought "
+                           "nothing): %s", label, done, fruitless, attempts, e)
+            if fruitless == attempts:
                 raise
-            time.sleep(3)
+            time.sleep(RETRY_WAIT_S * 2 ** max(0, fruitless - 1))
 
 
 # ── checksums ────────────────────────────────────────────────────────────────
@@ -233,6 +267,54 @@ def verify_sha256(path: str, expected_hex: str,
 # A DDL snapshot persisted next to the archive makes a crash at any point
 # recoverable: the next run merges it with the live catalogs and rebuilds.
 
+def discard_other_versions(data_dir: str, archive: "re.Pattern", keep: str) -> None:
+    """Delete the archives in ``data_dir`` whose name matches ``archive``, all
+    but ``keep`` — another version's interrupted download — so a stale partial
+    does not lie there at gigabytes. A loader's disk budget may count what an
+    archive holds as fetched already, whichever version it is of: this frees
+    as much before the download asks for it."""
+    for name in os.listdir(data_dir) if os.path.isdir(data_dir) else []:
+        path = os.path.join(data_dir, name)
+        if archive.fullmatch(name) and path != keep:
+            os.remove(path)
+            logger.info("removed %s: not the version being downloaded", name)
+
+
+def saved_index_ddl(saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
+    """What a load that did not end saved of its tables' indexes
+    (collect_index_ddl); nothing where no such file is, or none that reads
+    (one written before 2026-12-24 was not forced to the disk)."""
+    try:
+        with open(saved_ddl_path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        logger.error("the index definitions saved in %s cannot be read", saved_ddl_path)
+        return {}
+
+
+def live_index_ddl(conn, tables) -> Dict[str, Dict[str, str]]:
+    """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from
+    the live catalogs."""
+    ddl: Dict[str, Dict[str, str]] = {}
+    with conn.cursor() as cur:
+        for table in tables:
+            cur.execute(
+                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
+            live = {name: f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
+                    for name, condef in cur.fetchall()}
+            cur.execute(
+                "SELECT indexname, indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename = %s", (table,))
+            for name, idxdef in cur.fetchall():
+                # constraint-owned indexes (pkey) keep the ALTER form from above
+                live.setdefault(name, idxdef)
+            ddl[table] = live
+    return ddl
+
+
 def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
     """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from the
     live catalogs (the source of truth — 001 drift included). Merged with the
@@ -240,29 +322,19 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
     live definitions win on name collisions. The merged snapshot is persisted
     BEFORE anything is dropped, so a crash anywhere in the load can always
     rebuild the full original set on the next run."""
-    saved: Dict[str, Dict[str, str]] = {}
-    if os.path.exists(saved_ddl_path):
-        with open(saved_ddl_path) as f:
-            saved = json.load(f)
+    saved = saved_index_ddl(saved_ddl_path)
+    if saved:
         logger.warning("resuming with saved index DDL from %s", saved_ddl_path)
-    ddl: Dict[str, Dict[str, str]] = {}
-    with conn.cursor() as cur:
-        for table in tables:
-            merged = dict(saved.get(table, {}))
-            cur.execute(
-                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
-                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
-            for name, condef in cur.fetchall():
-                merged[name] = f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
-            cur.execute(
-                "SELECT indexname, indexdef FROM pg_indexes "
-                "WHERE schemaname = 'public' AND tablename = %s", (table,))
-            for name, idxdef in cur.fetchall():
-                # constraint-owned indexes (pkey) keep the ALTER form from above
-                merged.setdefault(name, idxdef)
-            ddl[table] = merged
-    with open(saved_ddl_path, "w") as f:
+    ddl = {table: {**saved.get(table, {}), **live}
+           for table, live in live_index_ddl(conn, tables).items()}
+    # On the disk before the first drop commits: a power cut that keeps the
+    # commit must keep this
+    part = saved_ddl_path + ".part"
+    with open(part, "w") as f:
         json.dump(ddl, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, saved_ddl_path)
     return ddl
 
 
@@ -307,7 +379,9 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
     parallel (leader+workers) build path at all. ``on_frac`` gets the
     rebuild fraction [0..1], fed between indexes AND (via the watcher)
     inside each multi-minute build; ``hold`` is asked before each build,
-    outside its transaction. ``conn`` must be in autocommit mode."""
+    outside its transaction: for tables nobody reads yet alone — one in use
+    is never left without its indexes for as long as an evening's listen or
+    the quiet hours last. ``conn`` must be in autocommit mode."""
     n = len(ddl)
     if not n:
         return

@@ -159,6 +159,7 @@ class QueryTranslator:
         cores = usable_cores()
         logger.info(f"Loading translation model {MODEL_ID} (ct2 int8, cpu)")
         with model_cache._factory_lock:
+            model_cache.ask_room("translate")
             if converted:
                 self.tokenizer = model_cache.from_hub(AutoTokenizer.from_pretrained, MODEL_ID)
             else:

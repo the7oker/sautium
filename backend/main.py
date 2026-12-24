@@ -1595,7 +1595,10 @@ async def lifespan(app: FastAPI):
     # Dump auto-updates — MusicBrainz and ListenBrainz statistics (opt-in
     # toggles in More → Offline databases), at night in the person's window:
     # a start inside it checks at once, one outside it waits for the night.
-    from routers.settings import nightly
+    # A MusicBrainz load the end of the last backend cut is finished before
+    # that, at any hour.
+    from routers.settings import mb_job, nightly
+    await asyncio.to_thread(mb_job.finish_cut)
     nightly.start()
 
     # New music appears by itself where the library's mount delivers events
@@ -3439,7 +3442,7 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # running=True with no subscriber wake, and the UI sits on "Starting
         # enrichment..." until the backend restarts — /enrich/start answers
         # 409 for the rest of the process lifetime.
-        from track_enrichment import refused_said, run_parallel_enrichment
+        from track_enrichment import memory_said, refused_said, run_parallel_enrichment
         result = run_parallel_enrichment(
             limit=limit,
             skip_sonic=not local_analysis,
@@ -3476,10 +3479,16 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
                       if part.get("stopped") or part.get("error")]
         if unfinished:
             parts.append("not finished: " + ", ".join(unfinished))
+        # Tracks this machine could not hold are no failure of the run, but a
+        # run that only met those did nothing: no success either
+        parts += memory_said(gpu_s, result.get("waiting", {}))
+        passes = [part for part in (sonic_s, instr_s or {}) if part]
+        nothing_done = (any(part.get("too_long") or part.get("outran_tags") for part in passes)
+                        and not any(part.get("success") for part in passes))
         if result.get("note"):
             parts.append(result["note"])
         state["progress"] = " | ".join(parts)
-        state["result"] = {"success": not unfinished, "statistics": result}
+        state["result"] = {"success": not (unfinished or nothing_done), "statistics": result}
         # The passes wake the notary after every batch they commit, so a
         # cancelled or failed run has sealed what it saved.
 

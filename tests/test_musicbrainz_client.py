@@ -37,8 +37,12 @@ class _Reply:
 def mb(monkeypatch):
     import api_cooldown
     import musicbrainz
-    calls, cooldown = [], {"armed": [], "cleared": 0, "until": None}
-    monkeypatch.setattr(api_cooldown, "arm", lambda source, reason="": cooldown["armed"].append((source, reason)))
+    calls, cooldown = [], {"armed": [], "grows": [], "cleared": 0, "until": None}
+
+    def arm(source, reason="", escalate=True):
+        cooldown["armed"].append((source, reason))
+        cooldown["grows"].append(escalate)
+    monkeypatch.setattr(api_cooldown, "arm", arm)
     monkeypatch.setattr(api_cooldown, "clear",
                         lambda source: cooldown.__setitem__("cleared", cooldown["cleared"] + 1))
     monkeypatch.setattr(api_cooldown, "cooling_down", lambda source: cooldown["until"])
@@ -165,6 +169,9 @@ def test_out_of_reach_or_not_musicbrainz_arms_the_cooldown(mb):
         assert not isinstance(e.value, musicbrainz.RateLimited)
         clock["t"] += musicbrainz.MIN_INTERVAL
     assert [s for s, _ in cooldown["armed"]] == ["musicbrainz"] * 6
+    # no connection is no refusal: a night offline waits one window, never a
+    # day (H4 of PRECHECK-1); an answer that is not the one asked for grows
+    assert cooldown["grows"] == [False, False, True, True, True, True]
     assert cooldown["cleared"] == 0
 
 

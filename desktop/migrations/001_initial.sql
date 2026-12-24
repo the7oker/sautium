@@ -6168,7 +6168,9 @@ CREATE TABLE IF NOT EXISTS mbws_queue (
     browse_offset  INTEGER     NOT NULL DEFAULT 0,
     PRIMARY KEY (kind, mbid)
 );
-CREATE INDEX IF NOT EXISTS idx_mbws_queue_order ON mbws_queue (priority, queued_at);
+-- the order the consumer takes them in (mb_answers._NEXT_SQL)
+CREATE INDEX IF NOT EXISTS idx_mbws_queue_turns
+    ON mbws_queue (priority, (coalesce(author, '')), queued_at, kind, mbid);
 CREATE TABLE IF NOT EXISTS mbws_waiters (
     kind        mbws_kind    NOT NULL,
     mbid        UUID         NOT NULL,

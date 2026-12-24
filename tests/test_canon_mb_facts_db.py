@@ -90,7 +90,8 @@ def loader(node, monkeypatch, tmp_path):
     held, handle = [], SimpleNamespace(rows=lambda cur: None)
     monkeypatch.setattr(mb_dump_load, "latest_version", lambda: VERSION)
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
-    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "expected_sha256", lambda version, archive: "")
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(tmp_path / archive))
 
     def stream_load(archive, version, cb, **kw):
         if not held:

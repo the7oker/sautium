@@ -114,16 +114,21 @@ class DumpJob:
     def __init__(self, family: str, loader_module: str, settings_prefix: str, *,
                  read: Callable[[str], Any], write: Callable[[str, Any], None],
                  notify: Callable[[], None],
+                 pre_load: Optional[Callable[["DumpJob"], bool]] = None,
                  post_load: Optional[Callable[["DumpJob", Dict], None]] = None,
                  passive_phases: FrozenSet[str] = frozenset()):
         self.family = family
         self.prefix = settings_prefix
         self._loader_name = loader_module
         self._read, self._write, self._notify = read, write, notify
+        # Run first of all, before the disk is asked and any wait: mends what
+        # a load that was cut left, and answers whether this job finishes one
+        self._pre_load = pre_load
         self._post_load = post_load
         self._passive = frozenset(passive_phases)
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
-                                      "pct": None, "error": None, "waiting": False}
+                                      "pct": None, "error": None, "waiting": False,
+                                      "finishes_cut": False}
         self.lock = threading.Lock()
         self.music = Music(self)
         self._resume_text = ""
@@ -197,22 +202,38 @@ class DumpJob:
         """Queue the job. Refuses synchronously — the assistant must not report
         "started" — when the disk budget says no (surfaced in the state so
         the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running. ``until``: the end
-        of the night's window a nightly check queued it in — it begins only
-        before then (a person's Update has none)."""
+        a job of this family is already queued/running. Not on the disk's
+        word where a load that failed left tables without their indexes: the
+        job builds those first (`pre_load`), which needs little of it, and
+        asks before it loads (run). ``until``: the end of the night's window
+        a nightly check queued it in — it begins only before then (a
+        person's Update has none)."""
         budget = self.loader.disk_budget()
-        if not budget["can_fit"]:
+        if not budget["can_fit"] and not (self._pre_load and self.loader.indexes_lost()):
             msg = _short_of_disk(budget)
             with self.lock:
                 if not self.state["running"]:
                     self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
             self._notify()
             raise InsufficientDisk(msg)
+        self._enqueue(force, until)
+
+    def finish_cut(self) -> None:
+        """At the backend's start: a load the end of the last one cut — the
+        machine switched off, the launcher closed — is queued again, the job
+        the owner asked for then. No disk is asked for here: what the job
+        mends first (`pre_load`) needs none of it, and it asks before it
+        loads (run)."""
+        if self.loader.cut_short():
+            logger.warning("%s: the last load was cut before its end; it is finished now", self.family)
+            self._enqueue(False, None, finishes_cut=True)
+
+    def _enqueue(self, force: bool, until: Optional[float], finishes_cut: bool = False) -> None:
         with self.lock:
             if self.state["running"]:
                 raise DumpBusy(f"{self.family} update already running")
             self.state.update(running=True, phase="queued", progress="Queued…",
-                              pct=None, error=None, waiting=False)
+                              pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
         _queue.put((self, bool(force), until))
         _ensure_worker()
         self._notify()
@@ -226,6 +247,9 @@ class DumpJob:
                 self.state.update(running=True, phase="checking", progress="Starting…",
                                   pct=None, error=None, waiting=False)
             self._notify()
+            if self._pre_load and self._pre_load(self):
+                with self.lock:
+                    self.state["finishes_cut"] = True
             loader = self.loader
             budget = loader.disk_budget()
             if not budget["can_fit"]:
@@ -313,11 +337,15 @@ class DumpJob:
             # Reference tables added since this dump landed — Update fetches
             # just those (mb_dump_load.download_and_load). Empty for LB.
             "missing_tables":  st.get("missing_tables") or [],
+            # The last load was cut before its end and nothing finishes it now
+            "cut":             bool(st.get("cut")) and not update["running"],
             "version":         st.get("version"),
             "total_records":   st.get("total_records", 0),
             "size_bytes":      st.get("size_bytes", 0),
             "auto_update":     bool(self._read(f"{self.prefix}.auto_update")),
             "last_update_at":  self._read(f"{self.prefix}.last_update_at"),
+            # The nightly check's {at, outcome}: the row's "last … : …"
+            "last_check":      self._read(f"{self.prefix}.last_check"),
             "update":          update,
         }
 
@@ -335,7 +363,7 @@ class DumpJob:
             version = latest[0] if isinstance(latest, tuple) else latest
             st = loader.stats()
             if (loader.loaded_version() == version and st.get("loaded")
-                    and not st.get("missing_tables")):
+                    and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False
             # Said before the job is queued: what becomes of it (a window

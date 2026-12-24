@@ -869,8 +869,8 @@ opening their page (`artist_kin_seeds.asked`).
   a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
   after its reads, so no artist is merged or deleted under it and the CLI's
   round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
-  HQPlayer plays here and in the quiet hours, before a round and between
-  chunks; on a CPU node it runs in the background's share; a node's stop
+  HQPlayer plays here and in the quiet hours, before a round, between
+  chunks and between the blocks of its vote graph; on a CPU node it runs in the background's share; a node's stop
   does not wait for a round under way (each write is a transaction of its
   own). Measured 2026-12-09 on a copy of the master's database (39.7 k
   analysed tracks of 3.5 k owned artists; 34 k artists with MusicBrainz
@@ -1767,7 +1767,10 @@ through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
 failed connection or an answer that is not MusicBrainz's arms the persistent
 cooldown, and an error tied to one entity backs that item off alone
-(`mbws_queue.attempts`/`not_before`). The one other request is the genre vocabulary
+(`mbws_queue.attempts`/`not_before`). The consumer takes the best priority
+that is ready, its authors in turn, off the index in that order
+(`idx_mbws_queue_turns`, since 2026-12-24, delta 144: 0.3 ms at 300,000
+waiting, where sorting the queue took 250). The one other request is the genre vocabulary
 (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`,
 which the dump archives do not carry), an item of the same queue
 (`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a
@@ -1798,7 +1801,9 @@ a play, the stream's lyrics enricher, `GET /api/player/lyrics`), the owned
 library's ahead only under the owner's switch "Lyrics for the whole library"
 (`enrichment.lyrics_whole_library`, off by default), the background loop's
 lyrics step, which waits while HQPlayer plays as every self-initiated pass
-does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
+does; it takes the tracks not asked yet first, then those whose ask failed,
+the longest ago first (since 2026-12-24: a batch of tracks that fail for
+good held the pass at itself). A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
 **An album's cover** (`covers.py`; as below since 2026-12-23, DOORS-1). A file
 wears the picture embedded in it, else the best sleeve of its folder

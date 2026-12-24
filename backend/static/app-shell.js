@@ -19643,6 +19643,20 @@
       ? '1 track has an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.'
       : `${fmtNum(n)} tracks have an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.`;
   }
+  /* What tracks that wait for free memory need, the shortest and the longest
+     of them (analysis_pace.waiting: rounded up, what is free rounded down). */
+  function _memoryNeeds(w) {
+    const [low, high] = w.needs_gb;
+    return low === high ? `${low} GB` : `${low} to ${high} GB`;
+  }
+  /* The line under the Features row for the tracks this machine cannot hold
+     now (GET /api/settings/library → memory_wait): Analyse library leaves
+     them, so it is said here, by the button. */
+  function _memoryWaitLine(w) {
+    if (!w) return '';
+    const one = w.tracks === 1;
+    return `${fmtNum(w.tracks)} ${one ? 'track waits' : 'tracks wait'} for free memory: ${one ? 'its' : 'their'} analysis needs ${_memoryNeeds(w)}, and ${w.free_gb} GB is free now. Free some, then tap Analyse library.`;
+  }
   /* The re-read of old tracks (backend/reread.py; GET /api/settings/library →
      reread): shown while the node analyses and a track is left whose key and
      tempo an earlier version of it read, or while it runs. */
@@ -19688,8 +19702,9 @@
     if (!owned) return 'No tracks of your own yet. The switch also decides whether streamed tracks are tagged.';
     const count = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;
     const tracks = count(ins.tracks, 'track', 'tracks');
-    // tracks longer than this machine can hold now are in no queue
-    const beyond = !ins.too_long ? '' : `${count(ins.too_long, 'longer track is', 'longer tracks are')} past what this machine can hold now: their instruments can come from peers.`;
+    // tracks this machine cannot hold now are in no queue
+    const w = ins.waiting;
+    const beyond = !w || !w.tracks ? '' : `${count(w.tracks, 'track needs', 'tracks need')} ${_memoryNeeds(w)} of free memory here, and ${w.free_gb} GB is free now: ${w.tracks === 1 ? 'its' : 'their'} instruments can also come from peers.`;
     const withBeyond = text => beyond ? `${text} ${beyond}` : text;
     if (!ins.tracks) return beyond || 'Every track has its instruments.';
     if (ins.enabled) {
@@ -22775,9 +22790,10 @@
       // The price, shown in both states: a benefit with the cost hidden is a
       // sales pitch. Real figures, not the ~11 GB / ~4 GB this line used to
       // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21.5 + SPOOL_GB
-      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB. Under-promising it invites
+      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB; an update
+      // asks for SWAP_GB 7 in the tables' place. Under-promising it invites
       // a 7.5 GB download onto a volume that cannot finish.
-      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards.',
+      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards. A later update needs ~18 GB free while it runs.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -22886,15 +22902,22 @@
     // Reference tables the code gained after this dump was loaded: Update
     // fetches just those, and the button asks for it like a first download.
     const incomplete = d.loaded && (d.missing_tables || []).length > 0;
+    // A load the machine's end cut: the node finishes it at its start; one it
+    // could not finish keeps its rows, part of two versions, until it is
+    const cut = !!d.cut;
     const actions = running ? `
+      ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
       <div class="action-progress" data-progress-for="${family}">${escapeProfileHtml(progress || 'Working…')}</div>
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
+      ${cut ? `<div class="action-progress">${d.loaded
+        ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
+        : 'The last load was cut short. Download finishes it.'}</div>` : ''}
       ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
-      <div class="btn-row${d.loaded ? '' : ' single'}">
-        <button class="btn ${d.loaded && !incomplete ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
-        ${d.loaded ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
+      <div class="btn-row${d.loaded || cut ? '' : ' single'}">
+        <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
+        ${d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
       </div>`;
     return `<section class="settings-group">
       <div class="profile-group-label">${copy.label}</div>
@@ -25467,6 +25490,7 @@
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
         ${_enrichRow('features',   'Features',   lib.features_done,   lib.analysable_tracks)}
         <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again, localAnalysis))}</div></div>
+        <div class="form-row stacked" data-memory-row ${lib.memory_wait ? '' : 'hidden'}><div class="row-stack-sub" data-memory-line>${escapeProfileHtml(_memoryWaitLine(lib.memory_wait))}</div></div>
         <div class="form-row" data-reread ${_rereadShown(lib.reread, localAnalysis) ? '' : 'hidden'}>
           <span class="form-label">Read key and tempo again</span>
           <button class="toggle ${lib.reread && lib.reread.on ? 'on' : ''}" data-action="toggle-reread" aria-pressed="${lib.reread && lib.reread.on ? 'true' : 'false'}"><span class="knob"></span></button>
@@ -25775,6 +25799,13 @@
         const againLine = againRow.querySelector('[data-again-line]');
         if (againLine.textContent !== line) againLine.textContent = line;
         againRow.hidden = !line;
+      }
+      const memoryRow = root.querySelector('[data-memory-row]');
+      if (memoryRow) {
+        const line = _memoryWaitLine(lib.memory_wait);
+        const memoryLine = memoryRow.querySelector('[data-memory-line]');
+        if (memoryLine.textContent !== line) memoryLine.textContent = line;
+        memoryRow.hidden = !line;
       }
       _refreshReread(root, lib.reread, !!(lib.local_analysis || lib.models_coming), rereadTapsAtAsk);
       _refreshEnrichRow(root, 'instruments', lib.instruments_done, lib.analysable_tracks);

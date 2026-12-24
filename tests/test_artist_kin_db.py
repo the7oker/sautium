@@ -453,13 +453,28 @@ def test_a_line_names_only_what_is_true_of_the_pair(lib):
     assert (row[2], row[6]) == ("era", ["1970s"])
 
 
+def test_a_round_is_cut_between_the_blocks_of_its_vote_graph(lib, monkeypatch):
+    """H9 of PRECHECK-1: the graph compares every track with every other,
+    ten minutes at 200,000 of them on a fast laptop, and asked nothing until
+    it was done: HQPlayer played beside it."""
+    import artist_kin
+    lib.scenes()
+    monkeypatch.setattr(artist_kin, "KNN_CELLS", 1)         # a block a track
+    compared = []
+    real = np.argpartition
+    monkeypatch.setattr(artist_kin.np, "argpartition", lambda *a, **k: compared.append(1) or real(*a, **k))
+    done = _round(ends=lambda: len(compared) >= 3)
+    assert (done.computed, done.held, len(compared)) == (_parts(), True, 3)
+    assert _round().computed == _every(24)
+
+
 def test_a_round_cut_between_chunks_leaves_what_it_wrote_current_and_the_next_takes_the_rest(lib, monkeypatch):
     import artist_kin
     from desktop.p2p import load_meter
     lib.scenes()
     monkeypatch.setattr(artist_kin, "SEEDS_PER_WRITE", 10)
-    asked = itertools.count()
-    done = _round(ends=lambda: next(asked) >= 1)
+    asked = itertools.count()                       # the vote graph's one block, the first chunk, the second
+    done = _round(ends=lambda: next(asked) >= 2)
     assert (done.computed, done.held) == (_parts(10), True)
     lib.cur.execute("SELECT count(*) FILTER (WHERE library_mark IS NOT NULL), count(*) FROM artist_kin_seeds")
     assert lib.cur.fetchone() == (10, 24)

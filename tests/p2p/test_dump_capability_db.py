@@ -91,7 +91,8 @@ def node(scratch_dsn, monkeypatch, tmp_path):
         cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_slice_queries.DB_VERSION_KEY,))
     monkeypatch.setattr(mb_dump_load, "latest_version", lambda: VERSION)
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
-    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "expected_sha256", lambda version, archive: "")
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(tmp_path / archive))
     archives = mb_dump_load._archives()
 
     def stream_load(archive, version, cb, **kw):

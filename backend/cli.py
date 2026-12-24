@@ -291,7 +291,10 @@ def sonic_pass(limit, batch_size, newest_first, max_duration,
             click.echo(f"   • New embedding not saved: {stats['not_unit']} tracks — this node's own "
                        "analysis made vectors that are not unit vectors; the log has the details")
         if stats.get("too_long"):
-            click.echo(f"   • Too long for this machine now: {stats['too_long']} tracks")
+            click.echo(f"   • Waiting for free memory: {stats['too_long']} tracks")
+        if stats.get("outran_tags"):
+            from analysis_pace import outran_tags_said
+            click.echo(f"   • {outran_tags_said(stats['outran_tags'])}")
 
         if stats['failed'] > 0:
             click.echo(f"\n⚠️  Check logs for error details")
@@ -708,7 +711,10 @@ def instrument_pass(limit, force, newest_first, max_duration,
             click.echo(f"   • Stopped (out of memory), the rest left for the next run: "
                        f"{stats['stopped']}")
         if stats.get("too_long"):
-            click.echo(f"   • Too long for this machine now: {stats['too_long']}")
+            click.echo(f"   • Waiting for free memory: {stats['too_long']} tracks")
+        if stats.get("outran_tags"):
+            from analysis_pace import outran_tags_said
+            click.echo(f"   • {outran_tags_said(stats['outran_tags'])}")
 
         # Show sample results: the instruments the pass just recognised
         if stats['success'] > 0:
@@ -775,7 +781,7 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic,
     Supports all filter options for targeted processing.
     """
     _into_the_analysis_share()
-    from track_enrichment import refused_said, run_parallel_enrichment
+    from track_enrichment import memory_said, refused_said, run_parallel_enrichment
 
     # Validate worker parameters
     if (worker_id is not None) != (worker_count is not None):
@@ -864,15 +870,15 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic,
                        + (f"{refused_said(sonic)} (this node's own analysis made vectors that "
                           "are not unit vectors; the log has the details)"
                           if sonic.get("not_unit") else "")
-                       + (f", {sonic['too_long']} too long for this machine now" if sonic.get("too_long") else "")
                        + (", stopped (out of memory), the rest left for the next run"
                           if sonic.get("stopped") else ""))
         if instruments is not None:
             click.echo(f"   • Instruments: {instruments.get('success', 0)} success, {instruments.get('failed', 0)} failed"
-                       + (f", {instruments['too_long']} too long for this machine now"
-                          if instruments.get("too_long") else "")
                        + (", stopped (out of memory), the rest left for the next run"
                           if instruments.get("stopped") else ""))
+
+        for line in memory_said(gpu, result.get("waiting", {})):
+            click.echo(f"   • {line}")
 
         # Lyrics stats
         lyrics = result.get("lyrics", {})

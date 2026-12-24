@@ -230,9 +230,9 @@ def run_parallel_enrichment(
                 or heavy_passes_closed())
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
-    def _run_gpu_pipeline():
+    def _run_gpu_pipeline(combined):
+        """The audio half, its counts added to `combined`."""
         logger.info("Pipeline A (GPU): starting the sonic and instrument passes")
-        combined = {}
         # with the sonic pass skipped, the half is the instruments alone: the
         # switch decides before the lane is taken
         if not skip_sonic or _instruments_wanted():
@@ -395,13 +395,14 @@ def run_parallel_enrichment(
         futures = {pool.submit(fn): name for name, fn in network_pipelines.items()}
 
         try:
-            result_parts["gpu"] = _run_gpu_pipeline()
+            result_parts["gpu"] = _run_gpu_pipeline({})
             logger.info(f"Pipeline gpu complete: {result_parts['gpu']}")
         except Exception as e:
             logger.error(f"Pipeline gpu failed: {e}", exc_info=True)
             result_parts["gpu"] = {"error": str(e)}
         # Each pass wakes the sealing owner after every batch it commits,
         # so a mid-run stop has sealed what it saved.
+        result_parts["waiting"] = _waiting_for_memory(result_parts["gpu"])
 
         for future in as_completed(futures):
             name = futures[future]
@@ -480,7 +481,70 @@ def run_parallel_enrichment(
             logger.error(f"Enrichment embeddings failed: {e}", exc_info=True)
             result_parts["enrichment_embeddings"] = {"error": str(e)}
 
+    # === Phase 3: the audio half once more, for the tracks it left ===
+    # A track is left as its batch comes up, by the memory free at that moment
+    # (a search's model beside the pass, another program), and no system says
+    # when there is room again: the run looks once more, after its other work,
+    # and only where tracks it left fit now
+    gpu = result_parts["gpu"]
+    if not can_give_way or _halted() or any("stopped" in part for part in gpu.values()
+                                            if isinstance(part, dict)):
+        return result_parts
+    result_parts["waiting"] = _waiting_for_memory(gpu)
+    fit = left_that_fit(gpu, result_parts["waiting"])
+    if fit:
+        logger.info(f"=== Phase 3: tracks left for want of memory fit now: {fit} ===")
+        for part in ("sonic", "instruments"):
+            # The queues are read whole again: what is left, or fails, is counted there
+            gpu.get(part, {}).update(dict.fromkeys(("too_long", "outran_tags", "failed"), 0))
+        try:
+            _run_gpu_pipeline(gpu)
+            logger.info(f"Pipeline gpu complete: {gpu}")
+        except Exception as e:
+            logger.error(f"Pipeline gpu failed: {e}", exc_info=True)
+            gpu["error"] = str(e)
+        result_parts["waiting"] = _waiting_for_memory(gpu)
+
     return result_parts
+
+
+def _waiting_for_memory(gpu: Dict) -> Dict:
+    """By pass, the tracks of the queues the run's audio half read that this
+    machine still cannot hold (analysis_pace.waiting): what the run left, and
+    no failure of it. Asked after the half, its models given back or kept, and
+    of the machine's memory as it is then, so it says what the next run would
+    meet; the screens go by the same reading."""
+    import analysis_pace
+    import provenance
+    waits = {}
+    with get_db_context() as db:
+        for part, kind in (("sonic", analysis_pace.SONIC), ("instruments", analysis_pace.INSTRUMENTS)):
+            if gpu.get(part, {}).get("too_long"):
+                wait = analysis_pace.waiting(db, kind, provenance.reanalyze_imported(), fresh=True)
+                if wait["tracks"]:
+                    waits[part] = wait
+    return waits
+
+
+def left_that_fit(gpu: Dict, waiting: Dict) -> Dict[str, int]:
+    """By pass, how many of the tracks the run's audio half left for want of
+    memory have room now: those it counted, less those that still wait
+    (_waiting_for_memory)."""
+    left = {part: gpu.get(part, {}).get("too_long", 0) - waiting.get(part, {}).get("tracks", 0)
+            for part in ("sonic", "instruments")}
+    return {part: n for part, n in left.items() if n > 0}
+
+
+def memory_said(gpu: Dict, waiting: Dict) -> List[str]:
+    """What a run's outcome says of the tracks its audio half left for want
+    of memory, a line a pass each: those that still wait, those that fit now,
+    those whose tags say less than they hold."""
+    import analysis_pace
+    outran = {part: gpu.get(part, {}).get("outran_tags") for part in ("sonic", "instruments")}
+    return ([f"{part}: {analysis_pace.waiting_said(wait)}" for part, wait in waiting.items()]
+            + [f"{part}: {analysis_pace.fit_now_said(n)}"
+               for part, n in left_that_fit(gpu, waiting).items()]
+            + [f"{part}: {analysis_pace.outran_tags_said(n)}" for part, n in outran.items() if n])
 
 
 def _release_pair_when_idle() -> None:
@@ -521,13 +585,19 @@ def _fetch_lyrics_batch(
         # runaway query. DISTINCT ON folds a track's several files (CUE
         # slices, duplicate rips, the copy at the HQPlayer) to one row, a
         # file here first; a processed track gains a lyrics row or a
-        # 'not_found' marker and drops out of the next batch.
+        # 'not_found' marker and drops out of the next batch. One whose ask
+        # failed stays, behind every track not asked yet and those that
+        # failed before it: tracks that fail for good never hold the batch.
         query_sql = """
+            SELECT * FROM (
             SELECT DISTINCT ON (t.id)
                    t.id as track_id, t.title,
                    a.name as artist,
                    al.title as album,
-                   mf.duration_seconds
+                   mf.duration_seconds,
+                   (SELECT em.updated_at FROM external_metadata em
+                     WHERE em.entity_type = 'track' AND em.entity_id = t.id::text
+                       AND em.source = 'lrclib' AND em.metadata_type = 'lyrics') AS failed_at
             FROM owned_files mf
             JOIN tracks t ON t.id = mf.track_id
             JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
@@ -553,6 +623,8 @@ def _fetch_lyrics_batch(
                 AND em.fetch_status = 'not_found'
             )
             ORDER BY t.id, (mf.location = 'local') DESC
+            ) due
+            ORDER BY failed_at NULLS FIRST, track_id
         """
         if limit:
             query_sql += f" LIMIT {int(limit)}"
@@ -590,6 +662,7 @@ def _fetch_lyrics_batch(
             except Exception:
                 # One track's failure never ends the pass
                 logger.warning("Lyrics: the ask for a track failed", exc_info=True)
+                lrclib_service._store_external_metadata(db, str(row.track_id), "error", None)
                 stats["processed"] += 1
                 stats["errors"] += 1
                 continue

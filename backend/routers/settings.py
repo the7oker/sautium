@@ -1265,6 +1265,16 @@ import dump_common
 from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
+def _mb_pre_load(job: DumpJob) -> bool:
+    """What a load that was cut left undone of its tables' indexes, built
+    before the job waits for anything (mb_dump_load.mend_indexes); whether
+    there is such a load to finish."""
+    cut = job.loader.cut_short()
+    if cut:
+        job.loader.mend_indexes(job.progress)
+    return cut
+
+
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
     """The loaded dump made every owned artist canon-pending (the marker's
     transaction clears their watermark — mb_dump_load._full_load; a refresh
@@ -1310,7 +1320,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
 # mb_load_active is already False so it is not blocked by its own op.
 mb_job = DumpJob("musicbrainz", "mb_dump_load", "musicbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers,
-                 post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
+                 pre_load=_mb_pre_load, post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
 lb_job = DumpJob("listenbrainz", "lb_dump_load", "listenbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers)
 
@@ -1371,7 +1381,8 @@ def start_quiet_hours() -> None:
     Settings row's "quiet now"; a held pass's line is its own), and the
     hours said for a launcher's process."""
     load_meter.listening.subscribe_quiet(lambda _on: _tell_library_streams("quiet"))
-    # The night's window sleeps to a time of day too: a set clock wakes it
+    # The night's window sleeps to a time of day too: a set clock or the
+    # machine's wake wakes it
     load_meter.on_clock_step(nightly.changed)
     quiet_hours.start()
     quiet_changed()
@@ -1706,8 +1717,30 @@ async def _library_state() -> Dict[str, Any]:
         # its estimate is synchronous DB work: off the event loop
         "instruments":        (await asyncio.to_thread(_instruments_state)
                                if stats.get("analysis_available") or models_coming else None),
+        # Tracks that wait for free memory to be analysed here: not while the
+        # models are on their way in (what they take is not known yet), nor
+        # while a run goes on, whose own memory is no longer free
+        "memory_wait":        (await asyncio.to_thread(_memory_wait)
+                               if stats.get("local_analysis") and not models_coming
+                               and not enrich["running"] else None),
         "hqp_library":        _hqp_library_state(),
     }
+
+
+def _memory_wait() -> Optional[Dict[str, Any]]:
+    """The owned tracks the sonic pass cannot take on this machine now, with
+    what they need and what is free (analysis_pace.waiting); None where none
+    waits, or where it could not be read."""
+    import analysis_pace
+    import provenance
+    try:
+        with get_db_context() as db:
+            wait = analysis_pace.waiting(db, analysis_pace.SONIC, provenance.reanalyze_imported())
+    except Exception as e:
+        # as the instruments' estimate below: the rest of the screen stands
+        logger.warning(f"The tracks waiting for memory could not be counted: {e}")
+        return None
+    return wait if wait["tracks"] else None
 
 
 def _instruments_state() -> Dict[str, Any]:
@@ -1729,7 +1762,7 @@ def _instruments_state() -> Dict[str, Any]:
         # nothing of the time
         logger.warning(f"Instruments estimate failed: {e}")
         left = {"tracks": None, "audio_seconds": None, "pace": None, "basis": None,
-                "seconds": None, "too_long": None}
+                "seconds": None, "waiting": None}
     if coming:
         left.update(pace=None, basis="measuring", seconds=None)
     return {"enabled": enabled, **left}
@@ -2209,40 +2242,17 @@ _SIGNIN_NOTICES = {"claude_code.signed_out", "codex.signed_out"}
 
 
 def _analysis_pending() -> bool:
-    """Any owned track the sonic pass would still analyse: an analysis-
-    source file at or above the material floor (under one grid window
-    nothing is analysed, provenance.MIN_MATERIAL_SECONDS), not of a copy
-    that is away, not refused at its last decode, and not longer than the
-    pass can hold here now (analysis_pace.longest_track_seconds), whose
-    embedding or features are pending by the pass's own rule (provenance.
-    pending_sql — a record of another copy is work, not done). The
-    instruments are not the trail's: their pass is the owner's switch, and
-    their progress shows in their own row of the Library screen. EXISTS,
-    not a count — the trail is a boolean, so the query stops at the
-    first hit. Driven from media_files, never from tracks: the phantom
-    layer makes `tracks` three million rows, and the owned-first shape
-    is the difference between 46 ms and 2.9 s (measured)."""
+    """Any owned track the sonic pass would analyse here now, by its own
+    queue (analysis_pace.sonic_work_now): the trail leads to a button, so it
+    points while a tap on it does something. The tracks that wait for free
+    memory are the same queue's other part, said beside that button
+    (_memory_wait), never by a mark no tap could clear. The instruments are
+    not the trail's: their pass is the owner's switch, and their progress
+    shows in their own row of the Library screen."""
     import analysis_pace
     import provenance
-    row = db_query_one(f"""
-        SELECT EXISTS (
-            SELECT 1 FROM media_files mf
-              JOIN album_variants av ON av.id = mf.album_variant_id
-              LEFT JOIN embeddings e ON e.track_id = mf.track_id
-              LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
-              LEFT JOIN audio_features af ON af.track_id = mf.track_id
-              LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-             WHERE {provenance.analysable_file_sql(min_seconds="%(min_seconds)s")}
-               AND (mf.duration_seconds IS NULL
-                    OR mf.duration_seconds <= %(longest)s)
-               AND ({provenance.pending_sql("embeddings", "e", "easrc", reanalyze="%(reanalyze)s")}
-                    OR {provenance.pending_sql("audio_features", "af", "fasrc",
-                                               reanalyze="%(reanalyze)s")})
-        ) AS pending
-    """, {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
-          "longest": analysis_pace.longest_track_seconds([analysis_pace.SONIC]),
-          "reanalyze": provenance.reanalyze_imported()})
-    return bool(row and row.get("pending"))
+    with get_db_context() as db:
+        return analysis_pace.sonic_work_now(db, provenance.reanalyze_imported())
 
 
 def _synced_since_scan() -> bool:

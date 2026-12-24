@@ -619,7 +619,10 @@ class AudioAnalyzer:
 
         Returns:
             processed, success (saved), failed, skipped (the group holds
-            them, or a better copy's record stands); `stopped`, the words,
+            them, or a better copy's record stands), too_long (left for want
+            of memory, by their known length, not processed), outran_tags
+            (their decode went past what this machine holds though their tags
+            say less, or nothing); `stopped`, the words,
             where the device was full: that track and those after it are not
             processed.
         """
@@ -638,7 +641,7 @@ class AudioAnalyzer:
             except Exception as e:
                 logger.error(f"Re-link before the pass failed: {e}", exc_info=True)
         stats = {"processed": 0, "success": 0, "failed": 0, "skipped": 0, "too_long": 0,
-                 "refused": 0}
+                 "outran_tags": 0, "refused": 0}
         start_time = time.time()
         batch_size = 16
         import hardware_profile
@@ -669,8 +672,8 @@ class AudioAnalyzer:
             if attempted is not None:
                 attempted.update(beyond)
             if stats["too_long"]:
-                logger.info(f"Instrument pass: {stats['too_long']} track(s) longer than this machine "
-                            f"can hold now ({params['longest'] / 60:.0f} min) are left to the network")
+                logger.info(f"Instrument pass: {stats['too_long']} track(s) wait for free memory — this "
+                            f"machine can hold one of {params['longest'] / 60:.0f} min now")
             query_sql += analysis_pace.within_reach_sql()
 
             # Gaps first — coverage before recomputation (as the sonic pass)
@@ -703,7 +706,7 @@ class AudioAnalyzer:
             batches = []
             cur, cur_seconds = [], 0.0
             for row in rows:
-                dur = float(row.duration_seconds) if row.duration_seconds else analysis_pace.UNKNOWN_SECONDS
+                dur = analysis_pace.audio_seconds(row)
                 if cur and (len(cur) >= batch_size
                             or cur_seconds + dur > batch_budget_seconds):
                     batches.append(cur)
@@ -733,17 +736,20 @@ class AudioAnalyzer:
 
                     batch_began = time.monotonic()
                     share = hardware_profile.thread_share()
-                    stats["processed"] += len(batch_rows)
-                    if attempted is not None:
-                        attempted.update(r.media_file_id for r in batch_rows)
                     # What this machine holds is read again as each batch is
                     # planned: a model loaded beside the pass since the queue
-                    # was read (a search's text encoder) leaves less room
+                    # was read (a search's text encoder) leaves less room. So
+                    # much of the batch is taken as fits together, and a track
+                    # with no room alone is left
                     longest = analysis_pace.longest_track_seconds([analysis_pace.INSTRUMENTS])
-                    within = [r for r in batch_rows
-                              if r.duration_seconds is None or r.duration_seconds <= longest]
-                    stats["too_long"] += len(batch_rows) - len(within)
-                    todo = self._register_batch(db, within, force, stats)
+                    batch_rows, over, later = analysis_pace.held_together(batch_rows, longest)
+                    if later:
+                        batches.appendleft(later)
+                    stats["processed"] += len(batch_rows)
+                    stats["too_long"] += len(over)
+                    if attempted is not None:
+                        attempted.update(r.media_file_id for r in (*batch_rows, *over))
+                    todo = self._register_batch(db, batch_rows, force, stats)
                     # The registrations commit before the long part, so no
                     # other pass waits on them while the batch is tagged
                     db.commit()
@@ -761,7 +767,7 @@ class AudioAnalyzer:
                             rest = [r for r, _ in todo[worked:]]
                             break
                         if audio is TrackTooLong:
-                            stats["too_long"] += 1
+                            stats["outran_tags"] += 1
                             continue
                         if isinstance(audio, Exception):
                             refuse(db, row, audio, src_id)
@@ -888,7 +894,8 @@ class AudioAnalyzer:
                 local_path, row.cue_start_seconds, row.cue_end_seconds,
                 row.duration_seconds, max_seconds))
         except TrackTooLong as e:
-            logger.info(f"Instrument pass: {e} — left to the network")
+            logger.info(f"Instrument pass: {e}, more than its tags say and than there is memory for "
+                        f"now — left")
             return TrackTooLong
         except (ShortDecode, ChangedUnderDecode) as e:
             return e

@@ -317,6 +317,13 @@ def said_afresh(monkeypatch):
     monkeypatch.setattr(text_embedder, "_one_at_a_time", set())
 
 
+@pytest.fixture(autouse=True)
+def roomy(monkeypatch):
+    """What this machine has left is no matter to a stand-in's load."""
+    import model_cache
+    monkeypatch.setattr(model_cache, "ask_room", lambda model: None)
+
+
 # A CPU's run of four texts of one length is the batch's forward
 @pytest.mark.parametrize("device_name", ["cuda", "cpu"])
 @pytest.mark.parametrize("kind", PASSES)

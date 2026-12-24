@@ -560,6 +560,86 @@ def test_a_load_there_is_no_commit_for_fails_before_it_starts(hub, commit):
     assert device.out_of_memory(raised.value) == str(raised.value)
 
 
+@pytest.fixture(autouse=True)
+def roomy(monkeypatch):
+    """What this machine has left is no matter to a stand-in's load."""
+    analysis_pace = pytest.importorskip("analysis_pace")
+    monkeypatch.setattr(analysis_pace, "grantable_memory_gb", lambda: 64.0)
+
+
+@pytest.fixture
+def linux_with(roomy, monkeypatch):
+    """A Linux machine with so many MB left to give."""
+    import analysis_pace
+    monkeypatch.setattr(model_cache.sys, "platform", "linux")
+    room = types.SimpleNamespace(left=0)
+    monkeypatch.setattr(analysis_pace, "grantable_memory_gb", lambda: room.left * 1024 ** 2 / 1e9)
+    return room
+
+
+def test_on_linux_a_load_asks_whether_the_machine_has_its_memory(hub, commit, linux_with):
+    """Linux promises more than it has and ends the process that touches what
+    is not there. The passes set nothing aside for a search's encoder, so its
+    load asks for its own room (H1 of PRECHECK-1)."""
+    import device
+    commit.left = 1 << 20
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    loads = []
+    linux_with.left = model_cache.LOAD_ROOM_MB["text"] + 1
+    assert model_cache.from_hub(lambda folder, **kw: loads.append(folder) or "model", BGE) == "model"
+    linux_with.left -= 2
+    with pytest.raises(MemoryError, match="BGE-M3") as raised:
+        model_cache.from_hub(lambda folder, **kw: loads.append(folder), BGE)
+    assert len(loads) == 1 and device.out_of_memory(raised.value)
+
+
+def test_the_translator_asks_for_its_room_before_its_weights(tmp_path, monkeypatch, linux_with):
+    translation = pytest.importorskip("translation")
+    ctranslate2 = pytest.importorskip("ctranslate2")
+    built = []
+    monkeypatch.setattr(ctranslate2, "Translator", lambda *a, **kw: built.append(a))
+    monkeypatch.setattr(translation, "ensure_ct2_model", lambda: tmp_path)
+    monkeypatch.setattr(translation.AutoTokenizer, "from_pretrained", lambda *a, **kw: "tokenizer")
+    monkeypatch.setattr(translation.QueryTranslator, "to_english", lambda self, text: text)
+    monkeypatch.setattr(model_cache, "after_load", lambda model: None)
+    linux_with.left = model_cache.LOAD_ROOM_MB["translate"] - 1
+    with pytest.raises(MemoryError, match="MADLAD"):
+        translation.QueryTranslator().load_model()
+    assert built == []
+    linux_with.left += 2
+    translation.QueryTranslator().load_model()
+    assert len(built) == 1
+
+
+def test_a_searchs_load_refused_for_memory_is_said_and_ends_nothing(hub, commit, linux_with, monkeypatch):
+    """The page hears `models` once the load is over and finds the encoder
+    neither loaded nor on its way: "could not be loaded on this node now"
+    (app-shell.js rerunWarmedDiscovery). The next search tries again."""
+    hub.cache(BGE, model_cache.HUB_FILES[BGE])
+    commit.left = 1 << 20
+    linux_with.left = 100
+    monkeypatch.setitem(model_cache.LOADERS, "enrichment",
+                        lambda: model_cache.from_hub(lambda folder, **kw: "encoder", BGE))
+    over = threading.Event()
+    states = []
+
+    def heard():
+        states.append((model_cache.is_loaded("enrichment"), model_cache.is_loading("enrichment")))
+        if not states[-1][1]:
+            over.set()
+    monkeypatch.setattr(model_cache, "_listeners", [heard])
+    model_cache.kick_load("enrichment")
+    assert over.wait(10) and states[-1] == (False, False)
+    linux_with.left = 4000
+    over.clear()
+    try:
+        model_cache.kick_load("enrichment")
+        assert over.wait(10) and states[-1] == (True, False)
+    finally:
+        with model_cache._lock:
+            model_cache._cache.pop("enrichment", None)
+
+
 def test_every_checkpoint_torch_loads_has_its_figures_and_the_translator_none(hub, commit):
     """The translator's weights are CTranslate2's, whose refusal is an error
     of its own; what comes through from_hub is its tokenizer."""
@@ -568,6 +648,7 @@ def test_every_checkpoint_torch_loads_has_its_figures_and_the_translator_none(hu
     assert weights == set(model_cache._CHECKPOINTS)
     assert set(model_cache._CHECKPOINTS.values()) == set(model_cache.LOAD_COMMIT_MB) == set(
         model_cache.FORWARD_COMMIT_MB)
+    assert set(model_cache.LOAD_ROOM_MB) == set(model_cache.MODELS)
     madlad = "google/madlad400-3b-mt"
     hub.cache(madlad, model_cache.HUB_FILES[madlad])
     assert model_cache.from_hub(lambda folder, **kw: "tokenizer", madlad) == "tokenizer"

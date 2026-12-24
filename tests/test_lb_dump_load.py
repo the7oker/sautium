@@ -3,6 +3,7 @@ the newest COMPLETE export wins), the fail-closed checksum, the JSONL →
 COPY reader (unmapped items dropped, credits normalised) and the member
 short-circuit over a synthetic archive."""
 
+import hashlib
 import io
 import json
 import os
@@ -163,6 +164,25 @@ def test_stage_fails_loudly_when_a_member_is_missing(tmp_path):
 
     with pytest.raises(RuntimeError, match="recordings_all_time"):
         L._stage(Conn(), str(path), lambda u: None)
+
+
+def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatch):
+    """H7 of PRECHECK-1: 15 GB of a version nobody would finish stayed for
+    good, and the disk check took it for progress of the new one."""
+    monkeypatch.setattr(L, "_DATA", str(tmp_path))
+    old, new = Path(L._archive_path("20261201-000003")), Path(L._archive_path("20261215-000003"))
+    old.write_bytes(b"x" * 1000)
+    new.write_bytes(b"the new one, part")
+    (tmp_path / "notes.txt").write_text("not an archive")
+    body = b"the new one, whole"
+
+    def fetch(url, path, *a, **k):
+        assert not old.exists() and Path(path) == new and new.exists()
+        new.write_bytes(body)
+    monkeypatch.setattr(L, "expected_sha256", lambda url: hashlib.sha256(body).hexdigest())
+    monkeypatch.setattr(L, "download_resumable", fetch)
+    assert L.download("20261215-000003", "http://mirror/new.tar.zst") == str(new)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([new.name, "notes.txt"])
 
 
 def test_disk_budget_shape():

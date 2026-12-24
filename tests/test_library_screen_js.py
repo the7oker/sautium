@@ -755,6 +755,32 @@ def test_the_away_count_says_the_copies_and_the_albums_no_other_copy_holds():
                                       "3 copies away — each album has another copy"]
 
 
+WAITING = r"""
+'use strict';
+%(num)s
+%(needs)s
+%(line)s
+console.log(JSON.stringify(%(cases)s.map(w => _memoryWaitLine(w))));
+"""
+
+
+def test_the_tracks_that_wait_for_memory_are_said_with_what_they_need():
+    """H1 of PRECHECK-1: Analyse library left ordinary songs behind and the
+    screen went back to its button without a word."""
+    cases = [{"tracks": 3400, "needs_gb": [1.8, 3.9], "free_gb": 1.2},
+             {"tracks": 1, "needs_gb": [3.9, 3.9], "free_gb": 1.8}, None]
+    script = WAITING % {"num": _function("fmtNum(n)"), "needs": _function("_memoryNeeds(w)"),
+                        "line": _function("_memoryWaitLine(w)"), "cases": json.dumps(cases)}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [
+        "3\u00a0400 tracks wait for free memory: their analysis needs 1.8 to 3.9 GB, and 1.2 GB is free now. "
+        "Free some, then tap Analyse library.",
+        "1 track waits for free memory: its analysis needs 3.9 GB, and 1.8 GB is free now. "
+        "Free some, then tap Analyse library.", ""]
+    assert "_memoryWaitLine(lib.memory_wait)" in SOURCE
+
+
 AGAIN = r"""
 'use strict';
 %(num)s
