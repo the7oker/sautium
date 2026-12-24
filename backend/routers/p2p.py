@@ -1363,7 +1363,7 @@ async def _born() -> bool:
     return await _get_own_birth_cert() is not None
 
 
-# Draft words. Its certificate is asked for again at each try.
+# Its certificate is asked for again at each try.
 _NOT_BORN = ("This node's Sautium account has not reached the network yet. Check the internet "
              "connection and try again.")
 

@@ -375,7 +375,7 @@ def _busy_words(e) -> str:
     """A connection the Worker put off (lastfm.WorkerBusy): as many from this
     network today as it takes from one, or a wait of any other cause (its
     lane is full, Last.fm slowed it down or answered oddly). Said as a time
-    from now, never a clock's: the Worker's day is UTC's. Draft words."""
+    from now, never a clock's: the Worker's day is UTC's."""
     left = (e.day_ends - datetime.now(timezone.utc)).total_seconds() if e.day_ends else e.retry_after
     if left <= 90:
         when = "in a minute"
