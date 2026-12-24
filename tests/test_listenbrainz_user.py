@@ -24,6 +24,7 @@ here.
 import io
 import json
 import logging
+import re
 import sys
 import threading
 import uuid
@@ -258,13 +259,16 @@ def node(scratch_dsn, fake, monkeypatch, tmp_path, caplog):
     for t in threading.enumerate():
         if t.name in ("listenbrainz-history", "listenbrainz-now"):
             t.join(10)
-    # The token rides one header and nothing else: no log line, no URL, no body
-    assert TOKEN not in caplog.text and OTHER_TOKEN not in caplog.text
+    # The token rides one header and nothing else: no log line, no URL, no body.
+    # The test's own lines and its fixtures': caplog.records is this phase's alone
+    said = [r for when in ("setup", "call", "teardown") for r in caplog.get_records(when)]
+    lines = "\n".join(r.getMessage() for r in said)
+    assert said and TOKEN not in lines and OTHER_TOKEN not in lines
     # Nor does a line that may go to Support name the account: its name opens
-    # a public listening history (H8 of PRECHECK-1)
-    named = [r.getMessage() for r in caplog.records
-             if r.levelno >= logging.INFO and NAME.lower() in r.getMessage().lower().split()]
-    assert not named
+    # a public listening history (H8 of PRECHECK-1). httpx's request lines the
+    # node's logging leaves out itself (tests/test_log_content.py)
+    assert not [r.getMessage() for r in said
+                if r.levelno >= logging.INFO and r.name != "httpx" and re.search(rf"\b{NAME}\b", r.getMessage(), re.I)]
     assert TOKEN not in json.dumps(fake.calls) and OTHER_TOKEN not in json.dumps(fake.calls)
     conn.close()
     pool.closeall()
