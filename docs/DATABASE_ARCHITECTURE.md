@@ -403,7 +403,16 @@ answer for its MBID bears it out (its name, alias or sort name; never a
 refuted pair), written as MusicBrainz names it, and the album, title and
 print channels read MusicBrainz's answers; an answer not here yet leaves
 the tag's spelling and is asked for the artist the file is on, whose pass
-its arrival wakes. An artist row every file left for one row hands its
+its arrival wakes. A refuted pair is remembered until MusicBrainz says other
+names of that artist (since 2026-12-24, CANON-MEND-2, M8; before, until a dump
+load, so a node without one refused the right artist for good): the answer
+that brings them (an alias added, a rename, a merge, an MBID it did not know)
+opens the pair and makes its artist due, and his next pass weighs it by that
+answer (`mb_answers._forget_refuted`). A heard credit with no files is bound
+here on MusicBrainz's credits of up to three of its recordings, all asked at
+once, and only where they name one artist (M7, the same date; before, the
+first recording that answered decided, where a node with the dump calls two
+namesakes ambiguous). An artist row every file left for one row hands its
 MBIDs to that row — since 2026-12-21 (CANON-WITH-2) only those whose
 artist MB names by that row's name, or an alias where that name is no
 compound: a binding names an artist, and the files may have gone to

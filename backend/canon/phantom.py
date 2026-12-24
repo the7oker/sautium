@@ -612,29 +612,26 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     return stats
 
 
-# Slot recordings asked per credit head at most.
+# Slot recordings asked per credit head at most: a namesake past them is not
+# seen, where a node with the dump reads the credits of all.
 _HEAD_RECORDINGS = 3
 
 
 def _credited_heads(artist_id: str, name: str, recordings: list):
     """The MBIDs MusicBrainz's own credits of the head's slot recordings give
     the name — the credited name or the credited artist's name equal to it —
-    asked a recording at a time until one answers; WAIT while none has."""
+    over every recording asked (_HEAD_RECORDINGS): two artists of the name are
+    two answers, as they are to a node with the dump, never the first
+    recording's. All are asked at once; WAIT while one's answer is not here."""
     import mb_answers
     from canon import confirm
     from canon.positional import SPECIAL_PURPOSE_ARTISTS
     key = (name or "").strip().lower()
     asks = mb_answers.Asks("credit_head", artist_id, mb_answers.PRIORITY_LISTENING)
-    for rec in sorted(recordings)[:_HEAD_RECORDINGS]:
-        r = confirm.recording(rec, asks)
-        if r is confirm.WAIT:
-            asks.flush()
-            return confirm.WAIT
-        if not r.known:
-            continue
-        gids = sorted({c["artist"] for c in r.data["credit"]
-                       if key in ((c["credited_as"] or "").strip().lower(),
-                                  (c["name"] or "").strip().lower())} - set(SPECIAL_PURPOSE_ARTISTS))
-        if gids:
-            return gids
-    return []
+    answers = [confirm.recording(rec, asks) for rec in sorted(recordings)[:_HEAD_RECORDINGS]]
+    if confirm.WAIT in answers:
+        asks.flush()
+        return confirm.WAIT
+    return sorted({c["artist"] for r in answers if r.known for c in r.data["credit"]
+                   if key in ((c["credited_as"] or "").strip().lower(), (c["name"] or "").strip().lower())}
+                  - set(SPECIAL_PURPOSE_ARTISTS))
