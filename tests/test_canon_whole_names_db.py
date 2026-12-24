@@ -530,19 +530,20 @@ def test_a_scrobble_s_credit_is_read_as_a_file_s_is(node, scratch_dsn, monkeypat
         drain()
         assert _Credits().names("Boy Meets Girl") == (["Boy Meets Girl"], set())
         assert _Credits(loading=True).names("Boy Meets Girl")[0] == ["Boy Meets Girl", "Boy"]
-        _dump_rows(cur)
         assert _Credits().names("Boy Meets Girl feat. Ann")[0][-1] == "Boy Meets Girl"
         assert _Credits().names("Ann vs. Bob")[0][-1] == "Ann"
 
 
-def test_a_play_and_an_import_s_page_wait_for_no_load(node, scratch_dsn):  # noqa: F811
-    """A dump's load holds MusicBrainz's tables for minutes; a provider's
-    search and the waiting room's key read the credit by its words meanwhile."""
+def test_a_play_and_an_import_s_page_wait_for_no_load(node, scratch_dsn, monkeypatch):  # noqa: F811
+    """The first dump of a node fed by slices locks MusicBrainz's artists while
+    it copies them; a provider's search and the waiting room's key read the
+    credit by its words meanwhile."""
     from concurrent.futures import ThreadPoolExecutor
     import psycopg2
     from lastfm_history import name_key as waiting_key
     from mb_dump_load import MB_LOAD_LOCK_KEY
     from routers.player import _credit_alts
+    Slices(node, scratch_dsn, monkeypatch)
     with _cur(node) as cur:
         _dump_rows(cur)
     assert waiting_key("Boy Meets Girl") == "boy meets girl" and "Boy" not in _credit_alts("Boy Meets Girl")

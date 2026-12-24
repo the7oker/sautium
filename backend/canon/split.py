@@ -41,8 +41,8 @@ _JOINING = tuple((rf'\s+{word}\s+', label) for word, label in JOINING_WORDS)
 
 def registered_unless_loading(names: Iterable[str]) -> Container[str]:
     """registered_whole for a reader that may not wait: none while a dump is
-    loaded, when MusicBrainz's tables are locked for minutes. For a person's
-    Play and an import's page; never for a canon pass, which holds the dump's
+    loaded, which locks MusicBrainz's artists as long as it copies them. For a
+    person's Play and an import's page; never for a canon pass, which holds the dump's
     lock itself and would take a load waiting behind it for one under way."""
     from discography import _mb_load_in_progress
     return () if _mb_load_in_progress() else registered_whole(names)
