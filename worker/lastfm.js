@@ -171,15 +171,20 @@ const SIMILAR_KEPT = 20;
 // Each lane's cap in any 32 days (together NETWORK_CAP), a key's share's
 // floor and ceiling (the history's follow the bound: one full read, a second
 // after a removal, a month of syncs), and how long a request may wait for
-// its turn in the pace before it is told when to come back.
+// its turn in the pace before it is told when to come back. Split for the
+// weeks many people come: some 75 may connect a day. A floor holds for
+// cap / min keys at once; past them it is first come, first served, at the
+// lane's pace.
 const LANES = {
-  lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },
-  history: { cap: 5_000, waitMs: 10_000 },
-  scrobble: { cap: 5_500, min: 60, max: 600, waitMs: 20_000 },
+  lookup: { cap: 20_000, min: 60, max: 5_000, waitMs: 10_000 },
+  history: { cap: 12_000, waitMs: 10_000 },
+  // Its floor is the node's too (lastfm_scrobbles.SHARE_FLOOR): the pace its
+  // words promise before this Worker's first word.
+  scrobble: { cap: 13_500, min: 60, max: 600, waitMs: 20_000 },
   // The session exchange, apart from the scrobbles: a key whose scrobble
   // share is spent still connects — the connection that sends what waits.
-  connect: { cap: 500, min: 10, max: 20, waitMs: 20_000 },
-  nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },
+  connect: { cap: 2_500, min: 10, max: 20, waitMs: 20_000 },
+  nowplaying: { cap: 1_000, min: 0, max: 1_000, waitMs: 2_000 },
 };
 // Error 33 (Pro is gone) stops these; the scrobbling methods go on.
 const READ_LANES = new Set(["lookup", "history"]);

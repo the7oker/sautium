@@ -49,7 +49,7 @@ _OWN_IDENTITY = lastfm._identity
 HARNESS = Path(__file__).resolve().parent / "p2p" / "lastfm_worker_harness.mjs"
 ORIGIN = "http://127.0.0.1:18000"
 USER = "Alice-LFM"                  # the fake Last.fm's account (the harness's USER)
-LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
+LOOKUP = "lookup: { cap: 20_000, min: 60, max: 5_000, waitMs: 10_000 },"
 
 
 class Harness:
@@ -238,7 +238,7 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named(node, monkeypatch
     """The Worker's refusal as the node reads it: what it spent, its share,
     and when it frees — here, when the key's 32 days end, the word's own
     renewal."""
-    with _serve("--patch", json.dumps({LOOKUP: "lookup: { cap: 33_000, min: 2, max: 2, waitMs: 10_000 },"})) as small:
+    with _serve("--patch", json.dumps({LOOKUP: "lookup: { cap: 20_000, min: 2, max: 2, waitMs: 10_000 },"})) as small:
         key, pubkey = _key()
         cert = small.certify(pubkey)
         monkeypatch.setattr(lastfm, "WORKER_URL", small.url)

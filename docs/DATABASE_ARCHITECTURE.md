@@ -1556,11 +1556,12 @@ and secret its own secrets; `backend/lastfm.py` is its one client,
 rewritten terms see: at most 50 000 calls a month and an average of two a
 second over any rolling five minutes (4.4). The Worker counts each call it
 makes, exactly, in one Durable Object — 49 000 in any 32 days, in lanes
-(lookups 33 000, the history 5 000, scrobbles 5 500, the session exchange
-500, now-playing 5 000), by the day since 2026-12-11 — a call counts for 32
-days at least and 33 at most, and no hour is kept, which for the few nodes
-of a lane would be their listening hours — makes them a pace apart (0.6 s), stops on
-Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
+(since 2026-12-24, SERVICES-1: lookups 20 000, the history 12 000, scrobbles
+13 500, the session exchange 2 500, now-playing 1 000 — split for the weeks
+many people come, some 75 connecting a day), by the day since 2026-12-11 — a
+call counts for 32 days at least and 33 at most, and no hour is kept, which
+for the few nodes of a lane would be their listening hours — makes them a
+pace apart (0.6 s), stops on Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
 call still waiting for its turn when one of them comes is given back unasked,
 uncounted and uncharged, and the answer to a call already on its way when a
 29 came is that backoff's own — it neither ends nor doubles it. An answer
@@ -1739,7 +1740,10 @@ plays is the next step if Last.fm's error 6 on a play is ever seen. The now-play
 is the person's choice (`lastfm.now_playing`, off until turned on), sent
 once and never queued. The history import reads the newest 5 000 listens
 (the Worker's `bound`) and says how many it left on Last.fm
-(`lastfm_import.older_left`). The key and secret every release before
+(`lastfm_import.older_left`). One whole read is 26 calls, so the history's
+lane holds the first reads of some 14 people a day; at 1 000 listens, 6
+calls, of 60 (simulated on the Worker, 2026-12-24) — the owner lowers the
+bound by the Worker's variable `HISTORY_BOUND`, without a deploy. The key and secret every release before
 LASTFM-WORKER-1's shipped in `backend/app_keys.py` stay valid until the
 owner deletes them, once the Worker is live and its release out: a node
 that never updated loses Last.fm then (LASTFM-WORKER-1's record).

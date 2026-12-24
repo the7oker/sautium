@@ -399,7 +399,7 @@ def test_the_words_pace_is_the_share_spread_over_the_workers_32_days(node, worke
     assert profile.get_scrobbling()["pace_s"] == 27_648                                             # 100's
     # the floor the words promise before any word is the Worker's own
     worker_js = (Path(__file__).resolve().parent.parent / "worker" / "lastfm.js").read_text()
-    assert f"scrobble: {{ cap: 5_500, min: {lastfm_scrobbles.SHARE_FLOOR}," in worker_js
+    assert f"scrobble: {{ cap: 13_500, min: {lastfm_scrobbles.SHARE_FLOOR}," in worker_js
 
 
 # -- waits, by the road's word ----------------------------------------------------------

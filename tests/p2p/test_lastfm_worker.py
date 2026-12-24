@@ -22,7 +22,7 @@ DAY_MS = 86_400_000
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 
-LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
+LOOKUP = "lookup: { cap: 20_000, min: 60, max: 5_000, waitMs: 10_000 },"
 CACHE_CAP = "const CACHE_CAP_BYTES = 50_000_000;"
 # A lane's bucket holds a day of its pace, ~cap/33: a test of the caps or the
 # shares on a lane of 100 makes its buckets 40 days long, so none binds first.
@@ -526,6 +526,14 @@ def test_the_lanes_add_up_to_the_network_cap():
     assert len(caps) == 5 and sum(caps) == 49_000
 
 
+def test_no_key_may_take_more_of_a_lane_than_the_lane_holds():
+    src = (WORKER / "lastfm.js").read_text()
+    lanes = {name: [int(n.replace("_", "")) for n in numbers] for name, *numbers in re.findall(
+        r"^  (\w+): \{ cap: ([\d_]+), min: ([\d_]+), max: ([\d_]+),", src, re.M)}
+    assert set(lanes) == {"lookup", "scrobble", "connect", "nowplaying"}       # the history's follow its bound
+    assert all(least <= most <= cap for cap, least, most in lanes.values()), lanes
+
+
 def _lanes() -> dict:
     return _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 2, max: 5, waitMs: 10_000 },", **LONG_BUCKETS})
 
@@ -555,12 +563,12 @@ def test_a_lane_at_its_cap_borrows_a_token_a_full_bucket_lends_charged_to_that_l
 def _caps_patches(caps: dict, network: int) -> dict:
     return {
         LOOKUP: f"lookup: {{ cap: {caps['lookup']}, min: 2, max: {caps['lookup']}, waitMs: 10_000 }},",
-        "history: { cap: 5_000, waitMs: 10_000 },": f"history: {{ cap: {caps['history']}, waitMs: 10_000 }},",
-        "scrobble: { cap: 5_500, min: 60, max: 600, waitMs: 20_000 },":
+        "history: { cap: 12_000, waitMs: 10_000 },": f"history: {{ cap: {caps['history']}, waitMs: 10_000 }},",
+        "scrobble: { cap: 13_500, min: 60, max: 600, waitMs: 20_000 },":
             f"scrobble: {{ cap: {caps['scrobble']}, min: 2, max: {caps['scrobble']}, waitMs: 20_000 }},",
-        "connect: { cap: 500, min: 10, max: 20, waitMs: 20_000 },":
+        "connect: { cap: 2_500, min: 10, max: 20, waitMs: 20_000 },":
             f"connect: {{ cap: {caps['connect']}, min: 2, max: {caps['connect']}, waitMs: 20_000 }},",
-        "nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
+        "nowplaying: { cap: 1_000, min: 0, max: 1_000, waitMs: 2_000 },":
             f"nowplaying: {{ cap: {caps['nowplaying']}, min: 2, max: {caps['nowplaying']}, waitMs: 2_000 }},",
         "const NETWORK_CAP = 49_000;": f"const NETWORK_CAP = {network};",
         "const BUCKET_MS = DAY;": "const BUCKET_MS = 10 * DAY;",
@@ -622,8 +630,8 @@ def test_a_key_with_no_count_hears_its_word_again_the_next_day():
     spends: its word holds a day, a refused one's too — even a share of none."""
     other = _run("renews")["otherCached"]
     assert other["spent"] == 0 and _day(other["renews_at"]) == _run("renews")["day0"] + 1
-    r = _patched("zero", {"nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
-                          "nowplaying: { cap: 5_000, min: 0, max: 0, waitMs: 2_000 },"})
+    r = _patched("zero", {"nowplaying: { cap: 1_000, min: 0, max: 1_000, waitMs: 2_000 },":
+                          "nowplaying: { cap: 1_000, min: 0, max: 0, waitMs: 2_000 },"})
     assert r["status"] == 403 and r["body"]["error"] == "share_spent"
     assert (r["body"]["share"]["spent"], r["body"]["share"]["share"]) == (0, 0)
     assert r["body"]["frees_at"] == r["body"]["share"]["renews_at"]
@@ -643,7 +651,7 @@ def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
     the key's share each read by key alone: the lane's level is computed again
     only once a call in it was counted (or time moved it: the test below),
     the window's totals once a day."""
-    r = _patched("reads", {LOOKUP: "lookup: { cap: 33_000, min: 1, max: 1, waitMs: 10_000 },"})
+    r = _patched("reads", {LOOKUP: "lookup: { cap: 20_000, min: 1, max: 1, waitMs: 10_000 },"})
     assert r["called"]["statuses"] == [200] and r["firstHit"]["statuses"] == [200]
     assert r["hits"]["statuses"] == [200] * 5 and r["refused"]["statuses"] == [403] * 5
     level = "SEARCH node_spend USING PRIMARY KEY (lane=?)"          # every key's count in the lane
@@ -753,7 +761,7 @@ def test_a_lanes_bucket_fills_by_the_instant_at_the_pace_its_32_days_allow():
     (test_a_lanes_tokens_are_stored_without_an_instant), and a new instance
     reads it back (test_a_new_instance_keeps_the_refill_the_idle_time_gave)."""
     r = _run("buckets")
-    caps = {"lookup": 33_000, "history": 5_000, "scrobble": 5_500, "connect": 500, "nowplaying": 5_000}
+    caps = {"lookup": 20_000, "history": 12_000, "scrobble": 13_500, "connect": 2_500, "nowplaying": 1_000}
     for lane, cap in caps.items():
         assert cap / 33 - 1e-9 <= r["fresh"][lane] <= cap / 32.5 + 1e-9
     before, after = r["around"]["before"], r["around"]["after"]
