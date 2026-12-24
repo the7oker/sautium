@@ -265,7 +265,7 @@ position on the release its copy is identified to, its length within
 artist read at the artist layer
 (`_ArtistReading`, the owner's three layers, artist → album → track, one
 way: the credit never names it): cleaned, a VA placeholder MB's Various
-Artists, a featuring compound's first part, a name MB registers whole
+Artists, a credit's first name (below), a name MB registers whole
 kept (its joining word spelt `&`, `and` or `+`: "Florence And The
 Machine" is "Florence + the Machine"), a compound every part of which MB
 knows its first part (its joining words in any case since 2026-12-20,
@@ -293,6 +293,22 @@ candidates: the one whose discography holds the copy's album, else whose
 recording of the file's title is of its length (2 s), or two of the copy's
 titles, while no title is another's; a name that is one candidate's own MB
 name is that artist.
+**A credit's first name** (`split.detect_compound_type`, the one rule for a
+file, a similar artist, a scrobble and a provider's search): "feat." and
+"featuring" always cut; "ft.", "vs.", "pres.", "aka" and "meets" only where MB
+registers no name around the word — the whole, or a run of the pieces about
+it (`mb_slice_queries.names_around`), by an artist's name, never an alias, the
+abbreviation's full stop there or not. Since 2026-12-24, CANON-MEND-2: until
+then every one always cut, so "Boy Meets Girl" was "Boy" with a guest "Girl",
+"MC 900 Ft. Jesus" was "MC 900"; `whole_names_v1` settled once the copies cut
+so. A node without the dump asks the other nodes for those names (one pool
+with the rest, `pending_slice_names`, read off its files' tags) and cuts until
+a slice brings one: the file is on the first name meanwhile, the slice wakes
+that artist, and MusicBrainz's answer on the slice's row decides as in any
+reading here — the file ends on the id a node with the dump gave it, its
+album's credit after it (`occurrence._album_credit_follows`), in whatever
+order slices and answers come. A name nobody registers is a signed zero-match
+and stays cut.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
 `MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
@@ -407,7 +423,9 @@ CANON-WITH-3, before a release carried it, each of their tracks moved or
 not rid of the featured credits below) and `name_spellings_v1` (2026-12-23,
 NAME-SPELL-1: once, the copies whose tag artist the comparison above cuts
 otherwise than `lower()` alone did; the featured credits of the moved tracks
-only).
+only) and `whole_names_v1` (2026-12-24, CANON-MEND-2: once, the copies whose
+tag artist was cut inside a name MB registers whole; the featured credits of
+each of their tracks).
 
 **Who else is on an owned track is derived from its files**
 (`credits.derive_featured`, since 2026-12-23, TAG-CREDITS-2, B-539; until
@@ -459,7 +477,7 @@ CANON-WITH-3 and CANON-WITH-4, `occurrence.settle_featured`): a renamed or
 merged track brings the old track's rows along, and those named the old key —
 the rehearsal on the master's data left "Michael & Levan ; Levan [featured]",
 0.3.14's cut. Each tag artist of the track's files is cut as the reading cuts
-it before MB is asked (the feat./vs./pres. cut, each segment at its separators); a row the
+it before its "&" and commas (`_ArtistReading.segments`, each segment then at its separators); a row the
 tag spells as a span (a piece or a run of pieces, compared by the identity
 fold and the joining word's spellings) is contradicted where that span
 overlaps, without containing it, a part of today's cut MB registers whole —

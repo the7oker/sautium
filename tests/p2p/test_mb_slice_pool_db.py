@@ -131,3 +131,23 @@ def test_the_waiting_room_waits_while_an_import_is_reading(pool):
     with pool.cursor() as cur:
         cur.execute("UPDATE lastfm_import SET reading_since = NULL")
     assert sorted(q.pending_slice_names(pool, limit=10)) == EVERY_REASON
+
+
+def test_the_names_a_joining_word_of_a_file_s_tag_may_stand_inside_are_asked(pool):
+    """"Boy Meets Girl" is one artist where MusicBrainz registers it so: the
+    file is on "Boy" until a slice says it, and the pool asks for the name —
+    in the one form, mixed with the rest, closed by an answer as any
+    (CANON-MEND-2, canon.split). A tag with no such word asks nothing more."""
+    with pool.cursor() as cur:
+        cur.execute("UPDATE media_files SET raw_artist = 'Boy  Meets Girl & Ann feat. Bob'")
+    assert sorted(q.pending_slice_names(pool, limit=10)) == sorted(
+        EVERY_REASON + ["boy meets girl", "boy meets girl & ann"])
+    with pool.cursor() as cur:
+        cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES ('boy meets girl & ann', 0), "
+                    "('boy meets girl', 1)")
+    assert sorted(q.pending_slice_names(pool, limit=10)) == EVERY_REASON
+    with pool.cursor() as cur:
+        cur.execute("UPDATE media_files SET raw_artist = 'Ann feat. Bob & Carl'")
+        cur.execute("TRUNCATE mb_slice_fetches")
+        cur.execute("INSERT INTO mb_slice_fetches (name_key) VALUES ('already answered')")
+    assert sorted(q.pending_slice_names(pool, limit=10)) == EVERY_REASON

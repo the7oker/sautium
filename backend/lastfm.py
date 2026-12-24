@@ -1035,8 +1035,9 @@ class LastFmService:
         (no media_files) for any not yet in the library — those become the
         out-of-catalog recommendations and accumulate enrichment to share.
 
-        A guaranteed-collaboration name (feat./vs./pres./…) is split via
-        detect_compound_type and each member becomes its own edge; '&'/',' duos
+        A credit of several names (feat./vs./pres./…) is split via
+        detect_compound_type and each member becomes its own edge; a name
+        MusicBrainz registers whole ("Boy Meets Girl") and '&'/',' duos
         stay whole — they are real entities with their own discography.
 
         A minted stub only becomes a similar-seed once a human completes a
