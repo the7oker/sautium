@@ -327,10 +327,6 @@ class UPnPService:
         # executor, and the identity's event asks its recheck from a thread
         self._lock = threading.RLock()
         self._external_ip: Optional[str] = None
-        # The router's external address before its last change — the
-        # address the DHT's peers still see until their voters catch up
-        # (chat_client.upnp_heuristic)
-        self.external_ip_before: Optional[str] = None
         # The keeper's (keep_mapped) instants, on the monotonic clock: the
         # next renewal, and the one retry at the end of a lease the router
         # named for a mapping that keeps the declared port from this node.
@@ -449,7 +445,7 @@ class UPnPService:
                 return None
 
             self._upnp = u
-            self._said_external(external_ip)
+            self._external_ip = external_ip
             self._at = here
             self._on = (external_ip, getattr(u, "control_url", None))
             self._release_left(u, here)
@@ -666,13 +662,11 @@ class UPnPService:
     def _read_external(self, u) -> None:
         """The router's external address, asked again at a renewal: an ISP
         that hands the router another one moves no LAN address, and a
-        discovery alone read it before. Left stale, it named the old one to
-        the directory (public_addresses), and beside the address the DHT's
-        peers now see it made the verdict's local tell say "cgnat"
-        (upnp_heuristic) wherever the probe had no answer, the master
-        away: announces held, relays taken. A change is where this node
-        stands moving: the keeper tells it (_position). A router that does
-        not say, or says no address (its WAN down), changes nothing."""
+        discovery alone read it before. Left stale, it names the old one as
+        this node's own (chat_client.public_addresses). A change is where
+        this node stands moving: the keeper tells it (_position). A router
+        that does not say, or says no address (its WAN down), changes
+        nothing."""
         try:
             said = u.externalipaddress()
             address = ipaddress.ip_address(said)
@@ -682,18 +676,8 @@ class UPnPService:
         if address.is_unspecified or said == self._external_ip:
             return
         logger.info("UPnP: the router's external address is %s now (it was %s)", said, self._external_ip)
-        self._said_external(said)
+        self._external_ip = said
         self._on = (said, getattr(u, "control_url", None))
-
-    def _said_external(self, address: str) -> None:
-        """The router's external address is `address`; the one it said
-        before stays named while they differ (external_ip_before) — on a
-        rediscovery too, where `_external_ip` was lost meanwhile and the
-        router last held (`_on`) remembers it."""
-        before = self._on[0] if self._on is not None else self._external_ip
-        if before is not None and before != address:
-            self.external_ip_before = before
-        self._external_ip = address
 
     def _renew_held(self, here: str) -> bool:
         """Each mapping held asked again at `here`, the address it names; one

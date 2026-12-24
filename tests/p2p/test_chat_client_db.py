@@ -458,13 +458,66 @@ def test_a_recheck_past_the_cooldown_and_one_nobody_answered_are_asked_at_once(s
     assert len(asked) == 2                                    # the network came back within the minute
 
 
-def test_a_node_knows_its_public_addresses_from_its_router_and_the_dht():
-    upnp = SimpleNamespace(external_ip="8.8.8.8")
-    dht = SimpleNamespace(observed_external_ip="2A00:1450:4001:0::1")
-    assert cc.public_addresses(upnp, dht) == {"8.8.8.8", "2a00:1450:4001::1"}      # one spelling each
-    assert cc.public_addresses(SimpleNamespace(external_ip="100.64.0.9"), None) == frozenset()
-    assert cc.public_addresses(None, SimpleNamespace(observed_external_ip="9.9.9.9")) == {"9.9.9.9"}
-    assert cc.public_addresses(None, None) == frozenset()
+def test_a_routers_word_stands_against_the_dhts():
+    """One rule for whose word counts: the DHT's peers are strangers whose
+    votes can be forged, so they are heard only where no router names an
+    internet address — none at all, one behind another router, one whose WAN
+    is down."""
+    dht = SimpleNamespace(observed_external_ip="9.9.9.9")
+    assert cc.public_addresses(SimpleNamespace(external_ip="8.8.8.8"), dht) == {"8.8.8.8"}
+    for silent in (None, *(SimpleNamespace(external_ip=ip) for ip in (None, "192.168.1.1", "100.64.0.9", "0.0.0.0"))):
+        assert cc.public_addresses(silent, dht) == {"9.9.9.9"}
+        assert cc.public_addresses(silent) == cc.public_addresses(silent, None) == frozenset()
+        assert cc.public_addresses(silent, SimpleNamespace(observed_external_ip=None)) == frozenset()
+    assert cc.public_addresses(SimpleNamespace(external_ip="2A00:1450:4001:0::1"), dht) == {"2a00:1450:4001::1"}
+
+
+@pytest.mark.parametrize("router", ["8.8.8.8", None])
+def test_votes_forged_to_name_the_master_leave_it_asked_and_the_verdict_its_own(
+        conn, scratch_dsn, master, monkeypatch, router):
+    """The asker's side of a forged vote: with the DHT's word heard here, an
+    address of the master's took the master for a neighbour behind this node's
+    router. It was not asked, and the tell that compared the two addresses
+    called the node "cgnat": 60 packets, and a reachable node was off."""
+    monkeypatch.chdir(REPO / "backend")              # main mounts static/ from its folder
+    import main
+    monkeypatch.setattr(main, "_upnp", SimpleNamespace(external_ip=router))
+    monkeypatch.setattr(main, "_dht_service", SimpleNamespace(observed_external_ip="9.9.9.9"))
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], main._router_address(),
+                               answer={"reachable": True})
+    client._heuristic = main._upnp_heuristic
+
+    async def one_look(client):
+        client.recheck_reachability()
+        await asyncio.sleep(0.3)
+    assert len(_asked_at(client, vantages, monkeypatch, one_look)) == 1
+    assert client.reachable_at(8801)
+    # ... and with the master away it is a node not yet checked, which announces, never "cgnat"
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], main._router_address())
+    client._heuristic = main._upnp_heuristic
+
+    def away(url, **_kw):
+        raise OSError("no route")
+    monkeypatch.setattr(vantages, "post", away)
+    _asked_at(client, vantages, monkeypatch, one_look)
+    assert client.reachability == "unknown" and not client._needs_relay()
+
+
+def test_both_runtimes_ask_by_their_routers_word_and_answer_by_the_one_rule():
+    import inspect
+    from desktop.p2p import p2p_manager
+    launcher = inspect.getsource(p2p_manager.P2PManager.start)
+    assert "own_addresses=lambda: public_addresses(self._upnp)," in launcher
+    assert "own_addresses = lambda: public_addresses(self._upnp, self._dht_service)" in launcher
+    docker = (REPO / "backend" / "main.py").read_text(encoding="utf-8")
+    assert "own_addresses=_router_address," in docker and "set_own_addresses(_own_addresses)" in docker
+
+
+@pytest.mark.parametrize("wan, tell", [
+    ("8.8.8.8", None), (None, None), ("10.0.0.7", "cgnat"), ("100.64.0.9", "cgnat")])
+def test_a_router_behind_another_is_told_by_its_own_address(wan, tell):
+    said = cc.upnp_heuristic(SimpleNamespace(external_ip=wan))
+    assert (said and said[0]) == tell and cc.upnp_heuristic(None) is None
 
 
 def test_a_docker_nodes_relay_role_and_own_announces_follow_the_verdict(monkeypatch):

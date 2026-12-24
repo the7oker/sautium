@@ -705,10 +705,9 @@ document of another key is moved whole to `replaced-<when>/`.
   vantage either: the call-back to their shared public address lands on the
   router's forward of the port — the vantage's own surface — and `false`
   from it silenced a node whose mapping worked. The prober leaves out a
-  vantage at its own public address (the router's WAN address, the one DHT
-  peers see: `chat_client.public_addresses`); a vantage that is asked from
-  an address it knows as its own, or whose call-back meets its own key
-  (`peer_auth.seen_pubkey`), answers `reachable: null` with
+  vantage at the address its own router names; a vantage that is asked from
+  an address it knows as its own (`chat_client.public_addresses`), or whose
+  call-back meets its own key (`peer_auth.seen_pubkey`), answers `reachable: null` with
   `same_router: true` and spends no cooldown. The verdict is then
   `unknown` — announces stay on, no relay is recruited — until a vantage
   outside the router exists.
@@ -819,18 +818,30 @@ the default route's source, the address its mappings name, and the router
 A renewal also reads the router's external address again (since 2026-12-21,
 NET-ADDR-2, B-476). An ISP that hands the router another address moves no
 LAN address, and only a discovery read it before. The old address then
-stayed named to the directory (`chat_client.public_addresses`). Beside the
-address the DHT's peers saw, it made the verdict's local tell say "cgnat"
-(`upnp_heuristic`) wherever the probe had no answer (the master away), so
-announces were held and relays taken until the next check, 6 hours on.
-- A change is told as a move. A router that does not say, or says no address
-  (its WAN down), changes nothing.
-- The DHT's peers seeing this node at another address asks the verdict too
-  (`DHTService.set_seen_elsewhere_listener`, never at the first sighting).
-- The two reads come minutes apart, in either order. A mismatch with the other
-  side's address of before (`external_ip_before`, `observed_before`) is that
-  lag, never a "cgnat" tell. A mismatch with an address neither side said
-  before is still one: a NAT above the router.
+stayed the one this node took for its own (`chat_client.public_addresses`).
+A change is told as a move. A router that does not say, or says no address
+(its WAN down), changes nothing.
+
+**What the DHT's peers see** (DHT-SEEN-1, B-630, 2026-12-25). NET-ADDR-2 also
+had the address the DHT's peers see this node at: compared with the router's
+in the verdict's local tell, a mismatch being "cgnat", and asked about at a
+change. Neither ran outside the tests: libtorrent posts that address in an
+alert category the service had not asked for. Before it was switched on, the
+three uses were measured on a closed network of 6,000 voters, on libtorrent
+2.1.3 and 2.0.11, and the comparison was taken out. It could not tell a
+carrier's NAT from a second WAN, a VPN on the router, a first voter that lies
+or forged votes, and a reachable node taken for "cgnat" holds its announces
+and hides behind relays. What it would have added is little: a carrier whose
+routers get public-looking addresses, while the master's probe has no answer
+(where it answers "no", the same follows without it). A router whose own
+address is private or 100.64/10 says "cgnat" as before (`upnp_heuristic`).
+- **Whose word counts** is one rule (`chat_client.public_addresses`): the
+  router's, where it names an internet address, and the DHT's only where it
+  names none. The DHT's peers are strangers, and 60 packets nobody asked for,
+  from 60 made-up addresses, moved the outcome of their vote within a second.
+- **A node choosing whom to ask for its verdict** gives the DHT's word no
+  weight at all: a forged address of the master's would leave the master out.
+  It asks, and the master says itself that it stands behind the same router.
 
 What the follow does not see:
 - a VPN carrying the default route (only the address toward the router can

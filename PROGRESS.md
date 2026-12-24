@@ -4423,10 +4423,10 @@ NET-ADDR-2 (B-474, B-475, B-476), the follow-up to NET-ADDR-1.
   resolved": with no name resolved, an unheard move was renewed at the
   address of before on a router that maps any client.
 - **A renewal reads the router's external address again,** and the DHT's
-  peers seeing another address asks the verdict too. A stale one beside the
-  DHT-observed one made the verdict's local tell say "cgnat" for 6 hours. The
-  two reads of an ISP's change come minutes apart; a mismatch with the other
-  side's address of before is that lag, never "cgnat".
+  peers seeing another address asks the verdict too. (The verdict's local tell
+  compared the two addresses and called a mismatch "cgnat"; it never ran
+  outside the tests, and went on 2026-12-25, DHT-SEEN-1: P2P_NETWORK.md, "What
+  the DHT's peers see".)
 
 ### A Play from Listening history goes on with that session (2026-12-20)
 

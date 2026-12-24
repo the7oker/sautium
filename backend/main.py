@@ -524,8 +524,8 @@ def _peer_port_followed(ext: Optional[int]) -> None:
 
 def _seen_elsewhere() -> None:
     """The DHT's peers see this host at another internet address (the
-    ISP's change): the verdict is asked again, its local tell comparing it
-    with the router's (DHTService.set_seen_elsewhere_listener)."""
+    ISP's change): what they reach there is asked again
+    (DHTService.set_seen_elsewhere_listener)."""
     from p2p_chat import chat_client
     client = chat_client()
     if client is not None:
@@ -746,14 +746,20 @@ def _walk_follows_sharing(loop: asyncio.AbstractEventLoop, walk):
 
 def _upnp_heuristic():
     from desktop.p2p.chat_client import upnp_heuristic
-    return upnp_heuristic(_upnp, _dht_service)
+    return upnp_heuristic(_upnp)
 
 
 def _own_addresses() -> frozenset:
-    """This node's own public addresses, for both ends of the reachability
-    probe: a prober and its vantage behind one router tell each other nothing."""
+    """This node's own public addresses, for the peers that ask it for a
+    verdict: one behind the same router learns nothing from it."""
     from desktop.p2p.chat_client import public_addresses
     return public_addresses(_upnp, _dht_service)
+
+
+def _router_address() -> frozenset:
+    """The router's own word alone, for the verdict this node asks for."""
+    from desktop.p2p.chat_client import public_addresses
+    return public_addresses(_upnp)
 
 
 def _default_gateway() -> Optional[str]:
@@ -1557,7 +1563,7 @@ async def lifespan(app: FastAPI):
             p2p_chat.configure_client(
                 announce_port=_announce_port, dht=_dht_service, lan=_lan_discovery,
                 heuristic=_upnp_heuristic if _upnp is not None else None,
-                own_addresses=_own_addresses,
+                own_addresses=_router_address,
                 on_reachability=_apply_reachability)
             await p2p_chat.start_client()
         except Exception as e:

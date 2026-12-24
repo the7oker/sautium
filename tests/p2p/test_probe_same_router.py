@@ -84,8 +84,8 @@ class Launcher:
     async def _health(self, _request):
         return web.json_response({"node_id": self.node.pub})
 
-    def know_own_address(self, address):
-        self.srv.own_addresses = lambda: frozenset({address})
+    def know(self, addresses):
+        self.srv.own_addresses = addresses
 
     def probe(self, prober: Node, port: int):
         body = json.dumps(_request(prober, self.node, port)).encode()
@@ -122,8 +122,8 @@ class Docker:
         monkeypatch.setattr(peer_chat, "_probe_last", {})
         monkeypatch.setattr(peer_chat, "_own_addresses", frozenset)
 
-    def know_own_address(self, address):
-        self.peer_chat.set_own_addresses(lambda: frozenset({address}))
+    def know(self, addresses):
+        self.peer_chat.set_own_addresses(addresses)
 
     def probe(self, prober: Node, port: int):
         raw = json.dumps(_request(prober, self.node, port)).encode()
@@ -158,7 +158,7 @@ def test_a_call_back_that_meets_the_vantage_itself_is_no_verdict_and_costs_nothi
 def test_a_request_from_the_vantages_own_address_is_answered_before_any_dial(vantage):
     prober = Node("prober")
     there = _answering(prober)
-    vantage.know_own_address("127.0.0.1")
+    vantage.know(lambda: frozenset({"127.0.0.1"}))
     try:
         for _ in range(2):
             status, answer = vantage.probe(prober, there.port)
@@ -186,5 +186,27 @@ def test_another_node_on_the_port_is_unreachable_as_before(vantage):
         status, answer = vantage.probe(prober, there.port)
         assert (status, answer["reachable"]) == (200, False) and "same_router" not in answer
         assert vantage.probe(prober, there.port)[0] == 429
+    finally:
+        there.close()
+
+
+def test_votes_forged_to_name_a_stranger_do_not_have_it_refused(vantage, monkeypatch):
+    """The prober's side of a forged vote: whoever makes the DHT name this
+    node at a stranger's address had the stranger taken for a neighbour
+    behind this node's router, and its question left without a verdict. A
+    router that names its address stands against that word; with none to
+    name it, the DHT's is the only one there is, and is heard."""
+    from desktop.p2p import chat_client
+    monkeypatch.setattr(chat_client, "is_internet_vantage", lambda host: True)
+    prober, router = Node("prober"), SimpleNamespace(external_ip="145.40.1.2")
+    forged = SimpleNamespace(observed_external_ip="127.0.0.1")       # the prober's own address, here
+    there = _answering(prober)
+    try:
+        vantage.know(lambda: chat_client.public_addresses(None, forged))
+        status, answer = vantage.probe(prober, there.port)
+        assert (status, answer["reachable"], answer["same_router"]) == (200, None, True)
+        vantage.know(lambda: chat_client.public_addresses(router, forged))
+        status, answer = vantage.probe(prober, there.port)
+        assert (status, answer["reachable"]) == (200, True) and "same_router" not in answer
     finally:
         there.close()
