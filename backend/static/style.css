@@ -4276,19 +4276,27 @@ a.am-kind { text-decoration: none; }
   display: flex;
   flex-direction: column;
 }
+/* The scroll is counted from the thread's end (a reversed column of one):
+   what is put above what the reader sees, the page of older messages he
+   climbs to, moves nothing and leaves a phone's scroll running. A browser's
+   own anchoring, which not every one has, would answer the same change twice. */
 .thread {
   flex: 1;
   min-height: 0;
-  padding: calc(12 * var(--px)) calc(16 * var(--px)) calc(16 * var(--px));
-  display: flex; flex-direction: column;
-  gap: calc(8 * var(--px));
+  display: flex; flex-direction: column-reverse;
   overflow-y: auto;
+  overflow-anchor: none;
   -webkit-overflow-scrolling: touch;
   /* A pull past the oldest message is no pull-to-refresh: a reload would
      take the text in the field with it. */
   overscroll-behavior: contain;
 }
-.thread-messages {
+.thread-in {
+  flex-shrink: 0;
+  margin-bottom: auto;                    /* a thread shorter than its room stands at the top of it */
+  padding: calc(12 * var(--px)) calc(16 * var(--px)) calc(16 * var(--px));
+}
+.thread-in, .thread-messages, .msg {
   display: flex; flex-direction: column;
   gap: calc(8 * var(--px));
 }
@@ -4298,6 +4306,12 @@ a.am-kind { text-decoration: none; }
   height: calc(24 * var(--px));
   flex-shrink: 0;
   margin-top: calc(-32 * var(--px));      /* the thread's gap, and its own height */
+  pointer-events: none;
+}
+/* What says that the thread's top is near: over the first message's head */
+.thread-top {
+  height: calc(8 * var(--px));
+  margin-bottom: calc(-16 * var(--px));   /* the thread's gap, and its own height */
   pointer-events: none;
 }
 .thread-older {

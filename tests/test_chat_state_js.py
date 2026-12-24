@@ -42,6 +42,7 @@ const tsStampLabel = d => 'TS';
 const avatarPlaceholder = n => ({bg: '#000', initials: 'X'});
 const SVG_CHAT = '';
 %(fns)s
+const threadHTML = (messages, friend) => threadRows(messages, friend).map(row => row.html).join('');
 const out = {
   rows: %(friends)s.map(f => friendRowInner(f).match(/friend-status[^>]*>(.*?)<\/div>/)[1]),
   header: %(friends)s.map(f => {
@@ -49,9 +50,9 @@ const out = {
     paintChatStatus(el, f);
     return el.text.replace(/<[^>]*>/g, '');
   }),
-  thread: [...renderThreadHTML(%(messages)s, %(friends)s[0]).matchAll(/<div class="(bubble [a-z]+|msg-state)">([^<]*)</g)]
+  thread: [...threadHTML(%(messages)s, %(friends)s[0]).matchAll(/<div class="(bubble [a-z]+|msg-state)">([^<]*)</g)]
             .map(m => m[1] === 'msg-state' ? '  ' + m[2] : m[2]),
-  waits: %(waiting)s.map(f => [...renderThreadHTML(%(messages)s, f).matchAll(/<div class="msg-state">([^<]*)</g)]
+  waits: %(waiting)s.map(f => [...threadHTML(%(messages)s, f).matchAll(/<div class="msg-state">([^<]*)</g)]
             .map(m => m[1])),
   keys: %(friends)s.map(f => friendUrlKey(f)),
 };
@@ -93,7 +94,7 @@ def test_the_support_line_and_each_messages_state_are_what_the_server_says(monke
         _function("friendRowInner(friend)"),
         _function("friendUrlKey(friend)"),
         _const("MESSAGE_STATE_LINE"), _const("SUPPORT_WAIT_LINE"),
-        _function("renderThreadHTML(messages, friend)")])
+        _function("threadRows(messages, friend)")])
     driver = DRIVER % {"fns": fns, "friends": json.dumps(FRIENDS), "messages": json.dumps(MESSAGES),
                        "waiting": json.dumps(FRIENDS[6:8])}
     proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
@@ -149,7 +150,7 @@ def test_the_api_names_each_outgoing_messages_state_and_supports_kept_mail(scrat
                             (support, content, delivered, parked))
             cur.execute("INSERT INTO p2p_messages (friend_id, direction, content) VALUES (%s, 'in', 'd')",
                         (support,))
-        msgs = asyncio.run(p2p.get_messages(support))
+        msgs = p2p.get_messages(support)
         assert [(m["content"], m["state"]) for m in msgs] == [
             ("a", "delivered"), ("b", "kept"), ("c", "waiting"), ("e", "waiting"), ("d", None)]
         rows = asyncio.run(p2p.list_friends())

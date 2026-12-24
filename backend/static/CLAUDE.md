@@ -698,6 +698,19 @@ a long word breaks in its line. **An address from outside** is drawn by
 `outAnchor(url, inner)` or read by `outLink(url)`, which know http and https
 alone; the node keeps no other (`outside_text.web_address`).
 
+### A thread is read by place and drawn message by message
+
+(since 2026-12-24, B-591.) A friend's chat opens on its newest page and the
+older ones come as the reader climbs (`renderChatThread`): the thread's top
+within a screen of what is in sight asks for the page before the first message
+shown, and a change reads from that message on, never a count of rows
+(`routers/p2p.py get_messages`: a message's `key` is its place). What is far
+above the reader is let go at the next change. The thread scrolls from its end
+(`.thread`, a reversed column), so nothing put above him moves him: the way
+for any list that grows upward, since correcting `scrollTop` after the fact
+stops a phone's running scroll. Only messages that changed are drawn
+(`threadRows`, `draw`).
+
 ### A button stands only where nothing will change without the person
 
 (the owner's rule, 2026-12-23, for every screen.) While something is under way

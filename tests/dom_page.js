@@ -70,6 +70,7 @@ class Target {
 
 class Node_ extends Target {
   constructor(doc) { super(); this.ownerDocument = doc; this.parentNode = null; this.childNodes = []; }
+  get nextElementSibling() { const sibs = this.parentNode ? this.parentNode.children : []; return sibs[sibs.indexOf(this) + 1] || null; }
   get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null; }
   get children() { return this.childNodes.filter(n => n instanceof Element); }
   get firstElementChild() { return this.children[0] || null; }

@@ -1042,31 +1042,49 @@ async def revoke_token(token_id: str) -> Dict[str, Any]:
 
 
 @router.get("/friends/{friend_id}/messages")
-async def get_messages(friend_id: int, limit: int = 50) -> List[Dict[str, Any]]:
-    """Get chat messages with a friend, oldest first.
+def get_messages(friend_id: int, limit: int = 50, before: str = "",
+                 since: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Chat messages with a friend, oldest first.
 
     Ordered by SEND time, not insertion order: an incoming row carries the
     sender's own timestamp, so anything that arrived out of order — a relay
     catching up after an offline stretch, a history pull that lands a week
     of conversation in one batch — reads as the conversation actually
     happened. Sorting by id told you when THIS node heard about a message,
-    which is not what a thread is."""
+    which is not what a thread is.
+
+    A row's `key` is its place in that order, its time as the database holds
+    it (`timestamp` is what a reader can take) and its id: a stretch is asked
+    for by one, so a message that came or went meanwhile shifts nothing, the
+    key's own included. The newest `limit` of them; with `before`, the
+    `limit` before that place; with `since`, all from that place on, however
+    many (empty: from the first) — what an open thread reads anew."""
     from desktop.p2p import chat_wire, wire
-    limit = min(limit, 500)
-    rows = _db_query(f"""
-        SELECT id, direction, content, {wire.readable_sql("timestamp")} AS timestamp,
-               delivered, read, message_uuid,
-               -- an outgoing message's state (B-92): delivered is the proof;
-               -- kept = handed to the master's Worker mailbox, within the
-               -- time it keeps mail; waiting = here
-               CASE WHEN direction = 'in' THEN NULL
-                    WHEN delivered THEN 'delivered'
-                    WHEN parked_at > now() - make_interval(secs => %s) THEN 'kept'
-                    ELSE 'waiting' END AS state
-        FROM p2p_messages
-        WHERE friend_id = %s
-        ORDER BY p2p_messages.timestamp DESC, id DESC LIMIT %s
-    """, (chat_wire.MAILBOX_TTL_S, friend_id, limit))
+    key = since or before
+    at, _, row_id = key.rpartition("|")
+    place = ""
+    if key:
+        place = (f"AND (p2p_messages.timestamp, id) {'<' if since is None else '>='}"
+                 " (%(at)s::timestamptz, %(id)s::int)")
+    try:
+        rows = _db_query(f"""
+            SELECT id, direction, content, {wire.readable_sql("timestamp")} AS timestamp,
+                   p2p_messages.timestamp::text || '|' || id AS key,
+                   delivered, read, message_uuid,
+                   -- an outgoing message's state (B-92): delivered is the proof;
+                   -- kept = handed to the master's Worker mailbox, within the
+                   -- time it keeps mail; waiting = here
+                   CASE WHEN direction = 'in' THEN NULL
+                        WHEN delivered THEN 'delivered'
+                        WHEN parked_at > now() - make_interval(secs => %(ttl)s) THEN 'kept'
+                        ELSE 'waiting' END AS state
+            FROM p2p_messages
+            WHERE friend_id = %(friend)s {place}
+            ORDER BY p2p_messages.timestamp DESC, id DESC LIMIT %(limit)s
+        """, {"ttl": chat_wire.MAILBOX_TTL_S, "friend": friend_id, "at": at, "id": row_id,
+              "limit": min(limit, 500) if since is None else None})
+    except psycopg2.DataError:
+        raise HTTPException(status_code=400, detail="Bad key")
     rows.reverse()
     for row in rows:
         if row.get("timestamp"):

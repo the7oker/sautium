@@ -38,7 +38,7 @@ NODE_KEYS = {"pubkey", "friend_last_seen", "is_blocked", "last_started_at", "las
              # the reports' times the master checked, and its own comparison
              "first_run"}
 REPORT_KEYS = {"id", "node_pubkey", "kind", "ts", "received_at"}
-MESSAGE_KEYS = {"id", "direction", "timestamp", "delivered", "read", "message_uuid", "state"}
+MESSAGE_KEYS = {"id", "key", "direction", "timestamp", "delivered", "read", "message_uuid", "state"}
 WARRANT_KEYS = {"id", "node_pubkey", "scopes", "since", "note", "issued_at", "expires_at",
                 "dispatched_at", "fulfilled_at", "bundle_id"}
 BUNDLE_KEYS = {"id", "warrant_id", "node_pubkey", "received_at", "size_bytes", "sha256",

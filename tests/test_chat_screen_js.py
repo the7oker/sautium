@@ -1,6 +1,9 @@
 """An open chat (B-586): what is typed stays until the node has it, whichever
 screen of the chat is up when the answer comes, a reader of old messages is
 told only of what lies below him, and every connect reads the thread anew.
+The older messages come by themselves as he climbs (B-591), a page at a time,
+each asked for by the place it ends at, and the row he reads stands where it
+stood: whatever came, went or failed meanwhile.
 
 backend/static/app-shell.js's renderChatThread under Node, run as written on
 the suite's small DOM, against a node that answers when the test says so.
@@ -33,8 +36,8 @@ CODE = "\n".join((
     _block("function unreachableCopy("), _block("function unansweredWords("), _block("function cameTooLate("),
     _block("const CAME_TOO_LATE", ";\n"), _block("async function refusalWords("), _block("async function onceInFlight("),
     _block("function tsStampLabel("), _block("const MESSAGE_STATE_LINE", ";\n"), _block("const SUPPORT_WAIT_LINE", ";\n"),
-    _block("function renderThreadHTML("), _block("const THREAD_PAGE", ";\n"), _block("const MESSAGE_MAX", ";\n"),
-    _block("function threadShown("), _block("async function renderChatThread(")))
+    _block("function threadRows("), _block("const THREAD_PAGE", ";\n"), _block("const THREAD_KEPT", ";\n"),
+    _block("const MESSAGE_MAX", ";\n"), _block("function threadPage("), _block("async function renderChatThread(")))
 
 DRIVER = r"""
 'use strict';
@@ -52,19 +55,22 @@ const nodeIdentity = { line: () => '', wroteWhileWaiting() {} };
 const friends = [{ id: 1, chat_key: 'ada', username: 'ada' }, { id: 2, chat_key: 'bo', username: 'bo' }];
 const findFriend = async is => friends.find(is) || null;
 const toasts = [], notices = { toast: t => toasts.push([t.title, t.text]) };
-class ResizeObserver { observe() {} disconnect() {} }
+let resize = null, room = 200;         // the height the thread has
+class ResizeObserver { constructor(cb) { resize = to => { room = to; cb(); }; } observe() {} disconnect() {} }
 let end = null;                        // the end of the open thread: seen or not, as the browser would say
+let near = () => false;                // is its top within a screen of what is in sight: told at every new look
 class IntersectionObserver {
-  constructor(cb) { this.cb = cb; end = seen => cb([{ isIntersecting: seen }]); }
-  observe() {} disconnect() {}
+  constructor(cb, { rootMargin }) { this.cb = cb; this.top = !!rootMargin; if (!this.top) end = seen => cb([{ isIntersecting: seen }]); }
+  observe() { if (this.top) { this.on = true; setImmediate(() => { if (this.on) this.cb([{ isIntersecting: near() }]); }); } }
+  unobserve() { this.on = false; } disconnect() { this.on = false; }
 }
-// a message is 50 high, the thread shows 200 of them
+// a message is 50 high, the thread shows 200 of them, scrolled from its end as the browser counts a reversed column
 const El = Object.getPrototypeOf(document.createElement('div')).constructor;
 if (!('value' in El.prototype)) Object.defineProperty(El.prototype, 'value', { get() { return this._value ?? ''; }, set(v) { this._value = String(v); } });
 El.prototype.getBoundingClientRect = function () {
-  if (!this.dataset.msg) return { top: 0, bottom: 200 };
+  if (!this.dataset.msg) return { top: 0, bottom: room };
   const rows = [...document.querySelectorAll('[data-msg]')];
-  const top = rows.indexOf(this) * 50 - document.querySelector('#chatThread').scrollTop;
+  const top = room - (rows.length - rows.indexOf(this)) * 50 - document.querySelector('#chatThread').scrollTop;
   return { top, bottom: top + 50 };
 };
 // the node: each request waits until the test answers it
@@ -72,14 +78,21 @@ const waits = [];
 const fetch = (url, opts = {}) => new Promise((resolve, reject) => {
   if (url.endsWith('/read')) { resolve({ ok: true }); return; }
   waits.push({ to: (opts.method || 'GET') + ' ' + url.replace('/api/p2p/friends/', '').replace(/\?.*/, ''),
-               body: opts.body ? JSON.parse(opts.body).content : null,
+               body: opts.body ? JSON.parse(opts.body).content : null, asked: Object.fromEntries(new URLSearchParams(url.split('?')[1])),
                ok: data => resolve({ ok: true, json: async () => data }),
                no: (status, detail) => resolve({ ok: false, status, headers: { get: () => null }, json: async () => ({ detail }) }),
                silent: () => reject(Object.assign(new Error('silent'), { nodeSilent: true })) });
+  if (opts.signal) opts.signal.addEventListener('abort', () => { waits.at(-1).gone = true; reject(new Error('aborted')); });
 });
+// What the node would say of `thread`, its messages oldest first (routers/p2p.py get_messages)
+const page = (thread, { limit, before, since }) => {
+  const place = key => { const [at, id] = key.split('|').map(Number); return m => m.at - at || m.id - id; };
+  if (since !== undefined) return since ? thread.filter(m => place(since)(m) >= 0) : thread;
+  return (before ? thread.filter(m => place(before)(m) < 0) : thread).slice(-limit);
+};
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const take = to => { const i = waits.findIndex(w => w.to === to); if (i < 0) throw new Error('not asked: ' + to + ' of ' + waits.map(w => w.to)); return waits.splice(i, 1)[0]; };
-const msgs = (from, to, extra = {}) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: from + i, direction: 'in', content: 'm' + (from + i), ...extra }));
+const msgs = (from, to, extra = {}) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: from + i, at: from + i, key: `${from + i}|${from + i}`, direction: 'in', content: 'm' + (from + i), ...extra }));
 process.on('unhandledRejection', e => { if (!e.nodeSilent) { console.error(e); process.exit(1); } });
 eval(input.code + `
 ;(async () => {
@@ -129,18 +142,91 @@ eval(input.code + `
 
   // a reader of old messages: at the third of twelve, the end out of sight
   await open('ada', 1, msgs(1, 12));
-  const thread = document.querySelector('#chatThread');
-  thread.scrollTop = 100; end(false);
+  const thread = () => document.querySelector('#chatThread');
+  const read = () => { const row = [...document.querySelectorAll('[data-msg]')].find(r => r.getBoundingClientRect().bottom > 0); return [row.dataset.msg, row.getBoundingClientRect().top]; };
+  thread().scrollTop = -300; end(false);
   const say = async got => { window.dispatchEvent(new Event('sautium:chat-changed')); await settle();
-                             take('GET 1/messages').ok(got); await settle(); };
-  const late = { id: 90, direction: 'in', content: 'late' };
+                             const w = take('GET 1/messages'); w.ok(Array.isArray(got) ? got : got(w.asked)); await settle(); return w.asked; };
+  const late = { id: 90, at: 1.5, key: '1.5|90', direction: 'in', content: 'late' };
+  out.reads = [read()];
   await say([msgs(1, 1)[0], late, ...msgs(2, 12)]);
-  out.late = [below(), thread.scrollTop];                      // written long ago: it stands above him
+  out.late = [below(), read()];                                // written long ago: it stands above him
   await say([msgs(1, 1)[0], late, ...msgs(2, 13)]);
-  out.below = [below(), thread.scrollTop];
+  out.below = [below(), read()];
+  resize(170);                                                 // the field grew two lines: from below
+  out.room = read();
+  resize(200);
   end(true);
   out.seen = below();
 
+  // a long thread: it opens on its newest page, and the older ones come as he climbs
+  let long = msgs(1, 260);
+  const answer = async () => { const w = take('GET 1/messages'); w.ok(page(long, w.asked)); await settle(); return w.asked; };
+  await open('ada', 1);
+  out.opening = [await answer(), drawn().length, drawn()[0], waits.length];
+  near = () => true; end(false);
+  thread().scrollTop = -(50 * 50 - 200);                       // at the very top of what there is
+  const top = () => { waits.splice(0); window.dispatchEvent(new Event('sautium:chat-changed')); };
+  top(); await settle(); out.anew = await answer();            // any change says again where the top is
+  const before = read(), kept = document.querySelector('[data-msg="211"]').parentElement;
+  near = () => false;                                          // the next page is no nearer than a screen
+  out.climbed = [await answer(), before, read(), drawn().length, drawn()[0], waits.length,
+                 kept === document.querySelector('[data-msg="211"]').parentElement];
+
+  // the place a page is asked from goes, and a message comes, while it is on its way
+  near = () => true; top(); await settle(); await answer();
+  const older = take('GET 1/messages');
+  long = long.filter(m => m.id !== 161 && m.id !== 160).concat(msgs(261, 262));
+  window.dispatchEvent(new Event('sautium:chat-changed')); await settle();
+  const reading = read();
+  await answer();
+  older.ok(page(long, older.asked)); near = () => false; await settle();
+  out.meanwhile = [older.asked.before, reading, read(), below(), drawn()[0]];
+  near = () => true; top(); await settle(); await answer(); near = () => false; await answer();
+  out.whole = drawn().join() === long.slice(-drawn().length).map(m => m.content).join();
+  out.shownNow = drawn().length;
+
+  // a burst no page would hold, and none of it lost: he is told how many
+  long = long.concat(msgs(263, 700));
+  const at = read(); top(); await settle(); await answer();
+  out.burst = [at, read(), below(), drawn().join() === long.slice(-drawn().length).map(m => m.content).join()];
+
+  // a page that did not come is said, and asked for again at the node's first sign
+  const line = () => !document.querySelector('#chatOlder').hidden;
+  near = () => true; top(); await settle(); await answer();
+  out.line = [line()];
+  take('GET 1/messages').silent(); await settle();
+  out.line.push(line(), waits.length);                         // asked for once, no more by itself
+  window.dispatchEvent(new Event('sautium:reached')); await settle(); await answer();
+  out.line.push(line(), waits.length);
+  // one still waiting on a dead link when the node is heard again is let go for one that can come
+  const dead = waits.at(-1);
+  window.dispatchEvent(new Event('sautium:reached')); await settle();
+  out.dead = [dead.gone]; waits.splice(waits.indexOf(dead), 1);
+  await answer(); near = () => false; await answer();
+  out.dead.push(line(), drawn()[0]);
+
+  // back at the end: what is far above is let go at the next change, and read again on the way up
+  thread().scrollTop = 0; end(true); top(); await settle();
+  out.letGo = [await answer(), drawn().length, thread().scrollTop];
+  near = () => true; top(); await settle(); await answer(); near = () => false; await answer();
+  out.letGo.push(drawn()[0], drawn().length);
+
+  // up to the first message; from there the thread is read whole, for one written before all of it
+  end(false); near = () => true; top(); await settle(); await answer();
+  while (waits.length) await answer();
+  out.first = [drawn().length === long.length, line()];
+  thread().scrollTop = -(drawn().length * 50 - 200);
+  top(); await settle(); out.first.push(waits[0].asked); await answer();
+  out.first.push(waits.length);
+
+  // left in the middle of a page
+  await open('ada', 1); near = () => true; await answer();
+  const leaving = waits.at(-1);
+  root.replaceChildren(); window.dispatchEvent(new Event('sautium:route')); await settle();
+  out.leaving = leaving.gone; waits.splice(0); near = () => false;
+
+  await open('ada', 1, msgs(1, 5));
   // the node's first sign and a connect ask again; a screen that was left asks nothing
   window.dispatchEvent(new Event('sautium:reached')); await settle();
   out.sign = waits.splice(0).map(w => w.to);
@@ -181,9 +267,47 @@ def test_a_chat_opened_again_before_the_answer_lets_go_of_the_sent_words(out):
 
 
 def test_a_reader_of_old_messages_is_told_of_what_lies_below_him_and_not_moved(out):
-    assert out["late"] == [None, 150]                         # one row came above: his own stays where it stood
-    assert out["below"] == ["New message ↓", 150]
+    assert out["reads"] == [["3", 0]]
+    assert out["late"] == [None, ["3", 0]]                    # one row came above: his own stays where it stood
+    assert out["below"] == ["New message ↓", ["3", 0]]
+    assert out["room"] == ["3", 0]                            # and where the room under him shrinks
     assert out["seen"] is None
+
+
+def test_the_older_messages_come_by_themselves_and_move_nothing(out):
+    assert out["opening"] == [{"limit": "51"}, 50, "m211", 0]
+    assert out["anew"] == {"since": "211|211"}               # the stretch from its oldest on, by its place
+    asked, before, after, rows, first, waiting, same = out["climbed"]
+    assert asked == {"limit": "51", "before": "211|211"}
+    assert before == after == ["211", 0] and (rows, first, waiting) == (100, "m161", 0)
+    assert same                                               # the messages there are not drawn anew
+
+
+def test_what_comes_and_goes_while_a_page_is_on_its_way_leaves_no_hole(out):
+    asked, before, after, below, first = out["meanwhile"]
+    assert asked == "161|161" and before == after
+    assert below == "2 new messages ↓"
+    assert first == "m162"                                    # its place went: the page is asked for from the new one
+    assert out["whole"] and out["shownNow"] == 151
+    at, after, below, whole = out["burst"]
+    assert at == after and below == "440 new messages ↓" and whole
+
+
+def test_older_messages_that_did_not_come_are_said_and_come_with_the_node(out):
+    assert out["line"] == [False, True, 0, True, 1]
+    assert out["dead"] == [True, False, "m60"]
+
+
+def test_a_climbed_thread_is_not_read_whole_at_every_change(out):
+    asked, rows, scroll, first, again = out["letGo"]
+    assert asked == {"since": "497|497"} and (rows, scroll) == (204, 0)
+    assert (first, again) == ("m447", 254)
+
+
+def test_a_thread_shown_from_its_first_message_is_read_whole(out):
+    whole, line, asked, waiting = out["first"]
+    assert whole and not line and asked == {"since": ""} and waiting == 0
+    assert out["leaving"] is True
 
 
 def test_an_open_chat_reads_again_at_the_nodes_sign_and_a_left_one_does_not(out):
