@@ -149,8 +149,11 @@ _CASCADE = [
 
 def _norm(col: str) -> str:
     # Unicode-safe: keep alnum (incl Cyrillic/accented); punctuation → space so
-    # "Part 1-5" → "part 1 5" (not "15"); then collapse + trim.
-    return f"btrim(regexp_replace(lower(btrim({col})),'[^[:alnum:]]+',' ','g'))"
+    # "Part 1-5" → "part 1 5" (not "15"); then collapse + trim. Composed first
+    # (NFC, as uuid_utils.normalize_key): a tag taken from a Mac's file name
+    # holds its accents as marks of their own, which are no alnum, and Hangul
+    # as single letters.
+    return f"btrim(regexp_replace(lower(btrim(normalize({col}, NFC))),'[^[:alnum:]]+',' ','g'))"
 
 
 # Materialise the candidate artist(s)' recordings into a session temp table once.

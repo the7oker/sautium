@@ -8,6 +8,7 @@ On a real PostgreSQL built from the migrations, MusicBrainz's rows made up
 (mb_fakes.Slice); skipped without a cluster."""
 
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -135,3 +136,34 @@ def test_a_band_whose_name_is_a_special_artists_alias_is_bound_by_its_music(node
         Library(cur, "Chorus").album("First", songs)
         _canon()
         assert links(cur) == {"Chorus": {band: "overlap_verified"}} and all(files(cur).values())
+
+
+# -- L7: tags in decomposed letters ---------------------------------------------
+
+NATIVE = {"Korean": ("김광석", "다시 부르기", ["사랑했지만", "거리에서", "그날들", "기다려줘", "나의 노래"]),
+          "Vietnamese": ("Trịnh Công Sơn", "Sơn Ca", ["Diễm xưa", "Biển nhớ", "Hạ trắng", "Cát bụi", "Một cõi đi về"]),
+          "Ukrainian": ("Їхній Гурт", "Її пісні", ["Їжак", "Йорж", "Відчуття", "Її", "Гай"]),
+          "Czech": ("Dvořák Trio", "Večer", ["Růže", "Něžná", "Příběh", "Štěstí", "Důvěra"])}
+
+
+@pytest.mark.parametrize("form", ("NFC", "NFD"))
+@pytest.mark.parametrize("language", list(NATIVE))
+def test_a_tag_binds_alike_composed_and_decomposed(node, language, form):
+    """Four of five files, out of order: the positions alone bind nothing,
+    the titles do — whatever form a Mac left them in."""
+    artist, album, titles = NATIVE[language]
+
+    def tag(t: str) -> str:
+        return unicodedata.normalize(form, t)
+
+    songs = [(t, 190 + 23.0 * i) for i, t in enumerate(titles)]
+    with node.cursor() as cur:
+        s = Slice(cur)
+        who = mbid()
+        group = record(s, s.credit((s.artist(who, artist), artist)), album, songs)
+        Library(cur, tag(artist)).album(tag(album), [(tag(t), sec) for t, sec in (songs[3], songs[0], songs[4], songs[1])])
+        _canon()
+        assert set(links(cur).popitem()[1]) == {who}
+        assert files(cur) == {t: unicodedata.normalize("NFC", t) for t in files(cur)}
+        cur.execute("SELECT DISTINCT musicbrainz_id::text FROM albums")
+        assert cur.fetchall() == [(group,)]
