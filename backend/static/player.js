@@ -229,7 +229,7 @@
           meterInterest.restate();
           // A message that came while there was no connection was said to
           // nobody: the badge, the friends list and an open thread read anew.
-          window.dispatchEvent(new CustomEvent('sautium:chat-changed'));
+          window.dispatchEvent(new CustomEvent('sautium:chat-changed', { detail: { connected: true } }));
         } else if (msg.t === 'library') {
           window.dispatchEvent(new CustomEvent('sautium:library', { detail: msg.d }));
         } else if (msg.t === 'meter') {
@@ -253,6 +253,8 @@
 
   // The tab that renders the output keeps its player: what sounds is here, and
   // its Pause with it (asRendered); the strip alone says the link is down.
+  // `currentState` stays the node's last word, as the button of an open Now
+  // Playing does: a tap asks for what the button shows.
   function armDisconnectPaint() {
     console.debug('events stream down; painting disconnected in',
       DISCONNECT_GRACE_MS / 1000 + 's');
@@ -263,7 +265,6 @@
       _statusSeq++;
       announceLink(false);
       if (paintRendered()) return;
-      currentState = 'disconnected';
       document.dispatchEvent(new CustomEvent('np-update', {
         detail: { state: 'disconnected' },
       }));
@@ -537,14 +538,16 @@
 
   // A Seek the route or the output refused is said, as a Pause is (playerCmd).
   async function playerSeek(position) {
-    if (shownHere() && browserRenderer.seekLocal(position)) return;
+    if (shownHere() && browserRenderer.seekLocal(position)) return { ok: true };
     const resp = await fetch('/api/player/seek', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ position }),
     }).catch(() => null);
     const body = await taken(resp);
-    if (!resp || !resp.ok || (body && body.ok === false)) await window.reportPlaybackResult(resp, body, 'seek');
+    const ok = !!resp && resp.ok && !(body && body.ok === false);
+    if (!ok) await window.reportPlaybackResult(resp, body, 'seek');
+    return { ok };
   }
 
   function togglePlayPause() {

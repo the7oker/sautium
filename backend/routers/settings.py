@@ -854,6 +854,10 @@ def _on_sync_notify(notifies: list) -> None:
     if "sautium_identity" in channels:
         notify_identity_subscribers()
         _guidance.moved()
+    if "sautium_internet" in channels:
+        # Launcher mode: what its P2P hears of the internet (p2p_manager)
+        import seed_import
+        seed_import.internet_answers()
     if load_meter.HOURS_CHANNEL in channels:
         quiet_changed()
     if MAKING_CHANNEL in channels:
@@ -869,8 +873,8 @@ def _on_sync_notify(notifies: list) -> None:
 # A sync's end and an import's records wake the pages through library_counts'
 # listener, which marks the Library's figures moved first
 _sync_listener = Listener("sync-sse-listener",
-                          ("sautium_identity", "sautium_notices", load_meter.CHANNEL,
-                           load_meter.HOURS_CHANNEL, MAKING_CHANNEL),
+                          ("sautium_identity", "sautium_notices", "sautium_internet",
+                           load_meter.CHANNEL, load_meter.HOURS_CHANNEL, MAKING_CHANNEL),
                           _on_sync_notify)
 
 

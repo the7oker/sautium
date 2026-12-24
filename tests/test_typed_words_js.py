@@ -6,7 +6,6 @@ skipped where Node is not.
   (a long log pasted to Support was refused by the node after it had left the
   field, and nothing was said).
 - The words of a screen left stay until the node has taken them.
-- An open chat keeps every message it showed, and never one with a hole.
 - One character of Han, kana or Hangul is a search."""
 
 import json
@@ -36,7 +35,6 @@ CODE = "\n".join((
     _block("const typedHere = {", "\n  };\n"), _block("function fieldLimit("), _block("function httpError("),
     _block("function unreachableCopy("), _block("function unansweredWords("),
     _block("function cameTooLate("), _block("const CAME_TOO_LATE", ";\n"), _block("async function refusalWords("),
-    _block("const THREAD_PAGE", ";\n"), _block("function threadShown("),
     _block("const enoughToSearch", ";\n")))
 
 DRIVER = r"""
@@ -68,17 +66,6 @@ const window = { Sautium: { auth: { clocksApart: () => null } } };
   const answer = (status, body) => ({ status, json: async () => { if (body === undefined) throw new Error(); return body; } });
   out.refused = [await refusalWords(answer(403, { detail: 'You blocked them.' })),
                  await refusalWords(answer(422, { detail: [{ msg: 'x' }] })), await refusalWords(answer(502))];
-
-  const msgs = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: from + i }));
-  const ids = s => [s.messages[0].id, s.messages[s.messages.length - 1].id, s.messages.length, s.older];
-  const none = { messages: [], older: false };
-  const opened = threadShown(none, msgs(50, 100));                    // 51 of them: 50 and "older"
-  const later = threadShown(opened, msgs(53, 103));
-  out.thread = {
-    few: ids(threadShown(none, msgs(1, 50))), opened: ids(opened), later: ids(later),
-    same: ids(threadShown(later, msgs(53, 103))), gap: ids(threadShown(later, msgs(300, 350))),
-    grown: ids(threadShown(threadShown(none, msgs(1, 50)), msgs(1, 51))),
-    cleared: ids(threadShown(later, msgs(1, 3))) };
 
   out.search = ['', 'a', 'і', 'ab', '空', 'あ', 'ア', '비', 'ㅂ', '1', '々'].map(enoughToSearch);
   process.stdout.write(JSON.stringify(out));
@@ -122,14 +109,6 @@ def test_what_was_typed_stays_until_the_node_has_those_words(out):
 def test_a_refusal_is_said_in_the_nodes_own_words_where_it_gave_any(out):
     assert out["refused"] == ["You blocked them.", "The node answered with an error (HTTP 422).",
                               "The node answered with an error (HTTP 502)."]
-
-
-def test_an_open_chat_keeps_what_it_showed_and_says_there_is_more(out):
-    assert out["thread"] == {
-        "few": [1, 50, 50, False], "opened": [51, 100, 50, True],
-        "later": [51, 103, 53, True], "same": [51, 103, 53, True],
-        "gap": [301, 350, 50, True],                                  # never a thread with a hole in it
-        "grown": [1, 51, 51, False], "cleared": [1, 3, 3, False]}
 
 
 def test_a_character_that_is_a_name_by_itself_is_a_search(out):

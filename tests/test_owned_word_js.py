@@ -485,7 +485,7 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
   {
     out.states = {};
     for (const [own, curated] of [['reading', 'missing'], ['reading', 'stopped'], ['unread', null], ['nothing', 'stopped'],
-                                  ['nothing', 'here'], ['none', 'here']]) {
+                                  ['nothing', 'here'], ['none', 'here'], ['none', 'waiting'], ['reading', 'waiting']]) {
       const p = page();
       const home = homeOn(p);
       nothing(p);
@@ -691,6 +691,8 @@ NO_FOLDER = {"text": "No music folder yet. Add one and your albums appear here; 
 MISSING = {"text": "The curated albums Home begins with are not here yet. They are downloaded once, over the Internet.",
            "button": "Download them now", "second": True}
 READING = {"text": "Reading your music folder — your albums appear here as they are found.", "button": None, "second": False}
+WAITING = {"text": "The curated albums Home begins with are not here yet: this node has no connection to the "
+                   "Internet. They load by themselves once it has one.", "button": None, "second": False}
 LOADING = {"text": "The curated albums are loading — they appear here when they are in.", "button": None, "second": False}
 
 
@@ -713,6 +715,9 @@ def test_a_button_stands_only_where_nothing_will_change_without_the_person(out):
     assert out["states"]["reading/missing"] == out["states"]["reading/stopped"] == [READING]
     assert out["loading"] == [LOADING]
     assert out["both"] == [READING, LOADING]
+    # those that wait for the network load by themselves too; his own music needs none
+    assert out["states"]["none/waiting"] == [NO_FOLDER, WAITING]
+    assert out["states"]["reading/waiting"] == [READING]
 
 
 def test_nothing_is_drawn_on_an_empty_home_before_its_state_is_known(out):

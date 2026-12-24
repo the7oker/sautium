@@ -150,6 +150,11 @@ def test_the_backend_builds_one_client_where_it_owns_the_peer_surface(conn, scra
     assert asyncio.run(scene(8801, MASTER)) == (None, None)     # the master runs none
     client, again = asyncio.run(scene(8801, ME))
     assert client is not None and again is client
+    # the master's stream connected: a seed import that waits for the network hears it
+    import seed_import
+    words = seed_import._words
+    client._on_master_reachable(("192.0.2.1", 8801))
+    assert seed_import._words == words + 1
 
 
 class _Note(SimpleNamespace):

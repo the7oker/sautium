@@ -70,6 +70,7 @@ class Target {
 
 class Node_ extends Target {
   constructor(doc) { super(); this.ownerDocument = doc; this.parentNode = null; this.childNodes = []; }
+  get nextElementSibling() { const sibs = this.parentNode ? this.parentNode.children : []; return sibs[sibs.indexOf(this) + 1] || null; }
   get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null; }
   get children() { return this.childNodes.filter(n => n instanceof Element); }
   get firstElementChild() { return this.children[0] || null; }
@@ -87,6 +88,7 @@ class Node_ extends Target {
     return n;
   }
   append(...ns) { for (const n of ns) this.appendChild(typeof n === 'string' ? new Text(this.ownerDocument, n) : n); }
+  replaceWith(n) { this.parentNode.insertBefore(n, this); this.remove(); }
   replaceChildren(...ns) { for (const c of [...this.childNodes]) c.remove(); this.append(...ns); }
   remove() {
     if (!this.parentNode) return;
@@ -95,6 +97,7 @@ class Node_ extends Target {
     this.parentNode = null;
   }
   contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+  get isConnected() { return this.ownerDocument.contains(this); }
   get textContent() { return this.childNodes.map(n => n.textContent).join(''); }
   set textContent(v) { this.replaceChildren(); if (v !== '' && v != null) this.append(String(v)); }
   *_descendants() { for (const c of this.children) { yield c; yield* c._descendants(); } }
@@ -158,6 +161,15 @@ class Element extends Node_ {
   set hidden(v) { this.toggleAttribute('hidden', !!v); }
   get disabled() { return this.hasAttribute('disabled'); }
   set disabled(v) { this.toggleAttribute('disabled', !!v); }
+  // a field's: the text typed (a test sets it), else the one its markup gives it
+  get value() {
+    if (this._value !== undefined) return this._value;
+    if (this.localName === 'textarea') return this.textContent;
+    if (this.localName !== 'select') return this.getAttribute('value') ?? '';
+    const options = this.querySelectorAll('option'), chosen = options.find(o => o.hasAttribute('selected')) || options[0];
+    return chosen ? chosen.value : '';
+  }
+  set value(v) { this._value = String(v); }
   set innerHTML(html) { this.replaceChildren(); this.appendChild(parse(this.ownerDocument, String(html))); }
   get innerHTML() { return this.childNodes.map(serialize).join(''); }
   get outerHTML() { return serialize(this); }
@@ -175,7 +187,7 @@ class Element extends Node_ {
     return { ...r, top: r.y, left: r.x, right: r.x + r.width, bottom: r.y + r.height };
   }
   getAnimations(opts) { return this.ownerDocument._animations(this, opts || {}); }
-  click() { this.dispatchEvent(new Ev('click', { bubbles: true, cancelable: true, detail: 1 })); }
+  click() { if (!this.disabled) this.dispatchEvent(new Ev('click', { bubbles: true, cancelable: true, detail: 1 })); }
   focus() {}
   blur() {}
 }

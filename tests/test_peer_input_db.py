@@ -465,7 +465,7 @@ def test_a_message_stored_with_an_impossible_time_closes_no_thread(world, at):
         cur.execute("SELECT id FROM friends WHERE public_key_hex = %s", (ME.pub,))
         fid = cur.fetchone()[0]
         cur.execute("UPDATE p2p_messages SET timestamp = %s, sent_at = %s WHERE content = 'one'", (at, at))
-    assert {m["content"] for m in asyncio.run(routes.get_messages(fid))} >= {"one", "two"}
+    assert {m["content"] for m in routes.get_messages(fid)} >= {"one", "two"}
     assert len(chat_wire.export_rows(world.master_db, fid, None)) >= 2
 
 

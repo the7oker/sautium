@@ -1007,8 +1007,13 @@
     const app = document.getElementById('app');
     if (!app) return;
 
-    if (layoutMode() === 'tablet' && route === 'more' && segments.length >= 2
-        && !ENTITY_KINDS.has(segments[1])) {
+    // A section opened anew is where the person goes (a toast's way to it):
+    // Now Playing would cover it on the phone, and stands on its window's
+    // layer on the tablet
+    const toSection = route === 'more' && segments.length >= 2 && !ENTITY_KINDS.has(segments[1]);
+    if (toSection && hash !== (_windowHash || _lastRenderedHash) && sheet.isOpen) sheet.hide();
+
+    if (layoutMode() === 'tablet' && toSection) {
       _windowLeaving = false;
       const deepLink = !_routeRoot;
       if (deepLink) {
@@ -1993,13 +1998,16 @@
     // four outputs report capabilities().seek). The bar paints optimistically
     // during the drag; the seek POSTs on release, and onStatus holds the SSE
     // repaint briefly so the bar doesn't snap back before the backend catches
-    // up (DLNA reports position at 1 Hz).
+    // up (DLNA reports position at 1 Hz). A seek the node does not take goes
+    // back to where the bar stood.
     _wireScrub() {
       const track = this.progressTrack;
       if (!track) return;
       this._scrubbing = false;
       this._trackLength = 0;
       this._seekHoldUntil = 0;
+      this._stood = null;         // where the bar stood by the node's word, while a drag it has not taken is drawn
+      this._drags = 0;
 
       const fracAt = (e) => {
         const r = track.getBoundingClientRect();
@@ -2016,6 +2024,8 @@
       track.addEventListener('pointerdown', (e) => {
         if (!this._trackLength) return;   // nothing playing / unknown length
         this._scrubbing = true;
+        this._drags += 1;
+        this._stood = this._stood || { at: parseFloat(this.progressFill.style.width) || 0, time: this.timeCurrent.textContent };
         track.classList.add('scrubbing');
         try { track.setPointerCapture(e.pointerId); } catch (_) {}
         preview(fracAt(e));
@@ -2033,13 +2043,40 @@
         preview(frac);
         const pos = Math.round(frac * this._trackLength);
         this._seekHoldUntil = Date.now() + 1500;
-        window.playerSeek(pos);
+        const mine = this._drags, to = { at: frac * 100, time: this.timeCurrent.textContent };
+        window.playerSeek(pos).then(({ ok }) => {
+          // One taken under a newer drag is what the newer goes back to
+          if (ok) this._stood = mine !== this._drags && this._stood ? to : null;
+          else if (mine === this._drags) this._putBack();
+        });
+        if (this._away) this._putBack();
       };
       track.addEventListener('pointerup', finish);
       track.addEventListener('pointercancel', () => {
+        if (!this._scrubbing) return;
         this._scrubbing = false;
         track.classList.remove('scrubbing');
+        this._putBack();
       });
+    },
+
+    _putBack() {
+      if (!this._stood) return;
+      const { at, time } = this._stood;
+      this._stood = null;
+      this._seekHoldUntil = 0;
+      this._paintProgress(at);
+      this.timeCurrent.textContent = time;
+    },
+
+    // While the node is not heard the strip over the sheet says so, and the
+    // player stands as the node last said it: no 0:00, no Play, and no second
+    // a seek of now would draw. A start it was in the middle of is not known
+    // to go on, and would spin for as long as the node is away.
+    nodeAway(away) {
+      this._away = away;
+      if (away && !this._scrubbing) this._putBack();
+      if (away && this.playPause) this.playPause.classList.remove('is-loading');
     },
 
     onStatus(data) {
@@ -2059,6 +2096,7 @@
       const holding = this._scrubbing
         || (this._seekHoldUntil && Date.now() < this._seekHoldUntil);
       if (!holding) {
+        this._stood = null;
         this._paintProgress(data.progress_percent || 0);
         if (this.timeCurrent) this.timeCurrent.textContent = data.position_formatted || '0:00';
       }
@@ -4609,7 +4647,10 @@
      start (GET /api/home/empty). A button stands only where nothing will
      change without the person (the owner's rule, 2026-12-23): while anything
      is under way — a scan that runs or is about to, the curated albums
-     loading — the words of it stand alone, and the albums take their place. */
+     loading — the words of it stand alone, and the albums take their place.
+     Curated albums that wait for the node's network (`later`) have no button
+     either, and stand beside his own music's: nothing is under way, and that
+     music needs no network. */
   const homeWhyCard = ({ text, attr = '', label = '', second = false }) => `
       <div class="empty-library">
         <div class="icon">${SETTINGS_ICONS.vinyl}</div>
@@ -4628,6 +4669,8 @@
     },
     curated: {
       loading: { text: 'The curated albums are loading — they appear here when they are in.' },
+      waiting: { text: 'The curated albums Home begins with are not here yet: this node has no connection to the Internet. They load by themselves once it has one.',
+                 later: true },
       missing: { text: 'The curated albums Home begins with are not here yet. They are downloaded once, over the Internet.',
                  attr: 'data-load-curated', label: 'Download them now' },
       stopped: { text: 'The curated albums Home begins with did not finish loading.',
@@ -4636,7 +4679,7 @@
   };
   function homeWhyHtml(said) {
     const cards = [HOME_WHY.own[said.own], HOME_WHY.curated[said.curated]].filter(Boolean);
-    const underWay = cards.filter(card => !card.label);
+    const underWay = cards.filter(card => !card.label && !card.later);
     // One filled button: his own music is the first step, the curated albums'
     // the second
     return (underWay.length ? underWay : cards).map((card, i) => homeWhyCard({ ...card, second: i > 0 })).join('');
@@ -11004,17 +11047,17 @@
   const SUPPORT_WAIT_LINE = {handshake: 'Waiting for Support',
                              key: 'Waiting for Support to learn your new key'};
 
-  function renderThreadHTML(messages, friend) {
-    if (!messages || messages.length === 0) {
-      return `<div class="thread-empty">No messages yet — say hi.</div>`;
-    }
-    const out = [];
+  // The thread message by message, `{ id, html }` each, what stands with it
+  // included: the date it opens, its state under it. Drawn so, a change
+  // redraws the messages it touched, and no other.
+  function threadRows(messages, friend) {
     let lastTs = null;
     let newestDelivered = null;
     for (const m of messages) {
       if (m.state === 'delivered') newestDelivered = m;
     }
-    for (const m of messages) {
+    return messages.map(m => {
+      const out = [];
       const ts = m.timestamp ? new Date(m.timestamp) : null;
       // Insert a date stamp on first message and whenever the gap
       // between consecutive messages crosses ~30 minutes — matches
@@ -11031,28 +11074,25 @@
         : (m.state === 'waiting' && SUPPORT_WAIT_LINE[friend && friend.support_wait])
           || MESSAGE_STATE_LINE[m.state];
       if (line) out.push(`<div class="msg-state">${line}</div>`);
-    }
-    return out.join('');
+      return { id: m.id, html: out.join('') };
+    });
   }
 
-  // The thread opens on this many of its newest messages
+  // The thread opens on this many of its newest messages, and the older ones
+  // come as many at a time.
   const THREAD_PAGE = 50;
+  // How many are kept above the reader: at the next change those over them
+  // are let go, and read again if he climbs there (a long thread, once
+  // climbed, would be read whole at every change after).
+  const THREAD_KEPT = 4 * THREAD_PAGE;
   // SendMessageRequest's bound (backend/routers/p2p.py)
   const MESSAGE_MAX = 10000;
 
-  // What the thread shows after an answer: `got`, the newest messages, oldest
-  // first, one more than a page. A message that slid out of that page while
-  // the thread is open stays (somebody may be reading it), unless more came
-  // at once than an answer holds: then the page alone, never a thread with a
-  // hole in it. `older`: the node keeps some that are not shown.
-  function threadShown(shown, got) {
-    if (got.length <= THREAD_PAGE) return { messages: got, older: false };
-    const at = shown.messages.length ? got.findIndex(m => m.id === shown.messages[0].id) : 1;
-    if (at >= 0) return { messages: got.slice(at), older: shown.older || at > 0 };
-    const ids = new Set(got.map(m => m.id));
-    const slid = shown.messages.filter(m => !ids.has(m.id));
-    if (slid.length === shown.messages.length) return { messages: got.slice(1), older: true };
-    return { messages: slid.concat(got), older: shown.older };
+  // A page as the node gives it, asked for one more than is shown: that one
+  // says that there are older.
+  function threadPage(got) {
+    const older = got.length > THREAD_PAGE;
+    return { messages: older ? got.slice(1) : got, older };
   }
 
   async function renderChatThread(root, friendKey) {
@@ -11094,14 +11134,17 @@
         <div class="hint" id="chatIdentity" hidden></div>
         <div class="thread-wrap">
           <div class="thread" id="chatThread">
-            <div class="e2ee-banner">
-              ${SVG_LOCK}
-              <span>messages are end-to-end encrypted via
-                <span class="e2ee-tag">NaCl</span></span>
+            <div class="thread-in">
+              <div class="e2ee-banner">
+                ${SVG_LOCK}
+                <span>messages are end-to-end encrypted via
+                  <span class="e2ee-tag">NaCl</span></span>
+              </div>
+              <div class="thread-older" id="chatOlder" hidden>Older messages are kept on this node and not shown here.</div>
+              <div class="thread-top" id="chatTop" aria-hidden="true"></div>
+              <div class="thread-messages" id="chatMessages"></div>
+              <div class="thread-end" id="chatEnd" aria-hidden="true"></div>
             </div>
-            <div class="thread-older" id="chatOlder" hidden>Older messages are kept on this node and not shown here.</div>
-            <div class="thread-messages" id="chatMessages"></div>
-            <div class="thread-end" id="chatEnd" aria-hidden="true"></div>
           </div>
           <button class="thread-below" type="button" id="chatBelow" hidden></button>
         </div>
@@ -11129,6 +11172,8 @@
     const fieldEl = screen.querySelector('#chatField');
     const sendEl = formEl.querySelector('.send-btn');
     const messagesEl = screen.querySelector('#chatMessages');
+    const topEl = screen.querySelector('#chatTop');
+    const olderEl = screen.querySelector('#chatOlder');
     const belowEl = screen.querySelector('#chatBelow');
 
     screen.querySelector('[data-action="back"]').addEventListener('click', () => {
@@ -11195,68 +11240,182 @@
     // button over the field. The end is watched by the browser
     // (IntersectionObserver, after the layout it judges), never computed at
     // a scroll that may be the layout's own.
-    let follow = true, below = 0;
+    // The thread's scroll is counted from its end (style.css .thread), so
+    // what is put above him or taken away there moves nothing, a phone's
+    // scroll running on by itself included; what changes under him does — a
+    // message, the room's height, every line in a phone turned on its side —
+    // and is put back: `place`, the message he reads and where it stands,
+    // taken as he scrolls and as the thread is drawn.
+    let follow = true, below = 0, place = null;
     function paintBelow() {
       belowEl.hidden = !below;
       belowEl.textContent = below > 1 ? `${fmtNum(below)} new messages ↓` : 'New message ↓';
     }
     function toEnd() {
       follow = true;
-      threadEl.scrollTop = threadEl.scrollHeight;
+      threadEl.scrollTop = 0;
     }
     const endWatch = new IntersectionObserver(entries => {
       follow = entries[entries.length - 1].isIntersecting;
       if (follow && below) { below = 0; paintBelow(); }
     }, { root: threadEl });
     endWatch.observe(screen.querySelector('#chatEnd'));
-    const roomWatch = new ResizeObserver(() => { if (follow) toEnd(); });
+    const markPlace = () => { place = firstInSight(); };
+    threadEl.addEventListener('scroll', markPlace, { passive: true });
+    function keepPlace() {
+      const moved = !follow && place && place.el.isConnected
+        ? place.el.getBoundingClientRect().top - place.top : 0;
+      if (moved) threadEl.scrollTop += moved;
+    }
+    const roomWatch = new ResizeObserver(keepPlace);
     roomWatch.observe(threadEl);
-    roomWatch.observe(messagesEl);
     belowEl.addEventListener('click', toEnd);
 
-    let shown = null;       // { messages, older }, null until the first answer
-    let drawn = null;       // the markup in the thread
+    // What the page has of the thread, a stretch that ends at its newest
+    // message: `{ messages, older }`, oldest first, `older` where the node
+    // keeps some above it. null until the first answer. Every read is for a
+    // place in the thread (a message's `key`), so the stretch has no hole in
+    // it, however many came at once and whichever went.
+    let shown = null;
+    const readMessages = async (stretch, signal) => {
+      const r = await fetch(`/api/p2p/friends/${fid}/messages?${new URLSearchParams(stretch)}`, { signal });
+      if (!r.ok) throw httpError(r);
+      return r.json();
+    };
+
+    const drawn = new Map();        // what stands in the thread: a message's id → its element and markup
+    function draw(rows) {
+      markPlace();
+      const stay = new Set(rows.map(row => row.id));
+      for (const [id, was] of drawn) {
+        if (!stay.has(id)) { was.el.remove(); drawn.delete(id); }
+      }
+      let at = messagesEl.firstElementChild;
+      for (const { id, html } of rows) {
+        let one = drawn.get(id);
+        if (!one) {
+          one = { el: document.createElement('div') };
+          one.el.className = 'msg';
+          drawn.set(id, one);
+        }
+        if (one.html !== html) one.el.innerHTML = one.html = html;
+        if (one.el === at) at = at.nextElementSibling;
+        else messagesEl.insertBefore(one.el, at);
+      }
+      const again = place && messagesEl.querySelector(`[data-msg="${place.id}"]`);    // drawn anew, perhaps
+      if (again) place.el = again;
+      keepPlace();
+      markPlace();
+    }
+    function drawThread() {
+      draw(shown.messages.length || shown.older ? threadRows(shown.messages, friend)
+        : [{ id: 'none', html: '<div class="thread-empty">No messages yet — say hi.</div>' }]);
+    }
+
+    // What changed: the stretch is read anew from its oldest message, or
+    // whole where nothing is older (one written before all of it may have
+    // come late).
     let asked = 0;          // this screen's own count: another chat's answer is no older one of this
     async function loadMessages() {
       const mine = ++asked, fresh = () => mine === asked;
-      let html, reading;
+      const far = shown ? farAbove() : 0;
+      const from = shown && (far || shown.older) ? shown.messages[far] : null;
+      const unread = new Set(shown ? shown.messages.slice(0, far) : []);
+      let got;
       try {
-        const r = await fetch(`/api/p2p/friends/${fid}/messages?limit=${THREAD_PAGE + 1}`);
-        if (!r.ok) throw httpError(r);
-        const got = await r.json();
+        got = await readMessages(from ? { since: from.key }
+          : shown && !shown.older ? { since: '' } : { limit: THREAD_PAGE + 1 });
+      } catch (err) {
+        console.warn('Could not load messages', err);
         if (!fresh()) return;
-        const before = new Set(((shown || {}).messages || got).map(m => m.id));
-        shown = threadShown(shown || { messages: [], older: false }, got);
-        reading = follow ? null : firstInSight();
+        if (shown) watchTop();                     // what is shown stands, and its top is looked at again
+        else draw([{ id: 'none', html: `<div class="thread-empty">${escapeHtml(unreachableCopy(err))}</div>` }]);
+        return;
+      }
+      if (!fresh()) return;
+      let climbed = false;
+      if (!shown) shown = threadPage(got);
+      else {
+        const before = new Set(shown.messages.map(m => m.id));
+        const above = from ? shown.messages.slice(0, shown.messages.findIndex(m => m.key === from.key)) : [];
+        shown = { messages: above.concat(got), older: shown.older };
         // One that was long on its way stands where it was written, above
         // the reader perhaps: only what lies under him is below
+        const reading = follow ? null : firstInSight();
         if (reading) {
           const at = shown.messages.findIndex(m => String(m.id) === reading.id);
           below += shown.messages.slice(at + 1).filter(m => m.direction === 'in' && !before.has(m.id)).length;
         }
-        html = renderThreadHTML(shown.messages, friend);
-      } catch (err) {
-        console.warn('Could not load messages', err);
-        if (shown || !fresh()) return;             // what is shown stands
-        html = `<div class="thread-empty">${escapeHtml(unreachableCopy(err))}</div>`;
+        // Let go as the answer is drawn, by where he stands now: what is
+        // drawn is always the whole of `shown`
+        const gone = farAbove();
+        if (gone) shown = { messages: shown.messages.slice(gone), older: true };
+        climbed = shown.messages.some(m => unread.has(m));
       }
-      // Any friend's event asks again: a thread it did not change is left
-      // alone, a selection in it included
-      if (html === drawn) return;
-      messagesEl.innerHTML = drawn = html;
-      screen.querySelector('#chatOlder').hidden = !(shown && shown.older);
+      drawThread();
       paintBelow();
-      const again = reading && messagesEl.querySelector(`[data-msg="${reading.id}"]`);
-      if (!again) { toEnd(); return; }
-      const moved = again.getBoundingClientRect().top - reading.top;
-      if (moved) threadEl.scrollTop += moved;
+      watchTop();
+      if (climbed) loadMessages();       // up to what this answer does not cover
     }
-    // The message at the top of what the reader sees, and where it stands
+
+    // The older ones come by themselves: the thread's top nearer than a
+    // screen above what is in sight asks for a page. Observed anew after
+    // every page and every change, it says again where the top is. One that
+    // could not be read is said there, and tried at the next change or when
+    // the reader comes to it again.
+    let climb = null;       // the page on its way
+    const topWatch = new IntersectionObserver(entries => {
+      if (entries[entries.length - 1].isIntersecting) loadOlder();
+    }, { root: threadEl, rootMargin: '100% 0%' });
+    function watchTop() {
+      topWatch.unobserve(topEl);
+      topWatch.observe(topEl);
+    }
+    function dropClimb() {
+      if (climb) climb.abort();
+      climb = null;
+    }
+    async function loadOlder() {
+      if (climb || !shown || !shown.older) return;
+      const mine = climb = new AbortController();
+      const from = (shown.messages[0] || { key: '' }).key;
+      let got = null;
+      try {
+        got = await readMessages({ limit: THREAD_PAGE + 1, before: from }, mine.signal);
+      } catch (err) {
+        if (climb === mine) console.warn('Could not load older messages', err);
+      }
+      if (climb !== mine) return;
+      climb = null;
+      if (!got) { olderEl.hidden = false; return; }
+      // Its place may have been let go meanwhile, or deleted
+      if ((shown.messages[0] || { key: '' }).key === from) {
+        const page = threadPage(got);
+        shown = { messages: page.messages.concat(shown.messages), older: page.older };
+        drawThread();
+      }
+      olderEl.hidden = true;             // after the page: a reader at the very top would be moved by the line's height
+      watchTop();
+    }
+
+    // The message at the top of what the reader sees, and where it stands:
+    // found by halves, for it is asked at every scroll of a long thread
     function firstInSight() {
       const top = threadEl.getBoundingClientRect().top;
-      const row = [...messagesEl.querySelectorAll('[data-msg]')]
-        .find(el => el.getBoundingClientRect().bottom > top);
-      return row && { id: row.dataset.msg, top: row.getBoundingClientRect().top };
+      const rows = messagesEl.children;
+      let at = 0, end = rows.length;
+      while (at < end) {
+        const half = (at + end) >> 1;
+        if (rows[half].getBoundingClientRect().bottom > top) end = half;
+        else at = half + 1;
+      }
+      const el = rows[at] && rows[at].querySelector('[data-msg]');
+      return el ? { el, id: el.dataset.msg, top: el.getBoundingClientRect().top } : null;
+    }
+    // How many of the messages shown lie further above him than are kept
+    function farAbove() {
+      const reading = firstInSight();
+      return reading ? Math.max(0, shown.messages.findIndex(m => String(m.id) === reading.id) - THREAD_KEPT) : 0;
     }
 
     async function markRead() {
@@ -11317,18 +11476,26 @@
     // stream per tab.
     const detach = () => {
       endWatch.disconnect();
+      topWatch.disconnect();
       roomWatch.disconnect();
+      dropClimb();
       window.removeEventListener('sautium:chat-changed', onChat);
-      window.removeEventListener('sautium:reached', onChat);
+      window.removeEventListener('sautium:reached', onReached);
       window.removeEventListener('sautium:identity', paintIdentity);
       window.removeEventListener('sautium:route', onRoute);
     };
-    const onChat = async () => {
+    const onChat = async e => {
       if (!document.contains(threadEl)) return detach();
+      // A connection anew: a page asked for before it went out on one this
+      // page has left, and may never be answered (a phone that slept)
+      if (e.detail && e.detail.connected) dropClimb();
       await loadFriend();      // status may have changed — and the bubbles' line reads it
       loadMessages();
       markRead();
     };
+    // The node's first sign: a page asked for before it went out on a link
+    // that died, and the thread may be one that could not be read
+    const onReached = () => onChat({ detail: { connected: true } });
     const onRoute = () => {
       if (!document.contains(threadEl)) detach();
     };
@@ -11343,7 +11510,7 @@
     }
     paintIdentity();
     window.addEventListener('sautium:chat-changed', onChat);
-    window.addEventListener('sautium:reached', onChat);    // a thread that could not be read
+    window.addEventListener('sautium:reached', onReached);
     window.addEventListener('sautium:identity', paintIdentity);
     window.addEventListener('sautium:route', onRoute);
   }
@@ -26582,7 +26749,9 @@
       _lastNpPreviewTrackId = d.preview_track_id != null ? d.preview_track_id : null;
       _lastNpTrackId = d.track_id != null ? d.track_id : null;
       mp.update(d);
-      sheet.onStatus(d);
+      const away = d.state === 'disconnected';
+      sheet.nodeAway(away);
+      if (!away) sheet.onStatus(d);
       updatePlayingHighlight();
       updateHqpDspReadout(d);
       updateHqpLimited(d);

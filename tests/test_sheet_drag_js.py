@@ -134,7 +134,7 @@ function page({ width = 360, height = 800, panNone = input.panNone } = {}) {
     paintCoverImg() {},
     ResizeObserver: class { observe() {} },     // no layout here: no size changes to report
   };
-  win.playerSeek = pos => seeks.push(pos);
+  win.playerSeek = pos => new Promise(done => { seeks.push(pos); seeks.answer = ok => done({ ok }); });
   vm.createContext(ctx);
   vm.runInContext(CODE + '\nthis.__more = moreDrawer; this.__np = sheet; this.__fab = updateFabVisibility;', ctx);
   return { win, document, ctx, navigated, seeks, more: ctx.__more, np: ctx.__np,
@@ -306,6 +306,62 @@ const out = {};
              dismissed: { ...drawn(npEl), isOpen: p.np.isOpen, fab: !fab.hidden } };
 }
 
+// -- a node that is not heard: the player stands as it last said, and a seek it did not take goes back
+{
+  const p = page(), { np, document } = p;
+  np.init(); np.show();
+  document.getElementById('npProgressTrack')._rect = { x: 0, y: 600, width: 300, height: 3 };
+  const bar = document.getElementById('npProgressTrack'), id = i => document.getElementById(i);
+  const player = () => [id('npTimeCurrent').textContent, id('npTimeTotal').textContent, id('npProgressFill').style.width,
+                        id('npPlayPauseSvg').querySelector('path').getAttribute('d').startsWith('M9 5h4v20') ? 'Pause' : 'Play',
+                        id('npRadioBtn').getAttribute('data-state')];
+  const status = { state: 'playing', length: 300, length_formatted: '05:00', position_formatted: '01:15', progress_percent: 25,
+                   radio_mode: true };
+  const hear = vm.runInContext(input.listener, Object.assign(p.ctx, { mp: { update() {} }, updatePlayingHighlight() {},
+    updateHqpDspReadout() {}, updateHqpLimited() {}, updateHqpProfile() {} }));
+  const say = d => hear({ detail: d });
+  const seekTo = x => { const f = p.finger(bar, x, 601); f.up(); };
+  out.away = (async () => {
+    const seen = {};
+    say(status); seen.said = player();
+    say({ state: 'disconnected' }); seen.away = player();
+    seekTo(150); seen.dragged = player();                         // put back at once: nobody would answer it
+    p.seeks.answer(false); await null; await null; seen.refused = player();
+    say({ ...status, state: 'paused', position_formatted: '01:16', progress_percent: 25.5 }); seen.back = player();
+    seekTo(150); seen.ahead = player();                           // drawn ahead of a node that is there
+    p.seeks.answer(false); await null; await null; seen.notTaken = player();
+    seekTo(150); p.seeks.answer(true); await null; await null; seen.taken = player();
+    // two drags in a row: back to where the node has it, never to what the first one drew
+    const twice = async (first, second) => { seekTo(60); const one = p.seeks.answer; seekTo(90); const two = p.seeks.answer;
+      seen.drawn = player(); one(first); await null; await null; two(second); await null; await null; return player(); };
+    seen.bothLost = await twice(false, false);
+    seen.secondLost = await twice(true, false);
+    seekTo(240); say({ state: 'disconnected' }); seen.onItsWay = player();
+    seen.seeks = p.seeks.slice();
+    // a start in flight takes no tap — and is not known to be one once the node is not heard
+    let taps = 0; p.win.togglePlayPause = () => { taps += 1; };
+    say({ ...status, state: 'loading' }); id('npPlayPauseBtn').click(); seen.taps = [taps];
+    say({ state: 'disconnected' }); id('npPlayPauseBtn').click(); seen.taps.push(taps);
+    return seen;
+  })();
+}
+
+// -- a section opened from over Now Playing (a toast's way to it) is where the person is: the player leaves
+out.section = Object.fromEntries(['phone', 'tablet'].map(mode => {
+  const p = page(mode === 'tablet' ? { width: 818 } : {}), { np, document } = p;
+  let hash = 'home';
+  document.body.appendChild(Object.assign(document.createElement('main'), { id: 'app' }));
+  Object.assign(p.ctx, { layoutMode: () => mode, parseHash: () => hash, _windowHash: '', _windowDepth: 0, _windowIntent: 'back',
+    _windowLeaving: false, _routeRoot: null, _lastRenderedHash: '', WIDE_WINDOW_ROUTE: /^$/, location: { href: '' },
+    history: { state: null, replaceState() {} }, leaveWindow() {}, routes: { home() {}, more() {}, browse() {} } });
+  p.win.scrollTo = () => {};
+  const go = to => { hash = to; vm.runInContext('mountRoute()', p.ctx); return np.isOpen; };
+  np.init(); go('home'); np.show();
+  const seen = [go('browse'), go('more/machine')];
+  np.show(); seen.push(go('more/machine'));                    // the screen under it read anew
+  return [mode, seen];
+}));
+
 // -- a settle ends at its transitionend, never sooner
 {
   const p = page();
@@ -418,7 +474,7 @@ const out = {};
   out.tablet = { scrolled: scrolledOut, scrim: scrimOut, released, scrimEnd, ended: { ...drawn(npEl), isOpen: p.np.isOpen } };
 }
 
-console.log(JSON.stringify(out));
+out.away.then(seen => console.log(JSON.stringify({ ...out, away: seen })));
 """
 
 
@@ -428,11 +484,17 @@ def _run() -> dict:
         _function("updateNavActive"),
         "  const FAB_HIDDEN_ROUTES = new Set(['friends']);",
         _function("updateFabVisibility"),
+        _function("transportBusy"),
+        _function("mountWindowBody"),
+        _function("removeWindow"),
+        _function("mountRoute"),
         _object("sheet"),
         _object("moreDrawer"),
     ])
     markup = _between(INDEX, '  <div id="npSheet"', "  <!-- Queue sheet")
-    payload = json.dumps({"code": code, "npMarkup": markup, "panNone": _no_pan(), "panNoneTablet": _no_pan(TABLET)})
+    listener = _between(SHELL, "document.addEventListener('np-update', e => {\n      const d = e.detail || {};", "\n    });")
+    listener = f"let _lastNpMediaFileId, _lastNpPreviewTrackId, _lastNpTrackId; ({listener.split(', ', 1)[1]}\n    }})"
+    payload = json.dumps({"code": code, "npMarkup": markup, "listener": listener, "panNone": _no_pan(), "panNoneTablet": _no_pan(TABLET)})
     result = subprocess.run([NODE, "-e", DRIVER, str(REPO_ROOT / "tests" / "dom_page.js")],
                             input=payload, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -523,6 +585,37 @@ def test_now_playing_leaves_by_its_hide_and_its_seek_bar_keeps_its_drag(run):
     assert np["idleBar"] == {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True}
     assert np["scrolled"] == {"panned": True, "scrollTop": 0, "isOpen": True}
     assert np["dismissed"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False, "fab": True}
+
+
+def test_a_node_that_is_not_heard_leaves_the_player_as_it_last_said(run):
+    """B-592: no 0:00 and no Play for a node that does not answer. What a drag
+    of the bar drew goes back where the node does not take the seek, at once
+    where it is not heard: nothing says when it would."""
+    away = run["away"]
+    said = ["01:15", "05:00", "25%", "Pause", "on"]
+    assert away["said"] == away["away"] == away["dragged"] == away["refused"] == said
+    assert away["back"] == away["notTaken"] == ["01:16", "05:00", "25.5%", "Play", "on"]
+    assert away["ahead"] == away["taken"] == ["2:30", "05:00", "50%", "Play", "on"]
+    assert away["drawn"] == ["1:30", "05:00", "30%", "Play", "on"]
+    assert away["bothLost"] == away["taken"]
+    assert away["secondLost"] == away["onItsWay"] == ["1:00", "05:00", "20%", "Play", "on"]
+    assert away["seeks"] == [150, 150, 150, 60, 90, 60, 90, 240]
+    assert away["taps"] == [0, 1]
+
+
+def test_a_section_opened_from_over_now_playing_is_seen(run):
+    """On the phone the player would cover it, on the tablet the section's
+    window has the player's own layer: they are never open together."""
+    assert run["section"] == {"phone": [True, False, True], "tablet": [True, False, True]}
+
+
+def test_now_playing_gives_way_to_the_strip():
+    """The strip stands above Now Playing on the tablet, its card in the room
+    beneath; on the phone the sheet starts where the strip ends (B-592)."""
+    rules, tablet = _rules(CSS), _rules(CSS, TABLET)
+    assert rules[".np-sheet"]["inset"] == "var(--strip-h) 0 0"
+    assert tablet[".np-sheet"]["inset"] == "0" and "var(--strip-h)" in tablet[".np-sheet"]["padding-top"]
+    assert int(tablet[".np-sheet"]["z-index"]) < int(tablet[".notice-strip"]["z-index"]) < int(rules[".queue-sheet"]["z-index"])
 
 
 def test_a_settle_ends_at_its_transitionend(run):

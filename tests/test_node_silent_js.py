@@ -396,7 +396,7 @@ CORE = "\n".join([
 
 DRIVER = r"""
 'use strict';
-const { Window } = require(process.argv[process.argv.length - 1]);
+const { Window, Ev } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const window = new Window({ innerWidth: 360, innerHeight: 800 });
 window.Sautium = { auth: { clocksApart: () => null } };
@@ -420,7 +420,7 @@ const fetch = (url, opts = {}) => {
   sent.push([opts.method || 'GET', url, opts.body ? JSON.parse(opts.body) : null]);
   const a = answers.length ? answers.shift() : 'gone';
   return new Promise((resolve, reject) => setImmediate(() => (a === 'gone' ? reject(new NodeSilent(change))
-    : resolve({ ok: a === 200, status: a, json: async () => ({ detail: 'Refused here.' }), text: async () => '' }))));
+    : resolve({ ok: a === 200, status: a, json: async () => ({ detail: 'Refused here.' }), text: async () => '{}' }))));
 };
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d); return d; };
@@ -594,6 +594,146 @@ def test_the_queue_goes_back_unless_the_nodes_own_word_came():
         _method("_drawAhead(tracks)"))
     assert out == {"order": [[SAID], ["231", "123"]], "removed": [[SAID], ["13", "123"]], "newer": [[SAID], 1],
                    "both": [2, "123"], "secondLost": [1, "231"], "firstLost": [1, "321"]}
+
+
+DETAIL_PAGES = {
+    "renderArtist": ("/api/artists/a1", "Artist not found."), "renderAlbum": ("/api/albums/a1", "Album not found."),
+    "renderReleaseGroup": ("/api/release-groups/a1", "Release group not found."),
+    "renderSession": ("/api/home/listening-history/a1", "Session not found."),
+    "renderGenre": ("/api/genres/a1", "Genre not found.")}
+
+
+def _reading(name: str) -> str:
+    """A detail page's reading of its payload as written — up to what it does
+    with one that could not be read; a payload that was is counted."""
+    page = _function(name)
+    if name == "renderAlbum":
+        at = page.index("    let loadSeq = 0;")
+        end = "        return;\n      }\n"
+        assert "\n    loadAndRender();\n  }" in page or "\n    await loadAndRender();\n  }" in page
+        page = (page[:page.index("    let similarItems")] + page[at:page.index(end, page.index("drawUnread(")) + len(end)]
+                + "      screen.innerHTML = '';\n      read.push(screen);\n    };\n    return loadAndRender();\n  }")
+    else:
+        end = "      return;\n    }\n"
+        page = page[:page.index(end, page.index("drawUnread(")) + len(end)] + "    read.push(screen);\n  }"
+    return page
+
+
+@pytest.mark.parametrize("name", DETAIL_PAGES)
+def test_a_detail_page_the_node_did_not_answer_for_is_drawn_at_the_nodes_first_sign(name):
+    """ "reconnecting…" ends by itself: the page the person still looks at asks
+    again at each first sign of the node until it is read — one he left does
+    not, nor one the node answered for, with no such entity."""
+    url, not_found = DETAIL_PAGES[name]
+    out = _page(r"""async () => {
+      const waiting = [];
+      window.addEventListener = (type, fn, opts) => { if (type === 'sautium:reached' && opts.once) waiting.push(fn); };
+      const sign = async node => { answers = node; sent.length = 0; waiting.splice(0).forEach(fn => fn()); await settle();
+                                   return [sent.map(s => s[1]), shown(), waiting.length]; };
+      const root = el('<div></div>').childNodes[0];
+      const shown = () => { const p = root.querySelector('.placeholder-body'); return p && p.textContent; };
+      const open = async node => { answers = node; sent.length = 0; await PAGE(root, 'a1'); await settle();
+                                   return [sent.map(s => s[1]), shown(), !!root.querySelector('.back-link'), waiting.length]; };
+      const out = { silent: await open([]), stillSilent: await sign([]), back: await sign([200]), read: read.length };
+      out.stands = root.contains(read[0]);
+      out.missing = await open([404]);
+      await open([]); root.replaceChildren(); out.left = await sign([200]);
+      return out;
+    }""".replace("PAGE", name), _function("drawUnread"), _reading(name),
+        "const read = [], followReach = () => {}, followPlaces = () => {}; window.goBack = () => {};")
+    silent = "The node is not answering right now — reconnecting…"
+    assert out["silent"] == [[url], silent, True, 1]
+    assert out["stillSilent"] == [[url], silent, 1]
+    assert (out["back"], out["read"], out["stands"]) == ([[url], None, 0], 1, True)
+    assert out["missing"] == [[url], not_found, True, 0]
+    assert out["left"] == [[], None, 0]
+
+
+GEAR_NOTES = "\n".join([
+    re.search(r"\n  const GEAR_NOTES_MAX = .*;", SHELL).group(0), _function("fmtNum"),
+    "function open(root, g) {",
+    _between("      const notesKey = `gear.notes:", "      const body = gearFrame("),
+    "root.innerHTML = `" + _between('          <div class="notes-card">', '          <div class="gear-detail-actions">') + "`;",
+    _between("      const notes = root.querySelector('#gearNotes');", "      const removeBtn = root.querySelector('[data-remove]');"),
+    "}"])
+
+
+def test_gear_notes_the_node_did_not_take_stay_and_are_sent_when_the_page_is_opened_again():
+    """They save themselves a moment after the last key: a node away or a
+    refusal is said, the words stand in the field, and the page opened anew
+    shows them and sends them once more. Past the limit nothing is sent."""
+    out = _page(r"""async () => {
+      let due = null;
+      globalThis.setTimeout = fn => { due = fn; return 1; };
+      globalThis.clearTimeout = () => { due = null; };
+      const g = { id: 7, notes: 'the node has these' };
+      const root = el('<div></div>').childNodes[0];
+      const field = () => root.querySelector('#gearNotes'), line = () => root.querySelector('#gearNotesLimit');
+      const type = async (text, node, typedOn) => {
+        answers = node; sent.length = 0;
+        field().value = text; field().dispatchEvent(new Ev('input'));
+        if (due) { const save = due; due = null; save(); }
+        if (typedOn) { field().value = typedOn; typedHere.hold('gear.notes:7', typedOn); }
+        const words = await said();
+        return [sent.map(s => [s[0], s[1], s[2].notes]), words, field().value, typedHere.get('gear.notes:7') ?? null, g.notes];
+      };
+      const again = async node => { answers = node; sent.length = 0; open(root, g);
+        const words = await said(); return [field().value, sent.map(s => s[2].notes), words, typedHere.get('gear.notes:7') ?? null]; };
+      open(root, g);
+      const out = { opened: [field().value, sent.length] };
+      out.taken = await type(' new ones ', [200]);
+      out.silent = await type('typed while it was away', []);
+      out.againSilent = await again([]);
+      out.refused = await type('typed for a refusal', [409]);
+      out.again = await again([200]);
+      out.onceMore = await again([]);
+      out.typedOn = await type('first', [200], 'first and more');
+      out.long = await type('x'.repeat(GEAR_NOTES_MAX + 1), []);
+      out.longLine = [line().hidden, line().classList.contains('is-over'), line().textContent.replace(/\u00A0/g, ' ')];
+      out.longAgain = (await again([])).slice(1, 3);
+      return out;
+    }""", GEAR_NOTES)
+    assert out["opened"] == ["the node has these", 0]
+    assert out["taken"] == [[["PUT", "/api/profile/gear/7", "new ones"]], [], " new ones ", None, " new ones "]
+    away = "typed while it was away"
+    assert out["silent"] == [[["PUT", "/api/profile/gear/7", away]], [SAID], away, away, " new ones "]
+    assert out["againSilent"] == [away, [away], [SAID], away]
+    assert out["refused"][1:4] == [[["gear.notes", "Notes not saved", "Refused here."]],
+                                   "typed for a refusal", "typed for a refusal"]
+    assert out["again"] == ["typed for a refusal", ["typed for a refusal"], [], None]
+    assert out["onceMore"] == ["typed for a refusal", [], [], None]          # the node has them: nothing is sent
+    assert out["typedOn"][2:4] == ["first and more", "first and more"]        # typed on while they were on their way
+    assert out["long"][:2] == [[], []]
+    assert out["longLine"] == [False, True, "4 001 of 4 000 characters — not saved until it is shorter"]
+    assert out["longAgain"] == [[], []]
+
+
+def test_edit_profile_closes_on_the_nodes_yes_alone():
+    out = _page(r"""async () => {
+      let drawn = 0;
+      const render = () => { drawn += 1; }, addGearDrag = () => {};
+      const PROFILE_ICONS = { close: '' }, COUNTRY_OPTIONS = [{ code: 'SE', name: 'Sweden' }, { code: 'UA', name: 'Ukraine' }];
+      const sheet = () => document.querySelector('.add-gear-overlay'), q = s => sheet().querySelector(s);
+      EDITOR
+      const save = async node => {
+        answers = node; sent.length = 0; q('[data-save]').click();
+        const words = await said();
+        return [sent.map(s => s[2]), !!sheet(), sheet() && [q('#editMsg').hidden, q('#editMsg').textContent, q('#editBio').value,
+                                                            q('[data-save]').disabled], words, drawn];
+      };
+      openInlineProfileEditor({ display_name: 'Mira', city: 'Lund', country: 'SE', bio: 'Records on Sundays' });
+      q('#editBio').value = '  Records every day ';
+      const out = { silent: await save([]), refused: await save([422]) };
+      q('#editBio').value = 'x'.repeat(BIO_MAX + 1); q('#editBio').dispatchEvent(new Ev('input')); out.long = await save([200]);
+      q('#editBio').value = 'Records every day'; q('#editBio').dispatchEvent(new Ev('input')); out.taken = await save([200]);
+      return out;
+    }""".replace("EDITOR", _function("openInlineProfileEditor")),
+        re.search(r"\n  const BIO_MAX = .*;", SHELL).group(0), _function("fmtNum"))
+    typed = {"display_name": "Mira", "city": "Lund", "country": "SE", "bio": "Records every day"}
+    assert out["silent"] == [[typed], True, [True, "", "  Records every day ", False], [SAID], 0]
+    assert out["refused"] == [[typed], True, [False, "Not saved. Refused here.", "  Records every day ", False], [], 0]
+    assert out["long"][0] == [] and out["long"][1] and out["long"][2][3] is True
+    assert out["taken"] == [[typed], False, None, [], 1]
 
 
 def test_what_the_page_sends_by_itself_speaks_nowhere():

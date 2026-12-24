@@ -215,6 +215,8 @@ def test_an_event_that_says_the_internet_answers_asks_at_the_floors_end(unborn, 
 def test_an_event_past_the_floor_asks_at_once(unborn, authority, monkeypatch):
     manager, went = _manager(monkeypatch, floor=0.0)
     manager._diag = types.SimpleNamespace(master_reachable=lambda addr: None)
+    told = []
+    manager._notify_blocking = told.append
 
     async def scenario():
         await _waiting(manager, went)
@@ -223,6 +225,7 @@ def test_an_event_past_the_floor_asks_at_once(unborn, authority, monkeypatch):
         await _held(manager, went)
     asyncio.run(scenario())
     assert len(unborn.asks) == 1 and went.pickups == 1
+    assert told == ["sautium_internet"]       # the backend's process hears it too (seed_import)
 
 
 def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, authority, monkeypatch):

@@ -371,11 +371,15 @@ class AddressWatch:
     from moves — `new` None while there is no default route, and the next
     route after one is a move again, even to the address before: what was
     set up then may have lapsed meanwhile. One telling at a time: news that
-    comes during one is read once it returns."""
+    comes during one is read once it returns. `on_open(address)`: told once,
+    before any move, the address the watch starts from — for a listener whose
+    own work read one before the system was heard."""
 
     def __init__(self, on_moved: Callable[[Optional[str], Optional[str]], Awaitable[None]], *,
+                 on_open: Optional[Callable[[Optional[str]], Awaitable[None]]] = None,
                  feed=None, source: Callable[[], Optional[str]] = default_source):
         self._on_moved = on_moved
+        self._on_open = on_open
         self._feed = feed
         self._source = source
         self.address: Optional[str] = None
@@ -397,6 +401,8 @@ class AddressWatch:
         self.address = self._source()
         logger.info("LAN address: %s, followed as it moves", self.address or "none (no default route)")
         try:
+            if self._on_open is not None:
+                await self._on_open(self.address)
             while True:
                 await news.wait()
                 news.clear()

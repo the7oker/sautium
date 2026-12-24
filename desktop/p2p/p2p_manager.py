@@ -719,7 +719,7 @@ class P2PManager:
         re-announce cycles — and the sync loop's first source."""
         await self._dht_service.wait_ready()
         if self._dht_service.bootstrapped:
-            self._authority_may_answer()
+            self._internet_answers()
 
         from desktop.node_identity import get_account_info
         account_info = get_account_info()
@@ -989,13 +989,23 @@ class P2PManager:
         logger.warning(f"identity certificate unavailable — asked again in {wait:.0f} s"
                        + ("" if asked.answered else ", or sooner when the network answers"))
 
-    def _authority_may_answer(self) -> None:
+    def _internet_answers(self) -> None:
         """An event that says the internet answers again (the loop's thread):
-        the DHT filled from nodes that answered, the master's stream
-        connected, the verdict turned reachable. A certificate still waited
-        for, whose last ask did not reach the authority, is asked at once —
-        or, within REACH_FLOOR_S of the last ask, at its end; an event while
-        an ask is out decides the next one should that ask not reach it."""
+        the DHT filled from nodes that answered (said once, as it starts), the
+        master's stream connected, the verdict turned reachable. What waits
+        for it goes: the certificate here, the curated albums in the backend's
+        process (NOTIFY sautium_internet, backend/seed_import)."""
+        self._authority_may_answer()
+        asyncio.get_running_loop().run_in_executor(
+            None, self._notify_blocking, "sautium_internet"
+        ).add_done_callback(_said_if_failed("the word that the internet answers"))
+
+    def _authority_may_answer(self) -> None:
+        """The internet answers again (_internet_answers): a certificate
+        still waited for, whose last ask did not reach the authority, is
+        asked at once — or, within REACH_FLOOR_S of the last ask, at its end;
+        an event while an ask is out decides the next one should that ask not
+        reach it."""
         if self._cert_state == "asking":
             self._cert_reach_seen = True
             return
@@ -1054,7 +1064,7 @@ class P2PManager:
         """The master's wake stream connected (the chat client, on this
         loop): the support diagnostics resume, and the internet answers."""
         self._diag.master_reachable(addr)
-        self._authority_may_answer()
+        self._internet_answers()
 
     def _restart_identity_proof_worker(self) -> None:
         """The certificate changed under the worker (the Web UI's email
@@ -1336,7 +1346,7 @@ class P2PManager:
         a verdict turned reachable, at whatever port, is a peer or the
         master's call-back that reached this node over the internet."""
         if status == "reachable" and self._verdict != "reachable":
-            self._authority_may_answer()
+            self._internet_answers()
         self._verdict = status
         if self._volunteer is not None:
             self._volunteer.wake()

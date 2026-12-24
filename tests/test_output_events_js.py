@@ -735,7 +735,7 @@ NOW_PLAYING_HANDLERS = {
         "source": "        const playing = data.state === 'playing' && data.source !== 'external';",
         "attributes": {"d", "data-state"}, "classes": {"is-loading"},
         "assigned": {"_identity", "_detailKey", "lastDetail", "_npAlbumId", "_npMfId", "_npPreviewTid", "_npProvider",
-                     "_trackLength", "hidden", "lastTrackKey", "textContent", "disabled"},
+                     "_trackLength", "_stood", "hidden", "lastTrackKey", "textContent", "disabled"},
     },
     "mp": {
         "reads": {"album", "artist", "cover_id", "cover_url", "media_file_id", "provider_cover_url", "song", "source",

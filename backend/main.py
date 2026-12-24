@@ -1441,6 +1441,9 @@ async def lifespan(app: FastAPI):
                 global _dht_reannounce_task
                 try:
                     await _dht_service.wait_ready()
+                    if _dht_service.bootstrapped:
+                        import seed_import
+                        seed_import.internet_answers()
 
                     # The discovery key — how peers find this node at all.
                     await _dht_service.announce_node()
@@ -1572,6 +1575,12 @@ async def lifespan(app: FastAPI):
             background_enrichment.start()
     except Exception as e:
         logger.warning(f"Background enrichment autostart failed: {e}")
+
+    # The curated albums, where the network was not there for them: its
+    # return brings them (B-611)
+    import seed_import
+    if await asyncio.to_thread(seed_import.network_wanted):
+        _host_tasks.append(_host_task(seed_import.follow_network()))
 
     # The re-read of old tracks: goes on where the owner started it
     from reread import reread
