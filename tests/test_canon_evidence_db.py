@@ -258,3 +258,47 @@ def test_one_remix_does_not_pass_for_another(node, held, mine, theirs, apart, bo
             cur.execute("UPDATE album_artists SET artist_id = %s", (other.id,))
         _canon()
         assert files(cur) == {"Harbour": "Harbour", "Night Bus": "Night Bus", mine: theirs if bound else None}
+
+
+# -- L6: a pair parted by its names alone ------------------------------------------
+
+@pytest.mark.parametrize("name", ("Marmalade & Toast", "Marmalade and Toast", "Marmalade / Toast"))
+def test_a_pair_parted_by_names_alone_is_no_word_of_sound(node, name):
+    """A duo of its own, which MusicBrainz does not have, beside an artist
+    of each part's name: both took the MBIDs `overlap_verified`."""
+    with node.cursor() as cur:
+        s = Slice(cur)
+        ids = {n: mbid() for n in ("Marmalade", "Toast")}
+        for n, m in ids.items():
+            s.artist(m, n)
+        Library(cur, name).album("Kitchen Tapes", [("Oven", 201), ("Butter", 187), ("Crumbs", 244)])
+        _canon(2)
+        assert links(cur) == {n: {m: "name_exact"} for n, m in ids.items()}
+
+
+def test_a_pair_its_recordings_credit_is_heard(node):
+    with node.cursor() as cur:
+        s = Slice(cur)
+        ids = {n: mbid() for n in ("Marmalade", "Toast")}
+        songs = [("Oven", 201), ("Butter", 187), ("Crumbs", 244)]
+        record(s, s.credit(*[(s.artist(m, n), n) for n, m in ids.items()]), "Kitchen Tapes", songs)
+        Library(cur, "Marmalade & Toast").album("Kitchen Tapes", songs)
+        _canon(2)
+        assert links(cur) == {n: {m: "overlap_verified"} for n, m in ids.items()}
+
+
+def test_a_name_takes_no_mbid_from_an_artist_who_owns_files(node):
+    """"Marmalade" is another row's by its own album; the pair's part of the
+    name does not take it over."""
+    with node.cursor() as cur:
+        s = Slice(cur)
+        his, toast = mbid(), mbid()
+        songs = [("Spread", 210), ("Orange", 190), ("Peel", 260)]
+        record(s, s.credit((s.artist(his, "Marmalade", aliases=("The Marmalade",)), "Marmalade")), "Jars", songs)
+        s.artist(toast, "Toast")
+        Library(cur, "Marmalade").album("Jars", songs)
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+                    "SELECT %s, id, 'overlap_verified' FROM artists", (his,))
+        Library(cur, "The Marmalade & Toast").album("Kitchen Tapes", [("Oven", 201), ("Butter", 187)])
+        _canon(2)
+        assert links(cur) == {"Marmalade": {his: "overlap_verified"}, "Toast": {toast: "name_exact"}}

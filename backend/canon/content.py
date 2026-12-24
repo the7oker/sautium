@@ -3178,9 +3178,21 @@ def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
     """Split a collaboration into its MB credit members (primary = position 0),
     each stamped with its own MBID. Reuses the deterministic compound-split
     primitive (members recorded in artist_members; a row a file's identity
-    names keeps its tracks and albums, CANON-SYNC-1 Q10). Returns `plan` as
+    names keeps its tracks and albums, CANON-SYNC-1 Q10). A member one of the
+    plan's recordings is credited to is heard, 'overlap_verified'; one his
+    name alone gave (the name path) is 'name_exact', the name tier's word, and
+    takes no MBID from a row that names files: promote_name_anchors raises it
+    when his files' recordings bear it out (L6). Returns `plan` as
     the row's albums are applied by: the groups it verified and its files'
     recordings, no artist MBID — those are the members'."""
+    heard = {r["m"] for r in db_query("""
+        SELECT DISTINCT a.gid::text AS m
+          FROM mb_recording rec
+          JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+          JOIN mb_artist a ON a.id = acn.artist
+         WHERE rec.gid = ANY(%(recs)s::uuid[]) AND a.gid = ANY(%(m)s::uuid[])""",
+        {"recs": [r for alb in plan["albums"] for r in alb["recordings"].values()],
+         "m": [m for _n, m in members if m]})}
     db = SessionLocal()
     try:
         parts = [m[0] for m in members]
@@ -3196,10 +3208,13 @@ def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
         for mname, mmbid in members:
             if not mmbid:   # name-fallback member with ambiguous MB namesakes
                 continue
+            by_sound = str(mmbid) in heard
             db.execute(_sql("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
-                            "VALUES (:m, :a, 'overlap_verified') "
-                            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
-                       {"m": mmbid, "a": str(artist_uuid(mname))})
+                            "VALUES (:m, :a, CAST(:tier AS mb_match_confidence)) "
+                            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"
+                            + ("" if by_sound else _HOLDER_NAMES_NO_FILE)),
+                       {"m": mmbid, "a": str(artist_uuid(mname)),
+                        "tier": "overlap_verified" if by_sound else "name_exact"})
         db.commit()
     finally:
         db.close()
