@@ -251,7 +251,8 @@ class P2PManager:
     async def _lan_moved(self, old: Optional[str], new: Optional[str]) -> None:
         """The address this machine's default route leaves from moved
         (desktop/p2p/lan_address.AddressWatch): the LAN beacon goes out from
-        the new one now; the router's mapping follows in its keeper —
+        the new one now, and the DHT fills its table there if it has none
+        (DHTService.network_answers); the router's mapping follows in its keeper —
         running, or about to (start) — which then re-announces and asks the
         verdict (_mapping_followed); with no keeper (no miniupnpc, no
         listener), both are asked here.
@@ -262,6 +263,7 @@ class P2PManager:
             self._upnp.route_lost()
             return
         self._lan_discovery.beacon_now()
+        self._dht_service.network_answers()
         if self._upnp.address_moved():
             return
         if self._chat_client:
@@ -356,6 +358,7 @@ class P2PManager:
         if self._load_meter is not None:
             self._dht_service.set_pace_provider(self._load_meter.announce_pace)
         self._dht_service.set_seen_elsewhere_listener(self._seen_elsewhere)
+        self._dht_service.set_joined_listener(self._dht_joined)
         docker_ports = p2p_cfg.get("docker_ports", [])
         invite_code = account_info.get("invite_code", "") if account_info else ""
         self._lan_discovery = LANDiscovery(
@@ -756,7 +759,21 @@ class P2PManager:
         self._reannounce_task = asyncio.create_task(
             self._dht_service.periodic_reannounce()
         )
+        # With no network the DHT is no source yet: _dht_joined says it
+        if self._dht_service.bootstrapped:
+            self._walk.first_source.set()
+
+    def _dht_joined(self) -> None:
+        """The DHT's table filled after the start had gone on without
+        (DHTService.set_joined_listener, once; its keys it tells itself): the
+        start's other steps get their due — the internet answers, the sync
+        walk has its first source, and the verdict is asked, whose probe at
+        the start found nobody (backend/main._dht_joined, the Docker node's)."""
+        self._internet_answers()
         self._walk.first_source.set()
+        self._walk.request("dht")
+        if self._chat_client:
+            self._chat_client.recheck_reachability()
 
     async def _open_listener(self) -> bool:
         """The peer surface's listener, over TLS bound to the node key or not
@@ -991,11 +1008,13 @@ class P2PManager:
 
     def _internet_answers(self) -> None:
         """An event that says the internet answers again (the loop's thread):
-        the DHT filled from nodes that answered (said once, as it starts), the
-        master's stream connected, the verdict turned reachable. What waits
-        for it goes: the certificate here, the curated albums in the backend's
+        the DHT filled from nodes that answered (said once, as it starts or at
+        the network's first return), the master's stream connected, the
+        verdict turned reachable. What waits for it goes: the certificate and
+        a DHT with an empty table here, the curated albums in the backend's
         process (NOTIFY sautium_internet, backend/seed_import)."""
         self._authority_may_answer()
+        self._dht_service.network_answers()
         asyncio.get_running_loop().run_in_executor(
             None, self._notify_blocking, "sautium_internet"
         ).add_done_callback(_said_if_failed("the word that the internet answers"))

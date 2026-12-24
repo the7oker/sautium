@@ -16,9 +16,12 @@ real one, with no network at all, is the last tests' question. Nothing here
 reaches the public DHT: the routers' names are answered by the test."""
 
 import asyncio
+import inspect
 import socket
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -560,6 +563,192 @@ def test_the_rare_tail_is_not_told_to_an_empty_table(lab, monkeypatch):
         await _until(lambda: len({k for k, _ in dht._session.announced}) == 2)
         tail.cancel()
         await dht.stop()
+    _run(scene)
+
+
+# -- the launcher's wiring --------------------------------------------------------------------
+
+class Dht:
+    """The service as a runtime speaks to it."""
+
+    def __init__(self, bootstrapped=True):
+        self.bootstrapped, self.said, self.is_available = bootstrapped, [], True
+
+    def __getattr__(self, name):
+        def call(*args):
+            self.said.append(name)
+        return call
+
+    async def _done(self, *_a):
+        return True
+    wait_ready = announce_user = announce_node = periodic_reannounce = announce_artists = _done
+
+
+class Walk:
+    def __init__(self):
+        self.first_source, self.asked = asyncio.Event(), []
+
+    async def db(self, fn, *_a):
+        return [] if fn.__name__.endswith("uuids") else None
+
+    def request(self, why):
+        self.asked.append(why)
+
+
+class Client:
+    def __init__(self):
+        self.asked = 0
+
+    def recheck_reachability(self):
+        self.asked += 1
+
+
+def _launcher(monkeypatch, dht):
+    from desktop import node_identity
+    from desktop.p2p import p2p_manager
+    monkeypatch.setattr(node_identity, "get_account_info", lambda: None)
+    manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
+    manager._dht_service, manager._walk, manager._chat_client = dht, Walk(), Client()
+    manager._lan_discovery = SimpleNamespace(update_enriched_count=lambda n: None, beacon_now=lambda: None)
+    manager._cert_state, manager.told, manager._reannounce_task = None, [], None
+    manager._notify_blocking = manager.told.append
+
+    async def nothing(*_a):
+        return None
+    manager._hold_offer = nothing
+    return manager
+
+
+@pytest.mark.parametrize("bootstrapped", [True, False])
+def test_the_launchers_first_source_is_a_dht_that_answered(monkeypatch, bootstrapped):
+    async def scene():
+        manager = _launcher(monkeypatch, Dht(bootstrapped))
+        await manager._dht_online(lambda _msg: None)
+        assert manager._walk.first_source.is_set() is bootstrapped and manager._walk.asked == []
+    _run(scene)
+
+
+def test_the_launcher_gives_a_late_dht_its_due(monkeypatch):
+    async def scene():
+        manager = _launcher(monkeypatch, Dht())
+        manager._dht_joined()
+        assert manager._walk.first_source.is_set() and manager._walk.asked == ["dht"]
+        assert manager._chat_client.asked == 1             # the start's probe found nobody
+        await _until(lambda: manager.told)
+        assert manager.told == ["sautium_internet"]        # the backend's process hears it
+        manager._chat_client = None                        # no account yet
+        manager._dht_joined()
+    _run(scene)
+
+
+def test_the_launcher_hands_every_word_to_the_dht(monkeypatch):
+    async def scene():
+        dht = Dht()
+        manager = _launcher(monkeypatch, dht)
+        manager._diag = SimpleNamespace(master_reachable=lambda addr: None)
+        manager._master_reachable(("192.0.2.1", 8801))
+        assert dht.said == ["network_answers"]
+        manager._volunteer, manager._verdict = None, "unknown"
+        manager._apply_relay_role = dht._done
+        await manager._apply_reachability("reachable", "", 8801)
+        assert dht.said == ["network_answers"] * 2 + ["set_verdict"]
+        await _until(lambda: len(manager.told) == 2)
+    _run(scene)
+    from desktop.p2p import p2p_manager
+    assert "set_joined_listener(self._dht_joined)" in inspect.getsource(p2p_manager.P2PManager)
+
+
+# -- the Docker node's -----------------------------------------------------------------------------
+
+def _main(monkeypatch):
+    backend = Path(__file__).resolve().parents[2] / "backend"
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    monkeypatch.chdir(backend)                             # main mounts static/ relative to its directory
+    import main
+    return main
+
+
+def test_a_docker_node_hands_every_word_to_the_dht_and_gives_a_late_one_its_due(monkeypatch):
+    main = _main(monkeypatch)
+    import p2p_chat
+    import seed_import
+    words = []
+    monkeypatch.setattr(seed_import, "internet_answers", lambda: words.append(1))
+
+    async def scene():
+        dht, walk, client = Dht(), Walk(), Client()
+        monkeypatch.setattr(main, "_dht_service", dht)
+        monkeypatch.setattr(main, "_sync_walk", walk)
+        monkeypatch.setattr(p2p_chat, "chat_client", lambda: client)
+        main._internet_answers()                           # the master's mailbox, the DHT's own start
+        assert dht.said == ["network_answers"] and words == [1]
+        await main._address_at_watch(None)                 # no address yet: its coming is the watch's word
+        assert dht.said == ["network_answers"]
+        monkeypatch.setattr(main, "_dht_began_at", "192.0.2.7")
+        await main._address_at_watch("192.0.2.7")          # the DHT began with it
+        assert dht.said == ["network_answers"]
+        monkeypatch.setattr(main, "_dht_began_at", None)
+        await main._address_at_watch("192.0.2.7")          # it came between the DHT's start and the watch
+        assert dht.said == ["network_answers"] * 2
+        main._dht_joined()
+        assert walk.first_source.is_set() and walk.asked == ["dht"] and client.asked == 1 and len(words) == 2
+        # nothing built yet (the mailbox connects before the DHT starts), and the master, which runs no client
+        monkeypatch.setattr(main, "_dht_service", None)
+        monkeypatch.setattr(main, "_sync_walk", None)
+        monkeypatch.setattr(p2p_chat, "chat_client", lambda: None)
+        main._internet_answers()
+        main._dht_joined()
+        await main._address_at_watch("192.0.2.7")
+    _run(scene)
+    source = (Path(main.__file__)).read_text(encoding="utf-8")
+    assert "_dht_began_at = default_source()\n            await _dht_service.start()" in source
+    assert "on_connected=_internet_answers)" in source and "set_joined_listener(_dht_joined)" in source
+    assert "_sync_walk is not None and _dht_service.bootstrapped:" in source
+
+
+def test_a_docker_nodes_verdict_and_master_stream_are_words(monkeypatch):
+    main = _main(monkeypatch)
+    import p2p_chat
+    import seed_import
+    from desktop.p2p import chat_client, chat_service, master_node
+    import diag_node
+    monkeypatch.setattr(seed_import, "internet_answers", lambda: None)
+    dht, built = Dht(), {}
+    monkeypatch.setattr(main, "_dht_service", dht)
+    monkeypatch.setattr(main, "_wake_volunteer", lambda: None)
+    monkeypatch.setattr(main, "_relays", lambda: True)
+    monkeypatch.setattr(main, "_hold_offer", dht._done)
+
+    class Built:
+        def __init__(self, _store, **deps):
+            built.update(deps)
+            self.dht = deps.get("dht")
+
+        start = stop = dht._done
+    monkeypatch.setattr(chat_client, "ChatClient", Built)
+    monkeypatch.setattr(chat_service, "ChatService", lambda *a: None)
+    monkeypatch.setattr(master_node, "is_master", lambda: False)
+    monkeypatch.setattr(p2p_chat, "_keys", lambda: ({"public_key_hex": "ab", "node_id": "n", "invite_code": "c"},
+                                                    b"", None))
+    monkeypatch.setattr(diag_node, "worker", lambda **_kw: SimpleNamespace(master_reachable=lambda addr: None,
+                                                                          warrant=None))
+    monkeypatch.setattr(diag_node, "start", dht._done)
+    monkeypatch.setattr(diag_node, "stop", dht._done)
+    monkeypatch.setattr(p2p_chat, "_client", None)
+    monkeypatch.setattr(p2p_chat, "_client_deps", {"dht": dht})
+    from config import settings
+    monkeypatch.setattr(type(settings), "serves_peer_surface", property(lambda _s: True))
+
+    async def scene():
+        monkeypatch.setattr(p2p_chat, "_client_lock", asyncio.Lock())
+        for status in ("unknown", "cgnat", "reachable"):
+            await main._apply_reachability(status, "", 8801)
+        assert dht.said == ["set_verdict"] * 3 + ["network_answers"]
+        await p2p_chat.start_client()
+        built["on_master_reachable"](("192.0.2.1", 8801))
+        assert dht.said[-1] == "network_answers" and len(dht.said) == 5
+        await p2p_chat.stop_client()
     _run(scene)
 
 

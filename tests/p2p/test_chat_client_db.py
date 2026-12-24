@@ -406,7 +406,8 @@ def test_a_docker_nodes_relay_role_and_own_announces_follow_the_verdict(monkeypa
     import p2p_chat
     from routers import peer_chat
     calls = []
-    dht = SimpleNamespace(set_verdict=lambda status, port: calls.append(("verdict", status, port)))
+    dht = SimpleNamespace(set_verdict=lambda status, port: calls.append(("verdict", status, port)),
+                          network_answers=lambda: calls.append(("filled",)))
 
     async def hold_offer(offer):
         calls.append(("held", sorted(offer)))
@@ -430,11 +431,13 @@ def test_a_docker_nodes_relay_role_and_own_announces_follow_the_verdict(monkeypa
         out = list(calls)
         calls.clear()
         return out
-    assert verdict("reachable", 8801) == [("verdict", "reachable", 8801), ("held", ["relay", "sync"])]
+    assert verdict("reachable", 8801) == [("verdict", "reachable", 8801), ("filled",),
+                                            ("held", ["relay", "sync"])]
     assert verdict("unreachable", 8801) == [("verdict", "unreachable", 8801), ("close",), ("held", ["sync"])]
     assert verdict("unknown", None) == [("verdict", "unknown", None), ("close",), ("held", ["sync"])]
     # reachable, but at a port this node no longer names: no relay role
-    assert verdict("reachable", 28801) == [("verdict", "reachable", 28801), ("close",), ("held", ["sync"])]
+    assert verdict("reachable", 28801) == [("verdict", "reachable", 28801), ("filled",), ("close",),
+                                             ("held", ["sync"])]
 
 
 def test_an_internet_vantage_proves_reachability_and_the_bridge_gateway_does_not(monkeypatch):

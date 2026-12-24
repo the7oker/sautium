@@ -1100,9 +1100,9 @@ def _try_again() -> None:
 
 def internet_answers() -> None:
     """A word that the network is there: the machine's address; the DHT filled
-    from nodes that answered, which is said only in the half minute after its
-    start; the master's stream connected, whenever it does, on a node with an
-    account (in launcher mode the launcher's process hears those two: NOTIFY
+    from nodes that answered, as it starts or once the network is there; the
+    master's stream connected, whenever it does, on a node with an account (in
+    launcher mode the launcher's process hears those two: NOTIFY
     sautium_internet). An import whose fetch met none is tried once more; one
     in flight ends first, and looks for the words that came meanwhile
     (load_again)."""
