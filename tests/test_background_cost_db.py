@@ -528,10 +528,11 @@ def test_the_pass_asks_for_a_sync_only_for_tracks_it_minted(monkeypatch, batch, 
     import background_enrichment as be
     import db_pool
     import notary
-    from routers import host, settings as settings_router
+    from routers import host, settings as settings_router, support
     sent = []
     monkeypatch.setattr(be, "_state", {**be._state, "running": True, "cancel": False, "waiting": None})
     monkeypatch.setattr(host, "check_if_due", lambda: None)
+    monkeypatch.setattr(support, "sweep_if_due", lambda: None)
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
     monkeypatch.setattr(notary, "wake", lambda *a, **k: None)
     monkeypatch.setattr(db_pool, "db_execute", lambda sql, *a: sent.append(sql))
