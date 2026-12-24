@@ -241,6 +241,7 @@ class _ArtistReading:
         self._segments: Dict[str, List[str]] = {}
         self._whom: Dict[str, Named] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
+        self._nobodys: set = set()      # names a special-purpose artist bears
         self._by_alias: Dict[tuple, Optional[str]] = {}
         self._albums: Dict[frozenset, set] = {}
         self._recordings: Dict[frozenset, Dict[str, list]] = {}
@@ -349,7 +350,7 @@ class _ArtistReading:
             own = artists.get(str(artist_uuid(spelling)))
             if own:
                 return own[0]       # a name beats another artist's alias
-        else:
+        elif spelling not in self._nobodys:
             if spelling not in self._loose:
                 self._loose[spelling] = self._candidates(spelling)
             artists = self._loose[spelling]
@@ -364,6 +365,8 @@ class _ArtistReading:
             if out != spelling and self._holds_any(artists, out, {*titles, title}):
                 return out
             out = spelling
+        else:
+            return spelling
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
 
@@ -373,11 +376,10 @@ class _ArtistReading:
         name or alias reads so too, and none for a compound or by one (its
         alias is a credit's redirect onto a member). On a node fed by slices
         the aliases are those MusicBrainz answered."""
-        from canon.content import _VA_GID
         from canon.match import _PHANTOM_SEP
         from db_pool import db_query
         from name_key import name_key
-        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids if g != _VA_GID))
+        memo = (spelling, frozenset(g for _n, gids in artists.values() for g in gids))
         if memo not in self._by_alias:
             own, named, aliased = name_key(spelling), {}, set()
             if not re.search(_PHANTOM_SEP, spelling, re.IGNORECASE):
@@ -392,7 +394,7 @@ class _ArtistReading:
                 aliased = {g for g, a in aliases if name_key(a) == own
                            and not re.search(_PHANTOM_SEP, a, re.IGNORECASE)}
                 named = {g: n for n, gids in artists.values() for g in gids
-                         if g in memo[1] and (g in aliased or name_key(n) == own)}
+                         if g in aliased or name_key(n) == own}
             self._by_alias[memo] = next(iter(named.values())) if len(named) == 1 and aliased else None
         return self._by_alias[memo]
 
@@ -652,19 +654,23 @@ class _ArtistReading:
         """The MusicBrainz artists a name names: by name (&↔and↔+, MB's
         punctuation, the unaccent fold of each: every whole registered_whole
         finds is named here too), by alias where the name is no compound, an
-        inverted "Last, First" by sort name — {row id: (MB name, gids)},
-        Various Artists never."""
+        inverted "Last, First" by sort name — {row id: (MB name, gids)}. Never
+        a special-purpose artist: Various Artists is read off a placeholder
+        alone, on every node, and "Unknown Artist", "Intro" or "n/a", aliases of
+        [unknown] and his kin, are what a ripper writes. Such a word names an
+        artist whose name it is, and nobody by an alias or as a looser
+        candidate (_choose)."""
         from canon.match import _PHANTOM_SEP, _own_spellings
-        from canon.content import _VA_GID
+        from canon.positional import SPECIAL_PURPOSE_ARTISTS
         from db_pool import db_query
         from desktop.p2p.mb_slice_queries import name_spellings
-        rows = db_query("""
+        rows = named = db_query("""
             SELECT a.gid::text AS gid, a.name FROM mb_artist a
              WHERE lower(a.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
                 OR f_unaccent(a.name) = ANY(ARRAY(SELECT f_unaccent(x) FROM unnest(%(s)s::text[]) x))""",
                         {"s": name_spellings(cleaned)})
         if not re.search(_PHANTOM_SEP, cleaned, re.IGNORECASE):
-            rows += db_query("""
+            rows = named + db_query("""
                 SELECT a.gid::text AS gid, a.name FROM mb_artist a
                   JOIN mb_artist_alias al ON al.artist = a.id
                  WHERE lower(al.name) = ANY(ARRAY(SELECT lower(x) FROM unnest(%(s)s::text[]) x))
@@ -673,10 +679,11 @@ class _ArtistReading:
         if not rows and ", " in cleaned:
             rows = db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)",
                             {"q": cleaned})
+        if any(r["gid"] in SPECIAL_PURPOSE_ARTISTS for r in rows):
+            self._nobodys.add(cleaned)
+            rows = [r for r in named if r["gid"] not in SPECIAL_PURPOSE_ARTISTS]
         artists: Dict[str, Tuple[str, list]] = {}
         for r in rows:
-            if r["gid"] == _VA_GID:
-                continue        # Various Artists is read off a placeholder alone, on every node
             u = str(artist_uuid(r["name"]))
             if u not in artists:
                 artists[u] = (r["name"], [])
@@ -732,10 +739,12 @@ class _ArtistReading:
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
         """The canon's looser candidates of a name no MB artist bears
         (canon.match: the probe variants' exact hits, the trigram search
-        above its score floor), by name. Kept under the MB rows' mark
-        (artist_loose_candidates): the search is the settle's dearest read."""
+        above its score floor), by name, a special-purpose artist never. Kept
+        under the MB rows' mark (artist_loose_candidates): the search is the
+        settle's dearest read."""
         import mb_backend as mb
         from canon.match import _CAND_SCORE, _exact_mbids, _probe_variants
+        from canon.positional import SPECIAL_PURPOSE_ARTISTS
         from db_pool import db_execute, db_query
         from uuid_utils import artist_uuid
         if self._mark is None:
@@ -755,7 +764,7 @@ class _ArtistReading:
                        {"n": name, "m": self._mark, "g": gids})
         out: Dict[str, Tuple[str, list]] = {}
         for r in db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE gid = ANY(%(g)s::uuid[])",
-                          {"g": gids}):
+                          {"g": [g for g in gids if g not in SPECIAL_PURPOSE_ARTISTS]}):
             out.setdefault(str(artist_uuid(r["name"])), (r["name"], []))[1].append(r["gid"])
         return out
 

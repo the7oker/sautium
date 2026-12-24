@@ -671,6 +671,37 @@ def test_the_ai_canons_renames_of_before_are_kept_as_its_verdicts_at_the_start(c
     assert _on(cur, "State of Independence") == [str(track_uuid("State of Independence", "Jon Anderson"))]
 
 
+UNKNOWN = "125ec42a-7229-4250-afc5-e057484327fe"        # MusicBrainz's [unknown]
+
+
+def test_a_word_a_special_purpose_artist_bears_names_nobody_but_an_artist_so_called(cur, mb, library):
+    """MusicBrainz's [unknown] carries the words a ripper writes with no
+    network ("Unknown Artist") and everyday ones ("Nature") as aliases: a file
+    tagged so was read as "[unknown]". It keeps its tag's word; and an artist
+    whose name the word is ("Nature") is still found as himself, an alias or a
+    similar name of another's never (CANON-MEND-2, L1)."""
+    c = mb.credit((mb.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature", "No Name")), "[unknown]"))
+    mb.release(mbid(), "Unknown Album", mb.release_group(mbid(), "Unknown Album", c), c,
+               [("Track 1", 240_000, mbid())])
+    nature = mbid()
+    mb.artist(nature, "Nature")
+    for name, aliases in (("Somebody", ("No Name",)), ("Unknown Artists", ())):
+        his = mb.credit((mb.artist(mbid(), name, aliases=aliases), name))
+        mb.release(mbid(), "Unknown Album", mb.release_group(mbid(), "Unknown Album", his), his,
+                   [("Track 1", 240_000, mbid()), ("Track 2", 240_000, mbid())])
+    _import(_md(library, "Rip", 1, "Track 1", "Unknown Artist", album="Unknown Album"),
+            _md(library, "Rip 2", 1, "Track 2", "No Name", album="Unknown Album"),
+            _md(library, "Woods", 1, "Birds", "Nature", album="Woods"),
+            _md(library, "Bare", 1, "Hum", "[unknown]", album="Bare"))
+    for title, artist in (("Track 1", "Unknown Artist"), ("Track 2", "No Name"), ("Birds", "Nature"),
+                          ("Hum", "[unknown]")):
+        assert _on(cur, title) == [str(track_uuid(title, artist))]
+    assert _settle()["moved"] == 0
+    read = occurrence._ArtistReading()
+    assert read.head("Nature").gids == {nature}
+    assert read.head("Unknown Artist").gids == read.head("[unknown]").gids == frozenset()
+
+
 def test_a_various_placeholder_is_musicbrainz_various_artists(cur, mb, library):
     _import(_md(library, "Hits", 1, "Hit", "Various", album="Hits"),
             _md(library, "More Hits", 1, "Another", "VA", album="More Hits"))

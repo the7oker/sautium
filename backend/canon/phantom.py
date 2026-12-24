@@ -136,11 +136,14 @@ def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False
     # fewer real artists are wrongly discarded. Only the residue runs per-phantom;
     # the common case stays the single batched query above.
     from canon.match import phantom_candidate_gids
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
     for i in ph_ids:
         if not name_gids.get(lname(i)):
             g = phantom_candidate_gids(ph_name[i])
             if g:
                 name_gids[lname(i)] = g
+    # nobody's name, whichever probe found it: "[unknown]", "Unknown Artist"
+    name_gids = {n: [g for g in gids if g not in SPECIAL_PURPOSE_ARTISTS] for n, gids in name_gids.items()}
 
     if checked:
         chosen, waiting = _confirmed_choices(
@@ -430,7 +433,7 @@ def _confirmed_choices(ph_ids: list, ph_name: dict, candidates: dict, stats: dic
 
 # The credit-head rule's version: an input of every abstention it keeps, so a
 # change to how a head is read asks every one of them again.
-CREDIT_HEAD_RULE = 1
+CREDIT_HEAD_RULE = 2
 
 
 def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
@@ -453,7 +456,8 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     — hence confidence 'name_exact' (MB-structural, not content-verified),
     never 'phantom'. A row whose credits resolve to two MB artists is a
     namesake collision the mint's name-keyed rows cannot express; it is left
-    for the namesake split. Nothing is discarded: a head whose recordings
+    for the namesake split. A special-purpose artist ("[unknown]") is no head:
+    his discography is everything nobody signed. Nothing is discarded: a head whose recordings
     are not in the local mb_* tables yet (a slice replica ahead of its slice)
     keeps its tracks.
 
@@ -474,6 +478,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     import mb_answers
     import mb_backend
     from canon import confirm
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
     from sql_queries import ARTIST_ENGAGED_SET
     checked = confirm.required()
     stats = {"candidates": 0, "canonized": 0, "ambiguous": 0, "unresolved": 0}
@@ -523,7 +528,8 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
             ORDER BY last_mb_sync NULLS FIRST, name, id
             {lim}
         )"""
-    params = {"rule": str(CREDIT_HEAD_RULE), "mb": mb_data, **({"lim": limit} if limit else {})}
+    params = {"rule": str(CREDIT_HEAD_RULE), "mb": mb_data, "nobody": list(SPECIAL_PURPOSE_ARTISTS),
+              **({"lim": limit} if limit else {})}
     # Each candidate's slots read by its own index probes: as one join, a
     # misestimated candidate count hashed all of track_artists, album_tracks,
     # mb_recording and mb_artist (11–14 s for 37 heads on the master's copy).
@@ -552,7 +558,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                            JOIN mb_artist ma ON ma.id = acn.artist
                                             AND (lower(btrim(acn.name)) = lower(btrim(c.name))
                                                  OR lower(btrim(ma.name)) = lower(btrim(c.name)))
-                          WHERE ta.artist_id = c.id AND ma.gid IS NOT NULL
+                          WHERE ta.artist_id = c.id AND ma.gid <> ALL(%(nobody)s::uuid[])
                           ORDER BY 1) AS gids
             FROM cand c
             {order}
@@ -616,6 +622,7 @@ def _credited_heads(artist_id: str, name: str, recordings: list):
     asked a recording at a time until one answers; WAIT while none has."""
     import mb_answers
     from canon import confirm
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
     key = (name or "").strip().lower()
     asks = mb_answers.Asks("credit_head", artist_id, mb_answers.PRIORITY_LISTENING)
     for rec in sorted(recordings)[:_HEAD_RECORDINGS]:
@@ -627,7 +634,7 @@ def _credited_heads(artist_id: str, name: str, recordings: list):
             continue
         gids = sorted({c["artist"] for c in r.data["credit"]
                        if key in ((c["credited_as"] or "").strip().lower(),
-                                  (c["name"] or "").strip().lower())})
+                                  (c["name"] or "").strip().lower())} - set(SPECIAL_PURPOSE_ARTISTS))
         if gids:
             return gids
     return []

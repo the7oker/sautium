@@ -254,6 +254,43 @@ def test_a_credit_head_is_anchored_on_musicbrainz_credit_of_its_recording(node):
         assert _binding(cur, head) == [(mike, "name_exact")]
 
 
+UNKNOWN = "125ec42a-7229-4250-afc5-e057484327fe"        # MusicBrainz's [unknown]
+
+
+@pytest.mark.parametrize("fed", ["the dump", "slices"])
+def test_a_special_purpose_artist_is_nobody_s_stub_and_nobody_s_credit_head(node, fed):
+    """"[unknown]" and its aliases stand for music nobody signed: a stub or a
+    heard credit named so is bound to nobody, or the canon would derive a
+    discography of everything unsigned (CANON-MEND-2, L1). A real artist who
+    bears one of the words by name ("Nature") is bound as himself."""
+    from canon.phantom import canonize_engaged_credit_heads, canonize_phantom_similars
+    from desktop.p2p.mb_asks import DUMP_MARKER
+    conn, fake = node
+    nature, unsigned = mbid(), mbid()
+    fake.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature"))
+    fake.artist(nature, "Nature")
+    fake.recording(unsigned, "Tune", 200000, credit(("[unknown]", UNKNOWN)))
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE mb_slice_fetches")
+        s = Slice(cur)
+        nobody = s.credit((s.artist(UNKNOWN, "[unknown]", aliases=("Unknown Artist", "Nature")), "[unknown]"))
+        c = s.credit((s.artist(nature, "Nature"), "Nature"))
+        s.release(mbid(), "Comp", s.release_group(mbid(), "Comp", c), c,
+                  [("Tune", 200000, unsigned, nobody)])
+        if fed == "the dump":
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"d1\"') ON CONFLICT DO NOTHING",
+                        (DUMP_MARKER,))
+        stubs = [_stub(cur, n) for n in ("[unknown]", "Unknown Artist", "Nature")]
+        head = _head(cur, "[Unknown]", unsigned)
+    for _ in range(3):
+        canonize_phantom_similars()
+        canonize_engaged_credit_heads()
+        drain()
+    with conn.cursor() as cur:
+        assert [_binding(cur, i) for i in (*stubs, head)] == [[], [], [(nature, "phantom")], []]
+        cur.execute("DELETE FROM user_settings WHERE key = %s", (DUMP_MARKER,))
+
+
 def test_a_credit_naming_someone_else_anchors_nothing(node):
     from canon.phantom import canonize_engaged_credit_heads
     conn, fake = node

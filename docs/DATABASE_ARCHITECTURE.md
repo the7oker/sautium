@@ -287,7 +287,12 @@ The East Side Boyz", `match.respelt_whole`). Then ONE MB artist, written as
 its name — by name (&↔and↔+, MB's punctuation, the unaccent fold), by alias
 where the name is no compound and by its own spelling (never its joining word
 respelt: MB keeps a collaboration's "X and Y" as an alias redirected onto a
-member), an inverted "Last, First" by sort name. The spellings are one copy,
+member), an inverted "Last, First" by sort name. MB's special-purpose artists
+are nobody here, in a credit head and in a similar artist's stub (since
+2026-12-24, CANON-MEND-2; until then Various Artists alone, so a file tagged
+"Unknown Artist", an alias of [unknown], was read as "[unknown]"): a word one of
+them bears names the artist whose own name it is ("Nature"), and nobody by an
+alias or as a looser candidate. The spellings are one copy,
 `mb_slice_queries.name_spellings`, which the slice server probes too. Several
 candidates: the one whose discography holds the copy's album, else whose
 recording of the file's title is of its length (2 s), or two of the copy's
