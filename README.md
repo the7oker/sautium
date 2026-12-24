@@ -251,7 +251,8 @@ line below says. What leaves, and where:
   and your node's key, for 30 days, so that they can add you back. Your email and email invitations only if you
   verify an address; the mails go out through Resend, a mail service, which sees their addresses and text and tells
   the Worker when one came back or was marked as spam. So that such mail stops, the Worker keeps for each, for seven
-  days, codes made from your key, your network's address and the address it went to. Messages
+  days, codes made from your key, your network's address and the address it went to, and those of a key and a network
+  whose mail came back until they can send again, a week at most. Messages
   for the Support contact while it is offline.
   And every request to Last.fm: your node's address and key, the artist or tag asked, and, once you
   connect Last.fm, your account's session key, each play you scrobble, the now-playing if you turn it on, and

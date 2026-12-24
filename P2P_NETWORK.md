@@ -489,18 +489,21 @@ Cloudflare Worker (`sautium-verify.sautium.workers.dev`) + Resend:
   a letter refused for good or marked as spam (`/mail-event`, its signature
   checked before the body is read), and the Worker keeps each letter's row for
   seven days, codes alone: the key, the network, the address, the time and
-  whether it came back. An address that came back gets no other letter;
+  whether it came back. An address that came back gets no other letter, as it
+  was written (a server may refuse `name+tag@` and take `name@`);
   letters to two different addresses back stop their key and their network for
   a day, to a third for a week; the news that somebody added or accepted is
   laid to nobody, its address being the other side's. Four back that are more
-  than 3 % of all shut the **mail guard**: a letter then goes only to an
-  address verified once, and a code to a new one an hour, one address a
-  network, none for two days once such a one comes back. It opens as the
-  bounces grow old. The Worker says "guard" down the master's wake socket, and
-  the master shows a report on its pages (`routers/support.mail_guard_notice`);
-  `/issuance-stats` says `open` or `shut`. Closing it on purpose is cheap and
-  not prevented: it keeps such an attack to newcomers' emails, where a paused
-  account would stop everyone's
+  than 3 % of all shut the **mail guard**: no such news goes out then, a code
+  or an invite only to an address verified once, and a code to a new one an
+  hour, one address a network, none for two days once such a one comes back.
+  It opens at 2.5 %, or as the bounces grow old. A refusal that tells something
+  of an address spends the asker's day as a letter does. The Worker says
+  "guard" down the master's wake socket, and the master shows a report on its
+  pages (`routers/support.mail_guard_notice`); `/issuance-stats` says `open` or
+  `shut`. Shutting it on purpose is cheap and not prevented: such an attack
+  then costs the newcomers' emails, where a paused account would stop
+  everyone's; one from many networks can still pass the provider's line
 - A Worker's refusal reaches the person with its reason
   (`routers/p2p._refused`, since 2026-12-23): a wrong code, an address that
   takes no mail, a clock that is off

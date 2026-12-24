@@ -217,28 +217,39 @@ const CEILING_JITTER_S = 3600;
 // pauses an account whose mail comes back over 4 % (it names no period), so
 // what bounced, or was marked as spam, stops at three bounds, each over the
 // letters of the last LETTER_TTL_MS — a letter's row is kept no longer:
-//   an address    — one letter back, and no other goes to it;
+//   an address    — one letter back, and no other goes to it, as it was
+//                   written: a server may refuse name+tag@ and take name@;
 //   a key, a network — letters to two different addresses back, and nothing
 //                   goes out for it for a day; to a third, for a week. A
 //                   notice's letter is laid to nobody: its address is the
 //                   other side's choice, not the caller's;
 //   the account   — the guard shuts at GUARD_FLOOR letters back that are more
 //                   than GUARD_SHARE of all: three of a full day's 96 are
-//                   3.1 %, four 4.2 %. While it is shut a letter goes only to
-//                   an address verified once — and, so that newcomers are
-//                   slowed and not shut out, a code to a new address every
+//                   3.1 %, four 4.2 %; it opens at GUARD_OPEN_SHARE, so a
+//                   share near the line does not swing it. While it is shut no
+//                   notice goes out, and a code or an invite only to an
+//                   address verified once — and, so that newcomers are slowed
+//                   and not shut out, a code to a new address every
 //                   SLOW_EVERY_MS, one address a network, until one of those
 //                   comes back: then none for SLOW_STOP_MS (half a bounce a
-//                   day at the worst, 0.5 % of a full week's mail).
+//                   day, 0.5 % of a full week's mail, where the refusal comes
+//                   within the hour).
+// The provider's other line, 0.08 % marked as spam, is one mark in 1,250
+// letters, more than a full week holds: no share can keep under it, and a
+// mark counts here as a letter back.
 const LETTER_TTL_MS = 7 * DAY_MS;
 const STOP_SECOND_MS = DAY_MS;
 const STOP_THIRD_MS = 7 * DAY_MS;
 const GUARD_FLOOR = 4;
 const GUARD_SHARE = 0.03;
+const GUARD_OPEN_SHARE = 0.025;
 const SLOW_EVERY_MS = HOUR_MS;
 const SLOW_STOP_MS = 2 * DAY_MS;
 const MAIL_EVENT_MAX_BYTES = 64 * 1024;
 const MAIL_EVENT_SKEW_S = 300;
+const MAIL_EVENT_SIGNATURES = 8;
+// The mail guard's word to the master's socket holds a letter no longer.
+const GUARD_WORD_TIMEOUT_MS = 3 * 1000;
 // A key's name is kept while the key uses the invite routes; a year unused
 // and it is forgotten.
 const NAME_RETENTION_MS = 365 * DAY_MS;
@@ -1210,7 +1221,8 @@ function takeCounters(sql, now, counters) {
   // all incremented. A window runs from a counter's first use (a single-use
   // nonce is limit 1 for its lifetime); a `utc` counter's ends at the next
   // multiple of its length since the epoch — a day's at 00:00 UTC, Unix time
-  // having no leap seconds. → {ok: true}, or {ok: false, refused, retry_after}.
+  // having no leap seconds. One marked `look` must have room and takes none.
+  // → {ok: true}, or {ok: false, refused, retry_after}.
   sql.exec("DELETE FROM counters WHERE until <= ?", now);
   const end = (c) => c.utc ? (Math.floor(now / c.window) + 1) * c.window : now + c.window;
   const rows = counters.map((c) => sql.exec(
@@ -1224,7 +1236,7 @@ function takeCounters(sql, now, counters) {
                retry_after: Math.max(1, Math.ceil((until - now) / 1000)) + jitter };
     }
   }
-  for (const c of counters) {
+  for (const c of counters.filter((one) => !one.look)) {
     sql.exec(
       `INSERT INTO counters (key, n, until) VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET n = n + excluded.n`,
@@ -1265,7 +1277,7 @@ export class Limiter {
    *              each add by plain code under the digest of the code added
    *              and its adder's key, with the adder's signed statement; an
    *              alarm removes each when it expires.
-   *   letters  — ("letters") each letter that went out, under a random id
+   *   letters  — ("letters") each letter as it goes out, under a random id
    *              the provider's events name it by: codes of the key, the
    *              network and the address (letterCode), its time and what
    *              became of it; and
@@ -1373,6 +1385,7 @@ export class Limiter {
       return Response.json({ any: row !== undefined });
     }
     if (path === "/add/put") return Response.json(await this.putAdd(body));
+    if (path === "/letter/ask") return Response.json(this.askLetter(body));
     if (path === "/letter/open") return Response.json(await this.openLetter(body));
     if (path === "/letter/drop") {
       this.sql.exec("DELETE FROM letters WHERE id = ?", body.id);
@@ -1457,23 +1470,15 @@ export class Limiter {
     const page = this.sql.exec("SELECT digest, pubkey, issued FROM owed ORDER BY rowid LIMIT ?",
                                OWED_PAGE).toArray();
     if (!page.length) return true;
-    let taken, timer;
-    const deadline = new Promise((_, fail) => {
-      timer = setTimeout(() => fail(new StoreUnavailable(new Error(`no answer in ${OWED_CALL_TIMEOUT_MS} ms`))),
-                         OWED_CALL_TIMEOUT_MS);
-    });
+    let taken;
     try {
-      taken = await Promise.race([
-        objectCall(this.env.LIMITER, "owners", "/owner/claims",
-                   { claims: page.map((c) => [c.digest, c.pubkey, Number(c.issued)]) }),
-        deadline,
-      ]);
+      taken = await answeredIn(OWED_CALL_TIMEOUT_MS, objectCall(
+        this.env.LIMITER, "owners", "/owner/claims",
+        { claims: page.map((c) => [c.digest, c.pubkey, Number(c.issued)]) }));
     } catch (e) {
       if (!(e instanceof StoreUnavailable)) throw e;
       console.error("owner claims wait for the owners instance:", e.cause);
       return false;
-    } finally {
-      clearTimeout(timer);
     }
     if (taken.status !== 200 || taken.body?.ok !== true) {
       console.error("owner claims wait for the owners instance: it answered", taken.status);
@@ -1641,11 +1646,11 @@ export class Limiter {
     if (set === null || set > at) await this.state.storage.setAlarm(at);
   }
 
-  async openLetter({ id, sender, network, address, known, newcomer, now }) {
-    // The letter's row, written before it is sent, so the provider's word on
-    // it finds it — or `why` none goes out: the "key" or the "network" is
-    // stopped, a letter to the "address" came back, or the "guard" is shut
-    // and the address was never verified. The check and the row are one step.
+  askLetter({ sender, network, address, known, newcomer, now }) {
+    // Whether a letter may go out — `slow` as a newcomer's behind the shut
+    // guard — or `why` none does: the "key" or the "network" is stopped, a
+    // letter to the "address" came back, or the "guard" is shut and the
+    // letter is not for an address verified once.
     this._dropOldLetters(now);
     const wait = (until) => Math.max(1, Math.ceil((until - now) / 1000));
     const stop = this.sql.exec(
@@ -1661,11 +1666,20 @@ export class Limiter {
         return { ok: false, why: "guard", retry_after: wait(next) + Math.floor(Math.random() * CEILING_JITTER_S) };
       }
     }
+    return { ok: true, slow: opens !== null };
+  }
+
+  async openLetter(letter) {
+    // The letter's row, written before it is sent, so the provider's word on
+    // it finds it; asked again, the check and the row being one step.
+    const said = this.askLetter(letter);
+    if (!said.ok) return said;
+    const { id, sender, network, address, now } = letter;
     this.sql.exec("INSERT INTO letters (id, sender, network, address, sent, slow) VALUES (?, ?, ?, ?, ?, ?)",
-                  id, sender, network, address, now, opens === null ? 0 : 1);
+                  id, sender, network, address, now, said.slow ? 1 : 0);
     await this._alarmBy(now + LETTER_TTL_MS);
     await this._tellGuard(now);
-    return { ok: true };
+    return said;
   }
 
   _slowFrom(network, address) {
@@ -1684,20 +1698,23 @@ export class Limiter {
   _guard(now) {
     // The letters of the last LETTER_TTL_MS and those that came back; `opens`
     // is null while the guard is open, else when it opens if no more goes out
-    // or comes back: at the first of theirs that grows old enough.
+    // or comes back: at the first of theirs that grows old enough. Shut, it
+    // stays so down to GUARD_OPEN_SHARE.
     const rows = this.sql.exec("SELECT sent, outcome FROM letters ORDER BY sent").toArray()
       .map((r) => ({ ends: Number(r.sent) + LETTER_TTL_MS, back: r.outcome === "bounced" || r.outcome === "complained" }));
-    const at = (t) => {
+    const at = (t, share) => {
       const kept = rows.filter((r) => r.ends > t), back = kept.filter((r) => r.back).length;
-      return { sent: kept.length, back, shut: back >= GUARD_FLOOR && back > GUARD_SHARE * kept.length };
+      return { sent: kept.length, back, shut: back >= GUARD_FLOOR && back > share * kept.length };
     };
-    const { sent, back, shut } = at(now);
-    return { sent, back, opens: shut ? rows.find((r) => r.back && r.ends > now && !at(r.ends).shut).ends : null };
+    const { sent, back, shut } = at(now, this._guardSince() === null ? GUARD_SHARE : GUARD_OPEN_SHARE);
+    const ending = (r) => r.back && r.ends > now && !at(r.ends, GUARD_OPEN_SHARE).shut;
+    return { sent, back, opens: shut ? rows.find(ending).ends : null };
   }
 
   guardState(now) {
     const { sent, back, opens } = this._guard(now);
-    return { shut: opens !== null, since: this._guardSince(), opens, sent, back };
+    const shut = opens !== null;
+    return { shut, since: shut ? this._guardSince() ?? now : null, opens, sent, back };
   }
 
   _guardSince() {
@@ -1715,7 +1732,7 @@ export class Limiter {
     else this.sql.exec("DELETE FROM meta WHERE k = 'guard_shut_since'");
     if (!this.env.MAILBOX) return;
     try {
-      await objectCall(this.env.MAILBOX, MASTER_PUBKEY, "/guard", {});
+      await answeredIn(GUARD_WORD_TIMEOUT_MS, objectCall(this.env.MAILBOX, MASTER_PUBKEY, "/guard", {}));
     } catch (e) {
       if (!(e instanceof StoreUnavailable)) throw e;
       console.error("the mail guard's change not said to the master:", e.cause);
@@ -1726,26 +1743,34 @@ export class Limiter {
     // What became of a letter, once: the same word again, or one on a letter
     // no longer kept, changes nothing. One that came back is laid to its key
     // and its network by the addresses it did so from: a wrong one asked for
-    // twice is one mistake.
+    // twice is one mistake. The word and the stops it makes are one
+    // transaction: failed, the provider's next try finds nothing done.
     this._dropOldLetters(now);
+    const stops = this.state.storage.transactionSync(() => this._layOutcome(id, outcome, now));
+    for (const until of stops) await this._alarmBy(until);
+    await this._tellGuard(now);
+    return { ok: true };
+  }
+
+  _layOutcome(id, outcome, now) {
+    // → the ends of the stops it made.
     const letter = this.sql.exec(
       "UPDATE letters SET outcome = ? WHERE id = ? AND outcome IS NULL RETURNING sender, network",
       outcome, id).toArray()[0];
-    if (letter && outcome !== "suppressed") {
-      for (const subject of [letter.sender, letter.network]) {
-        if (subject === null) continue;
-        const addresses = Number(this.sql.exec(
-          `SELECT count(DISTINCT address) AS n FROM letters
-            WHERE ? IN (sender, network) AND outcome IN ('bounced', 'complained')`, subject).one().n);
-        if (addresses < 2) continue;
-        const until = now + (addresses === 2 ? STOP_SECOND_MS : STOP_THIRD_MS);
-        this.sql.exec(`INSERT INTO stops (subject, until) VALUES (?, ?)
-                       ON CONFLICT(subject) DO UPDATE SET until = max(until, excluded.until)`, subject, until);
-        await this._alarmBy(until);
-      }
+    if (!letter || outcome === "suppressed") return [];
+    const ends = [];
+    for (const subject of [letter.sender, letter.network]) {
+      if (subject === null) continue;
+      const addresses = Number(this.sql.exec(
+        `SELECT count(DISTINCT address) AS n FROM letters
+          WHERE ? IN (sender, network) AND outcome IN ('bounced', 'complained')`, subject).one().n);
+      if (addresses < 2) continue;
+      const until = now + (addresses === 2 ? STOP_SECOND_MS : STOP_THIRD_MS);
+      this.sql.exec(`INSERT INTO stops (subject, until) VALUES (?, ?)
+                     ON CONFLICT(subject) DO UPDATE SET until = max(until, excluded.until)`, subject, until);
+      ends.push(until);
     }
-    await this._tellGuard(now);
-    return { ok: true };
+    return ends;
   }
 
   checkCode({ invite, email, hash, now }) {
@@ -1776,6 +1801,19 @@ async function objectCall(namespace, name, path, body) {
     return { status: res.status, body: await res.json() };
   } catch (e) {
     throw new StoreUnavailable(e);
+  }
+}
+
+async function answeredIn(ms, call) {
+  // An object's call whose answer has not come in `ms` is one that failed.
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new StoreUnavailable(new Error(`no answer in ${ms} ms`))), ms);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2757,9 +2795,8 @@ async function handleVerification(request, env) {
   const html = verificationEmailHtml(code, from_username, invite_code);
   const subject = `Sautium — Verification code`;
 
-  if (!await sendLetter(env, letter, to, subject, html)) {
-    return json({ error: "email send failed" }, 502);
-  }
+  const unsent = await sendLetter(env, letter, to, subject, html);
+  if (unsent) return unsent;
 
   return json({ status: "sent" });
 }
@@ -2929,9 +2966,10 @@ async function handleInvite(request, env) {
   const inviteString = `${await longInviteCode(username, caller.pubkey)}#i-${token}`;
   const html = inviteEmailHtml(username, inviteString, verified.email, userMessage,
                                mailDate(now + INVITE_TTL_MS));
-  if (!await sendLetter(env, letter, to, `${username} invites you to Sautium`, html)) {
+  const unsent = await sendLetter(env, letter, to, `${username} invites you to Sautium`, html);
+  if (unsent) {
     await limiterCall(env, "invites", "/invite/drop", { id: inviteId });
-    return json({ error: "email send failed" }, 502);
+    return unsent;
   }
 
   return json({ status: "sent", verified_sender: true, invite_id: inviteId });
@@ -3150,8 +3188,8 @@ function refusedInvite(reason) {
 }
 
 async function notify(env, request, pubkey, to, subject, html) {
-  // An acceptance or code-add mail, under its own caps, to an address its
-  // own key verified. → whether it went.
+  // An acceptance or code-add mail, under its own caps. → whether it went:
+  // the inviter's own node learns of it either way (/pending-accepts).
   const { refusal, letter } = await admitLetter(env, [
     daily("notify", "key", pubkey),
     daily("notify", "to", await emailToken(env, normalizeEmail(to))),
@@ -3159,7 +3197,7 @@ async function notify(env, request, pubkey, to, subject, html) {
     daily("notify", "all"),
   ], undefined, { to });
   if (refusal) return false;
-  return await sendLetter(env, letter, to, subject, html);
+  return await sendLetter(env, letter, to, subject, html) === null;
 }
 
 async function handlePendingAccepts(request, env) {
@@ -3329,33 +3367,26 @@ async function takesMail(email) {
 
 async function admitLetter(env, counters, bind, { to, pubkey = null, network = null, newcomer = false }) {
   // The route's counters (admit) and what earlier letters came back as →
-  // {letter}: the id its row is under and the provider names it by (none
-  // without the webhook's secret), or {refusal}. With no `pubkey` it is a
-  // notice to an address its own key verified, laid to nobody. A refusal for
-  // what came back spends no counter — but the shut guard's, which tells a
-  // verified address from a new one: that ask is one of the key's and the
-  // network's day, as a letter would be.
+  // {letter} for sendLetter (none without the webhook's secret), or
+  // {refusal}. With no `pubkey` it is a notice, laid to nobody. A stopped key
+  // or network spends no counter; a refusal that tells something of an
+  // address — it came back, or it was never verified — is an ask of the
+  // key's and the network's day, and answered as any other where a counter
+  // is full: else asking would name those addresses for nothing.
   if (!env.RESEND_WEBHOOK_SECRET) return { refusal: await admit(env, counters, bind) };
-  const letter = crypto.randomUUID();
-  const mailbox = normalizeEmail(to);
-  const opened = await limiterCall(env, "letters", "/letter/open", {
-    id: letter, now: Date.now(), newcomer,
+  const letter = {
+    id: crypto.randomUUID(), newcomer,
     sender: pubkey && await letterCode(env, "key", pubkey),
     network: network && await letterCode(env, "network", network),
-    address: await letterCode(env, "address", mailbox),
-    known: !pubkey || await env.RATE_LIMITS.get(`mailbox:${await emailToken(env, mailbox)}`) !== null,
-  });
-  if (opened.why === "address") return { refusal: json({ error: "invalid email" }, 400) };
-  if (opened.why === "guard") {
-    const spent = await admit(env, counters.filter((c) => /^\w+:(key|addr):/.test(c.key)), bind);
-    if (spent) return { refusal: spent };
-  }
-  if (!opened.ok) {
-    return { refusal: throttled(CAME_BACK[opened.why], opened.retry_after, null, opened.why) };
-  }
-  const refusal = await admit(env, counters, bind);
-  if (refusal) await dropLetter(env, letter);
-  return { refusal, letter };
+    address: await letterCode(env, "address", to.toLowerCase()),
+    known: pubkey !== null && await env.RATE_LIMITS.get(`mailbox:${await emailToken(env, normalizeEmail(to))}`) !== null,
+  };
+  const said = await limiterCall(env, "letters", "/letter/ask", { ...letter, now: Date.now() });
+  if (said.why === "key" || said.why === "network") return { refusal: heldBack(said) };
+  const refusal = await admit(env, said.ok ? counters
+    : counters.map((c) => ({ ...c, look: !/^\w+:(key|addr):/.test(c.key) })), bind);
+  if (refusal) return { refusal };
+  return said.ok ? { letter } : { refusal: heldBack(said) };
 }
 
 // Why no letter goes out, for a node with no words of its own for `why`.
@@ -3365,15 +3396,22 @@ const CAME_BACK = {
   guard: "too much of the network's mail came back: new addresses are served slowly",
 };
 
-async function dropLetter(env, letter) {
-  if (letter) await limiterCall(env, "letters", "/letter/drop", { id: letter });
+function heldBack({ why, retry_after }) {
+  if (why === "address") return json({ error: "invalid email" }, 400);
+  return throttled(CAME_BACK[why], retry_after, null, why);
 }
 
 async function sendLetter(env, letter, to, subject, html) {
-  // → whether it went; one that did not leaves no row.
-  const sent = (await sendEmail(env, to, subject, html, letter)).ok;
-  if (!sent) await dropLetter(env, letter);
-  return sent;
+  // → null when it went, else the refusal to answer with: the provider did
+  // not take it, and it leaves no row; or, asked at once with another,
+  // that one's place was the last.
+  if (letter) {
+    const said = await limiterCall(env, "letters", "/letter/open", { ...letter, now: Date.now() });
+    if (!said.ok) return heldBack(said);
+  }
+  if ((await sendEmail(env, to, subject, html, letter?.id)).ok) return null;
+  if (letter) await limiterCall(env, "letters", "/letter/drop", { id: letter.id });
+  return json({ error: "email send failed" }, 502);
 }
 
 async function letterCode(env, kind, value) {
@@ -3427,7 +3465,7 @@ async function signedByProvider(env, request, bytes) {
   const signed = new Uint8Array(head.length + bytes.length);
   signed.set(head);
   signed.set(bytes, head.length);
-  for (const one of (request.headers.get("svix-signature") || "").split(" ")) {
+  for (const one of (request.headers.get("svix-signature") || "").split(" ", MAIL_EVENT_SIGNATURES)) {
     if (!/^v1,[A-Za-z0-9+/]{43}=$/.test(one)) continue;
     if (await crypto.subtle.verify("HMAC", key, fromBase64(one.slice(3)), signed)) return true;
   }
@@ -3460,7 +3498,7 @@ async function handleMailGuard(url, env) {
   const err = await verifyMasterRequest(url, "mail-guard");
   if (err) return json({ error: err }, 403);
   const { shut, since, opens, sent, back } = await limiterCall(env, "letters", "/letter/guard", { now: Date.now() });
-  const iso = (ms) => shut && ms !== null ? new Date(ms).toISOString() : null;
+  const iso = (ms) => ms === null ? null : new Date(ms).toISOString();
   return json({ shut, since: iso(since), opens: iso(opens), sent, back, days: LETTER_TTL_MS / DAY_MS });
 }
 

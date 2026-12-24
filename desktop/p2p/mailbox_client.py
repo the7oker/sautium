@@ -48,7 +48,7 @@ WORKER_URL = "https://sautium-verify.sautium.workers.dev"
 RECONNECT_MIN_S = 5.0
 RECONNECT_MAX_S = 300.0
 WS_HEARTBEAT_S = 30.0
-GUARD_READ_TIMEOUT_S = 15.0
+GUARD_READ_TIMEOUT_S = 5.0      # mail that comes meanwhile waits for it
 
 Signer = Callable[[bytes], bytes]      # raw Ed25519 signature over raw bytes
 
@@ -167,8 +167,8 @@ class MasterMailbox:
     async def read_guard(self, session) -> None:
         """Hand the mail guard's state to `on_guard`. A Worker that keeps
         none (an older one, or one with no webhook secret: 404) has it open;
-        one that cannot be read leaves the last word standing, and never
-        the mail waiting."""
+        one that cannot be read leaves the last word standing, and the
+        socket up."""
         if self._on_guard is None:
             return
         import aiohttp
@@ -227,9 +227,10 @@ class MasterMailbox:
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                 logger.debug("mailbox wake socket: %s", e)
             except Exception as e:
-                # Not the network: a page that was not imported. Mail waits
-                # behind it, so it is said; its words may quote a message
-                logger.warning("mailbox: a page was not imported (%s) — not acked, read again "
+                # Not the network: a page that was not imported, or the mail
+                # guard's state not taken. Mail waits behind it, so it is
+                # said; its words may quote a message
+                logger.warning("mailbox: what came was not taken in (%s) — not acked, read again "
                                "at the next connect", type(e).__name__)
             finally:
                 self.connected = False

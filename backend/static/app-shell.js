@@ -17175,7 +17175,7 @@
     return {
       title: 'Newcomers verify their email slowly now',
       text: `${num(d.back)} of the last ${num(d.days)} days' ${num(d.sent)} letters came back, and Resend pauses an account `
-          + `at 4 %. New addresses get a code one an hour until this ends by itself: on ${fmtDayHm(d.opens)}, if no more come back.`,
+          + `at 4 %. New addresses get a code one an hour at most until this ends by itself: on ${fmtDayHm(d.opens)}, if no more come back.`,
     };
   };
   // The curated albums' import cut off before its end (backend/seed_import.py

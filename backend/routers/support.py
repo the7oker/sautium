@@ -72,9 +72,15 @@ _mail_guard: Optional[Dict[str, Any]] = None
 
 def mail_guard_read(state: Optional[Dict[str, Any]]) -> None:
     global _mail_guard
-    if state != _mail_guard:
-        _mail_guard = state
+    before = _mail_guard
+    if state == before:
+        return
+    _mail_guard = state
+    try:
         db_execute("NOTIFY sautium_notices")
+    except Exception:
+        _mail_guard = before        # untold is unread: the next connect reads it again
+        raise
 
 
 def mail_guard_notice() -> Optional[Dict[str, Any]]:

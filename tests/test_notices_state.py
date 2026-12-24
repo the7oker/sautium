@@ -758,6 +758,13 @@ def test_the_mail_guard_is_a_report_once_a_shutting_on_the_node_that_hears_it(cu
     assert [n["since"] for n in told()] == ["2026-10-20T00:00:00.000Z"]
     support.mail_guard_read(None)
     assert told() == [] and len(woken) == 3
+    # what the pages could not be told is not taken for told
+    monkeypatch.setattr(support, "db_execute", lambda sql: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        support.mail_guard_read(shut)
+    monkeypatch.setattr(support, "db_execute", lambda sql: woken.append(sql))
+    support.mail_guard_read(shut)
+    assert len(woken) == 4
 
 
 def test_the_trail_lights_for_an_offered_release_and_a_waiting_request_alone(cur, monkeypatch):
