@@ -460,10 +460,16 @@ async def start_client():
             return None
         identity, seed, previous = keys
         diag = diag_node.worker(find_master=lambda master: client.find_friend_peers(master))
+
+        def master_reachable(addr: tuple) -> None:
+            import seed_import
+            diag.master_reachable(addr)
+            seed_import.internet_answers()
+
         client = ChatClient(ChatService(settings.database_url, seed, identity["public_key_hex"],
                                         previous),
                             identity=client_identity, on_warrant=diag.warrant,
-                            on_master_reachable=diag.master_reachable, **_client_deps)
+                            on_master_reachable=master_reachable, **_client_deps)
         await client.start()
         await diag_node.start(diag)
         _client = client

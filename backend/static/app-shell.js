@@ -4634,7 +4634,10 @@
      start (GET /api/home/empty). A button stands only where nothing will
      change without the person (the owner's rule, 2026-12-23): while anything
      is under way — a scan that runs or is about to, the curated albums
-     loading — the words of it stand alone, and the albums take their place. */
+     loading — the words of it stand alone, and the albums take their place.
+     Curated albums that wait for the node's network (`later`) have no button
+     either, and stand beside his own music's: nothing is under way, and that
+     music needs no network. */
   const homeWhyCard = ({ text, attr = '', label = '', second = false }) => `
       <div class="empty-library">
         <div class="icon">${SETTINGS_ICONS.vinyl}</div>
@@ -4653,6 +4656,8 @@
     },
     curated: {
       loading: { text: 'The curated albums are loading — they appear here when they are in.' },
+      waiting: { text: 'The curated albums Home begins with are not here yet: this node has no connection to the Internet. They load by themselves once it has one.',
+                 later: true },
       missing: { text: 'The curated albums Home begins with are not here yet. They are downloaded once, over the Internet.',
                  attr: 'data-load-curated', label: 'Download them now' },
       stopped: { text: 'The curated albums Home begins with did not finish loading.',
@@ -4661,7 +4666,7 @@
   };
   function homeWhyHtml(said) {
     const cards = [HOME_WHY.own[said.own], HOME_WHY.curated[said.curated]].filter(Boolean);
-    const underWay = cards.filter(card => !card.label);
+    const underWay = cards.filter(card => !card.label && !card.later);
     // One filled button: his own music is the first step, the curated albums'
     // the second
     return (underWay.length ? underWay : cards).map((card, i) => homeWhyCard({ ...card, second: i > 0 })).join('');

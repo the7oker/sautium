@@ -7,13 +7,15 @@ seed_export.py) names the current version, its download URL — a GitHub
 Release asset — and its sha256; the file itself lives under
 settings.seed_dir and is fetched on the first start that needs it. A file
 whose digest does not match is discarded, and the import waits for the
-next start like any other transient failure here.
+next start like any other transient failure here — but for a network that
+is not there, whose return this process hears and tries again at (since
+2026-12-24, B-611: § An import that waits for the network, below).
 
 Runs once per node from db_migrate.apply_pending, keyed by the `seed_v{N}`
 marker row (N from bundle.json), once the node is past the analysis
 records' cutover (`analysis_records_v4`) — the marker is written only after
-a COMPLETE import, so a partial landing (a transient DB error, no network
-yet) retries on the next start; a killed one waits (below). A bundle
+a COMPLETE import, so a partial landing (a transient DB error) retries on
+the next start; a killed one waits (below). A bundle
 states the record version of each analysis category it was built under
 (`record_versions`; the exporter writes them since 2026-12-05, the first
 bundle to carry them is seed v5; seed v4, which states none, is read as of
@@ -51,6 +53,7 @@ warning, the support event `migration.waiting`, the owner's notice
 once at the first start under another release.
 """
 
+import asyncio
 import codecs
 import gzip
 import hashlib
@@ -59,6 +62,7 @@ import logging
 import os
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -73,6 +77,7 @@ from credits import CREDITS_LOCK_KEY
 from desktop import db_init, tls_trust
 from desktop.machine_tier import memory_limit_kib
 from desktop.p2p import diag_events, record_sig as rs
+from desktop.p2p.lan_address import AddressWatch, default_source
 from uuid_utils import IDENTITY_RULE
 
 logger = logging.getLogger(__name__)
@@ -197,8 +202,10 @@ def _sha256(path: Path) -> str:
 
 def ensure_bundle(info: dict) -> Path | None:
     """The bundle file `info` describes, downloaded when absent; None when it
-    cannot be had right now (no network, a cut transfer, a digest mismatch)
-    — the caller skips and the next start tries again."""
+    cannot be had right now — the caller skips, and the next start tries
+    again: sooner where the network was what failed (_unreached)."""
+    global _unreached, _fetched_from
+    _unreached, _fetched_from = False, default_source()
     path = bundle_path(info)
     if path.exists():
         if _sha256(path) == info["sha256"]:
@@ -222,11 +229,21 @@ def ensure_bundle(info: dict) -> Path | None:
         os.replace(tmp.name, path)
         return path
     except OSError as e:          # urllib's URLError is one, as is a full disk
-        logger.warning("seed: download failed, will retry next start: %s", e)
+        _unreached = _is_networks(e)
+        logger.warning("seed: download failed, will retry %s: %s",
+                       "once the network answers, or next start" if _unreached else "next start", e)
         return None
     finally:
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
+
+
+def _is_networks(e: OSError) -> bool:
+    """Whether a fetch failed for want of a network: no name, no route, no
+    answer, a cut or timed-out transfer — never the server's own refusal, nor
+    this machine's disk."""
+    return (isinstance(e, (urllib.error.URLError, ConnectionError, TimeoutError))
+            and not isinstance(e, urllib.error.HTTPError))
 
 
 class BundleError(ValueError):
@@ -1035,6 +1052,7 @@ def load_again(by_owner: bool = True) -> dict | None:
     info = bundle_info()
     if not _running.acquire(blocking=False):
         return None
+    heard = _words
     try:
         # Under way from here, its download included: what offered it lets go
         _notify_notices()
@@ -1052,13 +1070,95 @@ def load_again(by_owner: bool = True) -> dict | None:
     finally:
         _running.release()
         _notify_notices()
+        if _unreached and _words != heard:
+            _try_again()                 # a word that came while this one was out
+
+
+# -- An import that waits for the network -----------------------------------
+
+# A first start before the network (a board that boots before its router, a
+# laptop out of the Wi-Fi's reach) leaves the bundle unfetched. Its return is
+# heard, never asked for: the machine's own word that it has an address again
+# (follow_network), and what says the internet answers beyond it
+# (internet_answers) — for an address comes before its names resolve, and a
+# router before its line. Each word tries the import once more, by the
+# start's rule (load_again with `by_owner` False).
+
+_unreached = False                      # the last fetch met no network
+_fetched_from: str | None = None        # the default route's address as it began, None with none
+_words = 0                              # of the network's return, heard so far
+_words_lock = threading.Lock()
+_ear: AddressWatch | None = None        # while this process hears its machine's addresses
+
+
+def _try_again() -> None:
+    threading.Thread(target=load_again, kwargs={"by_owner": False}, daemon=True, name="seed-import").start()
+
+
+def internet_answers() -> None:
+    """A word that the network is there — the machine's address, the DHT filled
+    from nodes that answered, the master's stream connected (in launcher mode
+    the launcher's process hears those two: NOTIFY sautium_internet). An
+    import whose fetch met none is tried once more; one in flight ends first,
+    and looks for the words that came meanwhile (load_again)."""
+    global _words
+    with _words_lock:
+        _words += 1
+    if _unreached:
+        _try_again()
+
+
+def network_wanted() -> bool:
+    """Whether this start has a network to wait for: a bundle not in yet, in a
+    process that hears its machine's addresses — in a container on Docker's own
+    network only the container's are heard, which never move (lan_address)."""
+    from claude_code_runner import IN_DOCKER
+    info = bundle_info()
+    if info is None or (IN_DOCKER and not settings.sautium_host_network):
+        return False
+    from db_pool import get_conn
+    with get_conn() as conn:
+        return not marked(conn, info["version"])
+
+
+async def follow_network() -> None:
+    """The machine's addresses heard for this process's life (main's task,
+    where network_wanted)."""
+    global _ear
+
+    async def opened(address: str | None) -> None:
+        global _ear
+        _ear = watch
+        # The start's fetch came before the ear: an address that came between
+        if address not in (None, _fetched_from):
+            internet_answers()
+
+    async def moved(_old: str | None, address: str | None) -> None:
+        if address is not None:
+            internet_answers()
+        elif _unreached:
+            await asyncio.to_thread(_notify_notices)        # what stands is said anew
+
+    watch = AddressWatch(moved, on_open=opened)
+    try:
+        await watch.run()
+    finally:
+        _ear = None
+
+
+def _waits_for_network() -> bool:
+    """Whether the import tries again by itself, for certain: its fetch met no
+    network, this machine has none, and its return is heard here."""
+    return _unreached and _ear is not None and _ear.address is None
 
 
 def standing() -> str | None:
     """Where the curated albums stand on this node: "here", "loading",
-    "missing" (no import began: their bundle is not here, which a start
-    downloads), "stopped" (one began and did not bring them all) — None
-    where none are due: a tree with no seed, the streaming library off."""
+    "waiting" (for the machine's network, whose return brings them:
+    _waits_for_network), "missing" (no import began: their bundle is not
+    here, and only a start or the person fetches it for certain), "stopped"
+    (one began and did not bring them all) — None where none are due: a tree
+    with no seed, the streaming library off."""
     info = bundle_info()
     if info is None:
         return None
@@ -1070,7 +1170,11 @@ def standing() -> str | None:
             return "here"
         if phantom_layer_off(conn):
             return None
-        return "missing" if attempt(conn, info["version"]) is None else "stopped"
+        row = attempt(conn, info["version"])
+        # An attempt a kill left open is the owner's alone to run again
+        if _waits_for_network() and (row is None or row["ended_at"] is not None):
+            return "waiting"
+        return "missing" if row is None else "stopped"
 
 
 def _notify_notices() -> None:

@@ -378,6 +378,28 @@ def test_a_move_is_told_once_with_both_addresses_and_news_that_moves_nothing_is_
     assert told == [(WIRED, WIFI)] and feed.closed
 
 
+@pytest.mark.parametrize("stands", [WIRED, None])
+def test_the_address_a_watch_starts_from_is_told_before_any_move(stands):
+    table, feed, told = Script(stands), Fed(), []
+
+    async def opened(address):
+        table.now = WIFI                                # moved while the listener is told
+        feed.news()
+        told.append(address)
+
+    async def moved(old, new):
+        told.append((old, new))
+
+    async def scene():
+        task = asyncio.create_task(AddressWatch(moved, on_open=opened, feed=feed, source=table).run())
+        await _settle()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(scene())
+    assert told == [stands, (stands, WIFI)] and feed.closed
+
+
 def test_a_burst_is_one_read_and_one_telling():
     """What 'settled' means: the reader drains every datagram queued before
     the table is read — a burst that arrived whole is one read."""
