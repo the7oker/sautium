@@ -543,13 +543,14 @@ def track_play_event(state_name: str, position: float, length: float,
     again — from where it was or from the top — goes on with it, and
     whatever else ends it, as a carried listen ends, at its own seconds. `away`:
     the output is out of hearing and may play the track on (a browser tab whose
-    channel dropped). The listen is held — closed and opened again, one play
-    was two listens and two scrobbles — until the output is heard again, or
-    another word ends it: another track, a Stop. The playing item's track
-    rewritten under the
-    listen (follow) is the same listen: the tick reads the item's uuid and
-    the session's under one lock with that re-key. A listen the tick ends is
-    handed over under it (_saving).
+    channel dropped), or its sound card went under the track (the node's own
+    output), or its renderer did: stopped, its spot held. The listen is held
+    — closed and opened again, one play was two listens and two scrobbles —
+    until the output is heard again, or another word ends it: another track, a
+    Stop. The playing item's track rewritten under the listen (follow) is the
+    same listen: the tick reads the item's uuid and the session's under one
+    lock with that re-key. A listen the tick ends is handed over under it
+    (_saving).
 
     Returns whether the stop settled at this tick (_sounding): it ended a
     stretch of sound — a pause, a Stop, the output taken, an entry not ours,

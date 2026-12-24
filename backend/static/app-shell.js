@@ -8500,6 +8500,8 @@
        HQPlayer, on the same renderer): it took the output, stopped it just
        after Sautium took it back, had its own track refused by HQPlayer, or
        paused the renderer (`output_event`);
+     - the node's own sound card that went as it played (an `output_event`
+       too, said by outputConditionCopy in a refused Play's toast);
      - a play HQPlayer did not carry out (`diagnosis`, further down);
      - a condition the output is in for a while — a build HQPlayer answers
        nothing in, a renderer being attached again, a queue HQPlayer takes
@@ -8716,6 +8718,7 @@
     silent: statusToast('hqplayer.silent'),
     rebuilding: statusToast('hqplayer.rebuilding'),
     waiting: statusToast('player.output'),
+    gone: statusToast('player.output'),
   };
   // How long a build took or waited, as the person reads it
   function hqpBuildTook(seconds) {
@@ -8783,6 +8786,11 @@
         text: waitingText(data.waiting),
         action: { label: 'Audio output', run: () => navigate('more/output') },
       },
+      // The node's own sound card went as it played: an event, told to the
+      // pages it happened under (onOutputEvent), in a refused Play's words
+      gone: data.output_event && data.output_event.kind === 'gone'
+        && outputEventsTold.has(data.output_event.id)
+        && { tag: data.output_event.id, ...outputUnavailable() },
     };
   }
   // The output's name is a device's own (a renderer's friendlyName): escaped
@@ -8801,6 +8809,15 @@
                     text: 'If it comes back on the same setting, the next Play builds it again — choose a lighter filter before you press Play.' });
   }
   document.addEventListener('np-update', (e) => onBuildLost(e.detail));
+  function outputUnavailable(detail) {
+    return {
+      kind: 'error',
+      title: 'Audio output unavailable',
+      text: escapeProfileHtml(detail ||
+        'The playback device is not responding. Wake it, or pick another output.'),
+      action: { label: 'Audio output', run: () => navigate('more/output') },
+    };
+  }
   function onOutputCondition(data) {
     if (!data) return;
     const copy = outputConditionCopy(data);
@@ -8818,14 +8835,7 @@
   // renderer, a closed HQPlayer, no output at all). Nothing to decide, so
   // no dialog: the toast with the one useful action — the Output picker.
   async function reportOutputUnavailable(detail) {
-    notices.toast({
-      kind: 'error',
-      key: 'player.output',
-      title: 'Audio output unavailable',
-      text: escapeProfileHtml(detail ||
-        'The playback device is not responding. Wake it, or pick another output.'),
-      action: { label: 'Audio output', run: () => navigate('more/output') },
-    });
+    notices.toast({ key: 'player.output', ...outputUnavailable(detail) });
   }
   window.reportOutputUnavailable = reportOutputUnavailable;
 

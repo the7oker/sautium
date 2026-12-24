@@ -17,7 +17,8 @@ our own buffer.
 """
 
 import logging
-from typing import Optional
+from contextlib import nullcontext
+from typing import Callable, ContextManager, Optional
 
 from playback.base import Capabilities, PlayerBackend
 from playback.local import devices
@@ -35,6 +36,7 @@ class LocalBackend(PlayerBackend):
         super().__init__(emit)
         self._queue = queue
         self.label = devices.label(device_id)
+        self._device_id = device_id
         self._engine = Engine(queue, self._emit, device_id, exclusive)
         self._exclusive = exclusive
 
@@ -52,6 +54,9 @@ class LocalBackend(PlayerBackend):
     def capabilities(self) -> Capabilities:
         return Capabilities(volume=True, volume_kind="percent", seek=True,
                             gapless=True, exclusive_mode=True)
+
+    def reachable(self, waiting: Callable[[], ContextManager] = nullcontext) -> bool:
+        return devices.present(self._device_id)
 
     # -- transport ---------------------------------------------------------
 
