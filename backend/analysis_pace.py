@@ -471,6 +471,28 @@ def beyond_reach_sql(alias: str = "mf") -> str:
     return f" AND {alias}.duration_seconds > :longest"
 
 
+def audio_seconds(row) -> float:
+    """A queue row's audio as a batch counts it."""
+    return float(row.duration_seconds) if row.duration_seconds else UNKNOWN_SECONDS
+
+
+def held_together(rows, longest: float) -> tuple:
+    """A batch's rows against what this machine holds now
+    (longest_track_seconds): (those that fit together from its head — whole
+    tracks are held decoded for the batch —, those with no room alone, the
+    rest of the batch). A file of unknown length is taken, alone if need be."""
+    held, over, seconds = [], [], 0.0
+    for at, row in enumerate(rows):
+        if row.duration_seconds is not None and row.duration_seconds > longest:
+            over.append(row)
+            continue
+        if held and seconds + audio_seconds(row) > longest:
+            return held, over, rows[at:]
+        held.append(row)
+        seconds += audio_seconds(row)
+    return held, over, []
+
+
 _QUEUES = {SONIC: PENDING_SQL, INSTRUMENTS: INSTRUMENTS_PENDING_SQL}
 
 
@@ -508,6 +530,20 @@ def waiting_said(wait: Dict[str, Any]) -> str:
     needs = f"{low} GB" if low == high else f"{low} to {high} GB"
     return (f"{n} track{'' if n == 1 else 's'} wait{'s' if n == 1 else ''} for free memory: "
             f"{'it needs' if n == 1 else 'they need'} {needs}, {wait['free_gb']} GB is free now")
+
+
+def fit_now_said(n: int) -> str:
+    """The tracks a run left for want of memory that has come back since, in
+    its outcome."""
+    return (f"{n} track{'' if n == 1 else 's'} waited for free memory, and it is free now: "
+            "start the analysis again")
+
+
+def outran_tags_said(n: int) -> str:
+    """The tracks a run stopped decoding at what this machine holds, their
+    tags saying less or nothing, in its outcome."""
+    return (f"{n} track{' is longer than its tags say and needs' if n == 1 else 's are longer than their tags say and need'}"
+            " more free memory than there was")
 
 
 def sonic_work_now(db: Session, reanalyze: bool) -> bool:

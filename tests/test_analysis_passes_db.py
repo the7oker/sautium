@@ -63,6 +63,7 @@ OTHER = encode(noise(950, 13))                         # another material
 UNIT = np.full(512, 1 / np.sqrt(512), dtype=np.float32)
 VECTOR = "[" + ",".join([str(float(UNIT[0]))] * 512) + "]"
 _REAL_LOAD_AUDIO = embeddings.AudioEmbeddingGenerator._load_audio
+_GENERATOR = embeddings.AudioEmbeddingGenerator      # the class, where `run` puts its maker
 
 
 def _profile(name="full", device="cpu", ml=True, cores=4):
@@ -2566,8 +2567,12 @@ def test_a_run_that_only_met_songs_past_its_memory_says_so_and_is_no_success(
             in main._enrich_state["progress"])
 
 
-def test_memory_that_came_free_during_a_run_that_did_nothing_is_no_success_either(
-        cur, prints, models, run, monkeypatch):
+@pytest.mark.parametrize("limit,done", [(None, 10), (20, 0)])
+def test_memory_that_came_free_during_a_run_that_had_done_nothing(cur, prints, models, run, monkeypatch,
+                                                                   limit, done):
+    """The run looks a second time once its other work is done; one that
+    reads its queues once, a limited one, says what fits now and is no
+    success."""
     main = _ten_songs(cur, prints, run, monkeypatch, 1.2)
     real = settings_router.instruments_on
 
@@ -2575,10 +2580,169 @@ def test_memory_that_came_free_during_a_run_that_did_nothing_is_no_success_eithe
         monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 8.0)
         return real()
     monkeypatch.setattr(settings_router, "instruments_on", after_the_sonic_pass)
+    main._enrich_worker(limit, True)
+    state = main._enrich_state
+    assert state["result"]["statistics"]["gpu"]["sonic"]["success"] == done
+    assert state["result"]["statistics"]["waiting"] == {}
+    assert state["result"]["success"] is (done > 0)
+    assert ("sonic: 10 tracks waited for free memory, and it is free now: start the analysis again"
+            in state["progress"]) is (done == 0)
+
+
+def _a_dip(monkeypatch, at):
+    """What is free on the ten songs' node: 2.5 GB, and 1.2 — no room for a
+    song — from the tracks numbered `at` on, each time until `dip.over()`."""
+    dip = types.SimpleNamespace(on=False, tracks=0, over=lambda: setattr(dip, "on", False))
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 1.2 if dip.on else 2.5)
+    real = _GENERATOR._sonic_track
+
+    def track(self, *args):
+        dip.tracks += 1
+        dip.on = dip.on or dip.tracks in at
+        return real(self, *args)
+    monkeypatch.setattr(_GENERATOR, "_sonic_track", track)
+    return dip
+
+
+def test_a_dip_in_free_memory_costs_a_run_no_track(cur, prints, models, run, monkeypatch):
+    """The reader's finding on BACKGROUND-1: a moment's want of memory, a
+    search's model loading beside the pass, left every track after it — the
+    queue is walked in no time when nothing of it fits — and the run ended a
+    success of three songs in ten."""
+    import text_embeddings
+    main = _ten_songs(cur, prints, run, monkeypatch, 2.5)
+    dip = _a_dip(monkeypatch, {3})
+    monkeypatch.setattr(text_embeddings, "generate_text_embeddings", lambda **kw: dip.over() or {})
     main._enrich_worker(None, True)
     state = main._enrich_state
-    assert state["result"]["success"] is False and state["result"]["statistics"]["waiting"] == {}
-    assert "it is free now: start the analysis again" in state["progress"]
+    sonic = state["result"]["statistics"]["gpu"]["sonic"]
+    assert (sonic["processed"], sonic["success"], sonic["too_long"]) == (10, 10, 0)
+    assert len(_decodes(models)) == len(set(_decodes(models))) == 10        # each once
+    assert "free memory" not in state["progress"]
+
+
+def test_what_a_run_left_for_a_second_dip_is_said_with_its_number(cur, prints, models, run, monkeypatch):
+    """The other half of it: memory back by the outcome, the tracks left were
+    in no line at all."""
+    import track_enrichment
+    main = _ten_songs(cur, prints, run, monkeypatch, 2.5)
+    dip = _a_dip(monkeypatch, {3, 6})
+    said = track_enrichment._waiting_for_memory
+    monkeypatch.setattr(track_enrichment, "_waiting_for_memory", lambda gpu: dip.over() or said(gpu))
+    main._enrich_worker(None, True)
+    state = main._enrich_state
+    sonic = state["result"]["statistics"]["gpu"]["sonic"]
+    assert sonic["processed"] == sonic["success"] and 6 <= sonic["success"] < 10
+    assert sonic["too_long"] == 10 - sonic["success"]
+    assert state["result"]["success"] is True and state["result"]["statistics"]["waiting"] == {}
+    assert (f"sonic: {sonic['too_long']} tracks waited for free memory, and it is free now: "
+            "start the analysis again") in state["progress"]
+
+
+def test_what_a_run_says_of_the_tracks_it_left_for_want_of_memory():
+    import track_enrichment
+    waits = {"tracks": 1, "needs_gb": [4.0, 4.0], "free_gb": 2.0}
+    assert track_enrichment.memory_said(
+        {"sonic": {"too_long": 3, "outran_tags": 1}, "instruments": {"too_long": 1, "outran_tags": 2}},
+        {"sonic": waits}) == [
+            "sonic: 1 track waits for free memory: it needs 4.0 GB, 2.0 GB is free now",
+            "sonic: 2 tracks waited for free memory, and it is free now: start the analysis again",
+            "instruments: 1 track waited for free memory, and it is free now: start the analysis again",
+            "sonic: 1 track is longer than its tags say and needs more free memory than there was",
+            "instruments: 2 tracks are longer than their tags say and need more free memory than there was"]
+    assert track_enrichment.memory_said({"error": "no database"}, {}) == []
+
+
+def test_a_file_longer_than_its_tags_say_is_no_track_to_start_again_for(cur, prints, models, run,
+                                                                      monkeypatch):
+    """Its decode stops at what this machine holds, whatever its tags say:
+    counted with those that wait it was "free now: start the analysis again"
+    at the end of every run."""
+    main = _ten_songs(cur, prints, run, monkeypatch, 2.5)
+    cur.execute("DELETE FROM media_files WHERE file_path <> '/music/s0.flac'")
+
+    def stops(self, *args):
+        raise audio_analysis.TrackTooLong("/music/s0.flac decodes past 22 min")
+    monkeypatch.setattr(_GENERATOR, "_load_audio", stops)
+    main._enrich_worker(None, True)
+    state = main._enrich_state
+    assert state["result"]["success"] is False
+    assert "sonic: 1 track is longer than its tags say" in state["progress"]
+    assert "start the analysis again" not in state["progress"]
+
+
+def _songs(cur, prints, n):
+    """`n` songs of 4 minutes, taken in the order of their names."""
+    for i in range(n):
+        track = f"00000000-0000-0000-0000-00000000000{i}"
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, f"s{i}"))
+        _file(cur, track, f"/music/s{i}.flac")
+        prints[f"/music/s{i}.flac"] = encode(noise(950, 300 + i))
+
+
+@pytest.mark.parametrize("which", ["sonic", "instruments"])
+def test_a_batch_is_no_more_than_this_machine_holds_together(cur, prints, models, monkeypatch, which):
+    """A batch is decoded whole: five songs of 4 minutes, each within what
+    fits, were 20 minutes of audio in memory where 10 fit."""
+    import device
+    _songs(cur, prints, 5)
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 1200.0)
+    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds, available=None: 600.0)
+    done = [0]
+    stats = getattr(models, which)(on_batch=lambda n, total: done.append(n))
+    assert (stats["success"], stats["too_long"]) == (5, 0)
+    assert done == [0, 2, 4, 5]
+
+
+def test_a_batch_with_no_room_beside_the_one_at_work_is_decoded_after_it(cur, prints, models, monkeypatch):
+    """Each of its songs would fit there, the two together do not."""
+    import device
+    _songs(cur, prints, 4)
+    clap = lambda: len([c for c in models.calls if c[0] == "CLAP"])
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 480.0)
+    # the first batch decoded and not yet through: room for one song beside it
+    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds, available=None: (
+        300.0 if len(_decodes(models)) == 2 and clap() == 0 else 600.0))
+    stats = models.sonic()
+    assert (stats["processed"], stats["success"], stats["too_long"]) == (4, 4, 0)
+    assert [kind for kind, _n in models.calls if kind in ("sonic decode", "CLAP")] == (
+        ["sonic decode"] * 2 + ["CLAP"] * 2) * 2
+
+
+@pytest.mark.parametrize("room,progress", [(300.0, [2, 3, 4]), (100.0, None)])
+def test_a_batch_dropped_at_a_wait_is_held_against_what_is_free_after_it(cur, prints, models, monkeypatch,
+                                                                         room, progress):
+    """The wait may have been a listening: the batch decoded ahead was decoded
+    again by the bound from before it."""
+    import device
+    from desktop.p2p import load_meter
+    _songs(cur, prints, 4)
+    bound = [600.0]
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 480.0)
+    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds, available=None: bound[0])
+    seams, done = [], []
+
+    def the_music(held):
+        if held:
+            bound[0] = room
+            load_meter.listening.set(False)
+
+    def seam():
+        seams.append(True)
+        if len(seams) == 2:
+            assert _until(lambda: len(_decodes(models)) == 4)
+            load_meter.listening.set(True)
+        load_meter.listening.hold(on_wait=the_music)
+        return False
+    try:
+        stats = models.sonic(cancel_flag=seam, on_batch=lambda n, total: done.append(n))
+    finally:
+        load_meter.listening.set(False)
+    if progress:            # one at a time after it
+        assert done == progress and (stats["success"], stats["too_long"]) == (4, 0)
+    else:                   # neither: left, not decoded again
+        assert (stats["processed"], stats["success"], stats["too_long"]) == (2, 2, 2)
+        assert len(_decodes(models)) == 4
 
 
 @pytest.mark.parametrize("kinds", [["sonic"], ["instruments"], ["sonic", "instruments"]])
@@ -2641,10 +2805,11 @@ def test_a_bound_that_falls_under_a_pass_leaves_the_long_track_undecoded(
 
 
 @pytest.mark.parametrize("which", ["sonic", "instruments"])
-def test_a_decode_past_the_admitted_bound_is_too_long(cur, prints, models, one_a_batch,
+def test_a_decode_past_the_admitted_bound_is_counted_apart(cur, prints, models, one_a_batch,
                                                       monkeypatch, which):
     """The note: a duration a tag under-states let the decode hold more
-    than the bound; the decode stops there and the track is too long."""
+    than the bound; the decode stops there, and the track is counted apart
+    from those known to be too long: memory that comes free does not say it fits."""
     real = audio_analysis.TrackTooLong
 
     def stops(*args):
@@ -2656,7 +2821,7 @@ def test_a_decode_past_the_admitted_bound_is_too_long(cur, prints, models, one_a
     monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", _REAL_LOAD_AUDIO)
     _three(cur, prints)
     stats = getattr(models, which)()
-    assert (stats["success"], stats["too_long"], stats["failed"]) == (2, 1, 0)
+    assert (stats["success"], stats["outran_tags"], stats["too_long"], stats["failed"]) == (2, 1, 0, 0)
     cur.execute("SELECT batches FROM analysis_pace WHERE pass = %s", (which,))
     assert cur.fetchone() == (2,)                   # the stopped decode's batch is no pace
 

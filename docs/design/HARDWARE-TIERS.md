@@ -414,9 +414,11 @@ container's limit, its page cache counted free, as the system's own
 `MemAvailable` counts it) less 15 %, less the pass's own model, less
 96 MiB and the forward, at 22 MiB a minute for the sonic pass and 30 for the
 instruments. The bound is read when the queue is read and again as each
-batch is planned — a batch that finds no room beside the one at work is
-planned again once that one is done —, and the decode itself stops past it
-(a duration a tag under-states).
+batch is planned, and after a wait for the music: a batch, decoded whole, is
+no more audio together than the bound, and one that finds no room beside the
+one at work is planned again once that one is done. The decode itself stops
+past it; a track stopped there says less in its tags than it holds, and is
+counted and said apart from those that wait.
 
 **A pass sets aside its own model and nothing else** (since 2026-12-24,
 BACKGROUND-1). CLAP is 0.8 GB on a CPU while it is not loaded (0.6 GB of
@@ -457,7 +459,10 @@ held until the machine's is 0.25 GB away from it (`analysis_pace
 .said_memory_gb`): a page asks at every library event, and a line that stood
 by its bound would come and go with each; the passes read the memory as it
 is, and a run's end sets the reading. Nothing tells a program that memory came
-free, and the node does not ask over and over: the next run is the owner's tap.
+free, and the node does not ask over and over. The run looks a second time
+after its text half, so a moment's want of memory — a search's model beside the
+pass — costs it no track; what is left then is said with its number, and the
+next run is the owner's tap.
 
 A stream is decoded whole at its native rate and channels before its resample
 (`librosa.load`), so its own header bounds it (`analysis_pace.stream_fits`):

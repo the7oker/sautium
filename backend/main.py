@@ -3441,7 +3441,7 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # running=True with no subscriber wake, and the UI sits on "Starting
         # enrichment..." until the backend restarts — /enrich/start answers
         # 409 for the rest of the process lifetime.
-        from track_enrichment import refused_said, run_parallel_enrichment
+        from track_enrichment import memory_said, refused_said, run_parallel_enrichment
         result = run_parallel_enrichment(
             limit=limit,
             skip_sonic=not local_analysis,
@@ -3480,14 +3480,10 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
             parts.append("not finished: " + ", ".join(unfinished))
         # Tracks this machine could not hold are no failure of the run, but a
         # run that only met those did nothing: no success either
-        import analysis_pace
-        waiting = result.get("waiting", {})
-        parts += [f"{name}: {analysis_pace.waiting_said(wait)}" for name, wait in waiting.items()]
+        parts += memory_said(gpu_s, result.get("waiting", {}))
         passes = [part for part in (sonic_s, instr_s or {}) if part]
-        nothing_done = (any(part.get("too_long") for part in passes)
+        nothing_done = (any(part.get("too_long") or part.get("outran_tags") for part in passes)
                         and not any(part.get("success") for part in passes))
-        if nothing_done and not waiting:
-            parts.append("tracks waited for free memory, and it is free now: start the analysis again")
         if result.get("note"):
             parts.append(result["note"])
         state["progress"] = " | ".join(parts)

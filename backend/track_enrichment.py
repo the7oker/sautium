@@ -230,9 +230,9 @@ def run_parallel_enrichment(
                 or heavy_passes_closed())
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
-    def _run_gpu_pipeline():
+    def _run_gpu_pipeline(combined):
+        """The audio half, its counts added to `combined`."""
         logger.info("Pipeline A (GPU): starting the sonic and instrument passes")
-        combined = {}
         # with the sonic pass skipped, the half is the instruments alone: the
         # switch decides before the lane is taken
         if not skip_sonic or _instruments_wanted():
@@ -395,7 +395,7 @@ def run_parallel_enrichment(
         futures = {pool.submit(fn): name for name, fn in network_pipelines.items()}
 
         try:
-            result_parts["gpu"] = _run_gpu_pipeline()
+            result_parts["gpu"] = _run_gpu_pipeline({})
             logger.info(f"Pipeline gpu complete: {result_parts['gpu']}")
         except Exception as e:
             logger.error(f"Pipeline gpu failed: {e}", exc_info=True)
@@ -481,6 +481,30 @@ def run_parallel_enrichment(
             logger.error(f"Enrichment embeddings failed: {e}", exc_info=True)
             result_parts["enrichment_embeddings"] = {"error": str(e)}
 
+    # === Phase 3: the audio half once more, for the tracks it left ===
+    # A track is left as its batch comes up, by the memory free at that moment
+    # (a search's model beside the pass, another program), and no system says
+    # when there is room again: the run looks once more, after its other work,
+    # and only where tracks it left fit now
+    gpu = result_parts["gpu"]
+    if not can_give_way or _halted() or any("stopped" in part for part in gpu.values()
+                                            if isinstance(part, dict)):
+        return result_parts
+    result_parts["waiting"] = _waiting_for_memory(gpu)
+    fit = left_that_fit(gpu, result_parts["waiting"])
+    if fit:
+        logger.info(f"=== Phase 3: tracks left for want of memory fit now: {fit} ===")
+        for part in ("sonic", "instruments"):
+            # The queues are read whole again: what is left, or fails, is counted there
+            gpu.get(part, {}).update(dict.fromkeys(("too_long", "outran_tags", "failed"), 0))
+        try:
+            _run_gpu_pipeline(gpu)
+            logger.info(f"Pipeline gpu complete: {gpu}")
+        except Exception as e:
+            logger.error(f"Pipeline gpu failed: {e}", exc_info=True)
+            gpu["error"] = str(e)
+        result_parts["waiting"] = _waiting_for_memory(gpu)
+
     return result_parts
 
 
@@ -500,6 +524,27 @@ def _waiting_for_memory(gpu: Dict) -> Dict:
                 if wait["tracks"]:
                     waits[part] = wait
     return waits
+
+
+def left_that_fit(gpu: Dict, waiting: Dict) -> Dict[str, int]:
+    """By pass, how many of the tracks the run's audio half left for want of
+    memory have room now: those it counted, less those that still wait
+    (_waiting_for_memory)."""
+    left = {part: gpu.get(part, {}).get("too_long", 0) - waiting.get(part, {}).get("tracks", 0)
+            for part in ("sonic", "instruments")}
+    return {part: n for part, n in left.items() if n > 0}
+
+
+def memory_said(gpu: Dict, waiting: Dict) -> List[str]:
+    """What a run's outcome says of the tracks its audio half left for want
+    of memory, a line a pass each: those that still wait, those that fit now,
+    those whose tags say less than they hold."""
+    import analysis_pace
+    outran = {part: gpu.get(part, {}).get("outran_tags") for part in ("sonic", "instruments")}
+    return ([f"{part}: {analysis_pace.waiting_said(wait)}" for part, wait in waiting.items()]
+            + [f"{part}: {analysis_pace.fit_now_said(n)}"
+               for part, n in left_that_fit(gpu, waiting).items()]
+            + [f"{part}: {analysis_pace.outran_tags_said(n)}" for part, n in outran.items() if n])
 
 
 def _release_pair_when_idle() -> None:
