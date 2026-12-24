@@ -583,6 +583,23 @@ def test_the_email_moves_on_the_box_alone_is_said_and_its_code_needs_no_grant(no
     assert code not in node.caplog.text
 
 
+def test_a_code_the_worker_refuses_is_refused_in_the_workers_words(node, mailbox):
+    """Wrong tries are told as such, and past the Worker's five the code is
+    spent: told to send a new one, which a right code after them is too."""
+    address = "owner-i5@example.org"
+    _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
+    _send(node.client, "POST", "/api/p2p/email/send-code", {})
+    code = mailbox.code(address)
+    wrong = "AAAAAA" if code != "AAAAAA" else "BBBBBB"
+    said = [_send(node.client, "POST", "/api/p2p/email/verify-code", {"code": wrong})[0] for _ in range(4)]
+    assert {(r.status_code, r.json()["detail"]) for r in said} == {(400, "Invalid or expired code")}
+    _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": wrong})
+    r, _ = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": code})
+    assert (r.status_code, r.json()["detail"]) in {
+        (400, "Too many wrong codes. Send a new one and enter it."),
+        (429, "The verification service is busy — please try again in about 24 hours.")}
+
+
 def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(node, monkeypatch):
     """The second review's F5: the Worker is asked after the address's
     write, and its yes is written only while node_info.json still names that
@@ -1570,20 +1587,21 @@ def test_an_invite_whose_process_stops_between_the_send_and_its_id_leaves_an_ine
 
 
 @pytest.mark.parametrize("node", ["password"], indirect=True)
-@pytest.mark.parametrize("worker_says", ["busy", "refused", "nothing"])
+@pytest.mark.parametrize("worker_says", ["busy", "refused", "unreachable", "no id"])
 def test_an_invite_the_worker_refused_or_left_unanswered_takes_its_reservation_back(node, monkeypatch, worker_says):
     _an_invite_to_send(node, monkeypatch)
     from fastapi import HTTPException
 
     async def unsent(path, payload):
-        if worker_says == "busy":
-            raise HTTPException(status_code=429, detail="busy")
-        return {"error": "Too many invites today"} if worker_says == "refused" else None
+        if worker_says == "no id":
+            return {"status": "sent"}
+        raise HTTPException(status_code={"busy": 429, "refused": 400, "unreachable": 502}[worker_says],
+                            detail=worker_says)
     monkeypatch.setattr(p2p, "_worker_post", unsent)
     with pytest.raises(HTTPException) as refused:
         asyncio.run(p2p.invite_by_email(SimpleNamespace(state=SimpleNamespace(signer="host")),
                                         p2p.InviteByEmailRequest(to_email="stranger@example.net")))
-    assert refused.value.status_code == {"busy": 429, "refused": 400, "nothing": 502}[worker_says]
+    assert refused.value.status_code == {"busy": 429, "refused": 400}.get(worker_says, 502)
     assert _invites(node.dsn) == []
 
 

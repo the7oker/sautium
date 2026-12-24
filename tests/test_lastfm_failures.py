@@ -171,6 +171,24 @@ def test_past_the_lanes_patience_the_word_to_come_back_ends_it(road):
     assert raised.value.retry_after == 30 and len(road.sent) == 1
 
 
+def test_a_networks_own_bound_is_told_with_the_end_of_its_day(road):
+    """The Worker's 429 to a session exchange says whose wait it is: this
+    network's day (`why`), or the lane's. The node keeps it with the wait,
+    for the next start of a connection."""
+    ends = "2126-01-01T00:00:00Z"
+    road.answers = [(429, {"error": "busy", "retry_after": 3600, "why": "network", "frees_at": ends})]
+    for _ in range(2):
+        with pytest.raises(lastfm.WorkerBusy) as raised:
+            _ask(lastfm.CONNECT, "/v1/auth/session", {"token": "t"})
+        assert raised.value.day_ends == datetime(2126, 1, 1, tzinfo=timezone.utc)
+    assert len(road.sent) == 1 and road.armed == []
+    lastfm._busy_until.clear()
+    road.answers = [(429, {"error": "busy", "retry_after": 3600})]
+    with pytest.raises(lastfm.WorkerBusy) as raised:
+        _ask(lastfm.CONNECT, "/v1/auth/session", {"token": "t"})
+    assert raised.value.day_ends is None
+
+
 def test_a_scrobble_never_waits_and_the_next_asks_nothing_until_the_time_named(road):
     road.answers = [(429, {"error": "busy", "retry_after": 3})]
     for _ in range(2):

@@ -2544,15 +2544,24 @@ drained at the next start.
 The insert trigger NOTIFYs `sautium_diag`; the node's worker boxes
 the unreported rows — content-free: `LOCAL_ONLY_FIELDS` (log tails) never
 leave the node — and POSTs `/api/diag/report` (256 KiB, 30/h per node,
-friend-only). Since 2026-11-03 an event's detail is stored scrubbed
+friend-only). Since 2026-12-23 (SERVICES-1) what the desk keeps is bounded
+beside its 180 days: a node's newest 500 events, its first steps and its last
+start, trimmed
+as each report lands, and 100 000 in all, which fall on whoever wrote the
+most, down to one level, so a node that wrote little loses nothing
+(`support._TRIM_SQL`; the sweep runs at the start, once a day in the
+background loop and after each 1 000 events). A node whose events were
+dropped is answered as before. Under the disk's floor (`intake.has_room`) a
+report or a bundle is refused 503 before its body is read, and the node
+keeps it and sends it again. Since 2026-11-03 an event's detail is stored scrubbed
 (`diag_protocol.scrub_detail`, in `diag_events.record`; the master's decoder
 does the same for a node a release behind), `node.started` is an allow-list
 (the music folder as there or not, the reachability as its kind), and one SQL
 rule, `diag_events.SWITCH_ALLOWS`, holds the toggle: nothing is recorded
 while it is off, and nothing recorded — or bundle collected — before its
 last change leaves after it. They land decrypted in `support_reports`, which is what
-`support_nodes` reads: last start, version, agents, unresolved sign-ins,
-problem count. Reachability is the trigger for retries: a master
+`support_nodes` reads: last start, version, agents, unresolved sign-ins (of
+the agents a node runs, `support.AGENTS`), problem count. Reachability is the trigger for retries: a master
 reconnect resumes staged uploads and unshipped reports — no timers.
 
 **First steps** (since 2026-12-20, FIRST-RUN-MILESTONES-1, B-512, release

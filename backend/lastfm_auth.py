@@ -50,6 +50,7 @@ import logging
 import secrets
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
@@ -254,7 +255,7 @@ def start(origin: str, signed_by: Optional[bytes] = None) -> str:
     after it under the token (device_auth.SignedOut once that token ended:
     nothing made). The starts take turns, so the second of a double tap
     finds the first's flow."""
-    from lastfm import CONNECT, LastFmService, SourceUnavailable, Unborn, held_back
+    from lastfm import CONNECT, LastFmService, SourceUnavailable, Unborn, WorkerBusy, held_back
     callback_base = _callback_base(origin)
     with _starting:
         with _lock:
@@ -280,6 +281,8 @@ def start(origin: str, signed_by: Optional[bytes] = None) -> str:
                                 "create it first.") from e
             raise FlowError("This node's Sautium account is still on its way to the network — "
                             "connect Last.fm once it has arrived.") from e
+        except WorkerBusy as e:
+            raise FlowError(_busy_words(e)) from e
         except SourceUnavailable as e:
             raise FlowError(f"Last.fm cannot be reached now ({e}) — try again later.") from e
         return _under(signed_by, _open, Flow(nonce, callback_base, auth_url, signed_by))
@@ -368,13 +371,32 @@ def _spent_words(e) -> str:
     return f"Sautium's connections to Last.fm are used up across the network for now — connect it again {when}."
 
 
+def _busy_words(e) -> str:
+    """A connection the Worker put off (lastfm.WorkerBusy): as many from this
+    network today as it takes from one, or a wait of any other cause (its
+    lane is full, Last.fm slowed it down or answered oddly). Said as a time from now, never a clock's: the Worker's day is UTC's.
+    Draft words."""
+    left = (e.day_ends - datetime.now(timezone.utc)).total_seconds() if e.day_ends else e.retry_after
+    if left <= 90:
+        when = "in a minute"
+    elif left < 50 * 60:
+        when = f"in about {round(left / 60)} minutes"
+    elif left < 90 * 60:
+        when = "in about an hour"
+    else:
+        when = f"in about {round(left / 3600)} hours"
+    if e.day_ends:
+        return f"Too many Last.fm connections came from your network today — connect it again {when}."
+    return f"Last.fm cannot be connected right now — connect it again {when}."
+
+
 def callback(nonce: str, token: str) -> str:
     """The browser is back from last.fm with the token Last.fm minted at the
     grant. Returns the username; raises FlowError with the sentence for the
     page when nothing was earned. A stale or foreign nonce changes nothing
     and wakes nobody, and neither does a second callback while the first is
     still exchanging."""
-    from lastfm import CONNECT, BudgetSpent, LastFmError, LastFmService, SourceUnavailable
+    from lastfm import CONNECT, BudgetSpent, LastFmError, LastFmService, SourceUnavailable, WorkerBusy
     with _lock:
         flow = _flow
         if flow is None or not secrets.compare_digest(flow.nonce.encode(), nonce.encode()):
@@ -402,6 +424,13 @@ def callback(nonce: str, token: str) -> str:
         # token's hour ends long before the lane frees
         _end(flow, _spent_words(e))
         raise FlowError(f"{_spent_words(e)} Return to Sautium.") from e
+    except WorkerBusy as e:
+        # A wait longer than this page is worth: nothing was asked of
+        # Last.fm, a reload would hear the same, and the token's hour may end
+        # first. A new start, once the time named has passed, is the way.
+        logger.info("The Last.fm connection was put off by the proxy: %s", e)
+        _end(flow, _busy_words(e))
+        raise FlowError(f"{_busy_words(e)} Return to Sautium.") from e
     except SourceUnavailable as e:
         # No answer about the token, which Last.fm keeps good for an hour:
         # the flow stays, and reloading this page asks again — while it is

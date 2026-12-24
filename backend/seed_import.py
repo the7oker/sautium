@@ -680,7 +680,8 @@ def _take_places(conn, db, held: list) -> int:
     else holds it (`_update_track_uuid`: its listens, analysis — an
     imported record's seal shed, so the incoming sealed one replaces it —
     bindings and spent demo play go along; the incoming track's own primary
-    credit stays the one). The seed of before a slot changed its track
+    credit stays the one, and where it has a file here, all its credits as
+    they are). The seed of before a slot changed its track
     (COPY-SLOTS-1) thus converges on the new one; an import of the same
     bundle again finds no place held. A place another recording holds keeps
     its row (counted, said). On `conn`'s transaction, under the derives'
@@ -734,6 +735,10 @@ def _take_places(conn, db, held: list) -> int:
             cur.execute("SELECT array_agg(artist_id::text) FROM track_artists "
                         "WHERE track_id = %s::uuid AND role = 'primary'", [new])
             heads = cur.fetchone()[0]
+            # a track with a file here keeps the credits its file and the canon
+            # gave it: the merge would bring the other's
+            cur.execute("DELETE FROM track_artists WHERE track_id = %s::uuid AND EXISTS "
+                        "(SELECT 1 FROM owned_files f WHERE f.track_id = %s::uuid)", [old, new])
             _update_track_uuid(db, old, new)
             if heads:
                 cur.execute("DELETE FROM track_artists WHERE track_id = %s::uuid AND role = 'primary' "

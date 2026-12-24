@@ -1493,6 +1493,9 @@ class LauncherApp(ctk.CTk):
                      f"{summ.get('analysed_tracks', 0):,} with audio analysis. Already here: "
                      f"{have.get('artists', 0):,} of {named.get('artists', 0):,} artists, "
                      f"{have.get('albums', 0):,} of {named.get('albums', 0):,} albums."]
+            if ev.get("left_out"):
+                lines.append("Left out, the id is not the one its name makes: "
+                             + ", ".join(f"{n:,} {t}" for t, n in ev["left_out"].items()) + ".")
             if ev.get("needs_confirm"):
                 lines.append(f"More than this node's carry budget of {ev.get('budget', 0):,} "
                              "analysed tracks — import anyway?")
@@ -1510,7 +1513,7 @@ class LauncherApp(ctk.CTk):
         parent = self._dialog_parent()
         dialog = ctk.CTkToplevel(parent)
         dialog.title("Import enrichment")
-        dialog.geometry("480x330")
+        dialog.geometry("480x360")
         dialog.resizable(False, False)
         dialog.transient(parent)
         dialog.grab_set()

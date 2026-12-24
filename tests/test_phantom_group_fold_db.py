@@ -100,7 +100,8 @@ def _share(dsn, monkeypatch, objects, cancel=None):
     verify pass's plan stood in: what it reads is the file's signature)."""
     import share
     monkeypatch.setattr(share, "plan_import", lambda path, db_dsn, progress=None: {
-        "phantom_layer_off": False, "needs_confirm": False, "summary": {"tracks": 0}, "have": {}, "ai": set()})
+        "phantom_layer_off": False, "needs_confirm": False, "summary": {"analysed_tracks": 0}, "have": {}, "misnamed": {},
+        "ai": set()})
     monkeypatch.setattr(share, "read_export", lambda path: iter(objects))
     return share.apply_import(Path("share.sautium-share"), dsn, cancel=cancel)
 

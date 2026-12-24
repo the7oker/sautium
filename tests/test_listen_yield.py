@@ -196,8 +196,10 @@ def test_a_night_s_pass_defers_the_heavy_halves_says_until_when_and_their_end_ru
     """The loop in the hours: its network steps, then the line; the hours'
     end wakes it, and that pass runs the text half and the DB steps."""
     from routers import host as host_router
-    passes = []
-    monkeypatch.setattr(host_router, "check_if_due", lambda: None)
+    from routers import support
+    passes, daily = [], []
+    monkeypatch.setattr(host_router, "check_if_due", lambda: daily.append("host"))
+    monkeypatch.setattr(support, "sweep_if_due", lambda: daily.append("desk"))
     monkeypatch.setattr(bg, "_run_network_steps", lambda: passes.append("network") or ({}, False))
     monkeypatch.setattr(bg, "_run_local_model_steps", lambda: passes.append("text") or ({}, False))
     monkeypatch.setattr(bg, "_run_db_steps", lambda: passes.append("db") or {})
@@ -209,6 +211,7 @@ def test_a_night_s_pass_defers_the_heavy_halves_says_until_when_and_their_end_ru
         assert passes == ["network"] and bg.status()["waiting"] == "Waits for the quiet hours to end at 08:00"
         load_meter.listening.set_quiet(None)
         assert _until(lambda: passes == ["network", "network", "text", "db"])
+        assert daily == ["host", "desk"] * 2             # what is due once a day is looked at in each pass
         assert _until(lambda: bg.status()["current_step"] == "idle") and bg.status()["waiting"] is None
     finally:
         load_meter.listening.set_quiet(None)

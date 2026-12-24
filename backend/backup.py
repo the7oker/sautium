@@ -910,6 +910,7 @@ def _cmd_import(args) -> int:
                        "needs_confirm": plan["needs_confirm"],
                        "phantom_layer_off": plan["phantom_layer_off"],
                        "existing": plan["existing"], "named": plan["named"],
+                       "left_out": plan["left_out"],
                        "existing_only": plan.get("existing_only", False),
                        "imported": plan.get("imported")})
     else:
@@ -920,6 +921,9 @@ def _cmd_import(args) -> int:
               f"tracks, {summ['analysed_tracks']:,} with analysis (carry budget {plan['budget']:,})")
         print(f"already here: {ex_['artists']:,}/{nm['artists']:,} artists, "
               f"{ex_['albums']:,}/{nm['albums']:,} albums, {ex_['tracks']:,}/{nm['tracks']:,} tracks")
+        if plan["left_out"]:
+            print("left out, the id is not the one its name makes: "
+                  + ", ".join(f"{n:,} {t}" for t, n in plan["left_out"].items()))
         if args.dry_run:
             print("needs confirmation" if plan["needs_confirm"] else "ready to import")
         else:

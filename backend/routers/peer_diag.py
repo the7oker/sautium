@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse
 
 from config import settings
 from db_pool import db_execute, db_query, db_query_one, get_conn, in_chat_lane
-from desktop.p2p import diag_protocol, peer_auth
+from desktop.p2p import diag_protocol, intake, peer_auth
 from desktop.p2p.master_node import is_master
 from p2p_chat import get_peer_chat
 from p2p_identity import load_signing_key, resolve_identity
@@ -80,9 +80,10 @@ def _signer_is_friend(pubkey: str) -> bool:
 
 
 async def _admitted(request: Request) -> Optional[JSONResponse]:
-    """The refusal owed BEFORE a body is read, or None: not the master, or a
-    claimed signer that is no friend of ours. The signature itself is
-    checked once the body is in (_verify)."""
+    """The refusal owed BEFORE a body is read, or None: not the master, a
+    claimed signer that is no friend of ours, or no room on the database's
+    disk — a node keeps what it could not hand over and sends it again. The
+    signature itself is checked once the body is in (_verify)."""
     if not _is_master():
         return _err("not found", 404)
     claimed = (request.headers.get(peer_auth.HDR_PUBKEY) or "").lower()
@@ -90,6 +91,8 @@ async def _admitted(request: Request) -> Optional[JSONResponse]:
         return _err("signature required", 403)
     if not await in_chat_lane(_signer_is_friend, claimed):
         return _err("not a friend", 403)
+    if not await in_chat_lane(intake.has_room, settings.database_url):
+        return _err("no room", 503)
     return None
 
 
@@ -143,6 +146,7 @@ async def diag_report(request: Request):
 
 def _store_report(request: Request, body: bytes):
     from nacl.exceptions import CryptoError
+    from routers import support
 
     pubkey, failure = _verify(request, body)
     if failure:
@@ -161,10 +165,12 @@ def _store_report(request: Request, body: bytes):
                 VALUES (%s, %s, %s, %s::jsonb)
             """, [(pubkey, e["kind"], e["ts"], json.dumps(e["detail"], default=str))
                   for e in events])
+            support.trim_reports(cur, pubkey)
     if undated:
         logger.warning("support: %d event(s) of a report by %s… left out — no time of ours",
                        undated, pubkey[:16])
     logger.info("support: %d event(s) reported by %s…", len(events), pubkey[:8])
+    support.sweep_if_due(len(events))
     return {"accepted": len(events)}
 
 

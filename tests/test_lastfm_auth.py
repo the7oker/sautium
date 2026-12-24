@@ -9,7 +9,7 @@ and the exchange are one call each, the persistence one upsert per key."""
 
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -369,6 +369,42 @@ def test_connections_the_last_word_holds_back_are_said_before_last_fms_page(flow
     assert FakeService.pages == [] and lastfm_auth.status()["pending"] is False and wakes == []
     FakeService.held_back = None
     assert lastfm_auth.start(ORIGIN).startswith("https://www.last.fm/api/auth/")
+
+
+_WAIT = "Last.fm cannot be connected right now — connect it again "
+_NETWORK = "Too many Last.fm connections came from your network today — connect it again "
+
+
+@pytest.mark.parametrize("wait, day_left, said", [
+    (3600, None, _WAIT + "in about an hour."), (1500, None, _WAIT + "in about 25 minutes."),
+    (75, None, _WAIT + "in a minute."), (3600, 5 * 3600 + 60, _NETWORK + "in about 5 hours."),
+    (1800, 1800, _NETWORK + "in about 30 minutes.")])
+def test_a_connection_put_off_ends_the_flow_and_says_when_to_connect_again(flow, wait, day_left, said):
+    """The Worker's connect lane has no turn for this exchange: a reload
+    would hear the same, and Last.fm's token may not live as long — so the
+    flow ends, the page and the sheet that waits both say when."""
+    persisted, wakes, walks = flow
+    lastfm_auth.start(ORIGIN)
+    nonce = _nonce()
+    day_ends = datetime.now(timezone.utc) + timedelta(seconds=day_left) if day_left else None
+    FakeService.spent = lastfm.WorkerBusy(wait, day_ends)
+    with pytest.raises(lastfm_auth.FlowError) as raised:
+        lastfm_auth.callback(nonce, "granted")
+    assert str(raised.value) == f"{said} Return to Sautium."
+    assert lastfm_auth.status()["error"] == said and lastfm_auth.status()["pending"] is False
+    assert persisted == [] and walks == [] and wakes == [1]
+
+
+def test_a_connection_put_off_is_said_before_last_fms_page_while_the_wait_lasts(flow, monkeypatch):
+    persisted, wakes, walks = flow
+
+    def busy(self, callback):
+        raise lastfm.WorkerBusy(3000)
+    monkeypatch.setattr(FakeService, "auth_url", busy)
+    with pytest.raises(lastfm_auth.FlowError) as raised:
+        lastfm_auth.start(ORIGIN)
+    assert str(raised.value) == _WAIT + "in about an hour."
+    assert lastfm_auth.status()["pending"] is False and wakes == []
 
 
 def test_a_refused_callback_token_ends_the_flow_and_says_why(flow):

@@ -329,7 +329,28 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   word, kept as the receiver's fallback until its own rows give one) and
   `is_vocalist` arrive as columns of their structural rows (`seed_export`), so the import
   runs no classifier — the sketch's post-import classifiers were never
-  built. Above the carry budget
+  built. Since 2026-12-23 (SERVICES-1) the structural rows have a gate of
+  their own, for the signature says who packed the file and never that it is
+  right. An artist, album, track or genre whose id is not the one its name
+  makes is left out with what names it, unless this node holds it already
+  (`share._Names`); an album of two or three artists may be made with their
+  names as one credit, as a scan reads a tag that joins them. Of a real
+  library's file of 107 826 tracks 55 of 9 305 albums are left out, and no
+  track, artist or genre; what made those 55 ids is not known: with the
+  titles they carry, no artist's name in the file does, nor any joining of
+  their own artists'. The plan counts what is left out (`left_out`), and the
+  CLI and the launcher's question say it before the import. Music with a file here
+  (`owned_files`) keeps this node's word: no credit and no tracklist row
+  lands on its tracks and albums, no MBID on its artists nor on those its
+  albums are credited to, the credit of another album names such an artist by
+  an MBID only where it is bound to him here (`share._own_word_stands`), and
+  a track merged into one with a file here brings it no credit
+  (`seed_import._take_places`, which the seed's import takes too; the rest of
+  the gate is the shared file's). A line is written up to 48 MiB, whole
+  records, and read up to 128 and to 2 million values; a file holds 3 million
+  structural rows at most, and a name past its column's 500 characters is not
+  kept (`LINE_BYTES`, `LINE_MAX_BYTES`, `LINE_MAX_VALUES`, `ROWS_MAX`,
+  `NAME_MAX`). Above the carry budget
   (`sync.carry_limit`) only with `--yes` / the launcher's confirm.
 
 Acceptance run 2026-09-14: three artists exported from the Docker master
