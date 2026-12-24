@@ -13,7 +13,8 @@
 - `Library`: an owned artist with albums, tracks and files.
 - `slice_fed(dsn, monkeypatch)`: the pool, the SQLAlchemy sessions and
   mb_backend pointed at a scratch database whose node holds slices and no
-  dump marker.
+  dump marker; `dump_fed(…)`: the same, the dump's marker in place.
+- `record(…)`: a release group of one release in one call.
 """
 
 import copy
@@ -320,3 +321,34 @@ def slice_fed(dsn: str, monkeypatch):
     import api_cooldown
     api_cooldown._cache.clear()
     return conn, pool, engine
+
+
+def dump_fed(dsn: str, monkeypatch):
+    """slice_fed's connection on a node that holds the dump, closed with its
+    pools after: a generator, for a fixture's `yield from`."""
+    conn, pool, engine = slice_fed(dsn, monkeypatch)
+    FakeMusicBrainz().install(monkeypatch)
+    with conn.cursor() as cur:
+        from desktop.p2p import mb_asks
+        cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"20261219-002203\"') "
+                    "ON CONFLICT DO NOTHING", (mb_asks.DUMP_MARKER,))
+    yield conn
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+def gid(key: str) -> str:
+    """An MBID of its own for `key`, the same at every call."""
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, key))
+
+
+def record(s: Slice, credit_id: int, title: str, songs: Sequence[tuple], key: str = "", release: str = None,
+           primary: str = "Album") -> str:
+    """A release group of one release, each song (title, seconds) a
+    recording, gid(f"{key or title}/{song}"). Returns the group's MBID."""
+    key = key or title
+    group = gid(f"group {key}")
+    s.release(gid(f"release {key}"), release or title, s.release_group(group, title, credit_id, primary),
+              credit_id, [(t, None if sec is None else round(sec * 1000), gid(f"{key}/{t}")) for t, sec in songs])
+    return group

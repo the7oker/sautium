@@ -34,8 +34,8 @@ from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
-from canon.match import (_candidates, _exact_mbids, match_whole_gids, _name_exact_gids, _own_spellings, part_mbids,
-                         registered_whole, respelt_whole)
+from canon.match import (SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, match_whole_gids, _name_exact_gids,
+                         _own_spellings, part_mbids, registered_whole, respelt_whole)
 from desktop.p2p.mb_slice_queries import name_spellings
 from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
@@ -2361,7 +2361,8 @@ WITH res AS (
      WHERE (a.musicbrainz_id IS NULL OR a.mb_match_confidence = 'ai') AND NOT a.loose
        AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
                     WHERE av.album_id = a.id)
-       AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id)
+       AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id
+                                                   AND am.mbid <> ALL(%(special)s::uuid[]))
        AND NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
        {{scope}}),
 dg AS (
@@ -2393,7 +2394,8 @@ SELECT dg.album_id::text AS album_id, dg.title, dg.ai, dg.digest, aa.artist_id::
   JOIN artists ar ON ar.id = aa.artist_id
   LEFT JOIN album_residue_asked w ON w.album_id = dg.album_id
  WHERE w.digest IS DISTINCT FROM dg.digest
-   AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id)
+   AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id
+                                               AND am.mbid <> ALL(%(special)s::uuid[]))
  ORDER BY ar.name, aa.artist_id, dg.title"""
 _RESIDUE_SCOPE = "AND (aa.artist_id = ANY(%(artists)s::uuid[]) OR a.id = ANY(%(albums)s::uuid[]))"
 
@@ -2411,7 +2413,8 @@ _RESIDUE_ABSTAIN_SQL = """
 def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                           artist_ids=None, album_ids=None) -> dict:
     """The residue tier (CANON-BIND-2): an owned album no other tier gave a
-    release group, under an artist with an MBID, bound by its positions'
+    release group, under an artist with an MBID of his own (none of MusicBrainz's
+    special-purpose artists': their recordings are strangers' music), bound by its positions'
     lengths to a group of the artist's recordings (_RESIDUE_GROUPS_SQL,
     decide_residue) — a full album ripped against a deluxe or several-disc
     release, a fragment, a vinyl rip of a reworded title. It binds only what
@@ -2432,7 +2435,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     scoped = artist_ids is not None or album_ids is not None
     mark = db_query_one(mb.MB_DATA_MARK_SQL)["v"]
     todo = db_query(_RESIDUE_TODO_SQL.format(scope=_RESIDUE_SCOPE if scoped else ""),
-                    {"rule": RESIDUE_RULE_VERSION, "mark": mark,
+                    {"rule": RESIDUE_RULE_VERSION, "mark": mark, "special": list(SPECIAL_PURPOSE_ARTISTS),
                      "artists": [str(a) for a in artist_ids or ()],
                      "albums": [str(a) for a in album_ids or ()]})
     if todo and not take_arriving:
@@ -2512,7 +2515,9 @@ def residue_drop(cur) -> None:
 def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: bool,
                     cache: dict, st: dict) -> None:
     mbids = [r["mbid"] for r in db_query(
-        "SELECT mbid::text AS mbid FROM artist_mbids WHERE artist_id = %(a)s::uuid ORDER BY mbid", {"a": aid})]
+        "SELECT mbid::text AS mbid FROM artist_mbids WHERE artist_id = %(a)s::uuid "
+        "AND mbid <> ALL(%(special)s::uuid[]) ORDER BY mbid",
+        {"a": aid, "special": list(SPECIAL_PURPOSE_ARTISTS)})]
     st["artists"] += 1
     with get_conn() as conn:
         conn.autocommit = False

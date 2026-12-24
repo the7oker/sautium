@@ -57,27 +57,12 @@ import psycopg2.extras
 import mb_answers
 import mb_backend
 from canon import confirm
+from canon.match import SPECIAL_PURPOSE_ARTISTS
 from db_pool import get_conn
 from discography import base_title
 from record_sig import MATCHER_VERSION
 
 logger = logging.getLogger(__name__)
-
-# MusicBrainz's special-purpose artists: Various Artists, [anonymous],
-# [data], [dialogue], [no artist], [traditional], [unknown] — the server's
-# own list (SPECIAL_ARTIST_GIDS in musicbrainz-server's
-# lib/MusicBrainz/Server/Constants.pm, read 2026-11-18; the style page
-# "Special purpose artist" answered 404 that day). The dump carries no flag
-# for them, so the list is the code's.
-SPECIAL_PURPOSE_ARTISTS = (
-    "89ad4ac3-39f7-470e-963a-56509c546377",
-    "f731ccc4-e22a-43af-a747-64213329e088",
-    "33cf029c-63b0-41a0-9855-be2a3665fb3b",
-    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",
-    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",
-    "9be7f096-97ec-4615-8957-8d40b5dcbc41",
-    "125ec42a-7229-4250-afc5-e057484327fe",
-)
 
 # Q15's starting values for the artist-led tier (DESIGN §12.6); the replay
 # of the harness decides between them and 2 s (CANON-CLASSICAL-PROPOSAL).

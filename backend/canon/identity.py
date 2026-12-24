@@ -37,8 +37,9 @@ def _clean_artist_name(name: str) -> str:
     return name.strip()
 
 
-# Placeholder names that are not real artists — drop from split results
-_PLACEHOLDER_NAMES = {
+# Placeholder names that are not real artists: dropped from split results, and
+# never matched to an artist of MusicBrainz's (canon.match.names_nobody)
+PLACEHOLDER_NAMES = {
     'various', 'various artists', 'various artist', 'va',
     'unknown', 'unknown artist',
 }
@@ -46,7 +47,7 @@ _PLACEHOLDER_NAMES = {
 
 def _filter_parts(parts: List[str]) -> List[str]:
     """Remove placeholder names from split results."""
-    return [p for p in parts if p.strip().lower() not in _PLACEHOLDER_NAMES]
+    return [p for p in parts if p.strip().lower() not in PLACEHOLDER_NAMES]
 
 
 

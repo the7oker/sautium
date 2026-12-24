@@ -1188,7 +1188,12 @@ of a release of several: a box's disc fits the box's group too — every
 position fits the file's length (Digital Media 0.5 s, or [−0.5, 1.5) s where MB
 keeps whole seconds; every other medium 2 s), `mb_match_confidence =
 'positional'`; MusicBrainz's special-purpose artists are never its
-candidates; the album's copies are asked together (one group per album),
+candidates, nor any tier's (`canon.match.SPECIAL_PURPOSE_ARTISTS`; the
+cascade, the name tier and the residue leave them out since 2026-12-24:
+"Unknown Artist" is an alias of "[unknown]", and an untagged disc took a
+stranger's tape for its recordings, its group and its title; a placeholder
+name, `canon.match.names_nobody`, has no candidate at all, for MusicBrainz
+has artists really called so); the album's copies are asked together (one group per album),
 an album still arriving waits as in the cascade, and a copy it abstained
 on is asked again only when what it was asked with changes
 (`album_variants.positional_asked`). A group the AI canon gave (`'ai'`) is

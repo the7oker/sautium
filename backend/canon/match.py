@@ -13,9 +13,34 @@ import unicodedata
 
 import mb_backend as mb
 from db_pool import db_query
+from canon.identity import PLACEHOLDER_NAMES
 from desktop.p2p.mb_slice_queries import joiner_spellings, mb_spelling, name_spellings
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
+
+# MusicBrainz's special-purpose artists: Various Artists, [anonymous],
+# [data], [dialogue], [no artist], [traditional], [unknown] — the server's
+# own list (SPECIAL_ARTIST_GIDS in musicbrainz-server's
+# lib/MusicBrainz/Server/Constants.pm, read 2026-11-18; the style page
+# "Special purpose artist" answered 404 that day). The dump carries no flag
+# for them, so the list is the code's. None is anybody's candidate, in any tier:
+# they stand for music nobody named, and their hundreds of aliases ("Unknown
+# Artist", "Intro", "Chorus", "n/a") are what a ripper writes with no network
+# (L1: an untagged disc took a stranger's tape, its group and its title).
+SPECIAL_PURPOSE_ARTISTS = (
+    "89ad4ac3-39f7-470e-963a-56509c546377",
+    "f731ccc4-e22a-43af-a747-64213329e088",
+    "33cf029c-63b0-41a0-9855-be2a3665fb3b",
+    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",
+    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",
+    "9be7f096-97ec-4615-8957-8d40b5dcbc41",
+    "125ec42a-7229-4250-afc5-e057484327fe",
+)
+
+
+def names_nobody(name: str) -> bool:
+    """A placeholder a ripper or a tagger writes where it knows no artist."""
+    return name.strip().lower() in PLACEHOLDER_NAMES
 
 
 def _exact_mbids(q: str) -> list:
@@ -137,16 +162,20 @@ def _probe_variants(name: str) -> list:
 
 def _candidates(name: str) -> list:
     """Candidate mbids for content verification: the primary search (exact-first
-    + trgm fuzzy) plus exact hits of the probe variants."""
+    + trgm fuzzy) plus exact hits of the probe variants. None for a name that
+    says nobody ("Unknown Artist"): MusicBrainz has artists really called so,
+    and "Track 1" to "Track 12" are titles anybody's disc verifies by."""
     from canon import confirm
-    cands = mb.search_artist(name, limit=8)
+    if names_nobody(name):
+        return []
+    cands = [c for c in mb.search_artist(name, limit=8) if c["mbid"] not in SPECIAL_PURPOSE_ARTISTS]
     strong = [c["mbid"] for c in cands if (c.get("score") or 0) >= _CAND_SCORE]
     if not strong and cands and not confirm.required():
         # The top candidate whatever its score, content alone deciding. Not on
         # a node without the dump: no name of MusicBrainz's would confirm it
         # (canon.confirm.name_premise), so the binding could only be refuted.
         strong = [cands[0]["mbid"]]
-    seen = set(strong)
+    seen = {*strong, *SPECIAL_PURPOSE_ARTISTS}
     for v in _probe_variants(name):
         for g in _exact_mbids(v):
             if g not in seen:
@@ -194,11 +223,15 @@ def _name_exact_gids(name: str) -> list:
     'same entity, different spelling', NOT structural guesses (no reorder/prefix/
     fuzzy). The caller assigns name_exact only when this is UNIQUE, so a namesake
     collision or an accent-collapse onto two entities is skipped, not guessed
-    (André Sobota, Basil O'Glue → 1 each; Tomas Dvorak → several Dvořáks → skip)."""
+    (André Sobota, Basil O'Glue → 1 each; Tomas Dvorak → several Dvořáks → skip).
+    A placeholder names nobody, and a name a special-purpose artist bears too
+    ("Anonymous", "Intro") may: none, however few others bear it."""
+    if names_nobody(name):
+        return []
     gids = set(_exact_mbids(name))
     gids |= set(_exact_mbids(mb_spelling(name)))
     gids |= set(_unaccent_gids(name))
-    return list(gids)
+    return [] if gids & set(SPECIAL_PURPOSE_ARTISTS) else list(gids)
 
 
 def _unaccent_gids(*names: str) -> list:
@@ -264,8 +297,10 @@ def phantom_candidate_gids(name: str) -> list:
     probed by a joining word respelt, as a "+" name's "and"/"&" form). The
     phantom canon feeds the result through the same 1-namesake /
     genre-disambiguation logic."""
+    if names_nobody(name):
+        return []
     compound = bool(re.search(_PHANTOM_SEP, name, re.IGNORECASE))
-    out, seen = [], set()
+    out, seen = [], set(SPECIAL_PURPOSE_ARTISTS)
 
     def add(gids):
         for g in gids:
