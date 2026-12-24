@@ -202,11 +202,14 @@ class DumpJob:
         """Queue the job. Refuses synchronously — the assistant must not report
         "started" — when the disk budget says no (surfaced in the state so
         the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running. ``until``: the end
-        of the night's window a nightly check queued it in — it begins only
-        before then (a person's Update has none)."""
+        a job of this family is already queued/running. Not on the disk's
+        word where a load that failed left tables without their indexes: the
+        job builds those first (`pre_load`), which needs little of it, and
+        asks before it loads (run). ``until``: the end of the night's window
+        a nightly check queued it in — it begins only before then (a
+        person's Update has none)."""
         budget = self.loader.disk_budget()
-        if not budget["can_fit"]:
+        if not budget["can_fit"] and not (self._pre_load and self.loader.indexes_lost()):
             msg = _short_of_disk(budget)
             with self.lock:
                 if not self.state["running"]:

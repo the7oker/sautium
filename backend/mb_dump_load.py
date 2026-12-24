@@ -31,6 +31,7 @@ trips it and a schema drift fails loudly on field count.
 """
 
 import argparse
+import glob
 import json
 import logging
 import os
@@ -432,9 +433,13 @@ def cut_short() -> bool:
     """Whether a load was cut by the end of its process: asked at the
     backend's start, before one can run. A lost index says it too — of a load
     of added tables, or of one cut before the record was kept."""
+    return load_cut() is not None or indexes_lost()
+
+
+def indexes_lost() -> bool:
+    """Whether a table stands without indexes a load took from it: one that
+    was cut, or that failed in a process that lives on."""
     from db_pool import get_conn
-    if load_cut() is not None:
-        return True
     with get_conn() as conn:
         return any(_lost_indexes(conn, archive) for archive in _archives())
 
@@ -443,8 +448,11 @@ def mend_indexes(progress_cb: ProgressCb = _noop) -> None:
     """The indexes a cut load dropped and did not build again, built now, on
     whatever rows their table holds. Nothing else of the load is done here:
     this needs no network and little of the disk, and a table without its
-    indexes is read whole at each lookup until then."""
+    indexes is read whole at each lookup until then. The raw text the load
+    had parked (stream_load's spool) goes: the pass that wrote it is gone."""
     from db_pool import get_conn
+    for spool in glob.glob(os.path.join(glob.escape(_DATA), "spool_*.tsv")):
+        os.remove(spool)
     for archive in _archives():
         if not os.path.exists(_saved_ddl_path(archive)):
             continue
@@ -972,11 +980,13 @@ def disk_budget() -> Dict:
     the Postgres datadir are the two big consumers.
 
     Fresh install peak = archive + loaded tables coexisting through
-    stream-load. Where the tables hold rows already — a dump, or what a load
-    that was cut brought — a new one takes their space, table by table: the
-    old rows go when the new ones commit, so the largest is there twice
-    (SWAP_GB). Bytes already on disk count toward the download (resume;
-    another version's are freed before it: discard_other_versions)."""
+    stream-load. A table that holds rows already gives its space to the new
+    ones only when they commit, so the largest is there twice (SWAP_GB): over
+    a whole dump, beside what the new one is larger by; over the part a first
+    load that was cut brought, before the tables it had not come to are — so
+    the larger of the two, not both. Bytes already on disk count toward the
+    download (resume; another version's are freed before it:
+    discard_other_versions)."""
     free_gb, kept_gb = disk_room(_DATA)
     have_archive = 0.0
     if os.path.isdir(_DATA):
@@ -991,8 +1001,10 @@ def disk_budget() -> Dict:
         # ARCHIVE_GB is nominal; a fully-downloaded archive (~7.4 real vs
         # 7.5 nominal) must read as "nothing left", not "0.1 GB left".
         download_gb = 0.0
-    held_gb = stats().get("size_bytes", 0) / 1e9
-    tables_gb = max(0.0, TABLES_GB - held_gb) + min(SWAP_GB, held_gb)
+    held = stats()
+    held_gb = held.get("size_bytes", 0) / 1e9
+    to_come, twice = max(0.0, TABLES_GB - held_gb), min(SWAP_GB, held_gb)
+    tables_gb = to_come + twice if held.get("loaded") else max(to_come, twice)
     required_gb = download_gb + tables_gb + SPOOL_GB + MARGIN_GB
     return {
         "download_gb": round(download_gb, 1),

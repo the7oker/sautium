@@ -259,20 +259,44 @@ def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
 
 def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(node, job):
     node.cut_at("mb_artist")
+    spool = node.data / "spool_mb_l_artist_recording.tsv"        # 1.3 GB of text, parked at the cut
+    spool.write_text("1\t2\n")
     mb.delete_dump()
+    assert not spool.exists()
     assert node.indexes() == node.whole
     assert not mb.stats()["cut"] and not mb.stats()["loaded"] and not mb.cut_short()
 
 
+def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_load(node, job, monkeypatch):
+    """A load that failed in a process that lives on (the disk full as it
+    built the indexes): Update was refused for its disk and mended nothing.
+    Mended, it is refused as before."""
+    node.cut_at("mb_artist")
+    monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": False, "required_gb": 20.0, "free_gb": 3.0,
+                                                    "kept_gb": 0.0, "download_gb": 0.0})
+    job.start()
+    assert _ended(job) and node.indexes() == node.whole
+    assert job.state["phase"] != "done" and "20.0" in job.state["error"]
+    with pytest.raises(dump_job.InsufficientDisk):
+        job.start()
+
+
 # ── the disk ─────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("held,needs", [(0.0, 21.5), (21.5, 7.0), (24.0, 7.0), (12.0, 16.5), (3.0, 21.5)])
-def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, held, needs):
+@pytest.mark.parametrize("whole,held,needs", [
+    (True, 21.5, 7.0), (True, 24.0, 7.0),
+    (True, 19.0, 9.5),              # an older dump: what the new one is larger by, and the table twice
+    # a first load, and one that was cut: its tables are replaced before the others come
+    (False, 0.0, 21.5), (False, 3.0, 18.5), (False, 12.0, 9.5), (False, 18.0, 7.0)])
+def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
+                                                                   needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
-    old rows until it commits; a disk with 11 GB free was let in."""
+    old rows until it commits; a disk with 11 GB free was let in. A first
+    load that was cut takes no more in the end than it would have uncut: with
+    12 GB of it in, the disk it began on was refused its rest."""
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
-    monkeypatch.setattr(mb, "stats", lambda: {"loaded": held > 20, "size_bytes": int(held * 1e9)})
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
     fixed = mb.ARCHIVE_GB + mb.SPOOL_GB + mb.MARGIN_GB
     assert mb.disk_budget()["required_gb"] == pytest.approx(fixed + needs, abs=0.11)
 
