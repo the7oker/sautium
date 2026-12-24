@@ -381,7 +381,7 @@ def test_what_a_file_leaves_out_is_said_before_the_import_and_after(conn, scratc
                            progress_json=False, cancel_on_stdin=False)
     for args.dry_run in (True, False):
         assert backup._cmd_import(args) == 0
-        assert "left out, the id is not the one its name makes: 2 albums" in capsys.readouterr().out
+        assert "not imported, as their ids do not match their names: 2 albums.\n" in capsys.readouterr().out
     args.dry_run = args.progress_json = True
     assert backup._cmd_import(args) == 0
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["left_out"] == {"albums": 2}
