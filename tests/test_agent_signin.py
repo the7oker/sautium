@@ -568,6 +568,91 @@ def test_codex_reads_its_own_status_and_a_refused_turn_outranks_it(codex, monkey
     assert codex_cli.get_state() == "ready"
 
 
+THREAD, OTHER_THREAD = "01a2a842-3b34-7031-b205-dbb1a09ed9b1", "01a2a842-4c45-7142-8316-ecc2b1afeac2"
+
+
+def _snapshots(auth_json, *names) -> Path:
+    folder = auth_json.parent / "shell_snapshots"
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        (folder / name).write_text("declare -x DB_PASSWORD=", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["a folder", "a link"])
+def test_a_docker_codex_spawn_takes_every_shell_snapshot_out_of_the_nodes_home(codex, monkeypatch, tmp_path, linked):
+    """The home is the node's own: the folder goes whole, whoever's threads
+    its files name, and what a link in it, or in its place, names stays."""
+    monkeypatch.setattr(runner, "IN_DOCKER", True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.sh").write_text("kept")
+    if linked:
+        (codex.parent / "shell_snapshots").symlink_to(outside)
+    else:
+        folder = _snapshots(codex, f"{THREAD}.1798119242550729533.sh", "anything")
+        (folder / "link").symlink_to(outside)
+        (folder / "below").mkdir()
+
+    assert list(codex_runner.call_codex_stream("hi"))[-1].error is None
+
+    assert not os.path.lexists(codex.parent / "shell_snapshots")
+    assert codex.exists() and (outside / "kept.sh").read_text() == "kept"
+
+
+def test_a_launcher_codex_spawn_takes_only_its_own_chats_shell_snapshots(codex, cur, monkeypatch):
+    """The home is its person's: only a file named by a thread that a chat of
+    this node keeps goes, a half-written one too — never another thread's,
+    never what does not carry codex's own name for one."""
+    monkeypatch.setattr(runner, "IN_DOCKER", False)
+    own = [f"{THREAD}.1798119242550729533.sh", f"{THREAD}.1798119242550729534.ps1", f"{THREAD}.tmp-1798119242550729535"]
+    others = [f"{OTHER_THREAD}.1798119242550729533.sh", f"{THREAD}.sh.txt", f"x{THREAD}.1.sh", f"{THREAD}"]
+    folder = _snapshots(codex, *own, *others)
+    (folder / f"{THREAD}.2.sh").mkdir()
+    (folder / f"{THREAD}.3.sh").symlink_to(codex)
+    kept = sorted([*others, f"{THREAD}.2.sh", f"{THREAD}.3.sh"])
+    cur.execute("DELETE FROM chat_sessions")
+
+    assert list(codex_runner.call_codex_stream("hi"))[-1].error is None
+    assert sorted(os.listdir(folder)) == sorted([*own, *kept])          # no chat of the node's names it
+
+    cur.execute("INSERT INTO chat_sessions (codex_thread_id) VALUES (%s), (%s), (NULL)", (THREAD, THREAD))
+    for _ in range(2):
+        assert codex_runner.call_codex_oneshot("Name it", "You write titles.") == "ok"
+        assert sorted(os.listdir(folder)) == kept
+    assert codex.exists()
+
+
+@pytest.mark.parametrize("in_docker", [True, False])
+def test_a_shell_snapshot_that_cannot_be_removed_is_said_and_holds_up_nothing_else(codex, cur, monkeypatch, caplog,
+                                                                                  in_docker):
+    """Not the turn, and not the removal of the files after it."""
+    monkeypatch.setattr(runner, "IN_DOCKER", in_docker)
+    folder = _snapshots(codex, *[f"{THREAD}.179811924255072953{n}.sh" for n in range(4)])
+    cur.execute("DELETE FROM chat_sessions")
+    cur.execute("INSERT INTO chat_sessions (codex_thread_id) VALUES (%s)", (THREAD,))
+
+    unlink, stuck = os.unlink, []
+
+    def held(path, **kwargs):
+        name = os.path.basename(path)
+        if not name.startswith(THREAD):
+            return unlink(path, **kwargs)
+        stuck[:] = stuck or [name]                      # the first one it comes to
+        if name in stuck:
+            raise PermissionError(13, "Permission denied")
+        unlink(path, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(codex_runner.os, "unlink", held)
+        assert list(codex_runner.call_codex_stream("hi"))[-1].error is None
+    [said] = [r for r in caplog.records if "hell snapshots" in r.getMessage()]
+    assert said.levelname == "ERROR" and str(codex.parent) in said.getMessage()
+    assert stuck and os.listdir(folder) == stuck
+
+    assert list(codex_runner.call_codex_stream("hi"))[-1].error is None         # the next spawn tries again
+    assert not list(codex.parent.glob("shell_snapshots/*"))
+
+
 def test_only_words_of_a_refused_account_count_as_a_codex_refusal():
     for refusal in (CODEX_REFUSAL, "Not logged in", "Incorrect API key provided: sk-***"):
         assert codex_runner._auth_error(refusal), refusal

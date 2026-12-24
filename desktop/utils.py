@@ -18,7 +18,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
-from desktop.agent_login import UPDATES_SHUT, agent_env, native_binary
+from desktop.agent_login import ACCOUNT_SYNC_OFF, UPDATES_SHUT, agent_env, native_binary
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +291,7 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
         result = subprocess.run(
             [str(claude), "-p", "ok", "--output-format", "json",
              "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}',
-             "--max-turns", "1"], **kwargs)
+             "--max-turns", "1", *ACCOUNT_SYNC_OFF], **kwargs)
     except Exception as e:
         logger.debug(f"Claude auth probe failed to run: {e}")
         return False
@@ -443,6 +443,7 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
              "-c", 'model_reasoning_effort="low"',
              # as every turn the runner spawns (codex_runner._base_flags)
              "-c", "analytics.enabled=false",
+             "--disable", "shell_snapshot",
              "--", "Reply with exactly: ok"],
             **kwargs)
     except Exception as e:

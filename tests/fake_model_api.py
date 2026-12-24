@@ -10,9 +10,10 @@ tool, and on the Messages API and Chat Completions `{"tools": [{"tool": ...,
 "input": ...}, ...]}` calls several in one answer, after the words of its
 `"text"` if it has one. There a step's `"stop"` is the reason the model
 stopped for, in that API's words, and on the Messages API its `"thinking"`
-comes before its words, signed. Past the script the answer is the text "done". Every
-request body is kept, so a test reads what the client offered the model and
-what each tool call returned."""
+comes before its words, signed. On the Responses API `{"status": 400,
+"error": ...}` refuses the request. Past the script the answer is the text
+"done". Every request body is kept, so a test reads what the client offered
+the model and what each tool call returned."""
 
 import json
 import re
@@ -106,6 +107,9 @@ class FakeModelApi:
                            "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events))
 
             def _responses(self, n, step):
+                if "status" in step:
+                    return self._send(step["status"], "application/json", json.dumps(
+                        {"error": {"message": step["error"], "type": "invalid_request_error"}}))
                 if "tool" in step:
                     item = {"type": "function_call", "id": f"fc_{n}", "call_id": f"call_{n}",
                             "name": step["tool"], "arguments": json.dumps(step.get("input", {}))}
@@ -220,6 +224,17 @@ def codex_hosted_tools(body: dict) -> list[str]:
     return [name for item in body.get("input") or [] if item.get("type") == "additional_tools"
             for ns in item.get("tools") or [] for t in ns.get("tools") or []
             for name in re.findall(r"^### `?([^`\n]+?)`?\s*$", t.get("description") or "", re.M)]
+
+
+def codex_deferred_tools(body: dict) -> list[str]:
+    """The namespaces codex tells the model of but does not offer yet: since
+    0.178 a developer message lists them, one "- name: words" a line, under
+    "Deferred tool namespaces:" (measured)."""
+    said = "\n".join(c.get("text", "") for item in body.get("input") or []
+                     if item.get("type") == "message" and item.get("role") == "developer"
+                     for c in item.get("content") or [])
+    return [name for block in re.findall(r"^Deferred tool namespaces:\n((?:- .*\n?)+)", said, re.M)
+            for name in re.findall(r"^- ([^:\n]+)", block, re.M)]
 
 
 def codex_tool_outputs(body: dict) -> list[str]:

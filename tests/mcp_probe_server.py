@@ -6,7 +6,8 @@ names — what the CLI started it with. PROBE_START_DELAY (seconds) holds its
 first answer back, as the assistant's own server's imports do. With
 PROBE_METHODS set, the method of every message the CLI sends it is appended
 to the file PROBE_METHODS names, in order (a response's as an empty line):
-how the CLI spoke to it."""
+how the CLI spoke to it. With PROBE_STAYS (seconds) it stays that long after
+the end of its input, as a server at work does."""
 
 import json
 import os
@@ -58,3 +59,4 @@ if __name__ == "__main__":
         _log_methods(os.environ["PROBE_METHODS"])
     time.sleep(float(os.environ.get("PROBE_START_DELAY") or 0))
     server.run()
+    time.sleep(float(os.environ.get("PROBE_STAYS") or 0))

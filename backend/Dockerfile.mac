@@ -485,7 +485,7 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ] && [ "${CLAUDE_CODE}" = 1 ]; then \
 # release whose package moves the folder fails here, never silently.
 FROM node AS codex
 ARG ASSISTANT_CLI=1
-ARG CODEX_RELEASE_TAG=rust-v0.174.0
+ARG CODEX_RELEASE_TAG=rust-v0.178.0
 ARG CODEX_LICENSE_SHA256=d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
 ARG CODEX_NOTICE_SHA256=9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915
 COPY --chown=0:0 agents/codex/ /opt/agents/codex/
@@ -545,8 +545,8 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
 FROM system AS licences
 RUN mkdir /licences && cd /licences \
     && fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; } \
-    && fetch d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc codex-rust-v0.174.0-LICENSE \
-        https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/LICENSE \
+    && fetch d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc codex-rust-v0.178.0-LICENSE \
+        https://raw.githubusercontent.com/openai/codex/rust-v0.178.0/LICENSE \
     && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
         https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
     && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \

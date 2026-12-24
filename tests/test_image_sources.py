@@ -425,8 +425,8 @@ def test_the_codex_rows_are_the_pinned_releases():
     """The Codex CLI's platform package carries its own programs (static on
     musl), bubblewrap
     (LGPL-2.0-or-later, built from the Codex tree's vendored copy with libcap
-    and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.174.0's
-    linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09; rust-v0.174.0's read 2026-12-12). bubblewrap's
+    and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.178.0's
+    linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09; rust-v0.178.0's read 2026-12-24). bubblewrap's
     rows name builds by their bytes, so a Codex bump that moves the pin
     without them stops here, before images build would."""
     rows = {row["name"]: row for row in sources.load_table(TABLE) if row.get("of") == ["@openai/codex"]}

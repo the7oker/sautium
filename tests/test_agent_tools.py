@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -34,10 +35,10 @@ import claude_code  # noqa: E402
 import claude_code_runner as runner  # noqa: E402
 import codex_cli  # noqa: E402
 import codex_runner  # noqa: E402
-from providers.base import TextDelta  # noqa: E402
+from providers.base import TextDelta, ToolStart  # noqa: E402
 from tests.fake_model_api import (FakeModelApi, anthropic_tool_results,  # noqa: E402
-                                  anthropic_tools, codex_hosted_tools, codex_instructions,
-                                  codex_tool_outputs, codex_tools)
+                                  anthropic_tools, codex_deferred_tools, codex_hosted_tools,
+                                  codex_instructions, codex_tool_outputs, codex_tools)
 
 PROBE = Path(__file__).resolve().parent / "mcp_probe_server.py"
 
@@ -310,13 +311,16 @@ def _outputs(api) -> str:
 
 def _codex_roster(body: dict) -> tuple[dict, list[str]]:
     """Every tool a codex request offers: per namespace, and inside its
-    code-mode host. Codex has no allow-list of its own — its tools are the
+    code-mode host — and, as "deferred", the namespaces it names for later,
+    where it names any. Codex has no allow-list of its own — its tools are the
     CLI's defaults for the model less the features the runner turns off —
     so a test names the whole set, and a tool a CLI update adds fails it.
     (The fake answers codex's model-metadata request with 404: the set is
     the CLI's own default for the model.)"""
-    return ({ns: sorted(names) for ns, names in codex_tools(body).items()},
-            sorted(codex_hosted_tools(body)))
+    offered = {ns: sorted(names) for ns, names in codex_tools(body).items()}
+    if later := codex_deferred_tools(body):
+        offered["deferred"] = sorted(later)
+    return offered, sorted(codex_hosted_tools(body))
 
 
 # What _codex_roster reads, by codex's version: a one-shot (no MCP server)
@@ -361,6 +365,16 @@ _CODEX_ROSTERS = {
                      ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
                       "read_mcp_resource"]),
         "turn": ({"functions": ["exec", "request_user_input", "wait"], "mcp__postgres": ["ping"]},
+                 ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                  "read_mcp_resource"]),
+    },
+    # The question to the user became a namespace named for later: nobody
+    # answers one in `exec`, before as after
+    "0.178.0": {
+        "one-shot": ({"functions": ["exec", "wait"], "deferred": ["message_user"]},
+                     ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                      "read_mcp_resource"]),
+        "turn": ({"functions": ["exec", "wait"], "mcp__postgres": ["ping"], "deferred": ["message_user"]},
                  ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
                   "read_mcp_resource"]),
     },
@@ -444,25 +458,116 @@ def test_a_codex_turn_speaks_to_its_servers_in_their_mcp_and_ends_with_its_answe
         codex, shared, monkeypatch):
     """The servers speak MCP 2025-06-18 (the mcp SDK 1.x). Codex 0.173's
     connection sharing, on by default, offers each one 2026-07-28's
-    `server/discover` first, then `initialize`, and ends the server through a
-    grace its unreaped process always outlasts: the turn's end came 2 s after
-    its answer. Off (codex_runner._DISABLED_FEATURES), `initialize` is the
-    first word and the end follows the answer."""
+    `server/discover` first, then `initialize`: off
+    (codex_runner._DISABLED_FEATURES), `initialize` is the first word. That
+    sharing, and 0.178 without it, hold codex's exit 2 s after the turn's
+    last word for its servers: the runner ends the turn at that word, codex
+    and its server with it — one that would stay after the end of its input,
+    in the process group of its own that codex gives each —, and the chat
+    keeps the thread."""
     servers = _probes(shared, "postgres")
-    servers["mcpServers"]["postgres"]["env"]["PROBE_METHODS"] = str(shared / "methods.txt")
+    servers["mcpServers"]["postgres"]["env"].update(PROBE_METHODS=str(shared / "methods.txt"), PROBE_STAYS="60")
     library = shared / "mcp.json"
     library.write_text(json.dumps(servers))
     monkeypatch.setattr(runner, "MCP_CONFIG_PATH", str(library))
     codex([{"tool": "ping", "namespace": "mcp__postgres", "input": {"note": "postgres"}}, {"text": "ok"}])
 
-    events = [(time.monotonic(), event) for event in codex_runner.call_codex_stream("go")]
+    events, processes = [], []
+    for event in codex_runner.call_codex_stream("go"):
+        events.append((time.monotonic(), event))
+        if isinstance(event, ToolStart):
+            processes = _codex_processes()
 
-    assert events[-1][1].error is None
+    assert len(processes) >= 2 and all(_ended(fd) for fd in processes)
+    assert events[-1][1].error is None and events[-1][1].agent_session_id
     assert _calls(shared, "postgres") == ["postgres"]
     methods = (shared / "methods.txt").read_text().split()
     assert methods[0] == "initialize" and "server/discover" not in methods, methods
     answered = next(at for at, event in events if isinstance(event, TextDelta))
     assert events[-1][0] - answered < 1.5
+
+
+def _codex_processes() -> list[int]:
+    """A pidfd of each running codex and probe server."""
+    programs = {codex_runner._resolve_codex_executable(), str(PROBE)}
+    held = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if programs & set((proc / "cmdline").read_text().split("\0")[:2]):
+                held.append(os.pidfd_open(int(proc.name)))
+        except OSError:                             # ended meanwhile
+            continue
+    return held
+
+
+def _ended(fd: int) -> bool:
+    try:
+        return bool(select.select([fd], [], [], 10)[0])
+    finally:
+        os.close(fd)
+
+
+def test_a_failed_codex_turn_ends_with_its_failure_and_its_thread_goes_on(codex, shared, monkeypatch):
+    """`turn.failed` is a last word too: the person reads the failure when
+    codex says it, not when codex is gone, and the next question resumes the
+    thread with what was said before."""
+    _library_of_probes(shared, monkeypatch)
+    said_at = []
+    failure = codex_runner._failure
+    monkeypatch.setattr(codex_runner, "_failure", lambda raw: said_at.append(time.monotonic()) or failure(raw))
+    codex([{"text": "the first answer"}])
+    first = list(codex_runner.call_codex_stream("the first question"))[-1]
+    codex([{"status": 400, "error": "the model would not have it"}])
+
+    failed = list(codex_runner.call_codex_stream("the second question", first.agent_session_id, resume=True))[-1]
+    ended_at = time.monotonic()
+
+    assert "the model would not have it" in failed.error
+    assert len(said_at) == 1 and ended_at - said_at[0] < 1.5
+    api = codex([{"text": "the third answer"}])
+    third = list(codex_runner.call_codex_stream("the third question", first.agent_session_id, resume=True))[-1]
+    assert third.error is None and third.agent_session_id == first.agent_session_id
+    asked = json.dumps(api.bodies("/responses")[0]["input"])
+    assert all(words in asked for words in ("the first question", "the first answer", "the second question",
+                                            "the third question"))
+
+
+def _holding(folder: Path, word: bytes) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*")
+                  if p.is_file() and not p.is_symlink() and word in p.read_bytes())
+
+
+def test_a_codex_turn_leaves_the_login_password_nowhere_in_its_home(codex, shared, monkeypatch):
+    """codex's shell snapshot is its whole environment in a file, which a
+    codex that is killed leaves. With the feature on, as before, the turn
+    this runner ends leaves the assistant login's password in the home, so
+    "nowhere" is a measurement; with it off nothing holds it, and the file
+    left goes before the next spawn — a chat's or a one-shot's."""
+    word = b"the-login-password"
+    servers = _probes(shared, "postgres")
+    servers["mcpServers"]["postgres"]["env"]["DB_PASSWORD"] = word.decode()
+    library = shared / "mcp.json"
+    library.write_text(json.dumps(servers))
+    monkeypatch.setattr(runner, "MCP_CONFIG_PATH", str(library))
+    home, off = shared / "codex", codex_runner._DISABLED_FEATURES
+    ping = [{"tool": "ping", "namespace": "mcp__postgres", "input": {"note": "postgres"}}, {"text": "ok"}]
+
+    def left_by_a_turn_with_the_feature_on():
+        with monkeypatch.context() as before:
+            before.setattr(codex_runner, "_DISABLED_FEATURES", tuple(f for f in off if f != "shell_snapshot"))
+            codex(ping)
+            assert list(codex_runner.call_codex_stream("go"))[-1].error is None
+        held = _holding(home, word)
+        assert held and all(name.startswith("shell_snapshots/") for name in held)
+
+    left_by_a_turn_with_the_feature_on()
+    codex(ping)
+    assert list(codex_runner.call_codex_stream("go"))[-1].error is None
+    assert _holding(home, word) == [] and not (home / "shell_snapshots").exists()
+    left_by_a_turn_with_the_feature_on()
+    codex([{"text": "Evening Set"}])
+    assert codex_runner.call_codex_oneshot("Name it", "You write short titles.") == "Evening Set"
+    assert _holding(home, word) == [] and not (home / "shell_snapshots").exists()
 
 
 def _turn_metadata(body: dict) -> dict:
@@ -1246,8 +1351,10 @@ def _home_cleared(caplog) -> list[str]:
 
 
 def _carried(api, canaries) -> list[str]:
-    sent = _sent(api)
-    return sorted(c for c in canaries if c in sent)
+    """In any case: a skill's canary is its description and, in small
+    letters, its name, and 0.178 lists it by its name alone (measured)."""
+    sent = _sent(api).lower()
+    return sorted(c for c in canaries if c.lower() in sent)
 
 
 @pytest.mark.parametrize("linked", [False, True], ids=["files", "links"])
