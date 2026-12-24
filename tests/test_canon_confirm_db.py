@@ -155,6 +155,65 @@ def test_a_forged_alias_on_a_real_mbid_renames_nothing_and_binds_it_never_again(
         assert cur.fetchone() == (0,)
 
 
+@pytest.mark.parametrize("change", ["an alias", "a merge", "its target's alias", "made known", "a restore"])
+def test_a_refuted_pair_is_weighed_again_once_musicbrainz_says_other_names(node, mb, change):
+    """A pairing MusicBrainz's answers refuted is remembered; a newer answer
+    with the same names keeps it, and one with others (the alias an editor
+    added since, the artist merged into the right one, one MusicBrainz knew
+    nothing of) opens it again, his artist due (CANON-MEND-2, M8: only a dump
+    load did, so a node without one refused the right artist for good)."""
+    import mb_answers
+    import musicbrainz
+    from canon.content import canonicalize_pending
+    band, group, rel = mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Beach Boys").album("Pet Sounds", SONGS)
+        recs = _catalogue(cur, band, "Beach Boys", [], group, "Pet Sounds", rel)
+    _musicbrainz(mb, band, "Sand Lads", [], group, "Pet Sounds", rel, recs)
+    if change == "made known":
+        del mb.entities["artist"][band]
+    _settle(canonicalize_pending)
+
+    def refuted():
+        cur.execute("SELECT mbid::text FROM mb_refuted_bindings")
+        return [r[0] for r in cur.fetchall()]
+
+    def due():
+        cur.execute("SELECT count(*) FROM artists WHERE last_mb_sync IS NULL AND name = 'Beach Boys'")
+        return cur.fetchone()[0]
+
+    def answered_again():
+        try:
+            data = musicbrainz.lookup("artist", band)
+        except musicbrainz.NotFound:
+            data = None
+        mb_answers.store("artist", band, data)
+    with node.cursor() as cur:
+        assert refuted() == [band] and not due()
+        answered_again()
+        assert refuted() == [band] and not due()
+        asked = band
+        if change == "a merge":
+            mb.merge("artist", band, mb.artist(mbid(), "Beach Boys"))
+        elif change == "its target's alias":
+            asked = mb.artist(mbid(), "Sand Lads")
+            mb.merge("artist", band, asked)
+            answered_again()
+            assert refuted() == [band] and not due()
+            mb.artist(asked, "Sand Lads", aliases=["Beach Boys"])
+        elif change == "a restore":         # the pairs ride a backup, the answers do not
+            cur.execute("TRUNCATE mbws_answers, mbws_artists CASCADE")
+        else:
+            mb.artist(band, "Sand Lads", aliases=["Beach Boys"])
+        band = asked
+        answered_again()
+        assert refuted() == [] and due()
+    # weighed by the answer now kept: bound where it names him, refused anew where not
+    _settle(canonicalize_pending)
+    with node.cursor() as cur:
+        assert bool(refuted()) == (change == "a restore")
+
+
 def test_recordings_forged_to_the_owned_titles_on_a_real_group_refute_nothing(node, mb):
     """…and refute nothing: the pointers were the slice's to write, the artist
     is MusicBrainz's own — the binding stays, unproven, and nothing rests on it.
@@ -825,9 +884,10 @@ def test_a_refusal_no_letter_was_seen_in_goes_and_the_artist_is_bound(node, mb):
     with node.cursor() as cur:
         Library(cur, "Океан Ельзы").album("Без меж", RIVER)
         recs = _catalogue(cur, band, "Океан Ельзи", [], group, "Без меж", rel, RIVER)
-        _refuse(cur, "Океан Ельзы", band)
     _musicbrainz(mb, band, "Океан Ельзи", [], group, "Без меж", rel, recs, RIVER)
     _ask_artist(band)
+    with node.cursor() as cur:
+        _refuse(cur, "Океан Ельзы", band)       # on that answer: a pair is refused on no less
     _settle(canonicalize_pending)
     with node.cursor() as cur:
         assert _bound(cur) == [] and _refused(cur) == [("Океан Ельзы", band)]      # it stands by itself

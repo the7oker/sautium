@@ -527,7 +527,9 @@ def mb_name(mbid: str) -> Optional[str]:
 def withdraw(artist_id: str, mbid: str) -> None:
     """MusicBrainz's answers refute that the local artist is `mbid`: the
     binding goes, with its albums' attribution, and the pair is remembered —
-    no tier binds it again (the artist_mbids trigger refuses it)."""
+    no tier binds it again (the artist_mbids trigger refuses it) until an
+    answer of MusicBrainz's gives the artist other names
+    (mb_answers._forget_refuted) or a dump is loaded."""
     with transaction() as cur:
         cur.execute("""INSERT INTO mb_refuted_bindings (artist_id, mbid)
                        SELECT %(a)s::uuid, %(m)s::uuid
