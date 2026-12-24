@@ -565,6 +565,15 @@ class _ArtistReading:
                 self._segments[tag] = safe[2] if safe else [cleaned]
         return self._segments[tag]
 
+    def firsts(self, tag: str) -> set:
+        """The rows a tag artist's file may have stood on while a joining word
+        in it cut: each first name as spelt, and as MusicBrainz names it."""
+        from canon.identity import _clean_artist_name
+        from desktop.p2p.mb_slice_queries import names_around
+        name = _clean_artist_name(tag) or tag
+        heads = {name[:at] for at, _names in names_around(name)}
+        return {str(artist_uuid(h)) for h in heads}.union(*(self._named(h) for h in heads))
+
     def _registered(self, names: Iterable[str]) -> set:
         """Those of `names` MusicBrainz registers whole (registers). _Wait
         once every one was asked: what they all lack is asked at once."""
@@ -1498,7 +1507,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         if st["moved"] == moved:
             break
     _hand_on_facts(db, left)
-    _album_credit_follows(db, copies)
+    _album_credit_follows(db, copies, read)
     # every track of the settled copies, and those their files left: a stamp
     # the pass before this settle wrote tells a slot apart only now, and the
     # artists' facts the hand-on moved are what a key's head is read by
@@ -1727,19 +1736,19 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
                    {"old": old, "new": new, "mbids": named[old]})
 
 
-def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
+def _album_credit_follows(db: Session, copies: Dict[tuple, list], read: _ArtistReading) -> None:
     """An album credited to its files' own tag artist (the credit the scanner
     minted from the album artist tag, the spelling of every file's artist)
     is credited to the row the reading put those files on: the canon's album
     layer runs per album artist, so an album left under the tag's spelling
     while its tracks went to MusicBrainz's name was never bound ("Kimiko
-    Ishizaka" → "Kimiko Douglass-Ishizaka"). So does one credited to the first
-    name of that tag, cut at a joining word until a slice brought the name it
-    stands inside ("Boy" → "Boy Meets Girl": the album came to that row by
-    this same rule), where the album's own credit tag is the files' too. Only
-    a credit row that names no owned file's track; never a copy that waits."""
-    from canon.identity import _clean_artist_name
-    from desktop.p2p.mb_slice_queries import names_around
+    Ishizaka" → "Kimiko Douglass-Ishizaka"): only a credit row that names no
+    owned file's track. So does one credited to the first name of its own
+    credit tag, cut at a joining word until a slice brought the name it stands
+    inside ("Boy" → "Boy Meets Girl"), under the tag's spelling or as
+    MusicBrainz names him ("Bjork vs. …" → "Björk"): the album came to that row
+    by this same rule, so there only the album's own files hold it, whatever
+    else he owns. Never a copy that waits."""
     albums: Dict[str, Tuple[set, set]] = {}
     for files in copies.values():
         if any(f["waits"] for f in files):
@@ -1748,8 +1757,7 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
             ys, raws = albums.setdefault(f["album_id"], (set(), set()))
             ys.add(str(artist_uuid(f["to"][1])))
             raws.add(normalize(f["artist"] or ""))
-    one = {a: (next(iter(ys)), next(iter(raws))) for a, (ys, raws) in albums.items()
-           if len(ys) == 1 and len(raws) == 1}
+    one = {a: (next(iter(ys)), raws) for a, (ys, raws) in albums.items() if len(ys) == 1}
     if not one:
         return
     rows = [r for part in id_batches(sorted(one)) for r in db.execute(text("""
@@ -1760,10 +1768,13 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
          WHERE aa.album_id = ANY(CAST(:ids AS uuid[])) AND aa.role = 'primary'"""),
                       {"ids": part}).mappings().all()]
     for r in rows:
-        y, raw = one[r["album"]]
-        firsts = {normalize(tag[:at]) for tag in map(_clean_artist_name, r["tags"])
-                  for at, _names in names_around(tag)} if {normalize(t) for t in r["tags"]} == {raw} else set()
-        if r["artist"] == y or normalize(r["name"]) not in firsts | {raw}:
+        y, raws = one[r["album"]]
+        tags = {normalize(t): t for t in r["tags"]}
+        if r["artist"] == y:
+            continue
+        spelt = raws == {normalize(r["name"])}
+        if not spelt and not (len(tags) == 1 and tags.keys() <= raws
+                              and r["artist"] in read.firsts(next(iter(tags.values())))):
             continue
         db.execute(text("""
             UPDATE album_artists aa SET artist_id = CAST(:y AS uuid)
@@ -1772,8 +1783,10 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
                AND NOT EXISTS (SELECT 1 FROM album_artists o WHERE o.album_id = aa.album_id
                                   AND o.role = 'primary' AND o.artist_id = CAST(:y AS uuid))
                AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
-                                WHERE ta.artist_id = CAST(:x AS uuid) AND ta.role = 'primary')"""),
-                   {"y": y, "al": r["album"], "x": r["artist"]})
+                                WHERE ta.artist_id = CAST(:x AS uuid) AND ta.role = 'primary'
+                                  AND (:spelt OR f.album_variant_id IN (
+                                       SELECT id FROM album_variants WHERE album_id = aa.album_id)))"""),
+                   {"y": y, "al": r["album"], "x": r["artist"], "spelt": spelt})
 
 
 def _ask_musicbrainz(asks: set, waiting: Dict[str, set]) -> None:

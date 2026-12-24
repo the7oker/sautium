@@ -236,8 +236,8 @@ named as discs. A tag "Unknown Album" (a disc ripped with no network) is no
 album tag to the folder rule since 2026-12-24 (CANON-MEND-2, M6): the folder
 names the album, and three such discs in three folders are three albums, not
 one in three copies. A folder read before is put right when a scan reads a file
-in it again or anew; an HQPlayer library's sync moves none of its rows. The key is never an id: `album_uuid` takes the title itself,
-so a different key only changes which title a folder's files get. The key of
+in it again or anew; an HQPlayer library's sync moves none of its rows. The key
+is never an id: `album_uuid` takes the title itself, so a different key only changes which title a folder's files get. The key of
 before kept a-z0-9 alone, one empty key for every Cyrillic, Greek or Japanese
 title; `album_titles_v1` undoes once what it joined (`canon/album_titles.py`,
 the owner's yes 2026-12-22): copies of sibling folders and the albums of one
@@ -306,18 +306,20 @@ name is that artist.
 file, a similar artist, a scrobble and a provider's search): "feat." and
 "featuring" always cut; "ft.", "vs.", "pres.", "aka" and "meets" only where MB
 registers no name around the word — the whole, or a run of the pieces about
-it (`mb_slice_queries.names_around`), by an artist's name, never an alias, the
+it of up to three joins, the most such a name of MB's holds
+(`mb_slice_queries.names_around`) —, by an artist's name, never an alias, the
 abbreviation's full stop there or not. Since 2026-12-24, CANON-MEND-2: until
 then every one always cut, so "Boy Meets Girl" was "Boy" with a guest "Girl",
 "MC 900 Ft. Jesus" was "MC 900"; `whole_names_v1` settled once the copies cut
-so. A node without the dump asks the other nodes for those names (one pool
-with the rest, `pending_slice_names`, read off its files' tags) and cuts until
-a slice brings one: the file is on the first name meanwhile, the slice wakes
-that artist, and MusicBrainz's answer on the slice's row decides as in any
-reading here — the file ends on the id a node with the dump gave it, its
-album's credit after it (`occurrence._album_credit_follows`), in whatever
-order slices and answers come. A name nobody registers is a signed zero-match
-and stays cut.
+so. A node without the dump asks the other nodes for those names, off the tag
+as the canon cleans it, and for the other parts of a list the word stands in
+("Ann" of "Boy Meets Girl & Ann": `mb_slice_queries.names_read`, one pool with
+the rest, `pending_slice_names`), and cuts until a slice brings one: the file
+is on the first name meanwhile, the slice wakes that artist, and MusicBrainz's
+answer on the slice's row decides as in any reading here. The file then ends on
+the id a node with the dump gave it, and its album's credit goes with it,
+whatever else the first name's artist owns (`occurrence._album_credit_follows`).
+A name nobody registers is a signed zero-match and stays cut.
 No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
 the trigram search — `artist_loose_candidates`, kept under
 `MB_DATA_MARK_SQL`), the one an alias of whose is the name but for its marks
@@ -411,9 +413,9 @@ its arrival wakes. A refuted pair is remembered until MusicBrainz says other
 names of that artist (since 2026-12-24, CANON-MEND-2, M8; before, until a dump
 load, so a node without one refused the right artist for good): the answer
 that brings them (an alias added, a rename, a merge, an MBID it did not know)
-opens the pair and makes its artist due, and his next pass weighs it by that
-answer (`mb_answers._forget_refuted`). A heard credit with no files is bound
-here on MusicBrainz's credits of up to three of its recordings, all asked at
+opens the pair and makes its artist due, and his next
+pass weighs it by that answer (`mb_answers._forget_refuted`). A heard credit
+with no files is bound here on MusicBrainz's credits of up to three of its recordings, all asked at
 once, and only where they name one artist (M7, the same date; before, the
 first recording that answered decided, where a node with the dump calls two
 namesakes ambiguous). An artist row every file left for one row hands its

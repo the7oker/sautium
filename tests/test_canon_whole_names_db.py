@@ -29,7 +29,7 @@ for p in (REPO, REPO / "backend", REPO / "tests"):
 pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
-from desktop.p2p.mb_slice_queries import joiner_spellings, name_key, names_around  # noqa: E402
+from desktop.p2p.mb_slice_queries import joiner_spellings, name_key, names_around, names_read  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Slice, drain, mbid  # noqa: E402
 from tests.slice_certs import Peer, Subtree, dump_version, mb_entry, pub, trust  # noqa: E402
 from tests.test_canon_with_db import _canon, _cur, node  # noqa: E402,F401
@@ -93,7 +93,21 @@ def test_a_tag_of_a_thousand_joining_words_is_cut_at_once():
     from canon.split import detect_compound_type
     asked = []
     found = detect_compound_type(" vs ".join(f"A{n}" for n in range(1000)), lambda names: asked.extend(names) or ())
-    assert len(found[2]) == 1000 and len(asked) < 100_000 and max(map(len, asked)) <= 255
+    assert len(found[2]) == 1000 and len(asked) < 10_000 and max(map(len, asked)) <= 255
+    # a DJ mix's dozen asks the other nodes for its short runs and itself
+    mix = " vs ".join(f"DJ {n}" for n in "ABCDEFGHIJKL")
+    assert names_read(mix) == {mix} | {" vs ".join(f"DJ {n}" for n in "ABCDEFGHIJKL"[i:i + k])
+                                       for k in (2, 3, 4) for i in range(13 - k)}
+
+
+def test_the_pool_asks_for_the_names_the_canon_looks_up():
+    """Off the tag as the canon cleans it, with the parts of a list beside the
+    word: "Ann" tells whether "Boy Meets Girl & Ann" are two."""
+    assert names_read("Boy Meets Girl") == names_read("VA/Boy Meets Girl") == {"Boy Meets Girl"}
+    assert names_read("Boy\u00a0Meets  Girl pres.") == {"Boy Meets Girl", "Boy\u00a0Meets Girl"}
+    assert names_read("Boy Meets Girl & Ann, Bob") == {"Boy Meets Girl & Ann, Bob", "Boy Meets Girl & Ann",
+                                                       "Boy Meets Girl", "Ann", "Bob"}
+    assert names_read("Boy Meets Girl & Ann feat. Bob") == {"Boy Meets Girl", "Boy Meets Girl & Ann"}
 
 
 def test_an_abbreviation_s_full_stop_is_a_spelling():
@@ -107,13 +121,22 @@ def test_an_abbreviation_s_full_stop_is_a_spelling():
 # -- the files, on a node with the dump and on one fed by slices ---------------
 
 # MusicBrainz, in small: each piece an artist of its own as well
-WORLD = {n: mbid() for n in ("Boy Meets Girl", "Boy", "Girl", "MC 900 Ft Jesus", "Jesus", "Ann", "Bob")}
+WORLD = {n: mbid() for n in ("Boy Meets Girl", "Boy", "Girl", "MC 900 Ft Jesus", "Jesus", "Ann", "Bob", "Cyd",
+                             "Björk", "Bjork vs. Foo")}
 # title: the tag, its artist and its guests
 SONGS = {
     "Bring Down the Moon": ("Boy Meets Girl", "Boy Meets Girl", []),
     "Falling Elevators": ("MC 900 Ft. Jesus", "MC 900 Ft Jesus", []),
     "Stormy Love": ("Boy Meets Girl & Ann", "Boy Meets Girl", ["Ann"]),
     "Stay Forever": ("Ann vs. Bob", "Ann", ["Bob"]),
+    # an album of the first name's own, which keeps his row owned
+    "Solo Flight": ("Boy", "Boy", []),
+    # a name beside it that no other file asks for
+    "Night Swim": ("Boy Meets Girl & Cyd", "Boy Meets Girl", ["Cyd"]),
+    # a tag the canon cleans before it cuts
+    "Sampler Cut": ("Boy Meets Girl/VARIOUS", "Boy Meets Girl", []),
+    # the first name is another spelling's artist
+    "Cold Harbour": ("Bjork vs. Foo", "Bjork vs. Foo", []),
 }
 
 
@@ -155,11 +178,12 @@ def _expected() -> dict:
             for title, (_tag, artist, guests) in SONGS.items()}
 
 
-def _cut_expected() -> dict:
+def _cut_expected(bjork="Bjork") -> dict:
     """As every node read them before, and one that holds no slice yet does."""
     from uuid_utils import normalize, track_uuid
     firsts = {"Bring Down the Moon": "Boy", "Falling Elevators": "MC 900", "Stormy Love": "Boy",
-              "Stay Forever": "Ann"}
+              "Stay Forever": "Ann", "Solo Flight": "Boy", "Night Swim": "Boy", "Sampler Cut": "Boy",
+              "Cold Harbour": bjork}
     return {title: (str(track_uuid(title, artist)), normalize(artist)) for title, artist in firsts.items()}
 
 
@@ -340,18 +364,42 @@ def test_the_files_cut_before_go_to_the_whole_name_at_a_start(node, monkeypatch)
             _scan()
             _settled(cur)
         before = _state(cur)
-        assert {t: (track, artists[0]) for t, (track, artists, _g, _a) in before.items()} == _cut_expected()
+        assert {t: (track, artists[0]) for t, (track, artists, _g, _a) in before.items()} == _cut_expected("Björk")
         assert [before[t][3] for t in ("Bring Down the Moon", "Stormy Love")] == [["boy"], ["boy"]]
         for track, *_ in before.values():
             cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
                         "VALUES (%s, '2026-12-01 20:00+00', true, 'sautium')", (track,))
         st = _whole_names_start(node)
-        assert (st["names"], st["asked"], st["moved"]) == (3, 3, 3)
+        assert (st["names"], st["asked"], st["moved"]) == (6, 6, 6)
         assert _state(cur) == _expected()
         cur.execute("SELECT count(*) AS n FROM listening_history h JOIN media_files mf USING (track_id)")
         assert cur.fetchone()["n"] == len(SONGS)
         assert _whole_names_start(node)["moved"] == 0
         assert _settled(cur) == _expected()
+
+
+def test_an_album_whose_files_name_guests_too_follows_its_own_credit_tag(node, scratch_dsn, monkeypatch):  # noqa: F811
+    """One file tagged "Boy Meets Girl", one "Boy Meets Girl feat. Ann", the
+    album artist "Boy Meets Girl": the album's credit goes with its files."""
+    import scanner
+    from config import settings
+    slices = Slices(node, scratch_dsn, monkeypatch)
+    root = f"{settings.music_library_path}/Pop/Boy Meets Girl/Reel"
+    with _cur(node) as cur:
+        for n, artist in enumerate(("Boy Meets Girl", "Boy Meets Girl feat. Ann"), 1):
+            scanner.import_metadata([(root, {
+                "file_path": f"{root}/0{n}. Song {n}.flac", "title": f"Song {n}", "artist": artist,
+                "album_artist": "Boy Meets Girl", "album": "Reel", "track_number": n, "disc_number": 1,
+                "duration_seconds": 240.0, "file_format": "FLAC", "is_lossless": True, "sample_rate": 44100,
+                "bit_depth": 16})], sink=scanner.LOCAL_FILES, stats={})
+            _settled(cur, slices)
+        # "feat." cuts first, so the second stands on the whole name already
+        assert {t: (a, al) for t, (_t, a, _g, al) in _state(cur).items()} == {
+            "Song 1": (["boy"], ["boy"]), "Song 2": (["boy meets girl"], ["boy"])}
+        while slices.pending():
+            slices.bring(slices.pending())
+            state = _settled(cur, slices)
+        assert {(a[0], al[0]) for _t, a, _g, al in state.values()} == {("boy meets girl", "boy meets girl")}
 
 
 def test_an_album_of_the_first_name_s_own_keeps_its_credit(node):  # noqa: F811
