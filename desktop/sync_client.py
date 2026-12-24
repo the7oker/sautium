@@ -2008,11 +2008,16 @@ class SyncClient:
                 {i["batch_root"] for i in items if i.get("signature")})
             columns = list(fields) + ["analysis_source_id", "analysis_version",
                                       "author_pubkey", "signature", "batch_root", "merkle_proof"]
-            upsert = f"""INSERT INTO {table} (track_id, {", ".join(columns)})
+            # Asked again at the write: a record this node made since
+            # _drop_kept read the row stands (an unseen source is a new one)
+            upsert = f"""INSERT INTO {table} AS a (track_id, {", ".join(columns)})
                    VALUES %s
                    ON CONFLICT (track_id) DO UPDATE SET
                        {", ".join(f"{c} = EXCLUDED.{c}" for c in columns)},
-                       updated_at = CURRENT_TIMESTAMP"""
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE a.analysis_source_id IS NULL
+                      OR EXISTS (SELECT 1 FROM analysis_sources s
+                                  WHERE s.id = a.analysis_source_id AND s.imported)"""
             template = "(" + ", ".join(["%s"] * (len(columns) + 1)) + ")"
             values = {
                 item["track_uuid"]: (

@@ -1080,9 +1080,13 @@ file is lossy, only those their author calls lossy, so no poorer copy takes a
 better one's place; one of another length is the passes' work. A received one
 becomes the node's own: the file is printed and registered as its source in
 the record's own transaction, about 5 % more work a track (16 files, x86); the
-track's embeddings and instruments stay received, and "Re-analyze synced
-audio" changes nothing here — whichever of the two comes first makes the
-record, and the other leaves it. It starts at the owner's switch alone
+track's embeddings and instruments stay received — the passes' work only where
+the print says the file is another recording —, and "Re-analyze synced audio"
+changes nothing here: whichever of the two comes first makes the record, and
+the other leaves it. A save holds the track, its file and its record for its
+moment and waits for none of them: what a scan or an import holds then is left
+for the next pass, as a file read again or a track renamed since the queue was
+read. It starts at the owner's switch alone
 (`enrichment.reread`, Library › Enrichment), never with a release, and goes on
 over restarts until its queue is through, which clears the switch. The queue
 is what is left: a track read again leaves it by its version. It holds as the similar artists' rounds do —
@@ -1095,8 +1099,8 @@ At once: the profile's prefetch workers, as many as fit the machine's memory,
 in the share on a CPU node; it reserves nothing for a model
 (`analysis_pace.FEATURES`). A file that fails keeps its record and is tried
 at the switch's next turn on; tracks whose file is not there, or that this
-machine has no memory for now, or a received one while no fingerprinter
-works, keep the switch on, as the database gone does,
+machine has no memory for now, those left for the next pass, and received ones
+while no fingerprinter works, keep the switch on, as the database gone does,
 and the library's word that its files changed or the database is back
 (`library_counts.OWNED_CHANGED`) goes on with them.
 

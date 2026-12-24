@@ -37,6 +37,7 @@ from routers import settings as settings_router  # noqa: E402
 from tests.test_analysis_passes_db import (  # noqa: E402,F401
     FP, NEAR, OTHER, _embedding, _file, _instruments, _profile, _queued, _source, _track, cur, models, prints)
 
+_REAL_DECODE_AS_READ = audio_analysis.decode_as_read
 NEW = record_sig.FEATURES_ANALYSIS_VERSION
 OLD = NEW - 1
 
@@ -608,6 +609,117 @@ def test_a_received_record_and_its_files_source_are_saved_as_one(cur, node, monk
     after.start()
     after.join()
     assert _state(cur, track) == IS and _wanted(cur) is False
+
+
+@pytest.fixture
+def beside(cur, scratch_dsn):  # noqa: F811
+    """Another session of the node's, its transaction open until it commits —
+    or for 10 s, so that a pass that waits for it fails a test, never hangs it."""
+    import psycopg2
+    conn = psycopg2.connect(scratch_dsn, options="-c idle_in_transaction_session_timeout=10s")
+    yield conn
+    conn.close()
+
+
+def test_a_scan_that_reads_the_file_again_at_the_save_comes_first(cur, node, beside):  # noqa: F811
+    """The scan's word on the file is not committed when the decode ends: a
+    source registered then would name the new file by the old one's print, and
+    the scan's unlink, which had passed, would never see it. The track is left,
+    his word stands, and the next pass reads the file as it is."""
+    track = _received(cur, "here.flac")
+
+    def rescan(name):
+        with beside.cursor() as c:
+            c.execute("UPDATE media_files SET file_size_bytes = 5, stat_mtime_ns = 7 WHERE track_id = %s", (track,))
+    node.on_read = rescan
+    was = _everything(cur)
+    one = node.make()
+    one.start()
+    one.begin()
+    one.join()
+    assert _everything(cur) == was and _wanted(cur) is True and one.state()["failed"] == 0
+    beside.commit()
+    node.on_read = lambda name: None
+    one.resume()                                                # the scan's end
+    one.join()
+    assert _state(cur, track) == IS and _wanted(cur) is False
+
+
+def test_a_peers_record_landing_at_the_save_is_left_whole(cur, node, beside):  # noqa: F811
+    """Never a record with one node's key beside another's tempo."""
+    track = _received(cur, "here.flac")
+
+    def land(name):
+        with beside.cursor() as c:
+            c.execute("UPDATE audio_features SET bpm = 88, key = 'E', analysis_version = %s, signature = %s "
+                      "WHERE track_id = %s", (NEW, "c" * 128, track))
+    node.on_read = land
+    one = node.make()
+    one.begin()
+    one.join()
+    beside.commit()
+    assert _state(cur, track) == (88.0, "E", NEW, True) and _sources(cur, track)["features"] == THEIRS
+    node.read.clear()
+    one.resume()
+    one.join()
+    assert node.read == [] and _wanted(cur) is False
+
+
+def test_a_track_renamed_since_the_queue_was_read_is_the_next_passs(cur, node):  # noqa: F811
+    tracks = sorted(_received(cur, f"{n}.flac") for n in range(2))
+    renamed = str(uuid.uuid4())
+    node.on_read = lambda name: len(node.read) == 1 and cur.execute(
+        "UPDATE tracks SET id = %s WHERE id = %s", (renamed, tracks[1]))
+    one = node.make()
+    one.begin()
+    one.join()
+    assert (_state(cur, tracks[0]), _state(cur, renamed)) == (IS, WAS) and _wanted(cur) is True
+    one.resume()
+    one.join()
+    assert _state(cur, renamed) == IS and _wanted(cur) is False and len(node.read) == 2
+
+
+def test_a_file_a_scan_read_again_under_the_decode_is_the_next_passs(cur, node):  # noqa: F811
+    """Its tags written by the owner in the middle of the run: no refusal, no
+    error in the log, and his word stands until the track is read."""
+    track = _received(cur, "here.flac")
+
+    def tagged(name):
+        cur.execute("UPDATE media_files SET stat_mtime_ns = 7")
+        raise audio_analysis.ChangedUnderDecode("changed since its last read")
+    node.on_read = tagged
+    one = node.make()
+    one.begin()
+    one.join()
+    cur.execute("SELECT decode_refused FROM media_files")
+    assert cur.fetchone() == (False,) and _state(cur, track) == WAS and _wanted(cur) is True
+    node.on_read = lambda name: None
+    one.resume()
+    one.join()
+    assert _state(cur, track) == IS and _wanted(cur) is False
+
+
+def test_the_print_and_the_sound_are_of_one_version_of_the_file(cur, node, tmp_path, monkeypatch):  # noqa: F811
+    """The file changes while it is printed: neither is kept."""
+    from config import settings
+    from file_stat import stat_of
+    file = tmp_path / "here.flac"
+    file.write_bytes(b"as it was read")
+    monkeypatch.setattr(audio_analysis, "decode_as_read", _REAL_DECODE_AS_READ)
+    monkeypatch.setattr(type(settings), "translate_to_local_path", lambda self, path: str(file))
+    track, st = _received(cur, "here.flac"), stat_of(str(file))
+    cur.execute("UPDATE media_files SET file_size_bytes = %s, stat_mtime_ns = %s, stat_ctime_ns = %s", tuple(st))
+
+    def printed(path, *cue):
+        file.write_bytes(b"another recording's bytes")
+        return FP
+    monkeypatch.setattr(provenance, "chromaprint_file", printed)
+    one = node.make()
+    one.begin()
+    one.join()
+    assert _state(cur, track) == WAS and _sources(cur, track)["features"] == THEIRS
+    cur.execute("SELECT count(*) FROM analysis_sources WHERE NOT imported")
+    assert cur.fetchone() == (0,)
 
 
 def test_a_stop_leaves_the_received_records_it_did_not_reach_as_they_came(cur, node):  # noqa: F811

@@ -1095,13 +1095,14 @@ read anew: the rank puts every imported row last
 better one's for good. A file whose print turns out to be another recording's
 gets its own record too, and its received embeddings and instruments are the
 passes' work from then on, by `pending_sql`. An owner whose files are on
-another of his nodes
-carries the readings by hand (`python -m readings give` there, `take … --from
-<its id>` here): the key and the tempo go into this node's own records of
-method 2 made from a file — by the very print and length, else on the same
-track where the material rule holds the prints for one — and the node signs
-them itself; the loudness stays its own. No route leads there: it is the one
-place a node signs what another heard, and only on the word of a person at it.
+another of his nodes carries the readings by hand (`python -m readings give`
+there, `take … --from <its id>` here): the key and the tempo go into this
+node's own records of method 2 made from a file — by the very print and
+length, else on the same track where the material rule holds the prints for
+one — and the node signs them itself; the loudness stays its own. `give`
+writes what its node read itself: a track whose 3 came to it from a peer is
+not among them. No route leads there: it is the one place a node signs what
+another heard, and only on the word of a person at it.
 Two passes make them, one decode a track each (since 2026-11-11): the
 **sonic pass** (segments + features — `embeddings.AudioEmbeddingGenerator.
 sonic_pass`, every profile with the ML stack, lite included) and, after

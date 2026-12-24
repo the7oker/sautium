@@ -361,6 +361,28 @@ def test_a_newer_methodology_replaces_an_imported_record_never_a_first_hand_one(
         assert _row(cur, table, twice_held) == (newest, pub(NEWER), True)
 
 
+@pytest.mark.parametrize("category,table,item,newest", _KINDS)
+def test_a_record_this_node_makes_while_a_page_lands_stands(
+        conn, scratch_dsn, monkeypatch, category, table, item, newest):
+    """The importer read an older received record there; an analysis made here
+    is saved before its write (REREAD-ALL-1)."""
+    with conn.cursor() as cur:
+        track = _track(cur)
+    assert _import(scratch_dsn, category, item(AUTHOR, track, newest - 1)) == 1
+    asked = sync_client.SyncClient._drop_kept
+
+    def made_here_since(*args):
+        items = asked(*args)
+        with conn.cursor() as cur:
+            cur.execute(f"DELETE FROM {table} WHERE track_id = %s", (track,))
+            _first_hand(cur, track, table, newest)
+        return items
+    monkeypatch.setattr(sync_client.SyncClient, "_drop_kept", staticmethod(made_here_since))
+    _import(scratch_dsn, category, item(NEWER, track, newest))
+    with conn.cursor() as cur:
+        assert _row(cur, table, track) == (newest, None, False)
+
+
 class _Newer:
     """A peer that holds a newer methodology's record of `kind` for `track`:
     it publishes no holdings filter, so it is asked directly."""
