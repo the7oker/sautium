@@ -14,6 +14,7 @@ import http.client
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Callable, List, Optional
 
 import psycopg2
 import psycopg2.extras
@@ -57,6 +58,7 @@ MIGRATIONS_TABLE = "_schema_migrations"
 # grant_assistant_reads), because a restore (pg_restore --no-privileges)
 # and the LB loader's table swap both drop them.
 ASSISTANT_ROLE = "sautium_assistant"
+ASSISTANT_CONNECTIONS = 32
 
 # What the assistant may read: the catalogue, its analysis and enrichment,
 # the owner's listening, gear and HQPlayer measurements. Everything else is
@@ -115,7 +117,8 @@ def ensure_assistant_role(cur, owner_password: str) -> None:
         cur.execute(sql.SQL("CREATE ROLE {}").format(role))
     cur.execute(sql.SQL(
         "ALTER ROLE {} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
-        "NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 32 PASSWORD %s").format(role),
+        "NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {} PASSWORD %s").format(
+            role, sql.Literal(ASSISTANT_CONNECTIONS)),
         (assistant_password(owner_password),))
     cur.execute("""SELECT d.datname FROM pg_db_role_setting s
                      JOIN pg_database d ON d.oid = s.setdatabase
@@ -1202,6 +1205,27 @@ hnsw.iterative_scan = off
 """
 
 
+# The connections PostgreSQL takes at once, on every runtime: the compose files
+# state the same number. A node's pools at their ceilings, its listeners and
+# its programs come to under it — tests/test_db_connections.py is where they
+# are added up, over the code, for a Docker node and for a launcher's, whose
+# sum passed PostgreSQL's own 100 (B-606 a). The slots above that take 12 MB
+# of shared memory at most (measured 2026-12-24); the server takes the number
+# at its start.
+MAX_CONNECTIONS = 250
+
+
+def _connection_settings(conf: str) -> str:
+    """What postgresql.conf still needs to take MAX_CONNECTIONS: its last line
+    counts, initdb's own 100 where nobody wrote one since. A number raised by
+    hand stays."""
+    said = re.findall(r"(?im)^\s*max_connections\s*=?\s*'?(\d+)", conf)
+    if said and int(said[-1]) >= MAX_CONNECTIONS:
+        return ""
+    return ("# Sautium: what its programs may open at once (db_init.MAX_CONNECTIONS)\n"
+            f"max_connections = {MAX_CONNECTIONS}\n")
+
+
 def _configure_postgresql_conf(data_dir: Path) -> None:
     """Configure postgresql.conf for local-only connections + tiered memory."""
     conf_path = data_dir / "postgresql.conf"
@@ -1225,7 +1249,7 @@ max_wal_size = '4GB'
 # Index probes and small reranks: JIT compiles longer than it saves
 # (mirrors docker-compose.yml).
 jit = off
-{_PGVECTOR_SETTINGS}{_pg_memory_tier()}"""
+{_connection_settings("")}{_PGVECTOR_SETTINGS}{_pg_memory_tier()}"""
     conf_path.write_text(existing + additions)
 
 
@@ -1234,7 +1258,7 @@ def _ensure_conf_settings(data_dir: Path) -> None:
     _configure_postgresql_conf writes for new ones — clusters created before
     a setting existed never re-run initdb, so without this only fresh
     installs would get the WAL-skipping dump-load path, the JIT-less
-    planner and pgvector's settings."""
+    planner, pgvector's settings and the connections."""
     conf_path = data_dir / "postgresql.conf"
     if not conf_path.exists():
         return
@@ -1254,6 +1278,9 @@ jit = off
 """
     if "hnsw.iterative_scan" not in existing:
         additions += "\n" + _PGVECTOR_SETTINGS
+    connections = _connection_settings(existing)
+    if connections:
+        additions += "\n" + connections
     if additions:
         write_whole(conf_path, (existing + additions).encode("utf-8"))
         logger.info("postgresql.conf: appended missing Sautium settings")
@@ -1937,6 +1964,57 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         grant_assistant_reads(cur)
         conn.commit()
         return applied_count
+
+
+# The dumps' tables and their indexes as 001 states them
+_DUMP_TABLES = re.compile(r"^CREATE TABLE IF NOT EXISTS (?:mb|lb)_\w+ \(.*?^\);", re.M | re.S)
+_DUMP_INDEXES = re.compile(r"^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)\s+ON (?:mb|lb)_\w+.*?;", re.M | re.S)
+
+
+def complete_dump_tables(conn) -> List[str]:
+    """Build what a restored database's mb_* and lb_* tables lack of 001's
+    keys and indexes, in the caller's transaction; returns their names.
+
+    A dump's load takes a table's down, fills it and builds them again one by
+    one (dump_common.drop_indexes), so a backup made meanwhile carries a schema
+    without them (B-619): no slice could land there (its ON CONFLICT names a
+    key), and the next load, which builds again what it finds, would leave them
+    out for good. For a schema the migrations brought up to date, and for the
+    dumps' tables as a restore leaves them, empty: no row is read.
+
+    The keys are read off empty tables 001's own statements make in a schema
+    that is rolled back."""
+    baseline = (Path(__file__).parent / "migrations" / "001_initial.sql").read_text(encoding="utf-8")
+    built = []
+    with conn.cursor() as cur:
+        cur.execute("SAVEPOINT baseline_keys")
+        cur.execute("CREATE SCHEMA sautium_baseline")
+        cur.execute("SET LOCAL search_path = sautium_baseline, public")
+        cur.execute("\n".join(_DUMP_TABLES.findall(baseline)))
+        cur.execute("""SELECT t.relname, k.conname, pg_get_constraintdef(k.oid)
+                         FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid
+                        WHERE t.relnamespace = 'sautium_baseline'::regnamespace AND k.contype IN ('p', 'u')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM pg_constraint h JOIN pg_class own ON own.oid = h.conrelid
+                               WHERE own.relnamespace = 'public'::regnamespace AND own.relname = t.relname
+                                 AND h.contype = k.contype
+                                 AND pg_get_constraintdef(h.oid) = pg_get_constraintdef(k.oid))
+                        ORDER BY 1, 2""")
+        keys = cur.fetchall()
+        cur.execute("ROLLBACK TO SAVEPOINT baseline_keys")
+        for table, name, definition in keys:
+            cur.execute(sql.SQL("ALTER TABLE {} ADD CONSTRAINT {} {}").format(
+                sql.Identifier(table), sql.Identifier(name), sql.SQL(definition)))
+            built.append(name)
+        cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+        held = {row[0] for row in cur.fetchall()}
+        for statement in _DUMP_INDEXES.finditer(baseline):
+            if statement[1] not in held:
+                cur.execute(statement[0])
+                built.append(statement[1])
+    if built:
+        logger.info("a dump was loading as the backup was made: built what its tables lacked (%s)", ", ".join(built))
+    return built
 
 
 def run_migrations(

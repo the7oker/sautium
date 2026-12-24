@@ -227,6 +227,62 @@ def test_a_restored_node_reads_the_vocal_tree_back(admin, tmp_path):
     assert _one(TARGET, "SELECT count(*) FROM mb_link") == [(0,)]          # a dump's rows do not ride
 
 
+def _dump_indexes(dbname: str) -> dict:
+    """{table: {name: DDL}} of the dumps' tables, keys included."""
+    from dump_common import live_index_ddl
+    conn = psycopg2.connect(dbname=dbname, **PG)
+    try:
+        tables = [t for t in nb.own_tables(conn) + nb.excluded_tables(conn) if t.startswith(("mb_", "lb_"))]
+        return live_index_ddl(conn, tables)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("down", ["secondary", "everything"])
+def test_a_backup_made_while_a_dump_loads_comes_back_with_every_index(admin, tmp_path, caplog, down):
+    """A load takes a table's keys and indexes down and builds them again one
+    by one, the key first (B-619): whatever of them was down as the backup was
+    made, on either dump's tables, the restored database has them all."""
+    from dump_common import drop_indexes
+    whole = _dump_indexes(TEMPLATE)
+    assert {t.split("_")[0] for t in whole} == {"mb", "lb"} and all(whole.values())
+    _dump_node(admin)
+    conn = psycopg2.connect(dbname=SOURCE, **PG)
+    with conn, conn.cursor() as cur:
+        for table, ddl in whole.items():
+            drop_indexes(cur, table, {name: statement for name, statement in ddl.items()
+                                      if down == "everything" or not statement.startswith("ALTER TABLE")})
+        # What ListenBrainz's load builds beside its table, under way
+        cur.execute("CREATE TABLE lb_recording_new (LIKE lb_recording)")
+    conn.close()
+    lost = {name for ddl in whole.values() for name in ddl} - {
+        name for ddl in _dump_indexes(SOURCE).values() for name in ddl}
+    assert {"uq_mb_track_id", "idx_lb_recording_artists"} <= lost and ("mb_artist_pkey" in lost) == (down == "everything")
+    path = _backup(tmp_path, MACHINE_A)
+    nb._drop_database(admin, TARGET)
+    with caplog.at_level("INFO", logger="desktop.db_init"):
+        _restore(path, machine=MACHINE_A)
+    came = _dump_indexes(TARGET)
+    came.pop("lb_recording_new")
+    assert came == whole
+    said = next(r.getMessage() for r in caplog.records if "a dump was loading" in r.getMessage())
+    assert set(said[said.index("(") + 1:-1].split(", ")) == lost
+    # A slice's rows land, and the vocal tree that rides is as it was
+    _exec(TARGET, [("INSERT INTO mb_track (id) VALUES (1) ON CONFLICT DO NOTHING", None),
+                   ("INSERT INTO mb_artist (id, name) VALUES (1, 'a') ON CONFLICT (id) DO NOTHING", None)])
+    assert _one(TARGET, "SELECT count(*) FROM mb_link_attribute_type WHERE root = 3") == [(18,)]
+    assert _one(TARGET, "SELECT count(*) FROM pg_namespace WHERE nspname = 'sautium_baseline'") == [(0,)]
+
+
+def test_a_backup_of_whole_tables_has_nothing_built(admin, tmp_path, caplog):
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    with caplog.at_level("INFO", logger="desktop.db_init"):
+        _restore(path, machine=MACHINE_A)
+    assert _dump_indexes(TARGET) == _dump_indexes(TEMPLATE)
+    assert not [r for r in caplog.records if "a dump was loading" in r.getMessage()]
+
+
 GIVEN, DECIDED = "letters_given", "trigram_letters_v1"
 _ICU = "LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE "
 

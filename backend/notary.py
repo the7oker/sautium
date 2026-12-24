@@ -36,6 +36,13 @@ stamps back for days, or be erased by the next pace deferral. The loop's
 next attempt is the slot when one is set, else the backstop no earlier than
 the pace; an attempt carries witness_only once the backstop has passed, and
 a failed one keeps the permission and climbs the retry ladder like any.
+
+A batch is made once (B-616). While the Worker gives no stamp — no internet,
+the Worker down or throttling — each rung of the ladder asks for the root
+made at the first, held in memory with what it takes to write the stamp
+(sign_audio.Batch), and reads no record. What was signed meanwhile follows
+as a batch of its own, as soon as the Worker allows, once that one has its
+stamp.
 """
 
 import hashlib
@@ -96,6 +103,7 @@ class _Notary:
         self._backstop: Optional[float] = None    # from then on witness rows may stamp alone
         self._offset = 0.0                        # this node's share of WITNESS_OFFSET_S
         self._failures = 0
+        self._unanswered = None                   # sign_audio.Unanswered: the batch that waits for its answer
         self._state = {
             "running": False,
             "last_sign_at": None, "last_signed": 0,
@@ -217,6 +225,8 @@ class _Notary:
 
     def _stamp_if_due(self) -> None:
         import sign_audio
+        if self._unanswered is None:
+            self._unanswered = sign_audio.Unanswered()
         now = time.time()
         with self._lock:
             due = self._stamp_at
@@ -229,7 +239,8 @@ class _Notary:
             return
         conn = self._connect()
         try:
-            result = sign_audio.stamp(conn, witness_only=backstop is not None and now >= backstop)
+            result = sign_audio.stamp(conn, witness_only=backstop is not None and now >= backstop,
+                                      unanswered=self._unanswered)
         except sign_audio.NotaryThrottled as e:
             wait = e.retry_after or self._backoff()
             logger.warning("notary: Worker throttled — next stamp in %ds", wait)
@@ -248,27 +259,24 @@ class _Notary:
             # bring the loop straight back to it.
             with self._lock:
                 self._earliest = max(self._earliest, time.time() + STAMP_MIN_SPACING_S)
+            if e.result.more:
+                self._defer_stamp(self._earliest - time.time())
             self._set(last_error=str(e)[:200])
             return
         self._took(result)
 
     def _took(self, result) -> None:
-        import sign_audio
-        capped = result.stamped >= sign_audio.MAX_RECORDS_PER_BATCH
+        server = float(result.not_before or 0)
         with self._lock:
             self._stamp_at = None
             self._failures = 0
-            if result.stamped:
+            if result.stamped or result.not_before:
                 # The Worker's `not_before` is the budget's lower bound, not
                 # a "stamp now": the node's own spacing is what coalesces a
                 # listening burst into one root — taking the Worker's word
                 # alone stamped after every 5-minute background pass while
-                # its bucket had tokens (8 roots in 40 min, 2026-09-06). A
-                # capped batch is a known backlog, not a burst to coalesce:
-                # it continues as soon as the Worker allows.
-                server = float(result.not_before or 0)
-                own = 0.0 if capped else time.time() + STAMP_MIN_SPACING_S
-                self._earliest = max(server, own)
+                # its bucket had tokens (8 roots in 40 min, 2026-09-06).
+                self._earliest = max(server, time.time() + STAMP_MIN_SPACING_S)
             self._backstop = (None if result.witness_waiting is None
                               else result.witness_waiting.timestamp()
                               + WITNESS_BACKSTOP_S + self._offset)
@@ -278,8 +286,12 @@ class _Notary:
                   else datetime.fromtimestamp(backstop, tz=timezone.utc).isoformat())
         if result.stamped:
             self._set(last_stamp_at=_now_iso(), last_stamped=result.stamped)
-            if capped:
-                self._defer_stamp(max(0.0, self._earliest - time.time()))
+        if result.more:
+            # A capped batch, or one that had waited for the Worker, may leave
+            # a known backlog, not a burst to coalesce: the rest follows as
+            # soon as the Worker allows, by a deadline of its own — the pace
+            # stays for what is signed once nothing is left.
+            self._defer_stamp(server - time.time())
 
     # ---- helpers ---------------------------------------------------------
     def _defer_stamp(self, seconds: float) -> None:

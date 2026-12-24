@@ -632,6 +632,235 @@ def test_a_throttling_worker_is_asked_again_when_it_says(worker, stage, monkeypa
             assert n._backstop is not None
 
 
+# The batch that waits for its answer (B-616)
+
+def _counted(monkeypatch) -> dict:
+    """How often the waiting records were read, and a batch made of them."""
+    counts = {"read": 0, "made": 0}
+    for name, key in (("_signed_unstamped", "read"), ("made_batch", "made")):
+        def through(*a, _real=getattr(sign_audio, name), _key=key, **kw):
+            counts[_key] += 1
+            return _real(*a, **kw)
+        monkeypatch.setattr(sign_audio, name, through)
+    return counts
+
+
+def _attempt(n) -> None:
+    """The loop's next attempt, its rung over: what it does with a failure too."""
+    n._stamp_at = 0.0
+    try:
+        n._stamp_if_due()
+    except Exception as e:
+        n._drop_conn()
+        n._defer_stamp(n._backoff())
+        n._set(last_error=str(e)[:200])
+
+
+def _shed(conn, mbid) -> str:
+    """The record's seal shed and made again over other content."""
+    signature = os.urandom(64).hex()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE track_mbids SET matcher_version = coalesce(matcher_version, 0) + 1, signature = %s, "
+                    "author_pubkey = %s WHERE recording_mbid = %s", (signature, NODE_PUB, mbid))
+    return signature
+
+
+@pytest.mark.parametrize("status", [503, 429])
+def test_a_batch_is_made_once_and_asked_for_until_it_is_answered(worker, conn, stage, monkeypatch, status):
+    first = [_mbid_row(conn, NODE_PUB, f"0000000{i}")[0] for i in range(5)]
+    _waiting(stage)                                      # a sighting rides along
+    counts = _counted(monkeypatch)
+    real_url, asked = sign_audio.WORKER_URL, []
+    ask = sign_audio._timestamp_root
+    monkeypatch.setattr(sign_audio, "_timestamp_root",
+                        lambda root, key, author: asked.append((
+                            root, n._conn.info.transaction_status)) or ask(root, key, author))
+    n = notary._Notary()
+    with _refusing_worker(status) as (handler, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        for _ in range(4):
+            _attempt(n)
+        assert len(handler.calls) == 4 and n._failures == 4
+    assert counts == {"read": 1, "made": 1}
+    assert len({root for root, _ in asked}) == 1
+    # no transaction of the notary's is open while the Worker is asked, nor after a refusal
+    idle = psycopg2.extensions.TRANSACTION_STATUS_IDLE
+    assert {status for _, status in asked} == {idle}
+    assert n._conn is None or n._conn.info.transaction_status == idle
+
+    later, _ = _mbid_row(conn, NODE_PUB, "ffffffff")     # signed while the batch waited
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    _attempt(n)
+    assert {_mbid_root(conn, m) for m in first} == {asked[0][0]}
+    assert _mbid_root(conn, later) is None and counts["read"] == 1
+    assert (n._failures, n.status()["last_stamped"]) == (0, 6)
+    assert n._stamp_at is not None                       # what appeared follows by itself
+    _attempt(n)
+    assert _mbid_root(conn, later) not in (None, asked[0][0])
+    assert counts == {"read": 2, "made": 2} and n._unanswered.batch is None
+    n._drop_conn()
+
+
+def test_the_pace_holds_after_a_batch_that_waited(worker, conn, stage, monkeypatch):
+    """The look for what was signed meanwhile finds nothing: the next record
+    waits out the node's spacing as after any stamp, though the Worker would
+    take it at once."""
+    ask = sign_audio._timestamp_root
+    monkeypatch.setattr(sign_audio, "_timestamp_root", lambda *a: {**ask(*a), "not_before": None})
+    first, _ = _mbid_row(conn, NODE_PUB, "00000000")
+    real_url = sign_audio.WORKER_URL
+    n = notary._Notary()
+    with _refusing_worker(503) as (_, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        _attempt(n)
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    _attempt(n)
+    assert _mbid_root(conn, first) is not None and n._stamp_at is not None
+    _attempt(n)                                          # nothing was
+    assert n._stamp_at is None
+    before = _calls(worker)
+    later, _ = _mbid_row(conn, NODE_PUB, "ffffffff")
+    n._stamp_if_due()                                    # its wake
+    assert _calls(worker) == before and _mbid_root(conn, later) is None
+    assert n._stamp_at >= time.time() + notary.STAMP_MIN_SPACING_S - 30
+    n._drop_conn()
+
+
+def test_a_record_signed_again_while_its_batch_waits_is_left_for_the_next(worker, conn, stage, monkeypatch):
+    kept, moved = (_mbid_row(conn, NODE_PUB, p)[0] for p in ("00000000", "00000001"))
+    real_url = sign_audio.WORKER_URL
+    n = notary._Notary()
+    with _refusing_worker(503) as (_, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        _attempt(n)
+    root = n._unanswered.batch.root
+    signature = _shed(conn, moved)
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    _attempt(n)
+    assert _mbid_root(conn, kept) == root and _mbid_root(conn, moved) is None
+    assert n.status()["last_stamped"] == 1
+    _attempt(n)
+    assert _mbid_root(conn, moved) == record_sig.record_leaf(signature)     # alone in its batch
+    for mbid in (kept, moved):
+        row = _binding(conn, mbid)
+        assert record_sig.verify_proof(record_sig.record_leaf(row["signature"]), row["merkle_proof"],
+                                       row["batch_root"])
+    n._drop_conn()
+
+
+def test_a_waiting_batch_none_of_whose_records_waits_is_let_go_unasked(worker, conn, stage, monkeypatch):
+    mbid, _ = _mbid_row(conn, NODE_PUB, "00000000")
+    real_url = sign_audio.WORKER_URL
+    n = notary._Notary()
+    with _refusing_worker(503) as (_, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        _attempt(n)
+    signature = _shed(conn, mbid)
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    before = _calls(worker)
+    _attempt(n)
+    assert _calls(worker) == before + 1                  # its new batch alone, in the same pass
+    assert _mbid_root(conn, mbid) == record_sig.record_leaf(signature)
+    assert n._unanswered.batch is None
+    n._drop_conn()
+
+
+@contextmanager
+def _deaf_road(url):
+    """The Worker takes the request and stamps; its answer never arrives."""
+    class Handler(_Refusing):
+        calls = []
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.calls.append(json.loads(urllib.request.urlopen(urllib.request.Request(
+                url + self.path, method="POST", data=body,
+                headers={"Content-Type": "application/json"}), timeout=10).read()))
+            self.close_connection = True                 # nothing said
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield Handler, f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_root_the_worker_took_whose_answer_was_lost_is_stamped_once(worker, conn, stage, monkeypatch):
+    first, _ = _mbid_row(conn, NODE_PUB, "00000000")
+    real_url = sign_audio.WORKER_URL
+    n = notary._Notary()
+    with _deaf_road(real_url) as (road, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        _attempt(n)
+        taken = road.calls[0]["stamps"][0]
+    assert _mbid_root(conn, first) is None and n._failures == 1
+    later, _ = _mbid_row(conn, NODE_PUB, "ffffffff")
+    time.sleep(1.1)                                      # the Worker's dates are whole seconds
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    _attempt(n)
+    held = _held_batch(conn, _mbid_root(conn, first))
+    assert (held["batch_root"], held["worker_sig"]) == (taken["root"], taken["sig"])
+    assert _mbid_root(conn, later) is None
+    n._drop_conn()
+
+
+def test_a_restart_makes_the_same_batch_of_the_same_records(worker, conn, stage, monkeypatch):
+    for i in range(3):
+        _mbid_row(conn, NODE_PUB, f"0000000{i}")
+    roots = []
+    with _refusing_worker(503) as (_, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        for _ in range(2):
+            n = notary._Notary()
+            _attempt(n)
+            roots.append(n._unanswered.batch.root)
+    assert roots[0] == roots[1]
+
+
+def test_a_retired_keys_waiting_batch_goes_first_and_the_others_follow(worker, conn, stage, monkeypatch):
+    retired = _key_hex()
+    old, _ = _mbid_row(conn, retired, "00000000")        # read first, so asked first
+    mine, _ = _mbid_row(conn, NODE_PUB, "ffffffff")
+    real_url = sign_audio.WORKER_URL
+    n = notary._Notary()
+    with _refusing_worker(503) as (_, url):
+        monkeypatch.setattr(sign_audio, "WORKER_URL", url)
+        _attempt(n)
+    assert n._unanswered.batch.author == retired
+    monkeypatch.setattr(sign_audio, "WORKER_URL", real_url)
+    _attempt(n)
+    assert _mbid_root(conn, old) is not None and _mbid_root(conn, mine) is None
+    assert n._stamp_at is not None
+    _attempt(n)
+    assert _held_batch(conn, _mbid_root(conn, mine))["author_pubkey"] == NODE_PUB
+    n._drop_conn()
+
+
+def test_a_batch_keeps_its_records_and_their_order():
+    records = [("audio_features", i, NODE_PUB, os.urandom(64).hex()) for i in range(1201)]
+    records += [("track_mbids", str(uuid.uuid4()), NODE_PUB, os.urandom(64).hex()) for _ in range(3)]
+    batch, proofs = sign_audio.made_batch(NODE_PUB, records)
+    assert (batch.root, proofs) == record_sig.merkle_tree([record_sig.record_leaf(r[3]) for r in records])
+    assert len(batch) == len(records) and batch.tree() == (batch.root, proofs)
+    assert [(table, pk, sig) for table, page in batch.by_table() for pk, sig in page] \
+        == [(table, pk, sig) for table, pk, _, sig in records]
+    assert max(len(page) for _, page in batch.by_table()) == 500
+
+
+def test_a_clash_at_the_cap_keeps_the_pace(worker, conn, stage, monkeypatch):
+    clashing, root, _, mine = _clash(conn)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM track_mbids WHERE recording_mbid = %s", (mine,))
+    real = sign_audio.stamp
+    monkeypatch.setattr(sign_audio, "stamp", lambda c, **kw: real(c, max_records=1, **kw))
+    n = notary._Notary()
+    n._stamp_if_due()                                    # nothing stamped, more may wait
+    assert n._stamp_at >= time.time() + notary.STAMP_MIN_SPACING_S - 5
+    n._drop_conn()
+    _drop_clash(conn, clashing, root)
+
+
 def test_the_listener_wakes_the_notary_to_sign_sightings_alone(worker, conn, monkeypatch):
     def scan(*_a, **_k):
         raise AssertionError("a witness wake ran a catalogue scan")

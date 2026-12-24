@@ -71,6 +71,7 @@ import urllib.error
 import urllib.request
 from collections import namedtuple
 from datetime import timezone
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -136,10 +137,11 @@ STAMP_REQUEST_VERSION = 1
 STAMP_MAX_ROOTS = 100
 
 # What stamp() hands the notary: records stamped, the Worker's pace advice
-# (epoch seconds, None when the Worker gave none), and the seen_at of the
-# oldest witness row still waiting for its stamp (None when none waits) —
-# what the notary arms its witness backstop from.
-StampResult = namedtuple("StampResult", "stamped not_before witness_waiting")
+# (epoch seconds, None when the Worker gave none), the seen_at of the oldest
+# witness row still waiting for its stamp (None when none waits) — what the
+# notary arms its witness backstop from —, and whether records may wait that
+# this call did not look at (it took the cap, or an earlier batch alone).
+StampResult = namedtuple("StampResult", "stamped not_before witness_waiting more")
 # What sign() hands its callers: the records it signed (the UPDATEs' row
 # counts — a record changed between its read and its write is left for the
 # next pass) and the records it tried, which the cap reads: a pass that
@@ -170,6 +172,60 @@ class BatchRootClash(Exception):
                                    for root, author, held in clashes))
         self.clashes = clashes
         self.result = result
+
+
+class Batch:
+    """One author's records under one Merkle root. Kept small, because it may
+    wait for the Worker as long as the network is away: the keys and the 64
+    bytes of each signature, 11 MB for 100 000 records, where their proofs
+    take 370 — those are made again from it once there is a stamp to write."""
+    __slots__ = ("author", "root", "keys", "signatures")
+
+    def __init__(self, author: str, records: list):
+        """`records`: (table, pk, author, signature), a table's together."""
+        self.author = author
+        self.keys: list = []                   # [(table, [pk, …])] in the tree's order
+        for table, pk, _, _ in records:
+            if not self.keys or self.keys[-1][0] != table:
+                self.keys.append((table, []))
+            self.keys[-1][1].append(pk)
+        self.signatures = b"".join(bytes.fromhex(r[3]) for r in records)
+        self.root: Optional[str] = None        # made_batch's
+
+    def __len__(self) -> int:
+        return len(self.signatures) // 64
+
+    def signed(self):
+        """Its signatures in the tree's order, as the records hold them."""
+        return (self.signatures[i:i + 64].hex() for i in range(0, len(self.signatures), 64))
+
+    def tree(self) -> tuple:
+        """(root, the records' proofs in the tree's order)"""
+        return rs.merkle_tree([rs.record_leaf(sig) for sig in self.signed()])
+
+    def by_table(self):
+        """(table, [(pk, signature), …]), 500 records at a time."""
+        signed = self.signed()
+        for table, pks in self.keys:
+            for i in range(0, len(pks), 500):
+                yield table, [(pk, next(signed)) for pk in pks[i:i + 500]]
+
+
+def made_batch(author: str, records: list) -> tuple:
+    """(the batch, its records' proofs)"""
+    batch = Batch(author, records)
+    batch.root, proofs = batch.tree()
+    return batch, proofs
+
+
+class Unanswered:
+    """The batch the Worker was asked to stamp and gave no stamp for, kept by
+    the notary from one stamp() to the next: the next one asks for that very
+    root and reads no record for it (B-616). The Worker keeps a root's first
+    date, so a root it took whose answer was lost is stamped once, whatever
+    was signed since. Kept in memory alone: after a restart the batch is made
+    once more, the same root where no record moved."""
+    batch: Optional[Batch] = None
 
 
 def _timestamp_roots(roots: list, key, author: str) -> dict:
@@ -581,38 +637,10 @@ def _oldest_waiting_witness(cur):
     return cur.fetchone()["at"]
 
 
-def stamp(conn, dry_run=False, max_records=MAX_RECORDS_PER_BATCH,
-          witness_only=False) -> StampResult:
-    """Stage 2 — one Merkle batch over everything signed but not yet
-    stamped, one Worker call, root + proofs written back. The only stage
-    on the network, so the only one that can fail or be throttled
-    (NotaryThrottled) — and failing loses nothing: the signatures stay and
-    the next call finds them again. One batch per author key, so a rotated
-    identity's leftovers stamp under their own author (the request itself
-    is signed by the CURRENT key — the identity the Worker prices).
-
-    Witness rows ride a batch that stamps analysis; a batch of witness rows
-    alone is a Worker call of its own, made only when `witness_only` (the
-    notary's backstop is due). A Worker that answers under an authority this
-    node does not trust stamps nothing: the witness rows keep their copy of
-    the stamp forever, and every peer would refuse the analysis seals.
-
-    Each author's batch is a transaction of its own. A root this node holds
-    already is that batch: no Worker call, its rows take the stored stamp
-    (stamped again when it no longer verifies against the trusted
-    authorities).
-    A root held under another author stamps nothing of that author's and
-    raises BatchRootClash once the other authors' batches have stamped.
-
-    Returns the records stamped, the Worker's `not_before`, and the seen_at
-    of the oldest witness row still waiting; a count that fills the cap
-    means more are waiting."""
-    signer = _signer()
-    if signer is None:
-        return StampResult(0, None, None)
-    key, me = signer
-    cur = conn.cursor()
-    pending = []
+def _signed_unstamped(cur, max_records, witness_only: bool) -> list:
+    """(table, pk, author, signature) of the records that wait for a stamp,
+    `max_records` of them at most, in the order their batch's tree takes."""
+    pending: list = []
     for table in _STAMP_TABLES:
         room = max_records - len(pending) if max_records else None
         if room is not None and room <= 0:
@@ -630,23 +658,142 @@ def stamp(conn, dry_run=False, max_records=MAX_RECORDS_PER_BATCH,
                     + (f" LIMIT {int(room)}" if room is not None else ""), params)
         pending.extend((table, r["pk"], r["author_pubkey"], r["signature"])
                        for r in cur.fetchall())
-    if not pending:
-        waiting = _oldest_waiting_witness(cur)
-        conn.rollback()
-        return StampResult(0, None, waiting)
+    return pending
 
-    by_author: dict = {}
-    for rec in pending:
-        by_author.setdefault(rec[2], []).append(rec)
+
+def _still_waits(cur, batch: Batch) -> bool:
+    """Whether any record of the batch waits still, under the signature its
+    root covers. All of them may have gone while the Worker was away: signed
+    again over other content, or stamped by the command line."""
+    for table, page in batch.by_table():
+        pk_col, pk_cast = _TABLE_PK.get(table, ("id", "int"))
+        if psycopg2.extras.execute_values(
+                cur,
+                f"""SELECT 1 FROM {table} AS t JOIN (VALUES %s) AS v(pk, sig)
+                                              ON t.{pk_col} = v.pk AND t.signature = v.sig
+                     WHERE t.batch_root IS NULL LIMIT 1""",
+                page, template=f"(%s::{pk_cast}, %s)", page_size=500, fetch=True):
+            return True
+    return False
+
+
+def _write_stamp(cur, batch: Batch, proofs: list, ts) -> int:
+    """The stamp `ts` with each record's proof on the batch's records, those
+    that hold the signature its root covers still. Returns how many took it."""
+    proof = iter(proofs)
+    done, of = {}, dict.fromkeys((table for table, _ in batch.keys), 0)
+    for table, page in batch.by_table():
+        pk_col, pk_cast = _TABLE_PK.get(table, ("id", "int"))
+        rows = [(pk, sig, batch.root, json.dumps(next(proof))) for pk, sig in page]
+        if table == _WITNESS_TABLE:
+            # The batch's stamp is copied into the row with its proof,
+            # once: signing_batches may come and go, the row stays.
+            psycopg2.extras.execute_values(
+                cur,
+                """UPDATE p2p_witness AS t
+                      SET batch_root = v.root, merkle_proof = v.proof::jsonb,
+                          worker_date = v.date, worker_ip_hash = v.ip_hash,
+                          worker_sig = v.wsig, worker_authority = v.authority,
+                          timestamp_version = v.ver
+                     FROM (VALUES %s) AS v(pk, sig, root, proof, date, ip_hash,
+                                           wsig, authority, ver)
+                    WHERE t.id = v.pk AND t.signature = v.sig
+                      AND t.batch_root IS NULL""",
+                [row + (ts["date"], ts["ip_hash"], ts["sig"], ts["authority"],
+                        int(ts["v"])) for row in rows],
+                template=("(%s::bigint, %s, %s, %s, %s::timestamptz, %s::uuid, "
+                          "%s, %s, %s::smallint)"),
+                page_size=500,
+            )
+        else:
+            # The signature predicate is the seal: a row re-signed since the
+            # batch was made holds a leaf this tree never had, so it stays
+            # unstamped for the next batch instead of carrying a proof that
+            # would never verify.
+            psycopg2.extras.execute_values(
+                cur,
+                f"""UPDATE {table} AS t
+                       SET batch_root = v.root, merkle_proof = v.proof::jsonb
+                      FROM (VALUES %s) AS v(pk, sig, root, proof)
+                     WHERE t.{pk_col} = v.pk AND t.signature = v.sig
+                       AND t.batch_root IS NULL""",
+                rows, template=f"(%s::{pk_cast}, %s, %s, %s)", page_size=500,
+            )
+        done[table] = done.get(table, 0) + cur.rowcount
+        of[table] += len(rows)
+    for table, stamped in done.items():
+        if stamped < of[table]:
+            logger.warning("%d of %d %s rows changed since the batch was made — "
+                           "left for the next stamp", of[table] - stamped, of[table], table)
+        logger.info("stamped %d rows in %s", stamped, table)
+    return sum(done.values())
+
+
+def stamp(conn, dry_run=False, max_records=MAX_RECORDS_PER_BATCH,
+          witness_only=False, unanswered: Optional[Unanswered] = None) -> StampResult:
+    """Stage 2 — one Merkle batch over everything signed but not yet
+    stamped, one Worker call, root + proofs written back. The only stage
+    on the network, so the only one that can fail or be throttled
+    (NotaryThrottled) — and failing loses nothing: the signatures stay and
+    the next call finds them again. One batch per author key, so a rotated
+    identity's leftovers stamp under their own author (the request itself
+    is signed by the CURRENT key — the identity the Worker prices).
+
+    The batch the Worker gave no stamp for stays in `unanswered` (the
+    notary's), and the next call with it asks for that batch and nothing
+    else: what was signed meanwhile, and the other authors' records, are the
+    call after that one's (`more`). A record signed again meanwhile is left
+    for its own batch; a batch none of whose records waits any more is let go
+    and the Worker is not asked for it. No transaction is open while the
+    Worker is asked.
+
+    Witness rows ride a batch that stamps analysis; a batch of witness rows
+    alone is a Worker call of its own, made only when `witness_only` (the
+    notary's backstop is due). A Worker that answers under an authority this
+    node does not trust stamps nothing: the witness rows keep their copy of
+    the stamp forever, and every peer would refuse the analysis seals.
+
+    Each author's batch is a transaction of its own. A root this node holds
+    already is that batch: no Worker call, its rows take the stored stamp
+    (stamped again when it no longer verifies against the trusted
+    authorities).
+    A root held under another author stamps nothing of that author's and
+    raises BatchRootClash once the other authors' batches have stamped.
+
+    Returns the records stamped, the Worker's `not_before`, the seen_at of
+    the oldest witness row still waiting, and whether more may wait."""
+    signer = _signer()
+    if signer is None:
+        return StampResult(0, None, None, False)
+    key, me = signer
+    cur = conn.cursor()
+    unanswered = unanswered or Unanswered()
+    held = unanswered.batch
+    if held is not None and not _still_waits(cur, held):
+        logger.info("batch %s: none of its %d record(s) waits for a stamp any more — let go",
+                    held.root[:16], len(held))
+        held = unanswered.batch = None
+    if held is not None:
+        batches, more = [(held, None)], True
+    else:
+        pending = _signed_unstamped(cur, max_records, witness_only)
+        more = bool(max_records) and len(pending) >= max_records
+        if not pending:
+            waiting = _oldest_waiting_witness(cur)
+            conn.rollback()
+            return StampResult(0, None, waiting, False)
+        by_author: dict = {}
+        for rec in pending:
+            by_author.setdefault(rec[2], []).append(rec)
+        batches = (made_batch(author, recs) for author, recs in by_author.items())
 
     stamped, not_before, clashes = 0, None, []
-    for author, recs in by_author.items():
-        leaves = [rs.record_leaf(sig) for _, _, _, sig in recs]
-        root, proofs = rs.merkle_tree(leaves)
-        logger.info("batch: %d records by %s…, root %s",
-                    len(recs), author[:8], root[:16])
+    for batch, proofs in batches:
+        root, author = batch.root, batch.author
+        logger.info("batch: %d records by %s…, root %s%s", len(batch), author[:8], root[:16],
+                    " (asked for again)" if batch is held else "")
         if dry_run:
-            stamped += len(recs)
+            stamped += len(batch)
             continue
 
         # Ed25519 is deterministic: a record whose seal was shed and that
@@ -659,13 +806,16 @@ def stamp(conn, dry_run=False, max_records=MAX_RECORDS_PER_BATCH,
         ts, welcome = _held_stamp(cur, root), None
         if ts is not None and ts["author_pubkey"] == author and _stamp_holds(root, ts):
             logger.info("batch %s is held already (stamped %s): its %d record(s) take "
-                        "that stamp", root[:16], ts["date"], len(recs))
+                        "that stamp", root[:16], ts["date"], len(batch))
         elif ts is None or ts["author_pubkey"] == author:
+            # What is read is read: half a minute of a Worker that does not
+            # answer holds no lock of this database's
+            conn.rollback()
+            unanswered.batch = batch
             fresh = _timestamp_root(root, key, me)
             welcome = fresh.get("not_before")
             not_before = welcome or not_before
             if not _stamp_holds(root, fresh):
-                conn.rollback()
                 raise RuntimeError("Worker timestamp failed verification against the trusted "
                                    "authorities — aborting")
             # The row the table holds is the stamp every record of the root
@@ -692,79 +842,31 @@ def stamp(conn, dry_run=False, max_records=MAX_RECORDS_PER_BATCH,
             # Only this author's batch waits: the others' are other
             # transactions, and none of them is wrong.
             conn.rollback()
+            unanswered.batch = None
             logger.error("batch root %s of %s's %d record(s) is held under author %s — "
-                         "left unstamped", root, author, len(recs), ts["author_pubkey"])
+                         "left unstamped", root, author, len(batch), ts["author_pubkey"])
             clashes.append((root, author, ts["author_pubkey"]))
             continue
-        by_table: dict = {}
-        for (table, pk, _, sig), proof in zip(recs, proofs):
-            by_table.setdefault(table, []).append((pk, sig, root, json.dumps(proof)))
-        for table, rows in by_table.items():
-            pk_col, pk_cast = _TABLE_PK.get(table, ("id", "int"))
-            done = 0
-            for i in range(0, len(rows), 500):
-                page = rows[i:i + 500]
-                if table == _WITNESS_TABLE:
-                    # The batch's stamp is copied into the row with its proof,
-                    # once: signing_batches may come and go, the row stays.
-                    psycopg2.extras.execute_values(
-                        cur,
-                        """UPDATE p2p_witness AS t
-                              SET batch_root = v.root, merkle_proof = v.proof::jsonb,
-                                  worker_date = v.date, worker_ip_hash = v.ip_hash,
-                                  worker_sig = v.wsig, worker_authority = v.authority,
-                                  timestamp_version = v.ver
-                             FROM (VALUES %s) AS v(pk, sig, root, proof, date, ip_hash,
-                                                   wsig, authority, ver)
-                            WHERE t.id = v.pk AND t.signature = v.sig
-                              AND t.batch_root IS NULL""",
-                        [row + (ts["date"], ts["ip_hash"], ts["sig"], ts["authority"],
-                                int(ts["v"])) for row in page],
-                        template=("(%s::bigint, %s, %s, %s, %s::timestamptz, %s::uuid, "
-                                  "%s, %s, %s::smallint)"),
-                        page_size=500,
-                    )
-                    done += cur.rowcount
-                    continue
-                # The signature predicate is the seal: a row re-signed while
-                # the batch was open holds a leaf this tree never had, so it
-                # stays unstamped for the next batch instead of carrying a
-                # proof that would never verify.
-                psycopg2.extras.execute_values(
-                    cur,
-                    f"""UPDATE {table} AS t
-                           SET batch_root = v.root, merkle_proof = v.proof::jsonb
-                          FROM (VALUES %s) AS v(pk, sig, root, proof)
-                         WHERE t.{pk_col} = v.pk AND t.signature = v.sig
-                           AND t.batch_root IS NULL""",
-                    page,
-                    template=f"(%s::{pk_cast}, %s, %s, %s)",
-                    page_size=500,
-                )
-                done += cur.rowcount
-            if done < len(rows):
-                logger.warning("%d of %d %s rows re-signed while the batch was "
-                               "open — left for the next stamp",
-                               len(rows) - done, len(rows), table)
-            logger.info("stamped %d rows in %s", done, table)
+        took = _write_stamp(cur, batch, proofs or batch.tree()[1], ts)
         conn.commit()
+        unanswered.batch = None
         logger.info("stamped %d record(s) in batch %s @ %s (next stamp welcome %s)",
-                    len(recs), root[:16], ts["date"],
+                    took, root[:16], ts["date"],
                     "any time" if not welcome
                     else time.strftime("%H:%M:%SZ", time.gmtime(welcome)))
-        stamped += len(recs)
+        stamped += took
 
     if dry_run:
         conn.rollback()
         logger.info("dry-run — %d record(s) would stamp, not timestamped or stored",
                     stamped)
-        return StampResult(stamped, None, None)
-    if max_records and len(pending) >= max_records:
+        return StampResult(stamped, None, None, more)
+    if more and held is None:
         logger.info("batch capped at %d records — run again to continue",
                     max_records)
     waiting = _oldest_waiting_witness(cur)
     conn.rollback()
-    result = StampResult(stamped, not_before, waiting)
+    result = StampResult(stamped, not_before, waiting, more)
     if clashes:
         raise BatchRootClash(clashes, result)
     return result
@@ -786,9 +888,9 @@ def run(stage="both", limit=None, dry_run=False, until_done=False,
                 break
     if stage in ("stamp", "both"):
         while True:
-            n = stamp(conn, dry_run=dry_run, max_records=max_records).stamped
-            total += n
-            if not until_done or dry_run or n < max_records or not max_records:
+            result = stamp(conn, dry_run=dry_run, max_records=max_records)
+            total += result.stamped
+            if not until_done or dry_run or not result.more:
                 break
     conn.close()
     return total

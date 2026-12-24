@@ -1544,7 +1544,8 @@ def test_the_arm64_compose_files_are_the_release_file_but_for_what_their_host_ne
         assert _compose(name)["services"]["backend"]["environment"]["CODEX_CLI_ENABLED"] \
             == "${CODEX_CLI_ENABLED:-false}", name
         assert their_ports == their_published, name
-        assert {"wal_level=minimal", "max_wal_senders=0", "jit=off", "hnsw.iterative_scan=off"} <= their_flags, name
+        assert {"wal_level=minimal", "max_wal_senders=0", "jit=off", "hnsw.iterative_scan=off",
+                "max_connections=250"} <= their_flags, name
         backend = _compose(name)["services"]["backend"]
         assert backend["build"]["dockerfile"] == "Dockerfile.mac" and "deploy" not in backend
     assert flags <= _backend("docker-compose.mac.yml")[3]

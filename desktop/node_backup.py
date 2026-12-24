@@ -1815,6 +1815,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         app_conn.autocommit = False
         try:
             applied = db_init.apply_migrations(app_conn)
+            db_init.complete_dump_tables(app_conn)
             fit = fit_to_machine(app_conn, manifest, machine, held)
             app_conn.commit()
         finally:

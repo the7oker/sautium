@@ -138,6 +138,12 @@ plaintext inside the stream = a tar:
   dump's snapshot), not `-T`: the schema of the dump tables rides along empty, so a restored database is complete and
   the loaders / slice cycles fill them later; `-T` would leave the tables
   missing after the migrations runner skips the already-recorded `001`.
+  A backup made while the MusicBrainz dump loads carries the schema of that
+  moment, a table's keys and indexes down until the load has built them again;
+  since 2026-12-24 (B-619) the restore builds what is missing against `001`,
+  on the staged database after its migrations
+  (`db_init.complete_dump_tables`). Such a backup made before restores whole
+  too, and the step reads no row (27 ms where nothing is missing).
 - The failure domain is the identity: losing it (no folder, no identity
   file, no pair that derives it) loses the backups with it, so the backup
   adds no new thing to remember. Since v2 that holds for an anonymous

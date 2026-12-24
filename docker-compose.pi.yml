@@ -85,7 +85,11 @@ services:
     # each once switched off per query). It never paid back here.
     # hnsw.iterative_scan=off: pgvector's search setting stated, so a node
     # searches alike under 0.8 and 1.0 (desktop/db_init._PGVECTOR_SETTINGS).
+    # max_connections: every pool of the node's at its ceiling, its listeners
+    # and its programs (desktop/db_init.MAX_CONNECTIONS, counted by
+    # tests/test_db_connections.py); 12 MB more shared memory than at 100.
     command: postgres
+      -c max_connections=250
       -c shared_buffers=${PG_SHARED_BUFFERS:-2GB}
       -c effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-8GB}
       -c maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
