@@ -167,3 +167,94 @@ def test_a_tag_binds_alike_composed_and_decomposed(node, language, form):
         assert files(cur) == {t: unicodedata.normalize("NFC", t) for t in files(cur)}
         cur.execute("SELECT DISTINCT musicbrainz_id::text FROM albums")
         assert cur.fetchall() == [(group,)]
+
+
+# -- L5: a lone hit of an alike title, and another remixer's cut -----------------
+
+def _single(node, mine: str, theirs: str, owned: tuple, song: tuple, more=()) -> tuple:
+    """`owned`, a one-track album of `mine`; MusicBrainz has an artist
+    `theirs` with `song` among others, and (name, songs) of `more`. Returns
+    the MBIDs, `theirs` first."""
+    with node.cursor() as cur:
+        s = Slice(cur)
+        ids = []
+        for who, songs in [(theirs, [("Stone", 150), song, ("Winter", 301)]), *more]:
+            ids.append(mbid())
+            record(s, s.credit((s.artist(ids[-1], who), who)), f"Record of {len(ids)}", songs)
+        Library(cur, mine).album(owned[0], [owned])
+        _canon()
+    return ids
+
+
+@pytest.mark.parametrize("mine, theirs", (("Kestrelle", "Kestrel"), ("Marko Petrenko", "Mark Petrenko")))
+def test_the_nearest_name_is_not_the_artist_on_one_alike_title(node, mine, theirs):
+    """MusicBrainz has no artist of the name, and one of a like name has
+    "Angels" of 206 s: the artist of a 200 s "Angel" took his MBID, sure."""
+    _single(node, mine, theirs, ("Angel", 200), ("Angels", 206))
+    with node.cursor() as cur:
+        assert links(cur) == {} and files(cur) == {"Angel": None}
+
+
+def test_one_alike_title_is_no_word_for_one_of_two_namesakes(node):
+    _single(node, "Nova", "Nova", ("Angel", 200), ("Angels", 206), more=[("Nova", [("Hollow", 111)])])
+    with node.cursor() as cur:
+        assert links(cur) == {} and files(cur) == {"Angel": None}
+
+
+def test_an_alike_title_stands_for_the_one_artist_of_the_name(node):
+    who, = _single(node, "Nova", "Nova", ("Angel", 200), ("Angels", 206))
+    with node.cursor() as cur:
+        assert links(cur) == {"Nova": {who: "overlap_verified"}} and files(cur) == {"Angel": "Angels"}
+
+
+def test_an_exact_title_stands_for_a_namesake(node):
+    who, _other = _single(node, "Nova", "Nova", ("Angel", 200), ("Angel", 206), more=[("Nova", [("Hollow", 111)])])
+    with node.cursor() as cur:
+        assert links(cur) == {"Nova": {who: "overlap_verified"}}
+
+
+@pytest.mark.parametrize("whose", ("his own", "the namesake's"))
+def test_an_artist_known_by_an_album_takes_an_alike_single_of_his_own_alone(node, whose):
+    """One of two of the name is the artist by a whole album: a single alike
+    to a song of his is his, one alike to the namesake's no longer gives him
+    the namesake's MBID beside his own."""
+    with node.cursor() as cur:
+        s = Slice(cur)
+        his, namesake = mbid(), mbid()
+        first = [("Harbour", 201), ("Night Bus", 187), ("Wheat", 244)]
+        record(s, s.credit((s.artist(his, "Nova"), "Nova")), "First",
+               first + ([("Angels", 206)] if whose == "his own" else []))
+        record(s, s.credit((s.artist(namesake, "Nova"), "Nova")), "Elsewhere",
+               [("Hollow", 111), ("Angels", 206), ("Winter", 301)] if whose != "his own" else [("Hollow", 111)])
+        lib = Library(cur, "Nova")
+        lib.album("First", first)
+        lib.album("Angel", [("Angel", 200)])
+        _canon()
+        assert links(cur) == {"Nova": {his: "overlap_verified"}}
+        assert files(cur)["Angel"] == ("Angels" if whose == "his own" else None)
+
+
+@pytest.mark.parametrize("mine, theirs, apart, bound", (
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (Otto Remix)", 7, False),
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (Otto Remix)", 1, True),
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (Otto Remix)", None, False),
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (Sol Remix)", 7, True),
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (Mira Sol dub)", 7, True),
+    ("Signal in the Rain (Mira Sol Remix)", "Signal in the Rain (remix)", 7, True),
+    ("Signal in the Rain (12\" Mix)", "Signal in the Rain (Radio Edit)", 7, False)))
+@pytest.mark.parametrize("held", ("an album", "a compilation"))
+def test_one_remix_does_not_pass_for_another(node, held, mine, theirs, apart, bound):
+    """Of the album's three songs the third is a remix MusicBrainz has only
+    another of; or the artist owns no album, and the track layer asks."""
+    with node.cursor() as cur:
+        s = Slice(cur)
+        songs = [("Harbour", 201), ("Night Bus", 187)]
+        record(s, s.credit((s.artist(mbid(), "Nova"), "Nova")), "First",
+               [*songs, (theirs, None if apart is None else 330 + apart)])
+        lib = Library(cur, "Nova")
+        lib.album("First", [*songs, (mine, 330)])
+        if held == "a compilation":
+            other = Library(cur, "Somebody Else")
+            cur.execute("UPDATE album_artists SET artist_id = %s", (other.id,))
+        _canon()
+        assert files(cur) == {"Harbour": "Harbour", "Night Bus": "Night Bus", mine: theirs if bound else None}

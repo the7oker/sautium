@@ -359,7 +359,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
     (_covers); and the canon's own cascade (canon.content._CASCADE) verifies
     the album's tracks against the release's tracklist — its titles and
     lengths, the artist's own tracks only."""
-    from canon.content import _AGROUP_DROP, _AGROUP_SQL, _CASCADE, _MATCH_SQL, _norm, _owned_counts
+    from canon.content import _AGROUP_DROP, _AGROUP_SQL, _CASCADE, _MATCH_SQL, _mix, _norm, _owned_counts
     mbids = [str(m) for m in artist_mbids]
     group = rel.get("group") or {}
     credit = group.get("credit") or rel["credit"]
@@ -379,7 +379,8 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
         cur.execute(f"""
             CREATE TEMP TABLE _recs AS
             SELECT NULL::int AS id, v.rec_mbid, %(artist)s::text AS artist_mbid,
-                   {_norm('v.title')} AS rname, v.length, title_numbers(v.title) AS nums
+                   {_norm('v.title')} AS rname, v.length, title_numbers(v.title) AS nums,
+                   {_mix('v.title')} AS mix
               FROM unnest(CAST(%(r)s AS text[]), CAST(%(n)s AS text[]), CAST(%(l)s AS int[]))
                    AS v(rec_mbid, title, length)""",
                     {"artist": mbids[0], "r": [r[0] for r in recs], "n": [r[1] for r in recs],
