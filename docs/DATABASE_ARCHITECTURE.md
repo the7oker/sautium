@@ -860,8 +860,8 @@ opening their page (`artist_kin_seeds.asked`).
   a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
   after its reads, so no artist is merged or deleted under it and the CLI's
   round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
-  HQPlayer plays here and in the quiet hours, before a round and between
-  chunks; on a CPU node it runs in the background's share; a node's stop
+  HQPlayer plays here and in the quiet hours, before a round, between
+  chunks and between the blocks of its vote graph; on a CPU node it runs in the background's share; a node's stop
   does not wait for a round under way (each write is a transaction of its
   own). Measured 2026-12-09 on a copy of the master's database (39.7 k
   analysed tracks of 3.5 k owned artists; 34 k artists with MusicBrainz
