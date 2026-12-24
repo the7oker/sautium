@@ -33,23 +33,6 @@ MAX_ENCRYPTED_CHARS = 90_000
 MAX_PLAINTEXT_CHARS = 10_000
 
 
-def _sender_timestamp(timestamp_iso: str) -> datetime:
-    """The send time a peer claims, made safe to sort a thread by.
-
-    The thread is ordered by this value, so a peer whose clock runs fast —
-    or who simply lies — would otherwise pin its message above everything
-    that follows, forever. A future stamp collapses to now; running behind
-    is left alone, because that is exactly what delayed delivery and
-    history pulls legitimately look like."""
-    try:
-        ts = datetime.fromisoformat(timestamp_iso)
-    except ValueError:
-        return datetime.now(timezone.utc)
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return min(ts, datetime.now(timezone.utc))
-
-
 class PeerChatService:
     """Chat crypto + DB operations bound to this node's account identity."""
 
@@ -316,9 +299,9 @@ class PeerChatService:
             return None
         try:
             env = self.decrypt_envelope(encrypted_b64, sender_public_key)
-        except (CryptoError, ValueError):
-            logger.error("Failed to open a message from %s...",
-                         sender_public_key[:16])
+            sent_at = chat_wire.sent_time(env["ts"])
+        except (CryptoError, ValueError) as e:
+            logger.warning("A message from %s... refused: %s", sender_public_key[:16], e)
             return None
         content = env["text"]
         if message_uuid and message_uuid != env["uuid"]:
@@ -329,16 +312,12 @@ class PeerChatService:
             logger.warning("Oversized plaintext from %s rejected",
                            friend.get("username", "?"))
             return None
-        try:
-            sent_at = chat_wire.sent_time(env["ts"])
-        except ValueError:
-            sent_at = None
-        if sent_at is None or not chat_wire.signed_by(
+        if not chat_wire.signed_by(
                 env["sig"], (sender_public_key,), self.own_keys, env["uuid"], sent_at, content):
             logger.warning("Message from %s without its sender's signature — rejected",
                            friend.get("username", "?"))
             return None
-        ts = _sender_timestamp(env["ts"])
+        ts = chat_wire.thread_time(sent_at)
         stored = self._stored_message(env["uuid"])
         if stored is None:
             if self._store_incoming(friend["id"], content, ts, env["uuid"], env["sig"], sent_at):

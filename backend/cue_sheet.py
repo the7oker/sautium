@@ -23,7 +23,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from credits import split_names
 
@@ -190,12 +190,7 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
     usual defects. Matches against the real directory listing so the returned
     Path carries true on-disk casing (must equal the scanner walk's spelling).
     """
-    folder = cue_path.parent
-    try:
-        entries = [e for e in folder.iterdir() if e.is_file()]
-    except OSError as e:
-        logger.warning("cue %s: cannot list folder: %s", cue_path, e)
-        return None
+    entries = [e for e in cue_path.parent.iterdir() if e.is_file()]
 
     ref_name = Path(referenced).name  # drop any path component the ripper left
     by_lower = {e.name.lower(): e for e in entries}
@@ -211,7 +206,7 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
     if stem_hits:
         if len(stem_hits) > 1:
             logger.warning("cue %s: several images share stem %r, using %s",
-                           cue_path, stem, stem_hits[0].name)
+                           cue_path, stem, stem_hits[0])
         return stem_hits[0]
 
     audio_entries = [e for e in entries if e.suffix.lower() in audio_extensions]
@@ -221,15 +216,13 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
 
 
 def resolve_cue(cue_path: Path, audio_extensions: Set[str]) -> Optional[CueSheet]:
-    """Parse + validate one cue and resolve its image. None = ignore this cue
-    (reason logged); a governed image is all-or-nothing — a sheet with any
-    unreliable boundary is rejected whole rather than half-applied.
+    """Parse + validate one cue and resolve its image. None = the sheet was
+    read and cuts nothing (reason logged); a governed image is all-or-nothing
+    — a sheet with any unreliable boundary is rejected whole rather than
+    half-applied. A sheet that could not be read raises its OSError: what it
+    says is not known, which is no answer about its image.
     """
-    try:
-        parsed = parse_cue(read_cue_text(cue_path))
-    except OSError as e:
-        logger.warning("cue %s: unreadable: %s", cue_path, e)
-        return None
+    parsed = parse_cue(read_cue_text(cue_path))
     if parsed is None:
         logger.warning("cue %s: no audio tracks, ignoring", cue_path)
         return None
@@ -243,7 +236,7 @@ def resolve_cue(cue_path: Path, audio_extensions: Set[str]) -> Optional[CueSheet
     audio_path = _resolve_audio_file(cue_path, referenced, audio_extensions)
     if audio_path is None:
         logger.warning("cue %s: referenced file %r not found in folder, ignoring",
-                       cue_path, referenced)
+                       cue_path, str(cue_path.parent / referenced))
         return None
 
     starts: List[float] = []
@@ -273,24 +266,49 @@ def resolve_cue(cue_path: Path, audio_extensions: Set[str]) -> Optional[CueSheet
                     catalog=parsed["catalog"], tracks=tracks)
 
 
-def build_cue_map(cue_paths: List[Path],
-                  audio_extensions: Set[str]) -> Dict[str, "CueSheet"]:
-    """{str(image path as walked) -> CueSheet} for every usable cue.
-    Two cues claiming one image: first by cue name wins."""
+class CueMap(NamedTuple):
+    images: Dict[str, CueSheet]   # str(image path as walked) -> its sheet
+    unread: List[Path]            # could not be read: says nothing either way
+    empty: List[Path]             # read, and cuts nothing
+
+
+def build_cue_map(cue_paths: List[Path], audio_extensions: Set[str]) -> CueMap:
+    """What the walk's sheets say, each in one of three: the image it cuts,
+    nothing, or not known. Two cues claiming one image: first by cue name
+    wins."""
     cue_map: Dict[str, CueSheet] = {}
+    unread: List[Path] = []
+    empty: List[Path] = []
     for cue_path in sorted(cue_paths):
-        sheet = resolve_cue(cue_path, audio_extensions)
+        try:
+            sheet = resolve_cue(cue_path, audio_extensions)
+        except OSError as e:
+            logger.warning("cue %s: could not be read: %s", cue_path, e)
+            unread.append(cue_path)
+            continue
         if sheet is None:
+            empty.append(cue_path)
             continue
         key = str(sheet.audio_path)
         if key in cue_map:
             logger.warning("cue %s: image already governed by %s, ignoring",
-                           cue_path, cue_map[key].cue_path.name)
+                           cue_path, cue_map[key].cue_path)
             continue
         cue_map[key] = sheet
         logger.info("cue %s governs %s (%d tracks)",
-                    cue_path.name, sheet.audio_path.name, len(sheet.tracks))
-    return cue_map
+                    cue_path, sheet.audio_path, len(sheet.tracks))
+    return CueMap(cue_map, unread, empty)
+
+
+def named_after(cue_path: Path, audio_path: Path) -> bool:
+    """Whether a sheet's own name is its image's (`Live.cue` or
+    `Live.flac.cue` beside `Live.flac`) — all an unread sheet tells."""
+    return cue_path.stem.lower() in (audio_path.stem.lower(), audio_path.name.lower())
+
+
+def numbered(track: int) -> str:
+    """The title of a slice its sheet gives none."""
+    return f"Track {track:02d}"
 
 
 def synthesize_metadata(image_md: Dict[str, Any], sheet: CueSheet,
@@ -300,7 +318,7 @@ def synthesize_metadata(image_md: Dict[str, Any], sheet: CueSheet,
     LibraryScanner.extract_metadata output: the image's technical props ride
     through, tag fields come cue-first with image-tag fallback."""
     md = dict(image_md)
-    title = track.title or f"Track {track.number:02d}"
+    title = track.title or numbered(track.number)
     artist = track.performer or sheet.performer or image_md.get("artist")
     md["title"] = title
     md["artist"] = artist

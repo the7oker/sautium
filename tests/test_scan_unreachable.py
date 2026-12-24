@@ -142,6 +142,61 @@ def test_a_folder_that_is_gone_is_refused_as_unreachable_not_reported_as_a_faile
     assert _last_scan(cur) is None
 
 
+@pytest.fixture
+def forbidden(library, monkeypatch):
+    """The folder is there and the system does not let the node read it (a
+    test run as root reads a folder of mode 0: the refusal is the call's)."""
+    real, state = os.scandir, {"refuses": True}
+
+    def scandir(path):
+        if state["refuses"] and str(path) == str(library):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(scanner.os, "scandir", scandir)
+    return state
+
+
+def test_a_folder_the_system_refuses_is_told_from_one_that_is_gone(
+        cur, library, main_module, heard, caplog, forbidden):
+    """FIRST-HOUR-1, J14: reconnecting never helped, and the reason was said
+    nowhere. It is said beside each refusal and in the log, once; nothing is
+    removed; allowed again, the folder answers."""
+    import logging
+    from fastapi import HTTPException
+    from routers.settings import _folders_state, _notice_items
+    _owned_file(cur)
+    with caplog.at_level(logging.WARNING, logger="scanner"):
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(main_module.scan_start())
+        assert scanner.folder_unreachable(_look().path) is True
+    assert refused.value.detail == scanner.NOT_ALLOWED.format(reason="Permission denied")
+    assert "sautium_notices" in heard()
+    said = [r.getMessage() for r in caplog.records if r.name == "scanner"]
+    assert len(said) == 1 and "Permission denied" in said[0] and _look().path in said[0]
+
+    with pytest.raises(HTTPException) as kept:
+        asyncio.run(main_module._refuse_if_unreachable(None, scanner.removal_words))
+    assert kept.value.detail == scanner.REMOVAL_NOT_ALLOWED.format(reason="Permission denied")
+    [row] = _folders_state()["folders"]
+    assert (row["connected"], row["refused"]) == (False, "Permission denied")
+    [notice] = [n for n in _notice_items() if n["key"].startswith("library.folder_out.")]
+    assert notice["data"]["refused"] == "Permission denied"
+    assert len(_files(cur)) == 1
+
+    forbidden["refuses"] = False
+    (library / "a.flac").touch()
+    assert scanner.folder_unreachable(_look().path) is False and _look().refused == ""
+
+
+def test_a_disk_pulled_after_a_refusal_changes_the_words(cur, library, heard, forbidden):
+    _owned_file(cur)
+    assert scanner.folder_unreachable(_look().path) is True
+    assert "sautium_notices" in heard()
+    forbidden["refuses"] = False                  # it answers, and holds nothing: its disk is out
+    assert scanner.folder_unreachable(_look().path) is True and _look().refused == ""
+    assert "sautium_notices" in heard()
+
+
 def test_a_folder_that_is_not_there_is_not_connected_whatever_it_held(cur, library):
     """A folder of the library whose path is not there — its disk pulled
     before any file was read, a folder named and never made — is not
@@ -693,7 +748,7 @@ def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
 
     plan = state["prune_plan"]
     assert plan["kind"] == "rescan"
-    assert plan["counts"] == {"files": 1, "copies": 0, "tracks": 1, "albums": 0,
+    assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 0,
                               "artists": 0, "away": 1}
     # the Library screen and /scan/status show it without the file ids
     lib = asyncio.run(settings_router._library_state())
@@ -801,6 +856,7 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
                                  "Reconnect it, then Rescan")
     said = [r for r in caplog.records if r.name == "scanner"]
     assert [(r.levelname, r.getMessage()) for r in said] == [
+        ("WARNING", f"Music folder {_look().path} does not answer: it is empty, and the library holds files under it"),
         ("WARNING", "Prune aborted at the yes: no folder of its files answers")]
     assert _files(cur) == ["A/01.flac", "A/02.flac"]
     # the Library's snapshot carries it: the page says it once
@@ -895,7 +951,7 @@ def test_a_yes_that_would_now_remove_more_removes_nothing_and_asks_again(
                 "SELECT mf.track_id, now(), true FROM media_files mf WHERE mf.file_path LIKE '%/A/02.flac'")
     state = _rescan(main_module, monkeypatch)
     asked = state["prune_plan"]
-    assert asked["counts"] == {"files": 1, "copies": 0, "tracks": 0, "albums": 0,
+    assert asked["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 0, "albums": 0,
                                "artists": 0, "away": 0}
     cur.execute("DELETE FROM listening_history")
 
@@ -1096,7 +1152,7 @@ def test_a_copy_found_again_elsewhere_is_asked_about_apart_and_its_analysis_foll
           library / "Ostrava Unit" / "Pulse Archive (2019)")
 
     state = _rescan(main_module, monkeypatch)
-    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "tracks": 0,
+    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "uncut": 0, "tracks": 0,
                                              "albums": 0, "artists": 0, "away": 0}
     assert _away(cur) == ["Pulse Archive"]        # not read while the question waits
     _answer(main_module, state["prune_plan"]["id"], True)
@@ -1159,7 +1215,7 @@ def test_a_copy_moved_out_of_the_rescans_folder_long_ago_is_found_again_elsewher
     _a_box_copied_then_its_old_folder_removed(cur, library, main_module, monkeypatch)
 
     state = _scoped(main_module, monkeypatch, "Ostrava Unit", True)
-    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "tracks": 0,
+    assert state["prune_plan"]["counts"] == {"files": 0, "copies": 1, "uncut": 0, "tracks": 0,
                                              "albums": 0, "artists": 0, "away": 0}
     _answer(main_module, state["prune_plan"]["id"], True)
 
@@ -1287,7 +1343,7 @@ def test_the_albums_away_are_removed_only_from_their_row_and_as_today(
     asyncio.run(main_module.scan_away())
     assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
-    assert plan["counts"] == {"files": 1, "copies": 0, "tracks": 1, "albums": 1,
+    assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 1,
                               "artists": 1, "away": 0}
     _answer(main_module, plan["id"], False)
     assert _away(cur) == ["Probe EP"]
@@ -1716,15 +1772,19 @@ def test_a_cover_asked_for_a_copy_away_is_deferred_and_nothing_pinned(
         cur, library, main_module, monkeypatch, tmp_path, scanned_library):
     import covers
     from database import get_db_context
+    from routers import covers as covers_route
     _move(library / "Ostrava Unit", tmp_path / "card" / "Ostrava Unit")
     _rescan(main_module, monkeypatch)
     cur.execute("SELECT id FROM media_files WHERE file_path LIKE '%/Pulse Archive/01.flac'")
     mf = cur.fetchone()[0]
 
-    with get_db_context() as db:
-        def no_outside_art(source, url):
-            raise AssertionError(f"a copy away asked {source} for {url}")
-        assert covers.resolve_cover_for_folder(db, mf, no_outside_art) is None
+    async def no_outside_art(source, url):
+        raise AssertionError(f"a copy away asked {source} for {url}")
+    monkeypatch.setattr(covers_route, "fetch_art", no_outside_art)
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid()")
+    assert covers.look_on_disk(get_db_context, mf) == {mf: None}
+    answer = asyncio.run(covers_route.get_cover_by_media(mf))
+    assert (answer.status_code, answer.headers["cache-control"]) == (404, "public, max-age=60")
 
     cur.execute("SELECT count(*) FROM media_files WHERE cover_id IS NOT NULL")
     assert cur.fetchone()[0] == 0

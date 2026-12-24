@@ -167,7 +167,7 @@ def test_a_download_that_fails_leaves_a_node_on_its_tree_and_stops_one_with_none
     said = db_init.ensure_postgres()
     assert said.startswith("PostgreSQL, the database, did not download (")
     assert "is not the file this release pins" in said
-    assert said.endswith("check the internet connection, then start Sautium again.")
+    assert said.endswith("it was not used. Press Try Again; if this comes back, save a report for support.")
     assert list(node.root.iterdir()) == []
 
 
@@ -496,8 +496,8 @@ def test_windows_without_the_runtime_and_no_way_to_have_it_starts_only_on_the_ma
 
     said = db_init.ensure_postgres()
     assert said.startswith("PostgreSQL, the database, did not download (Microsoft's C++ runtime: ")
-    assert said.endswith("). Sautium cannot start without it: check the internet connection, then start "
-                         "Sautium again.")
+    assert said.endswith("). Sautium cannot start without it: check the internet connection, then press "
+                         "Try Again.")
     assert ran == [[str(pgsql / "bin" / "postgres.exe"), "--version"]]
 
     status["postgres.exe"] = 0
@@ -672,7 +672,7 @@ def test_a_new_cluster_that_cannot_take_the_folders_place_says_so_and_the_next_s
     monkeypatch.setattr(db_init.os, "replace", held)
     said = db_init.initialize_cluster("pw")
     assert said.startswith("The database could not be created: [Errno 13] ")
-    assert said.endswith(". Close what uses it, then start Sautium again.")
+    assert said.endswith(". Close what uses it, then press Try Again.")
     assert not cluster.data.exists() and not (cluster.data.parent / ".pwfile").exists()
 
     monkeypatch.setattr(db_init.os, "replace", replace)
@@ -691,7 +691,7 @@ def test_a_folder_that_cannot_be_moved_aside_says_so(cluster, monkeypatch):
     monkeypatch.setattr(db_init.os, "replace", held)
     said = db_init.initialize_cluster("pw")
     assert said.startswith("The database folder was incomplete and could not be moved aside ([Errno 13] ")
-    assert said.endswith("). Close what uses it, then start Sautium again.")
+    assert said.endswith("). Close what uses it, then press Try Again.")
     assert cluster.initdb.ran == [] and (cluster.data / "PG_VERSION").exists()
 
 

@@ -428,7 +428,7 @@ neither. Both columns stay on this node (P2P-SYNC-INTEGRITY, tier 3).
 
 ### Key modules
 
-- `backend/streaming/youtube.py` — The demo channel's provider: the resolve (above) and the download, by yt-dlp's own build (`ytdlp_release.py`)
+- `backend/streaming/youtube.py` — The demo channel's provider: the resolve (above) and the download, by yt-dlp's own build (`ytdlp_release.py`), given up after 120 s without a byte and never for its length (since 2026-12-23; whoever waits for it waits the same way, `proxy.wait_ready`)
 - `backend/streaming/video_title.py` — What a video's title and its channel's name say of the recording it holds, read against the track asked for: pure text, no search
 - `backend/streaming/demo.py` — The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer
 

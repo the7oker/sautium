@@ -137,7 +137,7 @@ def test_a_full_disk_at_the_temporary_write_leaves_neither_it_nor_a_record(
         conn, scratch_dsn, folder, monkeypatch):
     def full(_fd):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(node_identity, "_sync", full)
+    monkeypatch.setattr(node_identity, "sync_file", full)
     with pytest.raises(OSError):
         node_identity.ensure_identity(scratch_dsn)
     assert [p.name for p in folder.iterdir()] == [] and _recorded(conn) is None
@@ -158,6 +158,167 @@ def test_a_key_without_its_info_is_the_identity_and_gets_the_info_again(conn, sc
     assert json.loads((folder / "node_info.json").read_text()) == {
         "node_id": node, "public_key_hex": node, "algorithm": "Ed25519"}
     assert node_identity.get_node_id() == node and node_identity.get_account_info() is None
+
+
+def _account(folder, password="hunter2xx") -> dict:
+    """An account's folder as a node keeps it, its name changed once."""
+    folder.mkdir(parents=True, exist_ok=True)
+    account = node_identity.new_account("first", password, source="form", email="v@example.org")
+    first = node_identity.key_from_seed(b"1" * 32)
+    node_identity.place_account_key(folder, first, account)
+    return node_identity.rotate_identity(folder, "second", node_identity.key_from_seed(b"2" * 32), False,
+                                         node_identity.signin_hash(password))["info"]
+
+
+def _verified(conn, value=None) -> bool:
+    with conn.cursor() as cur:
+        if value is not None:
+            cur.execute("UPDATE user_profile SET email_verified = %s WHERE id = 1", (value,))
+        cur.execute("SELECT email_verified FROM user_profile WHERE id = 1")
+        return cur.fetchone()[0]
+
+
+@pytest.mark.parametrize("left", [b"", b'{"node_id": "ab', b"\0" * 64, b"[]", b"{}"],
+                         ids=["empty", "cut", "zeros", "no record", "no key"])
+def test_a_damaged_info_comes_back_with_the_accounts_name_and_the_keys_it_retired(
+        conn, scratch_dsn, folder, left):
+    """A write cut in place left it so (B-580 E2, D6): with no name the node
+    had no invite code, no friends and no chat, and nothing gave it back."""
+    info = _account(folder)
+    (folder / "node_info.json").write_bytes(left)
+    assert node_identity.get_account_info() is None
+    _verified(conn, True)
+    told = []
+    assert node_identity.ensure_identity(scratch_dsn, told.append) == "present"
+    assert json.loads((folder / "node_info.json").read_text()) == info
+    assert info["username"] == "second" and [p["username"] for p in info["previous"]] == ["first"]
+    assert len(node_identity.load_previous_seeds(folder)) == 1
+    [kept] = folder.glob("node_info.json.damaged-*")
+    assert kept.read_bytes() == left
+    assert told == ["This node's identity record was damaged and was made again from its key. The damaged "
+                    f"file is kept: {kept}."]
+    assert _verified(conn) is False           # of the address the account was made with
+    assert node_identity.ensure_identity(scratch_dsn, told.append) == "present" and len(told) == 1
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["missing", "made again with no name"])
+def test_an_info_without_the_accounts_name_takes_it_and_says_nothing(conn, scratch_dsn, folder, bare):
+    """Until 0.3.20 a missing info was made again from the key alone."""
+    info = _account(folder)
+    path = folder / "node_info.json"
+    path.unlink()
+    if bare:
+        node = info["public_key_hex"]
+        path.write_text(json.dumps({"node_id": node, "public_key_hex": node, "algorithm": "Ed25519"}))
+    assert node_identity.ensure_identity(scratch_dsn, lambda words: pytest.fail(words)) == "present"
+    assert json.loads(path.read_text()) == info and list(folder.glob("*.damaged-*")) == []
+
+
+def test_an_info_that_refuses_to_be_read_is_neither_missing_nor_damaged(conn, scratch_dsn, folder, monkeypatch,
+                                                                        caplog):
+    info = _account(folder)
+    read = Path.read_bytes
+
+    def refused(self):
+        if self.name == "node_info.json":
+            raise PermissionError(13, "Permission denied")
+        return read(self)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", refused)
+        assert node_identity.ensure_identity(scratch_dsn) == "present"
+    assert "the node runs without its name until a start that can" in caplog.text
+    assert json.loads((folder / "node_info.json").read_text()) == info
+
+
+@pytest.mark.parametrize("why", ["no room", "the account does not read"])
+def test_a_mend_that_cannot_be_made_does_not_stop_a_start(conn, scratch_dsn, folder, monkeypatch, why):
+    """A full disk, or an account file damaged with it, on both kinds of
+    node: the start goes on, the damaged file stays, a later start mends it."""
+    from config import settings
+    from desktop import config_manager
+    device_auth = pytest.importorskip("device_auth")
+    info = _account(folder)
+    account = (folder / "account.json").read_bytes()
+    (folder / "node_info.json").write_bytes(b"\0" * 9)
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(folder))
+    monkeypatch.setattr(type(settings), "database_url", scratch_dsn)
+    monkeypatch.setattr(settings, "p2p_listen_port", 0)
+    monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_followed", None)
+
+    def full(_fd):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        if why == "no room":
+            m.setattr(config_manager, "sync_file", full)
+        else:
+            (folder / "account.json").write_bytes(b"\0")
+        device_auth.record_identity_state()
+        assert node_identity.ensure_identity(scratch_dsn) == "present"
+    assert (folder / "node_info.json").read_bytes() == b"\0" * 9 and list(folder.glob("*.damaged-*")) == []
+    (folder / "account.json").write_bytes(account)
+    device_auth.record_identity_state()
+    assert json.loads((folder / "node_info.json").read_text()) == info
+
+
+def test_a_start_finishes_a_rotation_that_was_cut_and_what_follows_one(conn, scratch_dsn, folder, monkeypatch):
+    """The browsers the old password signed in are out, and the address is to
+    be verified again: what the rotation's own process would have done."""
+    from config import settings
+    device_auth = pytest.importorskip("device_auth")
+    _account(folder)
+    third = node_identity.key_from_seed(b"3" * 32)
+    with monkeypatch.context() as m:
+        m.setattr(node_identity, "finish_rotation", lambda d: False)
+        node_identity.rotate_identity(folder, "third", third, False, "$argon2id$third")
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(folder))
+    monkeypatch.setattr(type(settings), "database_url", scratch_dsn)
+    recorded, bumped = [], []
+    monkeypatch.setattr(device_auth, "_record_signing_key", recorded.append)
+    monkeypatch.setattr(device_auth, "bump_epoch", lambda: bumped.append(True))
+    monkeypatch.setattr(device_auth, "_followed", None)
+    said = []
+    monkeypatch.setattr("db_pool.db_execute", lambda q, *a: said.append(q))
+    for _ in range(2):
+        device_auth.record_identity_state()
+        assert node_identity.read_account(folder)["username"] == "third"
+    assert recorded == [node_identity.public_hex(third)] * 2 and bumped == [True]
+    assert said == ["UPDATE user_profile SET email_verified = FALSE WHERE id = 1"]
+
+
+def test_an_info_is_written_whole_or_not_at_all(folder, monkeypatch):
+    from desktop import config_manager
+    info = _account(folder)
+
+    def full(_fd):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(config_manager, "sync_file", full)
+    before = sorted(folder.rglob("*"))
+    with pytest.raises(OSError):
+        node_identity.write_info(folder, {**info, "email": "new@example.org"})
+    assert json.loads((folder / "node_info.json").read_text()) == info and sorted(folder.rglob("*")) == before
+
+
+def test_a_docker_nodes_start_mends_its_info_and_a_launchers_backend_leaves_it_to_the_launcher(
+        conn, scratch_dsn, folder, monkeypatch, caplog):
+    import p2p_identity
+    from config import settings
+    device_auth = pytest.importorskip("device_auth")
+    info = _account(folder)
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(folder))
+    monkeypatch.setattr(type(settings), "database_url", scratch_dsn)
+    monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_followed", None)
+    p2p_identity.forget_cached()
+    (folder / "node_info.json").write_bytes(b"")
+    monkeypatch.setattr(settings, "p2p_listen_port", 25000)
+    device_auth.record_identity_state()
+    assert p2p_identity.resolve_identity(settings) is None
+    monkeypatch.setattr(settings, "p2p_listen_port", 0)
+    device_auth.record_identity_state()
+    assert "made again from its key. The damaged file is kept" in caplog.text
+    assert p2p_identity.resolve_identity(settings)["invite_code"] == info["invite_code"]
+    p2p_identity.forget_cached()
 
 
 def test_no_identity_over_no_seal_of_this_nodes_own_gets_a_new_one(conn, scratch_dsn, folder):
@@ -394,7 +555,7 @@ def test_a_check_that_decides_nothing_lets_the_next_one_run(folder):
 
 
 def test_a_check_that_fails_is_released_and_raised(conn, scratch_dsn, folder, monkeypatch):
-    def broken(_dsn):
+    def broken(_dsn, _told):
         raise RuntimeError("the check broke")
     monkeypatch.setattr(node_identity, "ensure_identity", broken)
     node = _Launcher(scratch_dsn)
@@ -554,7 +715,7 @@ def test_a_fallback_write_that_fails_leaves_no_partial_key(folder, monkeypatch):
         if len(calls) > 1:                         # the temporary synced, the fallback's not
             raise OSError(28, "No space left on device")
     monkeypatch.setattr(node_identity.os, "link", no_links)
-    monkeypatch.setattr(node_identity, "_sync", full_at_the_second)
+    monkeypatch.setattr(node_identity, "sync_file", full_at_the_second)
     with pytest.raises(OSError):
         node_identity.generate_identity()
     assert [p.name for p in folder.iterdir()] == []

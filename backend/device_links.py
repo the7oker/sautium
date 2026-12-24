@@ -16,48 +16,22 @@ tailnet address is named as such only on an interface called `tailscale*`:
 its range, 100.64.0.0/10, is also a phone tether's and a carrier's.
 """
 
-import ipaddress
 import os
-import socket
 from typing import Dict, List
-
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _own_addresses() -> List[Dict[str, str]]:
     """{address, kind} for each IPv4 address a device could reach this node
     at: `lan` (a private address) or `tailnet`."""
-    import psutil
     from claude_code_runner import IN_DOCKER
     from config import settings
-    from desktop.machine_tier import container_bridge, home_address
-    found: Dict[str, str] = {}
-    if IN_DOCKER and not settings.sautium_host_network:
-        # A bridge's own address is no door from outside: the host's are told
-        for raw in os.getenv("SAUTIUM_HOST_IPS", "").split(","):
-            try:
-                addr = ipaddress.ip_address(raw.strip())
-            except ValueError:
-                continue                         # a name: never resolved here
-            if home_address(str(addr)):
-                found[str(addr)] = "lan"
-    else:
-        for name, addrs in psutil.net_if_addrs().items():
-            if container_bridge(name):
-                continue                         # Docker's own bridge on a host-networked node
-            for a in addrs:
-                if a.family != socket.AF_INET:
-                    continue
-                addr = ipaddress.ip_address(a.address)
-                if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
-                    continue
-                if addr in _CGNAT:
-                    if name.lower().startswith("tailscale"):
-                        found[a.address] = "tailnet"
-                elif home_address(a.address):
-                    found[a.address] = "lan"
-    return [{"address": address, "kind": kind}
-            for address, kind in sorted(found.items(), key=lambda item: (item[1], item[0]))]
+    if not IN_DOCKER or settings.sautium_host_network:
+        from desktop.home_network import own_addresses
+        return [{"address": own.address, "kind": own.kind} for own in own_addresses()]
+    from desktop.machine_tier import home_address
+    # A bridge's own address is no door from outside: the host's are told
+    told = {raw.strip() for raw in os.getenv("SAUTIUM_HOST_IPS", "").split(",")}
+    return [{"address": address, "kind": "lan"} for address in sorted(filter(home_address, told))]
 
 
 def qr_rows(text: str) -> List[str]:

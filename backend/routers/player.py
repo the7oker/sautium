@@ -91,7 +91,7 @@ def stop_status_poller():
 # -- Request models -----------------------------------------------------------
 
 class VolumeRequest(BaseModel):
-    level: float
+    level: float = Field(allow_inf_nan=False)
 
 class SearchRequest(BaseModel):
     query: str
@@ -2009,8 +2009,10 @@ def _preview_now_playing_detail(track_id: str, provider: Optional[str],
     `album_id` is the album the QUEUE SLOT came from, carried down from the
     enqueue. It has to be: a canonical track belongs to every album whose
     tracklist names it, so a compilation or a later reissue would otherwise
-    win the screen over the album the listener actually pressed play on. The
-    ORDER BY below is the fallback for slots with no album context at all."""
+    win the screen over the album the listener actually pressed play on. It
+    needs no tracklist: an album MusicBrainz did not match has none, its
+    files alone. The tracklists are the fallback, for a slot with no album
+    context or one whose album a re-mint has replaced."""
     row = _db_query_one("""
         SELECT t.id::text AS track_id, t.title,
                al.id::text AS album_id, al.title AS album_title,
@@ -2018,19 +2020,16 @@ def _preview_now_playing_detail(track_id: str, provider: Optional[str],
                af.bpm, af.key, af.mode, af.energy, af.energy_db,
                ti.instruments
         FROM tracks t
-        JOIN album_tracks atr ON atr.track_id = t.id
-        JOIN albums al ON al.id = atr.album_id
+        LEFT JOIN albums al ON al.id = COALESCE(
+            (SELECT id FROM albums WHERE id = %(aid)s::uuid),
+            (SELECT a.id FROM album_tracks atr JOIN albums a ON a.id = atr.album_id
+             WHERE atr.track_id = t.id
+             ORDER BY (a.cover_url IS NOT NULL) DESC, a.id
+             LIMIT 1))
         LEFT JOIN audio_features af ON af.track_id = t.id
         LEFT JOIN track_instruments ti ON ti.track_id = t.id
         WHERE t.id = %(tid)s::uuid
-          AND (%(aid)s::uuid IS NULL OR al.id = %(aid)s::uuid)
-        ORDER BY (al.cover_url IS NOT NULL) DESC, al.id
-        LIMIT 1
     """, {"tid": track_id, "aid": album_id})
-    if not row and album_id:
-        # The slot names an album this track is no longer on (a re-mint moved
-        # the tracklist under it) — fall back rather than 404 the screen.
-        return _preview_now_playing_detail(track_id, provider)
     if not row:
         raise HTTPException(status_code=404, detail="track not found")
     row["media_file_id"] = None

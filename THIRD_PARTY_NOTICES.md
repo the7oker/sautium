@@ -210,9 +210,10 @@ pytest-asyncio (Apache-2.0) · anyascii (ISC) · pypinyin
 carries the UniDic dictionary, used under the BSD-3-Clause of its three
 licences).
 
-mutagen is GPL-2.0-or-later. Sautium imports it for tag reading; it is
-installed by pip on the user's machine and is not redistributed with
-Sautium. Source: https://github.com/quodlibet/mutagen.
+mutagen is GPL-2.0-or-later. Sautium imports it for tag reading. The desktop
+app's installers do not carry it: pip installs it on the user's machine. The
+published node images do (Docker images, above), and its source lies beside
+them there. Source: https://github.com/quodlibet/mutagen.
 
 ## Formats and methods
 

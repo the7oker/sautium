@@ -990,11 +990,6 @@ def recanonicalize_album_variants(db: Session, src_album_id, variant_ids: List[i
     # Move the edition's variants onto the destination album, folding any that
     # would collide with an existing variant of it in the same directory.
     _merge_album_variants(db, new_id, variant_ids=vids, edition=edition)
-    # GC the source if every edition moved out (no bare primary edition remained).
-    db.execute(text("""
-        DELETE FROM albums WHERE id = :a
-          AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = :a)
-    """), {"a": src})
     return new_id
 
 

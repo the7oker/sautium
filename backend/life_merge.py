@@ -621,10 +621,10 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         merged["chat_messages"] = run("""
             INSERT INTO chat_messages (session_id, role, content, tracks_data, model, filters_detected,
                                        retrieval_log, tracks_retrieved, is_not_relevant,
-                                       feedback_comment, feedback_at, created_at, blocks_data)
+                                       feedback_comment, feedback_at, created_at, blocks_data, ended)
             SELECT c.id, m.role, m.content, m.tracks_data, m.model, m.filters_detected,
                    m.retrieval_log, m.tracks_retrieved, m.is_not_relevant, m.feedback_comment,
-                   m.feedback_at, m.created_at, m.blocks_data
+                   m.feedback_at, m.created_at, m.blocks_data, m.ended
               FROM _S_.chat_messages m
               JOIN _S_.chat_sessions s ON s.id = m.session_id
               JOIN chat_sessions c ON c.created_at = s.created_at

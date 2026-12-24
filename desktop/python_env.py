@@ -8,6 +8,7 @@ separately from whatever Python runs the launcher.
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -139,66 +140,67 @@ def is_python_ready() -> bool:
     return pip_marker.exists()
 
 
-def download_embedded_python(progress_cb: Optional[Callable] = None) -> bool:
-    """Download and set up embedded Python 3.12 for Windows."""
-    python_dir = get_python_dir()
-    python_exe = python_dir / "python.exe"
+# Written last into a runtime that is being built: it is whole, and only its
+# rename into place is left
+_WHOLE = "sautium-whole"
 
+
+def download_embedded_python(progress_cb: Optional[Callable] = None) -> bool:
+    """Embedded Python 3.12 for Windows with pip in it, whole or not at all:
+    built beside its place and renamed into it. Unpacked in place, a disk
+    that filled left a python.exe without its library, which every later
+    start took for the runtime (until 2026-12-23)."""
     if is_python_ready():
         logger.info("Embedded Python 3.12 already present")
         return True
-
-    zip_path = python_dir.parent / "_python_download.zip"
-
+    python_dir = get_python_dir()
+    staging = python_dir.with_name(python_dir.name + ".new")
     try:
-        # Step 1: Download Python embeddable package
-        if not python_exe.exists():
+        if not (staging / _WHOLE).exists():
+            if staging.exists():
+                shutil.rmtree(staging)
+            _unpack_python(staging, progress_cb)
             if progress_cb:
-                progress_cb("Downloading Python 3.12 (~15 MB)...")
-
-            python_dir.mkdir(parents=True, exist_ok=True)
-
-            def _progress(done, total):
-                if total > 0 and progress_cb:
-                    pct = min(100, done * 100 // total)
-                    progress_cb(f"Downloading Python 3.12... {done // (1024 * 1024)}/"
-                                f"{total // (1024 * 1024)} MB ({pct}%)")
-
-            fetch("python", zip_path, _progress)
-
-            if progress_cb:
-                progress_cb("Extracting Python 3.12...")
-
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(str(python_dir))
-
-            logger.info(f"Python 3.12 extracted to {python_dir}")
-
-        # Step 2: Enable site-packages by editing ._pth file, and put the
-        # project on the path the ._pth would otherwise pin shut.
-        _enable_site_packages(python_dir)
+                progress_cb("Installing pip...")
+            if not _install_pip(staging, progress_cb):
+                return False
+            (staging / _WHOLE).write_text("")
+        if python_dir.exists():
+            shutil.rmtree(python_dir)       # half a runtime, or one without its pip
+        os.replace(staging, python_dir)
         ensure_project_pth()
-
-        # Step 3: Install pip
-        if progress_cb:
-            progress_cb("Installing pip...")
-
-        if not _install_pip(python_dir, progress_cb):
-            return False
-
-        if progress_cb:
-            progress_cb("Python 3.12 ready!")
-
-        return True
-
     except Exception as e:
         logger.error(f"Failed to set up Python 3.12: {e}")
         if progress_cb:
             progress_cb(f"Python 3.12 setup failed: {e}")
         return False
+    logger.info(f"Python 3.12 installed in {python_dir}")
+    if progress_cb:
+        progress_cb("Python 3.12 ready!")
+    return True
 
+
+def _unpack_python(folder: Path, progress_cb: Optional[Callable]) -> None:
+    """The embeddable package in `folder`, its site-packages enabled."""
+    if progress_cb:
+        progress_cb("Downloading Python 3.12 (~15 MB)...")
+
+    def _progress(done, total):
+        if total > 0 and progress_cb:
+            pct = min(100, done * 100 // total)
+            progress_cb(f"Downloading Python 3.12... {done // (1024 * 1024)}/"
+                        f"{total // (1024 * 1024)} MB ({pct}%)")
+
+    zip_path = folder.parent / "_python_download.zip"
+    try:
+        fetch("python", zip_path, _progress)
+        if progress_cb:
+            progress_cb("Extracting Python 3.12...")
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(str(folder))
     finally:
         zip_path.unlink(missing_ok=True)
+    _enable_site_packages(folder)
 
 
 def _enable_site_packages(python_dir: Path) -> None:

@@ -651,7 +651,16 @@ relations the authority). No reader of `track_artists` sees one, so no
 engagement gate and no per-artist fan-out does. `artist_id` is `ON DELETE
 RESTRICT`: every sweep and merge of artists names the table (the scanner's
 prune, the HQPlayer forget, the phantom discard, the un-split GC, the artist
-merges) or fails. A track merge is not guarded so: `track_id` cascades, so
+merges) or fails. What only cascades fails nothing, so a guard that does not
+ask it loses it in silence: until 2026-12-23 the phantom discard asked four
+tables and not `album_artists`, and on a node with the dump an owned
+compilation lost its selector (OWNER-DATA-1 E3; `album_artists_back_v1` gives
+him back once). Since then every delete of an artist, album or track is a sweep
+under one of the shared guards or a named merge, and
+`tests/test_delete_guards_db.py` reads the foreign keys: a new table is asked
+by the guard or said to go with the row. A sweep that is no act of the owner's
+asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A track merge is
+not guarded so: `track_id` cascades, so
 `_update_track_uuid`, the one track merge, copies the credits itself. The
 tag rows are DERIVED (since 2026-11-21, step 2b; `backend/credits.py`):
 each file keeps the composers its tags name (`raw_composers` on
@@ -717,8 +726,8 @@ MusicBrainz's), else the row holding MusicBrainz's name (`artists.name` is
 unique, a rename keeps the id), else one minted by the identity rule (12 on
 the master's copy); a special-purpose name (Various
 Artists) has no artist. `artist_id` RESTRICTs as `track_credits`'s does:
-the sweeps carry it in `ARTIST_UNCREDITED`, the phantom discard and the
-un-split GC name it, a merge carries it (`canon.identity.repoint_credits`).
+every sweep carries it in `ARTIST_UNCREDITED`, a merge carries it
+(`canon.identity.repoint_credits`).
 An artist it names is OWNED (`sql_queries.ARTIST_OWNED`) and his page
 lists the album — Composed holds it where he composed it — but he engages
 nothing: no gate reads the table (`ARTIST_UNPERFORMED`: no slice promised,
@@ -936,6 +945,53 @@ rows + their analysis); a slice is always consumed as its own resource —
 ffmpeg `-ss/-t` locally, a cached FLAC cut (`flac_slice_path_for_file`)
 for HQPlayer/DLNA/browser. The chromaprint is per-slice. See
 `PROGRESS.md` § CUE images.
+
+A sheet's word is one of three (since 2026-12-23, SCAN-LEFT-1): it cuts an
+image, it cuts nothing (`CueMap.empty`: it opens and names no track of it), or
+it is not known (`unread`: it did not open). Not known is not absent: slices
+the library holds stay as they are, and a new image waits — one the sheet is
+named after, or the only one in the folder. A sheet that cuts nothing takes no
+slice away by itself either; a Rescan's plan counts its image (`uncut`), and
+at the owner's yes the sheets are read once more, the slices go and the folder
+is scanned again, so the image comes back as one track. A sheet still being
+written, or changed since the walk, is judged by no round, and a watcher's
+round leaves slices alone whose sheet names fewer than are held: it may be its
+half. A sheet gone from the disk is absent, and its image one track again.
+Until then a sheet locked for one scan took the album's slices with their
+analysis.
+
+### What a scan left out
+
+`library_left_out` (since 2026-12-23, SCAN-LEFT-1, migration 137;
+`backend/left_out.py`) holds each file a walk met that no `media_files` row
+holds, with the reason. The walk's word alone makes and unmakes it: a row goes
+once a file of its path is in the library, once a walk of its folder no longer
+meets it, and with its folder; a round cut short, a folder that does not
+answer and one that could not be read take none away. No file still arriving
+is said: one a writer is known to hold, or one that changed since the walk. A
+round of the folder watcher says nothing by itself; its burst's end does
+(`left_out.Landed`, at the step of `main._scan_loop` that starts the canon),
+once nothing in the library is being written: an ordinary copy is one word.
+Files that land with a pause between them are several, and a page's toast,
+while it is open, counts from where it began. A person's scan and a node's
+start wait for no file: each says at its own end, the open file alone left
+out. What the rule costs (accepted 2026-12-23): a program that closes a file
+between its parts, a resumed download, is known to nobody — its half is said,
+and the row goes when the rest has come; a file a writer holds open for hours,
+a torrent, keeps back the watcher's word for the whole library; macOS does not
+say who writes, so only a change since the walk is seen there, and that was
+not tested on a Mac. A path that is no Unicode is
+kept with each such byte as `//xE9`. The table holds the owner's file names:
+local only, not in his backup, and a support bundle carries its counts.
+
+A file's odd tag costs that tag, never the file (`scanner.fit_tags`, since
+2026-12-23): a value its column does not hold is left out whole, as if the
+file did not have it. Nothing is cut — of a title, an artist or an album a cut
+value would mint the identity of a name nobody wrote. A genre tag is split
+into its genres first; an APEv2 item that is no UTF-8 text says nothing. So a
+too-long artist leaves the album artist to name the track, a too-long album
+the folder; a title, or an artist with nobody to stand in, over 500 characters
+keeps the file out, and it is said with that reason.
 
 ### The zero-shot values are derived, not stored
 
@@ -1216,8 +1272,8 @@ binding is display-only: it shapes no id, gives no recording stamp,
 carries no export and no carry anchor, and no derived data outlives it.**
 The print never reads it (`occurrence._FILES_SQL`), nor the track layer's
 stamp, the carry offer's anchor (`sync_queries.get_pushable_tracks`), the
-Cover Art Archive fills (`caa.fill_held_album_covers`, a file's fallback in
-`covers.resolve_cover_for_folder`), MusicBrainz's genres
+Cover Art Archive fills (`caa.fill_held_album_covers`, a file's fallback,
+`covers.standing`'s group), MusicBrainz's genres
 (`canon.genres`) or the album credit (`credits._OWNED_BOUND_SQL`: it would
 mint and own artists); the bind writes no copy's release (the evidence a
 node fed by slices re-checks its artist's binding on,
@@ -1669,9 +1725,9 @@ LASTFM-WORKER-1's shipped in `backend/app_keys.py` stay valid until the
 owner deletes them, once the Worker is live and its release out: a node
 that never updated loses Last.fm then (LASTFM-WORKER-1's record).
 Last.fm's album images are asked no more: its terms forbid storing them
-(4.1, 5.1.8), and a folder's outside cover is the Cover Art Archive's front
-of its release group (`covers.resolve_cover_for_folder`: embedded, folder
-image, Cover Art Archive, sentinel), fetched through the phantom covers' own
+(4.1, 5.1.8), and an album's outside cover is the Cover Art Archive's front
+of its release group, where its disk has none ("An album's cover", below),
+fetched through the phantom covers' own
 cache and breaker (`routers/covers._art_lookup`). A share spent is said once
 in the log (info) and on This machine's Background work group (since
 2026-12-11, BG-ROWS-1: "Last.fm allowance · N of M used", what counts against
@@ -1726,6 +1782,30 @@ does; it takes the tracks not asked yet first, then those whose ask failed,
 the longest ago first (since 2026-12-24: a batch of tracks that fail for
 good held the pass at itself). A CLI `fetch-lyrics` is a process of its own, with its own pace.
 
+**An album's cover** (`covers.py`; as below since 2026-12-23, DOORS-1). A file
+wears the picture embedded in it, else the best sleeve of its folder
+(`cover`, `folder`, `front`, `albumart`, `album`, in that order), else the Cover
+Art Archive's front of its album's release group. It is looked for when a page
+first shows it, a copy of the album at a time (`look_on_disk`): short reads and
+writes, no connection held while a disk or the archive is waited for. A disk
+that cannot be read now — away, stalled, one file of it — says nothing, and
+nothing is kept (`NotNow`); until then it was read as "none", for good. Where a
+better source could not be read and the next one could, that one is shown and
+not kept. `media_files.cover_id` is NULL while it is to look for, and the
+sentinel where the disk has none: only then is the archive asked, at each
+showing, a miss known for a day.
+
+The cover follows its disk. A file whose stat moved is to look for again as
+the scan reads it (`scanner._REREAD_SQL`); so are the files of a folder whose
+sleeve came, changed or went, as the walk hands it in
+(`folder_pictures.saw`, over `library_pictures`). A look that ends after a scan
+met something newer keeps nothing (`covers._keep`). The first walk to hand in
+the sleeves (`SEEN_REV` 2) finds all of them new, and marks only the files that
+wear something else. Delta 139 marked what the older rule may have got wrong:
+every "none", every front of the archive's, every file written since its
+picture was kept. The look itself is each album's next showing. The picture a
+file wore before stays in `covers`, as a removed file's always did.
+
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner
 set, a picture in the owner's own folders, one from Wikimedia Commons, the
@@ -1749,7 +1829,8 @@ below its folder, nobody's where there are two; `cover.*`, `folder.*`,
 are one) with no music below, a picture named as the artist is that album's
 sleeve; one whose image is a cover of his
 (the same bytes, or a perceptual hash within 10 bits of 64) is a sleeve
-wherever it lies. The walk hands in names, sizes and times
+wherever it lies. The walk hands in names, sizes and times — the sleeves'
+too, for the albums' covers —
 (`library_pictures`), never a byte; whose they are is derived again
 (`artist_photo.recheck`) at a scan's end, files removed, each start's connect
 sweep, a canon run's end and a dump load, so an alias that comes later needs
@@ -1779,7 +1860,11 @@ the phantom layer never decides it, and with neither there is none.
 *The one worker* (PHOTO-FILL-1, 2026-12-22, `routers/covers._fill_photos`): no
 showing waits. The route answers with what he wears, or 404, and leaves the
 artist to the worker, in memory, each once, at most 200 (`_PHOTO_ASKS_MAX`):
-the artist page's own photo first, then what was shown last. What comes, or
+the artist page's own photo first, then what was shown last. The route takes no
+signature (an `<img>` cannot sign), so it has only the owner's own pictures
+read; the page asks for whom it shows with none by a signed request
+(`POST /api/artists/photos`, since 2026-12-23), and for those alone is Commons
+asked. What comes, or
 goes, is said to every page as the Library's word `photos`; an empty one says
 that more may be had than before (the list came). A page asks again for what
 it misses at each connect of its stream. A photo is served `private, no-cache`

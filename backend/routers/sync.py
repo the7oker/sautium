@@ -31,9 +31,8 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
 
 from config import settings
 from db_pool import Listener, db_query, get_conn, in_peer_lane, on_chat_lane
@@ -290,21 +289,43 @@ if carry_queries is not None:
 
 def _carry_budget() -> int:
     """How many foreign artists this node is willing to hold. 0 = don't
-    carry."""
+    carry — and while the disk is short of room (intake.has_room)."""
     try:
+        from desktop.p2p import intake
         from routers.settings import _read
+        if not intake.has_room(settings.database_url):
+            return 0
         return int(_read("sync.carry_limit") or 0)
     except Exception as e:
         logger.warning(f"carry budget unreadable ({e}) — not carrying")
         return 0
 
 
-class CarryOffer(BaseModel):
-    recordings: list[str] = Field(default_factory=list, max_length=10000)
+async def _json_body(request: Request) -> dict:
+    """The JSON object a request's body holds, read as every peer body is
+    (wire.json_object). p2p_app's guard has already bounded it."""
+    raw = await request.body()
+    try:
+        return await in_peer_lane(partial(wire.json_object, raw))
+    except wire.WireError:
+        raise HTTPException(status_code=400, detail="invalid JSON")
+
+
+def _uuids(body: dict, key: str, most: int) -> list[str]:
+    try:
+        return wire.uuids(body, key, most)
+    except wire.WireError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# Uuids and items one request names (mirror of the launcher's,
+# desktop/p2p/sync_server.MAX_UUIDS_PER_REQUEST): the client chunks its
+# library into slices of as many and merges the answers.
+MAX_UUIDS_PER_REQUEST = 10_000
 
 
 @router.post("/offer")
-async def carry_offer(req: CarryOffer, request: Request) -> Response:
+async def carry_offer(request: Request, body: dict = Depends(_json_body)) -> Response:
     """"Here are the recordings I could give you" — we answer with OUR
     track uuids we actually want (carry v4).
 
@@ -314,10 +335,12 @@ async def carry_offer(req: CarryOffer, request: Request) -> Response:
     _require_sharing()
     if carry_queries is None:
         return {"wanted": {}}
+    recordings = _uuids(body, "recordings", MAX_UUIDS_PER_REQUEST)
 
     def _run():
+        budget = _carry_budget()
         with get_conn() as conn:
-            return carry_queries.wanted_tracks(conn, req.recordings, _carry_budget())
+            return carry_queries.wanted_tracks(conn, recordings, budget)
 
     return await _answer(request, lambda: {"wanted": _run()})
 
@@ -385,7 +408,7 @@ async def carry_push(category: str, request: Request) -> dict:
         except ValueError:
             return None
         items = payload.get("items") if isinstance(payload, dict) else None
-        if not isinstance(items, list) or len(items) > 10000:
+        if not isinstance(items, list) or len(items) > MAX_UUIDS_PER_REQUEST:
             return None
         return carry_importer.import_pushed(settings.database_url, category, payload, budget,
                                             deliverer=pusher, carried=_carried)
@@ -475,10 +498,6 @@ def node_pubkey_hex() -> Optional[str]:
 
 
 
-class MBSliceRequest(BaseModel):
-    names: list[str] = Field(default_factory=list, max_length=50)
-
-
 def _own_slice_cert() -> Optional[tuple]:
     """This node's certificate and, for `pow`, its proof — what an entry of
     its own build carries."""
@@ -535,13 +554,8 @@ def lb_inventory() -> tuple:
         return 0, None
 
 
-class LBSliceRequest(BaseModel):
-    artist_mbids: list[str] = Field(default_factory=list, max_length=50)
-    min_version: Optional[str] = Field(default=None, max_length=32)
-
-
 @lb_router.post("/slice")
-async def lb_slice(req: LBSliceRequest, request: Request) -> Response:
+async def lb_slice(request: Request, body: dict = Depends(_json_body)) -> Response:
     """Per-artist-MBID signed ListenBrainz statistics blobs (v2) — mirrors
     desktop/p2p/sync_server.handle_lb_slice. Dump holders compute+sign+
     cache misses; a replica answers only the blobs it checked, misses land
@@ -565,7 +579,7 @@ async def lb_slice(req: LBSliceRequest, request: Request) -> Response:
                 logger.warning(f"LB slice signing unavailable: {e}")
         with get_conn() as conn:
             return lb_slice_queries.serve_slices(
-                conn, req.artist_mbids, req.min_version, sign_fn, author,
+                conn, body.get("artist_mbids", []), body.get("min_version"), sign_fn, author,
                 _requester(request), _own_slice_cert(), node_pubkey_hex())
 
     try:
@@ -605,7 +619,7 @@ async def mb_search(q: str = Query(..., min_length=2, max_length=255)) -> dict:
 
 
 @mb_router.post("/slice")
-async def mb_slice(req: MBSliceRequest, request: Request) -> Response:
+async def mb_slice(request: Request, body: dict = Depends(_json_body)) -> Response:
     """Per-name signed blobs (v4) — mirrors
     desktop/p2p/sync_server.handle_mb_slice. Dump holders compute+sign+
     cache misses; a replica answers only the blobs it checked, misses land
@@ -627,7 +641,7 @@ async def mb_slice(req: MBSliceRequest, request: Request) -> Response:
                 logger.warning(f"MB slice signing unavailable: {e}")
         with get_conn() as conn:
             return mb_slice_queries.serve_slices(
-                conn, req.names, sign_fn, author,
+                conn, body.get("names", []), sign_fn, author,
                 _requester(request), _own_slice_cert(), node_pubkey_hex())
 
     try:
@@ -643,25 +657,11 @@ async def mb_slice(req: MBSliceRequest, request: Request) -> Response:
 
 
 # ---------------------------------------------------------------------------
-# Request models
-# ---------------------------------------------------------------------------
-
-class InventoryRequest(BaseModel):
-    # Same ceiling as the launcher sync server (MAX_UUIDS_PER_REQUEST) — the
-    # client chunks its library into ≤10k slices and merges the responses.
-    track_uuids: list[str] = Field(default_factory=list, max_length=10000)
-
-
-class PullRequest(BaseModel):
-    uuids: list[str] = Field(default_factory=list, max_length=10000)
-
-
-# ---------------------------------------------------------------------------
 # Inventory endpoint
 # ---------------------------------------------------------------------------
 
 @router.post("/inventory")
-async def get_inventory(req: InventoryRequest, request: Request) -> Response:
+async def get_inventory(request: Request, body: dict = Depends(_json_body)) -> Response:
     """
     Check what analysis this node can serve for the given track UUIDs.
 
@@ -673,10 +673,11 @@ async def get_inventory(req: InventoryRequest, request: Request) -> Response:
     _require_sharing()
     if carry_queries is None:
         raise HTTPException(status_code=404, detail="sync unavailable")
+    track_uuids = _uuids(body, "track_uuids", MAX_UUIDS_PER_REQUEST)
 
     def _run():
         with get_conn() as conn:
-            return carry_queries.get_inventory(conn, req.track_uuids)
+            return carry_queries.get_inventory(conn, track_uuids)
 
     try:
         return await _answer(request, _run)
@@ -714,7 +715,7 @@ async def get_holdings(request: Request, have: Optional[str] = None) -> Response
 # ---------------------------------------------------------------------------
 
 @router.post("/pull/{category}")
-async def pull(category: str, req: PullRequest, request: Request) -> Response:
+async def pull(category: str, request: Request, body: dict = Depends(_json_body)) -> Response:
     """A pull category's records — desktop/p2p/sync_queries.PULL_HANDLERS,
     as the launcher's sync server serves them: the sealed analysis (segment
     bundles, features, instruments, recording bindings) with the `batches`
@@ -726,10 +727,7 @@ async def pull(category: str, req: PullRequest, request: Request) -> Response:
     handler = carry_queries.PULL_HANDLERS.get(category)
     if handler is None:
         raise HTTPException(status_code=404, detail=f"unknown category: {category}")
-    if category == "segments" and len(req.uuids) > carry_queries.SEGMENTS_MAX_UUIDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"segments pull is capped at {carry_queries.SEGMENTS_MAX_UUIDS} tracks per request")
+    uuids = _uuids(body, "uuids", carry_queries.PULL_MAX_UUIDS)
     if category in carry_queries.TERMS_GATED:
         # Answered only to a signed request whose terms statement checks out
         # against its key — one signature, no state (LEGAL-TERMS-1 § 4)
@@ -739,17 +737,13 @@ async def pull(category: str, req: PullRequest, request: Request) -> Response:
         if version is None:
             raise HTTPException(status_code=403,
                                 detail="a lyric vectors pull carries its asker's signed terms statement")
-        if len(req.uuids) > carry_queries.LYRICS_MAX_UUIDS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"a lyric vectors pull is capped at {carry_queries.LYRICS_MAX_UUIDS} tracks per request")
         handler = partial(handler, terms_version=version)
 
     def _run():
         # Its `authors` map carries this node's own certificate for the
         # records it authored.
         with get_conn() as conn:
-            return handler(conn, req.uuids, own=_own_slice_cert())
+            return handler(conn, uuids, own=_own_slice_cert())
 
     try:
         return await _answer(request, _run)

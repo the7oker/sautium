@@ -680,7 +680,8 @@ def test_an_address_on_the_site_the_app_was_given_leaves_with_the_hint():
     """B-481: the atlas card's link and the assistant's carried no #node=, so the site said Download to the
     owner who came from his node; every address on the site the app draws now leaves with it, any other as given."""
     fns = "\n".join(_block(head) for head in (
-        "function siteLink(where) {", "function outLink(url) {", "function applyInlineMd(s) {"))
+        "function siteLink(where) {", "function outLink(url) {", "function outAnchor(url, inner, cls = '') {",
+        "function applyInlineMd(s) {"))
     proc = subprocess.run([NODE, "-e", SITE_DRIVER % {"fns": fns}], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -695,7 +696,7 @@ def test_an_address_on_the_site_the_app_was_given_leaves_with_the_hint():
     assert f'href="https://sautium.net/hqplayer/filters/sinc-l/{hint}" target="_blank" rel="noopener noreferrer"' in out["chat"]
     assert 'href="https://example.org/post" target="_blank"' in out["chat"]
     # every place the app draws an address it was given goes through the one rule
-    for drawn in ("outLink(url)", "outLink(action.url)", "outLink(p.href)", "outLink(card.link.href)"):
+    for drawn in ("outLink(url)", "outLink(action.url)", "outAnchor(p.href, ", "outLink(card.link.href)"):
         assert drawn in SOURCE, drawn
 
 
@@ -1317,7 +1318,8 @@ els.forEach(el => { el.classList.el = el; });
 const document = { querySelectorAll: () => els };
 const detached = [];
 const attachGuidePuck = () => {}, detachGuidePuck = (t) => { detached.push(t.name); _guidePucks.delete(t); };
-// a control drawn again in place left its puck with the old element: the next paint takes it away
+// a control drawn again in place left its puck with the old element: the next paint takes it away; a screen left
+// takes its own with it at once (B-586: its observers fired on a page the control was no longer in)
 const _guidePucks = new Map([[{ name: 'gone', isConnected: false }, {}], [{ name: 'here', isConnected: true }, {}]]);
 %s
 const out = {};
@@ -1353,6 +1355,7 @@ process.stdout.write(JSON.stringify(out));
     assert 'data-action="add-folder" data-guide="music_folder"' in SOURCE
     assert "settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide=\"this_node\"'" in SOURCE
     assert SOURCE.count('data-row="email" data-guide="verify_email"') == 2
+    assert "\n    mountRoute();\n    guide.drop();\n" in SOURCE
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")

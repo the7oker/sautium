@@ -1,4 +1,6 @@
-"""Artist photos from the owner's own folders (PHOTO-FREE-2, B-560).
+"""The pictures in the library's folders: an artist's photos among the owner's
+own (PHOTO-FREE-2, B-560), and the sleeves beside his albums, whose covers
+follow them (`saw`, DOORS-1).
 
 THE RULE. A picture is an artist's photo by its FILE'S NAME and by where the
 artist's own files lie; the folder's name, its depth and how the library is
@@ -21,6 +23,11 @@ beside an artist's loose tracks the folder is his: it counts, as it does in a
 folder with music below. And wherever it lies the picture itself is asked: one
 that is the same image as a cover of his is a sleeve (artist_photo_choices).
 
+THE SLEEVES (since 2026-12-23, DOORS-1). A look for an album's cover reads the
+best sleeve of the files' folder (covers.look_on_disk) and never looks again;
+so where a walk meets a sleeve that is new, changed or gone, the files of its
+folder are to be looked for again, at their next showing.
+
 HOW IT IS KEPT. The scan's walk hands in the pictures it met (`saw`): their
 paths, sizes and times, never a byte. Whose they are is derived from that
 list and the library as it is now (`settle`) at every word that the library
@@ -41,7 +48,7 @@ from typing import Dict, List, NamedTuple, Sequence, Tuple
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from covers import SLEEVE_NAMES, let_go
+from covers import SLEEVE_NAMES, let_go, sleeve_order, sleeve_rank
 from name_key import name_key
 from release_groups import collapse_to_groups
 
@@ -51,9 +58,9 @@ SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 ARTIST_NAME = "artist"          # `artist.*`, in every player's spelling
 
 # The walk every library owes once (library_watch.start): none has handed in
-# its pictures under this rule yet
+# its pictures under this rule yet. 2: the sleeves too.
 SEEN_KEY = "library.pictures_seen_rev"
-SEEN_REV = 1
+SEEN_REV = 2
 
 
 # The artists whose picture went or changed at a walk since the last settle:
@@ -64,7 +71,13 @@ _stirred_lock = threading.Lock()
 
 
 def candidate(name: str) -> bool:
-    """A file name the walk hands in: a picture's, and no sleeve's."""
+    """A file name the walk hands in: a picture that may be an artist's photo,
+    or an album's sleeve."""
+    return _may_name(name) or sleeve_rank(name) > 0
+
+
+def _may_name(name: str) -> bool:
+    """A file name an artist's photo may have: a picture's, and no sleeve's."""
     stem, suffix = os.path.splitext(name)
     return suffix.lower() in SUFFIXES and stem.casefold() not in SLEEVE_NAMES
 
@@ -87,17 +100,62 @@ class Seen(NamedTuple):
 # One hand at the list and what is derived from it: a scan's end, the canon's
 # and a MusicBrainz load's each derive on a thread of their own, and a walk may
 # hand in pictures meanwhile. Whoever comes second waits and reads what the
-# first wrote; held to its transaction's end.
+# first wrote; held to its transaction's end. A look for a cover does not wait:
+# it keeps what it found only while nobody holds this (covers._keep).
 _ONE_HAND = text("SELECT pg_advisory_xact_lock(hashtext('sautium.library_pictures'))")
 
-_UNDER = "EXISTS (SELECT 1 FROM unnest(CAST(:{0} AS text[])) f WHERE starts_with(path, f))"
+
+def _under(folders: str, path: str = "path") -> str:
+    return f"EXISTS (SELECT 1 FROM unnest(CAST(:{folders} AS text[])) f WHERE starts_with({path}, f))"
+
+
+# The files beside a sleeve that changed or went are to be looked for again,
+# whatever they wear: theirs may be a picture another folder gave first
+_LOOK_AGAIN = text("""
+    WITH held AS MATERIALIZED (
+        SELECT id FROM media_files mf
+         WHERE cover_id IS NOT NULL AND regexp_replace(file_path, '[^/]+$', '') = ANY(CAST(:folders AS text[]))
+         ORDER BY id FOR NO KEY UPDATE)
+    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id""")
+
+# Beside one the list did not hold (:folders, with the best sleeve of each) what
+# they wear is asked: they keep a picture embedded in a file of that folder, and
+# the best sleeve as it stands. The first walk to hand in sleeves finds every
+# one of them new, and a library of 40 000 files is not read again for it. That
+# walk (:first) meets sleeves gone before it too: a file that wears one of a
+# folder that has none.
+_LOOK_AGAIN_BESIDE_NEW = text(f"""
+    WITH best AS (
+        SELECT * FROM unnest(CAST(:folders AS text[]), CAST(:paths AS text[]), CAST(:mtimes AS bigint[]))
+                      AS b(dir, path, mtime_ns)
+    ), held AS MATERIALIZED (
+        SELECT mf.id FROM media_files mf JOIN covers c ON c.id = mf.cover_id
+          LEFT JOIN best b ON b.dir = regexp_replace(mf.file_path, '[^/]+$', '')
+         WHERE CASE WHEN b.path IS NULL
+                    THEN :first AND c.source_type = 'external' AND NOT starts_with(c.source_path, 'caa:')
+                         AND {_under("deep", "mf.file_path")} AND NOT {_under("unread", "mf.file_path")}
+                    WHEN c.source_type = 'embedded'
+                    THEN NOT starts_with(substr(c.source_path, strpos(c.source_path, ':') + 1), b.dir)
+                    ELSE c.source_path <> b.path OR c.source_mtime IS NULL
+                         OR abs(extract(epoch FROM c.source_mtime) - b.mtime_ns / 1e9) > 0.001 END
+         ORDER BY mf.id FOR NO KEY UPDATE OF mf)
+    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id""")
+
+
+def _folder(path: str) -> str:
+    return path.rpartition("/")[0] + "/"
+
+
+def _name(path: str) -> str:
+    return path.rpartition("/")[2]
 
 
 def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool]],
         unread: Sequence[str], whole: bool) -> Dict[str, int]:
     """What a walk of `scopes` met, by stored path: a picture new or changed
     is kept to be read again, one that is gone goes — but under a folder the
-    walk could not read (`unread`, stored paths), where it says nothing.
+    walk could not read (`unread`, stored paths), where it says nothing — and
+    the files beside a sleeve among them are looked for again.
     `whole`: every folder of the library was walked. The caller commits."""
     db.execute(_ONE_HAND)
     seen = {path: s for path, s in pictures.items() if _storable(path)}
@@ -110,9 +168,9 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
         "SELECT path, artist_id::text FROM artist_photos WHERE source = 'folder'"))}
     gone = db.execute(text(f"""
         DELETE FROM library_pictures
-         WHERE ({_UNDER.format("deep")}
+         WHERE ({_under("deep")}
                 OR regexp_replace(path, '[^/]+$', '') = ANY(CAST(:alone AS text[])))
-           AND NOT {_UNDER.format("unread")}
+           AND NOT {_under("unread")}
            AND path <> ALL(CAST(:paths AS text[]))
         RETURNING path, cover_id"""), params).fetchall()
     changed = db.execute(text("""
@@ -126,15 +184,30 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
              WHERE (library_pictures.bytes, library_pictures.mtime_ns)
                    IS DISTINCT FROM (EXCLUDED.bytes, EXCLUDED.mtime_ns)
             RETURNING path)
-        SELECT w.path, b.cover_id FROM written w LEFT JOIN before b USING (path)"""), params).fetchall()
+        SELECT w.path, b.cover_id, b.path IS NOT NULL AS known
+          FROM written w LEFT JOIN before b USING (path)"""), params).fetchall()
     let_go(db, [r.cover_id for r in (*gone, *changed) if r.cover_id])
     with _stirred_lock:
         _stirred.update(whose[r.path] for r in (*gone, *changed) if r.path in whose)
+    sleeves = [r for r in changed if sleeve_rank(_name(r.path))]
+    looked = db.execute(_LOOK_AGAIN, {"folders": sorted(
+        {_folder(r.path) for r in sleeves if r.known} | {_folder(r.path) for r in gone if sleeve_rank(_name(r.path))})}
+    ).rowcount
+    first, new = whole and walk_due(db), {_folder(r.path) for r in sleeves if not r.known}
+    if first or new:
+        best: Dict[str, str] = {}
+        for path in seen:
+            folder = _folder(path)
+            if folder in new and sleeve_rank(_name(path)):
+                best[folder] = min(path, best.get(folder, path), key=lambda p: sleeve_order(_name(p)))
+        looked += db.execute(_LOOK_AGAIN_BESIDE_NEW, {
+            **params, "first": first, "folders": list(best), "paths": list(best.values()),
+            "mtimes": [seen[p].mtime_ns for p in best.values()]}).rowcount
     if whole:
         db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, to_jsonb(CAST(:v AS int)))
                            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
                    {"k": SEEN_KEY, "v": SEEN_REV})
-    return {"seen": len(seen), "changed": len(changed), "gone": len(gone)}
+    return {"seen": len(seen), "changed": len(changed), "gone": len(gone), "covers": looked}
 
 
 def walk_due(db: Session) -> bool:
@@ -240,7 +313,7 @@ def matches(db: Session, pictures: Dict[str, int]) -> Dict[str, List[str]]:
     """Whose photos these pictures (stored path → size) are: each artist's,
     the best first — one under his own name, then under an alias, then
     `artist.*`; of two alike the larger file."""
-    keys = {path: name_key(os.path.splitext(path.rsplit("/", 1)[1])[0]) for path in pictures}
+    keys = {path: name_key(os.path.splitext(_name(path))[0]) for path in pictures if _may_name(_name(path))}
     wanted = set(keys.values())
     of: Dict[str, Dict[str, int]] = defaultdict(dict)       # key → artist → rank
     for artist_id, name, rank in db.execute(text(_NAMES)):

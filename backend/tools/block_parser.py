@@ -46,6 +46,9 @@ _BLOCKS_RE_OPEN = re.compile(
     r'\s*\[SAUTIUM_BLOCKS\]\s*(\[.*\])\s*\Z', re.DOTALL,
 )
 
+# A payload the reply stopped inside of: no closing marker, no closed array
+_BLOCKS_RE_CUT = re.compile(r'\s*\[SAUTIUM_BLOCKS\](?!.*\[/SAUTIUM_BLOCKS\]).*\Z', re.DOTALL)
+
 _KIND_CANONICAL = {
     "artist": "artist", "artists": "artist",
     "album": "album", "albums": "album",
@@ -134,8 +137,9 @@ def extract_blocks(text: str) -> list[dict]:
 
 
 def strip_blocks_marker(text: str) -> str:
-    """Remove the `[SAUTIUM_BLOCKS]` marker from the visible answer text."""
-    match = _find_blocks_match(text)
+    """Remove the `[SAUTIUM_BLOCKS]` marker from the visible answer text,
+    and what there is of the payload when the reply was cut inside it."""
+    match = _find_blocks_match(text) or _BLOCKS_RE_CUT.search(text)
     if not match:
         return text.strip()
     return (text[:match.start()] + text[match.end():]).strip()

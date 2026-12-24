@@ -18,14 +18,16 @@ caption (mb_artist.comment, else "type · area · year"). Phantom-only: never
 touches an owned artist's content-verified MBIDs. The existing missing-albums
 pipeline (stale_canonized_artists) then derives discographies for the canonized.
 
-A phantom is either canonized or DISCARDED: a phantom that can't be canonized
+A phantom nothing credits is either canonized or DISCARDED: one that can't be canonized
 (not in MB by name, or namesakes the genre couldn't disambiguate — collaborations
 like 'John Coltrane & Johnny Hartman' fall here too, being no single MB entity)
 carries no identity or discography, and every consumer (artist screen, missing-
 albums recommender) already filters to canonized artists — so it is invisible
 graph bloat. Each pass deletes the batch's failures (edges/members CASCADE); they
 re-mint from Last.fm on the next similar-sync if still relevant, and re-attempt
-then. Registered bands keep whole via the &↔and↔+ name-match and ARE canonized.
+then. One that something credits — the selector of an owned compilation, who
+performs on none of its tracks — or whose photo the owner set stays, unbound, as
+every stub does on a node fed by slices. Registered bands keep whole via the &↔and↔+ name-match and ARE canonized.
 
 On a node whose MB rows came from other nodes' slices (canon/confirm.py) the
 slice only nominates: every candidate is asked of MusicBrainz by MBID, the
@@ -41,6 +43,7 @@ from typing import Optional, Set, Tuple
 
 from credits import CREDITS_LOCK_KEY
 from db_pool import db_execute, db_query, get_conn, transaction
+from sql_queries import ARTIST_PHOTO_NOT_HIS, ARTIST_UNCREDITED
 
 logger = logging.getLogger(__name__)
 
@@ -293,13 +296,12 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
         # never met by its delete on the RESTRICT key (B-292)
         with transaction() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
-            cur.execute("""
+            cur.execute(f"""
                 DELETE FROM artists a
                 WHERE a.id = ANY(%s::uuid[])
                   AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-                  AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
-                  AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = a.id)
-                  AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = a.id)
+                  AND {ARTIST_UNCREDITED.format(a='a')}
+                  AND {ARTIST_PHOTO_NOT_HIS.format(a='a')}
             """, (ph_ids,))
             stats["discarded"] = cur.rowcount
     db_execute("UPDATE artists SET last_mb_sync = now() WHERE id = ANY(%s::uuid[])", (ph_ids,))

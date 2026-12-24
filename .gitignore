@@ -54,8 +54,9 @@ data/cache/
 # The empty folder that stands at /music on a node that reads its music under
 # roots (./sautium writes MUSIC_LIBRARY_PATH to it)
 data/no-library/
-# Runtime caches and generated presets
+# Runtime caches
 data/registry/
+# The EQ files a node wrote until 2026-12-23: on its disk still
 data/generated_eq/
 # TLS cert + key — generated per-host on first backend start
 data/tls/
@@ -111,6 +112,7 @@ htmlcov/
 /pgsql.old/
 /_postgresql_download.*
 /python312/
+/python312.new/
 # Microsoft's C++ runtime, unpacked from its redistributable (desktop/vc_runtime.py)
 /vc-redist/
 /_vc-redist_download.*

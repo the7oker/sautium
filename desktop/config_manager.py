@@ -5,14 +5,21 @@ Reads/writes config from %APPDATA%/Sautium/config.json.
 Generates .env file for the backend process.
 """
 
+import copy
 import json
 import logging
 import os
 import random
 import secrets
 import sys
+import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
+
+try:
+    import fcntl
+except ImportError:                  # Windows
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +87,7 @@ DEFAULT_CONFIG = {
     "p2p": {
         "node_name": None,
         "listen_port": None,  # auto-generated on first run (random port)
+        "spare_port": None,   # drawn by a start the machine refuses listen_port (settled_port)
         # Localhost ports probed for a Docker node on this host — its peer
         # surface only. 8800 must never appear here: it serves the Web UI,
         # whose page carries the API secret, and a probed port becomes a
@@ -140,22 +148,182 @@ def local_db_dsn(config: dict) -> str:
     return f"postgresql://sautium:{password}@{LOOPBACK}:{ports.get('postgres', 15432)}/sautium"
 
 
-def load_config() -> dict:
-    """Load config from disk, merging with defaults for any missing keys."""
-    config_path = get_config_path()
-
-    if config_path.exists():
-        try:
-            # utf-8-sig: a config written by a Windows tool may carry a BOM,
-            # and the failure path below replaces the file with the defaults.
-            with open(config_path, "r", encoding="utf-8-sig") as f:
-                saved = json.load(f)
-            config = _deep_merge(DEFAULT_CONFIG.copy(), saved)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.error(f"Failed to load config: {e}")
-            config = DEFAULT_CONFIG.copy()
+def sync_file(fd: int) -> None:
+    """A file's bytes onto the disk: F_FULLFSYNC where the platform has it —
+    macOS's fsync stops at the drive's cache."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
     else:
-        config = DEFAULT_CONFIG.copy()
+        os.fsync(fd)
+
+
+def write_whole(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """`data` at `path`, whole or not at all: written under a name of its own
+    beside it, synced, renamed over. A cut — a full disk, the power, a rename
+    Windows refuses while another program holds the file — leaves the file
+    that was there. `mode`: readable by its owner alone unless said."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            sync_file(f.fileno())
+        os.replace(tmp, path)
+    except BaseException as e:
+        if isinstance(e, OSError) and e.filename is None:
+            e.filename = str(path)       # a full disk names no file; who tells the person does
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def keep_damaged(path: Path, data: bytes) -> Path:
+    """`data`, read from a file at `path` that holds no record any more, kept
+    beside it under a dated name before the file is made again. A copy, not a
+    rename: a cut in between leaves the damaged file in its place, never no
+    file, which reads as a first run."""
+    kept = path.with_name(f"{path.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}")
+    write_whole(kept, data)
+    logger.error("%s is damaged and is made again; the damaged file is kept: %s", path, kept)
+    return kept
+
+
+class SettingsError(RuntimeError):
+    """The settings could not be read, kept or trusted, and nothing was
+    written over them. Its text is what the person is told, as it is
+    (desktop/__main__.cannot_start)."""
+    plain_words = True
+
+
+# Notes kept in the settings until a window has shown them (the launcher's
+# _on_services_ready): a start that fails first does not lose them
+START_NOTES = "_start_notes"
+
+# What backend.env carries for the launcher's own way back to its settings:
+# the sections its other lines, which are the backend's, do not say. No
+# secret is in them.
+LAUNCHER_SETTINGS = "SAUTIUM_LAUNCHER_SETTINGS"
+_KEPT_SECTIONS = ("ports", "p2p", "mb_slice", "lb_slice")
+
+
+def backend_env_path() -> Path:
+    """The environment file the launcher's start writes for its backend."""
+    return get_data_dir() / "backend.env"
+
+
+def last_start_env() -> dict:
+    """The last start's backend.env where it holds a database password, else
+    {}. It is written once PostgreSQL took that password, so it is the
+    cluster's. One that is damaged holds none."""
+    path = backend_env_path()
+    try:
+        env = load_env_file(path)
+        json.loads(env.get(LAUNCHER_SETTINGS) or "{}")
+    except OSError as e:
+        raise _refused(path, e) from e
+    except ValueError as e:
+        logger.error("%s is damaged, and the settings cannot come back from it: %s", path, e)
+        return {}
+    return env if env.get("POSTGRES_PASSWORD") else {}
+
+
+def _last_start_settings(env: dict) -> dict:
+    """The settings the start that wrote `env` ran on (generate_env_file, read
+    back); a release before 0.3.20 wrote no LAUNCHER_SETTINGS, and what they
+    say is then at its defaults."""
+    def number(key: str, default: Optional[int]) -> Optional[int]:
+        return int(env[key]) if env.get(key, "").isdecimal() else default
+
+    ports = DEFAULT_CONFIG["ports"]
+    said = {
+        "first_run_complete": True,
+        "postgres_password": env["POSTGRES_PASSWORD"],
+        "music_path": env.get("MUSIC_LIBRARY_PATH", ""),
+        "birth_preset": env.get("SAUTIUM_BIRTH_PRESET", ""),
+        "provider": env.get("DEFAULT_PROVIDER") or "none",
+        "api_keys": {"anthropic": env.get("ANTHROPIC_API_KEY") or None,
+                     "openai": env.get("OPENAI_API_KEY") or None},
+        "openai_compat": {field: env.get(f"OPENAI_COMPAT_{field.upper()}") or None
+                          for field in DEFAULT_CONFIG["openai_compat"]},
+        "hqplayer": {"enabled": env.get("HQPLAYER_ENABLED") == "true",
+                     "host": env.get("HQPLAYER_HOST") or LOOPBACK,
+                     "port": number("HQPLAYER_PORT", DEFAULT_CONFIG["hqplayer"]["port"])},
+        "claude_code_available": env.get("CLAUDE_CODE_ENABLED") == "true",
+        "codex_available": env.get("CODEX_CLI_ENABLED") == "true",
+        "ports": {"postgres": number("POSTGRES_PORT", ports["postgres"]),
+                  "media": number("MEDIA_PROXY_PORT", ports["media"]),
+                  "gena": number("DLNA_GENA_PORT", ports["gena"]),
+                  "p2p_sync": number("P2P_SYNC_PORT", ports["p2p_sync"])},
+        "p2p": {"listen_port": number("P2P_LISTEN_PORT", None)},
+    }
+    return _deep_merge(said, json.loads(env.get(LAUNCHER_SETTINGS) or "{}"))
+
+
+def _take_back(env: dict, *said: str) -> dict:
+    """The last start's settings, saved over the file, with what the person is
+    told of it."""
+    config = _deep_merge(DEFAULT_CONFIG, _last_start_settings(env))
+    config[START_NOTES] = [" ".join(said)]
+    save_config(config)
+    logger.warning("The settings were taken back from the last start's %s", backend_env_path())
+    return config
+
+
+def _refused(path: Path, e: OSError) -> SettingsError:
+    return SettingsError(f"Sautium could not read its settings file: {path} ({e.strerror or e}). Nothing was "
+                         "changed. Another program may be holding it: close it, or restart the computer, and "
+                         "start Sautium again.")
+
+
+def _read_config(path: Path) -> dict:
+    """The settings file over the defaults. One that is there and does not
+    read is never replaced nor taken for a first run: the settings come back
+    from the last start's backend.env, the damaged file kept, or the start
+    stops and says what to do. A file that knows of no first run beside a
+    database that stands is that loss too: until 0.3.20 a damaged file was
+    written over with the defaults."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        data, saved = None, {}
+    except OSError as e:
+        raise _refused(path, e) from e
+    if data is not None:
+        try:
+            # utf-8-sig: a config written by a Windows tool may carry a BOM
+            saved = json.loads(data.decode("utf-8-sig"))
+        except ValueError:
+            saved = None
+
+    from desktop.db_init import cluster_made
+    damaged, made = not isinstance(saved, dict), cluster_made()
+    if not damaged and (saved.get("first_run_complete") or not made):
+        return _deep_merge(DEFAULT_CONFIG, saved)
+    env = last_start_env()
+    back = ("The database's password, the music folder and the ports are from its last start; look through "
+            "Settings for the rest.")
+    if damaged and env:
+        kept = keep_damaged(path, data)
+        return _take_back(env, "Sautium's settings file was damaged and was made again.", back,
+                          f"If you had changed that file by hand, your changes are in the damaged one: {kept}.")
+    if damaged and made:
+        raise SettingsError(f"Sautium's settings file is damaged: {path}. The database's password was in it, and "
+                            "no copy of it is left on this computer. Nothing was changed: your database is still "
+                            "there. Put back an earlier copy of that file if you have one.")
+    if damaged:
+        raise SettingsError(f"Sautium's settings file is damaged: {path}. No database of Sautium was found on "
+                            "this computer, so it can begin anew: move that file to another folder and start "
+                            "Sautium again.")
+    if env:
+        return _take_back(env, "Sautium's settings file was lost and was made again.", back)
+    return _deep_merge(DEFAULT_CONFIG, saved)
+
+
+def load_config() -> dict:
+    """The settings from the disk, merged with the defaults for any missing
+    keys. SettingsError where they can be neither read nor taken back."""
+    config_path = get_config_path()
+    config = _read_config(config_path)
 
     # Auto-generate postgres password if not set
     changed = False
@@ -191,27 +359,30 @@ def load_config() -> dict:
     if changed:
         save_config(config)
 
+    # Written until 0.3.20 with the umask's mode: the machine's other users
+    # could read the database's password and the API keys
+    if os.name == "posix" and config_path.stat().st_mode & 0o077:
+        try:
+            config_path.chmod(0o600)
+        except OSError as e:
+            logger.warning("%s is readable by this computer's other users and could not be closed: %s",
+                           config_path, e)
+
     return config
 
 
 def save_config(config: dict) -> None:
-    """Save config to disk."""
+    """The settings onto the disk; SettingsError where they could not be
+    written, the file as it was."""
     config_path = get_config_path()
+    data = json.dumps(config, indent=2, ensure_ascii=False).encode("utf-8")
     try:
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
-        logger.info(f"Config saved to {config_path}")
+        write_whole(config_path, data)
     except OSError as e:
         logger.error(f"Failed to save config: {e}")
-        raise
-
-
-def update_config(updates: dict) -> dict:
-    """Load config, apply updates, save, and return the updated config."""
-    config = load_config()
-    config = _deep_merge(config, updates)
-    save_config(config)
-    return config
+        raise SettingsError(f"The settings could not be saved: {e.strerror or e}. The file is as it was: "
+                            f"{config_path}.") from e
+    logger.info(f"Config saved to {config_path}")
 
 
 def load_env_file(path: Path) -> dict:
@@ -245,7 +416,7 @@ def bootstrap_launcher_env(command: str) -> None:
     and say it had acted on this one (B-432)."""
     if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
         return
-    path = get_data_dir() / "backend.env"
+    path = backend_env_path()
     if not path.exists():
         raise SystemExit(f"No launcher node here: {path} is missing. On a Docker node run "
                          f"`docker exec sautium-backend python -m {command} …`.")
@@ -358,11 +529,14 @@ def generate_env_file(config: dict, env_path: Path) -> None:
         "# server (random port, see p2p.listen_port) already serves peers.",
         f"P2P_SYNC_PORT={ports.get('p2p_sync', 0)}",
         "",
+        "# The launcher's settings the lines above do not say: its way back to",
+        "# them when its settings file is damaged",
+        f"{LAUNCHER_SETTINGS}={json.dumps({name: config[name] for name in _KEPT_SECTIONS if name in config})}",
+        "",
     ]
 
     try:
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        write_whole(env_path, "\n".join(lines).encode("utf-8"))
         logger.info(f"Generated .env at {env_path}")
     except OSError as e:
         logger.error(f"Failed to generate .env: {e}")
@@ -424,14 +598,9 @@ def mcp_servers(python: str, mcp_dir: Path, backend_dir: Path, *, db: dict, back
 
 
 def write_mcp_config(servers: dict, output_path: Path) -> None:
-    """The config, readable by its owner alone (it holds the database
-    password), put in place whole."""
-    tmp = output_path.with_name(output_path.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(servers, f, indent=2)
-    os.replace(tmp, output_path)
+    """The config, readable by its owner alone: it holds the database
+    password."""
+    write_whole(output_path, json.dumps(servers, indent=2).encode("utf-8"))
 
 
 def generate_mcp_config(config: dict, output_path: Path) -> None:
@@ -459,8 +628,9 @@ def generate_mcp_config(config: dict, output_path: Path) -> None:
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
-    """Deep merge override into base, returning a new dict."""
-    result = base.copy()
+    """Deep merge override into base, returning a new dict that shares
+    nothing with `base` (the defaults are no node's to write into)."""
+    result = copy.deepcopy(base)
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _deep_merge(result[key], value)

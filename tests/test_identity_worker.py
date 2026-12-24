@@ -354,8 +354,8 @@ def test_an_identity_change_stops_the_old_worker_and_starts_one_for_the_new_key(
                 "first password amber lanterns ford"))["key"] == "deriving"
             # The new key is made in the background, the old identity whole till then
             for _ in range(600):
-                info = json.loads((node.folder / "node_info.json").read_text())
-                if info["public_key_hex"] != old:
+                info = device_auth._info()              # {} while the rotation archives the old one
+                if info and info["public_key_hex"] != old:
                     break
                 await asyncio.sleep(0.05)
             await asyncio.sleep(1)

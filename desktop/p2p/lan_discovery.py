@@ -55,6 +55,7 @@ MAX_PEERS = 256
 BEACON_INTERVAL = 30          # seconds between broadcasts
 PEER_EXPIRY = BEACON_INTERVAL * 4  # remove peer after 4 missed beacons
 PROTOCOL_VERSION = 1
+_SIBLING_HEALTH_BYTES = 256 * 1024    # of a /health answer on this host (api_client._PEER_BOUNDS)
 
 
 
@@ -144,10 +145,10 @@ class LANDiscovery:
         None for a host that names only its siblings (sharing off there)."""
         try:
             msg = json.loads(data.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except ValueError:
             return None
 
-        if msg.get("sautium") != PROTOCOL_VERSION:
+        if not isinstance(msg, dict) or msg.get("sautium") != PROTOCOL_VERSION:
             return None
 
         # Ignore our own beacons — a siblings-only one names no node
@@ -156,29 +157,34 @@ class LANDiscovery:
         if msg.get("node_id") and msg["node_id"] == self.node_id:
             return None
 
-        nodes = [p for p in (msg.get("nodes") or [])
-                 if isinstance(p, int) and 0 < p < 65536][:MAX_SIBLINGS]
-        sync_port = msg.get("sync_port")
-        if not isinstance(sync_port, int):
-            if not nodes:
-                return None
-            sync_port = None
+        def number(value, most: int) -> Optional[int]:
+            return value if type(value) is int and 0 < value <= most else None
+
+        def text(value) -> str:
+            return value if isinstance(value, str) else ""
+
+        # Of the kinds the walk sorts by and the dials are made of: anyone on
+        # the network says these
+        nodes = msg.get("nodes")
+        nodes = [p for p in nodes if number(p, 65535)][:MAX_SIBLINGS] if isinstance(nodes, list) else []
+        sync_port = number(msg.get("sync_port"), 65535)
+        if sync_port is None and not nodes:
+            return None
         return (sender_ip, sync_port, {
-            "node_id": msg.get("node_id", ""),
-            "artists": msg.get("artists", 0),
-            "invite_code": msg.get("invite_code", ""),
+            "node_id": text(msg.get("node_id")),
+            "artists": number(msg.get("artists"), 2 ** 31) or 0,
+            "invite_code": text(msg.get("invite_code")),
             "nodes": nodes,
         })
 
     async def start(self):
-        """Start broadcasting and listening."""
+        """Start broadcasting and listening. OSError when the machine refuses
+        the UDP port (another program holds it, Windows keeps it back): the
+        runtime then goes on without the LAN tier, which is a courtesy — the
+        rest of P2P needs none of it."""
         if self._running:
             return
-
-        self._running = True
         loop = asyncio.get_event_loop()
-        self._pool = ThreadPoolExecutor(max_workers=_THREADS, thread_name_prefix="lan-discovery")
-        self._recv = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lan-receive")
 
         # Create UDP socket for both sending and receiving
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -190,8 +196,15 @@ class LANDiscovery:
         except (AttributeError, OSError):
             pass  # Not available on all platforms
         sock.setblocking(False)
-        sock.bind(("", self.discovery_port))
+        try:
+            sock.bind(("", self.discovery_port))
+        except OSError:
+            sock.close()
+            raise
         self._sock = sock
+        self._running = True
+        self._pool = ThreadPoolExecutor(max_workers=_THREADS, thread_name_prefix="lan-discovery")
+        self._recv = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lan-receive")
 
         # Start listener, broadcaster, and localhost prober
         self._listen_task = asyncio.create_task(self._listen_loop(loop))
@@ -414,10 +427,18 @@ class LANDiscovery:
 
         Docker containers can't do UDP broadcast, so we actively probe
         known ports on localhost. Checks /health for a sautium-peer signature.
+        In this service's pool: Windows takes two seconds to refuse a closed
+        loopback port, and on the loop each of them stopped the whole peer
+        surface, chat and wake streams with it.
         """
         import urllib.request
         import ssl
 
+        def _ask(url: str, **kw) -> dict:
+            with urllib.request.urlopen(url, timeout=2, **kw) as answer:
+                return json.loads(answer.read(_SIBLING_HEALTH_BYTES).decode())
+
+        loop = asyncio.get_running_loop()
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -429,11 +450,8 @@ class LANDiscovery:
                 for scheme in ("https", "http"):
                     try:
                         url = f"{scheme}://127.0.0.1:{port}/health"
-                        kw = {"timeout": 2}
-                        if scheme == "https":
-                            kw["context"] = ctx
-                        req = urllib.request.urlopen(url, **kw)
-                        data = json.loads(req.read().decode())
+                        kw = {"context": ctx} if scheme == "https" else {}
+                        data = await loop.run_in_executor(self._pool, lambda: _ask(url, **kw))
                         if data.get("type") == "sautium-peer":
                             key = ("127.0.0.1", port)
                             is_new = key not in self._peers

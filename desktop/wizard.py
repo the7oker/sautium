@@ -10,7 +10,6 @@ A multi-step customtkinter wizard that collects:
 """
 
 import logging
-import os
 import queue
 import secrets
 import shutil
@@ -26,11 +25,13 @@ import customtkinter as ctk
 from desktop import password_strength, setup_words
 from desktop.agent_login import (
     AgentLogin,
+    agent_env,
     claude_login_command,
     codex_login_command,
     native_popen_kwargs,
 )
-from desktop.config_manager import get_data_dir, load_config, save_config
+from desktop.config_manager import SettingsError, get_data_dir, load_config, save_config
+from desktop.downloads import TRY_AGAIN
 from desktop.utils import (
     PROFILE_DISPLAY_NAMES,
     SITE_URL,
@@ -208,6 +209,11 @@ class SetupWizard(ctk.CTkToplevel):
         # manifest}. The account then comes from the file, and the restore
         # itself runs in _finish once the fresh cluster exists.
         self._restore: Optional[dict] = None
+        # The account step's answer, kept until the installation is done: a
+        # try that failed is made again with it. Never in the config, which is
+        # saved and goes into the report: it holds the password
+        self._account: Optional[dict] = None
+        self._installing = False
         # what the restore said it did not bring (node_backup.fit_to_machine),
         # shown by the launcher once its window is up
         self.restore_notes: list = []
@@ -409,7 +415,7 @@ class SetupWizard(ctk.CTkToplevel):
             if self._restore:
                 # The identity is here already, from its file; its backup,
                 # if one was chosen, is restored once the database exists
-                self.config["_account"] = {"restore": True}
+                self._account = {"restore": True}
                 return True
 
             # Phase 1: account fields
@@ -467,7 +473,7 @@ class SetupWizard(ctk.CTkToplevel):
             # property device_auth reads — no password, a random key, the
             # pairing code the only door — and a chosen name with no
             # password has exactly that property.
-            self.config["_account"] = {
+            self._account = {
                 "username": username or self._minted_username(),
                 "password": password,
                 "anonymous": not password,
@@ -517,7 +523,7 @@ class SetupWizard(ctk.CTkToplevel):
     # ================================================================
 
     # What the tier buys, in the terms the first screen can honour. The
-    # backend re-detects the same profile at every start (Settings shows it),
+    # backend re-detects the same profile at every start (More › This machine shows it),
     # so nothing here is a promise the running node can contradict.
     _PROFILE_DETAIL = {
         "full": "Analysis, search and the models all run locally — a "
@@ -625,7 +631,7 @@ class SetupWizard(ctk.CTkToplevel):
              "Nodes trade audio analysis and catalogue facts, so a fresh library does not start from "
              "zero. Peers learn which music this computer holds and which artists it asks about — "
              "never your files, or when and how often you listen (that goes to Last.fm or "
-             "ListenBrainz only if you connect one). Switch the network off in Settings."),
+             "ListenBrainz only if you connect one). Switch the network off in More › Network."),
         ]
 
         info_frame = ctk.CTkFrame(self.content_frame)
@@ -887,7 +893,8 @@ class SetupWizard(ctk.CTkToplevel):
         head.pack(fill="x", padx=40, pady=(0, 4))
         self._sentence(head, "Choose the AI agent the assistant runs on, or none.",
                        "Claude Code and Codex use your subscription, signed in through your browser; an API "
-                       "key is billed by its provider for each use. You can change it later in Settings.",
+                       "key is billed by its provider for each use. You can change it later in More › AI "
+                       "assistant.",
                        color=("gray10", "gray90"), size=13)
 
         self._provider_var = ctk.StringVar(
@@ -968,7 +975,7 @@ class SetupWizard(ctk.CTkToplevel):
             self._sentence(self._provider_fields_frame,
                            "The built-in search works without one: by name and genre everywhere, and by "
                            "sound, lyrics and bios where this computer runs the models.",
-                           "Add an agent later in Settings.",
+                           "Add an agent later in More › AI assistant.",
                            wraplength=460)
 
         elif provider == "claude_code":
@@ -1288,12 +1295,8 @@ class SetupWizard(ctk.CTkToplevel):
             self._claude_signin_status.configure(
                 text="Claude Code CLI not installed", text_color="red")
             return
-        env = os.environ.copy()
-        # The login must bind the subscription the chat turns bill, not a
-        # stray API key — the same drop the assistant runner makes.
-        env.pop("ANTHROPIC_API_KEY", None)
         login = AgentLogin(
-            "claude", claude_login_command(claude), native_popen_kwargs(env),
+            "claude", claude_login_command(claude), native_popen_kwargs(agent_env()),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_claude_login_change(snap)),
             # A run the Cancel or the deadline killed, its credential stored
@@ -1615,7 +1618,7 @@ class SetupWizard(ctk.CTkToplevel):
             return
         login = AgentLogin(
             "codex", codex_login_command(codex, device=False),
-            native_popen_kwargs(os.environ.copy()),
+            native_popen_kwargs(agent_env()),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_codex_login_change(snap)),
             # `codex login` removes auth.json first: one there after a kill
@@ -1744,8 +1747,8 @@ class SetupWizard(ctk.CTkToplevel):
         Pre-ticked when the machine and its disk can take it, because the dump is what makes
         the phantom layer — streaming and recommendations beyond the shelf —
         work at all, and a network where nobody holds it starves. Never
-        silent: the checkbox is visible, the cost is stated, and Settings
-        keeps a Delete button, which is what makes a bold default fair."""
+        silent: the checkbox is visible, the cost is stated, and More › Offline
+        databases keeps a Delete button, which is what makes a bold default fair."""
         free = self._free_gb()
         enough = free >= self._MB_NEEDED_GB
         mb_ticked, lb_ticked = self._dumps_ticked(free)
@@ -1808,9 +1811,9 @@ class SetupWizard(ctk.CTkToplevel):
         summary_frame = ctk.CTkFrame(self.content_frame)
         summary_frame.pack(fill="x", padx=20, pady=10)
 
-        account = self.config["_account"]
+        account = self._account
         if account.get("restore"):
-            account_text = f"{account['username']} — restored from backup ({self._restore_text()})"
+            account_text = self._restore_text()
         else:
             account_text = account["username"] + (
                 " — this computer and its identity file" if account["anonymous"]
@@ -1825,8 +1828,8 @@ class SetupWizard(ctk.CTkToplevel):
         items += [
             ("AI assistant", setup_words.PROVIDERS.get(provider, provider), None),
             # No HQPlayer line: setup no longer asks about it. Output is chosen
-            # in Settings → Audio output, where the alternatives are visible.
-            ("Audio output", "This device (change in Settings)", None),
+            # in More › Audio output, where the alternatives are visible.
+            ("Audio output", "This device (change in More › Audio output)", None),
             ("Accelerator", self._hw.accel_name or "CPU mode", None),
             ("Music catalogue",
              f"Download after start (~{self._MB_ARCHIVE_GB:g} GB)"
@@ -1864,9 +1867,9 @@ class SetupWizard(ctk.CTkToplevel):
                      f"{SITE_URL}/guides/").pack(pady=(8, 10))
 
     def _finish(self):
-        """Save config and start initialization."""
-        # Create account before saving config (don't persist password)
-        account_data = self.config.pop("_account", None)
+        """Save config and start initialization: the first press, or another
+        try after one that failed."""
+        account_data = self._account
 
         if getattr(self, "_mb_dump_var", None) is not None:
             self.config.setdefault("mb_slice", {})["download_dump"] = \
@@ -1876,11 +1879,22 @@ class SetupWizard(ctk.CTkToplevel):
                 bool(self._lb_dump_var.get())
 
         self.config["birth_preset"] = self._birth_preset or ""
+        # Kept until the restore is done: a failure, or the app closed under
+        # it, and the launcher offers it at its start (_offer_unfinished_restore)
+        self.config["restore_pending"] = str((self._restore or {}).get("path") or "")
         self.config["first_run_complete"] = True
-        save_config(self.config)
+        try:
+            save_config(self.config)
+        except SettingsError as e:
+            self.config["first_run_complete"] = False
+            self._say_error(str(e))
+            return
 
         # Show progress, in the status row: never scrolled out of sight
+        self._installing = True
         self._say_error("")
+        self._progress_label.configure(text="", text_color="gray")
+        self._status(self._report_row, False)
         self._status(self._progress_label, True, anchor="w")
         self._status(self._progress_bar, True, fill="x", pady=5)     # the buttons' whole row, whatever its width
         self._progress_bar.configure(mode="indeterminate")
@@ -1916,10 +1930,7 @@ class SetupWizard(ctk.CTkToplevel):
                 # Initialize database
                 from desktop.db_init import full_init
 
-                password = self.config.get("postgres_password", "changeme")
-                port = self.config.get("ports", {}).get("postgres", 5432)
-
-                full_init(password, port=port, progress_cb=progress, notes=self.start_notes)
+                full_init(self.config, progress_cb=progress, notes=self.start_notes)
 
                 if account_data and account_data.get("restore"):
                     if self._restore.get("path"):
@@ -1931,6 +1942,11 @@ class SetupWizard(ctk.CTkToplevel):
                         restored = restore_launcher_node(self._restore["path"], config=self.config,
                                                          replace=True, progress=progress)
                         self.restore_notes = restored["fit"]["notes"]
+                        self.config["restore_pending"] = ""
+                        try:
+                            save_config(self.config)
+                        except SettingsError as e:
+                            logger.warning("Kept in this session alone: %s", e)
                     progress("Fetching birth certificate...")
                     from desktop.p2p.birth_cert import ensure_certificate
                     if ensure_certificate() is None:
@@ -1954,12 +1970,7 @@ class SetupWizard(ctk.CTkToplevel):
                 # NameError into ui_call's debug log, leaving the wizard silent
                 # about why initialization failed.
                 message = str(e)
-                self.ui_call(lambda: self._progress_label.configure(
-                        text=f"Error: {message}", text_color="red"
-                    ),
-                )
-                self.ui_call(lambda: self._offer_report(message))
-                self.ui_call(lambda: self.btn_back.configure(state="normal"))
+                self.ui_call(lambda: self._init_failed(message))
 
         threading.Thread(target=_init_thread, daemon=True).start()
 
@@ -1982,6 +1993,8 @@ class SetupWizard(ctk.CTkToplevel):
                 else bool(made.get("signin")) and node_identity.signin_matches(made["signin"],
                                                                               account["password"]))
             if same:
+                if (made.get("email") or "") != account.get("email", ""):
+                    node_identity.correct_email(d, account.get("email", ""))
                 if not account["anonymous"] and not node_identity.has_identity():
                     self.ui_call(lambda: self.master.make_key(account["username"], account["password"]))
                 return
@@ -2005,6 +2018,16 @@ class SetupWizard(ctk.CTkToplevel):
             account["username"], account["password"], source="wizard", email=account.get("email", "")))
         self.ui_call(lambda: self.master.make_key(account["username"], account["password"]))
         logger.info("Account created: %s — its key is made in the background", account["username"])
+
+    def _init_failed(self, message: str):
+        """Nothing runs any more: the same button makes another try with what
+        was chosen, Back changes it, and the window closes. One launcher a
+        data folder: another start only brings this window forward."""
+        self._installing = False
+        self._progress_label.configure(text=f"Error: {message}", text_color="red")
+        self._offer_report(message)
+        self.btn_back.configure(state="normal")
+        self.btn_next.configure(text=TRY_AGAIN, state="normal")
 
     def _offer_report(self, error: str):
         """Initialization failed before anything listens — no backend, no
@@ -2054,8 +2077,8 @@ class SetupWizard(ctk.CTkToplevel):
 
     def _on_close(self):
         """Handle window close — quit the whole app if wizard not completed."""
-        if self.current_step == len(self.steps) - 1:
-            return  # Don't close during init
+        if self._installing:
+            return
         self._cancel_claude_login()
         self._cancel_codex_login()
         self.destroy()

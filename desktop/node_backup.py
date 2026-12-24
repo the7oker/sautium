@@ -75,7 +75,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 import psycopg2
 import psycopg2.extensions
@@ -84,8 +84,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from psycopg2 import sql
 
+from desktop.config_manager import write_whole
 from desktop.node_identity import (PREVIOUS_DIRNAME, ROTATION_FILENAME, load_previous_seeds,
-                                   read_account, write_identity_document)
+                                   read_account, write_identity_document, write_info)
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +142,9 @@ ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
 # node's own verdict, which neither re-makes — a binding MusicBrainz's
 # answers refuted (without it a slice still carrying the claim binds it
 # again) — and the vocal attribute tree, which the migrations alone write (no dump
-# load nor slice brings it, and a restore runs no migration again).
-EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]
+# load nor slice brings it, and a restore runs no migration again). The files
+# a scan left out (backend/left_out.py) are out too: a scan names them again.
+EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%", "library\\_left\\_out"]
 RIDING_TABLES = ["mb_refuted_bindings", "mb_link_attribute_type"]
 # What a restore says of what did not come: a dump's completion marker
 # (its loader's), and the ledgers of the slices a node without it took
@@ -176,6 +178,8 @@ MACHINE_SETTINGS = frozenset({
     "p2p.load", "p2p.reachability", "p2p.reachability_checked_at", "p2p.reachability_detail",
     "support.agent_state.claude", "support.agent_state.codex",
     "update.offered_since", "guidance.update_seen",
+    # No room for peers' records on this machine's disk (desktop/p2p/intake)
+    "intake.no_room",
 })
 # The person's choices and the node's history, which travel with the node
 # (with every key no class names: the node's own records, its accounts)
@@ -689,6 +693,27 @@ class PgTarget:
         return env
 
 
+# What ends the making, the reading or the merging of a file with words for the
+# person, never a traceback: said_failure has them
+FAILURES = (BackupError, psycopg2.Error, OSError)
+
+
+def said_failure(e: Exception, act: str, path: Path) -> str:
+    """Why it ended, for the person. `act`: what was being done to the file
+    (`written`, `read`); `path`: the file, or the folder it was to be made
+    in. A refusal of the system about anything else names that."""
+    if isinstance(e, psycopg2.Error):
+        # the server's first line: a stopped node reads as "connection refused"
+        return "database: " + (str(e).strip().splitlines() or ["unavailable"])[0]
+    if isinstance(e, OSError) and not isinstance(e, ConnectionError):
+        reason = e.strerror or str(e)
+        at = Path(e.filename) if isinstance(e.filename, str) else path
+        if at == path or path in at.parents:
+            return f"The backup file could not be {act}: {reason}: {path}"
+        return f"{reason}: {at}"
+    return str(e)
+
+
 def _spawn_kwargs(low_priority: bool) -> dict:
     kw: dict = {}
     if sys.platform == "win32":
@@ -737,6 +762,15 @@ def table_counts(conn, tables: List[str]) -> Dict[str, int]:
             cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(t)))
             counts[t] = int(cur.fetchone()[0])
     return counts
+
+
+def table_bytes(conn, tables: List[str]) -> int:
+    """What the tables take on the disk, their indexes and long values with
+    them: the room a restore of them needs (_room_to_restore)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT coalesce(sum(pg_total_relation_size(format('public.%%I', t)::regclass)), 0)::bigint "
+                    "FROM unnest(%s) AS t", (tables,))
+        return int(cur.fetchone()[0])
 
 
 def _database_facts(conn, dbname: str) -> dict:
@@ -916,6 +950,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
         migrations = facts.pop("migrations")
         tables = own_tables(conn)
         counts = table_counts(conn, tables)
+        size = table_bytes(conn, tables)
         check_cancel()
         manifest = {
             "format_version": FORMAT_VERSION,
@@ -923,7 +958,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
             "app": {"commit": app_commit, "build": app_build},
             "node": {"pubkey": pubkey, "username": username},
             "database": {"name": target.dbname, "snapshot": snapshot, "tables": counts,
-                         **facts},
+                         "bytes": size, **facts},
             "migrations": migrations,
             "identity_files": [name[len(IDENTITY_PREFIX):] for name, _ in identity_files(identity_dir)],
             "machine": machine,
@@ -992,8 +1027,24 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
 # Restore
 # ---------------------------------------------------------------------------
 
-OWN_DATA_TABLES = ("media_files", "listening_history", "demo_plays", "friends", "p2p_messages",
-                   "chat_messages", "user_gear", "p2p_witness")
+# What the owner made, chose or was given, and could not have again from a
+# scan, a release or the network: a row of any of these is his data. Which
+# rows, where the node writes some of a table's itself. Every table of the
+# schema is on this side or named on the other in tests/test_own_data_db.py.
+OWN_DATA_TABLES = {
+    "media_files": "TRUE", "hqp_library_files": "TRUE",
+    "listening_history": "TRUE", "listening_sessions": "TRUE", "demo_plays": "TRUE",
+    "friends": "TRUE", "friend_requests": "TRUE", "p2p_messages": "TRUE",
+    "invite_tokens": "TRUE", "sent_invites": "TRUE", "p2p_node_bans": "TRUE",
+    "chat_sessions": "TRUE", "user_gear": "TRUE",
+    "hqp_ab_sittings": "TRUE", "hqp_benchmark_runs": "TRUE",
+    "artist_photos": "source = 'owner'", "artist_photo_refusals": "TRUE",
+    "ai_album_refusals": "TRUE", "ai_artist_refusals": "TRUE",
+    "lastfm_import": "TRUE", "listenbrainz_import": "TRUE", "pending_scrobbles": "TRUE",
+    "lastfm_outbox": "TRUE", "listenbrainz_outbox": "TRUE",
+    "withheld_records": "TRUE", "p2p_witness": "TRUE",
+    "support_reports": "TRUE", "support_warrants": "TRUE",
+}
 
 
 def _db_exists(admin_conn, dbname: str) -> bool:
@@ -1003,17 +1054,16 @@ def _db_exists(admin_conn, dbname: str) -> bool:
 
 
 def has_own_data(conn) -> bool:
-    """Whether a database holds anything a restore would destroy: owned
-    files, listens, friends, chat, gear, the identities it witnessed. A fresh
-    node (schema, seed, settings) has none of these and may be replaced
-    without asking twice."""
+    """Whether a database holds anything a restore would destroy
+    (OWN_DATA_TABLES). A fresh node (schema, seed, settings) has none of it
+    and may be replaced without asking twice."""
     with conn.cursor() as cur:
         cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
         present = {r[0] for r in cur.fetchall()}
-        for t in OWN_DATA_TABLES:
+        for t, rows in OWN_DATA_TABLES.items():
             if t not in present:
                 continue
-            cur.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(sql.Identifier(t)))
+            cur.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {} WHERE {})").format(sql.Identifier(t), sql.SQL(rows)))
             if cur.fetchone()[0]:
                 return True
     return False
@@ -1211,6 +1261,127 @@ def _create_database(admin_conn, dbname: str, owner: str) -> None:
     with admin_conn.cursor() as cur:
         cur.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0 ENCODING 'UTF8' {}").format(
             sql.Identifier(dbname), sql.Identifier(owner), db_init.node_locale(cur)))
+
+
+# The swap — the live database renamed away, the restored one into its place —
+# is the one part of a restore a cut can catch between two whole databases,
+# so what a later start needs is written in the server itself: the restored
+# database carries _WHOLE from the moment nothing of it is left to do, and the
+# session that swaps holds SWAP_LOCK_KEY on the maintenance database, so a
+# start that finds the name free tells a swap at work from one that was cut.
+SWAP_LOCK_KEY = 0x53425357            # "SBSW"
+_WHOLE = "Sautium: restored whole, ready to take the node's database's place"
+_WHOLE_ONE_KEPT = _WHOLE + "; the one of before is kept"
+
+
+def _staging(dbname: str) -> str:
+    return f"{dbname}__restore"
+
+
+def _previous(dbname: str) -> str:
+    return f"{dbname}__previous"
+
+
+def _say_whole(admin_conn, dbname: str, kept: bool) -> None:
+    with admin_conn.cursor() as cur:
+        cur.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+            sql.Identifier(dbname), sql.Literal(_WHOLE_ONE_KEPT if kept else _WHOLE)))
+
+
+class Settled(NamedTuple):
+    """What became of a restore's swap that was cut."""
+    finished: bool      # the backup is in place; else undone, and still to be restored
+    words: str          # what was done, for the person
+
+
+def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[Settled]:
+    """A start that finds no database under the node's name: a restore's swap
+    that was cut is finished where the restored database is whole, else
+    undone — the database it had renamed away goes back. Which of the two it
+    was; None where there is nothing to settle: the name is held — by a swap that was at work a moment ago, whose end is waited for —
+    or no restore left anything here. An update's way back that was cut
+    (scripts/host_agent.py `_restore`) leaves the name free too: both its
+    databases say so, and that one is the host agent's to finish. `again`:
+    the restore is run anew, so the one kept goes back first, to be kept by
+    this one."""
+    name, staging, previous = target.dbname, _staging(target.dbname), _previous(target.dbname)
+    admin = target.connect(target.maintenance_db, admin=True, connect_timeout=5)
+    admin.autocommit = True
+    try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", (SWAP_LOCK_KEY,))
+            cur.execute("SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database")
+            held = dict(cur.fetchall())
+        if name in held or {f"{name}_pre_update", f"{name}_failed_update"} <= held.keys():
+            return None
+        kept = held.get(staging) == _WHOLE_ONE_KEPT and previous in held
+        if held.get(staging) in (_WHOLE, _WHOLE_ONE_KEPT) and not (again and kept):
+            _rename_database(admin, staging, name)
+            return Settled(True, "The last restore was cut off. It was finished: the backup is in place"
+                           + (f", and the database of before it is kept as {previous}." if kept else "."))
+        if previous in held:
+            _rename_database(admin, previous, name)
+            return Settled(False, "The last restore was cut off and was undone: this node's database is as it "
+                           "was before it.")
+        return None
+    finally:
+        admin.close()
+
+
+# What a restore needs beside the live database: the restored one, a fifth
+# more for its index builds and the journal (as an update's copy asks, the
+# host agent's _room_for_copy). A backup that names no size (made before
+# 2026-12-23) is refused only where its own bytes would not fit; what it is
+# likely to take is the master's ratio, 11 GB out of a 3.3 GB file, and is a
+# warning in the log.
+_ROOM_SPARE = 1 << 30
+_BYTES_PER_FILE_BYTE = 3.4
+
+
+def _free_where_kept(admin_conn) -> Optional[int]:
+    """The bytes free on the volume of the server's data folder: read here
+    where the server is this machine's (the launcher's), else asked of the
+    server's own machine, which stands in that folder (Docker's container).
+    None: it did not say."""
+    with admin_conn.cursor() as cur:
+        cur.execute("SHOW data_directory")
+        folder = Path(cur.fetchone()[0])
+        try:
+            if folder.is_dir():
+                return shutil.disk_usage(folder).free
+            cur.execute("CREATE TEMP TABLE said_free (line text)")
+            cur.execute("COPY said_free FROM PROGRAM 'df -B1 --output=avail .'")
+            cur.execute("SELECT line FROM said_free")
+            return int(cur.fetchall()[-1][0])
+        except (OSError, ValueError, psycopg2.Error) as e:
+            logger.warning("the free space where the database is kept is not known: %s", e)
+            return None
+
+
+def _room_to_restore(admin_conn, manifest: dict, file_size: Optional[int], leftover: str) -> None:
+    """Refused where the restored database would not fit beside the live one:
+    a full disk stops the server itself, the node's with it. `leftover`: an
+    earlier restore's copy, dropped once there is room, so its bytes count
+    as free."""
+    named = (manifest.get("database") or {}).get("bytes")
+    size = named or file_size
+    free = _free_where_kept(admin_conn) if size else None
+    if free is None:
+        return
+    if _db_exists(admin_conn, leftover):
+        with admin_conn.cursor() as cur:
+            cur.execute("SELECT pg_database_size(%s)", (leftover,))
+            free += int(cur.fetchone()[0])
+
+    def need(size: float) -> int:
+        return int(size * 1.2) + _ROOM_SPARE
+    if free < need(size):
+        raise Refused(f"Not enough free space to restore: the backup needs about {need(size) / 1024 ** 3:.1f} GB, "
+                      f"and {free / 1024 ** 3:.1f} GB is free where the database is kept. Nothing was changed.")
+    if named is None and free < need(size * _BYTES_PER_FILE_BYTE):
+        logger.warning("The backup does not say what its database takes. It may be about %.1f GB, and %.1f GB "
+                       "is free where the database is kept", need(size * _BYTES_PER_FILE_BYTE) / 1024 ** 3,
+                       free / 1024 ** 3)
 
 
 _BUILD_PROBE = "sautium_restore_build_probe"
@@ -1482,6 +1653,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                      replace: bool = False, progress: Optional[ProgressFn] = None,
                      file_size: Optional[int] = None,
                      identity_sink: Optional[Callable[[str, bytes], None]] = None,
+                     before_swap: Optional[Callable[[], None]] = None,
                      machine: Optional[dict] = None) -> dict:
     """Rebuild `target.dbname` from an unlocked reader.
 
@@ -1492,7 +1664,10 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     the next restore drops the older one); a fresh database is dropped.
 
     `identity_sink(relative path, bytes)` receives the identity members as
-    they stream by (they follow the dump); `write_identity` applies them.
+    they stream by (they follow the dump); `write_identity` applies them, in
+    `before_swap`: the swap is a restore's last act, so one that is cut and
+    finished by the node's next start (settle_swap) left nothing out. Room for
+    the restored database is asked before anything is made (Refused).
 
     Before the swap the restored database is fitted to this machine
     (fit_to_machine; `machine` is machine_facts of it, the replaced
@@ -1516,13 +1691,16 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
 
     admin = target.connect(target.maintenance_db, admin=True)
     admin.autocommit = True
-    staging = f"{target.dbname}__restore"
-    previous = f"{target.dbname}__previous"
+    staging, previous = _staging(target.dbname), _previous(target.dbname)
     kept_previous: Optional[str] = None
-    original_moved = False
+    exists = had_data = False
     try:
         exists = _db_exists(admin, target.dbname)
-        had_data = False
+        if not exists:
+            settled = settle_swap(target, again=True)
+            if settled is not None:
+                logger.warning(settled.words)
+                exists = True
         held = None
         if exists:
             probe = target.connect()
@@ -1536,6 +1714,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                 raise Refused(f"database {target.dbname} already holds this node's data "
                               "— restoring replaces it (pass --replace / confirm)")
 
+        _room_to_restore(admin, manifest, file_size, staging)
         _drop_database(admin, staging)
         _create_database(admin, staging, target.user)
         stage_admin = target.connect(staging, admin=True)
@@ -1650,28 +1829,35 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         finally:
             admin_conn.close()
 
+        if before_swap is not None:
+            before_swap()
         progress("swapping", elapsed=time.monotonic() - started)
+        with admin.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", (SWAP_LOCK_KEY,))
+        _say_whole(admin, staging, had_data)
         if exists:
             if had_data:
                 _drop_database(admin, previous)
                 _rename_database(admin, target.dbname, previous)
-                original_moved = True
                 kept_previous = previous
             else:
                 _drop_database(admin, target.dbname)
         _rename_database(admin, staging, target.dbname)
     except BaseException:
-        # Leave the node exactly as it was: the original back under its name
-        # if the swap had moved it, the staging copy gone either way.
-        if original_moved:
-            try:
-                _rename_database(admin, previous, target.dbname)
-            except psycopg2.Error as e:
-                logger.error("could not move %s back to %s: %s", previous, target.dbname, e)
+        # Leave the node exactly as it was, read off the server: the original
+        # back under its name if the swap had moved it, then the staging copy
+        # gone. A fresh database the swap had dropped is not to be had back,
+        # and where the server refuses either there is no telling: the
+        # restored one stays then, for the node's next start (settle_swap).
         try:
-            _drop_database(admin, staging)
+            moved = exists and not _db_exists(admin, target.dbname)
+            if moved and had_data:
+                _rename_database(admin, previous, target.dbname)
+            if had_data or not moved:
+                _drop_database(admin, staging)
         except psycopg2.Error as e:
-            logger.warning("could not drop %s after a failed restore: %s", staging, e)
+            logger.error("after a failed restore %s, %s and %s were left as they are, for the next start "
+                         "to settle: %s", target.dbname, previous, staging, e)
         raise
     finally:
         admin.close()
@@ -1750,15 +1936,13 @@ def merge_archive(identity_dir: Optional[Path], files: Dict[str, bytes]) -> int:
                 path = identity_path(identity_dir, rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if not path.exists():
-                    path.write_bytes(data)
+                    write_whole(path, data, mode=0o644)
         live.setdefault("previous", []).append(entry)
         known.add(pub)
         added += 1
     if added:
         live["previous"].sort(key=lambda e: str(e.get("retired_at", "")))
-        tmp = live_path.with_name(live_path.name + ".tmp")
-        tmp.write_text(json.dumps(live, indent=2), encoding="utf-8")
-        tmp.replace(live_path)
+        write_info(identity_dir, live)
         logger.info("identity archive: %d retired identit%s added from the backup",
                     added, "y" if added == 1 else "ies")
     return added

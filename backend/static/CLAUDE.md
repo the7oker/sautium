@@ -175,7 +175,9 @@ Rules:
 - **Document scroll stays.** The frame is fixed chrome plus variables,
   not a grid with an inner scroller.
 - **Tablet layers, bottom up:** mini-player 49, rail 50, More card 52,
-  section window 55, then the task overlays a section opens — add-gear
+  section window 55, the status strip 56 (since 2026-12-23, B-576: beneath
+  the window's scrim it could not be read; the More card and the window
+  start under it), then the task overlays a section opens — add-gear
   sheets 60, the three cards 100/110, the HQPlayer filter and modulator
   picker 200, a name's detail card over it 210 (since 2026-10-17), the
   comparison by ear over both 220 (since 2026-11-17), `<dialog>` in the
@@ -332,8 +334,10 @@ architecture is **done**, and the legacy single-file prototype
   hello, status, preview, slots, reach, research, chat, mb, lb, artist,
   notice, identity, meter, library —
   `hello` opens every connection, the page's cue to re-state what it asks
-  of the stream; `library` carries the Library's words, handed on as
-  `sautium:library` to `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
+  of the stream, and said on as `sautium:chat-changed`: a message that came
+  with no connection up was told to nobody (since 2026-12-23); `library`
+  carries the Library's words, handed on as `sautium:library` to
+  `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
   `window.togglePlayPause`, `window.fetchPlaylist`, `window.currentPlaylist`,
   `window.meterWanted` (the peak meter on the HQPlayer screen).
 
@@ -355,6 +359,17 @@ channel (only while that tab is the output) and the Last.fm sign-in's
 `tests/test_ai_screen_js.py` lists them; a chat turn's reply is its
 own request, which holds a connection only while the turn runs
 (reattached by `/api/chat/sessions/{id}/stream`).
+
+**A stream's opening has a bound, and the node's return is an event** (since
+2026-12-23, B-586: an opening swallowed by a dead link was waited for without
+end, under the word "reconnecting…"). `sseStream` gives an opening up after
+15 s, the next after 30 s; it, and a stream silent for 45 s, end the reads
+since which the node gave no sign (`linkDied`: they hold the six connections),
+never a change. An answer that breaks off in its body is a `NodeSilent` too.
+The first sign of the node after a request that did not get through raises
+`sautium:reached` on window, and a screen that says "reconnecting…" asks again
+at it: `drawUnread(screen, err, notFound, again)` for a screen whose payload
+could not be read, `homeShelf` for a shelf.
 
 **In the tab that renders the output, the `<audio>` is the truth** (since
 2026-12-22, B-552): whether its track plays is the element's word, laid over
@@ -562,7 +577,10 @@ second activation impossible while the first is in flight — never
 - **`serialized(key, fn)`** — a per-key write chain for settings and
   toggles, so rapid on-off-on lands in tap order and the server ends
   where the finger left the switch. A toggle reads its own DOM state
-  (`el.classList.contains('on')`), never the value captured at render.
+  (`el.classList.contains('on')`), never the value captured at render —
+  `flipSwitch`, the one a switch that flips at the tap goes through
+  (§ "Notices", since 2026-12-23). A write that fails is its caller's: the
+  promise it gives back is never caught inside.
 - **`claimFresh(key)`** — a freshness token for refreshers (`const fresh
   = claimFresh('hqp.load'); … if (!fresh()) return;`): a slow earlier
   response never repaints over a newer one. Same idea as Discovery's
@@ -662,6 +680,31 @@ that does not drag draws none.
   the card's head takes the handle's room, so the title stands where it
   stood, and the head still drags.
 
+### What a person typed is never lost
+
+(since 2026-12-23, B-586: a refused chat message, gear note and profile were
+gone from the screen.) A field empties when the node has the words, never at
+the send (the assistant's does: its words stand in the thread). **`typedHere`** keeps them by key for the page's life: `hold` at each
+input, `get` at the draw, `taken(key, words)` at the node's yes, which drops
+them only if they are still those. **`fieldLimit(field, line, max, over)`**
+says a limit under the field while it is typed, by the node's own count
+(characters, trimmed), and cuts nothing: no `maxlength` on a text, which cuts
+a paste in silence (a name's field keeps its own). A refusal is said in the node's words, `refusalWords(resp)`. Several
+lines are a `textarea` that grows; Enter does what it did.
+
+**Text of any script**: what a person or a tag wrote keeps its own direction
+(`unicode-bidi: plaintext`) at the screen's own edge (`text-align: left`), and
+a long word breaks in its line. **An address from outside** is drawn by
+`outAnchor(url, inner)` or read by `outLink(url)`, which know http and https
+alone; the node keeps no other (`outside_text.web_address`).
+
+### A button stands only where nothing will change without the person
+
+(the owner's rule, 2026-12-23, for every screen.) While something is under way
+its card is words alone, and what comes in takes the place of the words, never
+of a button under a finger. Nothing is drawn before its state is known: no card
+that the next answer replaces. An empty Home (`homeWhy`) is the example.
+
 ### Unavailable for now keeps its place
 
 A control that waits for something under way is never hidden and never moves
@@ -749,12 +792,38 @@ and stop for the design session.
 - **`notices.strip(key, html | null)`** — a long-lived condition
   (the link is down). Fixed to the top of the viewport so it stays in
   view at any scroll position (a phone waking mid-page must still see
-  it); `#app`, the toast lane and programmatic scrolls start beneath it
+  it); `#app`, the toast lane, programmatic scrolls and, on the tablet,
+  the More card and a section's window start beneath it
   through `--strip-h`, the one measurement (a `ResizeObserver` in
   `init`), so it covers nothing. Gone the moment the party that raised
   it clears its key. The link's strip names an update under way while
   the node is away (since 2026-12-12, `updateWatch`): the node's last
-  word and the page's own clock, never a read.
+  word and the page's own clock, never a read. `updateWatch.paint` alone
+  says what it reads: the clocks (next), the update, or a link lost.
+- **A request the node did not answer is said in one place** (since
+  2026-12-23, NODE-AWAY-1, B-576: a tap in More while the node was stopped
+  did nothing, silently). `auth.js` throws `NodeSilent` for it, in the
+  page's words; where nobody catches it and it was a change, or came of a
+  tap (`onceInFlight` marks it), the one `unhandledrejection` listener
+  beside `notices` raises one toast under one key. So a handler of a tap
+  **catches nothing it has no words for**: no `catch` that logs and goes on,
+  none that repaints. One with words of its own for a silent node keeps
+  them. A new word never says that nothing was done: an answer lost on its
+  way back looks the same (some older titles still do — "The benchmark did
+  not start", "Renderer not forgotten"). A change the page sends **by
+  itself** catches its own, or it would speak with no tap. What was drawn
+  ahead of the answer goes back:
+  a switch through **`flipSwitch(el, key, write, …)`** (to what the node
+  last said, never to the opposite of the last tap; a refusal is said as
+  "Not changed"), a row or a button through **`drawnAhead(back, send)`**.
+  **Two clocks more than a minute apart are not silence** (since 2026-12-23,
+  PRECHECK-1 B3: the door refuses every signed request as `stale-ts`, and
+  the page called the link lost). A request refused as old while this
+  device's clock still calls it young throws `ClocksApart`, a `NodeSilent`
+  with words of its own; `Sautium.auth.clocksApart()` holds them until the
+  node takes a request again, and the strip, the toast and every screen's
+  own text for a silent node (`unansweredWords(words)`) say them. The page
+  never signs by a time the node gives. `tests/test_node_silent_js.py`.
 - **Each notice in its own domain** (since 2026-11-27, NOTICES-HOME-1;
   the owner's find of 2026-11-26: a disk and "Updated to 0.2.20" among
   Sync & P2P's rows — Network since 2026-12-08). Every derived notice names its `domain` where the
@@ -766,7 +835,8 @@ and stop for the design session.
   their onset). **Every other state is a lasting toast at its onset**
   (`tag` = its onset), gone with the snapshot that no longer carries it,
   and **its standing state shows on its own domain's screen as that
-  screen's state**: the folder's row and the disks in Settings › Library,
+  screen's state**: the folder's row, the disks and the files no scan could
+  add (their list one level down, `more/files-not-added`) in Settings › Library,
   the media tools under Analyse library, the providers on Beyond your
   library, the Benchmark's marks and Diagnostics on HQPlayer, the
   sign-in on AI assistant, the Update on This machine, Support's
@@ -802,7 +872,9 @@ The active set comes from the server as a **snapshot** on
 `/api/events` (`{"t": "notice"}`), derived in
 `backend/routers/settings.py::_notices_state()` from the cooldown
 ledger, the slice cycles' status rows (`mb_slice.status`,
-`lb_slice.status`), the music folders (since 2026-11-26 one look each of
+`lb_slice.status`), the row that says peers' records wait for room on the
+database's disk (since 2026-12-23 `network.no_room`: `desktop/p2p/intake.py`,
+its free space read as it stands), the music folders (since 2026-11-26 one look each of
 the library's folders: owned files known, the folder not answering), the media binaries on PATH, the
 stream providers' health (`streaming.service.provider_health`), the
 providers that stepped aside by their own word (`providers_aside`, since

@@ -224,8 +224,7 @@ def test_the_docker_router_answers_every_pull_category_as_the_shared_handler(
     monkeypatch.setattr(router, "_own_slice_cert", lambda: None)
     monkeypatch.setattr(router, "get_conn",
                         lambda: contextlib.closing(psycopg2.connect(scratch_dsn)))
-    answer = asyncio.run(router.pull(category, router.PullRequest(uuids=[track]),
-                                     Request({"type": "http", "headers": []})))
+    answer = asyncio.run(router.pull(category, Request({"type": "http", "headers": []}), {"uuids": [track]}))
     handler = sync_queries.PULL_HANDLERS[category]
     direct = handler(conn, [track], own=None)
     served = json.loads(answer.body)

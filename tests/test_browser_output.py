@@ -815,13 +815,15 @@ def test_a_start_and_a_tab_that_attaches_meet_once(output, monkeypatch):
 
 
 def test_a_tab_closed_under_a_wait_sounds_nothing_more(output, heard):
+    """Its listen is held, for all the node knows it plays on, until the start
+    that waited goes."""
     tab, item = _waiting(output)
     tab.drop()
     output.b._grace_expired()
-    assert output.said()[0] == "stopped" and heard() == [("listen", "t2", 40)]
+    assert output.said()[0] == "stopped" and heard() == []
     _lands(output, item)
     fresh = Tab(output, "tab-2").attach()
-    assert fresh.take() == [("load", 3, True, 0.0)]
+    assert fresh.take() == [("load", 3, True, 0.0)] and heard() == [("listen", "t2", 40)]
 
 
 def test_the_window_keeps_the_bytes_of_what_plays_out(output, monkeypatch):
@@ -1370,6 +1372,298 @@ def test_once_a_person_has_started_something_here_no_tab_that_comes_back_takes_i
     page.post("paused", 4, 3.0)
     tab.attach(claims=False, event="timeupdate", **holds)
     assert tab.take() == [("released",)] and output.said() == ("paused", 4, 3.0)
+
+
+# -- one play is one listen, whatever the channel does (B-599) -----------------
+
+@pytest.fixture
+def listens(output, monkeypatch):
+    """What is written of the listens and what each service is told, at the
+    seams the real tracker goes through: a row's (track, second, completed,
+    skipped), a service's track. `rows()` waits for the writer."""
+    import types
+
+    import listenbrainz_auth
+    import listenbrainz_submit
+    from playback import sessions, tracker
+    monkeypatch.undo()          # the output fixture's own stubs of the tracker, laid again below
+    monkeypatch.setattr(media_urls, "signed_media_url", lambda kind, ident, q=None: f"/m/{kind}/{ident}")
+    import routers.settings as settings_router
+    monkeypatch.setattr(settings_router, "_read", lambda key: None)
+    from playback import browser_backend
+    monkeypatch.setattr(browser_backend, "_DISCONNECT_GRACE_S", 60.0)
+    monkeypatch.setattr(output.mgr, "_schedule_persist", lambda: None)
+    monkeypatch.setattr(output.mgr.lane, "maintain", lambda: None)
+    for name, value in (("_first_play_said", True), ("_play_session", None), ("_carried", False),
+                        ("_last_heard", None), ("_sounding", False)):
+        monkeypatch.setattr(tracker, name, value)
+    said = types.SimpleNamespace(written=[], lastfm=[], listenbrainz=[], closed=[])
+    monkeypatch.setattr(tracker, "_write_listen", said.written.append)
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, *, track_id, **k: (
+        said.lastfm.append(track_id) if method == "scrobble" else None) or True)
+    monkeypatch.setattr(listenbrainz_auth, "held", lambda: True)
+    monkeypatch.setattr(listenbrainz_submit, "playing_now", lambda **k: None)
+    monkeypatch.setattr(listenbrainz_submit, "queue",
+                        lambda *, track_id, **k: said.listenbrainz.append(track_id) or True)
+    monkeypatch.setattr(sessions, "close_active_session", lambda queue, items: said.closed.append(len(items)))
+
+    def rows():
+        assert tracker.written(10)
+        return [(w["tid"], round(w["dur"]), w["comp"], w["skip"]) for w in said.written]
+    said.rows = rows
+    return said
+
+
+def _hears(tab, slot, start, end):
+    for at in range(start, end + 1, 10):
+        tab.post("timeupdate", slot, float(at))
+
+
+def _cut(output, at, slot=2) -> Tab:
+    """A tab that played `slot` to `at` and is out of hearing since."""
+    tab = Tab(output).attach()
+    assert output.b.select(slot)
+    tab.post("playing", slot, 0.0)
+    _hears(tab, slot, 10, at)
+    tab.drop()
+    output.b._grace_expired()
+    assert output.said() == ("stopped", slot, float(at))
+    assert output.mgr.latest_status["resume"] == {"index": slot, "position": float(at)}
+    tab.take()
+    return tab
+
+
+@pytest.mark.parametrize("by", ["its event", "its channel"])
+@pytest.mark.parametrize("at", [70, 130], ids=["before the scrobble", "after it"])
+def test_a_tab_heard_again_goes_on_with_its_listen(output, listens, at, by):
+    """The channel of a phone in a pocket drops while the music goes on. Its
+    listen was ended five seconds later and another opened as it was heard
+    again, past the scrobble's half at once: two rows and two scrobbles."""
+    tab = _cut(output, at)
+    assert listens.rows() == []
+    if by == "its channel":
+        tab.attach(claims=False, event="timeupdate", slot=2, at=at + 20.0, epoch=output.b._epoch)
+        assert tab.words() == []
+    _hears(tab, 2, at + 20, 190)
+    tab.post("advanced", 3, 0.0)
+    assert listens.rows() == [("t2", 190, True, False)]
+    assert listens.lastfm == listens.listenbrainz == ["t2"]
+
+
+def test_a_tab_heard_by_its_events_alone_is_never_out_of_hearing(output, listens):
+    """Its channel dead, its requests go through: each puts the grace off."""
+    tab = _playing(output, at=60.0)
+    tab.drop()
+    first = output.b._grace_timer
+    tab.post("timeupdate", 2, 61.0)
+    assert first.finished.is_set() and output.b._grace_timer.is_alive()
+    output.b._grace_expired()                           # and once they stop, it is
+    assert output.said() == ("stopped", 2, 61.0) and listens.rows() == []
+
+
+@pytest.mark.parametrize("at", [70, 130])
+def test_the_last_track_ends_in_a_tab_out_of_hearing(output, listens, at):
+    """The queue's last slot: the listening session is closed by its end, once,
+    never by the cut; the listen counts to where the tab says it ended."""
+    tab = _cut(output, at, slot=6)
+    assert listens.closed == []
+    assert tab.post("ended", 6, 200.0) is None
+    assert listens.rows() == [("t6", 200, True, False)] and listens.closed == [6]
+    assert listens.lastfm == listens.listenbrainz == ["t6"]
+    assert output.said()[0] == "stopped" and "resume" not in output.mgr.latest_status
+
+
+@pytest.mark.parametrize("where", ["in the tab", "on another page"])
+def test_a_pause_during_the_cut_ends_nothing(output, listens, where):
+    tab = _cut(output, 70)
+    if where == "in the tab":
+        tab.attach(claims=False, event="paused", slot=2, at=150.0, epoch=output.b._epoch, said="pause")
+        assert output.said() == ("paused", 2, 150.0)
+    else:
+        assert output.b.pause() and output.said() == ("stopped", 2, 70.0)
+        tab.attach(claims=False, event="timeupdate", slot=2, at=150.0, epoch=output.b._epoch)
+        assert tab.words() == [("pause",)] and output.said() == ("paused", 2, 150.0)
+    assert listens.rows() == []
+    if where == "in the tab":
+        assert listens.lastfm == ["t2"]                 # it was heard to there
+    _hears(tab, 2, 160, 190)
+    tab.post("advanced", 3, 0.0)
+    assert listens.rows() == [("t2", 190, True, False)]
+    assert listens.lastfm == listens.listenbrainz == ["t2"]
+
+
+@pytest.mark.parametrize("word", [None, "pause", "select"])
+def test_what_the_tab_came_to_is_told_before_the_words_kept_for_it(output, listens, word):
+    """A Pause of another page's, or another track's start, was carried out on
+    the tab's return first: the seconds it had played on to were lost, and the
+    scrobble with them."""
+    tab = _cut(output, 70)
+    if word is not None:
+        assert getattr(output.b, word)(*([5] if word == "select" else []))
+    tab.attach(claims=False, event="timeupdate", slot=2, at=150.0, epoch=output.b._epoch)
+    output.b.select(4)
+    assert listens.rows()[0] == ("t2", 150, True, False) and listens.lastfm == ["t2"]
+
+
+def test_a_paused_tab_that_comes_back_played_nothing(output, listens, clock):
+    """Its channel drops overnight: no second of it, no later end, no play
+    on any page."""
+    import datetime as dt
+    tab = _playing(output, at=0.0)
+    _hears(tab, 2, 10, 70)
+    tab.post("paused", 2, 70.0)
+    heard = clock.at
+    said, tell = [], output.mgr._push_status
+    output.monkeypatch.setattr(output.mgr, "_push_status", lambda data: said.append(data["state"]) or tell(data))
+    for _ in range(2):
+        tab.drop()
+        output.b._grace_expired()
+        clock.at += dt.timedelta(hours=5)
+        tab.attach(claims=False, event="paused", slot=2, at=70.0, epoch=output.b._epoch)
+    assert "paused" in said and "playing" not in said
+    assert output.b.select(4)
+    assert listens.rows() == [("t2", 70, False, False)] and listens.written[0]["end"] == heard
+
+
+def test_a_tab_that_stands_at_the_queues_end_is_no_listen(output, listens):
+    """Its element rests, paused, at the end of the last track: each return of
+    its channel was the track heard out once more."""
+    tab = Tab(output).attach()
+    assert output.b.select(6)
+    tab.post("playing", 6, 0.0)
+    _hears(tab, 6, 10, 190)
+    tab.post("ended", 6, 200.0)
+    for _ in range(3):
+        tab.drop()
+        output.b._grace_expired()
+        tab.attach(claims=False, event="paused", slot=6, at=200.0, epoch=output.b._epoch)
+    assert output.b.select(1)
+    assert listens.rows() == [("t6", 190, True, False)]
+    assert listens.lastfm == listens.listenbrainz == ["t6"] and listens.closed == [6]
+
+
+def test_a_tick_in_flight_past_a_stop_opens_no_listen(output, listens):
+    """Or one of a phone whose dead channel the node still takes for open."""
+    tab = _playing(output, at=0.0)
+    _hears(tab, 2, 10, 130)
+    assert output.b.stop()
+    assert tab.post("timeupdate", 2, 131.0) == {"directive": {"cmd": "stop"}}
+    assert listens.rows() == [("t2", 130, True, False)] and listens.lastfm == ["t2"]
+
+
+@pytest.mark.parametrize("held", ["out of hearing", "just dropped", "paused, just dropped"])
+@pytest.mark.parametrize("first", ["its channel", "its Play"])
+def test_a_second_tab_that_plays_on_goes_on_with_the_listen(output, listens, held, first):
+    """Play in another tab takes the output at the second last heard: the same
+    play. The tab before it comes back to be let go of, and says no more."""
+    if held == "out of hearing":
+        tab = _cut(output, 130)
+    else:
+        tab = _playing(output, at=0.0)
+        _hears(tab, 2, 10, 130)
+        if held.startswith("paused"):
+            tab.post("paused", 2, 130.0)
+        tab.drop()
+        tab.take()
+    page = Tab(output, "tab-2")
+    if first == "its channel":
+        page.attach()
+        assert output.b.play()
+    else:
+        assert output.b.play() and output.said() == ("stopped", 2, 130.0)
+        page.attach()
+    assert [d["position"] for d in page.told if d["cmd"] == "load"] == [130.0]
+    page.post("playing", 2, 130.0)
+    tab.attach(claims=False, event="timeupdate", slot=2, at=160.0, epoch=1)
+    assert tab.words() == [("released",)]
+    tab.post("timeupdate", 2, 161.0)
+    _hears(page, 2, 140, 190)
+    page.post("advanced", 3, 0.0)
+    assert listens.rows() == [("t2", 190, True, False)]
+    assert listens.lastfm == listens.listenbrainz == ["t2"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The tracker's clock, moved by hand."""
+    import datetime as dt
+
+    from playback import tracker
+
+    class Clock(dt.datetime):
+        at = dt.datetime(2026, 12, 23, 20, 0, tzinfo=dt.timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    monkeypatch.setattr(tracker, "datetime", Clock)
+    return Clock
+
+
+@pytest.mark.parametrize("word", [
+    lambda out: out.b.select(4), lambda out: out.b.stop(), lambda out: out.mgr.remove(2),
+], ids=["another track", "a Stop", "its track removed"])
+def test_a_listen_whose_tab_never_comes_back_ends_where_it_was_last_heard(output, listens, clock, word):
+    """At that second and that hour, and no skip: how far it was heard after
+    is not known."""
+    import datetime as dt
+    _cut(output, 70)
+    heard, clock.at = clock.at, clock.at + dt.timedelta(hours=14)
+    word(output)
+    Tab(output, "tab-2").attach()
+    assert listens.rows() == [("t2", 70, False, False)]
+    assert listens.written[0]["end"] == heard
+
+
+def test_the_spot_goes_with_its_track(output, listens):
+    """Removed while the tab was out of hearing: Play starts what took its
+    place from its top, not at the second the track before stood at."""
+    _cut(output, 70)
+    assert output.mgr.remove(2)
+    assert output.said() == ("stopped", 2, 0.0) and "resume" not in output.mgr.latest_status
+    assert output.b.play()
+    assert Tab(output, "tab-2").attach().words() == [("load", 2, True, 0.0)]
+
+
+def test_a_stop_a_playing_phone_did_not_hear_reaches_it_in_an_answer(output, listens):
+    """Another page's Stop ends the listen; the phone plays on until its next
+    event is answered. Taken as playing, it was a second listen."""
+    tab = _cut(output, 130)
+    assert output.b.stop()
+    assert tab.post("timeupdate", 2, 140.0) == {"directive": {"cmd": "stop"}}
+    assert output.said() == ("stopped", 2, 0.0)
+    assert listens.rows() == [("t2", 130, True, False)] and listens.lastfm == ["t2"]
+    tab.post("playing", 2, 0.0, said="play")                        # its own Play since is newer
+    assert output.said() == ("playing", 2, 0.0)
+
+
+def test_a_start_that_waits_for_a_tab_leaves_the_listen_of_the_one_out_of_hearing(output, listens):
+    """The assistant starts another track with no page open: the phone plays on
+    what it had, and that is still its one listen."""
+    tab = _cut(output, 130)
+    assert output.b.select(5)
+    tab.post("timeupdate", 2, 150.0)
+    tab.attach(claims=False, event="timeupdate", slot=2, at=160.0, epoch=output.b._epoch)
+    assert tab.words() == [("load", 5, True, 0.0)] and output.said() == ("playing", 5, 0.0)
+    assert listens.rows() == [("t2", 150, True, False)] and listens.lastfm == ["t2"]
+
+
+def test_the_output_changed_meanwhile_plays_on_the_same_listen(output, listens):
+    """The spot is carried as from any output that holds one."""
+    from playback import tracker
+    from playback.base import PlaybackStatus
+    _cut(output, 130)
+    spot = output.mgr.spot()
+    assert spot == (2, 130.0, False)
+    tracker.carry_listen(True)
+    other = object.__new__(BrowserBackend)
+    output.mgr._active = other
+    for state, at in (("stopped", 0.0), ("paused", 130.0), ("playing", 130.0), ("playing", 190.0)):
+        output.mgr._on_backend_status(other, PlaybackStatus(
+            state=state, position=at, length=LENGTH, queue_index=0 if state == "stopped" else 2))
+    output.mgr._on_backend_status(other, PlaybackStatus(state="playing", position=0.0, length=LENGTH, queue_index=3))
+    assert listens.rows() == [("t2", 190, True, False)] and listens.lastfm == ["t2"]
 
 
 # -- the volume after a restart (B-557) ----------------------------------------

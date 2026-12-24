@@ -2,34 +2,40 @@
 
 Allows LLM to run read-only SQL against the music database. What bounds it
 is the login: the assistant role (desktop/db_init.ASSISTANT_ROLE) reads the
-catalogue and nothing else, and writes and creates nothing. The SELECT/WITH
-check, the read-only transaction and the timeout are a second layer — the
-session may change its own settings, so a statement past the deadline is
-cancelled from here.
+tables of ASSISTANT_READS there (the catalogue, and the owner's listening,
+gear and HQPlayer measurements), and writes and creates nothing. The query runs
+inside the schema's sautium_query, as the MCP servers' SQL tool runs it
+(mcp/postgres_server.py): PostgreSQL opens it as a cursor, which it does for
+ONE statement that returns rows, so no query ends the read-only transaction
+it runs in and goes on past it — to the login's own password, which any role
+may change. A statement past the deadline is cancelled from here: the
+session may change its own timeout. No list of forbidden words: until
+2026-12-23 one refused every song with "do", "call" or "drop" in its title.
 """
 
+import json
 import logging
 import re
 import threading
 from typing import Optional
 
 import psycopg2
-import psycopg2.extras
 
 from config import settings
 
 logger = logging.getLogger(__name__)
 
-# Forbidden keywords (case-insensitive)
-_FORBIDDEN = re.compile(
-    r'\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|'
-    r'COPY|EXECUTE|CALL|DO|VACUUM|REINDEX|CLUSTER|COMMENT|SECURITY|'
-    r'SET\s+ROLE|SET\s+SESSION)\b',
-    re.IGNORECASE,
-)
-
 # Only allow statements starting with SELECT or WITH
 _ALLOWED_START = re.compile(r'^\s*(SELECT|WITH)\b', re.IGNORECASE)
+
+# A LIMIT of the query's own, not a word of a title it looks for
+_QUOTED = re.compile(r"'(?:[^']|'')*'")
+_LIMIT = re.compile(r'\bLIMIT\b', re.IGNORECASE)
+
+# The most rows an answer carries: of a query that names no LIMIT, and of
+# one that does; and the most characters of them
+_ROWS, _ROWS_ASKED = 100, 500
+_CHARS = 80_000
 
 # Past this a statement is cancelled by the client; the server-side
 # statement_timeout below is the session's to change.
@@ -85,13 +91,7 @@ def execute_query(sql: str) -> str:
     if not _ALLOWED_START.match(sql):
         return "Error: Only SELECT and WITH queries are allowed."
 
-    # Validate: no forbidden keywords
-    if _FORBIDDEN.search(sql):
-        return "Error: Query contains forbidden keywords. Only read-only SELECT queries are allowed."
-
-    # Add LIMIT if not present
-    if not re.search(r'\bLIMIT\b', sql, re.IGNORECASE):
-        sql += " LIMIT 100"
+    most = _ROWS_ASKED if _LIMIT.search(_QUOTED.sub("''", sql)) else _ROWS
 
     try:
         with _lock:
@@ -99,11 +99,11 @@ def execute_query(sql: str) -> str:
             deadline = threading.Timer(_DEADLINE_SECONDS, conn.cancel)
             deadline.start()
             try:
-                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                with conn.cursor() as cur:
                     cur.execute("SET TRANSACTION READ ONLY")
                     cur.execute("SET LOCAL statement_timeout = '10s'")
-                    cur.execute(sql)
-                    rows = [dict(r) for r in cur.fetchall()]
+                    cur.execute("SELECT answer_row, cut FROM public.sautium_query(%s, %s, %s)", (sql, most, _CHARS))
+                    answer = cur.fetchall()
             finally:
                 deadline.cancel()
                 _reset(conn)
@@ -111,11 +111,17 @@ def execute_query(sql: str) -> str:
         error_msg = str(e).strip().split("\n")[0]
         return f"SQL Error: {error_msg}"
 
+    # a number as PostgreSQL wrote it, never rounded on the way
+    rows = [json.loads(row, parse_float=str) for row, cut in answer if cut is None]
+    cut = answer[-1][1] if answer else None
     if not rows:
-        return "Query returned 0 rows."
+        return ("The first row alone is longer than an answer may be: select fewer or narrower columns."
+                if cut else "Query returned 0 rows.")
 
     # Format as text table
-    return _format_table(rows)
+    table = _format_table(rows)
+    return table + (f" — the first ones; narrow the query, or name a LIMIT up to {_ROWS_ASKED}" if cut == "rows"
+                    else " — all an answer may carry; select fewer or narrower columns" if cut else "")
 
 
 def _format_table(rows: list[dict]) -> str:

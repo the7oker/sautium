@@ -283,21 +283,31 @@ def spool(data_dir: Path, kind: str, detail: Optional[dict] = None) -> None:
 
 
 def drain_spool(conn, data_dir: Path) -> int:
+    """The spooled events recorded, and off the disk. A line that is not one,
+    or that the database refuses, is dropped alone; when the database goes
+    away in between, what it has not taken stays for the next start and what
+    it has does not, so no event is recorded twice."""
+    import psycopg2
     path = diag_dir(data_dir) / SPOOL_FILENAME
     if not path.exists():
         return 0
-    lines = path.read_text(encoding="utf-8").splitlines()
+    # Lines as spool() ends them; splitlines() would cut one at any other mark
+    left = [line for line in path.read_text(encoding="utf-8", errors="replace").split("\n")
+            if line.strip()]
     count = 0
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            item = json.loads(line)
-            record(conn, item["kind"], item.get("detail") or {}, ts=item.get("ts"))
-            count += 1
-        except (ValueError, KeyError) as e:
-            logger.warning("diag spool: dropped unreadable line (%s)", e)
-    path.write_text("", encoding="utf-8")
+    try:
+        while left:
+            try:
+                item = json.loads(left[0])
+                record(conn, item["kind"], item.get("detail") or {}, ts=item.get("ts"))
+                count += 1
+            except (ValueError, KeyError, TypeError, AttributeError,
+                    psycopg2.DataError, psycopg2.IntegrityError) as e:
+                logger.warning("diag spool: dropped a line that cannot be recorded (%s)",
+                               type(e).__name__)
+            left.pop(0)
+    finally:
+        path.write_text("".join(line + "\n" for line in left), encoding="utf-8")
     return count
 
 

@@ -9,8 +9,10 @@ Real git repositories in a temp dir, `origin` a bare one, throwaway keys."""
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
+import psutil
 import pytest
 
 from desktop import release_verify, updater
@@ -694,13 +696,16 @@ def test_a_probe_that_is_no_repository_is_made_again_never_falls_through(world):
 
 
 def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
-    real = subprocess.run
-    def hanging(cmd, **kw):
-        if "ls-remote" in cmd:
-            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
-        return real(cmd, **kw)
-    monkeypatch.setattr(updater.subprocess, "run", hanging)
+    hanging = world.tmp / "hanging-git"
+    hanging.write_text('#!/bin/sh\n[ "$1" = ls-remote ] && sleep 60\nexec git "$@"\n')
+    hanging.chmod(0o755)
+    monkeypatch.setattr(updater, "_git", lambda: str(hanging))
+    real = updater._git_bytes
+    monkeypatch.setattr(updater, "_git_bytes", lambda args, cwd=None, stdin=b"", timeout=60, **kw: real(
+        args, cwd, stdin, 1 if "ls-remote" in args else timeout, **kw))
     assert world.check() is None
+    # what it ran ended with it
+    assert not [p for p in psutil.process_iter(["cmdline"]) if str(hanging) in (p.info["cmdline"] or [])]
 
 
 def test_an_origin_at_a_former_address_is_moved_before_the_check(world, monkeypatch, tmp_path):
@@ -1091,3 +1096,428 @@ def test_the_fetched_survey_needs_no_network(world):
     found = updater.survey_fetched(updater.installed_signers(str(world.managed)),
                                    updater._rev("HEAD", str(world.managed)), str(world.managed))
     assert found.offered.commit == tip
+
+
+# ── a move that is cut ────────────────────────────────────────────────────
+# git lays files in the index's order, HEAD last. `m.slow` goes through a
+# smudge filter that stands where the test wants git cut: a.txt is laid by
+# then, z.txt not.
+
+class Cut:
+    """The managed tree with a release to move to, and the filter's handle."""
+
+    def __init__(self, world, tree, monkeypatch):
+        self.world, self.tree = world, tree
+        self.at, self.hold = world.tmp / "at-m", world.tmp / "hold"
+        os.mkfifo(self.hold)
+        self.how = world.tmp / "how"
+        self.do("pass")
+        smudge = world.tmp / "smudge.sh"
+        smudge.write_text(f"""#!/bin/sh
+how=$(cat {self.how})
+case $how in
+  hold) touch {self.at}; cat {self.hold} >/dev/null;;
+  once) echo pass > {self.how}; touch {self.at}; cat {self.hold} >/dev/null;;
+  refuse-new) if grep -q new; then exit 1; fi; echo old; exit 0;;
+  refuse) exit 1;;
+esac
+exec cat
+""")
+        smudge.chmod(0o755)
+        self.config = {"filter.slow.smudge": str(smudge), "filter.slow.clean": "cat",
+                       "filter.slow.required": "true"}
+        for name, text in {".gitattributes": "*.slow filter=slow\n", "a.txt": "old\n", "m.slow": "old\n",
+                           "z.txt": "old\n", "left_out.txt": "old\n"}.items():
+            (world.seed / name).write_text(text)
+        git(world.seed, "add", ".")
+        self.old = world.commit("v2\n")
+        world.tag("v0.2.0", self.old)
+        world.update(tree)
+        for key, value in self.config.items():
+            git(tree, "config", key, value)
+        for name in ("a.txt", "m.slow", "z.txt"):
+            (world.seed / name).write_text("new\n")
+        (world.seed / "left_out.txt").unlink()
+        (world.seed / "added.txt").write_text("new\n")
+        git(world.seed, "add", ".")
+        self.new = world.commit("v3\n")
+        world.tag("v0.3.0", self.new)
+        world.use(tree)
+        assert self.files() == ["old", "old", "old"]
+
+    def do(self, how):
+        self.how.write_text(how)
+
+    def files(self, tree=None):
+        return [(( tree or self.tree) / name).read_text().strip() if ((tree or self.tree) / name).exists() else None
+                for name in ("a.txt", "m.slow", "z.txt")]
+
+    def killed(self, code="updater.reset_to_release()", kill_git=True, tree=None):
+        """`code` in a process of its own, killed with git in the middle."""
+        self.do("hold")
+        run = subprocess.Popen([sys.executable, "-c", "from desktop import updater, utils\n"
+                                "from pathlib import Path\n"
+                                f"utils.get_project_root = lambda: Path({str(self.tree)!r})\n{code}"],
+                               cwd=str(get_project_root()))
+        while not self.at.exists():
+            assert run.poll() is None
+            threading.Event().wait(0.02)
+        tree = tree or self.tree
+        gits = updater._gits_at(tree.resolve())
+        assert gits
+        run.kill()
+        run.wait()
+        if kill_git:
+            for process in gits:
+                process.kill()
+            psutil.wait_procs(gits)
+            self.go_on()
+        self.at.unlink()
+        self.do("pass")
+        return gits
+
+    def go_on(self):
+        """The filter's shell, wherever it stands, reads its end of file."""
+        try:
+            os.close(os.open(self.hold, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+    def whole(self, commit, files):
+        git_dir = self.tree / ".git"
+        assert self.world.head(self.tree) == commit and self.files() == [files] * 3
+        assert not updater.tree_cut() and not (git_dir / updater.MOVE_MARK).exists()
+        assert git(self.tree, "status", "--porcelain") == ""
+
+
+@pytest.fixture
+def cut(world, monkeypatch):
+    made = Cut(world, world.managed, monkeypatch)
+    yield made
+    made.go_on()
+
+
+def test_a_move_killed_in_the_middle_is_finished_by_whoever_comes_next(cut):
+    cut.killed()
+    assert cut.files() == ["new", None, "old"] and cut.world.head(cut.tree) == cut.old
+    assert (cut.tree / ".git" / "index.lock").exists()
+    assert updater.tree_cut()
+    assert updater.settle() == cut.new
+    cut.whole(cut.new, "new")
+    assert updater.settle() is None
+
+
+def test_a_cut_move_that_cannot_be_finished_is_undone(cut):
+    cut.killed()
+    cut.do("refuse-new")
+    assert (cut.tree / "added.txt").exists()
+    assert updater.settle() == cut.old
+    # no file of the other version stays: a migration would run with this one
+    assert not (cut.tree / "added.txt").exists() and (cut.tree / "left_out.txt").read_text() == "old\n"
+    cut.whole(cut.old, "old")
+    cut.do("pass")
+    assert cut.world.update(cut.tree)[2] is None        # and the next update goes through
+    cut.whole(cut.new, "new")
+
+
+def test_a_cut_move_that_can_be_neither_keeps_its_mark_for_the_next_try(cut):
+    cut.killed()
+    cut.do("refuse")
+    with pytest.raises(updater.TreeCut) as said:
+        updater.settle()
+    assert "two versions" in said.value.words
+    assert updater.tree_cut()
+    cut.do("pass")
+    assert updater.settle() == cut.new
+    cut.whole(cut.new, "new")
+
+
+def test_a_git_that_outlived_its_launcher_is_waited_for_never_raced(cut):
+    """The launcher was killed and its git lays files on: the lock is a
+    living one."""
+    [*gits] = cut.killed(kill_git=False)
+    settled = []
+    waiter = threading.Thread(target=lambda: settled.append(updater.settle()))
+    waiter.start()
+    waiter.join(1)
+    assert waiter.is_alive() and (cut.tree / ".git" / "index.lock").exists()
+    cut.go_on()
+    waiter.join(30)
+    assert settled == [cut.new] and not any(p.is_running() for p in gits)
+    cut.whole(cut.new, "new")
+
+
+def test_a_move_past_its_time_ends_with_its_whole_process_tree_and_is_settled(cut, monkeypatch):
+    """`git` may be a wrapper (MinGit's is): the git behind it is ended too,
+    and the update it cut goes on to its end."""
+    wrapper = cut.world.tmp / "wrapped-git"
+    wrapper.write_text("#!/bin/sh\ngit \"$@\"\nexit $?\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(updater, "_git", lambda: str(wrapper))
+    monkeypatch.setattr(updater, "_MOVE_SECONDS", 2)
+    cut.do("once")
+    old_hash, release, error, _ = updater.reset_to_release()
+    assert (old_hash, release.name, error) == (cut.old, "v0.3.0", None)
+    assert cut.at.exists()                              # it did stand there
+    cut.whole(cut.new, "new")
+
+
+def test_a_move_git_refuses_leaves_the_old_version_whole_and_says_why(cut):
+    cut.do("refuse-new")
+    old_hash, release, error, _ = updater.reset_to_release()
+    assert release is None and "smudge filter" in error
+    cut.whole(cut.old, "old")
+
+
+def test_a_lock_an_older_updater_left_is_cleared_and_the_mix_set_aside(cut):
+    """Before 0.3.20 a cut move left the lock and no word of itself: the
+    version HEAD names comes back, and what differed is kept as a patch, for
+    nobody can tell the mix from an edit."""
+    cut.killed()
+    (cut.tree / ".git" / updater.MOVE_MARK).unlink()
+    assert updater.tree_cut()
+    assert updater.settle() == cut.old
+    # Whose this one is nobody can tell either: the next update lays its own
+    assert git(cut.tree, "status", "--porcelain") == "?? added.txt"
+    (cut.tree / "added.txt").unlink()
+    cut.whole(cut.old, "old")
+    [patch] = (get_data_dir() / "local-edits").iterdir()
+    assert "+new" in patch.read_text()
+
+
+def test_a_fetchs_lock_is_cleared_and_edits_stay(cut):
+    git_dir = cut.tree / ".git"
+    (git_dir / "shallow.lock").write_text("")
+    (git_dir / "refs" / "heads" / "main.lock").write_text("")
+    (cut.tree / "a.txt").write_text("mine\n")
+    assert not updater.tree_cut()           # nothing was being moved: the start goes on
+    assert updater.check_for_updates().offered.name == "v0.3.0"
+    assert not updater._left_locks(git_dir) and (cut.tree / "a.txt").read_text() == "mine\n"
+
+
+def test_a_check_holds_no_lock_that_reads_as_a_cut_move(cut):
+    """The start's own check runs beside the start: its fetch's locks made it
+    finish an update nobody cut."""
+    probe = cut.tree / ".git" / updater.PROBE_DIR
+    probe.mkdir(exist_ok=True)
+    (probe / "shallow.lock").write_text("")
+    assert not updater.tree_cut()
+
+
+def test_a_git_at_work_stops_an_update_and_says_nothing_of_two_versions(cut, monkeypatch):
+    """The services come back up after it: the tree is one version's."""
+    (cut.tree / ".git" / "shallow.lock").write_text("")
+    monkeypatch.setattr(updater, "_MOVE_SECONDS", 0.2)
+    at_work = subprocess.Popen(["git", "cat-file", "--batch"], cwd=cut.tree, stdin=subprocess.PIPE)
+    try:
+        old_hash, release, error, _ = updater.reset_to_release()
+        assert (old_hash, release) == (cut.old, None) and "another git" in error
+        assert updater.check_for_updates() is None
+        assert (cut.tree / ".git" / "shallow.lock").exists()
+    finally:
+        at_work.stdin.close()
+        at_work.wait(10)
+
+
+def test_a_lock_taken_since_is_a_live_gits(cut):
+    lock = cut.tree / ".git" / "shallow.lock"
+    lock.write_text("")
+    left = updater._left_locks(cut.tree / ".git")
+    os.utime(lock, ns=(1, 1))
+    updater._drop_locks(left)
+    assert lock.exists()
+
+
+def test_a_lock_alone_that_its_git_gave_back_is_no_cut_move(cut, monkeypatch):
+    lock = cut.tree / ".git" / "index.lock"
+    lock.write_text("")
+    monkeypatch.setattr(updater, "_gits_at", lambda tree: lock.unlink() or [])
+    assert updater.settle() is None
+    cut.whole(cut.old, "old")
+
+
+@pytest.mark.parametrize("left", [b"", b"\0" * 512], ids=["empty", "zeroes"])
+def test_a_damaged_index_is_made_again(cut, left):
+    """What a power cut makes of a file that was not on the disk yet: every
+    git reads it first, and no move got past it."""
+    cut.killed()
+    (cut.tree / "gone.txt").write_text("")
+    (cut.tree / ".git" / "index").write_bytes(left)
+    assert updater.settle() == cut.new
+    assert cut.files() == ["new"] * 3 and not updater.tree_cut()
+    assert git(cut.tree, "status", "--porcelain") == "?? gone.txt"
+
+
+@pytest.mark.parametrize("broken", ["_write_mark", "_drop_locks"])
+def test_a_disk_that_refuses_the_mending_is_a_tree_still_cut(cut, monkeypatch, broken):
+    """A full disk, a scanner that holds the lock: said, and nothing starts."""
+    cut.killed()
+    (cut.tree / ".git" / updater.MOVE_MARK).unlink()
+
+    def refused(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(updater, broken, refused)
+    with pytest.raises(updater.TreeCut) as said:
+        updater.settle()
+    assert "No space left" in said.value.words and updater.tree_cut()
+
+
+def test_a_file_the_power_left_full_of_zeroes_is_laid_again(cut):
+    """The move was finished and its files not yet on the disk: NTFS brings
+    back a file's size and time without its bytes, and git, which goes by the
+    two, called it unchanged."""
+    cut.world.update(cut.tree)
+    git(cut.tree, "config", "core.trustctime", "false")         # as on Windows, whose ctime never moves
+    left = cut.tree / "a.txt"
+    os.utime(left, (1_700_000_000, 1_700_000_000))              # older than the index, as after a slow flush
+    git(cut.tree, "update-index", "--refresh")
+    was = left.stat()
+    left.write_bytes(b"\0" * was.st_size)
+    os.utime(left, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert git(cut.tree, "status", "--porcelain") == ""         # so it is not seen
+    updater._write_mark(cut.tree / ".git" / updater.MOVE_MARK, cut.old, cut.new, "v0.3.0")
+    assert updater.settle() == cut.new
+    cut.whole(cut.new, "new")
+
+
+def test_a_release_is_on_the_disk_before_its_move_begins(cut, monkeypatch):
+    """A release of few files is fetched as loose objects, which git leaves in
+    the system's cache: HEAD would name a commit the power took."""
+    heard, real = [], updater._git_bytes
+    monkeypatch.setattr(updater, "_git_bytes", lambda args, *a, flushed=False, **kw: heard.append(
+        (args[0], flushed)) or real(args, *a, flushed=flushed, **kw))
+    cut.world.update(cut.tree)
+    moved = heard.index(("reset", True))
+    assert heard[:moved].count(("fetch", True)) == 1
+
+
+def test_a_whole_move_whose_mark_stays_is_no_failed_update(cut, monkeypatch):
+    """A scanner holds the mark: the update is done, and the next start
+    strikes it off — or says it cannot, never comes back for it for ever."""
+    def held(mark, cwd):
+        raise PermissionError(13, "in use")
+    strike_off = updater._strike_off
+    monkeypatch.setattr(updater, "_strike_off", held)
+    _, release, error, _ = updater.reset_to_release()
+    assert (release.name, error) == ("v0.3.0", None) and updater.tree_cut()
+    with pytest.raises(updater.TreeCut):
+        updater.settle()
+    monkeypatch.setattr(updater, "_strike_off", strike_off)
+    assert updater.settle() == cut.new
+    cut.whole(cut.new, "new")
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_settled_moves_files_are_on_the_disk_before_its_mark_goes(cut, monkeypatch, finished):
+    cut.killed()
+    if not finished:
+        cut.do("refuse-new")
+    flushed, real = set(), os.fsync
+    mark = cut.tree / ".git" / updater.MOVE_MARK
+    monkeypatch.setattr(updater.os, "fsync", lambda fd: flushed.add(
+        (os.path.basename(os.readlink(f"/proc/self/fd/{fd}")), mark.exists())) or real(fd))
+    assert updater.settle() == (cut.new if finished else cut.old)
+    assert {("a.txt", True), ("m.slow", True), ("z.txt", True)} <= flushed
+
+
+def test_a_finished_moves_files_are_on_the_disk_before_its_mark_goes(cut, monkeypatch):
+    flushed, real = [], os.fsync
+    mark = cut.tree / ".git" / updater.MOVE_MARK
+    monkeypatch.setattr(updater.os, "fsync", lambda fd: flushed.append(
+        (os.path.basename(os.readlink(f"/proc/self/fd/{fd}")), mark.exists())) or real(fd))
+    cut.world.update(cut.tree)
+    assert {("a.txt", True), ("m.slow", True), ("z.txt", True)} <= set(flushed)
+    cut.whole(cut.new, "new")
+
+
+def test_a_lock_in_a_developers_checkout_is_his(cut):
+    working = cut.world.working
+    (working / ".git" / "index.lock").write_text("")
+    cut.world.use(working)
+    assert not updater.tree_cut()
+    updater.reset_to_release()
+    assert (working / ".git" / "index.lock").exists()
+
+
+def test_a_first_checkout_that_is_cut_is_finished(cut, monkeypatch):
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
+    app, signers = _fresh(cut.world, "app")
+    for key, value in cut.config.items():
+        git(app, "config", key, value)
+    cut.killed(f"updater.installer_version = lambda: (0, 2, 0)\n"
+               f"updater.install_release({str(app)!r}, {str(signers)!r})", tree=app)
+    assert updater._rev("HEAD", str(app)) is None and cut.files(app) == ["new", None, None]
+    assert updater.settle(str(app)) == cut.new
+    assert git(app, "rev-parse", "main") == cut.new and cut.files(app) == ["new"] * 3
+    assert git(app, "status", "--porcelain") == ""
+
+
+def test_an_installer_gets_past_a_cut_first_checkout_with_no_mark(cut, monkeypatch):
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
+    app, signers = _fresh(cut.world, "app")
+    (app / ".git" / "index.lock").write_text("")
+    assert updater.install_release(str(app), str(signers)).name == "v0.3.0"
+    assert cut.files(app)[0] == "new"
+
+
+class Services:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *a: self.calls.append(name) or True
+
+
+def test_no_service_starts_on_a_tree_of_two_versions(cut, monkeypatch):
+    monkeypatch.setattr(updater, "_update_failed", lambda config, step, error: None)
+    services = Services()
+    cut.do("refuse-new")
+    assert updater.perform_update(services, {})[0] is False         # undone: whole, and started again
+    assert services.calls == ["stop_tracker", "stop_backend", "start_backend", "start_tracker"]
+    services.calls.clear()
+    (cut.tree / "m.slow").unlink()              # so the way back has to lay it as well
+    cut.do("refuse")
+    with pytest.raises(updater.UpdateStopped, match="two versions") as stopped:
+        updater.perform_update(services, {})
+    assert services.calls == ["stop_tracker", "stop_backend"] and not stopped.value.moved
+
+
+def test_the_update_button_over_a_cut_tree_finishes_the_cut_one(cut, monkeypatch):
+    """It moved the tree forward, found nothing newer to offer, and started
+    the services from a process of the version before."""
+    monkeypatch.setattr(updater, "_update_failed", lambda config, step, error: None)
+    services, said = Services(), []
+    cut.killed()
+    cut.do("refuse")
+    with pytest.raises(updater.UpdateStopped, match="two versions"):
+        updater.perform_update(services, {}, progress_cb=said.append)
+    cut.do("pass")
+    assert updater.perform_update(services, {}, progress_cb=said.append) == (True, [], True, False)
+    assert services.calls == ["stop_tracker", "stop_backend"] * 2       # stopped before it, started by nobody
+    assert said == ["Downloading updates...", updater.FINISHING] * 2
+    cut.whole(cut.new, "new")
+
+
+def test_an_update_whose_database_step_fails_stops_there_and_says_so(world, monkeypatch):
+    """It read "Update complete — restarting" (until 2026-12-23)."""
+    from desktop import db_init
+    migrations = world.seed / "desktop" / "migrations"
+    migrations.mkdir(parents=True, exist_ok=True)
+    (migrations / "200_new.sql").write_text("SELECT 1;\n")
+    git(world.seed, "add", ".")
+    world.tag("v0.2.0", world.commit("v2\n"))
+    world.use(world.managed)
+    failed = []
+    monkeypatch.setattr(updater, "_update_failed", lambda config, step, error: failed.append(step))
+
+    def broken(*a, **k):
+        raise RuntimeError("column \"kind\" does not exist")
+    monkeypatch.setattr(db_init, "run_migrations", broken)
+    services, said = Services(), []
+    with pytest.raises(updater.UpdateStopped) as stopped:
+        updater.perform_update(services, {}, progress_cb=said.append)
+    assert str(stopped.value) == ("Sautium 0.2.0 is in place, but its change to the database failed: "
+                                  "column \"kind\" does not exist")
+    assert stopped.value.moved and failed == ["migration"]
+    assert services.calls == ["stop_tracker", "stop_backend"]
+    assert not any("complete" in line for line in said)

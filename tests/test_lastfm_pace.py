@@ -362,7 +362,7 @@ def test_only_the_backend_process_asks_lastfm():
         assert _reaches_an_asker(defs, asker), asker
     # Last.fm's album images are asked no more (its terms forbid storing
     # them, 4.1 and 5.1.8): a folder's outside cover is the Cover Art Archive's
-    assert not _reaches_an_asker(defs, "covers.resolve_cover_for_folder")
+    assert not _reaches_an_asker(defs, "routers.covers.get_cover_by_media")
     stray = [chain for chain in map(lambda e: _reaches_an_asker(defs, e), entries) if chain]
     stray += [f"{unit} names {sorted(names & _ASKERS)} at import" for unit, names in defs.items()
               if unit.endswith(_TOP) and unit != f"lastfm.{_TOP}" and names & _ASKERS]

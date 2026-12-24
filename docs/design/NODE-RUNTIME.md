@@ -122,7 +122,7 @@ design session's answer of 2026-11-03): every compose file mounts
 write its tree could pin, outlive or undo an update and decide the next
 image built from it. What the node writes has a bind of its own:
 `./backend/data` → `/app/data` (its own source, so Docker makes it; the
-`./data/*` folders under it as before); `generated_eq` and the registry
+`./data/*` folders under it as before); the registry
 at `/var/lib/sautium/`, the checkout's `.git` at `/checkout` — a NEW
 mount never goes inside a folder the node writes (a node could leave a
 link where its point will be); the code's own mount points ship in the
@@ -201,8 +201,11 @@ pulled — or built from a tree git made, where it names none for the
 install or no registry serves it (`docs/RELEASING.md` § The node's images);
 a copy of the database beside it, in its own container, and the way back
 — after any failure past the node's stop, and at the next start for an
-update a run did not finish; a release that did not start is not tried
-again for a day; since 2026-11-29 what needs no build is asked before the
+update a run did not finish; since 2026-12-23 a checkout that was cut is laid
+out again whole, git's left lock removed once no git runs there and the
+files only the new release has taken away, and where that cannot be done the
+node stays down with the reason, never started on files of two releases; a
+release that did not start is not tried again for a day; since 2026-11-29 what needs no build is asked before the
 survey and the build — the database up (started by the update where the
 node was stopped and stopped again where nothing moved; a running one is
 never made again there) and room for its copy, asked once more after the
@@ -419,7 +422,42 @@ is written over with another key's (since 2026-11-22, B-113):
 `node_identity.write_identity_document` is their one writer on both
 runtimes — the worker, the email road, an identity file's import, a
 restore — and moves a document of another key whole to `replaced-<when>/`
-with an `error` naming both keys.
+with an `error` naming both keys. The files are written whole, beside and
+renamed over, and flushed to the disk (since 2026-12-23, OWNER-DATA-1):
+`node_info.json` used to be written in place, and a full disk or a power cut
+left an empty one, a node with no name, invite code or friends. One that is
+missing or damaged beside its key is made again at the start from the key,
+the account file and the retired identities' archives
+(`node_identity.mend_info`), the damaged one kept beside it; one that
+refuses to be read is left as it is, and a mend the disk refuses is the
+log's: the start goes on. A change of the identity takes its place by one
+rename (P2P_NETWORK.md § Key rotation).
+
+### The launcher's settings file
+
+`config.json` in the launcher's config folder holds the one copy of its
+cluster's password, so a file that is there and does not read is never
+replaced and never taken for a first run (since 2026-12-23, OWNER-DATA-1:
+until then it was overwritten with the defaults at that start, a new
+password among them, and the database refused its own launcher).
+`config_manager._read_config`, in order:
+
+- **It reads**: the settings, over the defaults.
+- **The system refuses it** (another program holds it, no permission): the
+  start stops with words, and nothing is written.
+- **Damaged, or lost beside a cluster that was made** (`global/pg_control` in
+  its data folder, `db_init.cluster_made`): the settings come back from the last
+  start's `backend.env`, which is written only once PostgreSQL took that
+  password; what the backend's own lines do not say rides its
+  `SAUTIUM_LAUNCHER_SETTINGS` line, with no secret in it. The damaged file is
+  kept beside the new one, dated, and the window says what came back.
+- **Neither of them left**: the start stops and says what to put back.
+
+A password the cluster refuses is held against the last start's the same way
+(`db_init.settle_password`). The file is saved whole and flushed, readable by
+its user alone; a save the disk refuses is said in the window that asked for
+it. Notes of a start wait in the file (`_start_notes`) until a window showed
+them.
 
 ### HQPlayer Desktop's data folder
 
@@ -454,7 +492,10 @@ and names the others, and its judges — the Rescan's plan, "Scan for new"'s
 set-aside, the yes's check — judge only what was walked: **away** is a file
 a Rescan did not find where its folder answers, and a folder that does not
 answer is **not connected** (its albums play as a phantom does, a warning
-toast at its onset, its dimmed row in Settings › Library). A folder leaves
+toast at its onset, its dimmed row in Settings › Library). One the system
+refuses to let the node read (a permission, a share's password) is judged
+the same and said apart, with the system's own reason, on the page and in the
+log (since 2026-12-23, `scanner.folder_refused`). A folder leaves
 only by the owner's confirmed "Forget this disk and its albums", connected
 or not — what only its files held goes, as every removal takes; listens and
 a heard or analysed track stay. A disk plugged in that the library never had
@@ -566,6 +607,6 @@ says its commit alone, and no constant says a version.
 - `backend/library_root.py` + `backend/mount_watch.py` — The library's folders (`library_folders`, several at once since 2026-11-26: given, added — the inner refused, the outer merged —, named; the roots, the boundary every named path is resolved against; the picker's listing — a disk is a point a whole filesystem is mounted at, "safe to pull" the superblock's read-only word —; a disk the library never had, counted once a mount and offered for one tap), the mount table's wake for a disk plugged in later and, since 2026-11-22, the automount's word of a volume nothing mounted (`<the automount's folder>/.unread/<kernel name>`: the boot, the type — or, since 2026-11-24, `ambivalent` / `unknown` for a volume no one filesystem is found on —, the label, read bounded and never through a link; its folder watched by inotify; the notice `disk.unread.<name>` and the folder sheet's row)
 - `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` — New music appears by itself (since 2026-11-17): the folder watcher over the OS's calls (inotify, ReadDirectoryChangesW, FSEvents) where the mount delivers events, feeding the one scan queue (`main.request_scan`); a file read again when its stat moves (`file_stat`: the change time no tag editor sets back, the birth time that is a file's arrival), in place; the folder rule of album identity
 - `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` — The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`; an update's stages and expected length since 2026-12-12)
-- `desktop/agent_login.py` — Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event; every CLI spawn's updates shut (`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin (`install_pinned`: `npm ci` of the tree's lockfile, again at a start whose tree moved the pin; since 2026-12-02). Since 2026-12-15 (AGENT-CLI-1, B-462) the install names the platform (`--os`/`--cpu` of `npm_platform`, the machine's processor even under Rosetta), runs no vendor script (`--ignore-scripts`, `--include=optional`) and keeps the CLI only once its platform package's program answers `--version`; the launcher and the backend run that program (`native_binary`), never Claude Code's `bin/claude.exe` — a placeholder with no `#!` until the vendor's postinstall replaces it, which a person's `ignore-scripts`, `omit=optional` or an x64 Node under Rosetta left in place with `npm ci` exiting 0 (on a Mac launcher: "Exec format error"); a start reinstalls a prefix without that program, and a program that will not start, or that the system ends at its start (SIGILL, SIGBUS, SIGSEGV, SIGSYS), is the AI screen's `cannot_run`. A sign-in's kill (Cancel, the deadline, a sign-out) ends the run's process group on POSIX (a session of its own), and on Windows a `.cmd`/`.bat` shim's Job object (created suspended, assigned, resumed) or the CLI's own binary alone — a browser the CLI started cold is in its job, so the job is only where the CLI is a grandchild; a killed run's end reads the store (`stored`), and a sign-in the CLI stored before the kill ends `completed` (since 2026-12-15, B-455); since 2026-12-21 (B-456) an assistant's chat turn is spawned and killed by the same helpers (`spawn_whole`, `end_whole`; on Windows every turn in a job, a turn opening no browser) when the token that started it is signed out
+- `desktop/agent_login.py` — Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event; every CLI spawn's updates shut (`UPDATES_SHUT`), Claude Code's own usage metrics and error reports off in every one (`REPORTS_SHUT`, since 2026-12-23), the environment each of them starts with (`agent_env`: since 2026-12-23 a list — the system's own names, a proxy, certificates, the CLIs' own settings — and nothing else of the node's, so neither its secrets nor a provider plugin's credential; a Bedrock or Vertex sign-in by environment variables is not on it), and the launcher's install of a CLI at the release's pin (`install_pinned`: `npm ci` of the tree's lockfile, again at a start whose tree moved the pin; since 2026-12-02). Since 2026-12-15 (AGENT-CLI-1, B-462) the install names the platform (`--os`/`--cpu` of `npm_platform`, the machine's processor even under Rosetta), runs no vendor script (`--ignore-scripts`, `--include=optional`) and keeps the CLI only once its platform package's program answers `--version`; the launcher and the backend run that program (`native_binary`), never Claude Code's `bin/claude.exe` — a placeholder with no `#!` until the vendor's postinstall replaces it, which a person's `ignore-scripts`, `omit=optional` or an x64 Node under Rosetta left in place with `npm ci` exiting 0 (on a Mac launcher: "Exec format error"); a start reinstalls a prefix without that program, and a program that will not start, or that the system ends at its start (SIGILL, SIGBUS, SIGSEGV, SIGSYS), is the AI screen's `cannot_run`. A sign-in's kill (Cancel, the deadline, a sign-out) ends the run's process group on POSIX (a session of its own), and on Windows a `.cmd`/`.bat` shim's Job object (created suspended, assigned, resumed) or the CLI's own binary alone — a browser the CLI started cold is in its job, so the job is only where the CLI is a grandchild; a killed run's end reads the store (`stored`), and a sign-in the CLI stored before the kill ends `completed` (since 2026-12-15, B-455); since 2026-12-21 (B-456) an assistant's chat turn is spawned and killed by the same helpers (`spawn_whole`, `end_whole`; on Windows every turn in a job, a turn opening no browser) when the token that started it is signed out
 - `backend/agent_install.py` — Claude Code on an image that does not carry it (since 2026-12-02, AGENT-PIN-1): the lockfile's platform package fetched from npm at the person's pick into `~/.cache/sautium/claude-code/`, run only after its check against the lockfile (`checked`), its install's state and progress as events; the vendor's refusal of a carried version is `AgentAuth.version_refused` in `claude_code.py`
 - `backend/assistant_queries.py` — Catalog queries + result formatting SHARED by both assistant tool surfaces (MCP + `backend/tools/definitions.py`) — one copy, so neither drifts owned-only

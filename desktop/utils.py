@@ -2,6 +2,7 @@
 Utility functions for Sautium desktop launcher.
 """
 
+import errno
 import json
 import logging
 import os
@@ -12,13 +13,12 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
-from desktop.agent_login import UPDATES_SHUT, native_binary
+from desktop.agent_login import UPDATES_SHUT, agent_env, native_binary
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,8 @@ def claim_windows_app_identity() -> None:
     AppUserModelID the taskbar files a pythonw-hosted window under the
     interpreter's identity — a second button, its icon, "pin" pinning
     python — and without the mutex an upgrade could rewrite a runtime that
-    is in use."""
+    is in use. The mutex is Setup's sign alone: that there is one launcher
+    is one_launcher's to hold, a data folder."""
     if sys.platform != "win32":
         return
     import ctypes
@@ -242,10 +243,8 @@ def claude_authenticated() -> bool:
     claude = get_claude_executable()
     if claude is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # Judged on the subscription the assistant bills, not a stray API key.
-    env.pop("ANTHROPIC_API_KEY", None)
+    # Judged on the subscription the assistant bills: agent_env carries no API key
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {"capture_output": True, "text": True, "encoding": "utf-8",
               "errors": "replace", "timeout": 30, "env": env}
     if sys.platform == "win32":
@@ -274,11 +273,9 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
     claude = get_claude_executable()
     if claude is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # The assistant runner drops ANTHROPIC_API_KEY so the CLI bills the OAuth
-    # subscription — the probe must test the same path, not a stray key.
-    env.pop("ANTHROPIC_API_KEY", None)
+    # The runner's own: no API key, so the CLI bills the OAuth subscription —
+    # the probe must test the same path, not a stray key.
+    env = {**agent_env(), **UPDATES_SHUT}
     # Like every Claude Code spawn, it names what it may use: no tool, no
     # MCP server (not the user's own either), one turn — in the temp
     # directory, stdin closed.
@@ -405,10 +402,7 @@ def codex_authenticated() -> bool:
     codex = get_codex_executable()
     if codex is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    env.pop("OPENAI_API_KEY", None)
-    env.pop("CODEX_API_KEY", None)
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {"capture_output": True, "timeout": 30, "env": env}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -431,12 +425,8 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
     codex = get_codex_executable()
     if codex is None:
         return False
-    env = os.environ.copy()
-    env.update(UPDATES_SHUT)
-    # Mirror the runner: with auth.json present the env keys are dropped
-    # so the probe tests the stored credential, not a stray API key.
-    env.pop("OPENAI_API_KEY", None)
-    env.pop("CODEX_API_KEY", None)
+    # The runner's own: no API key, so the probe tests the stored credential
+    env = {**agent_env(), **UPDATES_SHUT}
     kwargs = {
         "capture_output": True, "text": True,
         "encoding": "utf-8", "errors": "replace",
@@ -599,21 +589,6 @@ def find_available_port(preferred: int) -> int:
     raise RuntimeError(f"No available port found near {preferred}")
 
 
-def get_local_ip() -> str:
-    """Get the local network IP address for LAN access.
-
-    This asks the kernel which source address it would use to reach the
-    internet, so it returns the default route's interface. Tailscale does not
-    take the default route, which is why it never shows up here — see
-    get_tailscale_ip()."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
-
-
 _TAILSCALE_BINARIES = (
     r"C:\Program Files\Tailscale\tailscale.exe",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -623,29 +598,13 @@ _TAILSCALE_BINARIES = (
 )
 
 
-_tailscale_cache: Tuple[float, Optional[str]] = (0.0, None)
-
-
 def get_tailscale_ip() -> Optional[str]:
     """This node's Tailscale address, or None when Tailscale is not running.
 
     Asks the CLI rather than scanning interfaces, because the question is
     "is Tailscale up right now", not "is it installed" — and because an
     interface scan for 100.64/10 has a real false positive: a laptop tethered
-    to a phone gets a carrier CGNAT address in exactly that range.
-
-    Cached briefly: this spawns a process, and callers redraw on a timer."""
-    global _tailscale_cache
-    checked, cached = _tailscale_cache
-    if time.monotonic() - checked < 60.0:
-        return cached
-
-    result = _probe_tailscale()
-    _tailscale_cache = (time.monotonic(), result)
-    return result
-
-
-def _probe_tailscale() -> Optional[str]:
+    to a phone gets a carrier CGNAT address in exactly that range."""
     for binary in _TAILSCALE_BINARIES:
         try:
             out = subprocess.run(
@@ -1005,3 +964,22 @@ def _windows_console_events(heard, stop_now) -> None:
     if not kernel32.SetConsoleCtrlHandler(_console_handler, True):
         logger.warning("Console events not watched: SetConsoleCtrlHandler failed (%d)",
                        ctypes.get_last_error())
+
+
+PORT_ADVICE = "Close it, or choose another port in Settings & Tools."
+
+
+def port_refusal(port: int, host: str) -> Optional[str]:
+    """Why a server about to listen on `host`:`port` could not, None where it
+    could: the bind it is about to make, made here."""
+    with socket.socket() as probe:
+        if sys.platform != "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # as asyncio's server
+        try:
+            probe.bind((host, port))
+        except OSError as e:
+            logger.error(f"Port {port} cannot be bound: {e!r}")
+            if e.errno == errno.EADDRINUSE:
+                return f"Port {port} is used by another program. {PORT_ADVICE}"
+            return f"Port {port} cannot be used ({e.strerror}). Choose another port in Settings & Tools."
+    return None

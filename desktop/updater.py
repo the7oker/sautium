@@ -28,6 +28,7 @@ installs are not done here — see perform_update.
 
 import hashlib
 import itertools
+import json
 import logging
 import os
 import re
@@ -39,7 +40,12 @@ import sys
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Callable, Tuple, List
+from typing import Callable, Dict, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:         # Windows
+    fcntl = None
 
 from desktop import release_verify
 
@@ -80,6 +86,26 @@ FLOOR = (0, 1, 1)
 
 class UpdateError(RuntimeError):
     """git failed on the way to origin's releases (no network, no origin)."""
+
+
+class TreeCut(UpdateError):
+    """A move of the tree that was cut could be neither finished nor undone:
+    its files are of two versions, and nothing may start on them."""
+
+    @property
+    def words(self) -> str:
+        return ("An update was cut short, and Sautium's files are of two versions. Neither could be put back whole: "
+                f"{str(self)[:200]}")
+
+
+class UpdateStopped(RuntimeError):
+    """An update ended where the node may not be started, with the words for
+    the window. `moved`: the tree is at the new version, so only a new
+    process may start it."""
+
+    def __init__(self, words: str, moved: bool = False):
+        super().__init__(words)
+        self.moved = moved
 
 
 @dataclass(frozen=True)
@@ -176,43 +202,300 @@ def _git() -> str:
     return str(git)
 
 
-def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30) -> subprocess.CompletedProcess:
+def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30,
+             flushed: bool = False) -> subprocess.CompletedProcess:
     """Run a git command in `cwd`, by default our own tree."""
-    if cwd is None:
-        from desktop.utils import get_project_root
-        cwd = str(get_project_root())
     # UTF-8 whatever the locale (git writes commit subjects in it): Windows'
     # ANSI code page cannot decode every byte git may print.
-    kwargs = {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": timeout,
-        "cwd": cwd,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    try:
-        return subprocess.run([_git()] + args, **kwargs)
-    except subprocess.TimeoutExpired as exc:
-        raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
+    result = _git_bytes(args, cwd, timeout=timeout, flushed=flushed)
+    result.stdout, result.stderr = (out.decode("utf-8", "replace").replace("\r\n", "\n")
+                                    for out in (result.stdout, result.stderr))
+    return result
 
 
 def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"",
-               timeout: int = 60) -> subprocess.CompletedProcess:
+               timeout: int = 60, flushed: bool = False) -> subprocess.CompletedProcess:
     """A git command whose output stays the bytes git wrote: a signature
-    covers a tag object byte for byte, and a text decode may alter it."""
+    covers a tag object byte for byte, and a text decode may alter it.
+    `flushed`: what it wrote under .git — objects, index, refs — is on the
+    disk when it ends, which git does not see to by itself."""
     if cwd is None:
         from desktop.utils import get_project_root
         cwd = str(get_project_root())
-    kwargs = {"capture_output": True, "timeout": timeout, "cwd": cwd, "input": stdin}
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    own = ["-c", "core.fsync=all"] if flushed else []
+    with subprocess.Popen([_git(), *own, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _end(proc)
+            raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
+        except BaseException:
+            _end(proc)
+            raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """A git past its time ends with everything it runs: on Windows `git` is
+    MinGit's wrapper, and the git behind it wrote on after the wrapper alone
+    was killed."""
+    import psutil
     try:
-        return subprocess.run([_git()] + args, **kwargs)
-    except subprocess.TimeoutExpired as exc:
-        raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
+        top = psutil.Process(proc.pid)
+        running = [top] + top.children(recursive=True)
+    except psutil.NoSuchProcess:
+        return
+    for process in running:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(running)
+
+
+# A move of the tree (`reset --hard`, `checkout`) lays its files one by one
+# and moves HEAD last. Cut in the middle — the power, the session's end, a
+# kill — it leaves files of two versions and git's own index.lock, past which
+# no later git gets: every update and every reinstall then failed on "File
+# exists", and the services ran on the mix (until 2026-12-23). So the move is
+# written down before it begins and struck off once it is whole; whoever comes
+# next — the updater, the launcher's start, a bootstrap — finishes or undoes
+# it first (`settle`).
+MOVE_MARK = "sautium-move"
+# Nobody waits for it but the update itself: long enough for a disk and an
+# antivirus that take minutes over the tree, short of a git that hangs.
+_MOVE_SECONDS = 1800
+
+
+# Said while a move that was cut is finished or undone
+FINISHING = "Finishing an update that was cut short…"
+
+
+def _git_dir(cwd: Optional[str]) -> Path:
+    result = _git_cmd(["rev-parse", "--absolute-git-dir"], cwd)
+    if result.returncode != 0:
+        raise UpdateError(f"not a repository: {result.stderr.strip()}")
+    return Path(result.stdout.strip())
+
+
+def _left_locks(git_dir: Path) -> Dict[Path, int]:
+    """The locks in a git folder, each with its time: what a cut git leaves
+    of its index, its refs, its config, and what a live one holds."""
+    probe = git_dir / PROBE_DIR
+    found = {}
+    for lock in (*git_dir.glob("*.lock"), *(git_dir / "refs").rglob("*.lock"),
+                 *probe.glob("*.lock"), *(probe / "refs").rglob("*.lock")):
+        try:
+            found[lock] = lock.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+    return found
+
+
+def _move_tree(args: List[str], release: Release, cwd: Optional[str] = None) -> None:
+    """One git that moves the tree to `release`, whole or as `settle` leaves
+    it; UpdateError where the tree is not at the release after it."""
+    git_dir = _git_dir(cwd)
+    if (git_dir / "index.lock").exists():
+        # Not one a cut move of ours left (settled before): a git at work here
+        raise UpdateError(f"another git is at work in this checkout, or one was cut: {git_dir / 'index.lock'}")
+    mark = git_dir / MOVE_MARK
+    _write_mark(mark, _rev("HEAD", cwd), release.commit, release.name)
+    try:
+        result = _git_cmd(args, cwd, timeout=_MOVE_SECONDS, flushed=True)
+        if result.returncode != 0:
+            raise UpdateError(f"git {args[0]} failed: {result.stderr.strip()}")
+    except UpdateError as exc:
+        logger.warning(f"the move to {release.name} was cut: {exc}")
+        if settle(cwd) != release.commit:
+            raise
+        return
+    try:
+        _strike_off(mark, cwd)
+    except (UpdateError, OSError) as exc:       # a scanner holds the mark, say
+        logger.warning(f"the move to {release.name} is whole; its mark stays until the next start: {exc}")
+
+
+def _strike_off(mark: Path, cwd: Optional[str]) -> None:
+    """The move is whole, or undone. Its files go onto the disk before the
+    mark goes: git leaves them in the system's cache, and a power cut in the
+    next seconds would leave them empty with nothing to say so."""
+    move = json.loads(mark.read_text(encoding="utf-8"))
+    tree = _top(cwd)
+    names = _files_between(move["from"], move["to"], cwd) if move["from"] else _listed(
+        ["ls-tree", "-r", "-z", "--name-only", move["to"]], cwd)
+    for name in names:
+        try:
+            with open(tree / name, "r+b") as laid:      # Windows flushes only a file open for writing
+                if hasattr(fcntl, "F_FULLFSYNC"):       # macOS's fsync stops at the drive's cache
+                    fcntl.fcntl(laid.fileno(), fcntl.F_FULLFSYNC)
+                else:
+                    os.fsync(laid.fileno())
+        except FileNotFoundError:
+            continue            # the version laid has it no more
+        except OSError as exc:
+            logger.warning(f"{name} was not flushed to the disk: {exc}")
+    mark.unlink()
+
+
+def _files_between(old: str, new: str, cwd: Optional[str], *only: str) -> List[str]:
+    """The files that differ between two versions."""
+    return _listed(["diff", "--name-only", "-z", "--no-renames", *only, old, new], cwd)
+
+
+def _listed(args: List[str], cwd: Optional[str]) -> List[str]:
+    result = _git_cmd(args, cwd)
+    if result.returncode != 0:
+        raise UpdateError(f"git {args[0]} failed: {result.stderr.strip()}")
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def _top(cwd: Optional[str]) -> Path:
+    return Path(_git_cmd(["rev-parse", "--show-toplevel"], cwd).stdout.strip()).resolve()
+
+
+def _gits_at(tree: Path) -> list:
+    """The gits at work in `tree`: one that outlived the launcher or the
+    bootstrap that ran it still writes there."""
+    import psutil
+    found = []
+    for process in psutil.process_iter():
+        try:
+            if process.name().lower().startswith("git") and Path(process.cwd()).resolve().is_relative_to(tree):
+                found.append(process)
+        except (psutil.Error, OSError, RuntimeError, SystemError):
+            continue        # another account's, or one the system will not describe: none of ours
+    return found
+
+
+def settle(cwd: Optional[str] = None) -> Optional[str]:
+    """A move of this tree that was cut is finished, or undone where it
+    cannot be: the commit the tree is at, whole again — None where no move
+    was cut. TreeCut where neither worked, the mark left for the next try.
+    Works offline: the release was fetched before its move began."""
+    try:
+        return _settle(cwd)
+    except TreeCut:
+        raise
+    except (UpdateError, OSError, ValueError) as exc:
+        raise TreeCut(str(exc)) from exc
+
+
+def _settle(cwd: Optional[str]) -> Optional[str]:
+    git_dir = _git_dir(cwd)
+    mark = git_dir / MOVE_MARK
+    left = _left_locks(git_dir)
+    if not mark.exists() and not left:
+        return None
+    tree = _top(cwd)
+    import psutil
+    if psutil.wait_procs(_gits_at(tree), timeout=_MOVE_SECONDS)[1]:
+        raise TreeCut(f"another git is still at work in {tree}")
+    head = _rev("HEAD", cwd)
+    index_lock = git_dir / "index.lock"
+    if not mark.exists() and head and index_lock in left and index_lock.exists():
+        # Cut under an updater that kept no mark (before 0.3.20), or no move
+        # at all: the version HEAD names is the one to go back to
+        _write_mark(mark, None, head, "the version it was at", edits=True)
+    _drop_locks(left)
+    if not mark.exists():
+        return None
+    # The index is made again from HEAD, and each file read against it: the one
+    # left may be damaged, which every move stops at, or may vouch by its size
+    # and time for a file the power left full of zeroes
+    (git_dir / "index").unlink(missing_ok=True)
+    if head:
+        _git_cmd(["read-tree", head], cwd, timeout=300)
+        _git_cmd(["update-index", "-q", "--refresh"], cwd, timeout=300)
+    move = json.loads(mark.read_text(encoding="utf-8"))
+    if move.get("edits"):
+        _set_aside(head, cwd)
+    said = ""
+    for commit in filter(None, (move["to"], move["from"])):
+        # A first checkout has no HEAD to reset yet
+        there = ["reset", "--hard", commit] if head else ["checkout", "--force", "-B", "main", commit]
+        try:
+            result = _git_cmd(there, cwd, timeout=_MOVE_SECONDS, flushed=True)
+        except UpdateError as exc:
+            said = str(exc)
+        else:
+            if result.returncode == 0:
+                if commit != move["to"]:
+                    # git does not know them at this version, and they would
+                    # run beside it: a migration, say
+                    for name in _files_between(commit, move["to"], cwd, "--diff-filter=A"):
+                        (tree / name).unlink(missing_ok=True)
+                _strike_off(mark, cwd)
+                logger.info(f"a move of the tree that was cut is settled: the tree is at {commit[:12]}")
+                return commit
+            said = result.stderr.strip()
+        logger.warning(f"the tree could not be brought to {commit[:12]}: {said}")
+        _drop_locks(_left_locks(git_dir))       # of a git that _end killed
+    raise TreeCut(said)
+
+
+def _drop_locks(left: Dict[Path, int]) -> None:
+    """The locks `left` by gits that work no more; one of the same name taken
+    since is a live git's."""
+    for lock, taken in left.items():
+        try:
+            if lock.stat().st_mtime_ns != taken:
+                continue
+            lock.unlink()
+        except FileNotFoundError:
+            continue
+        logger.warning(f"removed {lock.name}, left by a git that was cut")
+
+
+def _free_locks() -> None:
+    """A fetch that was cut leaves locks too, past which no later fetch gets,
+    and no update is ever offered. A cut move is not this one's to mend
+    (LauncherApp._mend_tree)."""
+    if is_managed_install() and not tree_cut():
+        try:
+            settle()
+        except TreeCut as exc:      # a git still at work: the files are one version's
+            raise UpdateError(str(exc)) from exc
+
+
+def _write_mark(mark: Path, come_from: Optional[str], to: str, name: str, edits: bool = False) -> None:
+    """`edits`: the tree's own edits are set aside before it is moved."""
+    written = mark.with_suffix(".new")
+    with open(written, "w", encoding="utf-8") as out:
+        json.dump({"from": come_from, "to": to, "name": name, "edits": edits}, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(written, mark)
+
+
+def tree_cut() -> bool:
+    """Whether a move of OUR tree was cut. Only where the updater owns the
+    tree: a lock, or a mark, in a developer's checkout is his to look at. The
+    index's lock alone, as the bootstraps ask: a fetch holds others."""
+    if not is_managed_install():
+        return False
+    git_dir = get_project_root() / ".git"
+    return git_dir.is_dir() and any((git_dir / name).exists() for name in (MOVE_MARK, "index.lock"))
+
+
+def _set_aside(head: Optional[str], cwd: Optional[str] = None) -> Optional[Path]:
+    """The tree's own edits kept as a patch, never discarded: `git apply` on
+    the commit it names brings them back. A file in the data dir, not a
+    stash. None when there are none."""
+    from datetime import datetime
+    from desktop.config_manager import get_data_dir
+    if not head or not _git_cmd(["status", "--porcelain", "--untracked-files=no"], cwd, timeout=300).stdout.strip():
+        return None
+    folder = get_data_dir() / "local-edits"
+    folder.mkdir(exist_ok=True)
+    kept = folder / f"{datetime.now():%Y%m%d-%H%M%S}-{head[:12]}.patch"
+    saved = _git_cmd(["diff", "--binary", f"--output={kept}", "HEAD"], cwd, timeout=300)
+    if saved.returncode != 0:
+        raise UpdateError(f"could not set local edits aside: {saved.stderr.strip()}")
+    logger.warning(f"local edits set aside in {kept}")
+    return kept
 
 
 def _rev(ref: str, cwd: Optional[str] = None) -> Optional[str]:
@@ -371,7 +654,7 @@ def _fetch_release(name: str, oid: str, cwd: Optional[str]) -> bool:
     """Fetch a release that verified in the probe, history and all; False
     when origin's tag is no longer the object that verified."""
     result = _git_cmd(["fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{name}:{RELEASE_REFS}{name}"],
-                      cwd, timeout=1800)
+                      cwd, timeout=1800, flushed=True)
     if result.returncode != 0:
         raise UpdateError(f"git fetch of {name} failed: {result.stderr.strip()}")
     return _rev(f"{RELEASE_REFS}{name}", cwd) == oid
@@ -1035,8 +1318,9 @@ def check_for_updates() -> Optional[Survey]:
     logged)."""
     if not is_git_repo():
         return None
-    _migrate_origin()
     try:
+        _free_locks()
+        _migrate_origin()
         return survey(installed_signers(), _rev("HEAD"))
     except UpdateError as exc:
         logger.warning(str(exc))
@@ -1084,9 +1368,16 @@ def reset_to_release() -> Tuple[str, Optional[Release], Optional[str], Optional[
 
     Returns:
         (old_hash before the move, the release moved to or None, error or
-        None, the patch the tree's own edits were set aside in or None)
+        None, the patch the tree's own edits were set aside in or None).
+        TreeCut when the move was cut and the tree is no version whole. A
+        tree an earlier move left cut is mended before this
+        (perform_update).
     """
     old_hash = _rev("HEAD") or ""
+    try:
+        _free_locks()
+    except UpdateError as exc:
+        return old_hash, None, str(exc), None
 
     status = _git_cmd(["status", "--porcelain", "--untracked-files=no"])
     if status.returncode != 0:
@@ -1112,22 +1403,14 @@ def reset_to_release() -> Tuple[str, Optional[Release], Optional[str], Optional[
         return old_hash, None, "no signed release descends from this checkout", None
 
     set_aside = None
-    if edited:
-        # Kept, never discarded: `git apply` on the old commit brings the
-        # edits back. A file in the data dir, not a stash.
-        from datetime import datetime
-        from desktop.config_manager import get_data_dir
-        folder = get_data_dir() / "local-edits"
-        folder.mkdir(exist_ok=True)
-        set_aside = folder / f"{datetime.now():%Y%m%d-%H%M%S}-{old_hash[:12]}.patch"
-        saved = _git_cmd(["diff", "--binary", f"--output={set_aside}", "HEAD"])
-        if saved.returncode != 0:
-            return old_hash, None, f"could not set local edits aside: {saved.stderr.strip()}", None
-        logger.warning(f"local edits set aside in {set_aside}")
-
-    result = _git_cmd(["reset", "--hard", release.commit], timeout=120)
-    if result.returncode != 0:
-        return old_hash, None, f"git reset failed: {result.stderr.strip()}", set_aside
+    try:
+        if edited:
+            set_aside = _set_aside(old_hash)
+        _move_tree(["reset", "--hard", release.commit], release)
+    except TreeCut:
+        raise
+    except UpdateError as exc:
+        return old_hash, None, str(exc), set_aside
     logger.info(f"checkout moved {old_hash[:12]} -> {release.commit[:12]} ({release.name})")
     return old_hash, release, None, set_aside
 
@@ -1168,6 +1451,7 @@ def install_release(app_dir: str, signers_file: str) -> Optional[Release]:
     having found nothing."""
     signers = release_verify.parse_allowed_signers(
         Path(signers_file).read_text(encoding="utf-8"), signers_file)
+    settle(app_dir)
     head = _rev("HEAD", app_dir)
     mine = installer_version()
     if head:
@@ -1183,9 +1467,7 @@ def install_release(app_dir: str, signers_file: str) -> Optional[Release]:
     if head and release.version <= held:
         logger.info(f"no release newer than the tree's ({'.'.join(map(str, held))}) verifies here")
         return None
-    result = _git_cmd(["checkout", "--force", "-B", "main", release.commit], app_dir, timeout=300)
-    if result.returncode != 0:
-        raise UpdateError(f"git checkout of {release.name} failed: {result.stderr.strip()}")
+    _move_tree(["checkout", "--force", "-B", "main", release.commit], release, app_dir)
     logger.info(f"installed {release.name} ({release.commit[:12]})")
     return release
 
@@ -1198,7 +1480,8 @@ def perform_update(
     """
     Full update sequence, with P2P already stopped by the caller (it owns the
     manager, and the slot it empties is what the restart's "up" refills):
-    1. Stop backend + tracker (keep PostgreSQL)
+    1. Stop backend + tracker (keep PostgreSQL). On a tree an earlier move
+       left cut that one is settled then, and the launcher comes back
     2. Move the checkout to the offered release (fetch, verify, reset --hard
        to its commit; a managed tree's own edits are set aside as a patch
        first)
@@ -1221,6 +1504,7 @@ def perform_update(
         (success, changelog_lines, relaunch_launcher, services_up) —
         services_up says whether the backend answered after the restart;
         always False with a relaunch, whose successor starts them.
+        UpdateStopped where the node is to stay down.
     """
     service_manager.stop_tracker()
     service_manager.stop_backend()
@@ -1228,15 +1512,24 @@ def perform_update(
     if progress_cb:
         progress_cb("Downloading updates...")
 
-    # The services are down from here on: whatever breaks before they are
-    # started again, they come back up and the failure is reported — never a
-    # node left stopped.
+    # The services are down from here on: whatever breaks while the tree is
+    # whole, they come back up and the failure is reported. On a tree of two
+    # versions, or a database its version could not change, they stay down.
     try:
+        if tree_cut():
+            if progress_cb:
+                progress_cb(FINISHING)
+            if settle() is not None:
+                return True, [], True, False        # this process is of the version before it
         old_hash, release, error, set_aside = reset_to_release()
         if not error:
             changelog = [release.label] + get_update_changelog(old_hash)
             migrations = has_new_migrations(old_hash)
             relaunch = has_launcher_changes(old_hash) or set_aside is not None
+    except TreeCut as exc:
+        logger.error(f"update failed, the tree is cut: {exc}")
+        _update_failed(config, "checkout", str(exc))
+        raise UpdateStopped(exc.words) from exc
     except Exception as exc:
         logger.exception("update failed")
         error = f"{type(exc).__name__}: {exc}"
@@ -1261,6 +1554,8 @@ def perform_update(
         except Exception as e:
             logger.error(f"Migration after update failed: {e}")
             _update_failed(config, "migration", str(e))
+            raise UpdateStopped(f"{release.label} is in place, but its change to the database failed: "
+                                f"{str(e).strip()[:200]}", moved=True) from e
 
     # An edit just set aside may still be loaded in this process — a
     # hot-patched desktop/ module — and only a new process drops it (relaunch,
@@ -1286,15 +1581,20 @@ def perform_update(
 
 
 if __name__ == "__main__":
-    # The bootstraps' first clone (desktop/windows/bootstrap.py,
-    # desktop/macos/bootstrap.py), run from the installer's payload:
+    # The bootstraps' first clone and the mending of a cut one
+    # (desktop/windows/bootstrap.py, desktop/macos/bootstrap.py), run from the
+    # installer's payload:
     #   python -B -m desktop.updater install-release <app dir> <signers file>
-    # Exit 0 with the release checked out, 3 with none to take, 1 when origin
-    # could not be read or the checkout failed.
+    #   python -B -m desktop.updater settle <app dir>
+    # Exit 0 with the release checked out (the tree whole), 3 with none to
+    # take, 1 when origin could not be read or the tree could not be moved.
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    if len(sys.argv) != 4 or sys.argv[1] != "install-release":
-        sys.exit("usage: python -m desktop.updater install-release <app dir> <signers file>")
+    if (sys.argv[1:2], len(sys.argv)) not in ((["install-release"], 4), (["settle"], 3)):
+        sys.exit("usage: python -m desktop.updater install-release <app dir> <signers file> | settle <app dir>")
     try:
+        if sys.argv[1] == "settle":
+            settle(sys.argv[2])
+            sys.exit(0)
         sys.exit(0 if install_release(sys.argv[2], sys.argv[3]) else 3)
     except UpdateError as exc:
         logger.error(str(exc))

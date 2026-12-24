@@ -232,11 +232,13 @@ def pending_slice_mbids(dsn: str, limit: int, newest: Optional[str]) -> list:
 
 
 def import_batch(dsn: str, source_node: str, source_addr: Optional[str],
-                 verified: list, relay: Optional[str] = None) -> int:
+                 verified: list, relay: Optional[str] = None) -> tuple[int, list]:
     """One transaction for a batch of verified slices, under the loader's
-    lock (a full load must never interleave with an import). The penalties
-    are read again inside it: a verdict that committed while the batch was
-    verified, or the lock awaited, lands nothing of the key it penalized."""
+    lock (a full load must never interleave with an import): the recordings
+    written, and the artists the database refused — each alone, still pending
+    for another source. The penalties are read again inside it: a verdict
+    that committed while the batch was verified, or the lock awaited, lands
+    nothing of the key it penalized."""
     from desktop.p2p import slice_checks, slice_trust
     conn = psycopg2.connect(dsn)
     try:
@@ -249,17 +251,28 @@ def import_batch(dsn: str, source_node: str, source_addr: Optional[str],
             if slice_checks.source_refused(conn, relay):
                 with conn.cursor() as cur:
                     cur.execute("ROLLBACK")
-                return 0
+                return 0, []
             penalized = slice_trust.penalized_keys(conn)
-            recordings = 0
+            recordings, refused = 0, []
             for mbid, core, blob_gz, entry, *_cert in verified:
                 if (entry.get("author_pubkey") or "").lower() in penalized:
                     continue
-                recordings += lb_slice_queries.import_slice(
-                    conn, mbid, core, blob_gz, entry, source_node, source_addr, relay)
+                with conn.cursor() as cur:
+                    cur.execute("SAVEPOINT slice_artist")
+                try:
+                    recordings += lb_slice_queries.import_slice(
+                        conn, mbid, core, blob_gz, entry, source_node, source_addr, relay)
+                except psycopg2.Error:
+                    with conn.cursor() as cur:
+                        cur.execute("ROLLBACK TO SAVEPOINT slice_artist")
+                    logger.warning(f"LB slice for {mbid} from {source_node[:16]} could not be "
+                                   "imported — that artist alone is left out", exc_info=True)
+                    refused.append(mbid)
+                with conn.cursor() as cur:
+                    cur.execute("RELEASE SAVEPOINT slice_artist")
             with conn.cursor() as cur:
                 cur.execute("COMMIT")
-            return recordings
+            return recordings, refused
         except Exception:
             with conn.cursor() as cur:
                 cur.execute("ROLLBACK")
@@ -861,13 +874,13 @@ class LbSliceCycle:
             verified = kept
         if dropped and not verified:
             return {"error": "all slices failed verification"}
-        recordings = 0
+        recordings, refused = 0, []
         if verified:
-            recordings = await loop.run_in_executor(
+            recordings, refused = await loop.run_in_executor(
                 None, import_batch, self.db_dsn, node, source_addr, verified, relay)
             await loop.run_in_executor(None, notify, self.db_dsn, "sautium_lb_done")
-        return {"imported": len(verified), "recordings": recordings,
-                "missing": missing, "dropped": dropped}
+        return {"imported": len(verified) - len(refused), "recordings": recordings,
+                "missing": missing + refused, "dropped": dropped}
 
     async def _publish(self, *, pending: int, served: int, unserved: int,
                        reason: str, sources: int, newest: Optional[str]) -> None:

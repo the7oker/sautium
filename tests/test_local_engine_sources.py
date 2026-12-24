@@ -7,6 +7,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -79,3 +81,69 @@ def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(m
     engine._handle(engine_mod.Command("slot_ready", index=2))
     assert opened == [settings.translate_to_local_path("/music/2.flac")]
     assert (said[-1].state, said[-1].queue_index) == ("playing", 2)
+
+
+_WORD = {1: "“t” doesn't play here — skipped", 2: "2 tracks don't play here — skipped",
+         4: "4 tracks don't play here — skipped", 5: "too many unplayable tracks", 6: "too many unplayable tracks"}
+
+
+def _engine(monkeypatch, opens: list):
+    """An engine over a queue of slots, each opening or not (`opens`), with no
+    device and no decoder: what it says, and the slots it decodes."""
+    queue, said, opened = CanonicalQueue(), [], []
+    queue.replace([_slot({"kind": "file", "path": f"/music/{n}.flac"}) for n in range(1, len(opens) + 1)])
+    good = {settings.translate_to_local_path(f"/music/{n}.flac") for n, ok in enumerate(opens, 1) if ok}
+    engine = engine_mod.Engine(queue, said.append, None, False)
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: (44100, 2, 100.0) if src in good else None)
+    monkeypatch.setattr(engine, "_open_stream", lambda rate, channels: True)
+    monkeypatch.setattr(engine, "_prefill_and_start", lambda: True)
+    monkeypatch.setattr(engine, "_spawn_ffmpeg",
+                        lambda src, *a, **k: opened.append(int(Path(src).stem)))
+    engine._stream_rate, engine._stream_channels = 44100, 2
+    return engine, queue, said, opened
+
+
+@pytest.mark.parametrize("bad", [1, 4, 5])
+def test_a_queue_that_opens_nowhere_says_so(monkeypatch, bad):
+    """Fewer than five files that do not open ended in a plain stop (B-599)."""
+    engine, _queue, said, opened = _engine(monkeypatch, [False] * bad)
+    engine._handle(engine_mod.Command("select", index=1))
+    assert (said[-1].state, said[-1].extra.get("error")) == ("stopped", _WORD[bad])
+    assert not opened
+
+
+def test_tracks_walked_past_on_the_way_to_one_that_opens_are_said(monkeypatch):
+    engine, _queue, said, opened = _engine(monkeypatch, [False, False, True])
+    engine._handle(engine_mod.Command("select", index=1))
+    assert (said[-1].state, said[-1].queue_index, said[-1].extra.get("error")) == ("playing", 3, _WORD[2])
+    assert opened == [3]
+
+
+@pytest.mark.parametrize("bad", [0, 2, 6])
+def test_a_tail_that_does_not_open_says_so_as_the_last_track_ends(monkeypatch, bad):
+    engine, queue, said, opened = _engine(monkeypatch, [True] + [False] * bad)
+    ring = types.SimpleNamespace(available_read=lambda: 0, frames_read=99, closed=False)
+    engine._ring = ring
+    engine._index, engine._current, engine._state = 1, queue.item_at(1), "playing"
+    engine._boundaries = [(1, 0, 100.0, queue.item_at(1))]
+    engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)
+    engine._advance()
+    assert (said[-1].state, said[-1].extra.get("error")) == \
+        ("stopped", _WORD.get(bad))
+
+
+def test_a_track_queued_behind_a_tail_that_does_not_open_is_reached(monkeypatch):
+    """The tail walked again counted twice: a radio fill behind three such
+    files was the sixth in a row, never tried."""
+    engine, queue, said, opened = _engine(monkeypatch, [True, False, False, False, True])
+    late = queue.item_at(5)
+    queue.remove(5)
+    engine._ring = types.SimpleNamespace(available_read=lambda: 512, frames_read=99, closed=False)
+    engine._index, engine._current, engine._state = 1, queue.item_at(1), "playing"
+    engine._boundaries = [(1, 0, 100.0, queue.item_at(1))]
+    engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)
+    engine._advance()
+    assert engine._ring.closed
+    queue.append([late])
+    engine._handle(engine_mod.Command("resync"))
+    assert opened == [5]

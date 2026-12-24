@@ -23,7 +23,7 @@ from typing import Callable, Optional, Union
 
 from psycopg2.extras import RealDictCursor
 
-from db_pool import transaction as _transaction
+from db_pool import run_on_lane, transaction as _transaction
 from desktop.p2p import diag_events
 from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
 
@@ -111,9 +111,10 @@ class _PlaySession:
         self.album = ident.get("album") or None
         self.duration = ident.get("duration")
         self.started_at = started_at
-        # Stamped by the tick that ends the listen, as it hands it over: the
-        # writer may come to it after a rewrite of its track has let it go
-        self.ended_at: Optional[datetime] = None
+        # When it was last heard: a listen ends there, not at the word that
+        # closes it — the next play may come a day after a pause, or after a
+        # tab that was never heard again
+        self.ended_at = started_at
         self.track_length = track_length
         self.max_position = 0.0
         # The furthest second on the output's own timeline since the listen
@@ -133,6 +134,11 @@ class _PlaySession:
         # held as a switch's carried listen, and ended by no one's judgment —
         # never a skip (B-286). A play of its track again goes on with it.
         self.cut = False
+        # Its output is out of hearing, and may play on (a browser tab whose
+        # channel dropped — `away`): held until the output is heard again or
+        # another word ends it, and kept with the queue's stop meanwhile
+        # (heard_to_keep). Ended so, it is no one's judgment either — no skip
+        self.lost = False
 
     @property
     def percent_listened(self) -> float:
@@ -155,6 +161,7 @@ class _PlaySession:
     def update_position(self, position: float) -> None:
         self.max_position = max(self.max_position, position)
         self.reached = max(self.reached, position)
+        self.ended_at = datetime.now(timezone.utc)
 
     def corrected_to(self, position: float) -> None:
         """The output set its clock to where it plays (a Seek of the node's
@@ -287,26 +294,44 @@ def heard_in(items: list) -> tuple[bool, Optional[tuple[int, float]]]:
 
 def heard_to_keep() -> Optional[tuple]:
     """The stop as the manager keeps it with the queue: what sounded last —
-    (item, second, length) — and whether it is open (_heard_open); None
-    when nothing did."""
+    (item, second, length) — whether it is open (_heard_open), and the listen
+    that stands there with its output out of hearing (_PlaySession.lost) as
+    what it had come to, else None; None when nothing sounded."""
     with _lock:
-        return None if _last_heard is None else (*_last_heard, _heard_open)
+        if _last_heard is None:
+            return None
+        s, listen = _held(), None
+        if s is not None and s.item is _last_heard[0]:
+            listen = {"started_at": s.started_at.isoformat(), "ended_at": s.ended_at.isoformat(),
+                      "second": s.max_position, "reached": s.reached, "length": s.track_length,
+                      "scrobbled": s.scrobbled, "submitted": s.submitted}
+        return (*_last_heard, _heard_open, listen)
 
 
-def heard_before(item, second: float, length: float, open_: bool) -> None:
+def heard_before(item, second: float, length: float, open_: bool, listen: Optional[dict] = None) -> None:
     """The stop the persisted queue kept, on its slot as the start restored
     it (PlaybackManager._restore_persisted_queue): what sounded last before
     this process, read by stop_in — the resting queue's status, the archive
     — as a stop heard here is, until something sounds (B-353). One kept
-    open is judged by the output's first word (track_play_event)."""
-    global _last_heard, _heard_open, _heard_owed
+    open is judged by the output's first word (track_play_event). `listen`:
+    the one held at that stop, held on: the tab that comes back goes on with
+    it, any other word ends it where it was last heard."""
+    global _last_heard, _heard_open, _heard_owed, _play_session
+    s = _play_session
+    if listen is not None:
+        s = _PlaySession(_play_identity(item), datetime.fromisoformat(listen["started_at"]), listen["length"])
+        s.ended_at = datetime.fromisoformat(listen["ended_at"])
+        s.max_position, s.reached = listen["second"], listen["reached"]
+        s.scrobbled, s.submitted = listen["scrobbled"], listen["submitted"]
+        s.item, s.lost = item, True
     with _lock:
+        _play_session = s
         _last_heard = (item, second, length)
         _heard_open = open_
         _heard_owed = "start" if open_ else None
 
 
-def silenced(*, plays_on: bool, away: bool = False) -> bool:
+def silenced(*, plays_on: bool, away: bool = False, unheard: bool = False) -> bool:
     """The output fell silent with no tick of the tracker's to say so: it
     went away (`disconnected`, which ends no listen), or was let go (an
     output switch, a hold, the node's stop). Whether a stretch of sound was
@@ -314,7 +339,9 @@ def silenced(*, plays_on: bool, away: bool = False) -> bool:
     unheard (`plays_on`: an HQPlayer gone, or let go with no Stop of the
     node's or its job's). `away`: gone out of reach, still the output — the
     stop kept open here is owed a judgment by its return's first word, as a
-    start's is (B-356)."""
+    start's is (B-356). `unheard`: a tab the node lets go of as it stops, which
+    keeps its track: the listen is held as one out of hearing, and kept over
+    the start (heard_to_keep)."""
     global _sounding, _heard_open, _heard_owed
     with _lock:
         was, _sounding = _sounding, False
@@ -322,6 +349,8 @@ def silenced(*, plays_on: bool, away: bool = False) -> bool:
             _heard_open = plays_on
             _heard_owed = _heard_owed or ("away" if plays_on and away else None)
             _fell_silent.notify_all()
+        if unheard and _play_session is not None:
+            _play_session.lost = was = True
     return was
 
 
@@ -373,7 +402,7 @@ def _save_play_session(s: "_PlaySession") -> None:
     exactly like owned (media_file_id is NULL for phantoms)."""
     try:
         completed = s.completed
-        skipped = not s.scrobble_ready and not s.cut
+        skipped = not s.scrobble_ready and not s.cut and not s.lost
         # Both ends from the one clock the start came from: an end stamped by
         # PostgreSQL's now() landed up to ~2 s before its own start on the master.
         _write_listen({"mf": s.media_file_id, "tid": s.track_id, "start": s.started_at,
@@ -425,6 +454,9 @@ _INSERT_LISTEN = (
     "SELECT (SELECT mf.id FROM media_files mf WHERE mf.id = %(mf)s), t.id, "
     "       %(start)s, %(end)s, %(dur)s, %(pct)s, %(comp)s, %(skip)s "
     "FROM tracks t WHERE t.id = CAST(%(track)s AS uuid) "
+    # Once: a power cut between this row and the queue's next write leaves
+    # the listen kept there (heard_to_keep), closed again after the start
+    "AND NOT EXISTS (SELECT 1 FROM listening_history h WHERE h.track_id = t.id AND h.started_at = %(start)s) "
     "RETURNING track_id::text AS track_id")
 
 
@@ -467,6 +499,7 @@ def _write_listen(p: dict) -> None:
 def track_play_event(state_name: str, position: float, length: float,
                      item, *, external: bool = False, holds: bool = False,
                      corrected: bool = False, taken: bool = False, restart: bool = False,
+                     away: bool = False,
                      plays_on: bool = False, afresh: bool = False, again: bool = False) -> bool:
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
@@ -508,15 +541,20 @@ def track_play_event(state_name: str, position: float, length: float,
     holds the queue again — no judgment of the track (B-286). The listen is
     held as a switch's carried one and is a skip no more: its track played
     again — from where it was or from the top — goes on with it, and
-    whatever else ends it, as a carried listen ends, at its own seconds. The
-    playing item's track rewritten under the
+    whatever else ends it, as a carried listen ends, at its own seconds. `away`:
+    the output is out of hearing and may play the track on (a browser tab whose
+    channel dropped). The listen is held — closed and opened again, one play
+    was two listens and two scrobbles — until the output is heard again, or
+    another word ends it: another track, a Stop. The playing item's track
+    rewritten under the
     listen (follow) is the same listen: the tick reads the item's uuid and
     the session's under one lock with that re-key. A listen the tick ends is
     handed over under it (_saving).
 
     Returns whether the stop settled at this tick (_sounding): it ended a
     stretch of sound — a pause, a Stop, the output taken, an entry not ours,
-    a seek's load — or another slot sounded, a listen's end. A tick with no
+    a seek's load — or another slot sounded, a listen's end; and whether the
+    listen kept with the queue (heard_to_keep) began to be, or is no more. A tick with no
     slot (mid-mutation) sounds on: the stretch goes on. `plays_on`: the
     output plays on with no node (HQPlayer) — its stop is open while it
     sounds, and an open stop owed a judgment — the start's, or one kept as
@@ -533,12 +571,12 @@ def track_play_event(state_name: str, position: float, length: float,
     the last answer, not one HQPlayer gave since."""
     global _sounding, _heard_open, _heard_owed, _last_heard
     with _lock:
-        before = _last_heard
+        before, held = _last_heard, _held()
         ended = _track_play_event(state_name, position, length, item, external=external,
-                                  holds=holds, corrected=corrected, taken=taken, restart=restart)
+                                  holds=holds, corrected=corrected, taken=taken, restart=restart, away=away)
         sounds = state_name == "playing" and not external and not taken
         moved = _last_heard is not before and (before is None or before[0] is not _last_heard[0])
-        settled = moved or (_sounding and not sounds)
+        settled = moved or (_sounding and not sounds) or held is not _held()
         if sounds or settled:
             _heard_open = sounds and plays_on
         fell, _sounding = _sounding and not sounds, sounds
@@ -557,9 +595,13 @@ def track_play_event(state_name: str, position: float, length: float,
                 else:
                     _last_heard = None
         if ended is not None:
-            ended.ended_at = datetime.now(timezone.utc)
             _hand_over(ended)
     return settled
+
+
+def _held() -> "Optional[_PlaySession]":
+    """The listen whose output is out of hearing, under the lock."""
+    return _play_session if _play_session is not None and _play_session.lost else None
 
 
 def hand_over(write: Callable[[], None]) -> None:
@@ -588,7 +630,10 @@ def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)
     if _writer is None:
-        _writer = threading.Thread(target=_write_ended, name="listen-writer", daemon=True)
+        # On a lane of its own (db_pool, since 2026-12-23): the shared pool
+        # refuses at once where every connection is in use, and the listen
+        # was lost
+        _writer = threading.Thread(target=run_on_lane, args=("listen", _write_ended), name="listen-writer", daemon=True)
         _writer.start()
 
 
@@ -638,7 +683,7 @@ def stop(timeout: float) -> None:
 
 def _track_play_event(state_name: str, position: float, length: float, item, *,
                       external: bool, holds: bool, corrected: bool, taken: bool,
-                      restart: bool) -> "Optional[_PlaySession]":
+                      restart: bool, away: bool) -> "Optional[_PlaySession]":
     """The tick's step under the lock; returns the listen it ended, to be
     written."""
     global _play_session, _carried, _last_heard
@@ -667,6 +712,14 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
         # another word ends it (carry_listen)
         _carried = True
         return None
+    if same_track or (away and ident is None and _play_session is not None):
+        # Once out of hearing, what became of it is not known until it plays
+        # again: another tab that takes over its spot is no word of it
+        _play_session.lost = away or (_play_session.lost and state_name != "playing")
+        if away and state_name != "playing":
+            # ...and carried on by an output heard again that holds its spot
+            _carried = True
+            return None
     if state_name != "playing":
         if _play_session is not None and (
                 state_name == "paused"

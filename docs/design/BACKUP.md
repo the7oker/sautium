@@ -58,6 +58,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 | **Text vectors** (derived) | `text_embeddings`, `lyrics_embeddings`, `artist_bio_embeddings`, `genre_desc_embeddings` | yes | no — a BGE-M3 vector is a deterministic function of text the file already carries and of the local metadata composed around it; every node encodes its own in background enrichment, on every profile (`lite` on the CPU, smaller slices). Lyric vectors travel without their text through the walk since 2026-12-12 (LYRICS-VEC-1, B-401), never in the seed or the share file | — |
 | **Local ledgers** | `external_metadata` (which source was asked for what and whether it answered — `not_found` included, so a step never re-asks), `covers` (fetched art) | yes | no — a record of this node's own fetches | — |
 | **Artist photos** (node-local, since 2026-12-22, migration 131) | `artist_photos`, `artist_photo_refusals` (what the owner set and refused, and the pictures brought), `library_pictures` (the pictures a scan met; derived), `commons_pictures`, `commons_licences` (the published list, read again when its pin moves) | yes (in the dump, the pictures as `covers`) | no, never — the pictures are the owner's or their authors' | not merged: the photos set by hand stay with the node they were set on |
+| **Files not added** (since 2026-12-23, migration 137) | `library_left_out` (the owner's file names with why a scan left each out) | no: the next scan makes it again | no, never | no |
 | **MusicBrainz answers and slice provenance** (node-local, migrations 051–052, 2026-11-08) | `mbws_*` (the web service's answers kept by MBID, and the queue that asks), `slice_*` (which author's slice said what, the evidence, penalties and clashes), `mb_refuted_bindings` (the bindings the answers refuted) | yes (in the dump — the backup's `mb_*` exclusion does not match `mbws_*`, and names `mb_refuted_bindings` as riding since 2026-11-28, RESTORE-FIT-1: without it a slice still carrying a refuted claim binds the pair again) | no | no |
 | **Zero-shot values** (derived, since 2026-11-10, migration 054) | `zero_shot_labels`, `zero_shot_scores` — kept by triggers on `embedding_segments` against the release's label set | yes (in the dump) | no — never sealed, never travels; every node derives its own | no |
 | **Seal counts** (derived, since 2026-12-11, migration 108) | `embedding_seals` — each bundle's segments, unsigned and stamped, kept by triggers on `embedding_segments` | yes (in the dump) | no — never sealed, never travels | no |
@@ -140,7 +141,15 @@ plaintext inside the stream = a tar:
 - The failure domain is the identity: losing it (no folder, no identity
   file, no pair that derives it) loses the backups with it, so the backup
   adds no new thing to remember. Since v2 that holds for an anonymous
-  identity too — its identity file brings it back.
+  identity too — its identity file brings it back, and nothing else does, so
+  a node with no password says it wherever a backup is made or the node goes
+  (since 2026-12-23, OWNER-DATA-1): the Web UI's sheet, the launcher's
+  Backup & Restore, the end of `python -m backup create`, `./sautium remove
+  --data`. One rule tells such a node (`desktop/console_command.way_back`), one
+  place holds the words (`way_back_words` there), and a node with a password
+  never hears them — but for an identity made before 2026-11-26 with a nickname
+  and no `account.json`: its password makes another key since, and no identity
+  file is made of it, so it is told to keep a copy of its identity folder.
 
 ### Creating a backup (backend job)
 
@@ -355,7 +364,7 @@ after a rebuild): union, keyed so that a second import changes nothing.
 | `listening_sessions`, `session_tracks` | session uuid | insert missing **closed** sessions whose tracks are all known here (an open one is the other machine's live queue; a partial card would never complete). A session both machines hold, which a Play from Listening history went on with on either (since 2026-12-20, B-503), becomes the **union**: every span it was the live queue (`live_spans`), the first start, the last end, this node's slots as they are and the other's besides after them (`sessions.grown_snapshot`: a track held twice is two slots), the stop of the later listen — the other's, none if it was heard out, where it ended later — and a mix's name where this one's is the placeholder. A session held whole here (its spans and every slot) is left as it is, so a second merge changes nothing; one whose added slots name a track this node does not know waits whole, and one that is the live queue here waits for a merge after its archive (its row is the one writer's, never held by the merge's transaction) |
 | `friends`, `friend_rights`, `friend_grants` | friend pubkey | insert missing; rights = union; blocked on either side = blocked; a friend who rotated is one row under the newer key; a `pending:<invite>` row binds when the other side has the key — one bound to a key's fingerprint (a long code, an accepted invite; 2026-11-07) only to the key it names — and, waiting on both sides, takes the fingerprint the backup's names when it names none |
 | `p2p_messages` | `message_uuid` | insert missing (already the dedup key), with a received message's sender signature and the time it signed |
-| `chat_sessions`, `chat_messages` | session `created_at`, message `(created_at, role)` | insert missing — the tables have no uuid; the agent session ids (`claude_session_id`, `codex_thread_id`) stay behind, they name a session on the other machine |
+| `chat_sessions`, `chat_messages` | session `created_at`, message `(created_at, role)` | insert missing, how each reply ended with it — the tables have no uuid; the agent session ids (`claude_session_id`, `codex_thread_id`) stay behind, they name a session on the other machine |
 | `invite_tokens`, `sent_invites` | token uuid, the invite's id | insert missing; revoked on either side = revoked (tokens are parents of `friends.source_token_id`); taken on either side = taken; a sent invite from before invite ids (2026-11-07) is left behind — it matches no acceptance |
 | `friend_requests` | the adder's code | insert missing; the later add's time; dismissed on either side = dismissed; the later answer holds; one under a code another key's request holds keeps this node's; one a merged contact holds is answered (2026-11-07) |
 | `gear_brands`, `gear_models`, `user_gear`, `gear_pair_notes` | deterministic ids | insert missing (the catalogue rows the chain needs come along; a model already here keeps its own research) |
@@ -475,7 +484,8 @@ from the sketch above, each for a reason found while building:
   snapshot — so a restore is checked against the counts exactly, on a node
   that keeps writing (listens, sync imports) throughout.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
-  table by name), the slice ledgers and caches included: MusicBrainz facts
+  table by name; `library_left_out`, which a scan makes again, with them since
+  2026-12-23), the slice ledgers and caches included: MusicBrainz facts
   and ListenBrainz counts are network-replicated, the loaders / slice cycles
   refill them, and a ledger over tables that came back empty would keep
   every name closed against rows that are gone. Two tables of the prefix
@@ -508,6 +518,22 @@ from the sketch above, each for a reason found while building:
   is a damaged file).
 - **Restore is staged and reversible.** The dump lands in
   `<db>__restore`; only a complete, migrated restore is swapped in.
+  Before it is made, its room is asked (since 2026-12-23, OWNER-DATA-1 E8):
+  what the backup's tables take on a disk (the manifest's `database.bytes`), a
+  fifth more and 1 GB, against what is free where the server keeps its
+  databases, a cut restore's leftover counted as free. A backup made before
+  names no size: it is refused only where its own bytes would not fit, and
+  about 3.4 times them, the master's own measure, is a warning in the log. The
+  swap is the last act — the identity folder
+  is filled in before it — and a cut between its renames is settled by the
+  node's next start (`node_backup.settle_swap`, since the same day, E6): the
+  restored database carries a mark from the moment it is whole, so a start that
+  finds no database of the node's name puts a whole one in its place, else the
+  one renamed away goes back, before a launcher makes an empty one or the
+  Docker backend waits for one. Its answer says which it was: a set-up's
+  backup is offered again after a swap undone or not begun, never after one
+  that was finished (`restore_pending`). A restore run again by hand puts back the one
+  renamed away first, so it is the one kept.
   Its index builds — the longest step — run in `pg_restore`'s own session
   at the memory and the parallel workers the machine carries
   (`machine_tier.restore_build`, since 2026-11-29: 2 GB and three workers
@@ -526,8 +552,9 @@ from the sketch above, each for a reason found while building:
   dump's own table of contents (`pg_restore -l`, fed the stream's head
   beside the restore) and the time since the start, an event a line. The
   terminal and the launcher's row read the one driver. A
-  database holding own data (owned files, listens, friends, chat, gear,
-  witness records) is
+  database holding own data (a row of any table of
+  `node_backup.OWN_DATA_TABLES`; every table of the schema is there or named
+  in `tests/test_own_data_db.py` with why a node can lose it) is
   replaced only on an explicit confirm / `--replace` and is kept as
   `<db>__previous` (one copy; the next restore drops the older one); a
   fresh database (schema, seed, settings only) is dropped. Other sessions

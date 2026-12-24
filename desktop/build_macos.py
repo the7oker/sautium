@@ -177,16 +177,26 @@ FIRST_LAUNCH_NOTE = """Sautium — first launch on macOS
 1. Drag Sautium onto the Applications folder in this window.
 
 2. Open it.{gatekeeper}
-3. The first launch sets itself up (a few minutes on a good connection):
-   it fetches the current version from GitHub and downloads the components
-   it runs on.
+3. The first launch sets Sautium up. It happens once, takes a few minutes on
+   a good connection, and needs the internet. Sautium fetches its current
+   version from GitHub, or takes the copy that came with the app when GitHub
+   cannot be reached.
 
-4. The setup wizard creates your account and the database. Its music
-   catalogue step downloads ~21 GB in the background — untick it if you
-   just want to look around.
+4. A short wizard asks for your account, whether you want an AI assistant,
+   and whether to download the music catalogue: about 7.5 GB to download,
+   33 GB free while it installs. It downloads in the background. Untick it
+   if you just want to look around; you can download it later. PostgreSQL
+   and the Python runtime then download, and the database is made.
 
-5. In the launcher window: "Scan Library" points Sautium at your music
-   folder, "Open Web UI" opens the player in your browser.
+5. Sautium's window opens and you can start. "Add Music Folder…" points
+   Sautium at your music, "Open Web UI" opens the player in your browser,
+   and the QR code opens it on your phone. On a Mac with Apple Silicon the
+   AI models follow in the background: search by sound works when they have
+   landed. In the player, More › This machine says how far they are.
+
+6. Closing the window keeps Sautium running; its icon in the Dock opens the
+   window again. While it runs, this Mac does not go to sleep by itself.
+   Press "Quit" in the window to stop it.
 
 Sautium keeps everything in three folders. Deleting them and the app removes
 it completely:

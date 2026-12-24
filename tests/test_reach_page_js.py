@@ -349,7 +349,9 @@ def test_a_sessions_rows_draw_his_track_with_no_file_here_as_the_album_page_does
     assert "trackParts.push(sessionTrackRow(t, n, out," in SOURCE
 
 
-TOAST = WORDS + "\n" + _block("async function reportPlaybackResult(resp, body, word) {") + r"""
+REPORTER = "\n".join(_block(head) for head in ("function cameTooLate(resp) {",
+                                               "async function reportPlaybackResult(resp, body, word) {"))
+TOAST = WORDS + "\n" + REPORTER + r"""
 const toasts = [];
 const notices = { toast: t => toasts.push(t) };
 const escapeProfileHtml = s => String(s).replace(/</g, '&lt;');
@@ -391,7 +393,7 @@ def test_a_refused_tap_says_the_albums_words_as_a_toast():
     ]
 
 
-UNAVAILABLE = WORDS + "\n" + _block("async function reportPlaybackResult(resp, body, word) {") + r"""
+UNAVAILABLE = WORDS + "\n" + REPORTER + r"""
 const toasts = [], unavailable = [];
 const notices = { toast: t => toasts.push(t) };
 const reportOutputUnavailable = async d => { unavailable.push(d); };
@@ -453,6 +455,14 @@ console.log(JSON.stringify(cases.map(([folders, away, streams]) => {
            rows: folders.map(f => _folderRow(f, streams)) };
 })));
 """
+
+
+def test_a_folder_the_system_refuses_is_not_called_not_connected():
+    [out] = _node(FOLDERS_DRIVER % {"cases": "[[[{ ...disk(1, false), disk: false, refused: 'Permission denied' }], {}, false]]"})
+    [row] = out["rows"]
+    assert "Cannot be read · " in row and "Not connected" not in row
+    assert ("The system does not let Sautium read this folder (Permission denied). "
+            "Its albums cannot play until it does.") in row
 
 
 def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_none():
@@ -606,7 +616,8 @@ SHELF_DRIVER = WORDS + "\n" + "\n".join([
     "const _ownedFollowers = new Set();",
     "let _ownedKey = null;",
     _block("function followOwned(el, ask, text, rerender, key) {"),
-    _block("async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {"),
+    _block("async function homeShelf(sec, stands, url, fill, "
+           "{ albums = true, place = null, files = true } = {}) {"),
 ]) + r"""
 // A row of album tiles as the page holds it: each tile its id, its class
 // and its mark's word — set in place, never made again.
@@ -627,7 +638,7 @@ const document = { createElement: tag => { if (tag !== 'span') throw new Error(t
 const tiles = [];
 const row = { isConnected: true,
               querySelectorAll: sel => { if (sel !== '[data-album-id]') throw new Error(sel); return tiles; },
-              replaceChildren: () => { throw new Error('the row was emptied'); } };
+              replaceChildren: () => { if (made.length) throw new Error('the row was emptied'); } };
 let away = {};
 const asked = [];
 const fetch = (url, opts) => {
@@ -641,8 +652,8 @@ const fetch = (url, opts) => {
 };
 (async () => {
   const steps = [];
-  await homeShelf({ row }, '/api/home/new-in-library?limit=20',
-                  data => data.albums.forEach(a => tiles.push(tile(a.id))));
+  await homeShelf({ row }, () => {}, '/api/home/new-in-library?limit=20',
+                  data => { data.albums.forEach(a => tiles.push(tile(a.id))); return data.albums.length; });
   const step = async () => { const drew = await refreshReach(row); steps.push({ drew, tiles: shown() }); };
   tiles.push(tile('c'));                        // a page scrolled in
   away = { c: 'disk', a: 'away' };
@@ -677,8 +688,11 @@ def test_a_home_shelf_sets_the_marks_of_the_tiles_it_shows_in_place_whatever_pag
     assert third == {"drew": False, "tiles": second["tiles"]}
     assert last == {"drew": True, "tiles": [[i, False, None] for i in "abcd"]}
     home = _block("async function renderHome(root) {")
-    assert "homeShelf(newSec, '/api/home/new-in-library?limit=20'," in home
-    assert "homeShelf(recSec, '/api/home/recommendations?limit=20'," in home
+    # the shelves whose tiles are albums, the history's cards of one album among them
+    for shelf in ("newSec, stands, '/api/home/new-in-library", "recSec, stands, '/api/home/recommendations",
+                  "histSec, stands, '/api/home/listening-history"):
+        assert f"homeShelf({shelf}?limit=20'," in home
+    assert home.count("albums: false") == 1            # Favourite artists alone has none
 
 
 def test_every_row_of_album_tiles_draws_the_mark_and_follows_it_in_place():
@@ -689,10 +703,6 @@ def test_every_row_of_album_tiles_draws_the_mark_and_follows_it_in_place():
     Similar albums on an owned and a phantom album's page, a release
     group's editions. The artist page's tiles draw the payload's mark, and
     the page asks its payload again (followReach on the screen)."""
-    home = _block("async function renderHome(root) {")
-    assert "fillHomeRow(histSec.row, data.sessions, renderSessionTile);\n" \
-           "        // a card of one album wears its mark, followed as the shelves' are\n" \
-           "        followAlbumMarks(histSec.row);" in home
     block = _block("function renderDiscoveryBlock(screen, descriptor, data, params) {")
     assert "markShownAlbums(body);\n      followAlbumMarks(body);" in block
     paging = _block("function attachBlockPaging(screen, descriptor, body, cursor, params, spill) {")

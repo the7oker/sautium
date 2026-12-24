@@ -413,11 +413,18 @@ KDF inputs, so either change is a new key; the old one is kept:
    the new key (derived in the background since SEC-S5 — the old identity
    stands and signs in with the old password until it lands — or random for an
    empty password), signs a canonical `key_rotation` notice with **both**
-   keys (old = continuity, new = possession), moves the old key, node_info,
+   keys (old = continuity, new = possession), puts the old key, node_info,
    certificate and proof into `node_identity/previous/<when>-<pubkey>/`
-   next to `rotation.json`, and writes the new identity with
+   next to `rotation.json`, and the new identity in their place with
    `email_verified: false` and a `previous` list; `account.json` takes the
-   new name, key and sign-in hash and keeps its id. Empty password = a random
+   new name, key and sign-in hash and keeps its id. All of it is written
+   whole into `rotating.new/` first and the folder renamed to `rotating/`,
+   the one point of no return (since 2026-12-23, OWNER-DATA-1: a full disk
+   or a power cut between the old files' moves and the new ones' writes
+   could leave a node with no key). A failure or a cut before it leaves the
+   old identity as it was; one after it is finished by the next start
+   (`node_identity.finish_rotation`, renames alone, safe to run again), which
+   moves the token epoch and clears the email's verification as well. Empty password = a random
    key (`anonymous: true`, the host's code stays the only door), as in the
    wizard.
 2. `POST /api/auth/change-identity` (signed; an account with a password has
@@ -999,15 +1006,19 @@ walk alone moves them.
 
 The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
 once its owner accepted the network's data terms (`terms_accepted`). Since
-2026-12-13 (TERMS-1) version 1 is the release's text:
-`desktop/p2p/TERMS.md`, in English (alone since 2026-12-14, the owner's
-word), its sha256 in `desktop/p2p/terms.TEXTS`, kept unconverted by git
-(`-text`) so every checkout hashes the same; the site's `/terms` is a copy
-its build checks against it. The owner accepts it once in the Web UI — a
-sheet at the first start that finds it unanswered, Network's Terms row
-later; Not now leaves the node as before, without lyric vectors, and only
-a newer version asks again — and the vectors computed before it are sealed
-at the notary's next wake, naming version 1. A pull carries the asker's
+2026-12-13 (TERMS-1) the release carries their text:
+`desktop/p2p/TERMS.md`, the newest version (version 2 since 2026-12-23,
+TERMS-2: only its clauses on what a signature names and on what waits for an
+acceptance changed), in English (alone since 2026-12-14, the owner's
+word), its sha256 in `desktop/p2p/terms.TEXTS` beside every older version's,
+kept unconverted by git (`-text`) so every checkout hashes the same; the
+site's `/terms` is a copy its build checks against it. The owner accepts each
+version once in the Web UI — a sheet at the first start that finds the newest
+unanswered, Network's Terms row later; Not now leaves the node as before,
+under the version it accepted or without lyric vectors, and only
+a newer version asks again — and the vectors computed before the first
+acceptance are sealed at the notary's next wake, each naming the newest
+version accepted when it is sealed. A pull carries the asker's
 statements in `X-Sautium-Terms` — per accepted
 version `sautium-terms:v1:<version>:<sha256 of the text>:<time>` signed by
 its node key, beside the wire v1 signature; the holder checks the newest it
@@ -1119,6 +1130,68 @@ catalogue (§ "Carry", the carry filters).
   over the TLS key, verified on every client handshake — an impostor cannot
   answer for another node's pubkey, so quotes/health/vouchers are only ever
   trusted from the key that owns the channel
+
+### What a node takes of a peer's word (2026-12-23, PEER-INPUT-1)
+
+One rule each, on both runtimes, read before anything is kept
+(`desktop/p2p/wire.py`; `tests/test_peer_input.py` refuses a reader beside
+them):
+
+- **A time a peer names** (`wire.peer_time`): text with an offset, from 1970
+  to tomorrow — a computer's clock starts in 1970, and a board with no battery
+  says so until it hears the time. A chat message's future is cut to now, as
+  before. A row an earlier release stored outside it reads as the nearest end
+  of what a date holds (`wire.readable_sql`) and closes no list it stands in;
+  a binding of such a time is not served.
+- **Text and JSON** (`wire.storable`): no NUL, no lone surrogate, no number
+  that is not one. A request's body is an object of such values
+  (`wire.json_object`), whole within 30 s and a second per 32 KiB of its length
+  on both surfaces, else 400 or 408; one that declares more than its route takes
+  is a 413, unread. What it asks about by uuid is uuids (`wire.uuids`), else 400.
+  A carry push alone is taken apart by its importer, which leaves out the item
+  the database would not keep.
+- **A key and a signature** of a sealed record, and of the timestamp it names,
+  are their 64 and 128 lower-case hex characters
+  (`sync_client._signed_as_written`).
+- **A Merkle proof** is spelled as `merkle_tree` spells one, of at most 64
+  steps (`record_sig.PROOF_MAX_STEPS`): asked of its text, before a hash. The
+  longest an honest node makes has 18 (`sign_audio.MAX_RECORDS_PER_BATCH`,
+  1,350 bytes). The pulls leave out a stored record past it, its bundle or
+  lyric set with it.
+- **A bad item is refused alone**, with a warning that names the key it came
+  from and never what it said: a line of a history page, an event of a report,
+  a record of a page, an artist of a slice answer, a message in the master's
+  mailbox — which is acknowledged; one the database was away for is not, and
+  comes again. One friend, frame or notice that fails ends no other's turn: a
+  frame that raises counts among its relay's refusals (`_over_budget`).
+- **No request to a peer follows a redirect**: the peer protocol has none.
+- **How much** (`desktop/p2p/intake.py`): a walk run takes 1 GiB of pull
+  answers from one peer (its key) and 2 GiB from all, counted unpacked. It
+  ends at a page: what came stays, the next run asks for the rest, and a peer
+  that spent its share is not pulled from again in that run. With under 5 GiB
+  free on the database's disk nothing is pulled and no carry push is taken
+  until 6 GiB are — read before every page; the owner's scan, analysis
+  and imports go on. The process that asks peers keeps the condition in one row
+  (`user_settings` `intake.no_room`, with its start), from which the notice
+  `network.no_room` is drawn while the node shares. On Docker
+  Desktop the free space read is its virtual machine's disk. The slice cycles
+  have their own bounds and stand outside this one.
+- **How much of one answer**: a pull names 500 tracks at most in every
+  category; a segments answer holds whole bundles within 48 MiB (one that is
+  more by itself is left out, not in the way of the rest), a bindings
+  answer 5,000 rows. The filters a walk keeps of its peers hold 48 MiB in all,
+  the last met first (`sync_walk.KeptFilters`).
+
+**The launcher's ports.** A peer port the machine refuses at the start
+(another program holds it, Windows keeps its range back) has a spare: drawn
+once, kept beside it in the config (`p2p.spare_port`,
+`p2p_manager.settled_port`) and chosen before the firewall rule, the mapping,
+the DHT, the beacon and the chat name a port. The first stays the node's: the
+next start that finds it free is back on it, so a forward made by hand holds.
+What names the other one lapses by itself, and a peer is known by its key, not
+its port. The LAN
+beacon's UDP 19002 refused leaves the node without LAN discovery until the
+next start, the rest of P2P as it was.
 
 ### Phase P4 (Chat)
 - E2E encryption with NaCl Box — passwords/keys never cross the network
@@ -1260,7 +1333,7 @@ diagnostics").
 | **Mutual invite exchange** | A leaked invite code grants no friendship — both sides must confirm |
 | **Email as convenience, not trust root** | The Worker delivers and flags a verified badge, but the mutual exchange stays P2P |
 | **Smart seed reuse** | 1 DHT lookup + 1 inventory call instead of N lookups for N artists |
-| **Random P2P port 20000–29999** | Avoids collisions between instances on one machine; persisted in config |
+| **Random P2P port 20000–29999** | Avoids collisions between instances on one machine; persisted in config, a spare beside it for a start the machine refuses it (2026-12-23) |
 | **Event-driven chat delivery (SSE + direct HTTP)** | Polling cost ~8s of latency; SSE + direct push is instant |
 | **Persistent DB connections in long-lived services** | ChatService with a per-call connection cost 2s per message |
 | **alert_mask += dht_operation_notification** | Without it `dht_get_peers_alert` is silently never emitted (libtorrent gotcha) |
@@ -2474,7 +2547,8 @@ leave the node — and POSTs `/api/diag/report` (256 KiB, 30/h per node,
 friend-only). Since 2026-11-03 an event's detail is stored scrubbed
 (`diag_protocol.scrub_detail`, in `diag_events.record`; the master's decoder
 does the same for a node a release behind), `node.started` is an allow-list
-(the music folder as there or not, the reachability as its kind), and one SQL
+(the music folder as there or not, the reachability as its kind, the hardware
+by named fields since 2026-12-23: `diag_bundle.HARDWARE_FACTS`), and one SQL
 rule, `diag_events.SWITCH_ALLOWS`, holds the toggle: nothing is recorded
 while it is off, and nothing recorded — or bundle collected — before its
 last change leaves after it. They land decrypted in `support_reports`, which is what

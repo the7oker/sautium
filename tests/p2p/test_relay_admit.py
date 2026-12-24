@@ -887,7 +887,7 @@ def test_an_older_relays_bare_409_is_a_failed_dial_as_before(monkeypatch):
         async def __aexit__(self, *exc):
             return False
 
-        def get(self, url, headers=None):
+        def get(self, url, headers=None, allow_redirects=True):
             assert "&port=8801" in url
             client.running = False
             return Resp()
@@ -1191,6 +1191,33 @@ def test_a_refusal_that_lands_while_a_dial_waits_on_the_gate_ends_that_dial_too(
     assert answered.status == 409 and answered.body["reason"] == "too_many_relays"
 
 
+def test_clients_checked_side_by_side_take_no_more_than_the_relays_room(surface, monkeypatch):
+    """The room is read again after the identity's check: the first back
+    takes the one place."""
+    others = [Node(f"client-{i}") for i in range(3)]
+
+    async def scene():
+        async with surface() as relay:
+            relay.gate_wait = asyncio.Event()
+            if hasattr(relay, "srv"):
+                relay.srv._relay_cap = 1
+            else:
+                monkeypatch.setattr(relay.peer_chat, "_relay_cap", 1)
+            dials = [asyncio.create_task(relay.dial(_query(who))) for who in others]
+            while relay.gate_calls < len(others):
+                await asyncio.sleep(0.01)
+            relay.gate_wait.set()
+            answers = await asyncio.wait_for(asyncio.gather(*dials), 10)
+            held = len(relay.clients())
+            for one in answers:
+                if one.status == 200:
+                    assert await one.event() == ": connected"
+                    await one.close()
+            return sorted(a.status for a in answers), held
+    statuses, held = asyncio.run(scene())
+    assert statuses == [200, 429, 429] and held == 1
+
+
 def test_a_key_has_one_spelling_and_a_slot_one_invite(surface):
     async def scene():
         async with surface() as relay:
@@ -1336,7 +1363,7 @@ def test_the_masters_refusal_makes_the_next_dial_bare_and_its_address_stays_good
         async def __aexit__(self, *exc):
             return False
 
-        def get(self, url, headers=None):
+        def get(self, url, headers=None, allow_redirects=True):
             urls.append(url)
             if len(urls) == 2:
                 failed_then.update(client._master_failed)

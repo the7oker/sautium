@@ -128,7 +128,15 @@ styles, typefaces, images, media and API calls — and allows no frame around
 the page; the browser is also told not to look up the hosts of the page's
 links before one is followed. Enforced since 2026-11-03, after a
 report-only stage from 2026-10-25: a browser refuses a load from elsewhere, or a frame around the
-page, and reports it to the node's log.
+page, and reports it to the node's log. Every answer of the port also says
+`Cross-Origin-Resource-Policy: same-origin` (since 2026-12-23): a browser
+shows none of its pictures inside a page of another site.
+
+The cover pictures take no signature, since an image tag cannot make one.
+Whoever is on the LAN can ask for them, and gets pictures alone: they are read
+on a few threads of their own, however many are asked for, and nothing is
+looked up at Wikimedia for them (both since 2026-12-23) — a page asks for an
+artist's photo by a signed request.
 
 There is no TLS on the Web UI, by design: a certificate a stock phone trusts
 cannot exist for a private address (public CAs may not issue one, and a
@@ -240,8 +248,14 @@ title as data. Its other tools and its database queries return names,
 titles and biographies as they are — in a tool's answer, never in its
 instructions. That narrows what such text can make a model do; it does not
 make a model immune, which is why the assistant's tools are bounded as well:
-a fixed list per call, and a database role that reads the catalogue and
-nothing else.
+a fixed list per call, and a database role that writes nothing and reads the
+tables `desktop/db_init.ASSISTANT_READS` names. They hold the catalogue and its
+analysis, and of the owner's own: the paths of his files and folders, his
+listening history, the lyrics the node fetched, what Last.fm answered, his gear
+and his notes on it, HQPlayer's settings and measurements, and which tracks he
+auditioned. No key, password, setting beyond the output's, friend, message or
+conversation is among them. Whatever a tool returns goes to the AI provider the
+owner signed in with.
 
 ## Secrets
 

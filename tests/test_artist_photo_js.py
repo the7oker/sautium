@@ -1,4 +1,4 @@
-"""An artist's photo in the Web UI (PHOTO-FILL-1, PHOTO-FREE-2), run under
+"""An artist's photo in the Web UI (PHOTO-FILL-1, PHOTO-FREE-2, DOORS-1), run under
 Node on a page that runs app-shell's code as written (tests/dom_page.js): the
 photo is asked of the node's route and lies over the initials; where there is
 none, or not yet, the <img> wears the sleeve of his best-known own album
@@ -10,7 +10,8 @@ names the artist and his picture, and every place of his on the page takes
 it once the picture is loaded out of sight — what shows there stays until
 then, and stays where it does not come. An artist the word does not name is
 left alone. What was missing before the page's connection is asked for once
-more at the connect, and at the node's empty word. Every place that shows a
+more at the connect, and at the node's empty word. An artist shown with none
+is asked for by a signed request, which the photo's address is not. Every place that shows a
 photo builds it the same way. The artist page's credit line and photo menu
 say and offer what the node says of the photo it shows.
 Skipped where Node is not."""
@@ -60,10 +61,12 @@ function page() {
   // an <img>'s src reflects its attribute; each address set is an ask
   Object.defineProperty(Object.getPrototypeOf(document.createElement('div')), 'src', {
     get() { return this.getAttribute('src'); }, set(v) { this.setAttribute('src', v); }, configurable: true });
-  const handlers = {}, probes = [];
+  const handlers = {}, probes = [], asks = [];
   // an image out of the page: the test says whether it loads
   class Image { constructor() { probes.push(this); } }
-  const ctx = { window: win, document, console, Map, Set, Object, String, Image, encodeURIComponent,
+  const fetch = (url, init) => new Promise(answer => asks.push(
+    { said: [init.method, url, JSON.parse(init.body)], answer: status => answer({ ok: status < 400, status }) }));
+  const ctx = { window: win, document, console: { warn() {} }, Map, Set, Object, String, Image, encodeURIComponent, fetch,
                 libraryWake: { onEvent: (name, fn) => { handlers[name] = fn; } } };
   vm.createContext(ctx);
   vm.runInContext(input.code + `
@@ -77,7 +80,7 @@ function page() {
     document.body.appendChild(d);
     return d;
   };
-  return { document, api: ctx.__api, handlers, probes, draw };
+  return { document, api: ctx.__api, handlers, probes, asks, draw };
 }
 // what the browser does when an <img> does not load: an error that does not bubble
 const fail = d => d.querySelector('img').dispatchEvent(new Ev('error'));
@@ -209,7 +212,35 @@ const out = {};
   p.handlers.photos({ 'a-1': 'sleeve' });
   out.sleeve_came = { shows: [bare, worn, other].map(shows), drawn_later: shows(p.draw('a-1')) };
 }
-process.stdout.write(JSON.stringify(out));
+(async () => { // who is shown with none is asked for, one request at a time
+  const p = page();
+  const settled = () => new Promise(done => setImmediate(done));
+  const said = () => p.asks.map(a => a.said);
+  const a = p.draw('a-1', '/c'), b = p.draw('b-2'), b2 = p.draw('b-2');
+  const hero = p.document.createElement('div');
+  hero.innerHTML = p.api.photoImg('c-3', { page: true });
+  p.document.body.appendChild(hero);
+  fail(a); fail(b); fail(hero); fail(b2);
+  fail(a);                                      // the cover's own error asks for no photo
+  await settled();
+  out.wanted = { first: said() };
+  p.asks[0].answer(204);
+  await settled();
+  out.wanted.gathered = said().slice(1);
+  p.asks[1].answer(503);                        // the node did not take it
+  await settled();
+  out.wanted.refused = said().length;
+  p.handlers.stream({ id: 'x' });               // asked again as the stream connects
+  p.probes.forEach(i => i.onerror());
+  await settled();
+  out.wanted.again = said().slice(2);
+  p.handlers.photos({ 'a-1': PIC });
+  p.probes.at(-1).onload();
+  p.asks[2].answer(204);
+  await settled();
+  out.wanted.after = said().slice(3);
+  process.stdout.write(JSON.stringify(out));
+})();
 """
 
 PIC, PIC2 = "ab" * 16, "cd" * 16
@@ -305,6 +336,20 @@ def test_a_connect_asks_once_for_each_photo_that_is_missing(drawn):
     assert drawn["empty_word"] == ["/api/covers/photo/b-2"]
 
 
+def test_who_is_shown_with_no_photo_is_asked_for_by_a_signed_request(drawn):
+    """An <img> cannot sign, and for one the node asks Wikimedia for nobody.
+    Each artist once; what gathers while a request is out goes with the next;
+    one the node did not take is asked again when the stream connects."""
+    def ask(*shown):
+        return ["POST", "/api/artists/photos", {"shown": [{"artist": i, "page": page} for i, page in shown]}]
+    wanted = drawn["wanted"]
+    assert wanted["first"] == [ask(("a-1", False))]
+    assert wanted["gathered"] == [ask(("b-2", False), ("c-3", True))]
+    assert wanted["refused"] == 2
+    assert wanted["again"] == [ask(("a-1", False))]
+    assert wanted["after"] == [ask(("b-2", False), ("c-3", True))]
+
+
 def test_every_photo_the_page_shows_is_built_one_way():
     """The route's address is written once (photoSrc) and the <img> of a photo
     once (photoImg): the avatars, a loose tracks' tile, the artist page's
@@ -323,7 +368,7 @@ def test_every_photo_the_page_shows_is_built_one_way():
 # ── the artist page: the credit and the menu ─────────────────────────────────
 
 PAGE_CODE = "\n".join([
-    _function("escapeHtml"), _function("sourceCreditHtml"), _function("photoCreditHtml"),
+    "const SITE_URL = 'https://site.invalid';", _function("escapeHtml"), _function("outLink"), _function("outAnchor"), _function("sourceCreditHtml"), _function("photoCreditHtml"),
     _between("  function openPhotoMenu(", "  /* Popular-tracks rows"),
 ])
 
@@ -456,14 +501,14 @@ def said():
 
 
 CREDIT = ('<span class="photo-credit">photo: <a href="https://commons.wikimedia.org/wiki/File:A%22.jpg" '
-          'target="_blank" rel="noopener">Dave &lt;i>Walker</a>, <a href="https://creativecommons.org/licenses/by/2.0/" '
-          'target="_blank" rel="noopener">CC BY 2.0</a>, cropped</span>')
+          'target="_blank" rel="noopener noreferrer">Dave &lt;i>Walker</a>, <a href="https://creativecommons.org/licenses/by/2.0/" '
+          'target="_blank" rel="noopener noreferrer">CC BY 2.0</a>, cropped</span>')
 
 
 def test_the_credit_line_names_the_author_the_licence_and_the_crop(said):
     assert CREDIT in said["credit"] and "Last.fm" in said["credit"]
     assert said["titled"].startswith('<span class="photo-credit"><a href="https://commons.wikimedia.org/wiki/File:A%22.jpg" '
-                                     'target="_blank" rel="noopener">On stage</a>: Dave &lt;i>Walker, ')
+                                     'target="_blank" rel="noopener noreferrer">On stage</a>: Dave &lt;i>Walker, ')
     assert said["public"].endswith("unknown author</a>, public domain</span>")
 
 

@@ -489,7 +489,14 @@ class _PoolSwappedUnderItsLock(type(sys)):
     connections, at the moment the next test's fixture puts its scratch pool
     in place: without the lock the thread's pool then replaced the fixture's,
     and the test read the session's empty database (`relation "user_settings"
-    does not exist`, once in thirty runs of a block)."""
+    does not exist`, once in thirty runs of a block).
+
+    The cover and listen lanes follow the swap: their own pools would be made
+    on the session's database, and what they serve — a cover, a photo, the
+    write of a listen — is part of what such a test looks at. A test of the
+    lanes apart puts its own `_lane_pools` in place after its pool."""
+
+    _FOLLOW = ("covers", "looks", "listen")
 
     @property
     def _pool(self):
@@ -506,7 +513,13 @@ class _PoolSwappedUnderItsLock(type(sys)):
             logging.getLogger(__name__).warning(
                 "db_pool's pool swapped without its lock: a pool has been in the making for 30 s")
         try:
+            before, lanes = self.__dict__["_pool"], self.__dict__["_lane_pools"]
             self.__dict__["_pool"] = pool
+            for lane in self._FOLLOW:
+                if pool is not None:
+                    lanes[lane] = pool
+                elif lanes.get(lane) is before:
+                    lanes.pop(lane, None)
         finally:
             if held:
                 lock.release()

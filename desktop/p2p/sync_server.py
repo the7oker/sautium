@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -28,7 +29,7 @@ import psycopg2.pool
 
 from aiohttp import web
 
-from desktop.p2p import (addrs, admission, chat_wire, contact_log, lb_slice_queries,
+from desktop.p2p import (addrs, admission, chat_wire, contact_log, intake, lb_slice_queries,
                          mb_slice_queries, peer_auth, relay_admit, sync_queries, terms, wire,
                          witness)
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, delivery_payload,
@@ -79,13 +80,14 @@ SLICE_RATE_GLOBAL = 300
 
 # Max UUIDs per request (prevents memory/DB DoS)
 MAX_UUIDS_PER_REQUEST = 10_000
+# Elsewhere it takes a port whose last connections are not over yet, which a
+# restarted listener needs. On Windows it takes one another program listens on
+# with the same option, and its own back needs no option.
+REUSE_ADDRESS = os.name == "posix"
 
 # Pooled DB connections: one per busy executor thread, bounded.
 DB_POOL_MAX = 32
 
-# Signed-request replay window + relay caps — mirror
-# backend/routers/peer_chat.py, keep in step.
-TS_WINDOW = 60
 # Token friendships accepted in any hour, all tokens together — sized for an
 # announcement's newcomers, each of whom has mined its own identity proof.
 TOKEN_FRIENDS_PER_HOUR = 600
@@ -251,6 +253,20 @@ class SyncServer:
         resource = request.match_info.route.resource
         return resource.canonical if resource is not None else ""
 
+    @staticmethod
+    async def _received(request: web.Request) -> bool:
+        """Read the request's body whole — aiohttp keeps it for the handler —
+        or False when it did not arrive by its deadline (wire.BODY_DEADLINE_S,
+        wire.BODY_RATE: the Docker surface's). aiohttp closes a connection
+        whose head is late, never one whose body is."""
+        length = min(request.content_length or request.client_max_size, request.client_max_size)
+        try:
+            async with asyncio.timeout(wire.BODY_DEADLINE_S + length / wire.BODY_RATE):
+                await request.read()
+            return True
+        except TimeoutError:
+            return False
+
     @web.middleware
     async def _inbound_middleware(self, request: web.Request, handler):
         self._note_inbound(request.remote, request.headers.get("Host"))
@@ -276,6 +292,15 @@ class SyncServer:
             if route_path in self._slice_global and not self._admit(
                     self._slice_global, route_path, SLICE_RATE_GLOBAL):
                 response = self._rate_limited(request, route_path, self._slice_global)
+                return response
+            if (request.content_length or 0) > request.client_max_size:
+                response = self._json_response(request, {"error": "body too large"}, status=413)
+                response.force_close()
+                return response
+            if route_path and not await self._received(request):
+                response = self._json_response(
+                    request, {"error": "body not received in time"}, status=408)
+                response.force_close()
                 return response
             if not peer_auth.is_identity_bound(route_path):
                 response = await handler(request)
@@ -807,24 +832,14 @@ class SyncServer:
             return self._json_response(
                 request, {"error": "sharing disabled"}, status=403)
 
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
         try:
-            body = await request.json()
-            track_uuids = body.get("track_uuids", [])
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
-
-        if (not isinstance(track_uuids, list)
-                or len(track_uuids) > MAX_UUIDS_PER_REQUEST):
-            return self._json_response(
-                request, {"error": f"track_uuids must be a list of at most "
-                                   f"{MAX_UUIDS_PER_REQUEST} items"},
-                status=400,
-            )
-
-        try:
-            return await self._answer(request, sync_queries.get_inventory, track_uuids)
+            return await self._answer(request, sync_queries.get_inventory,
+                                      wire.uuids(body, "track_uuids", MAX_UUIDS_PER_REQUEST))
+        except wire.WireError as e:
+            return self._json_response(request, {"error": str(e)}, status=400)
         except Exception as e:
             logger.error(f"Inventory query failed: {e}")
             return self._json_response(
@@ -862,22 +877,13 @@ class SyncServer:
                 request, {"error": f"unknown category: {category}"}, status=404
             )
 
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
         try:
-            body = await request.json()
-            uuids = body.get("uuids", [])
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
-
-        limit = (sync_queries.SEGMENTS_MAX_UUIDS if category == "segments"
-                 else sync_queries.LYRICS_MAX_UUIDS if category in sync_queries.TERMS_GATED
-                 else MAX_UUIDS_PER_REQUEST)
-        if not isinstance(uuids, list) or len(uuids) > limit:
-            return self._json_response(
-                request, {"error": f"uuids must be a list of at most {limit} items"},
-                status=400,
-            )
+            uuids = wire.uuids(body, "uuids", sync_queries.PULL_MAX_UUIDS)
+        except wire.WireError as e:
+            return self._json_response(request, {"error": str(e)}, status=400)
         # Its `authors` map carries this node's own certificate for the
         # records it authored.
         handler = partial(handler, own=self._own_slice_cert())
@@ -905,10 +911,13 @@ class SyncServer:
     # -----------------------------------------------------------------------
 
     def _carry_budget(self) -> int:
-        """How many foreign artists this node is willing to hold. An absent
-        row means nobody has touched the setting, not "no" — the default
-        applies, same as it does when the backend reads it."""
+        """How many foreign artists this node is willing to hold: none while
+        the disk is short of room (intake.has_room). An absent row means
+        nobody has touched the setting, not "no" — the default applies, same
+        as it does when the backend reads it."""
         try:
+            if not intake.has_room(self.db_dsn):
+                return 0
             with self._db() as conn:
                 return sync_queries.carry_budget(conn)
         except Exception as e:
@@ -925,17 +934,15 @@ class SyncServer:
         if not self._serving_enabled():
             return self._json_response(
                 request, {"error": "sharing disabled"}, status=403)
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
         try:
-            body = await request.json()
-            recordings = body.get("recordings", [])
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400)
-        if not isinstance(recordings, list):
-            return self._json_response(
-                request, {"error": "recordings must be a list"}, status=400)
+            recordings = wire.uuids(body, "recordings", MAX_UUIDS_PER_REQUEST)
+        except wire.WireError as e:
+            return self._json_response(request, {"error": str(e)}, status=400)
 
-        budget = self._carry_budget()
+        budget = await asyncio.get_event_loop().run_in_executor(None, self._carry_budget)
         return await self._answer(request, sync_queries.wanted_tracks, recordings, budget,
                                   wrap=lambda wanted: {"wanted": wanted})
 
@@ -969,7 +976,7 @@ class SyncServer:
         if not self._serving_enabled():
             return self._json_response(
                 request, {"error": "sharing disabled"}, status=403)
-        budget = self._carry_budget()
+        budget = await asyncio.get_event_loop().run_in_executor(None, self._carry_budget)
         if budget <= 0:
             return self._json_response(
                 request, {"error": "not carrying"}, status=403)
@@ -979,25 +986,32 @@ class SyncServer:
             return self._json_response(
                 request, {"error": f"category not carryable: {category}"},
                 status=404)
-        try:
-            body = await request.json()
-            items = body.get("items", [])
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400)
-        if not isinstance(items, list) or len(items) > MAX_UUIDS_PER_REQUEST:
-            return self._json_response(
-                request, {"error": "items must be a bounded list"}, status=400)
+        raw = await request.read()
 
         from desktop.sync_client import import_pushed
+
+        def _run():
+            # Not wire.json_object: an item the database does not keep is
+            # refused by itself (_import_items), its page's others are taken
+            try:
+                payload = wire.loads(raw)
+            except ValueError:
+                return None
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not isinstance(items, list) or len(items) > MAX_UUIDS_PER_REQUEST:
+                return None
+            return import_pushed(self.db_dsn, category, payload, budget,
+                                 deliverer=request.get("peer_pubkey"), carried=self._carried)
+
         try:
-            imported = await asyncio.get_event_loop().run_in_executor(
-                None, partial(import_pushed, self.db_dsn, category, body, budget,
-                              deliverer=request.get("peer_pubkey"), carried=self._carried))
+            imported = await asyncio.get_event_loop().run_in_executor(None, _run)
         except Exception as e:
             logger.error(f"Carry push {category} failed: {e}")
             return self._json_response(
                 request, {"error": "internal error"}, status=500)
+        if imported is None:
+            return self._json_response(
+                request, {"error": "items must be a bounded list"}, status=400)
         if imported:
             logger.info("Carrying %d %s record(s) pushed by %s",
                         imported, category, ip)
@@ -1059,13 +1073,10 @@ class SyncServer:
         if refused is not None:
             return refused
 
-        try:
-            body = await request.json()
-            names = body.get("names", [])
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        names = body.get("names", [])
 
         sign_fn, author = None, ""
         if self.mb_dump_version():
@@ -1108,14 +1119,11 @@ class SyncServer:
         if refused is not None:
             return refused
 
-        try:
-            body = await request.json()
-            mbids = body.get("artist_mbids", [])
-            min_version = body.get("min_version")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        mbids = body.get("artist_mbids", [])
+        min_version = body.get("min_version")
 
         sign_fn, author = None, ""
         if self.lb_dump_version():
@@ -1147,11 +1155,16 @@ class SyncServer:
     # -----------------------------------------------------------------------
 
     @staticmethod
-    def _ts_ok(ts) -> bool:
+    async def _json_body(request: web.Request) -> Optional[dict]:
+        """The request's JSON object, or None for one wire.json_object
+        refuses (mirror of backend/routers/peer_chat._json_body)."""
         try:
-            return abs(time.time() - int(ts)) <= TS_WINDOW
-        except (TypeError, ValueError):
-            return False
+            return wire.json_object(await request.read())
+        except wire.WireError:
+            return None
+
+    def _invalid(self, request: web.Request) -> web.Response:
+        return self._json_response(request, {"error": "invalid JSON"}, status=400)
 
     @classmethod
     def _verify_peer_sig_bytes(cls, pubkey_hex: str, message: bytes, sig_hex: str) -> bool:
@@ -1242,15 +1255,14 @@ class SyncServer:
                 request, {"error": "no account configured"}, status=503
             )
 
-        try:
-            body = await request.json()
-            peer_pubkey = body.get("public_key_hex", "")
-            peer_username = body.get("username", "")
-            peer_invite = body.get("invite_code", "")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        peer_pubkey = body.get("public_key_hex", "")
+        peer_username = body.get("username", "")
+        peer_invite = body.get("invite_code", "")
+        if not all(isinstance(v, str) for v in (peer_pubkey, peer_username, peer_invite)):
+            return self._invalid(request)
 
         if not peer_pubkey or not peer_invite:
             return self._json_response(
@@ -1267,19 +1279,21 @@ class SyncServer:
 
         from desktop.p2p import invite_tokens
 
-        token_id = body.get("token_id") or None
-        grant_in = body.get("grant") or None
+        presents = chat_wire.presented(body)
+        if presents is None:
+            return self._invalid(request)
+        token_id, grant_in = presents
         own_invite = self.account_info.get("invite_code", "")
         own_pubkey = self.account_info.get("public_key_hex", "")
 
         # Token/grant paths bypass mutual-add — require a fresh signature.
         if token_id or grant_in:
             ts = body.get("ts")
-            if not self._ts_ok(ts):
+            if not chat_wire.fresh(ts):
                 return self._json_response(
                     request, {"error": "stale timestamp"}, status=403)
             label = "token_handshake" if token_id else "grant_handshake"
-            tid = token_id or (grant_in or {}).get("token_id", "")
+            tid = token_id or grant_in["token_id"]
             signed = f"{label}:{int(ts)}:{tid}:{own_invite}"
             if not self._verify_peer_sig(peer_pubkey, signed,
                                          body.get("signature", "")):
@@ -1459,16 +1473,15 @@ class SyncServer:
                 request, {"error": "chat not available"}, status=503
             )
 
-        try:
-            body = await request.json()
-            sender_pubkey = body.get("from_public_key", "")
-            encrypted = body.get("encrypted", "")
-            timestamp = body.get("timestamp", "")
-            message_uuid = body.get("message_uuid", "")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        sender_pubkey = body.get("from_public_key", "")
+        encrypted = body.get("encrypted", "")
+        timestamp = body.get("timestamp", "")
+        message_uuid = body.get("message_uuid", "")
+        if not all(isinstance(v, str) for v in (sender_pubkey, encrypted, timestamp, message_uuid)):
+            return self._invalid(request)
 
         if not sender_pubkey or not encrypted or not timestamp:
             return self._json_response(
@@ -1527,7 +1540,7 @@ class SyncServer:
           (chat_wire.export_page), each `encrypted` an envelope
           (chat_wire.envelope); the requester asks after `next` while `more`.
 
-        The timestamp bound (±TS_WINDOW) replaced the unbound nonce scheme —
+        The timestamp bound (±chat_wire.TS_WINDOW) replaced the unbound nonce scheme —
         a captured signature used to replay forever. Hard cutover on both
         surfaces (backend/routers/peer_chat mirrors this).
         """
@@ -1537,16 +1550,15 @@ class SyncServer:
                 request, {"error": "chat not available"}, status=503
             )
 
-        try:
-            body = await request.json()
-            requester_pubkey = body.get("public_key_hex", "")
-            signature_hex = body.get("signature", "")
-            nonce = body.get("nonce", "")
-            ts = body.get("ts")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        requester_pubkey = body.get("public_key_hex", "")
+        signature_hex = body.get("signature", "")
+        nonce = body.get("nonce", "")
+        ts = body.get("ts")
+        if not all(isinstance(v, str) for v in (requester_pubkey, signature_hex, nonce)):
+            return self._invalid(request)
 
         if not requester_pubkey:
             return self._json_response(
@@ -1558,11 +1570,11 @@ class SyncServer:
             return self._json_response(
                 request, {"error": "missing signature or nonce"}, status=400
             )
-        if not self._ts_ok(ts):
+        if not chat_wire.fresh(ts):
             return self._json_response(
                 request, {"error": "stale timestamp"}, status=403
             )
-        if not isinstance(nonce, str) or not self._verify_peer_sig_bytes(
+        if not self._verify_peer_sig_bytes(
                 requester_pubkey,
                 chat_wire.history_payload(int(ts), nonce,
                                           self.account_info.get("public_key_hex", "")),
@@ -1627,7 +1639,7 @@ class SyncServer:
 
         import base64
         try:
-            body = wire.loads(await request.read())
+            body = await self._json_body(request)
             rotation_msg = base64.b64decode(body.get("rotation_message", ""))
             old_signature = bytes.fromhex(body.get("old_signature", ""))
             new_signature = bytes.fromhex(body.get("new_signature", ""))
@@ -1743,7 +1755,7 @@ class SyncServer:
         if not relay_admit.canonical_pubkey(pubkey):
             return self._json_response(
                 request, {"error": "invalid pubkey"}, status=400)
-        if not self._ts_ok(ts):
+        if not chat_wire.fresh(ts):
             return self._json_response(
                 request, {"error": "stale timestamp"}, status=403)
         own_pubkey = self.account_info.get("public_key_hex", "")
@@ -1840,6 +1852,12 @@ class SyncServer:
                     headers={"Retry-After": str(refused["retry_after"])})
             if refused is not None:
                 voucher = None
+            elif pubkey not in self._relay_clients and not self.relay_has_room():
+                # Room too: strangers whose identities were checked side by
+                # side each found it before the wait. No await from here to
+                # the slot.
+                return self._json_response(
+                    request, {"error": "relay full"}, status=429)
         sub = self._wake.register(pubkey, instance, ip)
         if sub is None:
             return self._json_response(
@@ -1932,19 +1950,19 @@ class SyncServer:
         if not self.account_info or not self._chat_service:
             return self._json_response(
                 request, {"error": "relay not available"}, status=503)
-        try:
-            body = await request.json()
-            pubkey = body.get("public_key_hex", "")
-            port = relay_admit.valid_port(body.get("port", 0))
-            ts = body.get("ts")
-            sig = body.get("signature", "")
-        except (json.JSONDecodeError, ValueError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400)
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        pubkey = body.get("public_key_hex", "")
+        port = relay_admit.valid_port(body.get("port", 0))
+        ts = body.get("ts")
+        sig = body.get("signature", "")
+        if not isinstance(pubkey, str):
+            return self._invalid(request)
         if not pubkey or port is None:
             return self._json_response(
                 request, {"error": "missing fields"}, status=400)
-        if not self._ts_ok(ts):
+        if not chat_wire.fresh(ts):
             return self._json_response(
                 request, {"error": "stale timestamp"}, status=403)
         own_pubkey = self.account_info.get("public_key_hex", "")
@@ -2012,18 +2030,18 @@ class SyncServer:
         if not self.account_info or not self._chat_service:
             return self._json_response(
                 request, {"error": "relay not available"}, status=503)
-        try:
-            body = await request.json()
-            sender = body.get("public_key_hex", "")
-            recipient = body.get("to_public_key", "")
-            envelope = body.get("envelope") or {}
-            ts = body.get("ts")
-            sig = body.get("signature", "")
-            message_uuid = envelope.get("message_uuid", "")
-            encrypted = envelope.get("encrypted", "")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400)
+        body = await self._json_body(request)
+        envelope = body.get("envelope") or {} if body is not None else None
+        if not isinstance(envelope, dict):
+            return self._invalid(request)
+        sender = body.get("public_key_hex", "")
+        recipient = body.get("to_public_key", "")
+        ts = body.get("ts")
+        sig = body.get("signature", "")
+        message_uuid = envelope.get("message_uuid", "")
+        encrypted = envelope.get("encrypted", "")
+        if not all(isinstance(v, str) for v in (sender, recipient, sig, message_uuid, encrypted)):
+            return self._invalid(request)
         if not (sender and recipient and message_uuid and encrypted
                 and envelope.get("timestamp")):
             return self._json_response(
@@ -2033,7 +2051,7 @@ class SyncServer:
         if len(encrypted) > MAX_ENCRYPTED_CHARS:
             return self._json_response(
                 request, {"error": "message too large"}, status=413)
-        if not self._ts_ok(ts):
+        if not chat_wire.fresh(ts):
             return self._json_response(
                 request, {"error": "stale timestamp"}, status=403)
         ct_hash = hashlib.sha256(encrypted.encode("utf-8")).hexdigest()
@@ -2123,15 +2141,15 @@ class SyncServer:
         if not self._chat_service:
             return self._json_response(
                 request, {"error": "relay not available"}, status=503)
-        try:
-            body = await request.json()
-            pubkey = body.get("public_key_hex", "")
-            message_uuid = body.get("message_uuid", "")
-            ct_hash = body.get("ciphertext_sha256", "")
-            sig = body.get("signature", "")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400)
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        pubkey = body.get("public_key_hex", "")
+        message_uuid = body.get("message_uuid", "")
+        ct_hash = body.get("ciphertext_sha256", "")
+        sig = body.get("signature", "")
+        if not all(isinstance(v, str) for v in (pubkey, message_uuid, ct_hash, sig)):
+            return self._invalid(request)
         if not (pubkey and message_uuid and ct_hash and sig):
             return self._json_response(
                 request, {"error": "missing fields"}, status=400)
@@ -2184,14 +2202,11 @@ class SyncServer:
                 request, {"error": "no account configured"}, status=503
             )
 
-        try:
-            body = await request.json()
-            peer_pubkey = body.get("public_key_hex", "")
-            peer_invite = body.get("invite_code", "")
-        except (json.JSONDecodeError, Exception):
-            return self._json_response(
-                request, {"error": "invalid JSON"}, status=400
-            )
+        body = await self._json_body(request)
+        if body is None:
+            return self._invalid(request)
+        peer_pubkey = body.get("public_key_hex", "")
+        peer_invite = body.get("invite_code", "")
 
         if not isinstance(peer_pubkey, str) or not isinstance(peer_invite, str) \
                 or not peer_pubkey or not peer_invite:
@@ -2348,7 +2363,7 @@ class SyncServer:
 
         self._site = web.TCPSite(
             self._runner, "0.0.0.0", self.port, ssl_context=ssl_ctx,
-            reuse_address=True,
+            reuse_address=REUSE_ADDRESS,
             shutdown_timeout=5.0,    # fast restart on health-check failure
         )
         try:

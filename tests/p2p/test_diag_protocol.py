@@ -104,7 +104,7 @@ def test_report_strips_local_only_and_bounds_detail():
         {"kind": "node.started", "ts": "2026-08-26T10:01:00+00:00",
          "detail": {"blob": "x" * (dp.EVENT_DETAIL_MAX_CHARS + 1)}},
     ]
-    decoded = dp.decode_report(dp.encode_report(events))
+    decoded, _ = dp.decode_report(dp.encode_report(events))
     assert decoded[0]["detail"] == {"rc": 1, "uptime_s": 3}
     assert decoded[1]["detail"] == {"truncated": True, "keys": ["blob"]}
     assert "log_tail" not in dp.encode_report(events).decode()
@@ -113,11 +113,11 @@ def test_report_strips_local_only_and_bounds_detail():
 def test_decode_report_rejects_bad_input():
     good = {"v": 1, "events": [{"kind": "sync.failed", "ts": "2026-08-26T10:00:00+00:00",
                                 "detail": {"error": "boom"}}]}
-    assert dp.decode_report(json.dumps(good).encode())[0]["kind"] == "sync.failed"
+    assert dp.decode_report(json.dumps(good).encode())[0][0]["kind"] == "sync.failed"
     # A kind this build has never heard of still lands — forward compatibility
     # for a node one release ahead of the master.
     future = json.dumps({"v": 1, "events": [dict(good["events"][0], kind="future.kind_2")]})
-    assert dp.decode_report(future.encode())[0]["kind"] == "future.kind_2"
+    assert dp.decode_report(future.encode())[0][0]["kind"] == "future.kind_2"
     bad = [
         b"not json",
         json.dumps({"v": 2, "events": []}).encode(),
@@ -125,7 +125,9 @@ def test_decode_report_rejects_bad_input():
         json.dumps({"v": 1, "events": [dict(good["events"][0], kind="not a kind")]}).encode(),
         json.dumps({"v": 1, "events": [dict(good["events"][0], kind="a.b.c")]}).encode(),
         json.dumps({"v": 1, "events": [dict(good["events"][0], kind="x." + "y" * 70)]}).encode(),
-        json.dumps({"v": 1, "events": [dict(good["events"][0], ts="yesterday")]}).encode(),
+        json.dumps({"v": 1, "events": [dict(good["events"][0], ts=1_790_000_000)]}).encode(),
+        json.dumps({"v": 1, "events": [dict(good["events"][0], detail={"x": "@"})]}).replace(
+            '"@"', "[" * 1500 + "]" * 1500).encode(),
         json.dumps({"v": 1, "events": [dict(good["events"][0], detail="str")]}).encode(),
         json.dumps({"v": 1, "events": good["events"] * (dp.REPORT_MAX_EVENTS + 1)}).encode(),
         json.dumps({"v": 1, "events": [dict(good["events"][0],
@@ -176,7 +178,7 @@ def test_a_report_is_kept_scrubbed_on_the_master():
     events = [{"kind": "sync.failed", "ts": "2026-11-03T01:00:00+00:00",
                "detail": {"error": "peer 192.0.2.20 refused '/home/someone/x.box'",
                           "nested": [{"who": "someone@example.com"}], "count": 3}}]
-    [kept] = dp.decode_report(json.dumps({"v": 1, "events": events}).encode())
+    [kept], _ = dp.decode_report(json.dumps({"v": 1, "events": events}).encode())
     assert kept["detail"] == {"error": "peer [private address] refused '…/x.box'",
                               "nested": [{"who": "[email]"}], "count": 3}
 

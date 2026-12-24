@@ -114,9 +114,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #   `owned` — the owner's files changed: the library's own word for it
 #     (library_counts.OWNED_CHANGED — the scan queue's end, its canon's
 #     included; files removed; and the listener's sweep at its (re)connect;
-#     never the canon's word that a track is now another, library_counts.
-#     files_word), as a key {"key"} a page compares: at connect, and at each
-#     such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
+#     FILES_ADDED — a scan under way, at its first save and each time what it
+#     saved has doubled; never the canon's word that a track is now another,
+#     library_counts.files_word), as a key {"key"} a page compares: at
+#     connect, and at each such word — never per file of a scan. A page showing his library (Home's shelves, Discovery's
 #     empty shuffle, an album or artist page) asks it again on a key it did
 #     not hold, redrawn only where the answer differs (app-shell.js
 #     followOwned; HOME-SCAN-1, B-542: Home showed a first scan's albums only
@@ -281,7 +282,8 @@ _owned_seq = 0
 
 def _tell_owned() -> None:
     """The library's own word that the owner's files changed
-    (library_counts.OWNED_CHANGED and files_word, on its listener's thread):
+    (library_counts.OWNED_CHANGED and files_word) or that a scan under way has
+    saved more of them (FILES_ADDED), on its listener's thread:
     every page is told the new key (`owned`)."""
     global _owned_seq
     with _library_sse_lock:
@@ -777,9 +779,17 @@ def _codex_signin_changed(signed_in: bool) -> None:
     db_execute("NOTIFY sautium_notices")
 
 
+def _claude_fetch_moved() -> None:
+    """The image's fetch of Claude Code began, went on or ended: the AI
+    screen shows it, and at its end the gear queue has someone to ask."""
+    _tell_library_streams("claude")
+    if not agent_install.snapshot()["installing"]:
+        gear_research_worker.assistant_changed()
+
+
 claude_code.auth.on_change(_claude_signin_changed)
 codex_cli.auth.on_change(_codex_signin_changed)
-agent_install.on_change(lambda: _tell_library_streams("claude"))
+agent_install.on_change(_claude_fetch_moved)
 
 
 def _version_refused(agent: str):
@@ -878,7 +888,8 @@ on_listen_stopped(_listen_stopped_said)
 
 def start_sync_listener() -> None:
     _sync_listener.start()
-    library_counts.subscribe(_tell_owned, library_counts.OWNED_CHANGED, library_counts.files_word)
+    library_counts.subscribe(_tell_owned, (*library_counts.OWNED_CHANGED, library_counts.FILES_ADDED),
+                             library_counts.files_word)
     library_counts.start()
     _guidance.start()
 
@@ -1520,7 +1531,8 @@ def _folders_state() -> Dict[str, Any]:
     {id, path, name (its disk's label and the folder under it, else its
     path), disk (it lies on a disk in the disks' folder), connected (it
     answers by this process's recorded look — the one definition: a folder
-    not there reads not answering there too),
+    not there reads not answering there too), refused (the system's word
+    where the folder is there and it does not let the node read it),
     albums, tracks, away_copies, forgettable (not the folder a setup node's
     .env names), pullable (on a disk mounted read-only)} — the counts in one
     statement over the files by prefix — and `elsewhere`, the local copies
@@ -1528,7 +1540,7 @@ def _folders_state() -> Dict[str, Any]:
     away_copies is what its row offers to remove (scanner.plan_away_removal
     reads the same prefixes); together they are the Away row's copies."""
     import library_root
-    from scanner import gone_prefixes
+    from scanner import folder_refused, gone_prefixes
     folders = library_root.given()
     prefixes = [f["path"].rstrip("/") + "/" for f in folders]
     counts = {r["p"]: r for r in db_query("""
@@ -1553,6 +1565,7 @@ def _folders_state() -> Dict[str, Any]:
         listed.append({"id": f["id"], "path": f["path"], "name": library_root.folder_name(f),
                        "label": f["label"], "disk": any(prefix.startswith(d.rstrip("/") + "/") for d in disks),
                        "connected": connected,
+                       "refused": "" if connected else folder_refused(f["path"]),
                        "albums": int(c["albums"]), "tracks": int(c["tracks"]),
                        "away_copies": int(c["away_copies"]),
                        "forgettable": f["id"] is not None and f["path"] != env,
@@ -2613,13 +2626,25 @@ def _notice_items() -> List[Dict[str, Any]]:
                          ("unserved", "pending", "pending_capped", "served",
                           "reason", "sources")},
             })
+    # The database's disk short of room: nothing is taken from other nodes
+    # until there is some. The process that asks peers says it (the row of
+    # desktop/p2p/intake), and is asked next at its next run: the disk read
+    # here ends it before that
+    from desktop.p2p import intake
+    from routers.sync import sharing_enabled
+    short = _read(intake.STATE_KEY) if sharing_enabled() else None
+    free = intake.free_bytes() if short else None
+    if free is not None and free < intake.REOPEN_BYTES:
+        items.append({"key": "network.no_room", "kind": "warning", "domain": "network",
+                      "since": short["since"], "until": None,
+                      "data": {"free_bytes": free, "needed_bytes": intake.REOPEN_BYTES}})
     # A folder of the library that does not answer (its disk pulled, a share
     # gone): a warning toast at its onset, and its row in Settings › Library
     # its standing state — never an error that stays for a friend's stick
     # out for months (the owner, LIBRARY-FOLDERS-1 Q9). One a folder, its
     # onset when its look first said so.
     import library_root
-    from scanner import folders_unreachable_now
+    from scanner import folder_refused, folders_unreachable_now
     answers = folders_unreachable_now()
     out = [f for f in library_root.given() if answers.get(f["path"])]
     held = {r["p"]: r["albums"] for r in db_query("""
@@ -2634,7 +2659,7 @@ def _notice_items() -> List[Dict[str, Any]]:
         from playback import substitute
         items.append({"key": key, "kind": "warning", "domain": "library",
                       "since": _derived(key, True), "until": None,
-                      "data": {"name": library_root.folder_name(folder),
+                      "data": {"name": library_root.folder_name(folder), "refused": folder_refused(folder["path"]),
                                "albums": int(held.get(folder["path"].rstrip("/") + "/", 0)),
                                "streams": substitute.streams()}})
     for key in [k for k in _derived_since if k.startswith("library.folder_out.") and k not in keys]:
@@ -2663,6 +2688,15 @@ def _notice_items() -> List[Dict[str, Any]]:
         items.append({"key": f"disk.unread.{volume['device']}", "kind": "warning", "domain": "library",
                       "since": volume["since"], "until": None,
                       "data": {k: volume[k] for k in ("label", "format", "mounts", "driver", "unclear")}})
+    # The files the scans met and did not add (left_out): the counts by
+    # reason alone. Its onset is the scan that last found new ones; what it
+    # stands for is the row in Settings › Library and its page.
+    import left_out
+    not_added = left_out.standing()
+    if not_added:
+        items.append({"key": "library.left_out", "kind": "warning", "domain": "library",
+                      "since": not_added["since"].isoformat(), "until": None,
+                      "data": {k: not_added[k] for k in ("files", "news")}})
     # The binaries THIS process shells out to (analysis + provenance): ffmpeg
     # on PATH, and the fpcalc the fingerprinter runs (a launcher's is the one
     # it names, whatever PATH holds)
@@ -3427,6 +3461,8 @@ def _apply_api_key_to_runtime(key: Optional[str]) -> None:
         _reset_providers()
     except Exception:
         pass
+    # The key is one of the two roads gear research has
+    gear_research_worker.assistant_changed()
 
 
 def _store_ai_key(key: Optional[str]) -> None:
@@ -3706,6 +3742,7 @@ def _install_agent(state: Dict[str, Any], word: str, name: str, install_runtime)
             state["running"] = False
             state["fetching_node"] = False
             _tell_library_streams(word)
+            gear_research_worker.assistant_changed()
 
     threading.Thread(target=_worker, daemon=True, name=f"{word}-install").start()
     return dict(state)
@@ -4957,6 +4994,15 @@ def _dumps_offered(*sections: Dict[str, Any]) -> bool:
 # The library's folders (library_root.py; LIBRARY-FOLDERS-1)
 # ============================================================
 
+@router.get("/library/left-out")
+def get_library_left_out() -> Dict[str, Any]:
+    """The files the scans met and did not add, by reason and folder
+    (left_out.listed). The one route that names them: the Library's payload
+    and the scan's status, which a support bundle carries, hold counts."""
+    import left_out
+    return {"reasons": left_out.listed()}
+
+
 @router.get("/library/places")
 def get_library_places(under: Optional[str] = Query(None, max_length=4096)) -> Dict[str, Any]:
     """The folder sheet's listing: the places an added folder can start at,
@@ -4968,6 +5014,12 @@ def get_library_places(under: Optional[str] = Query(None, max_length=4096)) -> D
         return library_root.places(under)
     except library_root.Refused as e:
         raise HTTPException(status_code=400 if library_root.picks() else 409, detail=str(e))
+
+
+# Held from a new folder's row to its scan's request. Its watch, armed between
+# them, walks every folder in it, and in that time an empty Home must not call
+# it a folder that no scan will read (routers/home.why_empty)
+folder_coming = threading.Lock()
 
 
 class LibraryFolderAdd(BaseModel):
@@ -4987,18 +5039,19 @@ def add_library_folder(req: LibraryFolderAdd, request: Request) -> Dict[str, Any
     from scanner import drop_look
     if library_root.kind() == "launcher" and getattr(request.state, "signer", None) != "host":
         raise HTTPException(status_code=403, detail="Folders are added in the Sautium window on this computer.")
-    try:
-        added = library_root.add(req.path)
-    except library_root.Refused as e:
-        raise HTTPException(status_code=409 if library_root.kind() == "setup" else 400, detail=str(e))
-    for path in added["merged"]:
-        library_watch.forget(path)
-        drop_look(path)
-    path = added["folder"]["path"]
-    library_watch.add(path)
-    library_root.offer_again()          # a disk added is no longer offered
-    # Where the mount delivers no events the watch queues nothing: asked here
-    request_scan({path: True}, explicit=True, by_person=True)
+    with folder_coming:
+        try:
+            added = library_root.add(req.path)
+        except library_root.Refused as e:
+            raise HTTPException(status_code=409 if library_root.kind() == "setup" else 400, detail=str(e))
+        for path in added["merged"]:
+            library_watch.forget(path)
+            drop_look(path)
+        path = added["folder"]["path"]
+        library_watch.add(path)
+        library_root.offer_again()          # a disk added is no longer offered
+        # Where the mount delivers no events the watch queues nothing: asked here
+        request_scan({path: True}, explicit=True, by_person=True)
     db_execute("NOTIFY sautium_notices")
     notify_library_subscribers()
     return {"folder": {**added["folder"], "name": library_root.folder_name(added["folder"])},

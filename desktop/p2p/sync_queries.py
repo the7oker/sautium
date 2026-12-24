@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 from uuid import UUID
 
@@ -46,9 +47,19 @@ def features_taken(capabilities) -> int:
     return max((int(m[1]) for m in named if m), default=2)
 
 
-# A track bundle is K=12..24 vectors, each ~2.7KB base64 + ~1.3KB proof —
-# segments pulls get a tighter per-request cap than plain-row categories.
-SEGMENTS_MAX_UUIDS = 500
+# Tracks one pull names, any category: what every release's client asks for
+# at most (it asks 500, and 100 of segments). A record is 10 KB at the most
+# and one a track, so the count bounds the answer — but the segments', whose
+# bundles hold a segment for each ten seconds of a track, and the bindings',
+# of which a track may have any number.
+PULL_MAX_UUIDS = 500
+# A segments answer, in bytes of its JSON (pull_segments): under the 64 MiB
+# a client reads of one (api_client._PEER_BOUNDS). A page of 100 songs is
+# 15 MB, a track of a whole day 38; a bundle over it by itself is left out.
+PULL_ANSWER_MAX_BYTES = 48 * 1024 * 1024
+# Bindings in one answer (pull_track_mbids): ten a track asked about, where a
+# track has one or two.
+PULL_MAX_BINDINGS = 10 * PULL_MAX_UUIDS
 
 # Push-seeding ("carry"): audio analysis, because it is the one layer with
 # no external source — GPU work dies with an unreachable node unless someone
@@ -402,6 +413,11 @@ def holdings_version(conn) -> str:
     return ".".join(str(n) for n in counts) + f".{latest}"
 
 
+# A published filter's version — this node's is its counts and a time, or a
+# digest — as an asker takes one: it keeps it beside the filter.
+VERSION_CHARS = 200
+
+
 def _stream_uuids(conn, sql: str):
     # A holdable server-side cursor: both peer surfaces run autocommit
     # connections, and a plain cursor would pull millions of rows into the
@@ -485,7 +501,7 @@ def holdings_summary() -> Optional[dict]:
 # passed by a server for the records it authored itself. Older peers ignore
 # the field.
 
-def _pull_simple(conn, category: str, sql: str, uuids: list[str],
+def _pull_simple(conn, category: str, sql: str, params: list,
                  post_process=None, own=None) -> dict:
     """Common handler for the sealed plain-row categories.
 
@@ -497,9 +513,11 @@ def _pull_simple(conn, category: str, sql: str, uuids: list[str],
     authorship from everything a peer pulled from it.
 
     Rows without a seal are not served at all (see _SEALED_ONLY)."""
-    if not uuids:
+    if not params[0]:
         return {"category": category, "items": [], "batches": {}, "authors": {}}
-    rows = db_query(conn, sql, [uuids])
+    if len(params[0]) > PULL_MAX_UUIDS:
+        raise ValueError(f"a pull is capped at {PULL_MAX_UUIDS} tracks per request")
+    rows = db_query(conn, sql, params)
     items = [_serialize_row(r) for r in rows]
     if post_process:
         items = [post_process(item) for item in items]
@@ -515,6 +533,18 @@ def _pull_simple(conn, category: str, sql: str, uuids: list[str],
 # and the seal columns are NULLed by the seal-guard trigger the moment a
 # payload column changes, so "has a signature" also means "unmodified".
 _SEALED_ONLY = " AND {t}.signature IS NOT NULL AND {t}.batch_root IS NOT NULL"
+
+# A sealed row's proof is no longer than a proof can be, as text
+# (record_sig.PROOF_MAX_STEPS steps, each `["<64 hex>", "L"], `): one stored
+# before the gate read the proof's text could be of any size, and is neither
+# served nor carried. The size it is stored in is read first, and only a
+# small one is read whole.
+_PROOF_FITS = (f"CASE WHEN pg_column_size({{t}}.merkle_proof) > {96 * record_sig.PROOF_MAX_STEPS} "
+               f"THEN false ELSE octet_length({{t}}.merkle_proof::text) "
+               f"<= {75 * record_sig.PROOF_MAX_STEPS} END")
+# A segment of a pull's answer beside its proof: 2,732 characters of vector,
+# 256 of seal, the names.
+_SEGMENT_JSON_BYTES = 3100
 
 
 def _provenance_item(r: dict):
@@ -592,7 +622,8 @@ def off_grid_sql(embedding: str = "e", source: str = "s") -> str:
                            AND (og.segment_index < 0
                                 OR og.segment_index >= COALESCE({windows}, {MAX_GRID_WINDOWS}))))"""
 
-def pull_segments(conn, uuids: list[str], own=None) -> dict:
+
+def pull_segments(conn, uuids: list[str], own=None, max_bytes: Optional[int] = None) -> dict:
     """Per-track CLAP segment bundles with their seals — the signed, synced
     unit (the importer derives the mean locally; see record_sig.py): one a
     track, its grid of the pinned model (served_model). Vectors
@@ -600,31 +631,48 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
     over the received bytes with no float re-derivation. The response-level
     `batches` map carries each seal's Worker timestamp so the full chain
     travels with the records and survives relay; `authors`, each author's
-    certificate."""
+    certificate.
+
+    `max_bytes` (a network's answer; a file of the owner's has none) holds
+    whole bundles, by track, while their JSON fits it: the asker imports
+    those and asks for the rest at its next sync, as for any gap. One that
+    fits no answer is left out before the count, not in the others' way."""
     if not uuids:
         return {"category": "segments", "items": [], "batches": {}, "authors": {}}
-    if len(uuids) > SEGMENTS_MAX_UUIDS:
-        raise ValueError(
-            f"segments pull is capped at {SEGMENTS_MAX_UUIDS} tracks per request")
+    if len(uuids) > PULL_MAX_UUIDS:
+        raise ValueError(f"a pull is capped at {PULL_MAX_UUIDS} tracks per request")
 
     rows = db_query(
         conn,
-        f"""SELECT e.track_id::text AS track_uuid,
+        f"""WITH held AS (
+                SELECT e.id, sum(size.bytes) OVER (ORDER BY e.track_id) AS upto
+                  FROM embeddings e
+                  LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
+                 CROSS JOIN LATERAL (
+                       SELECT bool_and(p.fits) AS fits,
+                              sum({_SEGMENT_JSON_BYTES} + CASE WHEN p.fits
+                                  THEN octet_length(es.merkle_proof::text) END) AS bytes
+                         FROM embedding_segments es
+                        CROSS JOIN LATERAL (SELECT {_PROOF_FITS.format(t="es")} AS fits) p
+                        WHERE es.embedding_id = e.id{_SEALED_ONLY.format(t="es")}) size
+                 WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")} AND size.fits
+                   AND size.bytes <= COALESCE(%s, size.bytes)
+                   AND NOT {off_grid_sql()}
+                   AND {not_withheld("segments", "e.track_id")})
+            SELECT e.track_id::text AS track_uuid,
                    em.id::text AS model_uuid, em.name AS model_name,
                    e.analysis_version,
                    es.segment_index, es.vector::text AS vec,
                    es.author_pubkey, es.signature, es.batch_root, es.merkle_proof,
                    {_PROVENANCE_COLS}
-            FROM embeddings e
+            FROM held
+            INNER JOIN embeddings e ON e.id = held.id
             INNER JOIN embedding_models em ON em.id = e.model_id
             INNER JOIN embedding_segments es ON es.embedding_id = e.id
             LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
-            WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")}
-              AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
-              AND NOT {off_grid_sql()}
-              AND {not_withheld("segments", "e.track_id")}
+            WHERE held.upto <= COALESCE(%s, held.upto){_SEALED_ONLY.format(t="es")}
             ORDER BY e.track_id, es.segment_index""",
-        [uuids],
+        [uuids, max_bytes, max_bytes],
     )
 
     items_by_track: dict[str, dict] = {}
@@ -671,6 +719,8 @@ def _pull_records(conn, category: str, table: str, fields: list, uuids: list[str
     authorship intact. A track withheld for the category is left out."""
     if not uuids:
         return {"category": category, "items": [], "batches": {}, "authors": {}}
+    if len(uuids) > PULL_MAX_UUIDS:
+        raise ValueError(f"a pull is capped at {PULL_MAX_UUIDS} tracks per request")
     rows = db_query(
         conn,
         f"""SELECT a.track_id::text AS track_uuid,
@@ -681,7 +731,7 @@ def _pull_records(conn, category: str, table: str, fields: list, uuids: list[str
             FROM {table} a
             LEFT JOIN analysis_sources s ON s.id = a.analysis_source_id
             WHERE a.track_id = ANY(%s::uuid[])
-              AND a.signature IS NOT NULL AND a.batch_root IS NOT NULL
+              {_SEALED_ONLY.format(t="a")} AND {_PROOF_FITS.format(t="a")}
               AND {not_withheld(category, "a.track_id")}""",
         [uuids],
     )
@@ -709,8 +759,11 @@ def pull_instruments(conn, uuids: list[str], own=None) -> dict:
                          uuids, own)
 
 
-def pull_track_mbids(conn, track_uuids: list[str], own=None) -> dict:
-    """Sealed track↔recording bindings (carry v3)."""
+def pull_track_mbids(conn, track_uuids: list[str], own=None,
+                     max_rows: Optional[int] = None) -> dict:
+    """Sealed track↔recording bindings (carry v3), at most `max_rows` in a
+    network's answer. One stored with a time that is no date of ours
+    (wire.readable_sql) is not served."""
     return _pull_simple(
         conn, "track_mbids",
         f"""SELECT tm.track_id::text AS track_uuid,
@@ -720,8 +773,10 @@ def pull_track_mbids(conn, track_uuids: list[str], own=None) -> dict:
                    tm.signature, tm.batch_root, tm.merkle_proof
             FROM track_mbids tm
             WHERE tm.track_id = ANY(%s::uuid[])
-            {_SEALED_ONLY.format(t='tm')}""",
-        track_uuids, own=own,
+            {_SEALED_ONLY.format(t='tm')} AND {_PROOF_FITS.format(t='tm')}
+              AND tm.created_at = {wire.readable_sql('tm.created_at')}
+            LIMIT %s""",
+        [track_uuids, max_rows], own=own,
     )
 
 
@@ -749,11 +804,6 @@ def pulls_lyrics(conn, searches: bool) -> bool:
     return searches and terms.accepted_version(conn) is not None
 
 
-# A lyric vector set is three chunks at most: a page of them is 2.7 KB of
-# vector and ~1.5 KB of seal a chunk.
-LYRICS_MAX_UUIDS = 500
-
-
 def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optional[int] = None) -> dict:
     """Per-track lyric vector sets with their seals (record_sig
     .lyrics_vector_payload) — the vector as base64 of its half-precision
@@ -765,8 +815,8 @@ def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optiona
     empty = {"category": "lyrics_vectors", "items": [], "batches": {}, "authors": {}}
     if not uuids or terms_version is None or terms.accepted_version(conn) is None:
         return empty
-    if len(uuids) > LYRICS_MAX_UUIDS:
-        raise ValueError(f"a lyric vectors pull is capped at {LYRICS_MAX_UUIDS} tracks per request")
+    if len(uuids) > PULL_MAX_UUIDS:
+        raise ValueError(f"a pull is capped at {PULL_MAX_UUIDS} tracks per request")
     rows = db_query(
         conn,
         f"""SELECT l.track_id::text AS track_uuid, l.author_pubkey, l.chunk_index, l.chunks,
@@ -777,6 +827,9 @@ def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optiona
                                           where="AND l.track_id = ANY(%s::uuid[])")}) x
               JOIN lyrics_embeddings l ON l.track_id = x.track_id
                                       AND l.author_pubkey = x.author_pubkey
+             WHERE NOT EXISTS (SELECT 1 FROM lyrics_embeddings o
+                                WHERE o.track_id = l.track_id AND o.author_pubkey = l.author_pubkey
+                                  AND NOT {_PROOF_FITS.format(t="o")})
              ORDER BY l.track_id, l.author_pubkey, l.chunk_index""",
         [uuids],
     )
@@ -802,14 +855,14 @@ def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optiona
             "authors": slice_trust.author_entries(conn, {r["author_pubkey"] for r in rows}, own)}
 
 
-# Map category name -> pull function
+# Map category name -> pull function, as a peer is answered (a pull, a push)
 PULL_HANDLERS = {
-    "segments": pull_segments,
+    "segments": partial(pull_segments, max_bytes=PULL_ANSWER_MAX_BYTES),
     "audio-features": pull_audio_features,
     "audio_features": pull_audio_features,
     "instruments": pull_instruments,
-    "track-mbids": pull_track_mbids,
-    "track_mbids": pull_track_mbids,
+    "track-mbids": partial(pull_track_mbids, max_rows=PULL_MAX_BINDINGS),
+    "track_mbids": partial(pull_track_mbids, max_rows=PULL_MAX_BINDINGS),
     "lyrics-vectors": pull_lyrics_vectors,
 }
 # The categories whose pull carries the asker's terms statement (terms.HEADER):
@@ -1648,7 +1701,8 @@ def read_carry_filters(answer: dict, cached: Optional[dict]) -> dict:
     out = {}
     for part in ("known", "held"):
         got = answer.get(part) if isinstance(answer, dict) else None
-        if not isinstance(got, dict) or not isinstance(got.get("version"), str):
+        if (not isinstance(got, dict) or not isinstance(got.get("version"), str)
+                or len(got["version"]) > VERSION_CHARS):
             raise ValueError(f"no {part} part")
         if got.get("unchanged") is True:
             if cached is None or cached[part]["version"] != got["version"]:

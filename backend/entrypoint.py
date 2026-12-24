@@ -14,6 +14,7 @@ import logging.config
 import os
 import sys
 import time
+from typing import Optional
 
 import psycopg2
 import uvicorn
@@ -29,6 +30,14 @@ from serving import (WEB_HOST as HOST, WEB_LISTENING, WEB_PORT as PORT, Server,
 RELOAD = os.getenv("UVICORN_RELOAD", "false").lower() in ("1", "true", "yes")
 
 
+def _settle_cut_restore() -> Optional[str]:
+    from desktop import node_backup
+    settled = node_backup.settle_swap(node_backup.PgTarget(
+        host=settings.postgres_host, port=settings.postgres_port, dbname=settings.postgres_db,
+        user=settings.postgres_user, password=settings.postgres_password))
+    return settled and settled.words
+
+
 def _wait_for_database() -> None:
     """Block until PostgreSQL accepts a connection.
 
@@ -42,7 +51,9 @@ def _wait_for_database() -> None:
     service_manager._wait_for_postgres does before it spawns uvicorn, instead
     of starting half-initialized and dying on the first unguarded query.
     Before a connection exists there is no event to subscribe to; the probe
-    is the only signal, the same one the healthcheck uses.
+    is the only signal, the same one the healthcheck uses. A server that
+    answers and has no database of the node's name may hold a restore whose
+    swap was cut: that is settled here, before anything reads the node.
     """
     started = time.monotonic()
     delay = 1.0
@@ -51,9 +62,17 @@ def _wait_for_database() -> None:
         try:
             psycopg2.connect(settings.database_url, connect_timeout=5).close()
         except psycopg2.OperationalError as e:
+            refusal = e
+            try:
+                settled = _settle_cut_restore()
+            except psycopg2.OperationalError as unsettled:
+                settled, refusal = None, unsettled
+            if settled is not None:
+                logging.getLogger("entrypoint").warning(settled)
+                continue
             waited = time.monotonic() - started
             if last_report is None or waited - last_report >= 30:
-                reason = str(e).strip().splitlines()[0]
+                reason = str(refusal).strip().splitlines()[0]
                 print(f"[entrypoint] database unreachable, waiting ({waited:.0f}s): {reason}",
                       flush=True)
                 last_report = waited

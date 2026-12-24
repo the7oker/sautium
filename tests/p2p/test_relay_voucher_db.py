@@ -341,7 +341,7 @@ def test_the_masters_voucher_takes_no_place(scratch_dsn, book, monkeypatch):
         async def __aexit__(self, *exc):
             return False
 
-        def get(self, url, headers=None):
+        def get(self, url, headers=None, allow_redirects=True):
             urls.append(url)
             client.running = False
             return Resp()

@@ -698,7 +698,11 @@ def test_only_a_hand_install_is_told_of_lingering_and_of_making_the_node_again(t
     monkeypatch.setattr(ha, "_run", lambda *a, **k: subprocess.CompletedProcess(a, 0, b"no", b""))
     assert ha.install(root, systemctl=lambda *args: None, by_hand=True) == 0
     said = capsys.readouterr().out
-    assert "    sudo loginctl enable-linger " in said and "docker compose up -d" in said
+    assert "    sudo loginctl enable-linger " in said
+    # the node's own file, named where .env names none: a bare command would start the NVIDIA one (FIRST-HOUR-1)
+    assert "made again: docker compose -f docker-compose.pi.yml up -d\n" in said
+    (root / ".env").write_text("COMPOSE_FILE=docker-compose.pi.yml:docker-compose.override.yml\n")
+    assert ha.by_hand_command("up", "-d", root=root) == "docker compose up -d"
 
 
 def test_install_refuses_root_a_strange_path_and_a_requests_folder_docker_made(tmp_path, monkeypatch):
@@ -1160,6 +1164,78 @@ def test_a_way_back_cut_short_after_its_renames_renames_nothing_more(monkeypatch
     ha._restore(Path("/x"), {"POSTGRES_DB": "music_ai"}, "music_ai_pre_update")
     assert len(ran) == 1
 
+
+@pytest.mark.parametrize("statements", [0, 1, 2, 3, 4], ids=["before it", "older dropped", "sessions closed",
+                                                             "live renamed away", "copy in place"])
+def test_a_way_back_cut_after_each_statement_keeps_what_the_failed_release_wrote(monkeypatch, statements):
+    """OWNER-DATA-1, E7, on a real PostgreSQL. The first try is cut after so
+    many statements; the agent's next one ends in the same place wherever
+    that was: the copy under the node's name, the failed release's database
+    kept beside it. Cut between the renames, the second try dropped it."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    from tests.conftest import PG, _admin
+    admin = _admin()
+    if not shutil.which("psql") or admin is None:
+        pytest.skip("no PostgreSQL and psql for the way back")
+    name = "sautium_test_way_back"
+    copy, failed = f"{name}_pre_update", f"{name}_failed_update"
+    left = [statements]
+
+    class Cut(Exception):
+        pass
+
+    def psql(args, **kw):
+        at, first = args.index("psql"), args.index("-c")
+        for statement in args[first + 1::2]:
+            if statement.startswith("SELECT datname"):
+                pass                                    # what is there: asked before the first of them
+            elif left[0] == 0:
+                raise Cut
+            else:
+                left[0] -= 1
+            done = subprocess.run(["psql", "-h", PG["host"], "-p", str(PG["port"]), *args[at + 1:first],
+                                   "-c", statement], capture_output=True, timeout=60, check=True,
+                                  env={**os.environ, "PGPASSWORD": PG["password"]})
+        return done
+
+    def says() -> dict:
+        out = {}
+        for db in (name, copy, failed):
+            try:
+                conn = psycopg2.connect(dbname=db, **PG)
+            except psycopg2.OperationalError:
+                continue
+            with conn.cursor() as cur:
+                cur.execute("SELECT v FROM which")
+                out[db] = cur.fetchone()[0]
+            conn.close()
+        return out
+    monkeypatch.setattr(ha, "_run", psql)
+    env = {"POSTGRES_DB": name, "POSTGRES_USER": PG["user"]}
+    try:
+        with admin.cursor() as cur:
+            for db, which in ((name, "the failed release's"), (copy, "before the update"),
+                              (failed, "an earlier update's")):
+                cur.execute(f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)')
+                cur.execute(f'CREATE DATABASE "{db}"')
+                conn = psycopg2.connect(dbname=db, **PG)
+                with conn, conn.cursor() as c:
+                    c.execute("CREATE TABLE which AS SELECT %s::text AS v", (which,))
+                conn.close()
+        if statements < 4:
+            with pytest.raises(Cut):
+                ha._restore(Path("/x"), env, copy)
+        left[0] = 99
+        for _ in range(2):              # the next try, and one more
+            ha._restore(Path("/x"), env, copy)
+            assert says() == {name: "before the update", failed: "the failed release's"}
+    finally:
+        with admin.cursor() as cur:
+            for db in (name, copy, failed):
+                cur.execute(f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)')
+        admin.close()
+
+
 def test_an_answer_the_node_did_not_take_is_said_first_at_the_next_run(checkout, node, monkeypatch):
     handler, api = node
     monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
@@ -1293,7 +1369,10 @@ class _Update:
         monkeypatch.setattr(ha, "survey", lambda root=None: {"head": "a" * 40, "installed": None, "offered": offered,
                                                             "rewrite": None, "refused": [], "fork": None})
         monkeypatch.setattr(ha, "leftovers", lambda root=None: [])
-        monkeypatch.setattr(ha, "head", lambda root=None: "a" * 40)
+        # The checkout: the release it is at, and whether a move was begun
+        # there and not put back
+        self.at, self.cut = "a" * 40, False
+        monkeypatch.setattr(ha, "head", lambda root=None: self.at)
         monkeypatch.setattr(ha, "_body_answers", lambda root: body_ok)
         monkeypatch.setattr(ha, "_front_restarted", lambda root, old, new: None)
         self.started = False
@@ -1383,13 +1462,18 @@ class _Update:
         if "df -B1" in joined:
             free = self.free.pop(0) if len(self.free) > 1 else self.free[0]
             return subprocess.CompletedProcess(args, 0, b"Avail\n%d\n" % free, b"")
+        if "status --porcelain" in joined and kw.get("env"):     # _whole_at, which takes no lock of git's
+            return subprocess.CompletedProcess(args, 0, b" M backend/main.py\n" if self.cut else b"", b"")
         for needle, name in (("stop backend", "stop"), ("CREATE DATABASE", "copy"),
                              ("RENAME TO", "restore"), ("checkout --quiet --detach", "move"),
                              ("checkout --quiet --force --detach", "back"), ("docker build", "build"),
                              ("SELECT datname", "databases"), ("status --porcelain", "status"),
                              ("WITH (FORCE)", "clear")):
             if needle in joined:
+                self.cut = self.cut or name == "move"
                 self.step(name)
+                if name in ("move", "back"):
+                    self.at, self.cut = args[-1], False
                 out = b"music_ai music_ai_pre_update" if name == "databases" else b""
                 return subprocess.CompletedProcess(args, 0, out, b"")
         return subprocess.CompletedProcess(args, 0, b"", b"")
@@ -1527,7 +1611,7 @@ def test_a_failure_after_the_stop_always_ends_on_the_way_back_with_the_node_star
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
     assert outcome in ("undone", "failed") and "could not be put in place" in detail
     # the way back stops the node again first, then puts each thing back
-    assert up.calls[up.calls.index("stop"):] == (["stop", "copy", "stop", "back"] if fail_at == "copy"
+    assert up.calls[up.calls.index("stop"):] == (["stop", "copy", "stop"] if fail_at == "copy"
                                                  else ["stop", "copy", "move", "stop", "back", "databases", "restore"])
     assert up.started, "the way back ends with the node started"
     assert "moving" not in state and state["update_failed"]["commit"] == "c" * 40
@@ -1936,6 +2020,7 @@ def test_an_update_a_run_did_not_finish_is_undone_at_the_next_start(checkout, no
                               "name": "v0.3.0", "tag": "sautium-backend:v0.3.0-cccccccccccc",
                               "copy": "music_ai_pre_update"}}, checkout)
     ha.set_env(checkout / ".env", "SAUTIUM_BACKEND_IMAGE", "sautium-backend:v0.3.0-cccccccccccc")
+    up.at = "c" * 40
     assert ha.run(checkout, api, now=50.0, verbs={}, start_probe=lambda: None) == 0
     said = json.loads(handler.seen[0][2])
     assert (said["verb"], said["outcome"]) == ("update", "undone") and "did not finish" in said["detail"]
@@ -2078,7 +2163,7 @@ def test_a_database_that_does_not_start_refuses_before_the_build_and_is_no_days_
     state = {}
     with pytest.raises(ha.Refusal) as refused:
         ha.verb_update(state, 1000.0, checkout)
-    assert refused.value.outcome == "refused" and "docker compose up -d postgres" in refused.value.detail
+    assert refused.value.outcome == "refused" and "up -d postgres says why" in refused.value.detail
     assert "nothing was built" in refused.value.detail
     assert up.calls == ["db-start", "db-stop"] and surveyed == []      # put back as found; no fetch, no build
     assert state == {}                                      # not the day's try, no floor of any kind
@@ -2201,6 +2286,122 @@ def test_an_update_whose_run_died_after_a_good_start_is_kept_not_undone(checkout
     assert "restore" not in up.calls and "back" not in up.calls
     state = ha.load_state(checkout)
     assert "moving" not in state and state["installed"]["commit"] == "c" * 40
+
+
+# -- a checkout that was cut -----------------------------------------------------
+
+@pytest.fixture
+def cut(checkout, monkeypatch):
+    """A real checkout at the release before, and the move to the next one cut
+    in the middle: its lock, one new file, one changed file, HEAD unmoved."""
+    for key, value in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                       "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}.items():
+        monkeypatch.setenv(key, value)
+    (checkout / ".gitignore").write_text("/host/\n/run/\n/.env\n")
+    (checkout / "backend").mkdir()
+    (checkout / "backend" / "main.py").write_text("before\n")
+    ha.git("init", "-q", "-b", "main", root=checkout)
+    ha.git("add", ".", root=checkout)
+    ha.git("commit", "-qm", "before", root=checkout)
+    old = ha.head(checkout)
+    (checkout / "backend" / "main.py").write_text("after\n")
+    (checkout / "backend" / "new.py").write_text("new\n")
+    ha.git("add", ".", root=checkout)
+    ha.git("commit", "-qm", "after", root=checkout)
+    new = ha.head(checkout)
+    ha.git("checkout", "-q", "--detach", old, root=checkout)
+    (checkout / "backend" / "main.py").write_text("after\n")
+    (checkout / "backend" / "new.py").write_text("ne")
+    (checkout / ".git" / "index.lock").write_text("")
+    return {"from": old, "to": new, "image": "i", "name": "v0.3.0", "tag": "i", "copy": None}
+
+
+def _whole(checkout, commit):
+    return ha.head(checkout) == commit and ha.git("status", "--porcelain", root=checkout) == "" \
+        and ha.leftovers(checkout) == []
+
+
+def test_a_move_that_was_cut_is_put_back_whole(checkout, cut):
+    """git's lock refused the way back's own checkout, which was only noted:
+    the node then ran the files of two releases, and refused every later
+    update for "local changes" (until 2026-12-23)."""
+    ha._put_back(checkout, cut)
+    assert _whole(checkout, cut["from"]) and not (checkout / "backend" / "new.py").exists()
+    ha._checkout(checkout, cut, cut["to"])
+    assert _whole(checkout, cut["to"])
+
+
+def test_a_lock_is_never_taken_from_a_git_that_still_runs(checkout, cut, monkeypatch):
+    """One that outlived the agent that ran it writes the tree yet: nothing
+    is touched, and the boot unit starts the agent again."""
+    git = subprocess.Popen(["git", "cat-file", "--batch"], cwd=checkout, stdin=subprocess.PIPE)
+    try:
+        with pytest.raises(ha.Refusal, match=f"another git is at work in the checkout .PID {git.pid}."):
+            ha._put_back(checkout, cut)
+        monkeypatch.setattr(ha, "_database_up", lambda root: True)
+        with pytest.raises(ha.NotReady, match="a git is still at work"):
+            ha.resume({"moving": cut}, 50.0, checkout)
+        assert (checkout / ".git" / "index.lock").exists()
+    finally:
+        git.stdin.close()
+        git.wait(10)
+    ha._put_back(checkout, cut)
+    assert _whole(checkout, cut["from"])
+
+
+def test_a_whole_checkout_is_put_back_beside_any_git(checkout, cut):
+    """The release failed before its files were moved, and a person's own git
+    is at work there: nothing is to be put back, and the node starts."""
+    ha._put_back(checkout, cut)
+    git = subprocess.Popen(["git", "cat-file", "--batch"], cwd=checkout, stdin=subprocess.PIPE)
+    lock = checkout / ".git" / "index.lock"
+    try:
+        lock.write_text("")
+        ha._put_back(checkout, cut)
+        assert lock.exists()                                    # his, and left to him
+        (checkout / "backend" / "new.py").write_text("ne")      # one file of the other release is enough
+        with pytest.raises(ha.Refusal, match="another git is at work"):
+            ha._put_back(checkout, cut)
+    finally:
+        git.stdin.close()
+        git.wait(10)
+
+
+def test_a_file_of_the_persons_where_the_release_puts_its_own_stops_the_update(checkout, monkeypatch):
+    """git refuses such a move, and the way back takes the release's new files
+    away: his is said before anything stops."""
+    up = _Update(checkout, monkeypatch)
+    (checkout / "notes.md").write_text("mine\n")
+    monkeypatch.setattr(ha, "_moved_paths", lambda root, old, new, *options: [checkout / "notes.md"])
+    outcome, detail, _, _ = ha.verb_update({}, 1000.0, checkout)
+    assert outcome == "refused" and "where Sautium 0.3.0 puts its own: notes.md" in detail and "stop" not in up.calls
+
+
+def test_nothing_starts_on_the_files_of_two_releases(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, fail_at="back", healthy=(False, True))
+    state = {}
+    outcome, detail, _, _ = ha.verb_update(state, 1000.0, checkout)
+    assert outcome == "failed" and "the node is down: its files are of two releases" in detail
+    assert "restore" not in up.calls and up.healthy == [True]          # started once: the release, never the mix
+    up.fail_at = None
+    outcome, detail, _, _ = ha.resume(state, 1001.0, checkout)          # the agent's next start, at once
+    assert outcome == "undone" and "restore" in up.calls and "moving" not in state
+
+
+def test_an_update_clears_a_left_lock_before_it_stops_the_node(checkout, monkeypatch):
+    asked = []
+    up = _Update(checkout, monkeypatch)
+    monkeypatch.setattr(ha, "_free_checkout", lambda root: asked.append(list(up.calls)))
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert asked and "stop" not in asked[0]
+
+    def busy(root):
+        raise ha.Refusal("refused", "another git is at work in the checkout (PID 7)")
+    monkeypatch.setattr(ha, "_free_checkout", busy)
+    up = _Update(checkout, monkeypatch)
+    monkeypatch.setattr(ha, "_free_checkout", busy)
+    outcome, detail, _, _ = ha.verb_update({}, 1000.0, checkout)
+    assert outcome == "refused" and "another git" in detail and "stop" not in up.calls
 
 
 def test_an_unfinished_update_waits_for_the_database_and_touches_nothing_before(checkout, node, monkeypatch):

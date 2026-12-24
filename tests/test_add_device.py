@@ -34,7 +34,7 @@ NODE = shutil.which("node")
 
 
 def _iface(*addresses):
-    return [types.SimpleNamespace(family=socket.AF_INET, address=a) for a in addresses] + [
+    return [types.SimpleNamespace(family=socket.AF_INET, address=a, netmask="255.255.255.0") for a in addresses] + [
         types.SimpleNamespace(family=socket.AF_INET6, address="fe80::1")]
 
 

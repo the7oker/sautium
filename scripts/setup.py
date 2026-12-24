@@ -92,6 +92,7 @@ machine_tier = _load("sautium_machine_tier", ROOT / "desktop" / "machine_tier.py
 # The backend's stop waits for a pass inside a model to finish what it is on
 # (B-293): its words, and how long a stop of it is waited for
 node_stop = _load("sautium_node_stop", ROOT / "desktop" / "node_stop.py")
+console_command = _load("sautium_console_command", ROOT / "desktop" / "console_command.py")
 
 
 class Stop(Exception):
@@ -2964,6 +2965,38 @@ def cmd_roots(args) -> int:
     return 0
 
 
+def way_back() -> Tuple[Optional[str], List[str]]:
+    """The nickname of this node's account (None: none read) and what brings
+    its identity back once its data is gone: its password, its identity file
+    alone, or nothing said where there is no identity."""
+    folder = ROOT / "data" / "node_identity"
+
+    def read(name: str) -> Optional[dict]:
+        """The folder's file: None with none there, {} for one that does not read."""
+        try:
+            os.lstat(folder / name)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {}
+        try:
+            value = json.loads(read_small(folder / name) or b"")
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    account, info = read("account.json"), read("node_info.json")
+    if account is None and info is None and not os.path.lexists(folder / "node_ed25519.key"):
+        return None, []
+    named = (account or {}).get("username") or (info or {}).get("username")
+    nickname = named if isinstance(named, str) else None
+    way = console_command.way_back(account, info)
+    if way == console_command.BY_PASSWORD:
+        return nickname, ["A backup kept elsewhere is the way back. The identity comes back from its nickname and",
+                          "password; what it earned by computing is earned again."]
+    return nickname, [console_command.way_back_words(way, "./sautium identity export", str(folder), first=True)]
+
+
 def cmd_remove(args) -> int:
     """Take Sautium off this machine: everything it runs and installed; the
     data only with --data, after the node's nickname is typed."""
@@ -2971,15 +3004,12 @@ def cmd_remove(args) -> int:
     env = agent.read_env(ROOT / ".env")
     nickname = None
     if args.data:
-        raw = read_small(ROOT / "data" / "node_identity" / "node_info.json")
-        try:
-            nickname = str(json.loads(raw)["username"]) if raw else None
-        except (ValueError, KeyError, TypeError):
-            nickname = None
+        nickname, words = way_back()
         say("--data removes this node's database, its identity, its downloaded models and its backups.")
-        say("A backup kept elsewhere is the way back. The identity comes back from its nickname and")
-        say("password; what it earned by computing is earned again.")
+        for line in words:
+            say(line)
         typed = input("Type the node's nickname to go on: " if nickname
+                      else "Type REMOVE to go on: " if words
                       else "This node has no account. Type REMOVE to go on: ").strip()
         if typed != (nickname or "REMOVE"):
             raise Stop("nothing was removed: that is not the node's nickname")

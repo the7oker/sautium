@@ -378,7 +378,7 @@ const ctx = {
   location: { origin, hash: '', pathname: '/', search: '' },
   document: { readyState: 'complete', addEventListener() {}, getElementById: () => null },
   history: { replaceState() {} },
-  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout,
+  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController, console, setTimeout, clearTimeout, CustomEvent,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
 };
 ctx.window.Sautium = {};
@@ -387,8 +387,10 @@ vm.runInContext(fs.readFileSync(shaPath, 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(authPath, 'utf8'), ctx);
 (async () => {
   if (mode === 'replayed' || mode === 'stale') {
-    await ctx.window.fetch('/api/status');
-    await ctx.window.fetch('/api/player/next', { method: 'POST', body: '{}' });
+    // Refused as stale though signed this moment, the page throws the clocks' words (test_node_silent_js.py)
+    const clocks = (e) => { if (mode !== 'stale' || e.name !== 'ClocksApart') throw e; };
+    await ctx.window.fetch('/api/status').catch(clocks);
+    await ctx.window.fetch('/api/player/next', { method: 'POST', body: '{}' }).catch(clocks);
   } else if (mode === 'media') {
     await ctx.window.fetch('/api/player/media/file/7?exp=1&sig=00');
   } else {
@@ -430,8 +432,8 @@ def test_the_page_signs_a_read_the_node_called_replayed_again_and_never_sends_a_
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_a_stale_read_is_signed_again_once_and_a_stale_change_is_never_sent_again():
     """A phone holds what the page signed as it left the browser and sends it
-    on its return, past the window: a read is signed afresh once (a second
-    refusal is the caller's), a change goes out once only — done minutes after
+    on its return, past the window: a read is signed afresh once (refused
+    again, the two clocks disagree), a change goes out once only — done minutes after
     the tap, it would surprise the person who tapped (B-81)."""
     sent = _page_sends("stale")
     assert [r["method"] for r in sent] == ["GET", "GET", "POST"]

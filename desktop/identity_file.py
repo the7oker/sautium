@@ -64,10 +64,8 @@ from the public tree):
     docker cp sautium-backend:/tmp/identity.sautium-identity "$HOME"   # PowerShell: $env:USERPROFILE
     docker exec -u agent sautium-backend rm /tmp/identity.sautium-identity
 
-(`export --no-passphrase` for the plain file). On a node with no identity,
-the import by hand: `docker cp` the file to /tmp in the container, `docker
-exec -it -u agent sautium-backend python -m desktop.identity_file import --in
-/tmp/<file>`, then `docker restart sautium-backend`.
+(`export --no-passphrase` for the plain file). Both ways by hand, as a
+person reads them: docs/DOCKER.md § Save the identity file.
 
 The master's identity is made by this command too — a random key, in a
 container that sees no network, written into the node's own identity folder
@@ -97,7 +95,7 @@ from typing import Dict, Optional, Tuple
 
 from desktop import node_identity
 from desktop.node_backup import ARCHIVE_DIR
-from desktop.node_identity import CERT_FILENAME, PREVIOUS_DIRNAME, ROTATION_FILENAME
+from desktop.node_identity import CERT_FILENAME, INFO_FILENAME, PREVIOUS_DIRNAME, ROTATION_FILENAME
 from desktop.p2p.identity_proof import PROOF_FILENAME
 
 logger = logging.getLogger(__name__)
@@ -123,7 +121,6 @@ MEMORY_MIN = 8 * 1024                                  # KiB
 CHECK_CONTEXT = b"sautium-identity:v1:check"
 
 KEY_FILENAME = "node_ed25519.key"
-INFO_FILENAME = "node_info.json"
 DOCUMENTS = (CERT_FILENAME, PROOF_FILENAME)
 ARCHIVE_NAMES = (KEY_FILENAME, "node_ed25519.pub", INFO_FILENAME, CERT_FILENAME,
                  PROOF_FILENAME, ROTATION_FILENAME)
@@ -683,7 +680,7 @@ def place(identity_dir: Path, contents: Contents) -> dict:
     (d / "node_ed25519.pub").write_bytes(key.public_key().public_bytes(
         encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo))
     if state == "empty" or not (d / INFO_FILENAME).exists():
-        (d / INFO_FILENAME).write_text(json.dumps(contents.info, indent=2), encoding="utf-8")
+        node_identity.write_info(d, contents.info)
     if contents.account is not None and node_identity.read_account(d) is None:
         node_identity.write_account(d, {
             "v": 1, "account_id": secrets.token_hex(16), **contents.account, "pubkey": pubkey,

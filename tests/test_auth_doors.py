@@ -212,7 +212,7 @@ const ctx = {
   document: { readyState: 'complete', addEventListener() {},
               getElementById: (id) => (cfg.gate && id === 'auth-gate' ? {} : null) },
   history: { replaced: [], replaceState(state, title, url) { this.replaced.push(url); } },
-  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, CustomEvent,
+  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController, console, setTimeout, clearTimeout, CustomEvent,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
   btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
@@ -1012,8 +1012,13 @@ def test_a_sign_out_whose_token_the_node_refused_is_this_browser_signed_out_not_
     assert out["result"] is None and "sautium.device_token" not in out["store"]
     assert out["dispatched"] == ["sautium:auth-required"]
     out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
-                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "stale-ts"}]]})
+                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "replayed"}]]})
     assert out["result"] is False and out["store"] == _SIGNED_IN and out["dispatched"] == []
+    # refused over the two clocks: no verdict on the token, thrown in words of its own
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "stale-ts"}]]})
+    assert out["thrown"].startswith("ClocksApart: The clocks of this device") and out["store"] == _SIGNED_IN
+    assert out["dispatched"] == ["sautium:clocks"]
 
 
 # A stream's reconnect, as the node ends a stream whose token a sign-out
@@ -1461,7 +1466,7 @@ const ctx = {
   location: { origin: 'http://node.test', hash: '', pathname: '/', search: '' },
   document: { readyState: 'loading', addEventListener() {}, getElementById: () => null,
               createElement: (t) => el(t), body: el('body') },
-  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder,
+  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController,
   console, setTimeout, clearTimeout, Request, btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
 ctx.self = ctx; ctx.window.crypto = globalThis.crypto;
@@ -1920,7 +1925,7 @@ const ctx = {
               reload() { reloaded = true; } },
   document: { readyState: 'loading', addEventListener() {}, getElementById: () => null,
               createElement: (t) => el(t), body: el('body') },
-  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder,
+  history: { replaceState() {} }, crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, AbortController,
   console, setTimeout, clearTimeout, Request, btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
 ctx.self = ctx; ctx.window.crypto = globalThis.crypto;
@@ -2084,8 +2089,8 @@ def test_the_new_password_field_says_which_identity_it_makes():
     # said before any browser is paired: where to run it, never the node's folder (B-303)
     assert docker["random_key"][1] == (
         "It lives on this node and in the identity file its console exports (on Linux, ./sautium identity export "
-        "in the folder Sautium was installed in; elsewhere python -m desktop.identity_file export in its "
-        "container). Other browsers sign in with the pairing code its console shows (./sautium pair in the "
+        "in the folder Sautium was installed in; elsewhere see \"Save the identity file\" in docs/DOCKER.md). "
+        "Other browsers sign in with the pairing code its console shows (./sautium pair in the "
         "folder Sautium was installed in, or python -m pairing in its container).")
     launcher = setup_words.page_words(launcher=True)
     assert "in the identity file you export there" in launcher["random_key"][1]

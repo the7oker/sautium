@@ -24,7 +24,7 @@ import struct
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -69,24 +69,41 @@ def _unpack_ip(raw: bytes) -> str:
     return str(ipaddress.IPv6Address(raw))
 
 
-def default_gateway_v4() -> Optional[str]:
+def default_gateways_v4() -> List[str]:
+    """The routers this machine's default routes go through, the system's
+    order. A tunnel's route names an interface instead, and is left out."""
+    windows = sys.platform == "win32"
+    command = (["route", "print", "0.0.0.0"] if windows
+               else ["netstat", "-rn", "-f", "inet"] if sys.platform == "darwin"
+               else ["ip", "route", "show", "default"])
     try:
-        if sys.platform == "win32":
-            out = subprocess.run(["route", "print", "0.0.0.0"], capture_output=True,
-                                 text=True, timeout=10).stdout
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 5 and parts[0] == "0.0.0.0" and parts[1] == "0.0.0.0":
-                    return parts[2]
-        else:
-            out = subprocess.run(["ip", "route", "show", "default"], capture_output=True,
-                                 text=True, timeout=10).stdout
-            parts = out.split()
-            if "via" in parts:
-                return parts[parts.index("via") + 1]
-    except Exception as e:
+        out = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10,
+                             creationflags=subprocess.CREATE_NO_WINDOW if windows else 0).stdout
+    except (OSError, subprocess.SubprocessError) as e:
         logger.debug("gateway discovery failed: %s", e)
-    return None
+        return []
+    found = []
+    for parts in map(str.split, out.splitlines()):
+        if windows:
+            named = parts[2:3] if parts[:2] == ["0.0.0.0", "0.0.0.0"] else []
+        elif sys.platform == "darwin":
+            named = parts[1:2] if parts[:1] == ["default"] else []
+        else:
+            named = parts[parts.index("via") + 1:][:1] if "via" in parts else []
+        found += [g for g in named if _is_ipv4(g)]
+    return found
+
+
+def _is_ipv4(text: str) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def default_gateway_v4() -> Optional[str]:
+    return next(iter(default_gateways_v4()), None)
 
 
 def build_map_request(client_ip: str, internal_port: int, *, protocol: int = PROTO_TCP,

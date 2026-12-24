@@ -132,6 +132,7 @@ HELD_FLOOR = 600                         # after a refusal for the checkout's ow
 POWER_FLOOR = 600                        # the machine restarted or turned off from Sautium: not within 10 min of its start
 RETRY_BACK = 3600                        # a way back whose database did not go back, tried again
 DATABASE_WAIT = 600                      # how long the agent follows the database's health before it starts the node
+CHECKOUT_TIME = 1800                     # a checkout laid out on an SD card, short of a git that hangs
 EVENTS_GRACE = 60                        # past a health stream's --until, the agent ends it itself
 # The requests folder: what one run removes at most, and how deep
 DRAIN_MAX = 10000
@@ -520,12 +521,98 @@ def compose_cmd(root: Path = None) -> List[str]:
     return ["docker", "compose", "-f", COMPOSE_FILE]
 
 
+def by_hand_command(*args: str, root: Path = None) -> str:
+    """The same as a person types it in the node's folder: a bare `docker
+    compose` on a node whose .env names no file would start the NVIDIA one."""
+    return " ".join([*compose_cmd(root), *args])
+
+
 def compose(*args: str, timeout: int = 600, root: Path = None, check: bool = True) -> subprocess.CompletedProcess:
     return _run([*compose_cmd(root), *args], cwd=root, timeout=timeout, check=check)
 
 
 def head(root: Path = None) -> str:
     return git("rev-parse", "--verify", "HEAD", root=root)
+
+
+def _gits_at(root: Path) -> List[int]:
+    """The gits at work in this checkout. One of another account cannot be
+    looked into: it counts, since a lock taken from a live git ruins both."""
+    found, tree = [], root.resolve()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "comm").read_text().strip().startswith("git") and \
+                    Path(os.readlink(entry / "cwd")).is_relative_to(tree):
+                found.append(int(entry.name))
+        except PermissionError:
+            found.append(int(entry.name))
+        except (FileNotFoundError, ProcessLookupError):
+            continue                        # ended meanwhile
+    return found
+
+
+def _left_locks(root: Path) -> List[Path]:
+    git_dir = Path(git("rev-parse", "--absolute-git-dir", root=root))
+    return [lock for lock in (git_dir / "index.lock", git_dir / "HEAD.lock") if lock.exists()]
+
+
+def _free_checkout(root: Path) -> None:
+    """The lock a git that was cut left in the checkout (the power, its own
+    time) removed: every later git refuses it for ever. Never under a git
+    that still runs."""
+    locks = _left_locks(root)
+    if locks:
+        for pid in _gits_at(root):
+            raise Refusal("refused", f"another git is at work in the checkout (PID {pid})")
+    for lock in locks:
+        log(f"removed .git/{lock.name}, left by a git that was cut")
+        lock.unlink(missing_ok=True)
+
+
+def _moved_paths(root: Path, old: str, new: str, *options: str) -> List[Path]:
+    """The files that differ between two releases."""
+    listed = git("diff", "--name-only", "-z", "--no-renames", *options, old, new, root=root)
+    return [root / name for name in listed.split("\0") if name]
+
+
+def _checkout(root: Path, moving: dict, commit: str, *options: str) -> None:
+    git("-c", "advice.detachedHead=false", "-c", "core.fsync=all", "checkout", "--quiet", *options,
+        "--detach", commit, root=root, timeout=CHECKOUT_TIME)
+    # git leaves what it wrote in the page cache: a power cut in the next
+    # seconds would leave files empty under a finished move. File by file,
+    # never sync(), which waits for every mount of the machine
+    for path in _moved_paths(root, moving["from"], moving["to"]):
+        if path.is_file():
+            with open(path, "rb") as laid:
+                os.fsync(laid.fileno())
+
+
+def _put_back(root: Path, moving: dict) -> None:
+    """The release before laid out again, whole. A move that did not finish
+    left files of the new release git does not know of: they would run beside
+    the old ones and stop every later update (leftovers). None of them was
+    there before it (verb_update asked)."""
+    added = _moved_paths(root, moving["from"], moving["to"], "--diff-filter=A")
+    if _whole_at(root, moving["from"]) and not any(path.exists() for path in added):
+        # Nothing to put back, so nothing for a git at work here (a person's
+        # own) to stand in the way of: the node is not left down for it
+        return
+    _free_checkout(root)
+    _checkout(root, moving, moving["from"], "--force")
+    for path in added:
+        path.unlink(missing_ok=True)
+
+
+def _whole_at(root: Path, commit: str) -> bool:
+    """Whether the checkout is at `commit` with every file as it has it. Asked
+    without git's lock: `git status` takes one to write down what it saw."""
+    if head(root) != commit:
+        return False
+    said = _run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, check=False,
+                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    return said.returncode == 0 and not said.stdout.strip()
 
 
 def image_of(root: Path = None) -> str:
@@ -801,9 +888,9 @@ def _database_ready(root: Path, env: Dict[str, str]) -> None:
     the node whole. Nothing is dropped and no container made again: this is
     asked at every request, the ones that then do nothing too."""
     if not _database_up(root):
-        raise Refusal("refused", "the database's container did not come up (docker compose up -d postgres "
-                                 "says why): an update copies the database first, so nothing was built "
-                                 "and nothing moved")
+        raise Refusal("refused", "the database's container did not come up "
+                                 f"({by_hand_command('up', '-d', 'postgres', root=root)} says why): an update "
+                                 "copies the database first, so nothing was built and nothing moved")
     _room_for_copy(root, env)
 
 
@@ -907,7 +994,9 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
     """The copy renamed into place, the live database renamed away to
     `<db>_failed_update` and KEPT (the next update drops it): at every step
     one of the two is whole under a name a next try finds, and nothing the
-    failed release wrote is lost unasked."""
+    failed release wrote is lost unasked. A `<db>_failed_update` is an earlier
+    update's only while the live name is held: with the name free, a try cut
+    between the renames has just moved this one's there."""
     name = _database(env)
     held = _databases(root, env)
     if copy not in held:
@@ -915,9 +1004,10 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
             return                       # put back already, by a way back cut short after its renames
         raise Refusal("failed", f"neither {name} nor its copy {copy} is in the database server")
     failed = f"{name}_failed_update"
-    steps = [f'DROP DATABASE IF EXISTS "{failed}" WITH (FORCE)']
+    steps = []
     if name in held:
-        steps += [_close_sessions(name), f'ALTER DATABASE "{name}" RENAME TO "{failed}"']
+        steps += [f'DROP DATABASE IF EXISTS "{failed}" WITH (FORCE)', _close_sessions(name),
+                  f'ALTER DATABASE "{name}" RENAME TO "{failed}"']
     steps += [f'ALTER DATABASE "{copy}" RENAME TO "{name}"']
     _psql(root, env, *steps)
 
@@ -1081,10 +1171,12 @@ def keep_log(root: Path, why: str) -> Optional[Path]:
     return path
 
 
-def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, bool]:
+def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, Optional[bool]]:
     """The release before, its image and its database put back, and the node
     started: each step tried whatever the one before did — a node left down
-    answers nobody. (outcome, what happened, whether the database is back)."""
+    answers nobody — but for the first: on files of two releases nothing
+    starts, and its database stays as it is for the next try.
+    (outcome, what happened, whether the database is back: None, not asked)."""
     problems, restored = [], not moving.get("copy")
 
     def step(what: str, do) -> bool:
@@ -1097,8 +1189,10 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
             return False
 
     step("stop the node", lambda: stop_backend(root, check=False))
-    step("check the release before out", lambda: git("-c", "advice.detachedHead=false", "checkout", "--quiet",
-                                                       "--force", "--detach", moving["from"], root=root))
+    if not step("check the release before out", lambda: _put_back(root, moving)):
+        return "failed", ("the node is down: its files are of two releases, and the ones before the update could "
+                          f"not be put back ({problems[-1]}). See to that, then restart this machine: the agent "
+                          "tries again as it starts"), None
     step("name its image", lambda: set_env(root / ".env", "SAUTIUM_BACKEND_IMAGE", moving["image"]))
     keep_log(root, "undo")
     step("remove the release's container", lambda: compose("rm", "-f", "backend", root=root, check=False))
@@ -1162,10 +1256,11 @@ def _go_back(state: dict, root: Path, env: Dict[str, str], moving: dict, now: fl
     if restored:
         state.pop("moving", None)
     else:
-        # The database is not back: the next start of the agent tries again
-        # (not sooner than RETRY_BACK), never leaving it on the new schema
-        moving["back_tried_at"] = now
+        # Not back: the next start of the agent tries again, never leaving
+        # the database on the new schema. Where the node runs meanwhile, not
+        # sooner than RETRY_BACK; one left down on two releases' files, at once
         moving["from_only"] = True
+        moving["back_tried_at"] = now if restored is not None else None
     return outcome, f"Sautium {moving['name'][1:]} {why}: {back}", moving["name"], None
 
 
@@ -1237,6 +1332,17 @@ def verb_update(state: dict, now: float, root: Path = None,
             state["update_held_at"] = now
             return "refused", ("files git does not know of lie among the code, and would run in every release: "
                                + ", ".join(left[:5]) + (" …" if len(left) > 5 else "")), name, None
+        theirs = [str(path.relative_to(root)) for path in
+                  _moved_paths(root, head(root), commit, "--diff-filter=A") if os.path.lexists(path)]
+        if theirs:
+            state["update_held_at"] = now
+            return "refused", (f"files git does not know of lie where Sautium {name[1:]} puts its own: "
+                               + ", ".join(theirs[:5]) + (" …" if len(theirs) > 5 else "")), name, None
+        try:
+            _free_checkout(root)
+        except Refusal as e:
+            state["update_held_at"] = now
+            return e.outcome, e.detail, name, None
         try:
             carried = build_args(env)
         except ValueError as e:
@@ -1355,7 +1461,7 @@ def verb_update(state: dict, now: float, root: Path = None,
         save_state(state, root)
         log(f"the database's copy ({database_bytes >> 20} MB) took {copied - copying:.0f} s")
         log(f"moving the checkout to {name} and starting it")
-        git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, root=root)
+        _checkout(root, moving, commit)
         set_env(root / ".env", "SAUTIUM_BACKEND_IMAGE", tag)
         changed, removed = apply_env(root / ".env", postgres)
         if changed or removed:
@@ -1411,6 +1517,8 @@ def resume(state: dict, now: float, root: Path = None) -> Optional[Tuple[str, st
         return None
     if not _database_up(root):
         raise NotReady("the database's container is not up")
+    if _left_locks(root) and _gits_at(root):
+        raise NotReady("a git is still at work in the checkout")
     env = read_env(root / ".env")
     moved = (not moving.get("from_only") and image_of(root) == moving["tag"]
              and git("rev-parse", "--verify", "HEAD", root=root) == moving["to"])
@@ -2826,7 +2934,8 @@ def install(root: Path = None, systemctl=None, by_hand: bool = False) -> int:
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise SystemExit(f"[host-agent] {requests} is not this user's own folder (Docker makes it "
                          "root's when the node starts before the agent is installed, and the node "
-                         "hands it over at its next start): `docker compose up -d`, then install again")
+                         f"hands it over at its next start): `{by_hand_command('up', '-d', root=root)}`, "
+                         "then install again")
     env = host / "agent.env"
     if read_env(env).get("SAUTIUM_HOST_CHANNEL_KEY") is None:
         _write_private(env, f"SAUTIUM_HOST_CHANNEL_KEY={secrets.token_hex(32)}\n".encode())
@@ -2854,7 +2963,7 @@ def install(root: Path = None, systemctl=None, by_hand: bool = False) -> int:
         if linger.stdout.decode().strip() != "yes":
             print("It runs while you are logged in. To keep it running with nobody logged in, the "
                   f"machine's administrator runs once:\n    sudo loginctl enable-linger {user}")
-        print("The node learns of the agent when it is made again: docker compose up -d")
+        print(f"The node learns of the agent when it is made again: {by_hand_command('up', '-d', root=root)}")
     return 0
 
 
@@ -2871,7 +2980,7 @@ def uninstall(root: Path = None, systemctl=None) -> int:
     ctl("daemon-reload")
     (host_dir(root) / "agent.env").unlink(missing_ok=True)
     print("The host agent's units and key are removed. The node learns of it when it is made again: "
-          "docker compose up -d")
+          + by_hand_command("up", "-d", root=root))
     return 0
 
 

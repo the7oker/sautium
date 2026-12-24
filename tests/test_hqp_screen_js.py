@@ -469,6 +469,37 @@ def test_the_benchmark_block_says_how_a_48k_track_is_judged_and_that_a_run_resum
     assert twins in out["none"] and resume not in out["none"]
 
 
+BENCH_ASK_DRIVER = r"""
+'use strict';
+const asked = [];
+const window = { confirmDestructive: async (d) => { asked.push(d.message); return false; } };
+const escapeHtml = s => String(s), escapeProfileHtml = escapeHtml, fmtAbout = escapeHtml, fmtRateLabel = escapeHtml;
+%(block)s
+const s = (across) => ({ label: 'HQPlayer', benchmark: { volume_control: true, cuda: true, estimate: {
+  points: 4, seconds: 60, mode: 'PCM', across: { auto: across, points: 2, conversions: [{ source: 48000, rate: 705600 }] } } } });
+(async () => {
+  await runHqpBenchmark(s(true), null);
+  await runHqpBenchmark(s(true), 'sdm');
+  await runHqpBenchmark(s(true), null, { name: 'xtr-mp' });
+  await runHqpBenchmarkAcross(s(true));
+  await runHqpBenchmarkAcross(s(false));
+  process.stdout.write(JSON.stringify(asked));
+})();
+"""
+
+
+def test_every_question_before_a_benchmark_says_a_playlist_made_in_hqplayer_goes():
+    """The queue comes back after a run; what the person put together in
+    HQPlayer's own window does not, and was cleared unsaid (B-605)."""
+    start = SOURCE.index("\n  const HQP_OWN_LIST_GOES = ") + 1
+    end = SOURCE.index("\n  }\n", SOURCE.index("\n  async function runHqpBenchmark(", start)) + len("\n  }")
+    asked = _run(BENCH_ASK_DRIVER % {"block": SOURCE[start:end]})
+    assert len(asked) == 5
+    for question in asked:
+        assert ("Your queue comes back when it is done. "
+                "A playlist made in HQPlayer itself is cleared: save it there first.") in question
+
+
 RATE_DRIVER = r"""
 'use strict';
 %(escape)s

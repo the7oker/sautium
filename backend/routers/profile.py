@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -181,10 +182,9 @@ def update_profile(req: ProfileUpdate) -> Dict[str, Any]:
     if req.city is not None:
         fields.append("city = %(city)s")
         params["city"] = _none_if_blank(req.city)
-    if req.country is not None:
-        c = (req.country or "").strip().upper()
+    if "country" in req.model_fields_set:       # null: the person names none
         fields.append("country = %(country)s")
-        params["country"] = c or None
+        params["country"] = (req.country or "").strip().upper() or None
     if req.bio is not None:
         fields.append("bio = %(bio)s")
         params["bio"] = _none_if_blank(req.bio)
@@ -229,24 +229,27 @@ async def upload_avatar(request: Request) -> Dict[str, Any]:
     # Reuse the canonical cover-ingest pipeline so the avatar gets
     # the same BLAKE2 dedup + WebP encoding + max-1024 resize all
     # album / artist covers go through.
-    with get_db_context() as db:
-        cover_id = ingest_cover(
-            db=db,
-            data=data,
-            # `external` is the catch-all for non-embedded sources in
-            # the covers table CHECK constraint (matches album-cover
-            # files on disk and Last.fm artist photos).
-            source_type="external",
-            source_path="user_profile:avatar",
-        )
-        if cover_id is None:
-            db.rollback()
-            raise HTTPException(status_code=500, detail="failed to encode image")
-        db.execute(
-            text("UPDATE user_profile SET avatar_cover_id = :id WHERE id = 1"),
-            {"id": str(cover_id)},
-        )
-        db.commit()
+    def keep():
+        with get_db_context() as db:
+            cover_id = ingest_cover(
+                db=db,
+                data=data,
+                # `external` is the catch-all for non-embedded sources in
+                # the covers table CHECK constraint (matches album-cover
+                # files on disk and Wikimedia's artist photos).
+                source_type="external",
+                source_path="user_profile:avatar",
+            )
+            if cover_id is not None:
+                db.execute(
+                    text("UPDATE user_profile SET avatar_cover_id = :id WHERE id = 1"),
+                    {"id": str(cover_id)},
+                )
+        return cover_id
+    # A phone's photo takes a small board seconds to encode
+    cover_id = await run_in_threadpool(keep)
+    if cover_id is None:
+        raise HTTPException(status_code=500, detail="failed to encode image")
     return {"avatar_cover_id": str(cover_id)}
 
 
@@ -619,7 +622,11 @@ def add_gear(req: GearAddRequest) -> Dict[str, Any]:
         )
         for src in own_sources:
             enqueue_pair(gm_id, src["id"])
-    return {"id": inserted["id"], "gear_model_id": gm_id}
+    from gear_research_worker import waits_now
+    state = db_query_one("SELECT research_state::text AS s FROM gear_models WHERE id = %(id)s::uuid",
+                         {"id": gm_id})["s"]
+    return {"id": inserted["id"], "gear_model_id": gm_id, "research_state": state,
+            "research_waits": waits_now() if state == "queued" else None}
 
 
 @router.put("/gear/{gear_id}")

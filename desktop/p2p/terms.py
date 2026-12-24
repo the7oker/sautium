@@ -51,6 +51,7 @@ HEADER = "X-Sautium-Terms"
 # says the file's). Tests put a version of their own here.
 TEXTS: dict = {
     1: "af4e74d912985a5b3cd5ca932ec5aa20232c9f72270f1a4d26749617ada8b026",
+    2: "4db2ace7e48be7eb5c31ae7ce7ce104f7b88e77e9ab733ef4c59025091ee14b9",
 }
 
 FILE_NAME = "TERMS.md"
