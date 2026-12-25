@@ -213,6 +213,7 @@ def test_the_cycle_writes_each_sources_key_beside_its_address(monkeypatch):
     written = {}
     cycle = mb_slice_cycle.MbSliceCycle.__new__(mb_slice_cycle.MbSliceCycle)
     cycle.db_dsn = "postgresql://unused"
+    cycle._dropped = set()
 
     async def find():
         return [(SimpleNamespace(base_url="https://192.0.2.1:8801", peer_pubkey=DUMP.pub), DUMP.pub,
