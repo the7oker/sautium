@@ -8728,8 +8728,7 @@ def test_a_plays_repair_of_a_drift_hqplayer_refuses_its_playlist_is_kept_for_a_l
                          "file:///E:/Music/X/10.flac", "file:///E:/Music/A/03.flac"]
         fake.track, fake.state, fake.position = 2, int(PlaybackState.PAUSED), 10.0
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused"
-                    and mgr._latest_status.get("track_index") == 2)
-    b._drifted("an edit made outside this node")
+                    and mgr._latest_status.get("track_index") == 2 and b._mirror == "drift", limit=40)
     world = fake.world
     with world.stepping():
         fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
@@ -14579,6 +14578,93 @@ def test_a_plays_repair_hqplayer_did_not_answer_is_a_plays_still(fake, output, m
     assert fake.state == int(PlaybackState.PLAYING)
 
 
+_THEIR_MORE = _THEIR_ENTRY.replace("theirs", "more")
+
+
+def _paused_on_theirs(fake, mgr, b, playlist, track=1):
+    """HQPlayer rests paused on its entry `track` of `playlist`, entries the
+    person put there among it, takes counted since it was started."""
+    fake.track_serial = 3
+    _polls(fake, 2)
+    with fake._lock:
+        fake.playlist = list(playlist)
+        fake.track, fake.state, fake.position = track, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused" and b._mirror == "drift",
+                    limit=40), b._mirror
+
+
+def _once(monkeypatch, b, name, first):
+    """`first` runs as the backend's `name` is called the first time;
+    returned: filled once it has run."""
+    real, begun, met = getattr(b, name), [], []
+
+    def called(*a, **kw):
+        if not begun:
+            begun.append(1)
+            first()
+            met.append(1)
+        return real(*a, **kw)
+    monkeypatch.setattr(b, name, called)
+    return met
+
+
+@pytest.mark.parametrize("breaks", ["the connection ends", "the network is away for 5 s", "silent for 20 s"])
+def test_a_plays_repair_goes_on_over_the_list_that_play_found(fake, output, monkeypatch, breaks):
+    """HQPlayer rests paused, entries of the person's own behind our track.
+    Play here resumes it and takes the playlist back; as that begins, the
+    connection goes, or HQPlayer answers nothing for a while. It comes back
+    with the very list the Play was pressed on: that Play's word still, and
+    the queue is whole behind the track that plays."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _THEIR_MORE, _A.format(3)])
+    met = _once(monkeypatch, b, "_repair_tail", {
+        "the connection ends": fake.drop,
+        "the network is away for 5 s": lambda: fake.drop(away=True),
+        "silent for 20 s": lambda: fake.silence(20)}[breaks])
+    n = len(fake.commands)
+    assert b.play()
+    assert _read_on(fake, lambda: met, limit=10)
+    if breaks == "the network is away for 5 s":
+        fake.world.reads(5)
+        fake.come_back()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=60), (b._mirror, b._reconverge_due, fake.playlist)
+    assert fake.state == int(PlaybackState.PLAYING) and "Stop" not in _edits_sent(fake, n)
+
+
+@pytest.mark.parametrize("since", ["the network was away", "HQPlayer did not say what it holds"])
+def test_a_plays_repair_leaves_a_list_made_since_that_play(fake, output, monkeypatch, since):
+    """Play here is to take back a playlist with an entry of the person's in
+    it. Before the node reads it again the person puts that list in another
+    order in HQPlayer's own window — while the network was away, HQPlayer not
+    restarted, or with HQPlayer refusing to say its playlist, no silence at
+    all: the Play is no word on that list, and nothing is sent."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)])
+    left = [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)]
+    if since == "the network was away":
+        met = _once(monkeypatch, b, "_repair_tail", lambda: fake.drop(away=True))
+        assert b.play()
+        assert _read_on(fake, lambda: met, limit=10)
+    else:
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+        assert b.play()
+        _settled(fake)
+    assert b._reconverge_due == "press", b._reconverge_due
+    with fake._lock:
+        fake.playlist = list(left)
+    n = len(fake.commands)
+    if since == "the network was away":
+        fake.come_back()
+    else:
+        del fake.replies["PlaylistGet"]
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 6), limit=30)
+    assert _edits_sent(fake, n) == [] and fake.playlist == left, (fake.commands[n:], fake.playlist)
+    assert b._mirror == "drift" and not b._reconverge_due, (b._mirror, b._reconverge_due)
+
+
 def _answer_lost(fake, monkeypatch, command, at=1):
     """HQPlayer carries out the `at`-th `command` from here on, and the
     answer is lost with its connection."""
@@ -14593,6 +14679,27 @@ def _answer_lost(fake, monkeypatch, command, at=1):
         return reply
     monkeypatch.setattr(fake, "_dispatch", dispatch)
     return met
+
+
+@pytest.mark.parametrize("theirs_before", [False, True], ids=["theirs behind", "theirs before it too"])
+@pytest.mark.parametrize("command, at", [("PlaylistRemove", 1), ("PlaylistRemove", 2), ("PlaylistRemove", 3),
+                                         ("PlaylistAdd", 1)])
+def test_a_plays_repair_cut_midway_is_no_ones_edit(fake, output, monkeypatch, command, at, theirs_before):
+    """The connection ends amid the repair behind a Play, an answer lost with
+    it: a removal or an add HQPlayer carried out. What it holds then is the
+    node's own half-done work, and no refusal of its own: the rest goes at its
+    next answer, and the queue plays on to its end."""
+    mgr, b = output
+    head = [_THEIR_ENTRY.replace("theirs", "before")] if theirs_before else []
+    _paused_on_theirs(fake, mgr, b, head + [_A.format(1), _A.format(2), _THEIR_ENTRY, _THEIR_MORE, _A.format(3)],
+                      track=1 + len(head))
+    met = _answer_lost(fake, monkeypatch, command, at)
+    n = len(fake.commands)
+    assert b.play()
+    assert _wait(lambda: len(met) >= at and fake.playlist == head + [_A.format(i) for i in (1, 2, 3)]
+                 and b._mirror == ("tail" if head else "step"), timeout=40), (
+        b._mirror, b._reconverge_due, fake.playlist)
+    assert fake.state == int(PlaybackState.PLAYING) and "Stop" not in _edits_sent(fake, n)
 
 
 @pytest.mark.parametrize("edit", ["a removal", "play next", "a new order", "a radio", "an emptied queue"])
