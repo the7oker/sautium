@@ -372,23 +372,25 @@ def _files(template, library, n, tag, folder=None, name="Harbour"):
                   track=i, disc=n) for i in (1, 2)]
 
 
-def test_a_disc_that_goes_leaves_the_other_its_name(cur, shelf, library, template):
+@pytest.mark.parametrize("tag", ["Harbour (CD%d)", "Harbour: Bonus Disc - Takes Vol. %d"])
+def test_a_disc_that_goes_leaves_the_other_its_name(cur, shelf, library, template, tag):
     """Away, the disc keeps its rows and the album its name; removed, the disc
     left is the album its own tag names, as a first scan of it would make it."""
     import shutil
     for n in (1, 2):
-        _files(template, library, n, f"Harbour (CD{n})")
+        _files(template, library, n, tag % n)
     _walk()
-    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
-    assert _walk()["added"] == 0 and _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    both = _one_card(shared_title([tag % 1, tag % 2]), "CD1", "CD2")
+    assert _cards(cur) == both and both != _one_card(tag % 1, "CD1", "CD2")
+    assert _walk()["added"] == 0 and _cards(cur) == both
     shutil.rmtree(library / BAND / "Harbour" / "CD1")
     _walk()
-    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    assert _cards(cur) == both
     assert not scanner.plan_prune()["file_ids"]                         # a Rescan sets it aside, no more
-    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    assert _cards(cur) == both
     plan = scanner.plan_away_removal()
     scanner.prune_missing_files(plan["file_ids"], scanner.prune_counts(plan), plan["uncut_ids"])
-    assert _cards(cur) == _one_card("Harbour (CD2)", "CD2")
+    assert _cards(cur) == _one_card(tag % 2, "CD2")
 
 
 def test_a_retag_of_the_mark_alone_names_the_album_again(cur, shelf, library, template):
