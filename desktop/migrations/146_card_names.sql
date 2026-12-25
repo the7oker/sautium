@@ -1,6 +1,6 @@
 -- Which disc of its album a file is on, where its own tags are not the word:
 -- two discs in two folders whose tags both say disc 1, or in one folder under
--- two album tags (canon.card_names.disc_numbers).
+-- two album tags, or two discs of the same songs (canon.card_names.disc_numbers).
 ALTER TABLE media_files ADD COLUMN IF NOT EXISTS disc SMALLINT;
 ALTER TABLE hqp_library_files ADD COLUMN IF NOT EXISTS disc SMALLINT;
 

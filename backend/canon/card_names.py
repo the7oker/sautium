@@ -62,6 +62,7 @@ class Song(NamedTuple):
     seconds: float              # 0 where nobody says
     recording: Optional[str]
     track: Optional[str] = None
+    said: Optional[int] = None  # the disc this canon put it on (media_files.disc)
 
 
 class _Held:
@@ -81,11 +82,10 @@ class Copy(_Held):
 
     def __init__(self, id: int, album: str, tag: str, credit: str, folder: str, songs: Iterable[Song],
                  year: Optional[int] = None, edition: Optional[str] = None, release: Optional[str] = None,
-                 bound: bool = False, discs_said: Iterable[Optional[int]] = (None,), part: Optional[str] = None):
+                 bound: bool = False, part: Optional[str] = None):
         super().__init__(songs)
         self.id, self.album, self.tag, self.credit = id, album, (tag or "").strip(), credit
         self.year, self.edition, self.release, self.bound = year, edition, release, bound
-        self.discs_said = set(discs_said)           # of its files (media_files.disc)
         self.part = part                            # its files' tag
         self.parts: List[Copy] = [self]
         self.folder = (folder or "").replace("\\", "/").rstrip("/")
@@ -391,7 +391,7 @@ class _Weights:
         self.sure: Set[Tuple[str, str]] = set()
         self._cover: Dict[tuple, Optional[float]] = {}
         self._best: Dict[tuple, Optional[Tuple[Release, Optional[int]]]] = {}
-        self._mediums: Dict[Tuple[Copy, str], Dict[str, Set[int]]] = {}
+        self._mediums: Dict[Tuple[Copy, str], Dict[str, Dict[int, int]]] = {}
 
     def forget(self) -> None:
         for said in (self._cover, self._best, self._mediums):
@@ -442,9 +442,10 @@ class _Weights:
         each = [b for b in (self.best(c, group, (c.id,)) for c in edition.copies) if b]
         return min(each, key=lambda b: (b[1] or 9999, b[0].mbid)) if each else whole
 
-    def mediums(self, copy: Copy, group: str) -> Dict[str, Set[int]]:
-        """{release of several discs: those the copy's are}, where each disc
-        of the copy is one whole disc of the release, and no other's."""
+    def mediums(self, copy: Copy, group: str) -> Dict[str, Dict[int, int]]:
+        """{release of several discs: {a disc of the copy: which it is there}},
+        where each disc of the copy is one whole disc of the release, and no
+        other's."""
         if (copy, group) not in self._mediums:
             mine: Dict[int, Dict[Optional[int], Song]] = defaultdict(dict)
             for s in copy.songs:
@@ -453,9 +454,9 @@ class _Weights:
             for r in self.groups[group].releases:
                 if len(r.mediums) < 2:
                     continue
-                on = [_whole_disc(disc, r.mediums) for disc in mine.values()]
-                if all(len(x) == 1 for x in on) and len(set().union(*on)) == len(on):
-                    out[r.mbid] = set().union(*on)
+                on = {disc: _whole_disc(songs, r.mediums) for disc, songs in mine.items()}
+                if all(len(x) == 1 for x in on.values()) and len(set().union(*on.values())) == len(on):
+                    out[r.mbid] = {disc: medium for disc, (medium,) in on.items()}
             self._mediums[copy, group] = out
         return self._mediums[copy, group]
 
@@ -481,12 +482,18 @@ def _whole_disc(mine: Dict[Optional[int], Song], mediums: Dict[int, Dict[Optiona
     return {medium for n, medium in hits if n == max(hits)[0]}
 
 
+def _one_recording(a: Song, b: Song) -> bool:
+    """… unless their lengths say no: a concert's songs come bound to the
+    album's recordings where their titles alone were read."""
+    return bool(a.recording and a.recording == b.recording
+                and (not a.seconds or not b.seconds or abs(a.seconds - b.seconds) <= _LENGTH_FIT_S))
+
+
 def _one_take(a: Song, b: Song) -> bool:
     """One recording, or one title of one length: a concert's take of a song
     is another."""
-    return (bool(a.recording and a.recording == b.recording)
-            or bool(a.title and a.title == b.title and a.seconds and b.seconds
-                    and abs(a.seconds - b.seconds) <= _LENGTH_FIT_S))
+    return _one_recording(a, b) or bool(a.title and a.title == b.title and a.seconds and b.seconds
+                                        and abs(a.seconds - b.seconds) <= _LENGTH_FIT_S)
 
 
 def _by_medium(editions: List[_Copies], group: str, weights: _Weights) -> List[_Copies]:
@@ -502,7 +509,7 @@ def _by_medium(editions: List[_Copies], group: str, weights: _Weights) -> List[_
         said: Counter = Counter()
         for c in e.copies:
             for release, discs in weights.mediums(c, group).items():
-                mediums[release] |= discs
+                mediums[release] |= set(discs.values())
                 said[release] += 1
         on.append({r: discs for r, discs in mediums.items() if 2 * said[r] >= len(e.copies)})
     size = {r.mbid: len(r.mediums) for r in weights.groups[group].releases}
@@ -556,31 +563,101 @@ def _number(mark: Optional[str]) -> Optional[int]:
     return n if 0 < n <= _DISCS_MAX else None
 
 
-def disc_numbers(copies: Sequence[Copy], group: Optional[str], weights: _Weights) -> Dict[Copy, Optional[int]]:
-    """Which disc of their album each of the copies' parts is, {part: its
-    number}: MusicBrainz's medium, on the release most of them are discs of,
-    else what the folder says, else the tag. A mark that is no number ("DVD")
-    comes after them all. None where nothing says it, or a part holds several
-    discs by its own numbers; and for the copies of one disc."""
-    told: Dict[Copy, Optional[int]] = {}
-    last: Dict[Copy, str] = {}
-    copies = [p for c in copies for p in c.parts]
-    on = {c: weights.mediums(c, group) if group in weights.groups and len(copies) > 1 else {} for c in copies}
-    said = Counter(r for mediums in on.values() for r in mediums)
-    release = min(said, key=lambda r: (-said[r], r), default=None)
-    for c in copies:
-        mediums = on[c].get(release, set())
-        mark = _unmarked(c.tag).disc
-        if len(mediums) > 1 and mediums == c.discs:
-            told[c] = None
-            continue
-        told[c] = min(mediums, default=None) or _number(str(c.folder_disc or "")) or _number(mark)
-        if told[c] is None and mark:
-            last[c] = mark
-    top = max((n for n in told.values() if n), default=0)
-    for c, mark in last.items():
-        told[c] = top + 1 + sorted(set(last.values())).index(mark)
-    return told if len(set(told.values())) > 1 else dict.fromkeys(told)
+class _Disc(_Held):
+    """The songs of a copy that lie on one disc by its files' own numbers."""
+
+    def __init__(self, copy: Copy, number: int):
+        super().__init__(s for s in copy.songs if s.disc == number)
+        self.copy, self.number = copy, number
+        self.key = (copy, number)
+        self.mark = _unmarked(copy.tag).disc
+        self.medium: Optional[int] = None       # on MusicBrainz's release of the set
+
+    def shares(self, other: "_Disc", one: Callable[[Song, Song], bool]) -> float:
+        """The share of the smaller one's songs that are the other's too."""
+        few, more = sorted((self.songs, other.songs), key=len)
+        return sum(any(one(a, b) for b in more) for a in few) / len(few)
+
+
+def _one_disc(a: _Disc, b: _Disc) -> bool:
+    """Two rips of one disc: the same recordings, or the same titles where
+    nothing says otherwise. A mark, the folders or MusicBrainz's mediums do:
+    a concert is the same titles on each of its discs; and beside a DVD the
+    lengths are asked too, for one may be the CD's songs or a film of them."""
+    if a.copy.id == b.copy.id:
+        return False
+    if a.shares(b, _one_recording) >= _WHOLE:
+        return True
+    said = ((a.copy.folder_disc, b.copy.folder_disc), (a.mark, b.mark), (a.medium, b.medium))
+    if _discs_of_one(a.copy, b.copy) or any(x and y and x != y for x, y in said):
+        return False
+    if (a.mark == "dvd") != (b.mark == "dvd"):
+        return a.shares(b, _one_take) >= _WHOLE
+    return a.shares(b, lambda x, y: bool(x.title and x.title == y.title) or _one_take(x, y)) >= _HALF
+
+
+def _most_said(numbers: Iterable[Optional[int]]) -> Optional[int]:
+    said = Counter(n for n in numbers if n)
+    return min(said, key=lambda n: (-said[n], n), default=None)
+
+
+def disc_numbers(copies: Sequence[Copy], group: Optional[str],
+                 weights: _Weights) -> Dict[Tuple[Copy, int], Optional[int]]:
+    """Which disc of their album the files are on, {(a copy's part, their own
+    number): the disc}; None for them all where their own numbers say it. Two
+    rips of one disc have one number. The files' own numbers stand where no
+    two discs have the same; else MusicBrainz's mediums, on the release most
+    of them are discs of, else the folders, else the tags; and what none of
+    them tells apart is counted on, a mark that is no number ("DVD") last."""
+    parts = [p for c in copies for p in c.parts]
+    mine = [_Disc(p, n) for p in parts for n in sorted(p.discs)]
+    as_the_files_say: Dict[Tuple[Copy, int], Optional[int]] = {d.key: None for d in mine}
+    if len(mine) < 2:
+        return as_the_files_say
+    if group in weights.groups:
+        on = {p: weights.mediums(p, group) for p in parts}
+        said = Counter(r for mediums in on.values() for r in mediums)
+        release = min(said, key=lambda r: (-said[r], r), default=None)
+        for d in mine:
+            d.medium = on[d.copy].get(release, {}).get(d.number)
+    discs = _joined(mine, _one_disc)
+    if len(discs) < 2 or any(len({d.copy.id for d in disc}) < len(disc) for disc in discs):
+        return as_the_files_say
+    # A song on two copies' discs is one track, and a list has a track once on
+    # each disc this says; one copy's own are told apart (tracks.occurrence)
+    places: Dict[str, Set[Tuple[int, int]]] = defaultdict(set)
+    for i, disc in enumerate(discs):
+        for d in disc:
+            for title in d.titles:
+                places[title].add((i, d.copy.id))
+    twice = any(i != j and c != e for at in places.values() for i, c in at for j, e in at)
+
+    def by_files(disc: List[_Disc]) -> Optional[int]:
+        whole = [d.number for d in disc if len(d.copy.discs) > 1]       # a copy of several numbers them itself
+        return _most_said(whole or [d.number for d in disc])
+    sources = [by_files, lambda disc: _most_said(d.medium for d in disc),
+               lambda disc: _most_said(_number(d.copy.folder_disc) for d in disc),
+               lambda disc: _most_said(_number(d.mark) for d in disc)]
+    told: Dict[int, int] = {}
+    for source in sources:
+        numbers = [source(disc) for disc in discs]
+        if None not in numbers and len(set(numbers)) == len(numbers):
+            told = dict(enumerate(numbers))
+            break
+    else:
+        for source in sources[1:]:
+            numbers = {i: source(disc) for i, disc in enumerate(discs) if i not in told}
+            said = Counter(numbers.values())
+            told.update({i: n for i, n in numbers.items() if n and said[n] == 1 and n not in told.values()})
+        if not told and not any(d.mark for d in mine) and not twice:
+            return as_the_files_say
+        for i in sorted(set(range(len(discs))) - told.keys(), key=lambda i: min(
+                (bool(d.mark and _number(d.mark) is None), d.number, d.copy.folder, d.copy.tag, d.copy.id)
+                for d in discs[i])):
+            n = by_files(discs[i])
+            told[i] = n if n not in told.values() else max(told.values()) + 1
+    out = {d.key: told[i] for i, disc in enumerate(discs) for d in disc}
+    return out if twice or any(out[d.key] != d.number for d in mine) else as_the_files_say
 
 
 # ── whose the title is, and what the others are called ───────────────────────
@@ -812,10 +889,10 @@ _CARDS_SQL = f"""
 _COPIES_SQL = """
     SELECT av.id, av.album_id::text AS album, av.raw_title AS tag, av.raw_artist AS credit, av.directory_path AS folder,
            av.edition, av.release_mbid::text AS release, av.positional_bound IS TRUE AS bound,
-           f.raw_album AS part, array_agg(DISTINCT f.disc) AS discs_said,
+           f.raw_album AS part,
            min(substring(f.raw_year FROM '\\d{4}'))::int AS year,
            json_agg(json_build_array(coalesce(f.disc_number, 1), f.track_number, t.title,
-                                     round(f.duration_seconds), f.recording_mbid, f.track_id)) AS songs
+                                     round(f.duration_seconds), f.recording_mbid, f.track_id, f.disc)) AS songs
       FROM album_variants av
       JOIN (SELECT album_variant_id, track_id, disc, disc_number, track_number, duration_seconds, recording_mbid,
                    raw_album, raw_year FROM media_files
@@ -898,8 +975,7 @@ def _copies(db, albums: Sequence[str]) -> List[Copy]:
         copy = r = parts[0]
         if len(parts) > 1:
             copy = Copy(r.id, r.album, r.tag, r.credit, r.folder, [s for p in parts for s in p.songs],
-                        min((p.year for p in parts if p.year), default=None), r.edition, r.release, r.bound,
-                        set().union(*(p.discs_said for p in parts)))
+                        min((p.year for p in parts if p.year), default=None), r.edition, r.release, r.bound)
             at: Dict[tuple, Set[str]] = defaultdict(set)
             for s in copy.songs:
                 if s.number is not None:
@@ -988,13 +1064,17 @@ class _Change:
     group: Optional[str]
     incoming: List[Copy]                                # its copies on other rows
     emptied: List[Card] = field(default_factory=list)   # rows whose songs are mostly its own now, with none left
-    discs: Dict[Copy, Optional[int]] = field(default_factory=dict)      # of its copies' parts
+    discs: Dict[Tuple[Copy, int], Optional[int]] = field(default_factory=dict)      # disc_numbers
 
     def releases(self) -> Dict[int, str]:
         """The release of each copy that names none, or its former group's."""
         release = self.edition.release if self.edition.several else None
         return {c.id: release.mbid for c in self.edition.copies if release and not c.bound and (
             c.release is None or c in self.incoming)}
+
+    def off(self, part: Copy, own: int) -> bool:
+        """A file of that disc of the part is not on the disc it is on."""
+        return any(s.said != self.discs[part, own] for s in part.songs if s.disc == own)
 
     def same_card(self) -> bool:
         return (self.card is not None and not self.incoming and not self.emptied
@@ -1004,7 +1084,7 @@ class _Change:
         """Nothing of it is to be written. A lone edition's label is read by
         nobody, and stays what it was."""
         return self.same_card() and (self.card.stays or (
-            all(p.discs_said == {disc} for p, disc in self.discs.items())
+            not any(self.off(*disc) for disc in self.discs)
             and (not self.edition.several or all(c.edition == self.edition.words for c in self.edition.copies))
             and not any(c.release != self.releases().get(c.id, c.release) for c in self.edition.copies)))
 
@@ -1251,12 +1331,14 @@ def _write(db, changes: List[_Change], cards: Iterable[Card]) -> List[str]:
                 regrouped.add(x.artist)
 
     # (before a copy of the same folder takes a copy's files in)
-    for c, p, disc in [(c, p, x.discs[p]) for x in changes for c in x.edition.copies for p in c.parts]:
-        for sink in sinks if p.discs_said != {disc} else ():
-            db.execute(text(f"""UPDATE {sink.files_table} SET disc = CAST(:d AS smallint)
-                                 WHERE album_variant_id = :v AND (:whole OR raw_album IS NOT DISTINCT FROM :tag)
-                                   AND disc IS DISTINCT FROM CAST(:d AS smallint)"""),
-                       {"d": disc, "v": c.id, "whole": p is c, "tag": p.part})
+    for x, c, p in [(x, c, p) for x in changes for c in x.edition.copies for p in c.parts]:
+        for own in p.discs:
+            for sink in sinks if x.off(p, own) else ():
+                db.execute(text(f"""UPDATE {sink.files_table} SET disc = CAST(:d AS smallint)
+                                     WHERE album_variant_id = :v AND (:whole OR raw_album IS NOT DISTINCT FROM :tag)
+                                       AND coalesce(disc_number, 1) = :own
+                                       AND disc IS DISTINCT FROM CAST(:d AS smallint)"""),
+                           {"d": x.discs[p, own], "v": c.id, "whole": p is c, "tag": p.part, "own": own})
 
     # The copies that move go aside first: a folder may hold copies of two
     # albums that trade them, and what stays behind is no copy they fold into

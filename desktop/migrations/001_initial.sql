@@ -1500,9 +1500,11 @@ CREATE TABLE IF NOT EXISTS media_files (
     disc_number INTEGER DEFAULT 1,
     -- Which disc of its album the file is on, where the album is several
     -- copies, or one folder's files of several tags (canon.card_names
-    -- .disc_numbers): MusicBrainz's medium, else what the folder or the tag
-    -- says. NULL where `disc_number` is the word. An album's songs are in the
-    -- order of this, else of that (sql_queries.song_order).
+    -- .disc_numbers): of `disc_number`, MusicBrainz's medium, the folder and
+    -- the tag the first that tells its discs apart. Said of every file of an
+    -- album or of none: NULL where `disc_number` is the word. An album's songs
+    -- are in the order of this, else of that, a row for a song on a disc
+    -- (sql_queries.song_order, song_place).
     disc SMALLINT,
     -- The totals the file's own tags declare (TRACKTOTAL / "n/N", DISCTOTAL):
     -- an album whose files declare positions that are not all here is

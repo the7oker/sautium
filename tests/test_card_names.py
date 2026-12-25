@@ -33,7 +33,9 @@ def songs(titles, disc=1, key=""):
 
 
 def discs_of(copies, group, weights):
-    return {c.id: disc for c, disc in cn.disc_numbers(copies, group, weights).items()}
+    """{a copy: its disc}, or {(a copy, its files' own number): the disc} where it holds several."""
+    return {(c.id, own) if len(c.discs) > 1 else c.id: disc
+            for (c, own), disc in cn.disc_numbers(copies, group, weights).items()}
 
 
 def ids(edition) -> tuple:
@@ -58,15 +60,17 @@ class Shelf:
 
     def own(self, tag, titles, group=None, key="", card=None, disc=1, folder=None, tier="overlap_verified",
             year=None, given=False):
-        """A copy, on a card of its own or on the `card` of another's tag."""
+        """A copy, on a card of its own or on the `card` of another's tag;
+        `titles` its songs, or {its files' number: the disc's songs}."""
         card = card or tag
         if card not in self.copies:
             self.cards.append(cn.Card(card, card, group, tier if group else None, tier == "ai", "artist", BAND, given))
             self.copies[card] = []
         n = sum(map(len, self.copies.values())) + 1
         key = key or (self.groups[group].name if group else "own")
-        self.copies[card].append(cn.Copy(n, card, tag, BAND, folder or f"/music/{BAND}/{tag}", songs(titles, disc, key),
-                                         year))
+        held = titles if isinstance(titles, dict) else {disc: titles}
+        self.copies[card].append(cn.Copy(n, card, tag, BAND, folder or f"/music/{BAND}/{tag}",
+                                         [s for d, listed in held.items() for s in songs(listed, d, key)], year))
         return n
 
     def weights(self):
@@ -254,6 +258,57 @@ def test_which_disc_a_copy_is(shelf, tags, folders, discs):
     own = [shelf.own(tag, titles, card="card", folder=folder)
            for tag, folder, titles in zip(tags, folders, (SONGS, OTHERS))]
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == dict(zip(own, discs))
+
+
+def test_a_second_rip_of_a_disc_has_its_number(shelf):
+    whole = shelf.own("Tidewater", {1: SONGS, 2: OTHERS}, card="card")
+    again = shelf.own("Tidewater", OTHERS, card="card", folder="/m/Tidewater bonus")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {(whole, 1): 1, (whole, 2): 2, again: 2}
+
+
+def test_one_disc_in_a_box_s_folder_and_by_itself_is_one_disc(shelf):
+    box = shelf.own("Tidewater", SONGS[:7], card="card", folder="/m/The Works/CD 04 - Tidewater")
+    alone = shelf.own("Tidewater", SONGS, card="card")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {box: None, alone: None}
+
+
+def test_the_files_own_numbers_come_before_musicbrainz_s(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, ["a"], ["b"], OTHERS], 2004)])
+    one, two = (shelf.own("Tidewater", titles, group, card="card", disc=n, folder=f"/m/Tidewater/{n}")
+                for n, titles in enumerate((SONGS, OTHERS), 1))
+    assert discs_of(shelf.copies["card"], group, shelf.weights()) == {one: None, two: None}
+
+
+# A concert's CD and its DVD have the same titles, each song in another take
+@pytest.mark.parametrize("folders, tags", [
+    (("/m/Tidewater/CD1", "/m/Tidewater/CD2"), ("Tidewater", "Tidewater")),
+    (("/m/Tidewater CD", "/m/Tidewater DVD"), ("Tidewater (CD)", "Tidewater (DVD)")),
+    (("/m/a", "/m/b"), ("Tidewater (CD1)", "Tidewater (CD2)"))])
+def test_the_folder_or_the_tag_tells_two_discs_musicbrainz_takes_for_one(shelf, folders, tags):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, OTHERS], 2004)])
+    one, two = (shelf.own(tag, SONGS, group, key, card="card", folder=folder)
+                for tag, folder, key in zip(tags, folders, ("Tidewater", "live, a good deal longer")))
+    assert discs_of(shelf.copies["card"], group, shelf.weights()) == {one: 1, two: 2}
+
+
+def test_two_discs_of_one_song_are_said_though_the_files_number_them(shelf):
+    one = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater/Studio")
+    two = shelf.own("Tidewater", SONGS[:1] + OTHERS, key="live, a good deal longer", card="card", disc=2,
+                    folder="/m/Tidewater/Quay")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: 1, two: 2}
+
+
+def test_what_nothing_tells_apart_is_counted_on_where_a_song_is_on_both(shelf):
+    one = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater")
+    two = shelf.own("Tidewater", SONGS[:1] + OTHERS, key="live, a good deal longer", card="card",
+                    folder="/m/Tidewater b")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: 1, two: 2}
+
+
+def test_a_record_cut_in_two_discs_and_whole_is_one_disc(shelf):
+    lp = shelf.own("Tidewater", {1: SONGS[:5], 2: SONGS[5:]}, card="card", folder="/m/Tidewater [LP]")
+    cd = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater [CD]")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {(lp, 1): None, (lp, 2): None, cd: None}
 
 
 @pytest.mark.parametrize("tags, names", [
