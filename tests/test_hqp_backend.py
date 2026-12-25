@@ -3224,6 +3224,7 @@ def test_an_atlas_not_published_never_reaches_a_verdict_its_line_does(traced, fa
 
 def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, monkeypatch, tmp_path, caplog):
     _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, shipped={"9.4.1/sdm": "2001-05-06"})
+    monkeypatch.setattr(diag, "OBSERVE_S", 60.0)        # closed at the first stopped tick, not the window
     caplog.set_level(logging.INFO)
     assert traced.select(1)
     a = _closed(timeout=8.0)
