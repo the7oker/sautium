@@ -103,8 +103,12 @@ def _stub(cur, name: str) -> str:
 
 
 def _ledger(cur) -> dict:
-    cur.execute("SELECT lane::text, calls FROM lastfm_calls "
-                "WHERE month = date_trunc('month', now() AT TIME ZONE 'UTC')::date")
+    """The calls by lane in the month the test runs in — in both, where a
+    UTC month turned inside it (`cur` connects as the test begins)."""
+    cur.execute("SELECT lane::text, sum(calls)::int FROM lastfm_calls "
+                "WHERE month IN (SELECT date_trunc('month', t AT TIME ZONE 'UTC')::date "
+                "                  FROM pg_stat_activity, unnest(ARRAY[backend_start, now()]) t "
+                "                 WHERE pid = pg_backend_pid()) GROUP BY lane")
     return dict(cur.fetchall())
 
 
