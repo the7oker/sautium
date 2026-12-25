@@ -21,8 +21,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 BACKEND = REPO / "backend"
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+for path in (BACKEND, REPO):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from desktop import config_manager  # noqa: E402
 
@@ -149,6 +150,13 @@ def test_the_launchers_file_names_the_port_its_backend_listens_on(tmp_path):
     env = tmp_path / "backend.env"
     config_manager.generate_env_file({**config_manager.DEFAULT_CONFIG, "ports": {"web": 18123}}, env)
     assert config_manager.load_env_file(env)["UVICORN_PORT"] == "18123"
+
+
+@pytest.mark.parametrize("word", ["*", "release", "true"])
+def test_debug_in_the_persons_environment_is_not_the_nodes(monkeypatch, word):
+    from config import Settings
+    monkeypatch.setenv("DEBUG", word)
+    assert Settings().sautium_sql_echo is False
 
 
 @pytest.fixture

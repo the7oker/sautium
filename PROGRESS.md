@@ -1905,6 +1905,11 @@ proxy, a long path, a first start with no network.
   switched-off configuration file): with `PIP_REQUIRE_VIRTUALENV` in a
   developer's environment the first start ended on "Could not find an activated
   virtualenv", and `PIP_TARGET` or `PIP_USER` lay the packages elsewhere.
+- **`DEBUG` is not a word of ours.** `config.Settings` reads each field from
+  the environment by its name and a launcher's node inherits its person's:
+  `DEBUG=*` or `DEBUG=release`, which other programs ask for, stopped the
+  backend before it started, and `DEBUG=true` wrote every SQL statement into
+  its log. The switch is `SAUTIUM_SQL_ECHO`.
 
 ### CLI agent sign-in without a console (2026-09-09)
 

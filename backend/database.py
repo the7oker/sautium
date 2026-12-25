@@ -80,7 +80,7 @@ def make_engine(dsn: str, **kwargs) -> Engine:
 
 engine = make_engine(
     settings.database_url,
-    echo=settings.debug,
+    echo=settings.sautium_sql_echo,
     pool_pre_ping=True,  # Verify connections before using
     pool_size=10,
     max_overflow=20,

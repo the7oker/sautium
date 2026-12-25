@@ -18,7 +18,10 @@ class Settings(BaseSettings):
 
     # Application Info
     app_name: str = "Sautium"
-    debug: bool = False
+    # Every SQL statement in the log (a developer's switch). Each field here
+    # is read from the environment by its name, a launcher's node inherits its
+    # person's, and DEBUG is a word other programs set (`DEBUG=*`, `release`)
+    sautium_sql_echo: bool = False
 
     # Database Configuration
     postgres_host: str = "localhost"
