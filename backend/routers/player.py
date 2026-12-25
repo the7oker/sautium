@@ -1692,8 +1692,8 @@ def browser_event(req: BrowserEventRequest):
 @router.get("/playlist")
 def get_playlist():
     """The canonical queue, serialized — each slot the active output does
-    not hold named with why (a gap). Always instant — the queue lives here;
-    no player round-trip, no cache."""
+    not hold named with why (a gap). The queue lives here: no player
+    round-trip, no cache, one query for the covers its rows wear now."""
     return manager.playlist()
 
 

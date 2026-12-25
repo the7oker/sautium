@@ -1285,8 +1285,9 @@
       // list the tab goes on by may be hours old. The browser and the OS's
       // media controls fetch it themselves, an outside cover through the node
       // like every other
-      const src = window.coverUrl(meta.media_file_id != null ? { media_file_id: meta.media_file_id } : meta);
-      const artwork = src ? [{ src }] : [];
+      const file = meta.media_file_id != null;
+      const src = window.coverUrl(file ? { media_file_id: meta.media_file_id } : meta);
+      const artwork = !src ? [] : [file || meta.cover_id ? { src, sizes: '500x500', type: 'image/webp' } : { src }];
       navigator.mediaSession.metadata = new MediaMetadata({
         title: meta.title || '',
         artist: meta.artist || '',

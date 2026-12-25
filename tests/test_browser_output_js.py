@@ -175,7 +175,7 @@ const scenarios = {
       epoch += 1;
       tell({ cmd: 'load', url: '/m/2', play: true, position: 0, queue_index: 2, media: 'f2', epoch, meta, queue: [] });
       await sleep(20);
-      return g.navigator.mediaSession.metadata.artwork.map(a => a.src);
+      return g.navigator.mediaSession.metadata.artwork.map(a => [a.src, a.type || null]);
     };
     out.file = await art({ media_file_id: 7, cover_id: 'gone', cover_url: null });
     out.held = await art({ media_file_id: null, cover_id: 'album', cover_url: null });
@@ -850,8 +850,9 @@ def test_only_a_persons_pick_claims_the_output():
 def test_the_lock_screen_shows_what_the_track_s_file_wears():
     """By the file's own address, as Now Playing's rows ask: the cover the
     list named may have gone since, and the browser asks for one picture."""
-    assert _run("lock_screen") == {"file": ["/api/covers/by-media/7?v=2"], "held": ["/api/covers/album"],
-                                   "streamed": ["/api/covers/art?url=https%3A%2F%2Fimg.test%2Fa.jpg"], "none": []}
+    webp = "image/webp"
+    assert _run("lock_screen") == {"file": [["/api/covers/by-media/7?v=2", webp]], "held": [["/api/covers/album", webp]],
+                                   "streamed": [["/api/covers/art?url=https%3A%2F%2Fimg.test%2Fa.jpg", None]], "none": []}
 
 
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():
