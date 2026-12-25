@@ -281,7 +281,9 @@ def test_the_page_reads_what_it_read_before_but_who_is_owned(lib, scene, monkeyp
     old_artists, old_counts, old_popular = _old(lib, genre_id)
     page = genres.get_genre(genre_id)
 
-    assert _without(page["artists"], "is_owned") == _without(old_artists, "is_owned")
+    # `latin` came later (LATIN-NAME-1): nothing beside a name in Latin letters
+    assert _without(page["artists"], "is_owned") == \
+        [{**r, "latin": None} for r in _without(old_artists, "is_owned")]
     assert (page["artist_count"], page["track_count"], page["album_count"]) == \
         (len(old_artists), old_counts["tracks"], old_counts["albums"])
     old_listenbrainz = any(t.pop("from_listenbrainz") for t in old_popular)
