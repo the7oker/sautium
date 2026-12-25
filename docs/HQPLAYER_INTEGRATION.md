@@ -970,7 +970,10 @@ comes after the control port answers again — so neither can end the wait.
     repair of a drifted playlist included (HQPlayer carries it out once its
     silence is over; the repair is then due again),
     when a re-bind's read of HQPlayer's playlist went unanswered or was
-    refused, when HQPlayer moved on from the slot a new order was planned on,
+    refused, when a new order was made while a start waits for its stream —
+    it is planned around the slot that waits, no entry HQPlayer reads, and its
+    rebuild was newer than that start and dropped it (since 2026-12-25) —
+    when HQPlayer moved on from the slot a new order was planned on,
     or reads none such an edit may go by — another controller's entry and,
     in step, a state the SDK does not name or a stop under way — read in the
     edit's own sequence (since 2026-10-14): the entry it plays is never
@@ -1004,14 +1007,24 @@ comes after the control port answers again — so neither can end the wait.
     time (since 2026-12-25, B-649, B-528): a play press under way; else the
     words and the start of the queue mutation that lost the mirror, until they
     are carried out — a hand-back in between was a rebuild newer than they
-    were, and dropped a Play made while a radio's clear was on its way — else
-    the reconverge, which leaves it to either and is asked for at their end.
+    were, and dropped a Play made while a radio's clear was on its way — or
+    the resume of a DSP change that stopped HQPlayer; else, on a stopped
+    HQPlayer, a start on its way — a tap that waits for its stream, a start
+    HQPlayer builds stopped on no entry, its own advance between two tracks:
+    the queue taken afresh sent a Stop into each — else
+    the reconverge, which leaves it to any of them and is asked for at their end.
+    A stream that came back in another shape is handed to a stopped HQPlayer
+    by the same rule: a start on its way hands the queue over itself.
     It stays due until the queue is handed over (HQPlayer refusing that
-    hand-over ends it: the next Play), a press takes it on, or the playlist
+    hand-over ends it: the next Play; so does a fault of the node's own, a URI
+    it cannot make), a press takes it on, or the playlist
     proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
     due, as the queue it was for stays, and so does a silence, a build it
-    waited out in vain or an owed add that cuts the hand-back short. What a
-    person's Play had still to repair is a Play's still when it comes again.
+    waited out in vain or an owed add that cuts the hand-back short, or a read
+    that names no entry while HQPlayer opens one. What a
+    person's Play had still to repair is a Play's still when it comes again —
+    but not over a playlist of another's HQPlayer comes back with: that list
+    was made after the Play, and is left as it is, drifted.
     With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
@@ -1363,7 +1376,9 @@ comes after the control port answers again — so neither can end the wait.
   request, only then: still holding what it took, the rest follows behind;
   without it, HQPlayer restarted, and the hand-over ends as one it answered
   nothing of — the mirror lost, the queue handed back at its next answer, a
-  new queue refused as before its first track, no start by a place. So does
+  new queue refused as before its first track, no start by a place — a
+  rebuild leaves its place to the next Play, and so does a start sent once
+  the last track was taken, the restart read after it. So does
   the second part of a play press's, the tracks added while it went. A
   restart whose rest HQPlayer refuses, none taken to look for, is read at the
   poller's first answer, at an attach too. Before,
@@ -2636,7 +2651,9 @@ proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
 expected entry is in it and whose entry it plays. A stop, a pause, a DSP change
 or a replaced playlist sent through the HQPlayer's link (the
-Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's,
+Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's
+— but a DSP change made before its start went, whose build that start waits
+out and goes behind, watched still (since 2026-12-25) —
 and so does a DSP change made anywhere — it shows in the status, and a stop
 HQPlayer makes for its build (6.2.3 on Windows did; 6.2.4 plays on) is that
 change, not a failure. A Stop from HQPlayer's own window or another
@@ -2836,7 +2853,8 @@ holds, or a newer word that superseded its start, leaves none. It is worked
 out as each status is said, never kept with the status it rides on — a
 silence says the last status again, and the start may have ended since — so
 it ends with the start and with every other end of the attempt: its verdict,
-a Pause or a Stop, another intent, a DSP change (as HQPlayer answers it),
+a Pause or a Stop, another intent, a DSP change once the start went (as
+HQPlayer answers it),
 the output switched, HQPlayer gone (said again as soon as the attempt closes
 on a read HQPlayer did not answer, never only at the five misses that say it
 disconnected). A queue edit while HQPlayer is stopped keeps it on the
