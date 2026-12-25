@@ -1157,20 +1157,31 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
         return dict(cur.fetchall())
 
 
-def listed_unheld(conn, nk: str, version: str) -> dict:
-    """{MBID: whether its row is here} of the groups of the shelf's kinds that
-    MusicBrainz's list of an artist named `nk` names and no tracklist here
-    holds, though an answer of `version` was cut after the list was read."""
+def listed_unheld(conn, nk: str, version: str) -> set:
+    """The groups of the shelf's kinds that MusicBrainz's list of an artist
+    named `nk` names and no tracklist here holds, though an answer of
+    `version` was cut after the list was read."""
     with conn.cursor() as cur:
-        cur.execute(f"""SELECT x.release_group::text,
-                               EXISTS (SELECT 1 FROM mb_release_group r WHERE r.gid = x.release_group)
+        cur.execute(f"""SELECT x.release_group::text
                           FROM artists a CROSS JOIN LATERAL (
                                SELECT l.release_group {_LISTED_UNHELD.format(a="a.id", kinds=_SHELVED)}
                                   AND {_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))} <= %(v)s) x
                          WHERE lower(btrim(a.name)) = %(nk)s""",
                     {"nk": nk, "v": version, "shelf": list(SHELF_PRIMARY),
                      "unshelved": list(SHELF_NOT_SECONDARY)})
-        return dict(cur.fetchall())
+        return {r[0] for r in cur.fetchall()}
+
+
+def close_outdated(conn, versions: dict) -> None:
+    """These names' answers, of the dumps given, may not take the held ones'
+    place: closed for those dumps like any answered name, until the next event."""
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE mb_slice_fetches f
+                          SET dump_version = GREATEST(f.dump_version, v.version), fetched_at = now()
+                         FROM unnest(%s::text[], %s::text[]) AS v(name_key, version)
+                        WHERE f.name_key = v.name_key AND NOT f.void""",
+                    (list(versions), list(versions.values())))
+    conn.commit()
 
 
 def unanswered_artists(conn, artist_ids) -> set:

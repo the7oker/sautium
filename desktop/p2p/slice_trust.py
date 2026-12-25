@@ -23,7 +23,9 @@ module keeps is the record and its consequences, the same for both families
 - **The subject index** (`slice_index`): one row per imported blob — its
   author, the node that passed it (by the key its TLS channel proved), the
   payload's hash, its dump version and the MBIDs it is about. Appended,
-  never overwritten: a fact is attributed to a blob only through it.
+  never overwritten: a fact is attributed to a blob only through it. An
+  answer that waits for MusicBrainz before it may take a held one's place has
+  a row about nothing (`asked_about`).
 - **Proven falsifications** need one occurrence: P1, a dump version later
   than the newest MetaBrainz has published; P2, rows outside the blob's own
   subtree (`subtree_ok`). **Suspected** ones (S1, S2: an MBID MusicBrainz
@@ -48,6 +50,11 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from desktop.p2p import wire
 
 logger = logging.getLogger(__name__)
+
+# Of one author's answers to one name this node holds, how many a month
+# MusicBrainz is asked about: a dump comes twice a week, and an answer may wait
+# for the next one's.
+ANSWERS_ASKED = 3
 
 # The thresholds of a suspected-fabrication conviction, set above the rate at
 # which an honest dump's slice disagrees with MusicBrainz as it ages. An event
@@ -371,6 +378,25 @@ def index(conn, family: str, key: str, author: str, relay: str, relay_addr: Opti
             VALUES (%s, %s, %s, %s, %s::uuid, %s, %s, %s::uuid[], %s::uuid[])""",
                     (family, key, author.lower(), relay.lower(), relay_addr, payload_sha256,
                      dump_version or "", sorted(set(artists)), sorted(set(groups))))
+
+
+def asked_about(conn, key: str, author: str, relay: str, dump_version: str, payload_sha256: str) -> bool:
+    """Whether MusicBrainz is asked about this answer to a name that is held
+    already: about ANSWERS_ASKED of one author's in a month, no more, whatever
+    dump each says it is of — other rows in each would keep it asked for ever.
+    The answer is noted in the index with no subjects: it landed nothing."""
+    with conn.cursor() as cur:
+        cur.execute("""SELECT count(DISTINCT payload_sha256), coalesce(bool_or(btrim(payload_sha256) = %s), FALSE)
+                         FROM slice_index WHERE family = 'mb' AND key = %s AND author = %s
+                          AND imported_at > now() - interval '30 days'""",
+                    (payload_sha256, key, author.lower()))
+        given, noted = cur.fetchone()
+    if noted:
+        return True
+    if given >= ANSWERS_ASKED:
+        return False
+    index(conn, "mb", key, author, relay, None, payload_sha256, dump_version, (), ())
+    return True
 
 
 def record(conn, family: str, key: str, author: str, relay: str, kind: str, entity: str,

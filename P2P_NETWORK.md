@@ -2162,31 +2162,39 @@ on — is not given up for less, whoever signed it, and is not kept against
 MusicBrainz's word either:
 
 - an older answer never takes the place;
-- one that matches nobody, that lacks an artist or a group the node binds to,
-  or more than one in twenty of the held groups (one, of a few), does when
-  MusicBrainz says of what it lacks that it is gone: an artist's or a group's
-  MBID leads elsewhere or is unknown; the artist bears the name no more (never
-  one the node binds to: he stands under any name); the list of a credited
-  artist, read since the held dump, is without the group. A group counts
-  with its tracks, where the held blob is kept to say it had any;
-- one that lacks more than half of the held recordings of the groups that
-  stay does when MusicBrainz knows none of the first three under their MBIDs;
-- one whose rows clash with rows here does when it is right in each of the
-  first three clashes and its author has a win left that day (three, a rebuild
-  each). Then what carries the false rows loses, and the rebuild lands it.
+- one that matches nobody, that lacks the artist the node binds the name to or a
+  group it has an album of, or more than one in twenty of the held groups (one,
+  of a few), does when MusicBrainz says of what it lacks that it is gone: an
+  artist's or a group's MBID leads elsewhere or is unknown; the artist bears the
+  name no more (never the one the node binds the name to: he stands under any
+  name); the list of a credited artist, read since the held dump, is without the
+  group. Where his list was read before that dump and is too young to be read
+  again, the group itself is asked about. A group counts with its tracks, where
+  the held blob is kept to say it had any;
+- one that lacks more than half of the held recordings of the groups that stay
+  does when MusicBrainz's tracklists of three of the releases they were on are
+  without them too: that it knows a recording says nothing of where it is;
+- one whose rows clash with rows here does when it is right in each clash and
+  its author has a win left that day (three, a rebuild each). Then what carries
+  the false rows loses whole, and the rebuild lands it; so past the first three
+  clashes one is judged only where a kept blob that has not lost carries the held
+  row. The order they are judged in is the node's own.
 
 Each is a question MusicBrainz can answer, and it is asked then — ten at most
-for one answer. Until the answers are here the held one stays and the name
-stays open for the next run; an answer that is found to lack what stands closes
-it for that dump, and what this node passes on stays the held one. What is
-left: a source can keep one new group of an artist from a node for a month, by
-an answer that leaves it out while no other source is reachable; two rows of
-one id that MusicBrainz knows both as MBIDs of its own cannot be told apart, and
-the held one stays; and what a false first answer put into a table nothing can
-be asked about (a credit) goes only with the next rebuild.
+for one answer, and about three answers of one author to one name a month.
+Every source of the run is heard first. A name one of whose answers waits for
+MusicBrainz, or that a source did not answer, stays open for the next run; one
+whose answers were all found to lack what stands is closed for that dump, and
+what this node passes on stays the held one. What is left: a source can keep
+one new group of an artist from a node for a month, by an answer that leaves it
+out while no other source is reachable; two rows of one id that MusicBrainz
+knows both as MBIDs of its own cannot be told apart, and the held one stays; an
+artist MusicBrainz renamed with no alias left keeps his held answer, as he did
+before; and what a false first answer put into a table nothing can be asked
+about (a credit) goes only with the next rebuild.
 
-A listed group that an answer names without tracks is asked of the next source
-too, and again after the next list, until a second author names it so: a few
+A listed group that an answer leaves out or names without tracks is asked of the
+next source too, and again after the next list, whoever said so before: a few
 artists have such entries for good (27 of the 2,373 on a node measured, nine of
 whom nothing else would have opened).
 

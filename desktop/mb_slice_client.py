@@ -36,7 +36,7 @@ import hashlib
 import logging
 import re
 from datetime import datetime, timedelta
-from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 from uuid import UUID
 
 import psycopg2
@@ -381,8 +381,9 @@ class MBSliceClient:
         are held and one of this dump or a later is asked for
         (mb_slice_queries.outdated_names) — an older one is no answer, whatever
         the peer took the request for; and a name whose answer may not take
-        the held one's place (_held_stays), or still leaves out what
-        MusicBrainz lists, is `missing` too and asked of the next source.
+        the held one's place (_held_stays: it is in `declined` or `waiting`
+        too), or still leaves out what MusicBrainz lists, is `missing` too and
+        asked of the next source.
         Returns per-batch stats; an
         'error' dict means the whole exchange failed — `refused` then carries
         what the peer says this node did."""
@@ -489,7 +490,11 @@ class MBSliceClient:
                  "rows_inserted": 0, "truncated": [], "contested": 0,
                  # Every name without an answer here, whatever the reason: the
                  # next source is asked for it.
-                 "missing": [n for n in names if n not in verified]}
+                 "missing": [n for n in names if n not in verified],
+                 # Of these, the ones whose answer may not take the held one's
+                 # place (its dump, by name), and the ones it might once
+                 # MusicBrainz has answered.
+                 "declined": {}, "waiting": []}
 
         conn = self._get_conn()
         with conn.cursor() as cur:
@@ -526,16 +531,12 @@ class MBSliceClient:
                     cur.execute("SAVEPOINT slice_name")
                 try:
                     held = _held(conn, lower_key(name))
-                    unheld = (listed_unheld(conn, lower_key(name), core["dump_version"])
-                              if min_version is not None else {})
+                    listed = (listed_unheld(conn, lower_key(name), core["dump_version"])
+                              if min_version is not None else set())
                     new_rows = self._import_one(conn, name, held, core, blob_gz, entry, tables, full, relay, stats)
-                    # A listed group it leaves out, or names without tracks, is
-                    # asked of the next source: that there are none is believed
-                    # when a second author says it.
-                    seconds = held is not None and held.author != entry["author_pubkey"].lower()
-                    if unheld and name not in stats["missing"] and not all(
-                            unheld[g] and seconds
-                            for g in listed_unheld(conn, lower_key(name), core["dump_version"])):
+                    if listed and name not in stats["missing"] and listed - _tracklists(full).keys():
+                        # A listed group it leaves out, or names without
+                        # tracks: the next source may have it.
                         stats["missing"].append(name)
                 except psycopg2.Error:
                     # One name's rows the database refuses lose that name
@@ -595,17 +596,15 @@ class MBSliceClient:
             slice_checks.apply_subjects(conn, [nk])
             return False
         renews = held is not None and payload != held.payload
-        stays = renews and _held_stays(conn, nk, held, core, full, tables, blob_gz, author)
+        won: List[Clash] = []
+        stays = renews and _held_stays(conn, nk, held, core, full, tables, blob_gz, author, relay or author, won)
         if stays:
-            why, answered = stays
-            if answered:
-                # Closed for its dump, like any answered name: the next event
-                # opens it, not the next run.
-                with conn.cursor() as cur:
-                    cur.execute("""UPDATE mb_slice_fetches
-                                      SET dump_version = GREATEST(dump_version, %s), fetched_at = now()
-                                    WHERE name_key = %s""", (core["dump_version"], nk))
+            why, waits = stays
             stats["missing"].append(name)
+            if waits:
+                stats["waiting"].append(name)
+            else:
+                stats["declined"][name] = core["dump_version"]
             logger.warning("MB slice for %r (dump %s, author %s…) %s — the held one stays",
                            name[:64], core["dump_version"], author[:16], why)
             return False
@@ -651,7 +650,7 @@ class MBSliceClient:
             if renews:
                 # MusicBrainz said each is right (_held_stays): the rows it
                 # lands on go, and a rebuild lands it
-                slice_checks.land_won(conn, nk, _judged(clashed))
+                slice_checks.land_won(conn, nk, won)
         elif clashed:
             stats["contested"] += 1
             logger.warning("MB slice for %r: %d row(s) clash with rows held here — none "
@@ -778,8 +777,10 @@ def _wake_shelves(conn, name_keys: list[str]) -> None:
 # more) that artist's —, 'stands' — it has it, and so the answer should —, or
 # 'open' — not asked, or asked too long ago to say so. An artist's own list,
 # read since the held dump, says it of every group of his at once: of the
-# artists credited on a group, one whose list has it is enough. An artist this
-# node binds to stands under any name. `ask`: the artists whose lists would tell.
+# artists credited on a group (of all the held ones, while its rows are not
+# here), one whose list has it is enough. The artist this node binds the name
+# to stands under any name. The last column is what to ask: a list too young to
+# be read again and older than the held dump leaves the group's own MBID.
 _LOST = """
     WITH a AS (
         SELECT m.mbid, m.mbid <> ALL(%(artists)s::uuid[]) AS lost, b.bound,
@@ -789,40 +790,51 @@ _LOST = """
                     ELSE 'open' END AS word
           FROM unnest(%(held_artists)s::uuid[]) AS m(mbid)
           LEFT JOIN mbws_answers w ON w.kind = 'artist' AND w.mbid = m.mbid
-         CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.mbid = m.mbid) AS bound) b
+         CROSS JOIN LATERAL (SELECT EXISTS (
+                   SELECT 1 FROM artist_mbids am JOIN artists h ON h.id = am.artist_id
+                    WHERE am.mbid = m.mbid AND lower(btrim(h.name)) = %(nk)s) AS bound) b
          CROSS JOIN LATERAL (SELECT EXISTS (
                    SELECT 1 FROM (SELECT x.name FROM mbws_artists x WHERE x.mbid = m.mbid
                                    UNION ALL
                                   SELECT x.name FROM mbws_artist_aliases x WHERE x.artist = m.mbid) his
                      JOIN unnest(%(names)s::text[]) AS v(name)
                        ON lower(his.name) = lower(v.name) OR f_unaccent(his.name) = f_unaccent(v.name)) AS named) n),
-    g AS (
-        SELECT DISTINCT r.gid AS mbid, a.mbid AS artist, a.lost,
-               CASE WHEN l.mbid IS NOT NULL AND NOT EXISTS (
-                         SELECT 1 FROM mbws_artist_release_groups x
-                          WHERE x.artist = l.target AND x.release_group = r.gid) THEN 'gone'
-                    WHEN a.lost THEN a.word
-                    WHEN l.answered_at > now() - %(fresh)s THEN 'stands'
-                    ELSE 'open' END AS word
+    credited AS (
+        SELECT DISTINCT r.gid AS mbid, ma.gid AS artist
           FROM mb_release_group r
           JOIN mb_artist_credit_name cn ON cn.artist_credit = r.artist_credit
           JOIN mb_artist ma ON ma.id = cn.artist
-          JOIN a ON a.mbid = ma.gid
-          LEFT JOIN mbws_answers l ON l.kind = 'artist_release_groups' AND l.mbid = a.mbid
-               AND to_char(l.answered_at AT TIME ZONE 'UTC', 'YYYYMMDD-HH24MISS') > %(held)s
-         WHERE r.gid = ANY(%(groups)s::uuid[])
-           AND NOT EXISTS (SELECT 1 FROM mbws_answers w
-                            WHERE w.kind = 'release_group' AND w.mbid = r.gid AND w.status <> 'found'))
-    SELECT 'artist', a.mbid::text, a.bound, a.word, '{}'::text[] FROM a WHERE a.lost AND a.word <> 'gone'
+         WHERE r.gid = ANY(%(groups)s::uuid[])),
+    g AS (
+        SELECT v.mbid,
+               CASE WHEN l.since AND NOT EXISTS (
+                         SELECT 1 FROM mbws_artist_release_groups x
+                          WHERE x.artist = l.target AND x.release_group = v.mbid) THEN 'gone'
+                    WHEN a.lost THEN a.word
+                    WHEN l.since AND l.fresh OR w.answered_at > now() - %(fresh)s THEN 'stands'
+                    ELSE 'open' END AS word,
+               CASE WHEN a.lost THEN 'artist ' || a.mbid
+                    WHEN l.fresh THEN 'release_group ' || v.mbid
+                    ELSE 'artist_release_groups ' || a.mbid END AS ask
+          FROM unnest(%(groups)s::uuid[]) AS v(mbid)
+          LEFT JOIN credited c ON c.mbid = v.mbid
+          JOIN a ON a.mbid = coalesce(c.artist, a.mbid)
+          LEFT JOIN LATERAL (
+               SELECT x.target, x.answered_at > now() - %(fresh)s AS fresh,
+                      to_char(x.answered_at AT TIME ZONE 'UTC', 'YYYYMMDD-HH24MISS') > %(held)s AS since
+                 FROM mbws_answers x WHERE x.kind = 'artist_release_groups' AND x.mbid = a.mbid) l ON TRUE
+          LEFT JOIN mbws_answers w ON w.kind = 'release_group' AND w.mbid = v.mbid
+         WHERE w.status IS NULL OR w.status = 'found')
+    SELECT 'artist', a.bound, a.word, ARRAY['artist ' || a.mbid] FROM a WHERE a.lost AND a.word <> 'gone'
      UNION ALL
-    SELECT 'release_group', g.mbid::text, EXISTS (SELECT 1 FROM albums al WHERE al.musicbrainz_id = g.mbid),
-           min(g.word) FILTER (WHERE g.word <> 'gone'),
-           coalesce(array_agg(g.artist::text) FILTER (WHERE g.word = 'open' AND NOT g.lost), '{}')
+    SELECT 'release_group', EXISTS (SELECT 1 FROM albums al WHERE al.musicbrainz_id = g.mbid),
+           CASE WHEN bool_or(g.word = 'stands') THEN 'stands' ELSE 'open' END,
+           array_agg(DISTINCT g.ask) FILTER (WHERE g.word = 'open')
       FROM g GROUP BY g.mbid HAVING bool_or(g.word <> 'gone')"""
 # The questions one answer that lacks something may ask at once, and the
-# recordings asked about for one that carries few of the held.
+# releases asked about for one that carries few of the held recordings.
 _ASKED = 10
-_RECORDINGS_ASKED = 3
+_RELEASES_ASKED = 3
 
 
 class _Held(NamedTuple):
@@ -833,12 +845,13 @@ class _Held(NamedTuple):
     artists: List[str]
     groups: List[str]
     blob: Optional[bytes]
+    since: str
 
 
 def _held(conn, nk: str) -> Optional[_Held]:
     with conn.cursor() as cur:
         cur.execute("""SELECT lower(btrim(f.source_pubkey)), btrim(f.payload_sha256), i.dump_version, i.subject_artists::text[],
-                              i.subject_groups::text[], b.blob_gz
+                              i.subject_groups::text[], b.blob_gz, f.fetched_at::text
                          FROM mb_slice_fetches f
                          JOIN slice_index i ON i.family = 'mb' AND i.key = f.name_key
                                            AND i.payload_sha256 = f.payload_sha256
@@ -851,101 +864,142 @@ def _held(conn, nk: str) -> Optional[_Held]:
 
 
 def _held_stays(conn, nk: str, held: _Held, core: dict, rows: Dict[str, list], tables: Dict[str, list],
-                blob_gz: bytes, author: str) -> Optional[Tuple[str, bool]]:
-    """(why, in words for the log; whether the name is answered for this dump
-    all the same) when the held answer keeps its place against this one, None
-    when this one takes it. What this node reads, keeps and passes on is not
-    given up for less, whoever signed it, and neither is it kept against
-    MusicBrainz's word: a later dump holds what an earlier one did but for what
-    MusicBrainz merged, removed or renamed (_lacks), and the rows of the two
-    clash only where one is false. MusicBrainz is asked what tells the two
-    cases apart; until it has answered, the name stays open for the next run,
-    and then it is closed for the dump. An older answer never takes the place."""
+                blob_gz: bytes, author: str, relay: str, won: List[Clash]) -> Optional[Tuple[str, bool]]:
+    """(why, in words for the log; whether MusicBrainz is asked something the
+    answer waits for) when the held answer keeps its place against this one,
+    None when this one takes it — `won`: the clashes MusicBrainz gave it. What
+    this node reads, keeps and passes on is not given up for less, whoever
+    signed it, and neither is it kept against MusicBrainz's word: a later dump
+    holds what an earlier one did but for what MusicBrainz merged, removed or
+    renamed (_lacks), and the rows of the two clash only where one is false
+    (_clashing). An older answer never takes the place. MusicBrainz is asked
+    about a few answers of one author's (slice_trust.asked_about); the next is
+    taken for what its answers here say of it."""
     from desktop.p2p import slice_checks
     if core["dump_version"] < held.version:
         return f"is older than the held one of {held.version}", False
-    lacks = _lacks(conn, nk, held, core, rows)
-    if lacks:
-        return lacks
-    found = clashes(conn, tables)
+    word = _lacks(conn, nk, held, core, rows) or _clashing(conn, held, tables, blob_gz, won)
+    if word is None:
+        if won and not slice_checks.win_allowed(conn, author):
+            return "clashes with rows held here: no more rebuilds for its author today", True
+        return None
+    why, need = word
+    if not need:
+        return why, False
+    if not slice_trust.asked_about(conn, nk, author, relay, core["dump_version"],
+                                   hashlib.sha256(blob_gz).hexdigest()):
+        return f"{why}: enough was asked about its author's answers this month", False
+    mb_asks.enqueue(conn, need, slice_checks.PRIORITY, author=author)
+    return f"{why}: MusicBrainz is asked", True
+
+
+def _drawn(held: _Held, items: Iterable) -> list:
+    """`items` in an order no author can foresee — what is judged first is not
+    his to choose —, the same one at every run while the held answer stays."""
+    return sorted(items, key=lambda x: hashlib.sha256(f"{held.since}{x}".encode()).digest())
+
+
+def _clashing(conn, held: _Held, tables: Dict[str, list], blob_gz: bytes,
+              won: List[Clash]) -> Optional[Tuple[str, list]]:
+    """(why, the questions that tell) while an answer's clashes with the rows
+    here do not let it take the held one's place, None once they do — won, each
+    of them, into `won`. The first CLASHES_ASKED are judged by themselves, and
+    after them any whose held row a kept blob carries that has not lost to one
+    of these: what carries a false row loses whole, but nothing else does."""
+    from desktop.p2p import slice_checks
+    found = _drawn(held, clashes(conn, tables))
     if not found:
         return None
+    why = "clashes with rows held here"
     if len(blob_gz) > RESERVE_BLOB_MAX_GZ:
-        return "clashes with rows held here, too large to be kept for a rebuild", True
+        return f"{why}, too large to be kept for a rebuild", []
     need: list = []
-    verdicts = {slice_checks.clash_verdict(conn, clash, need) for clash in _judged(found)}
-    if "lost" in verdicts:
-        return "clashes with rows held here", True
-    if need:
-        mb_asks.enqueue(conn, need, slice_checks.PRIORITY, author=author)
-        return "clashes with rows held here: MusicBrainz is asked", False
-    if not slice_checks.win_allowed(conn, author):
-        return "clashes with rows held here: no more rebuilds for its author today", False
-    return None
+    lose: Set[str] = set()
+    waiting = 0
+    for n, clash in enumerate(found):
+        carriers = slice_checks.carriers(conn, clash)
+        if n >= CLASHES_ASKED and carriers and carriers <= lose:
+            continue
+        word = slice_checks.clash_verdict(conn, clash, need)
+        if word == "lost":
+            return why, []
+        if word == "won":
+            won.append(clash)
+            lose |= carriers
+            continue
+        waiting += 1
+        if waiting == CLASHES_ASKED:
+            break
+    return (why, need) if need else None
 
 
-def _judged(found: List[Clash]) -> List[Clash]:
-    """The clashes of a later answer MusicBrainz is asked about: the first few,
-    the same ones each time. An honest dump clashes with false rows alone, and
-    what carries one of them loses whole."""
-    return sorted(found, key=lambda c: c[:3])[:CLASHES_ASKED]
-
-
-def _lacks(conn, nk: str, held: _Held, core: dict, rows: Dict[str, list]) -> Optional[Tuple[str, bool]]:
-    """What a later answer lacks of the held one (_held_stays): an artist or a
-    group this node binds to; every artist; more than one in twenty of the held
-    groups (one, of a few); or more than half of the recordings of the groups
-    left. A group counts with its tracks, where the held blob is kept to say
-    which it had."""
-    from desktop.p2p import slice_checks
+def _lacks(conn, nk: str, held: _Held, core: dict, rows: Dict[str, list]) -> Optional[Tuple[str, list]]:
+    """(what a later answer lacks of the held one, the questions that tell
+    whether MusicBrainz has it still — none, when it says so): the artist this
+    node binds the name to or a group it has an album of; every artist; more
+    than one in twenty of the held groups (one, of a few); or more than half of
+    the recordings of the groups left. A group counts with its tracks, where
+    the held blob is kept to say which it had. None when it lacks nothing that
+    counts, or MusicBrainz lacks it too."""
     artists, groups = slice_trust.subjects(core, rows)
-    here = _group_recordings(_rows(wire.loads(gzip.decompress(held.blob))) or {}) if held.blob else {}
-    brought = _group_recordings(rows)
+    here = _tracklists(_rows(wire.loads(gzip.decompress(held.blob))) or {}) if held.blob else {}
+    brought = _tracklists(rows)
     gone = {g for g in held.groups if g not in groups or here.get(g) and not brought.get(g)}
     with conn.cursor() as cur:
-        cur.execute(_LOST, {"held_artists": held.artists, "artists": artists, "groups": sorted(gone),
+        cur.execute(_LOST, {"held_artists": held.artists, "artists": artists, "groups": sorted(gone), "nk": nk,
                             "held": held.version, "names": name_spellings(nk), "fresh": mb_asks.FRESH})
         lost = cur.fetchall()
 
     def too_much(part: list) -> bool:
-        return (any(bound for _kind, _mbid, bound, *_ in part)
+        return (any(bound for _kind, bound, *_ in part)
                 or not artists and any(kind == "artist" for kind, *_ in part)
                 or sum(kind == "release_group" for kind, *_ in part) > max(1, len(held.groups) // 20))
     why = f"lacks {len(lost)} of the {len(held.artists) + len(held.groups)} artists and groups held" \
         if artists else "matches nobody"
-    if too_much([x for x in lost if x[3] == "stands"]):
-        return why, True
+    if too_much([x for x in lost if x[2] == "stands"]):
+        return why, []
     if too_much(lost):
-        asks = {("artist", mbid) for kind, mbid, _bound, word, _ask in lost if kind == "artist" and word == "open"}
-        asks |= {("artist_release_groups", a) for *_, ask in lost for a in ask}
-        mb_asks.enqueue(conn, sorted(asks)[:_ASKED], slice_checks.PRIORITY)
-        return f"{why}: MusicBrainz is asked", False
-    recordings = set().union(*(r for g, r in here.items() if g in held.groups and g not in gone))
-    left_out = sorted(recordings - set().union(*brought.values()))
-    if 2 * len(left_out) <= len(recordings):
+        need = {tuple(q.split(" ")) for *_, asks in lost for q in asks or ()}
+        return why, sorted(need)[:_ASKED]
+    stay = {release: recordings for g, releases in here.items() if g in held.groups and g not in gone
+            for release, recordings in releases.items()}
+    had = set().union(*stay.values())
+    has = {r for releases in brought.values() for recordings in releases.values() for r in recordings}
+    if 2 * len(had - has) <= len(had):
         return None
-    why = f"lacks {len(left_out)} of the {len(recordings)} recordings held"
-    words = {m: mb_asks.answer(conn, "recording", m) for m in left_out[:_RECORDINGS_ASKED]}
-    if any(w and w[0] == "found" for w in words.values()):
-        return why, True
-    if not all(words.values()):
-        mb_asks.enqueue(conn, [("recording", m) for m, w in words.items() if w is None], slice_checks.PRIORITY)
-        return f"{why}: MusicBrainz is asked", False
-    return None
+    why = f"lacks {len(had - has)} of the {len(had)} recordings held"
+    need = []
+    for release in _drawn(held, [r for r, recordings in stay.items() if recordings - has])[:_RELEASES_ASKED]:
+        word = mb_asks.answer(conn, "release", release)
+        if word is None:
+            need.append(("release", release))
+        elif word[0] != "unknown":
+            # Which recordings a release's tracks are of is MusicBrainz's to
+            # change: that it knows a recording says nothing of this place.
+            left_out = stay[release] - has
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(DISTINCT recording) FROM mbws_tracks "
+                            "WHERE release = %s::uuid AND recording = ANY(%s::uuid[])",
+                            (word[1] or release, sorted(left_out)))
+                if 2 * cur.fetchone()[0] > len(left_out):
+                    return why, []
+    return (why, need) if need else None
 
 
-def _group_recordings(rows: Dict[str, list]) -> Dict[str, Set[str]]:
-    """The recordings a blob's rows put on each release group's tracks, by MBID."""
+def _tracklists(rows: Dict[str, list]) -> Dict[str, Dict[str, Set[str]]]:
+    """{release group: {release: the recordings its tracks are of}} of a blob's
+    rows, by MBID — what has no track is not in it."""
     def pairs(table: str, key: str, value: str):
         k, v = SLICE_TABLES[table].index(key), SLICE_TABLES[table].index(value)
         return ((r[k], r[v]) for r in rows.get(table) or [])
     group, recording = dict(pairs("mb_release_group", "id", "gid")), dict(pairs("mb_recording", "id", "gid"))
-    release = {r: group.get(g) for r, g in pairs("mb_release", "id", "release_group")}
-    medium = {m: release.get(r) for m, r in pairs("mb_medium", "id", "release")}
-    out: Dict[str, Set[str]] = {}
+    release, medium = dict(pairs("mb_release", "id", "gid")), dict(pairs("mb_medium", "id", "release"))
+    group_of = {r: group.get(g) for r, g in pairs("mb_release", "id", "release_group")}
+    out: Dict[str, Dict[str, Set[str]]] = {}
     for m, r in pairs("mb_track", "medium", "recording"):
-        if medium.get(m) and recording.get(r):
-            out.setdefault(medium[m], set()).add(recording[r])
+        of = medium.get(m)
+        if group_of.get(of) and recording.get(r):
+            out.setdefault(group_of[of], {}).setdefault(release[of], set()).add(recording[r])
     return out
 
 

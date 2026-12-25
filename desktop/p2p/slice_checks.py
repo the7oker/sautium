@@ -833,6 +833,15 @@ def apply_subjects(conn, keys: List[str]) -> None:
                             WHERE i.family = 'mb' AND i.key = ANY(%s)))""", (sorted(keys),))
 
 
+def carriers(conn, row: tuple) -> set:
+    """The names whose kept blobs, none of them lost already, carry the MBID a
+    clash is held under."""
+    with conn.cursor() as cur:
+        cur.execute("""SELECT name_key FROM mb_slice_blobs
+                        WHERE mbids @> ARRAY[%s::uuid] AND NOT (suspect AND contested)""", (row[2],))
+        return {r[0] for r in cur.fetchall()}
+
+
 def _lose_held(conn, row: tuple, key: str) -> None:
     """The kept blobs that carry the held row a won clash went against —
     found by the row itself, whoever authored or passed them: an id's held

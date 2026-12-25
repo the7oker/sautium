@@ -127,6 +127,14 @@ def outdated_names(dsn: str, says: dict, limit: int) -> tuple:
         conn.close()
 
 
+def close_outdated(dsn: str, versions: dict) -> None:
+    conn = _connect(dsn)
+    try:
+        mb_slice_queries.close_outdated(conn, versions)
+    finally:
+        conn.close()
+
+
 def _requests(names: list, needs: dict) -> list:
     """[(min_version, batch)] of one source: the pending names in the order
     drawn, then the outdated ones by the dump they need, no two needs in one
@@ -420,6 +428,8 @@ class MbSliceCycle:
         logger.info(f"MB slice: {len(pending)} pending names, {len(outdated)} outdated, "
                     f"{len(peers)} source(s) (replicas first)")
         total = {"names": 0, "matched": 0, "rows_inserted": 0}
+        declined: dict[str, str] = {}
+        waiting: set[str] = set()          # for MusicBrainz's word, or a source that did not answer
         imported_any = False
         last_client = None
         remaining = list(names)
@@ -442,6 +452,7 @@ class MbSliceCycle:
             leftovers: list[str] = list(held_back)
             waited = False
             requests = _requests(asked, outdated)
+            answered: set[str] = set()
 
             def rest(k: int) -> list:
                 return [x for _need, b in requests[k:] for x in b]
@@ -511,9 +522,13 @@ class MbSliceCycle:
                     self._sources.drop(node)
                     continue
                 imported_any = True
+                answered.update(batch)
                 for k in total:
                     total[k] += stats.get(k, 0)
                 leftovers.extend(stats.get("missing") or [])
+                declined.update({x: max(v, declined.get(x, "")) for x, v in (stats.get("declined") or {}).items()})
+                waiting.update(stats.get("waiting") or [])
+            waiting.update(set(asked) - answered)
             if imported_any and last_client is not client:
                 if last_client is not None:
                     last_client.close()
@@ -523,6 +538,12 @@ class MbSliceCycle:
             remaining = leftovers
         if remaining:
             logger.info(f"MB slice: {len(remaining)} name(s) not served this cycle — they stay pending")
+        # What every source said of a name may not take the held answer's place:
+        # it is closed for that dump. One a source's answer waits for, or that a
+        # source did not answer, is asked again, whatever the others said.
+        closed = {x: declined[x] for x in remaining if x in declined and x not in waiting}
+        if closed:
+            await loop.run_in_executor(None, close_outdated, self.db_dsn, closed)
         if imported_any and last_client is not None:
             await loop.run_in_executor(None, last_client.finalize)
             await loop.run_in_executor(None, self._after_import)
