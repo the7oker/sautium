@@ -531,6 +531,13 @@ def test_the_advice_of_a_taken_port_is_followed_by_save(standing, data, monkeypa
         stranger.close()
 
 
+def test_a_typed_port_is_a_number_a_server_can_listen_on():
+    assert [utils.read_port(typed) for typed in ("1", " 15432 ", "65535")] == [1, 15432, 65535]
+    for typed in ("0", "65536", "-1", "", "18000a", "18000.5"):
+        with pytest.raises(ValueError):
+            utils.read_port(typed)
+
+
 def test_settings_saved_under_a_start_wait_for_its_end(monkeypatch):
     """Two starts beside each other, the second moving the first one's
     server away: the first said "down" of a node that was up."""

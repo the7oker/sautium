@@ -240,9 +240,10 @@ def _dump_indexes(dbname: str) -> dict:
 
 @pytest.mark.parametrize("down", ["secondary", "everything"])
 def test_a_backup_made_while_a_dump_loads_comes_back_with_every_index(admin, tmp_path, caplog, down):
-    """A load takes a table's keys and indexes down and builds them again one
-    by one, the key first (B-619): whatever of them was down as the backup was
-    made, on either dump's tables, the restored database has them all."""
+    """A load takes a table's indexes down and builds them again one by one,
+    and before 2026-12-25 its keys (B-619): whatever of them was down as the
+    backup was made, on either dump's tables, the restored database has them
+    all, and nothing of what a load fills beside its tables."""
     whole = _dump_indexes(TEMPLATE)
     assert {t.split("_")[0] for t in whole} == {"mb", "lb"} and all(whole.values())
     _dump_node(admin)
@@ -264,7 +265,6 @@ def test_a_backup_made_while_a_dump_loads_comes_back_with_every_index(admin, tmp
     with caplog.at_level("INFO", logger="desktop.db_init"):
         _restore(path, machine=MACHINE_A)
     came = _dump_indexes(TARGET)
-    came.pop("lb_recording_new")
     assert came == whole
     said = next(r.getMessage() for r in caplog.records if "a dump was loading" in r.getMessage())
     assert set(said[said.index("(") + 1:-1].split(", ")) == lost

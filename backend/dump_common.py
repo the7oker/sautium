@@ -13,9 +13,10 @@ import re
 import shutil
 import threading
 import time
+from contextlib import contextmanager
 from typing import Callable, Dict, Optional, Tuple
 
-from desktop import machine_tier, tls_trust
+from desktop import machine_tier, node_backup, tls_trust
 
 logger = logging.getLogger("dump_common")
 
@@ -48,6 +49,8 @@ def obstacle() -> Optional[Dict]:
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
 # (checking | downloading | verifying | loading | aggregating | indexing |
 # analyzing | genres | done); the job runner turns it into a status line.
+# {"backup_first": bool}, with no phase, begins and ends a wait for a backup
+# (change_place).
 ProgressCb = Callable[[Dict], None]
 
 
@@ -260,6 +263,56 @@ def verify_sha256(path: str, expected_hex: str,
                            f"expected {expected_hex}, got {got}")
 
 
+# ── a table's change of place ────────────────────────────────────────────────
+
+@contextmanager
+def change_place(conn, progress_cb: ProgressCb = noop):
+    """A cursor in the transaction where a table in use is dropped, renamed,
+    emptied whole or given a key, no backup under way
+    (node_backup.take_tables). A backup may wait an evening for the music, and
+    this for it: nobody who reads the table waits meanwhile, `progress_cb`
+    hears the wait begin and end, and the node's stop ends it. ``conn``: the
+    shared pool's, in autocommit."""
+    from db_pool import ends_with_node
+
+    @contextmanager
+    def waiting():
+        progress_cb({"backup_first": True})
+        try:
+            with ends_with_node(conn):
+                yield
+        finally:
+            progress_cb({"backup_first": False})
+    with _in_transaction(conn) as cur:
+        node_backup.take_tables(cur, waiting)
+        yield cur
+
+
+@contextmanager
+def empty_tables(conn):
+    """change_place for a Delete: a person's request, refused where a load of
+    the other dump or a backup has the tables, never left waiting."""
+    with _in_transaction(conn) as cur:
+        if not node_backup.try_tables(cur):
+            raise RuntimeError("A backup is being made. Wait until it has finished, or cancel it, then "
+                               "delete the database." if node_backup.backup_under_way(cur)
+                               else "a dump load is running")
+        yield cur
+
+
+@contextmanager
+def _in_transaction(conn):
+    with conn.cursor() as cur:
+        cur.execute("BEGIN")
+        try:
+            yield cur
+        except BaseException:
+            if not conn.closed:
+                cur.execute("ROLLBACK")
+            raise
+        cur.execute("COMMIT")
+
+
 # ── index drop/rebuild around a bulk load ────────────────────────────────────
 # COPY into indexed tables maintains every index row-by-row; copying without
 # indexes + PK/UNIQUE constraints and building them after replaces incremental
@@ -367,8 +420,15 @@ def watch_index_build(pid: int, i: int, n: int,
         logger.warning("index-build progress watcher stopped: %s", e)
 
 
+def is_key(statement: str) -> bool:
+    """Whether an index's DDL is a PK/UNIQUE constraint's (live_index_ddl's
+    form, and that of a file a release before 2026-12-24 saved)."""
+    return "ADD CONSTRAINT" in statement
+
+
 def rebuild_indexes(conn, ddl: Dict[str, str],
-                    on_frac: Callable[[float], None], hold: Hold = NO_HOLD) -> None:
+                    on_frac: Callable[[float], None], hold: Hold = NO_HOLD,
+                    live: Optional[ProgressCb] = None) -> None:
     """Each build in its own transaction: SET LOCAL scopes the memory/parallel
     bump to the statement, and a write-free transaction is what allows the
     parallel (leader+workers) build path at all. ``on_frac`` gets the
@@ -376,7 +436,9 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
     inside each multi-minute build; ``hold`` is asked before each build,
     outside its transaction: for tables nobody reads yet alone — one in use
     is never left without its indexes for as long as an evening's listen or
-    the quiet hours last. ``conn`` must be in autocommit mode."""
+    the quiet hours last. ``live``: the tables are in use, so a key, whose
+    constraint wants its table alone, is built as a change of place is made,
+    and this hears it wait. ``conn`` must be in autocommit mode."""
     n = len(ddl)
     if not n:
         return
@@ -391,12 +453,10 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                                    args=(pid, i, n, on_frac, stop), daemon=True)
         watcher.start()
         try:
-            with conn.cursor() as cur:
-                cur.execute("BEGIN")
+            with (change_place(conn, live) if live and is_key(stmt) else _in_transaction(conn)) as cur:
                 cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
                 cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
                 cur.execute(stmt)
-                cur.execute("COMMIT")
         finally:
             stop.set()
             watcher.join()
@@ -406,8 +466,11 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
 def unlock_all(conn) -> None:
     """Release a session-level advisory lock held on a POOLED connection. A
     failed statement leaves an explicit transaction aborted — clear it first
-    or the unlock itself would fail and the lock would outlive the load."""
+    or the unlock itself would fail and the lock would outlive the load. A
+    session that ended (the node's stop) let its locks go with it."""
     from psycopg2.extensions import TRANSACTION_STATUS_IDLE
+    if conn.closed:
+        return
     if conn.info.transaction_status != TRANSACTION_STATUS_IDLE:
         with conn.cursor() as cur:
             cur.execute("ROLLBACK")

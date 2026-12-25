@@ -42,7 +42,7 @@ HOLDERS = {
     # The jobs of a person or of the week, one of each kind at a time
     # (launcher._run_cli): a backup, a merge, an export and its plan, an import
     ("backend/backup.py", "PlaybackHold.__init__"): ("backend", 2),   # the job's, and the one that takes its place
-    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 5),   # a backup's snapshot and its pg_dump; the others
+    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 6),   # a backup's snapshot, its pg_dump and its Cancel; the others
     ("backend/share.py", "plan_import"): ("backend", 1),
     ("backend/share.py", "apply_import"): ("backend", 1),
     ("backend/seed_import.py", "load_again"): ("backend", 1),
@@ -50,6 +50,7 @@ HOLDERS = {
     # Kept as long as the process lives, or for one short statement
     ("backend/backup.py", "PlaybackSignal._move"): ("backend", 1),
     ("backend/db_migrate.py", "recover_maintenance"): ("backend", 1),
+    ("backend/db_pool.py", "WaitedPool.end_waits"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
     ("backend/main.py", "test_db_connection"): ("backend", 1),
     ("backend/main.py", "_get_announce_tail_uuids"): ("docker", 1),

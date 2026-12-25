@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
 import dump_common
+from desktop.node_backup import BACKUP_WAIT
 from desktop.p2p.load_meter import Window
 
 logger = logging.getLogger("dump_job")
@@ -160,6 +161,11 @@ class DumpJob:
     def progress(self, update: Dict) -> None:
         """Loader callback → human progress line + numeric pct (None =
         indeterminate) for the bar + SSE wake."""
+        if "backup_first" in update:
+            self._paused(update["backup_first"])
+            if update["backup_first"]:
+                self._said(BACKUP_WAIT)
+            return
         phase = update.get("phase")
         pct = None
         text = None
@@ -314,7 +320,8 @@ class DumpJob:
         self._notify()
 
     def _paused(self, held: bool) -> None:
-        """The job waits at an item boundary: its phase stays —
+        """The job waits at an item boundary, or a loaded table for a
+        backup: its phase stays —
         load_active() is still True, as for the whole job once it began (in
         the load the tables may be half one version; before it, the readers'
         deferral is the job's as it always was) —, the row says why it does
