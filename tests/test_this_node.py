@@ -1073,7 +1073,7 @@ def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
 def test_the_screen_says_what_in_the_machine_stands_against_the_databases():
     """Reached by its address: the machine's memory or its card, in the words
     of what it is, never a word of Nano, of a profile or of the AI models."""
-    fns = _block("function dumpsObstacleWords(o) {")
+    fns = _block("function dumpsObstacleWords(o, size) {")
     out = subprocess.run([NODE, "-e", fns + f"const size = {json.dumps(DUMP_SIZE)};"
                           + "console.log(JSON.stringify(%s.map(o => dumpsObstacleWords(o, size))));"
                           % json.dumps([MEMORY, CARD])], capture_output=True, text=True, timeout=30)
