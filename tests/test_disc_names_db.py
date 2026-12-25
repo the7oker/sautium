@@ -321,6 +321,24 @@ def test_a_set_and_a_plain_album_of_that_name_are_one_card(cur, shelf, came_firs
     assert rebind_origins([item]) == [None]                             # the slot plays the file it named
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_shared_name_is_spelled_alike_whichever_came_first(cur, shelf, order):
+    """Two spellings are one id, so no re-key tells them apart: the discs', and
+    a plain album's of that name. Where no mark is left out the first scanned
+    keeps its spelling, as before."""
+    entries = [_disc(f"{shelf}/box", 1, "Harbour: Tides CD1"), _disc(f"{shelf}/box", 2, "Harbour (Tides) CD2"),
+               _disc(shelf, 1, "Harbour, Tides", "plain", ("Five", "Six"))]
+    for e in entries[::order]:
+        _import(e)
+    assert _cards(cur) == _one_card("Harbour (Tides)", "CD1", "CD2", "plain")
+    plain = [_disc(shelf, 1, "Mill, Night", "one"), _disc(shelf, 1, "Mill: Night", "two")][::order]
+    for e in plain:
+        _import(e)
+    with scanner.get_db_context() as db:
+        assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
+    assert plain[0][0][1]["album"] in _cards(cur)
+
+
 def test_two_copies_of_an_album_part_where_one_is_a_disc_alone(cur, shelf):
     """A copy of the first disc alone is that disc's album: the card goes with
     the larger part, and what was played from the other's files follows it."""
@@ -563,6 +581,13 @@ def test_the_step_leaves_an_album_whose_tags_share_no_name(cur, shelf, before):
     called = {**_one_card("Harbour CD2", "CD1", "CD2"), **_one_card("Disc 2", "CD1", "CD2")}
     assert _cards(cur) == called
     assert _step(cur) == {"asked": 2, "named": 0} and _cards(cur) == called
+
+
+def test_the_step_leaves_a_name_that_is_only_spelled_otherwise(cur, shelf):
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour: Tides CD1"), _disc(f"{shelf}/Harbour", 2, "Harbour (Tides) CD2"))
+    cur.execute("UPDATE albums SET title = 'Harbour: Tides'")
+    assert _step(cur) == {"asked": 1, "named": 0}
+    assert _cards(cur) == _one_card("Harbour: Tides", "CD1", "CD2")
 
 
 def test_a_step_cut_short_goes_on_at_the_next_start(cur, shelf, before, monkeypatch):

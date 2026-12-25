@@ -1768,6 +1768,7 @@ class _DiscSet(NamedTuple):
     files: int
     title: str          # what their files' tags call the album
     shared: bool        # ... each of them, or their folder; else it is the first of the discs' titles
+    marked: bool        # shared by tags that differ: spelled as the first of them, not as the disc that came first
     told_by: Set[str]   # what those tags call it disc by disc (disc_names)
 
 
@@ -1800,7 +1801,8 @@ def _disc_sets(copies: Sequence[Any]) -> List[_DiscSet]:
                 told_by.add(normalize(folder))
                 named = folder if named == "" else named
         out.append(_DiscSet([c.copy for c in discs], sum(c.files for c in discs),
-                            named or min(c.raw_title for c in discs), bool(named), told_by))
+                            named or min(c.raw_title for c in discs), bool(named),
+                            bool(named) and len(tags) > 1, told_by))
     return out
 
 
@@ -1837,18 +1839,20 @@ def _disc_names_due(db: Session, album_ids: Iterable[str], shared_only: bool = F
             title = copies[0].title
             credits = artists[album] + sorted({c.raw_artist for c in copies})
             credit = next((c for c in credits if str(album_uuid(title, c)) == album), credits[0])
-            names: Dict[str, str] = {album: title}
+            names: Dict[str, str] = {}
             to: Dict[str, List[int]] = defaultdict(list)
             size: Counter = Counter()
             for s in _disc_sets(copies):
                 asked = s.told_by & disc_names(title) and (s.shared or not shared_only)
-                target = str(album_uuid(s.title, credit)) if asked else album
+                target = named = str(album_uuid(s.title, credit)) if asked else album
                 if target != album and db.execute(text(_BESIDE_SQL), {"v": s.copies, "a": target}).scalar():
                     target = album
-                names.setdefault(target, s.title)
+                if target != album or (asked and named == album and s.marked and not shared_only):
+                    names[target] = min(s.title, names.get(target, s.title))
                 to[target] += s.copies
                 size[target] += s.files
-            if set(to) != {album}:
+            names.setdefault(album, title)
+            if set(to) != {album} or names[album] != title:
                 order = sorted(to, key=lambda a: (-size[a], a != album, a))
                 due[album] = _Renaming(title, [(a, names[a], to[a]) for a in order])
     return due
@@ -1881,22 +1885,27 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     part, and the others get their own with the sessions played from their
     files. ``touched_albums`` takes the ids they have now. An album of a
     release group is called what MusicBrainz calls it, and is not asked.
-    ``shared_only`` leaves one whose discs' tags share no name as it is called:
-    the first of their titles is no better a name, only the same one whichever
-    disc came first. Returns how many albums were renamed."""
+    Tags that spell the shared name two ways give one id: it is spelled as the
+    first of them by the alphabet.
+    ``shared_only`` is the one-time step's: it renames an album only where its
+    discs' tags share another name than it has. The first of titles that share
+    none is no better a name, and a spelling is no other name. Returns how many
+    albums were renamed."""
     from canon.album_titles import _sessions_follow
     from canon.identity import _merge_album_variants, _update_album_uuid
     from transliterate import latinize
     due = _disc_names_due(db, album_ids, shared_only)
+    met: Set[str] = set()       # the cards that stood under the name already
     for album, (title, to) in due.items():
         (main, called, _copies), *others = to
         if main != album:
-            standing = db.execute(text("SELECT 1 FROM albums WHERE id = :a"), {"a": main}).scalar()
+            met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": main}).scalars())
             _update_album_uuid(db, album, main, retagged=True)
-            if not standing:
-                db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :a"),
-                           {"t": called, "tl": latinize(called), "a": main})
+        if main not in met:
+            db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :a"),
+                       {"t": called, "tl": latinize(called), "a": main})
         for own, its_title, copies in others:
+            met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": own}).scalars())
             db.execute(text("""
                 INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number)
                 SELECT :a, :t, :tl, release_year, label, catalog_number FROM albums WHERE id = :m
@@ -1915,6 +1924,8 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
             touched_albums.update(now)
         logger.info("album %r is called %s now, by its discs' tags", title,
                     " and ".join(repr(name) for _a, name, _copies in to))
+    if met and not shared_only:         # spelled by all the discs it has now
+        name_by_discs(db, met, touched_albums)
     return len(due)
 
 

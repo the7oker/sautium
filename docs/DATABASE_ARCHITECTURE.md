@@ -288,7 +288,8 @@ mark, not the artist's own folder, not the library's); tags that share no
 name, differing by more than the mark, to the first of the discs' titles. A
 part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of the
 part as "CD 2" is among files the folder rule has made one album; it joins
-nothing, and two volumes that are two albums stay two. The album is re-keyed and what
+nothing, and two volumes that are two albums stay two. A name the tags spell
+two ways is one id, spelled as the first by the alphabet. The album is re-keyed and what
 names it follows; where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
@@ -296,7 +297,7 @@ MusicBrainz calls it and is not asked, nor is one the canon called something
 no disc says. `disc_names_v1` names once the albums a node had before
 (`db_migrate._name_disc_sets`), for a scan opens only a file that changed:
 those with no release group that no person (a refused group, a seed pick) and
-no other node said anything of, less one whose tags share no name. **A file's title and
+no other node said anything of, less one whose tags share no name, or only spell it otherwise. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,
