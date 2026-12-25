@@ -400,6 +400,26 @@ def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, as
     assert asks == "a person" or asked[1] and store["test.last_check"]["outcome"] == "newer"
 
 
+@pytest.mark.parametrize("fails", ["the mending", "the room"])
+def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails):
+    """It is over: a request that finds its mark still on the job would take over nothing, and nothing would run."""
+    loader = _Loader("_night_loader_failed", latest="v2", loaded="v1")
+    job, _store = _job(monkeypatch, loader)
+    for name in ("cut_short", "to_mend"):
+        monkeypatch.setattr(loader, name, lambda: True, raising=False)
+    with monkeypatch.context() as m:
+        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"}, raising=False)
+        m.setattr(loader, "mend", lambda progress: 1 / 0 if fails == "the mending" else None, raising=False)
+        m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 2, "free_gb": 1})
+        job.finish_cut()
+        assert _until(lambda: not job.state["running"] and not dump_job._line)
+    assert job.state["error"] and not loader.loads
+    monkeypatch.setattr(loader, "mend", lambda progress: None, raising=False)
+    job.start()
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+    assert len(loader.loads) == 1 and job.state["error"] is None
+
+
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     loader = _Loader("_night_loader_current", latest="v2", loaded="v2")
     job, store = _job(monkeypatch, loader)

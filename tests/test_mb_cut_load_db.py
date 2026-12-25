@@ -441,7 +441,7 @@ def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, 
     assert _ended(job) and job.state["error"] is None and node.indexes() == node.whole
     assert mb.load_cut()["version"] is None and mb.cut_short() and mb.cut_on_disk() is None
     row = job.section()
-    assert row["cut"] and row["loaded"] and mb.disk_budget()["can_fit"]
+    assert row["cut"] and row["loaded"] and mb.stats()["begun_bytes"] == mb.stats()["size_bytes"]
     assert mb_slice_queries.local_dump_available(node.conn) is None
     assert mb_slice_queries.dump_held(node.conn) == OLD
     job.finish_cut()

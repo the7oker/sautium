@@ -335,8 +335,7 @@ class DumpJob:
                 loader.mend(self.progress)
                 left = self._leaves()
                 if left:
-                    logger.info("%s: what the cut load left is put right", self.family)
-                    return
+                    return logger.info("%s: what the cut load left is put right", self.family)
                 with self.lock:
                     self.state["finishes_cut"] = True
             budget = loader.disk_budget()          # nothing runs before it now
@@ -377,7 +376,7 @@ class DumpJob:
         finally:
             if not left:
                 with self.lock:
-                    self.state["running"] = False
+                    self.state["running"] = self._from_disk = False
             self._notify()
 
     def _waiting(self, held: bool) -> None:
