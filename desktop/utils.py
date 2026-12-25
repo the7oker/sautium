@@ -160,6 +160,12 @@ def get_npm_executable() -> Optional[Path]:
     return None
 
 
+# A process for every page that asks after the agents: as many at once as the
+# backend's threads let through before the requests that wait for the database
+# had threads of their own (db_pool.WEB_THREADS)
+_version_looks = threading.BoundedSemaphore(40)
+
+
 def detect_node_version() -> Optional[Tuple[int, int, int]]:
     """Return (major, minor, patch) from `node --version`, or None."""
     node = get_node_executable()
@@ -172,7 +178,8 @@ def detect_node_version() -> Optional[Tuple[int, int, int]]:
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        result = subprocess.run([str(node), "--version"], **kwargs)
+        with _version_looks:
+            result = subprocess.run([str(node), "--version"], **kwargs)
     except Exception as e:
         logger.debug(f"node --version failed: {e}")
         return None

@@ -29,7 +29,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from config import settings, ui_build
 from desktop.p2p import load_meter
-from db_pool import Listener, db_execute
+from db_pool import Listener, AheadLock, db_execute
 from hqplayer_client import STATUS_READINGS, format_time
 from play_stats import track_now_sql
 
@@ -166,16 +166,16 @@ class PlaybackManager:
     def __init__(self):
         self.queue = CanonicalQueue()
         self._active: Optional[PlayerBackend] = None
-        self._active_lock = threading.Lock()
+        self._active_lock = AheadLock(threading.Lock())
         # Serializes ensure_active's check→detach→attach sequence so two
         # concurrent play intents don't double-attach (it nests activate,
         # which takes _active_lock — keep them separate).
-        self._ensure_lock = threading.Lock()
+        self._ensure_lock = AheadLock(threading.Lock())
         # Last known 1-based queue slot, independent of _latest_status —
         # the output-switch path hops through activate(None), whose
         # "disconnected" push wipes track_index from the status dict.
         self._last_slot = 0
-        self._mutate_lock = threading.RLock()
+        self._mutate_lock = AheadLock(threading.RLock())
         self.radio_mode = False
         # What the output is lent to (hold), with the job's progress; every
         # status payload carries it while it lasts.

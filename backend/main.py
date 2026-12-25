@@ -34,8 +34,8 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import (db_query, db_query_one, diag_record, hear_the_launcher, id_batches, listen_stopped,
-                     stop_hearing_the_launcher, transaction)
+from db_pool import (Pages, db_query, db_query_one, diag_record, end_waits, hear_the_launcher, id_batches,
+                     in_health_lane, listen_stopped, room_to_wait, stop_hearing_the_launcher, transaction)
 import csp
 import device_auth
 import lastfm_auth
@@ -963,6 +963,7 @@ async def lifespan(app: FastAPI):
         logger.warning("P2P_USERNAME / P2P_PASSWORD are read by nothing since this release: the node's "
                        "identity is its identity folder's. Remove them from .env")
     logger.info(f"Starting {running_line()}")
+    room_to_wait()
 
     # The database is a precondition, not a step to log around: the process
     # that launched uvicorn waited for postgres first (Docker: entrypoint.py;
@@ -1678,6 +1679,9 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    # Whoever stands in line for a connection is let go, and nobody new
+    # stands: a thread that waited would hold this stop
+    end_waits()
     library_watch.stop()
     # Every HQPlayer link first (playback.hqp_link): what waits on HQPlayer
     # — a build's held answer, background work waiting it out, a Stop an
@@ -1965,11 +1969,12 @@ async def health_check() -> Dict[str, Any]:
             database = f"error: {str(e)}"
         return database, hardware_profile.resolve().models, library_root.paths(), mb_dump_version()
 
-    # Database check — through the pool and off the loop, with all this
-    # answer takes from the database: the launcher and LAN discovery probe
-    # this endpoint, and a fresh connection opened inline stalled every other
-    # request for as long as it took.
-    database, models, folders, mb_dump = await asyncio.to_thread(asked)
+    # Database check — off the loop, with all this answer takes from the
+    # database: the launcher and LAN discovery probe this endpoint, and a
+    # fresh connection opened inline stalled every other request for as long
+    # as it took. On a thread and a connection of its own: what it says of the
+    # database is never that others stand in line for one.
+    database, models, folders, mb_dump = await in_health_lane(asked)
     health_status["checks"]["database"] = database
     if database != "ok":
         health_status["status"] = "degraded"
@@ -3727,6 +3732,8 @@ async def no_cache_static(request, call_next):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return response
 
+
+app.add_middleware(Pages)
 
 # The port's door — the Host, the whitelist, the request signature, and the
 # bounds a body is read within (backend/auth_hmac.py). Added last, so it runs

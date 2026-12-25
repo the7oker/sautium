@@ -116,7 +116,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import psycopg2
 
 from config import settings
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import AheadLock, db_execute, db_query, db_query_one
 from hqp_atlas import rate_name
 from hqp_rate_check import mode_kind, running_slot, same_family
 from hqplayer_client import HQPlayerClient, PlaybackState, TrackStatus
@@ -247,7 +247,7 @@ _DB_EPS = 0.05                    # volumes read back within this are the same
 # left to recover — never waited out ANSWER_WAIT_S a command, nor sent again.
 RESTORE_ANSWER_S = 5.0
 
-_lock = threading.Lock()
+_lock = AheadLock(threading.Lock())
 _cancel = threading.Event()
 # The app is stopping: putting HQPlayer back does not wait for it to come back.
 _halt = threading.Event()

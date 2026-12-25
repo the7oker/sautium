@@ -25,6 +25,7 @@ import time
 from typing import Optional
 
 import api_cooldown
+from db_pool import AheadLock
 from .base import ProviderRegistry, StreamProvider, on_aside_change
 from .proxy import MediaProxy
 from .youtube import YouTubeProvider
@@ -36,7 +37,7 @@ _registry: Optional[ProviderRegistry] = None
 _enricher = None
 _lyrics_enricher = None
 # One change of state at a time: the app's start and the switch's route
-_switch_lock = threading.Lock()
+_switch_lock = AheadLock(threading.Lock())
 # The app's loop, kept from its start: the refresh loop is its task, and the
 # switch's route runs on a worker thread
 _loop: Optional[asyncio.AbstractEventLoop] = None

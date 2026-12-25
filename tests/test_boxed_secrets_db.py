@@ -1276,12 +1276,8 @@ def test_a_change_queued_behind_the_nodes_busy_threads_meets_the_sign_out_at_its
             change = asyncio.ensure_future(c.put(key_path, content=key_body,
                                                  headers=_headers("PUT", key_path, key_body, old)))
             await asyncio.wait_for(queued.wait(), 10)
-            pool, held = db_pool._get_pool(), []
-            try:
-                while True:
-                    held.append(pool.getconn())
-            except psycopg2.pool.PoolError:
-                pass
+            pool = db_pool._get_pool()
+            held = [pool.getconn() for _ in range(pool.maxconn)]
             try:
                 out = await asyncio.wait_for(c.post(sign_out_path, content=out_body,
                                                     headers=_headers("POST", sign_out_path, out_body, old)), 10)

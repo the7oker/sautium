@@ -454,6 +454,7 @@ class CanonicalQueue:
         read raced), and the raced; the version is bumped when any
         changed."""
         ticket, rows = read
+        lengths = _file_lengths([(it, play) for it, _seen, play in rows if play != it.play])
         with self._lock:
             queued = {id(it) for it in self._items}
             self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
@@ -475,8 +476,9 @@ class CanonicalQueue:
                     continue
                 _set_play(it, play)
                 changed.append(it)
+            for it in changed:
+                it.duration_seconds = lengths.get(id(it), it.duration_seconds)
             if changed:
-                _file_lengths(changed)
                 self._version += 1
             return changed, owed, []
 
@@ -667,23 +669,23 @@ def _still(item: QueueItem, seen: tuple) -> bool:
             and item.media_file_id == media_file_id and item.track_id == track_id)
 
 
-def _file_lengths(items: list[QueueItem]) -> None:
-    """Each of `items` whose way in is a file of this node shows that file's
-    length — a stream's landing wrote its own (CanonicalQueue.
-    refresh_proxy_items). Caller holds the queue's lock."""
-    by_file = {}
-    for it in items:
-        src = it.opener()
+def _file_lengths(ways_in: list[tuple[QueueItem, Optional[dict]]]) -> dict[int, float]:
+    """id(item) → the length to show of each whose way in is to be a file of
+    this node, that file's — a stream's landing wrote its own (CanonicalQueue.
+    refresh_proxy_items). Read before the queue's lock is taken: who waits for
+    that lock waits for no database."""
+    file_of = {}
+    for it, play in ways_in:
+        src = play or it.source
         if src.get("kind") == "file":
-            by_file.setdefault(src.get("media_file_id") or it.media_file_id, []).append(it)
-    by_file.pop(None, None)
-    if not by_file:
-        return
-    for r in _db_query("SELECT id, duration_seconds FROM media_files "
-                       "WHERE id = ANY(%(ids)s) AND duration_seconds IS NOT NULL",
-                       {"ids": list(by_file)}):
-        for it in by_file[r["id"]]:
-            it.duration_seconds = float(r["duration_seconds"])
+            file_of[id(it)] = src.get("media_file_id") or it.media_file_id
+    ids = sorted({mid for mid in file_of.values() if mid is not None})
+    if not ids:
+        return {}
+    seconds = {r["id"]: float(r["duration_seconds"]) for r in _db_query(
+        "SELECT id, duration_seconds FROM media_files "
+        "WHERE id = ANY(%(ids)s) AND duration_seconds IS NOT NULL", {"ids": ids})}
+    return {slot: seconds[mid] for slot, mid in file_of.items() if mid in seconds}
 
 
 # -- item constructors -----------------------------------------------------

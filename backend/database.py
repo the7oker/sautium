@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from typing import Generator
 
 import psycopg2
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 
 from config import settings
+from db_pool import WAIT_S, holds_one, lets_go
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +28,24 @@ def make_engine(dsn: str, **kwargs) -> Engine:
 
     An error never prints a statement's parameters: it lands in the log, the
     log in a support bundle, and what is stored stays on this node (the video a
-    track was heard from, WRONG-REC-1)."""
-    return create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
-                         hide_parameters=True, **kwargs)
+    track was heard from, WRONG-REC-1).
+
+    A connection given out is told to db_pool, whose line lets a request past
+    that holds one already, of either pool; its record remembers whom it was
+    counted to, for a session may be closed on another thread than it was
+    opened on."""
+    engine = create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
+                           hide_parameters=True, **kwargs)
+
+    @event.listens_for(engine, "checkout")
+    def _given_out(connection, record, proxy):
+        record.info["holds"] = holds_one()
+
+    @event.listens_for(engine, "checkin")
+    def _came_back(connection, record):
+        lets_go(record.info.pop("holds", None))
+
+    return engine
 
 
 engine = make_engine(
@@ -37,7 +53,8 @@ engine = make_engine(
     echo=settings.debug,
     pool_pre_ping=True,  # Verify connections before using
     pool_size=10,
-    max_overflow=20
+    max_overflow=20,
+    pool_timeout=WAIT_S
 )
 
 # Create session factory

@@ -76,7 +76,7 @@ class _Leftover:
         self.making, self.made, self.came = threading.Event(), threading.Event(), threading.Event()
         self.comer = None
         self.pools = []
-        real, lock, leftover = db_pool.psycopg2.pool.ThreadedConnectionPool, db_pool._pool_lock, self
+        real, lock, leftover = db_pool.WaitedPool, db_pool._pool_lock, self
 
         class Slow(real):
             def __init__(self, *args, **kwargs):
@@ -102,7 +102,7 @@ class _Leftover:
 
         monkeypatch.setattr(db_pool, "_pool", None)
         monkeypatch.setattr(db_pool, "_pool_lock", Watched())
-        monkeypatch.setattr(db_pool.psycopg2.pool, "ThreadedConnectionPool", Slow)
+        monkeypatch.setattr(db_pool, "WaitedPool", Slow)
         self.thread = threading.Thread(target=self._makes_one, daemon=True)
 
     @staticmethod
