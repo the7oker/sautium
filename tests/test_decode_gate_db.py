@@ -180,6 +180,26 @@ def test_a_read_between_the_decode_and_the_save_wins(cur, prints, models, monkey
     assert not _refused(cur, mf)
 
 
+def test_a_file_a_read_gave_to_another_track_is_not_saved_under_the_first(
+        cur, prints, models, monkeypatch, tmp_path):
+    """The bytes are the same — a title MusicBrainz corrected: its source went
+    with the file, and the records of the track left behind would have none."""
+    path, track, mf = _real_file(cur, tmp_path)
+    prints["/music/b.flac"] = FP
+    other = _track(cur, "another")
+    real = embeddings.AudioEmbeddingGenerator._load_audio
+
+    def load(self, p, *a):
+        cur.execute("UPDATE media_files SET track_id = %s WHERE id = %s", (other, mf))
+        return real(self, p, *a)
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", load)
+
+    stats = models.sonic([uuid.UUID(track)])
+    assert (stats["refused"], stats["success"]) == (1, 0)
+    assert _records(cur, track) == {} and _records(cur, other) == {}
+    assert not _refused(cur, mf)
+
+
 def test_a_stat_that_fails_is_a_failed_decode_not_a_refusal(cur, prints, models, monkeypatch, tmp_path):
     """A mount's hiccup under the decode is no change of the file: nothing
     is marked, and the next pass tries again (review round 1, M5)."""

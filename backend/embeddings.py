@@ -783,6 +783,13 @@ class AudioEmbeddingGenerator:
                     # Register the NEXT batch and start loading it (runs while
                     # the accelerator works)
                     nxt = _next(beside=True)
+                    # Committed before the long part, as the instrument pass's
+                    # are, so no listen, scan or save of its tracks waits for
+                    # this batch (B-625). Nothing of the pass counts on the
+                    # rows' lock: a batch's own registrations stand committed
+                    # while it is saved, and each save asks again what it needs
+                    # (still_as_read, provenance.outranked)
+                    db.commit()
                     prefetch_future = None
                     if nxt is not None:
                         prefetch_future, prefetch_abandon = _decode(nxt[1], nxt[3])
