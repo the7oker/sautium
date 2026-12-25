@@ -133,6 +133,26 @@ def test_one_junction_serves_every_start(node, junctions):
     assert len(junctions) == 2
 
 
+@pytest.mark.parametrize("trouble", ["denied", "zeroes"])
+def test_a_junction_of_no_use_is_replaced(node, junctions, monkeypatch, trouble):
+    """One made by a start "as administrator", or for another account, answers
+    "access denied" (seen on a real Windows, 2026-12-25), and every start
+    ended there. A power cut leaves its record as zeroes."""
+    held = pg_path.for_postgres(node.data_dir / "pgdata").parent
+    if trouble == "zeroes":
+        (node.data_dir / pg_path.LINK).write_bytes(bytes(40))
+    real = os.stat
+
+    def stat(path, *args, **how):
+        if trouble == "denied" and str(path) == str(held):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path, *args, **how)
+    monkeypatch.setattr(os, "stat", stat)
+    assert db_init.data_folder_refusal() is None
+    again = pg_path.for_postgres(node.data_dir / "pgdata").parent
+    assert again != held and len(junctions) == 2
+
+
 def test_a_folder_with_no_such_name_is_said_before_any_download(node, monkeypatch):
     def refused(target, link):
         raise OSError(1, "Incorrect function")

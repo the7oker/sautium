@@ -9,16 +9,18 @@ assistant's tools had no backend either (until 2026-12-26).
 
 So the rule: an address of this machine or of its network (`near`) never goes
 through a proxy, one on the internet goes as the system says. urllib's
-clients take `opener`; an httpx or a requests one, which decides once for
-every address, is told by `trust_env`: False where it asks near addresses
-alone, `not near(...)` where the address is the owner's word. aiohttp reads no
-proxy by itself, and git the environment's alone: the updater tells it
-(`for_child`). `tests/test_proxies.py` holds every client in the tree to it.
+clients take `opener`, those of the node's own backend `BACKEND`; an httpx or
+a requests one, which decides once for every address, is told by `trust_env`:
+False where it asks near addresses alone, `not near(...)` where the address is
+the owner's word. aiohttp reads no proxy by itself, and git the environment's
+alone: the updater tells it (`for_child`). `tests/test_proxies.py` holds every
+client in the tree to it.
 """
 
 import ipaddress
 import urllib.parse
 import urllib.request
+from typing import List
 
 from desktop.p2p.addrs import canon_host, is_internet_vantage
 
@@ -55,13 +57,32 @@ def opener(*handlers) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(SystemProxies(), *handlers)
 
 
-def for_child(url: str) -> dict:
-    """What a program that reads the environment and not the system's settings
-    (git) needs there to go to `url` as the node's own clients do."""
+def _plain_http() -> urllib.request.OpenerDirector:
+    made = urllib.request.OpenerDirector()
+    for handler in (urllib.request.HTTPHandler, urllib.request.HTTPDefaultErrorHandler,
+                    urllib.request.HTTPRedirectHandler, urllib.request.HTTPErrorProcessor):
+        made.add_handler(handler())
+    return made
+
+
+# The node's own backend is asked by one opener a process, past every proxy
+# and with no TLS handler: `opener` makes one with each call's, and its context
+# reads the machine's certificate store (39 ms a call on Windows, 2026-12-25)
+BACKEND = _plain_http()
+
+
+def for_child(url: str) -> List[dict]:
+    """The roads to `url` of a program that reads the environment and not the
+    system's settings (git), each as what to put there, in the order to try
+    them: as the node's own clients go, and where that is by a proxy the
+    program would not have found by itself, without it."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     if near(host):
-        return {"no_proxy": "*"}
+        return [{"no_proxy": "*"}]
     named = {} if urllib.request.proxy_bypass(host) else urllib.request.getproxies()
     proxy = named.get(parts.scheme) or named.get("all")
-    return {f"{parts.scheme}_proxy": proxy} if proxy else {}
+    if not proxy:
+        return [{}]
+    by_proxy = {f"{parts.scheme}_proxy": proxy}
+    return [by_proxy] if urllib.request.getproxies_environment() else [by_proxy, {}]

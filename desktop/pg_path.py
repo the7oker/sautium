@@ -68,10 +68,14 @@ def _junction(target: Path) -> Path:
     """The junction to `target`: the one an earlier start made, else a new one."""
     record = target / LINK
     if record.exists():
-        link = Path(record.read_text(encoding="utf-8").strip())
-        if link.exists() and os.path.samefile(link, target):
-            return link
-        logger.warning("%s does not lead to %s any more: another is made", link, target)
+        try:
+            link = Path(record.read_text(encoding="utf-8").strip())
+            if os.path.samefile(link, target):
+                return link
+            why = f"{link} leads elsewhere"
+        except (OSError, ValueError) as e:      # gone; not this account's to read; a record a cut left as zeroes
+            why = str(e)
+        logger.warning("The junction to %s an earlier start made is of no use (%s): another is made", target, why)
     import _winapi
     # 0o700: this account and the administrators alone (CPython since 3.12.4)
     folder = Path(os.environ["PROGRAMDATA"]) / f"Sautium-{secrets.token_hex(8)}"

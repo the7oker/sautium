@@ -333,7 +333,9 @@ def clone_tree(report: Callable[[str], None]) -> bool:
     not reach GitHub left the bundled copy here, and the launcher then filled
     it with the PostgreSQL, Python and audio tools it downloads beside the
     tree, which a fresh clone into an empty folder would throw away. init +
-    fetch + checkout overwrites the tracked files and touches nothing else.
+    fetch + checkout overwrites the tracked files; what the copy has under its
+    own folders and the release has not goes (updater._clear_the_copy), and
+    nothing else is touched.
 
     Not fatal: an install with no network, or none signed, runs from the
     bundled copy."""

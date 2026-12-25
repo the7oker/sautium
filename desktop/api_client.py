@@ -526,7 +526,7 @@ class BackendAPIClient:
 
     def _open(self, req, timeout: int, exchange: Optional[_Exchange]):
         if exchange is None:
-            return proxies.opener().open(req, timeout=timeout)
+            return proxies.BACKEND.open(req, timeout=timeout)
         return _peer_opener(self._ssl_ctx, exchange).open(req, timeout=timeout)
 
     def _error_body(self, e: urllib.error.HTTPError) -> dict:
@@ -816,7 +816,7 @@ class BackendAPIClient:
                     req.add_header(k, v)
                 # No read timeout: an idle channel is normal, and the server
                 # sends a keepalive comment every 20s to prove it is alive.
-                resp = proxies.opener().open(req)
+                resp = proxies.BACKEND.open(req)
                 breaker = _read_breaker(resp)
                 self._streams.append(breaker)
                 delay = 1.0

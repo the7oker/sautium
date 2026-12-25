@@ -52,7 +52,8 @@ class Stand:
 
     def commit(self, version, signers=None, raw_signers=None, push=True) -> str:
         (self.repo / "desktop").mkdir(exist_ok=True)
-        (self.repo / "desktop" / "build_common.py").write_text(f'VERSION = "{version}"\n')
+        (self.repo / "desktop" / "build_common.py").write_text(
+            f'VERSION = "{version}"\nPAYLOAD_ROOTS = ("backend", "desktop", "mcp")\n')
         if signers is not None or raw_signers is not None:
             text = raw_signers if raw_signers is not None else "".join(self.line(n) + "\n" for n in signers)
             (self.repo / "desktop" / "release_signers").write_text(text)

@@ -1857,7 +1857,7 @@ class LauncherApp(ctk.CTk):
         self._update_flow_busy("Checking...")
 
         def _check():
-            from desktop.updater import CHECK_FAILED, NOTHING_SIGNED_YET, NotARelease, check_for_updates
+            from desktop.updater import CHECK_FAILED, NOTHING_SIGNED_YET, ToldAsItIs, check_for_updates
 
             try:
                 survey = check_for_updates()
@@ -1876,7 +1876,7 @@ class LauncherApp(ctk.CTk):
                 # git itself failing (a timeout, no git on PATH) used to kill
                 # this thread and leave the button on "Checking..." for good.
                 logger.error(f"Update check failed: {e}")
-                words = str(e) if isinstance(e, NotARelease) else CHECK_FAILED
+                words = str(e) if isinstance(e, ToldAsItIs) else CHECK_FAILED
                 self.ui_call(self._update_flow_idle)
                 self.ui_call(lambda: self._progress_text.configure(text=words))
                 return
