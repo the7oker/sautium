@@ -191,6 +191,24 @@ def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, t
     assert dump_job._line == [catalogue, statistics]
 
 
+def test_the_archive_that_goes_before_the_second_begins_is_its_room(monkeypatch, disks, line):
+    """60 GB were free: 24.9 are the statistics' archive, which goes as their load ends. The catalogue was
+    refused for its 42."""
+    catalogue, statistics = line
+    disks.update(archive=60 * GB, database=60 * GB)
+    statistics.start()
+    archive = Path(lb._DATA) / "listenbrainz-statistics-dump-20261215-000000.tar.zst"
+    archive.parent.mkdir()
+    with open(archive, "wb") as f:
+        f.truncate(int(24.9 * GB))
+    disks.update(archive=int(35.1 * GB), database=int(35.1 * GB))
+    budget = catalogue.disk_budget()
+    assert (budget["free_gb"], budget["kept_gb"], budget["kept_for"]) == (58.9, 0, [])
+    catalogue.start()
+    monkeypatch.setattr("ml_stack.to_write", lambda: 20 * GB)
+    assert catalogue.disk_budget()["kept_for"] == ["models"] and catalogue.disk_budget()["free_gb"] == 38.9
+
+
 def test_the_firsts_tables_are_kept_on_the_disk_they_go_to(monkeypatch, disks, line):
     catalogue, statistics = line
     disks.update(archive=40 * GB, database=30 * GB)

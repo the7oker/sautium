@@ -87,15 +87,17 @@ def free_beside(folder: str) -> Optional[int]:
 def free_in_database() -> Optional[int]:
     """The bytes free where PostgreSQL keeps its data, asked as a restore asks
     it (node_backup.free_where_kept): in Docker it is a volume, on another
-    disk than the checkout's folders may be. None: it does not say."""
+    disk than the checkout's folders may be. None: a server that answers does
+    not say. One that gives no connection says nothing of its disk, and is an
+    error: read as a disk that does not say, it would let a load onto a full
+    one."""
     import backup
     import psycopg2
     target = backup.pg_target()
     try:
         conn = target.connect(target.maintenance_db, admin=True)
     except psycopg2.Error as e:
-        logger.warning("the free space where the database is kept is not known: %s", str(e).strip())
-        return None
+        raise NoDatabase(f"the database gives no connection: {str(e).strip().splitlines()[0]}") from e
     try:
         return node_backup.free_where_kept(conn)
     finally:
@@ -127,11 +129,12 @@ def to_write(sizes: Dump, data_dir: str, files: Tuple[str, ...], in_database: in
 def _kept_from(room: int, where: Optional[str], ahead: Tuple[Tuple[str, Tuple[int, int]], ...]) -> Dict[str, int]:
     """Of the `room` free on a disk, what others on their way in are to take
     before a load begins, by whose it is: the models, and the loads that run
-    before it. `where`: the disk, as disk_budget names it."""
+    before it. Less than nothing for one that gives back more, its archive.
+    `where`: the disk, as disk_budget names it."""
     kept = {"models": _models_to_write(room)}
     for family, (beside, within) in ahead:
         kept[family] = {None: beside + within, "archive": beside, "database": within}[where]
-    return {whose: rest for whose, rest in kept.items() if rest > 0}
+    return kept
 
 
 def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int,
@@ -148,10 +151,11 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     spare again, which is there for what others wrote meanwhile. So a load
     that was let in once is let in again on the same disk, wherever it was cut.
 
-    What others are to take before it begins is taken off what is free:
-    `kept_gb`, `kept_for` whom — the AI models being installed, and the loads
-    `ahead` of it (a family and its loader's to_write). Each priced the disk
-    alone, and the later met it full, hours in.
+    What others are to take before it begins is taken off what is free, and
+    what they are to give back is added to it: the AI models being installed,
+    and the loads `ahead` of it (a family and its loader's to_write). Each
+    priced the disk alone, and the later met it full, hours in. `kept_gb` is
+    what is taken, `kept_for` whom.
 
     Of a disk that does not say what it has free nothing is asked, as by a
     restore: `unknown` names it, and `free_gb` is None where neither says."""
@@ -174,7 +178,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
         if room is not None:
             kept = _kept_from(room, where, ahead)
             left = max(0, room - sum(kept.values()))
-            said.append((left - need, where, need, left, kept))
+            said.append((left - need, where, need, left, {whose: rest for whose, rest in kept.items() if rest > 0}))
     _spare, where, need, room, kept = (min(said, key=lambda disk: disk[0]) if said
                                        else (0, None, sum(needs), None, {}))
     return {
