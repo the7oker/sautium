@@ -1553,7 +1553,7 @@ def gap_report() -> Row:
     `wait_no_recording`: the title names no recording of the artist;
     `wait_guest_spot`: the artist does not head the credit; `wait_no_length`:
     MB has no length for it."""
-    from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
+    from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
     scrobbles: Counter = Counter()
     groups: Dict[str, Set[str]] = defaultdict(set)
     other_kinds: Counter = Counter()
@@ -1614,8 +1614,8 @@ def gap_report() -> Row:
                 mine = [c for c in carriers
                         if c["n"] in forms_of or (r["track_mbid"] and c["track_gid"] == r["track_mbid"]
                                                   and _one_song(r["title"], c["n"]))]
-                shelf = [c for c in mine if c["primary_type"] in _ALLOWED_PRIMARY
-                         and not set(c["secondary"]) & _DISQUALIFYING_SECONDARY]
+                shelf = [c for c in mine if c["primary_type"] in SHELF_PRIMARY
+                         and not set(c["secondary"]) & SHELF_NOT_SECONDARY]
                 if shelf:
                     kind = ("edition_lacks_track" if any(c["rg"] in here for c in shelf)
                             else "album_not_minted")

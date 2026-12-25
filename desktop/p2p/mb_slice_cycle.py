@@ -26,11 +26,16 @@ What a run does (`MbSliceCycle.run`):
 3. the pending names, drawn at random from everything canon waits on, in
    one form (mb_slice_queries.pending_slice_names) — the owner's files, the
    imported scrobbles, the stubs and the re-asks are one stream, mixed in
-   every request, so a request does not tell why this node asks;
+   every request, so a request does not tell why this node asks; and, where
+   the run has room, the answered names an event has outrun and a reachable
+   source holds a later dump of (mb_slice_queries.outdated_names);
 4. source by source, batches of PACKET_NAMES through MBSliceClient
    (verified against the original author's key), one request to a source
    every PACKET_GAP at most; a replica's `missing` and outright failures
-   carry to the next source; a rate-limited source is waited out once;
+   carry to the next source; a rate-limited source is waited out once. An
+   outdated name rides requests of its own, one for each dump it needs, sent
+   only to a source that says it holds that dump or a later one: a replica
+   that does comes before the dump node, one that does not is not asked;
 5. after an importing run: ANALYZE, then `after_import` (the canon trigger);
    `mb_slice.status` published on every run, an all-clear included;
 6. a run that filled its cap and was served asks for the next one at once:
@@ -100,6 +105,38 @@ def pending_names(dsn: str, limit: int) -> list:
         return mb_slice_queries.pending_slice_names(conn, limit=limit)
     finally:
         conn.close()
+
+
+def outdated_names(dsn: str, says: dict, limit: int) -> tuple:
+    """(the answered names an event has outrun and one of the sources answers
+    better — mb_slice_queries.outdated_names —, each with the first dump the
+    sources hold that its event asks for: a request names a dump, never the
+    day of what happened here; source → the dump it answers from). `says`:
+    what each source's /health says it is — a version past what MetaBrainz has
+    published is a falsification, not news, and anything else is no version."""
+    from desktop.p2p import slice_checks
+    if limit <= 0 or not any(says.values()):
+        return {}, {}
+    conn = _connect(dsn)
+    try:
+        bound = slice_checks.version_bound(conn, "mb")
+        holds = {node: v for node, v in says.items() if slice_checks.version_ok(v, bound)}
+        needs = mb_slice_queries.outdated_names(conn, max(holds.values(), default=None), limit)
+        return {n: min(v for v in holds.values() if v >= need) for n, need in needs.items()}, holds
+    finally:
+        conn.close()
+
+
+def _requests(names: list, needs: dict) -> list:
+    """[(min_version, batch)] of one source: the pending names in the order
+    drawn, then the outdated ones by the dump they need, no two needs in one
+    request — none is asked for something later than it needs."""
+    lanes: dict = {}
+    for n in names:
+        lanes.setdefault(needs.get(n), []).append(n)
+    return [(need, lane[i:i + PACKET_NAMES])
+            for need, lane in sorted(lanes.items(), key=lambda x: x[0] or "")
+            for i in range(0, len(lane), PACKET_NAMES)]
 
 
 def reopened_authors(dsn: str, names: list) -> dict:
@@ -188,6 +225,7 @@ class MbSliceCycle:
         self._status_cleared = False       # a dump node dropped its row this process
         self._running = False
         self._asked_at: dict[str, float] = {}   # source -> when this node last asked it
+        self._says: dict[str, object] = {}      # source -> the dump its /health says it answers from
 
     # ------------------------------------------------------------ lifecycle
 
@@ -312,11 +350,14 @@ class MbSliceCycle:
         """Reachable slice sources as (client, node_id), REPLICAS FIRST: a
         dump-less peer with mb_slices > 0 re-serves the blobs it verified —
         asking those first spreads the load off the few dump nodes; misses
-        fall through to a dump holder. A newly probed set is persisted for
+        fall through to a dump holder. What dump each says it answers from is
+        kept for the run (`_says`). A newly probed set is persisted for
         the backend's request-time consumers (remote MB search,
         click-to-mint), each with the node key its channel pinned — what they
         pin it to again; desktop/p2p/slice_sources.py keeps it between runs."""
         sources, probed = await self._sources.find()
+        self._says = {node: health.get("mb_dump") or health.get("mb_slices_version")
+                      for _api, node, health in sources}
         replicas = [(api, node) for api, node, health in sources if not health.get("mb_dump")]
         dumps = [(api, node) for api, node, health in sources if health.get("mb_dump")]
         if probed:
@@ -363,7 +404,9 @@ class MbSliceCycle:
         # names: held while HQPlayer plays on this machine (LISTEN-YIELD-1)
         await load_meter.listening.hold_async()
         pending = await loop.run_in_executor(None, pending_names, self.db_dsn, PENDING_PER_CYCLE)
-        if not pending:
+        outdated, holds = await loop.run_in_executor(
+            None, outdated_names, self.db_dsn, self._says, PENDING_PER_CYCLE - len(pending))
+        if not pending and not outdated:
             await self._publish(pending=0, served=0, unserved=0, reason="idle", sources=len(peers))
             return {}
         if not peers:
@@ -372,10 +415,10 @@ class MbSliceCycle:
                                 reason="no_sources", sources=0)
             return {}
 
-        names = list(pending)
-        reopened = await loop.run_in_executor(None, reopened_authors, self.db_dsn, names)
-        batch_size = PACKET_NAMES
-        logger.info(f"MB slice: {len(names)} pending names, {len(peers)} source(s) (replicas first)")
+        names = [*pending, *outdated]
+        reopened = await loop.run_in_executor(None, reopened_authors, self.db_dsn, pending)
+        logger.info(f"MB slice: {len(pending)} pending names, {len(outdated)} outdated, "
+                    f"{len(peers)} source(s) (replicas first)")
         total = {"names": 0, "matched": 0, "rows_inserted": 0}
         imported_any = False
         last_client = None
@@ -390,33 +433,38 @@ class MbSliceCycle:
             # (a replica re-serving it included).
             last = n == len(peers) - 1
             held_back = [x for x in remaining
-                         if not last and reopened.get(x) == str(node).lower()]
+                         if not last and reopened.get(x) == str(node).lower()
+                         or x in outdated and outdated[x] > holds.get(node, "")]
             asked = [x for x in remaining if x not in held_back]
             avoid = {} if last else {x: reopened[x] for x in asked if x in reopened}
             api.session_deadline = time.monotonic() + PEER_SESSION_S
             client = MBSliceClient(api, db_dsn=self.db_dsn, source_node=node)
             leftovers: list[str] = list(held_back)
             waited = False
-            for i in range(0, len(asked), batch_size):
-                batch = asked[i:i + batch_size]
+            requests = _requests(asked, outdated)
+
+            def rest(k: int) -> list:
+                return [x for _need, b in requests[k:] for x in b]
+
+            for i, (need, batch) in enumerate(requests):
                 # Between two batches, each one transaction's import
                 await load_meter.listening.hold_async()
                 await self._paced(node)
                 if not self._sharing_enabled():
                     # Turned off while the run went on: nothing more leaves.
                     reasons.add("sharing_off")
-                    leftovers.extend(asked[i:])
+                    leftovers.extend(rest(i))
                     break
                 if time.monotonic() >= api.session_deadline:
                     # The source's session is over, not failed: the rest
                     # stays pending for the next source or cycle.
-                    leftovers.extend(asked[i:])
+                    leftovers.extend(rest(i))
                     break
                 self._asked_at[node] = time.monotonic()
-                stats = await self._isolated(client, node, batch, avoid)
+                stats = await self._isolated(client, node, batch, avoid, need)
                 if stats is None:
                     reasons.add("error")
-                    leftovers.extend(asked[i:])
+                    leftovers.extend(rest(i))
                     break
                 if "retry_after" in stats and not waited:
                     # The peer's per-IP window is full — usually our own sync
@@ -429,17 +477,17 @@ class MbSliceCycle:
                     if not self._sharing_enabled():
                         reasons.add("sharing_off")
                     if "sharing_off" in reasons or time.monotonic() >= api.session_deadline:
-                        leftovers.extend(asked[i:])
+                        leftovers.extend(rest(i))
                         break
                     self._asked_at[node] = time.monotonic()
-                    stats = await self._isolated(client, node, batch, avoid)
+                    stats = await self._isolated(client, node, batch, avoid, need)
                     if stats is None:
                         reasons.add("error")
-                        leftovers.extend(asked[i:])
+                        leftovers.extend(rest(i))
                         break
                 if "error" in stats and time.monotonic() >= api.session_deadline:
                     # The session ended under this batch, not the source.
-                    leftovers.extend(asked[i:])
+                    leftovers.extend(rest(i))
                     break
                 if "error" in stats:
                     leftovers.extend(batch)
@@ -451,13 +499,13 @@ class MbSliceCycle:
                                        node[:16], stats["refused"])
                         reasons.add("error")
                         self._sources.drop(node)
-                        leftovers.extend(asked[i + batch_size:])
+                        leftovers.extend(rest(i + 1))
                         break
                     if "retry_after" in stats:
                         # Still limited after the wait: every further batch
                         # on this source would 429 too.
                         reasons.add("rate_limited")
-                        leftovers.extend(asked[i + batch_size:])
+                        leftovers.extend(rest(i + 1))
                         break
                     reasons.add("error")
                     self._sources.drop(node)
@@ -478,15 +526,17 @@ class MbSliceCycle:
         if imported_any and last_client is not None:
             await loop.run_in_executor(None, last_client.finalize)
             await loop.run_in_executor(None, self._after_import)
-        served = len(names) - len(remaining)
+        # The status is about the names that wait for their first answer: an
+        # outdated one has its albums here, and waits for a newer word alone
+        unserved = sum(x not in outdated for x in remaining)
         await self._publish(
-            pending=len(names), served=served, unserved=len(remaining),
+            pending=len(pending), served=len(pending) - unserved, unserved=unserved,
             reason=("sharing_off" if "sharing_off" in reasons
                     else "rate_limited" if "rate_limited" in reasons
                     else "error" if "error" in reasons
-                    else "missing" if remaining else "ok"),
+                    else "missing" if unserved else "ok"),
             sources=len(peers))
-        if len(pending) >= PENDING_PER_CYCLE and served:
+        if len(names) >= PENDING_PER_CYCLE and len(remaining) < len(names):
             # More waits than one run draws: the stream goes on, at its pace.
             self.request("stream")
         return total
@@ -499,12 +549,12 @@ class MbSliceCycle:
             await asyncio.sleep(wait)
 
     async def _isolated(self, client: MBSliceClient, node: str, batch: list,
-                        avoid: dict) -> Optional[dict]:
+                        avoid: dict, need: Optional[str] = None) -> Optional[dict]:
         """`client.run`, or None when it raised: one source's answer must not
         end the run for the others — the source is skipped for the rest of it."""
         loop = asyncio.get_event_loop()
         try:
-            stats = await loop.run_in_executor(None, client.run, batch, avoid)
+            stats = await loop.run_in_executor(None, client.run, batch, avoid, need)
             if stats.get("refused") and self._diag_record:
                 # What the peer says this node did, as MBSliceClient validated
                 # it: its kind for support (slice_trust.refusal_report).

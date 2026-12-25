@@ -19,7 +19,7 @@ import unit is the artist slice anyway — the UI scope says "Artist or
 album".
 
 Release groups are pre-filtered to what the canon pipeline will actually
-materialize (_ALLOWED_PRIMARY minus _DISQUALIFYING_SECONDARY) so search
+materialize (SHELF_PRIMARY minus SHELF_NOT_SECONDARY) so search
 never shows a click-dead compilation/live row it would then refuse to mint.
 
 P2P search for dump-less nodes was originally DEFERRED over dump-node load
@@ -338,12 +338,12 @@ def search(q: str, limit: int = 20) -> dict:
     name similarity then by discography size / release count (the only
     popularity proxy the dump carries — the real Sade has 80 release
     groups, the Valencian punk namesake has 0)."""
-    from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
+    from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
     begins = re.sub(r"([\\%_])", r"\\\1", q) + "%"
     artists = db_query(_ARTIST_SQL, {"q": q, "begins": begins, "limit": limit})
     albums = db_query(_RG_SQL, {"q": q, "begins": begins, "limit": limit,
-                                "allowed": sorted(_ALLOWED_PRIMARY),
-                                "disq": sorted(_DISQUALIFYING_SECONDARY)})
+                                "allowed": sorted(SHELF_PRIMARY),
+                                "disq": sorted(SHELF_NOT_SECONDARY)})
     return {
         "artists": [{
             "gid": r["gid"],

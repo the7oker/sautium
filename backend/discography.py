@@ -57,24 +57,12 @@ from psycopg2.extras import execute_values
 from compare_key import compare_key, fold, own_text
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from desktop.p2p import master_node
+from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
 from mb_dump_load import MB_LOAD_LOCK_KEY
 from sql_queries import ARTIST_VARIOUS
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
 logger = logging.getLogger(__name__)
-
-# Release-group primary types surfaced on the "Missing albums" shelf.
-# Singles add too much noise (pre-release duplicates of album tracks).
-_ALLOWED_PRIMARY = {"Album", "EP"}
-
-# Secondary types that disqualify a release-group from the shelf — not part
-# of the artist's core studio discography. `Soundtrack` is deliberately
-# absent: an artist-credited film score is a first-class studio release
-# (VA soundtracks never appear here — the fetch is per artist credit).
-_DISQUALIFYING_SECONDARY = {
-    "Compilation", "Live", "Remix", "DJ-mix", "Mixtape/Street",
-    "Demo", "Interview", "Audiobook", "Spokenword", "Field recording",
-}
 
 # Cover Art Archive front image by release-group MBID, written verbatim into
 # `albums.cover_url`. The CAA image API has no rate limit, so the browser
@@ -1622,9 +1610,9 @@ def _confirmed_groups(artist_id: str, artist_name: str, mbids: List[str],
         vetoes = {r["rg_mbid"]: [r["title"], *r["release_titles"]]
                   for r in mb.fetch_album_release_groups(mbid)}
         for g in groups:
-            if g["primary_type"] not in _ALLOWED_PRIMARY or not g["title"]:
+            if g["primary_type"] not in SHELF_PRIMARY or not g["title"]:
                 continue
-            if set(g["secondary_types"]) & _DISQUALIFYING_SECONDARY:
+            if set(g["secondary_types"]) & SHELF_NOT_SECONDARY:
                 continue
             candidates.setdefault(g["mbid"], ({
                 "rg_mbid": g["mbid"], "title": g["title"][:500],
@@ -1780,9 +1768,9 @@ def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: 
         candidates = {}
         for mbid in mbids:
             for rg in mb.fetch_album_release_groups(mbid):
-                if rg["primary_type"] not in _ALLOWED_PRIMARY:
+                if rg["primary_type"] not in SHELF_PRIMARY:
                     continue
-                if set(rg["secondary_types"]) & _DISQUALIFYING_SECONDARY:
+                if set(rg["secondary_types"]) & SHELF_NOT_SECONDARY:
                     continue
                 if not rg["title"]:
                     continue

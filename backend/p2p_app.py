@@ -708,15 +708,16 @@ def _dump_and_slice_counts() -> dict:
     queries, so read at most once a HEALTH_TTL_S (every requester probes
     before it asks), like the launcher's."""
     from routers.sync import mb_slice_queries
-    mb_slices = 0
+    mb_slices, mb_slices_version = 0, None
     if mb_slice_queries is not None:
         try:
             with get_conn() as conn:
-                mb_slices = mb_slice_queries.count_slice_blobs(conn, node_pubkey_hex())
+                mb_slices, mb_slices_version = mb_slice_queries.slice_inventory(conn, node_pubkey_hex())
         except Exception as e:
             logger.debug(f"slice inventory unreadable ({e}) — 0")   # absent until the first slice lands
     lb_slices, lb_slices_version = lb_inventory()
     return {"mb_dump": mb_dump_version(), "mb_slices": mb_slices,
+            "mb_slices_version": mb_slices_version,
             "lb_dump": lb_dump_version(), "lb_slices": lb_slices,
             "lb_slices_version": lb_slices_version}
 

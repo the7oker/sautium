@@ -24,7 +24,11 @@ MBIDs it is about.
 Idempotent: every insert is ON CONFLICT DO NOTHING (001_initial.sql guarantees
 a unique index on each shipped table), and mb_slice_fetches records every
 queried name — including zero-match, which is a closed-world answer, not a
-retry. A later FULL dump load TRUNCATEs the slices away and supersedes them.
+retry. An answer closes the name for the dump it was cut from: a later one is
+asked for when an event of the node's own has outrun it
+(mb_slice_queries.outdated_names), and takes the held one's place only where it
+lacks nothing the held one says (_lacks). A later FULL dump load TRUNCATEs the
+slices away and supersedes them.
 """
 
 import hashlib
@@ -42,7 +46,7 @@ from desktop.p2p import mb_asks, slice_trust, wire
 from desktop.p2p.mb_slice_queries import (MB_LOAD_LOCK_KEY, PROTOCOL_VERSION,
                                           SLICE_TABLES, TABLE_ROW_LIMITS,
                                           VOICE_LINK_TYPES, addr_uuid,
-                                          bandcamp_page, local_only, name_key as lower_key,
+                                          bandcamp_page, lists_more, local_only, name_key as lower_key,
                                           store_slice_blob,
                                           verify_slice_entry)
 
@@ -354,7 +358,8 @@ class MBSliceClient:
         """The key the peer's TLS channel proved — who passed the slices on."""
         return (getattr(self.peer_api, "peer_pubkey", None) or self.source_node or "").lower()
 
-    def run(self, names: list[str], avoid: Optional[Dict[str, str]] = None) -> dict:
+    def run(self, names: list[str], avoid: Optional[Dict[str, str]] = None,
+            min_version: Optional[str] = None) -> dict:
         """Fetch + import one batch of names (per-name signed blobs).
 
         Each name verifies INDEPENDENTLY against its ORIGINAL author's
@@ -370,10 +375,16 @@ class MBSliceClient:
         closes the name like a zero-match (re-asked after a month, of another
         author first) and lands nothing. A dump version
         later than the newest MetaBrainz has published (slice_checks.
-        version_bound) is no answer either. Returns per-batch stats; an
+        version_bound) is no answer either. `min_version`: the names' answers
+        are held and one of this dump or a later is asked for
+        (mb_slice_queries.outdated_names) — an older one is no answer, whatever
+        the peer took the request for; and a name whose answer may not take
+        the held one's place (_lacks), or still leaves out what MusicBrainz
+        lists, is `missing` too, closed here and asked of the next source.
+        Returns per-batch stats; an
         'error' dict means the whole exchange failed — `refused` then carries
         what the peer says this node did."""
-        resp = self.peer_api.mb_slice(names)
+        resp = self.peer_api.mb_slice(names, min_version)
         if not resp or "error" in resp or "detail" in resp:
             err = (resp or {}).get("error") or (resp or {}).get("detail") or "no response"
             logger.warning(f"MB slice fetch failed ({self.source_node}): {err}")
@@ -438,7 +449,8 @@ class MBSliceClient:
                                    "published — not taken", name[:64],
                                    str(core.get("dump_version"))[:32])
                     continue
-                if avoid and avoid.get(name) == author:
+                if (avoid and avoid.get(name) == author
+                        or min_version is not None and core["dump_version"] < min_version):
                     passed.append(name)
                     continue
                 if slice_trust.refused_author(idconn, cert) \
@@ -507,6 +519,9 @@ class MBSliceClient:
                     cur.execute("SAVEPOINT slice_name")
                 try:
                     new_rows = self._import_one(conn, name, core, blob_gz, entry, tables, full, relay, stats)
+                    if (min_version is not None and name not in stats["missing"]
+                            and lists_more(conn, lower_key(name), core["dump_version"])):
+                        stats["missing"].append(name)
                 except psycopg2.Error:
                     # One name's rows the database refuses lose that name
                     # alone; it stays pending for another source.
@@ -522,6 +537,7 @@ class MBSliceClient:
                     brought.append(lower_key(name))
             if brought:
                 _wake_naming(conn, brought)
+                _wake_shelves(conn, brought)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -545,7 +561,9 @@ class MBSliceClient:
     def _import_one(self, conn, name: str, core: dict, blob_gz: bytes, entry: dict,
                     tables: Dict[str, list], full: Dict[str, list], relay: str, stats: dict) -> bool:
         """One verified name into the catalogue, its ledger row, the subject
-        index and the replica inventory, in the caller's transaction. Returns
+        index and the replica inventory, in the caller's transaction. An
+        answer that lacks what the held one says (_lacks) lands nothing: the
+        name is closed for its dump and stays `missing` here. Returns
         whether a reader of this name has something new: rows this node had
         not, or the name's first matching answer — another spelling of it
         ("Simon and Garfunkel") may have brought the rows, and woke its own
@@ -560,6 +578,16 @@ class MBSliceClient:
             # of another author first.
             self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
             slice_checks.apply_subjects(conn, [nk])
+            return False
+        lacks = _lacks(conn, nk, core, full)
+        if lacks:
+            with conn.cursor() as cur:
+                cur.execute("""UPDATE mb_slice_fetches
+                                  SET dump_version = GREATEST(dump_version, %s), fetched_at = now()
+                                WHERE name_key = %s""", (core.get("dump_version") or "", nk))
+            stats["missing"].append(name)
+            logger.warning("MB slice for %r (dump %s, author %s…) %s — the held one stays",
+                           name[:64], core.get("dump_version"), author[:16], lacks)
             return False
         matched = core.get("artists_matched") or {}
         n_matched = sum(len(v) for v in matched.values())
@@ -709,6 +737,75 @@ def _wake_naming(conn, name_keys: list[str]) -> None:
         word = f"(^|[^[:alnum:]])({named})($|[^[:alnum:]])"
         cur.execute(_WAKE_FILES_NAMING, {"word": word, "names": name_keys})
         cur.execute(_WAKE_SCROBBLES_NAMING, {"word": word})
+
+
+def _wake_shelves(conn, name_keys: list[str]) -> None:
+    """The artists of the names a batch brought: what is missing of theirs is
+    derived again (backend/discography.py), not a month after the last time."""
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE artists SET last_album_sync = NULL
+                        WHERE last_album_sync IS NOT NULL AND lower(btrim(name)) = ANY(%s)""", (name_keys,))
+
+
+# Of the MBIDs {lost}(kind, mbid) an answer no longer carries, those it should:
+# MusicBrainz did not say the MBID is merged into another or gone, nor — for a
+# group — answered the list of an artist it is credited to since {held}, the
+# dump of the held answer, without it. Merges are rare: of 309,000 groups bound
+# on a node over the months before, 157 were gone from the next dump.
+_STANDING = """
+    SELECT l.kind, l.mbid::text,
+           CASE l.kind WHEN 'artist' THEN EXISTS (SELECT 1 FROM artist_mbids am WHERE am.mbid = l.mbid)
+                ELSE EXISTS (SELECT 1 FROM albums al WHERE al.musicbrainz_id = l.mbid) END
+      FROM (SELECT 'artist' AS kind, unnest(%(artists)s::uuid[]) AS mbid
+             UNION ALL SELECT 'release_group', unnest(%(groups)s::uuid[])) l
+     WHERE NOT EXISTS (SELECT 1 FROM mbws_answers w
+                        WHERE w.kind = l.kind::mbws_kind AND w.mbid = l.mbid AND w.status <> 'found')
+       AND NOT EXISTS (
+             SELECT 1 FROM mb_release_group g
+               JOIN mb_artist_credit_name cn ON cn.artist_credit = g.artist_credit
+               JOIN mb_artist a ON a.id = cn.artist
+               JOIN mbws_answers w ON w.kind = 'artist_release_groups' AND w.mbid = a.gid
+              WHERE l.kind = 'release_group' AND g.gid = l.mbid AND w.target IS NOT NULL
+                AND to_char(w.answered_at AT TIME ZONE 'UTC', 'YYYYMMDD-HH24MISS') > %(held)s
+                AND NOT EXISTS (SELECT 1 FROM mbws_artist_release_groups x
+                                 WHERE x.artist = w.target AND x.release_group = l.mbid))"""
+
+
+def _lacks(conn, nk: str, core: dict, rows: Dict[str, list]) -> Optional[str]:
+    """What an answer of a name lacks of the one held, in words for the log,
+    or None when it may take its place. A later dump holds what an earlier one
+    did but for what MusicBrainz merged or removed (_STANDING): an answer that
+    matches nobody, or lacks an artist or a group this node binds to, or more
+    than one in twenty of the held groups (one, of a few), is not a later one's
+    whole word — whoever signed it —, and what this node keeps and passes on
+    stays the held one. A bound MBID MusicBrainz was never asked about is asked
+    now, for the next answer to be judged by."""
+    from desktop.p2p import slice_checks
+    with conn.cursor() as cur:
+        cur.execute("""SELECT f.dump_version, i.subject_artists::text[], i.subject_groups::text[]
+                         FROM mb_slice_fetches f
+                         JOIN slice_index i ON i.family = 'mb' AND i.key = f.name_key
+                                           AND i.payload_sha256 = f.payload_sha256
+                        WHERE f.name_key = %s AND NOT f.void AND f.matched_ids > 0
+                        ORDER BY i.id DESC LIMIT 1""", (nk,))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        if not any((core.get("artists_matched") or {}).values()):
+            return "matches nobody"
+        held, held_artists, held_groups = row
+        artists, groups = slice_trust.subjects(core, rows)
+        cur.execute(_STANDING, {"artists": sorted(set(held_artists) - set(artists)),
+                                "groups": sorted(set(held_groups) - set(groups)), "held": held or ""})
+        lost = cur.fetchall()
+    bound = [(kind, mbid) for kind, mbid, is_bound in lost if is_bound]
+    if bound:
+        mb_asks.enqueue(conn, [b for b in bound if mb_asks.answer(conn, *b) is None], slice_checks.PRIORITY)
+        return f"lacks {len(bound)} artist(s) or group(s) this node binds to"
+    gone = sum(kind == "release_group" for kind, _mbid, _bound in lost)
+    if gone > max(1, len(held_groups) // 20):
+        return f"lacks {gone} of the {len(held_groups)} groups held"
+    return None
 
 
 def _lost_again(conn, nk: str, payload: str) -> bool:

@@ -105,9 +105,13 @@ def version_bound(conn, family: str) -> str:
     return (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y%m%d-%H%M%S")
 
 
+def is_version(version) -> bool:
+    return isinstance(version, str) and _VERSION.fullmatch(version) is not None
+
+
 def version_ok(version, bound: str) -> bool:
     """A dump's own version, and none later than `bound` (version_bound)."""
-    return isinstance(version, str) and bool(_VERSION.match(version)) and version <= bound
+    return is_version(version) and version <= bound
 
 
 def _blob(conn, family: str, key: str) -> Optional[dict]:
@@ -193,18 +197,19 @@ def servable(conn, family: str, key: str, own_pubkey: Optional[str]) -> Optional
     return True if b["fresh_check"] else None
 
 
-def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
-    """The blobs that can be passed on, checked or not yet, none kept for this
-    node alone: this node's own builds, and — on a node that checks — those
-    of verified authors with no penalty, from sources with none, not suspect
-    nor contested: what `/health` advertises."""
+def checkable(conn, family: str, own_pubkey: Optional[str]) -> Tuple[int, Optional[str]]:
+    """How many blobs can be passed on, checked or not yet, and the newest
+    dump version among them — none kept for this node alone: this node's own
+    builds, and — on a node that checks — those of verified authors with no
+    penalty, from sources with none, not suspect nor contested: what `/health`
+    advertises."""
     from desktop.p2p.birth_cert import CERT_VERSION
     table, _ = _TABLE[family]
     contested = "AND NOT b.contested" if family == "mb" else ""
     checks = mb_asks.node_asks(conn)
     with conn.cursor() as cur:
         cur.execute(f"""
-            SELECT count(*) FROM {table} b
+            SELECT count(*), max(b.dump_version) FROM {table} b
              WHERE NOT b.local_only
                AND ((b.relay IS NULL AND btrim(b.author_pubkey) = %(own)s)
                     OR (%(checks)s AND NOT b.suspect {contested}
@@ -225,7 +230,11 @@ def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
                                          WHERE f.pubkey = btrim(b.relay) AND f.status = 'failed')))
         """, {"own": (own_pubkey or "").lower(), "checks": checks,
               "bound": version_bound(conn, family), "cert_v": CERT_VERSION})
-        return int(cur.fetchone()[0])
+        return cur.fetchone()
+
+
+def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
+    return checkable(conn, family, own_pubkey)[0]
 
 
 # --------------------------------------------------------------------------

@@ -2738,8 +2738,9 @@ Valerii's call, track level only.
   gate disagree. The `.sha256` is verified before anything reads the
   archive and fails closed (§ "A dump archive resumes only into its own
   version").
-- **Versioned from the start.** The MB slice family has no staleness: a
-  ledger row is never re-asked. Here `dump_version` rides in every ledger
+- **Versioned from the start.** The MB slice family had no staleness until
+  2026-12-25: a matched name was never re-asked (now, once an event has
+  outrun its answer: P2P_NETWORK § E). Here `dump_version` rides in every ledger
   and data row, a request carries `min_version` (the newest any reachable
   source advertised in `/health`), imports move a row forward only, and a
   row older than the newest is re-asked — a signed zero-match included.

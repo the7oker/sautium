@@ -30,6 +30,7 @@ MusicBrainz is tests/mb_fakes.FakeMusicBrainz where its answers' semantics
 matter (a merge, a browse), its stored answers otherwise."""
 
 import asyncio
+import functools
 import hashlib
 import json
 import random
@@ -284,7 +285,30 @@ def test_a_suspect_or_contested_slice_is_never_passed_on_and_this_nodes_own_buil
     assert (out["slices"]["Own Build"]["author_cert"], out["slices"]["Own Build"]["author_proof"]) == (own_cert, None)
     assert _count(conn, "slice_check_plans") == 0                   # neither is checked again
     # /health advertises what may be passed on: this node's build and the held slice.
-    assert mb_slice_queries.count_slice_blobs(conn, OWN) == slice_checks.checkable_count(conn, "mb", OWN) == 2
+    assert mb_slice_queries.slice_inventory(conn, OWN)[0] == slice_checks.checkable_count(conn, "mb", OWN) == 2
+
+
+def test_a_replica_answers_a_request_for_a_later_dump_only_where_it_holds_one(conn, scratch_dsn):
+    """An older slice is `missing`, and no check is queued for what would not
+    be sent; /health says the newest dump among what may be passed on, never
+    that of a slice kept for this node alone."""
+    held = Subtree("Held Here")
+    group, releases = held.group()
+    _offer(scratch_dsn, _key(), held)
+    later = dump_version(1)
+    serve = functools.partial(mb_slice_queries.serve_slices, conn, [held.name], own_pubkey=OWN)
+    assert serve(min_version=later)["missing"] == [held.name]
+    assert _count(conn, "slice_check_plans") == _count(conn, "mbws_queue") == 0
+    _checked(conn, held, group, releases[0])
+    assert list(serve(min_version=held.version)["slices"]) == [held.name]
+    assert serve(min_version=later)["missing"] == [held.name]
+    own_alone = Subtree("Looked Up", version=later)
+    own_alone.group()
+    _offer(scratch_dsn, _key(), own_alone)
+    assert mb_slice_queries.slice_inventory(conn, OWN) == (2, later)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE mb_slice_blobs SET local_only = TRUE WHERE name_key = 'looked up'")
+    assert mb_slice_queries.slice_inventory(conn, OWN) == (1, held.version)
 
 
 def test_an_lb_slice_is_passed_on_once_musicbrainz_credits_its_recordings_to_its_artist(conn, scratch_dsn):

@@ -1469,14 +1469,11 @@ diagnostics").
    shared by tail announces and rare-artist lookups (the lookups used to run
    20 traversals at once, outside every brake), and the tail itself is gated
    on the size of the network — "Two keys" above.
-5. **MB slice replication and freshness**: a replica holds the blob of the
-   dump version it was signed under. Once a dump node updates, two
-   generations of one name's blob coexist in the network. Today whoever
-   answers first wins (replicas are asked first), and it only self-corrects
-   when the name is re-opened. Whether selection should consider
-   `dump_version` is open. The LB family answered it for itself on
-   2026-09-20 (versioned requests, "LB slices" below); the MB family has
-   not been given the same rule.
+5. **MB slice replication and freshness** — answered 2026-12-25
+   (SLICE-FRESH-1, "Closed for its dump" under E below): two generations of
+   one name's blob coexist in the network, a name's FIRST answer is whoever's
+   comes first (replicas are asked first), and a held one is renewed by a
+   versioned request once an event of the node's own has outrun it.
 
 ---
 
@@ -2113,7 +2110,8 @@ name_key and 16 MiB of blobs at most — a miss past any of these is
 dump before it, and every blob the node did not build (one signed by a key it shares, a same-account sibling's,
 would pass for its own).
 
-**Who answers.** `/health` reports `mb_slices` — since 2026-11-07 the blobs
+**Who answers.** `/health` reports `mb_slices` (and since 2026-12-25
+`mb_slices_version`, the newest dump among them) — since 2026-11-07 the blobs
 the node may pass on: its own builds, and, on a node that asks MusicBrainz
 (slice-fed: catalogue slices in its ledger and no completed full dump), other authors' that it
 has checked against MusicBrainz or will check when first asked; every other
@@ -2122,8 +2120,47 @@ author");
 `MbSliceCycle.find_sources` puts **replicas BEFORE dump nodes**, and misses (`missing`
 in the response) carry over to the next candidate. A dump node no longer 404s:
 partially useful is useful. A name closes only on an author's **signed**
-zero-match, never on transport silence — and since 2026-11-07 for 30 days,
-after which it is asked again, of another author's source first.
+answer, never on transport silence: a zero-match, since 2026-11-07, for 30
+days, after which it is asked again, of another author's source first; a match
+for the dump it was cut from.
+
+**Closed for its dump (since 2026-12-25, SLICE-FRESH-1).** Until then a match
+closed a name for good, and what MusicBrainz learnt of an artist after his
+slice was cut never reached a node without the dump. What opens a name now is
+an event of the node's own that the held answer predates, read off its rows and
+kept nowhere (`mb_slice_queries.outdated_names`), for an artist with an owned
+file or a completed listen: MusicBrainz's own list of his groups, read again
+when a month old, names one no row here holds (of the shelf's kinds; of any
+where he has a copy whose album has no group); such a copy came and no list was
+read since; he has no MBID, so no list, such a copy, and an answer a month old.
+A dump cut after the day of the event answers it. The request is the LB
+family's: `POST /api/mb/slice` `{"names": […], "min_version": V}`, where an
+older blob is `missing` and a dump node whose own dump is older builds nothing;
+V is the first dump at or past the need that a reachable source says it holds,
+so a request names a dump, never the day of what happened here, and names of
+two needs share no request. Whom to ask is read off `/health`: `mb_dump`, or a
+replica's `mb_slices_version` — the newest dump among the blobs it may pass on
+—, and a source that says neither is not asked for these. An answer closes the
+name until the next event, whether or not it brought the group, so a name is
+asked once a list (30 days), however many dumps come between; opening every
+name at every dump, measured on a node of 34,000 known artists, was 23 hours of
+asking twice a week. An answer that leaves out what MusicBrainz lists goes on
+to the next source of the same run.
+
+What a later answer may not do: one that matches nobody, that lacks an artist
+or a group the node binds to, or more than one in twenty of the groups the held
+one names (one, of a few) lands nothing — the held blob stays, for this node
+and for those it serves, and the name is closed for that dump. A group
+MusicBrainz merged or removed is no hole, and MusicBrainz's own answers tell
+the two apart (`mb_slice_client._STANDING`): its MBID leads elsewhere or is
+unknown, or the list of an artist it is credited to, read since the held dump,
+is without it; a bound MBID never asked about is asked then. What is left is
+that a source can keep one new group of an artist from a node for a month, by
+an answer that leaves it out while no other source is reachable.
+
+A release before this one ignores `min_version` and serves what it keeps: its
+older blob is no answer here, and as a replica it says no version, so it is not
+asked. Its own requests carry none and are answered as they were.
 
 **A "Music catalogue" wizard step** with the box pre-ticked when the disk has
 room for the load (~33 GB: the 7.5 GB archive, ~21.5 GB of tables, the
