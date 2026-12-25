@@ -193,9 +193,11 @@ def test_a_streamed_album_then_an_owned_album_added_to_the_end_keep_their_order(
     assert _titles(mgr) == want
     # fetched in the queue's order, the window from the slot Play starts at
     assert prov.downloads == node["phantoms"]
-    # each row said what its stream did, apart from the version: ready now
-    states = {s["index"]: s["state"] for s in mgr.slots_message()["slots"]}
-    assert states == {2: "ready", 3: "ready", 4: "ready"}
+    # each row said what its stream did, apart from the version: ready now —
+    # a moment after its slot has its way in (MediaProxy._settle)
+    def states():
+        return {s["index"]: s["state"] for s in mgr.slots_message()["slots"]}
+    assert _wait(lambda: states() == {2: "ready", 3: "ready", 4: "ready"}), states()
 
 
 def test_a_play_next_of_a_streamed_album_takes_its_places_at_once(node):

@@ -261,7 +261,7 @@ eval(input.code + `
   window.dispatchEvent(new Event('sautium:reached')); window.dispatchEvent(new Event('sautium:chat-changed')); await settle();
   out.left = waits.splice(0).map(w => w.to);
   return out;
-})()`).then(out => { process.stdout.write(JSON.stringify(out)); process.exit(0); },
+})()`).then(out => process.stdout.write(JSON.stringify(out), () => process.exit(0)),
             e => { console.error(e); process.exit(1); });
 """
 

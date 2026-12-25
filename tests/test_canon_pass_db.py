@@ -758,6 +758,9 @@ def test_a_group_set_in_the_pass_costs_the_track_layer_no_second(node):
         bring([World._file("Various/Sampler", n, 5, t, by, "Kilnworks", "Sampler", sec)
                for n, (t, sec, by) in enumerate([*((t, sec, "Kilnworks") for t, sec in kiln),
                                                  (*one[0], "Nova")], 1)])
+        # a file and a mark are told apart by the wall clock, which a machine sets back
+        # by a second now and then: the files are an hour old, and only a wake is due
+        cur.execute("UPDATE media_files SET content_at = content_at - interval '1 hour'")
         content.canonicalize_pending()
         assert albums(cur)["Sampler"][2] is True
         assert marks(cur) == {"Nova": False, "Kilnworks": False}

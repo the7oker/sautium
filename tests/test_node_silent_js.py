@@ -97,8 +97,7 @@ function node(path, init) {
     boxed: await how(g.Sautium.auth.boxed('/api/settings/ai/key', { key: 'k' })),
     status: await how(g.Sautium.auth.status()),
   };
-  process.stdout.write(JSON.stringify({ ...out, asked }));
-  process.exit(0);
+  process.stdout.write(JSON.stringify({ ...out, asked }), () => process.exit(0));
 })();
 """
 
@@ -153,8 +152,7 @@ const ask = async (method, path = '/api/settings/sync') => {
   apart = 0; out.right = await ask();
   hold = 300; out.heldChange = await ask('PUT');
   hold = 300; out.heldRead = await ask();
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 
@@ -247,8 +245,7 @@ const openings = () => asked.filter(r => r.path === '/api/events').map(r => [r.a
 (async () => {
   const out = {};
   await SCENARIO(out);
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 
@@ -425,7 +422,7 @@ const fetch = (url, opts = {}) => {
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d); return d; };
 const said = async () => { await settle(); return toasts.splice(0); };
-eval(input.code + '\n;(' + input.run + ')()').then(out => { process.stdout.write(JSON.stringify(out)); process.exit(0); },
+eval(input.code + '\n;(' + input.run + ')()').then(out => process.stdout.write(JSON.stringify(out), () => process.exit(0)),
                                                  e => { globalThis.console.error(e); process.exit(1); });
 """
 

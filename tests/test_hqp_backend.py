@@ -485,6 +485,12 @@ class FakeHqp:
             self._swap = (max(self._swap[0], until + self.swap_s), self._swap[1])
         self.silences.append((until - seconds, until))
 
+    def end_silence(self, seconds: float = 0.0) -> None:
+        """The silence it is in, a build's among them, ends `seconds` from now."""
+        with self._order:
+            self._silent_until = self.clock.monotonic() + seconds
+            self._order.notify_all()
+
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
         self.wire.append((self.clock.monotonic(), conn, what, command))
@@ -2656,6 +2662,16 @@ def _closed(timeout=10.0):
     return diag.attempts()[0]
 
 
+def _said(caplog, words: str) -> list:
+    """The log records that say `words`, once one does: a thread of the
+    node's says a thing after it did it — the poller keeps a judged attempt,
+    then logs its verdict — so what a test saw done is not yet said."""
+    def said():
+        return [r for r in list(caplog.records) if words in r.getMessage()]
+    assert _wait(said), f"never said: {words!r}\n{caplog.text[-2000:]}"
+    return said()
+
+
 def test_a_jump_that_plays_is_judged_played(traced, fake, wall_step):
     """B-272: the attempt's window, and every moment it judges — the
     client's stamps, the poller's ticks, the meter's — are on the monotonic
@@ -3208,6 +3224,7 @@ def test_an_atlas_not_published_never_reaches_a_verdict_its_line_does(traced, fa
 
 def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, monkeypatch, tmp_path, caplog):
     _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, shipped={"9.4.1/sdm": "2001-05-06"})
+    monkeypatch.setattr(diag, "OBSERVE_S", 60.0)        # closed at the first stopped tick, not the window
     caplog.set_level(logging.INFO)
     assert traced.select(1)
     a = _closed(timeout=8.0)
@@ -3216,7 +3233,7 @@ def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, mo
                                      "stopped on this 48 kHz track.")
     assert a.verdict["next"] == "Pick another modulator, or another output rate."
     # the log line says the cause's kind, no sentence built from the atlas
-    assert "rate_refused (modulator)" in caplog.text and "refused DMX7" not in caplog.text
+    assert _said(caplog, "rate_refused (modulator)") and "refused DMX7" not in caplog.text
 
 
 def _flac_at(rate: int) -> bytes:
@@ -3286,7 +3303,7 @@ def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_wa
         "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
         "family's rate up to it. " + other)
     assert "decoding" not in json.dumps(v)
-    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused (rate)" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: rate_refused (rate)")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -3298,7 +3315,7 @@ def test_a_start_hqplayer_did_not_play_is_logged_as_a_warning(traced, fake, monk
     assert traced.select(1)
     a = _closed(timeout=8.0)
     assert a.verdict["code"] == "not_played", a.verdict
-    said = [r for r in caplog.records if f"attempt {a.id}: not_played" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: not_played")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -3310,7 +3327,7 @@ def test_a_start_hqplayer_refused_is_logged_as_a_warning(traced, fake, caplog):
     assert traced.play() is False
     a = _closed(timeout=5.0)
     assert a.verdict["code"] == "rejected", a.verdict
-    said = [r for r in caplog.records if f"attempt {a.id}: rejected" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: rejected")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -8610,13 +8627,12 @@ def test_a_reconverge_hqplayer_refuses_its_playlist_asks_no_faster_than_the_poll
     go = _owed_add(fake, mgr, b, monkeypatch)
     fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
     with world.stepping():
-        n = len(fake.commands)
         go.set()
-        # The held add is carried out by the fake's own thread, which no rest of
-        # the world waits for: read before it, the passes below were counted a
-        # read or two early, and the one the add's answer then landed in held
-        # three Status
-        assert _wait(lambda: any(c == "PlaylistAdd" for c, _ in fake.commands[n:]))
+        # The add's answer is taken by a thread that lives on while HQPlayer
+        # owes it, which no rest of the world waits for: read before it, the
+        # passes below were counted a read or two early — one with no reconverge
+        # in it, the add still owed, and the one the answer landed in with two
+        assert _wait(lambda: b._link.owed is None)
         world.reads(1)                  # the read it is due at, the add's answer behind it: refused
         assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
         for _ in range(5):
@@ -8642,6 +8658,7 @@ def test_a_reconverge_due_again_through_a_build_asks_at_the_builds_end(fake, out
     fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
     with world.stepping():
         go.set()
+        assert _wait(lambda: b._link.owed is None)      # its answer taken: no reconverge runs before
         world.reads(1)                                  # refused at the read: due again
         assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
         fake.build("SetFilter", 1.0)                    # answered, then silent (6.2.4)
@@ -10416,13 +10433,13 @@ def test_one_request_at_a_time_reaches_hqplayer_whoever_asks(fake, listens, monk
         for t in threads:
             t.start()
         time.sleep(2.0)
+        assert _wait(lambda: len(fake.arrivals) > 50, timeout=60)       # on any host
     finally:
         stop.set()
         for t in threads:
             t.join(10)
         b.shutdown()
     assert errors == []
-    assert len(fake.arrivals) > 50
     assert fake.max_outstanding() == 1
 
 
@@ -10507,16 +10524,18 @@ def test_a_start_that_meets_someone_elses_build_waits_and_a_switch_drops_it(fake
     never sent."""
     mgr, b = output
     _picker(monkeypatch, fake)
-    fake.build("SetFilter", 1.5)
+    _limit(monkeypatch, 120.0)
+    fake.build("SetFilter", 60.0)               # until the test ends it, on any host
     began = _build_after_the_commit(monkeypatch, b, fake)
-    t0 = time.monotonic()
+    link = b._link
     added, _ = mgr.replace_queue([_item("E:/Music/B/01.flac", 11), _item("E:/Music/B/02.flac", 12)],
                                  play=True)
-    assert added == 2 and time.monotonic() - t0 < 1.4
+    assert added == 2 and link.build.state is not None          # answered, and it builds yet
     assert began and began[0][0]["building"] is not None
     wall_step()
     if switched:
         mgr.activate(None)
+    fake.end_silence(0.5)
     playback_clocks.passes(2.5)
     played = [c for _, c in fake.arrivals[began[0][1]:]]
     if switched:
@@ -10628,20 +10647,26 @@ def test_a_builds_end_is_never_lost(how, why):
     already waiting returns as soon as the end is told — with why, when the
     build did not end with HQPlayer's answer."""
     watch = hl.BuildWatch(_QuietLink())
+    waits = []                                       # each wait of the watch, and whether it was told
+    wait = watch._changed.wait
+
+    def counted(timeout=None):
+        waits.append(None)
+        waits[-1] = wait(timeout)
+        return waits[-1]
+    watch._changed.wait = counted
     watch.begin("SetFilter", {})(how)
-    t0 = time.monotonic()
     gave_up = watch.wait_out()
-    assert time.monotonic() - t0 < 0.1
+    assert waits == []
     assert (gave_up is None) if why is None else (str(gave_up) == why and gave_up.failed)
     end = watch.begin("SetFilter", {})
     got = []
     t = threading.Thread(target=lambda: got.append(watch.wait_out()), daemon=True)
     t.start()
-    playback_clocks.passes(0.3)
-    t0 = time.monotonic()
+    assert _wait(lambda: waits == [None])
     end(how)
-    t.join(2)
-    assert len(got) == 1 and time.monotonic() - t0 < 0.5
+    t.join(30)
+    assert len(got) == 1 and waits == [True]         # one wait, ended by the build's end
     assert (got[0] is None) if why is None else str(got[0]) == why
 
 
@@ -12301,10 +12326,12 @@ def test_a_double_play_during_a_rebuild_is_one_rebuild_and_one_start(fake, outpu
     mgr, b = output
     _lost_and_stopped(mgr, b, fake)
     fake.commands.clear()
-    t0 = time.monotonic()
-    assert b.play()
-    assert time.monotonic() - t0 < 0.5               # answered at once, "rebuilding"
-    assert b.play()
+    release = fake.hold("PlaylistAdd")               # the rebuild ends no sooner than this lets it
+    try:
+        assert b.play()                              # answered at once, "rebuilding"
+        assert b.play()
+    finally:
+        release()
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=10)
     playback_clocks.passes(0.5)
     clears = [a for c, a in fake.commands if c == "PlaylistAdd" and a.get("clear") == "1"]
@@ -14088,14 +14115,14 @@ def test_a_close_ends_a_connect_whose_name_the_resolver_holds(monkeypatch, any_a
     def held_lookup(host, *args, **kwargs):
         if host == "hqplayer.local":
             resolving.set()
-            release.wait(10)
+            release.wait(60)
             raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")
         return lookup(host, *args, **kwargs)
 
     def held_connect(sock, address):
         if address[0] == "hqplayer.local":           # a name looked up inside the connect
             resolving.set()
-            release.wait(10)
+            release.wait(60)
             return errno.EHOSTUNREACH
         return connect_ex(sock, address)
     monkeypatch.setattr(socket, "getaddrinfo", held_lookup)
@@ -14114,10 +14141,9 @@ def test_a_close_ends_a_connect_whose_name_the_resolver_holds(monkeypatch, any_a
     t.start()
     try:
         assert resolving.wait(2)
-        t0 = time.monotonic()
         link.close("the node is stopping")
-        t.join(1.5)
-        assert not t.is_alive() and time.monotonic() - t0 < 0.5
+        t.join(30)
+        assert not t.is_alive()                      # the name is looked up still: `release` lets it go
         assert isinstance(out.get("error"), hl.Dropped), out
         assert link.client.losses == 0
     finally:

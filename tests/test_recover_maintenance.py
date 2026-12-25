@@ -701,7 +701,8 @@ def test_a_listener_that_dies_in_its_connect_before_any_pass_lets_the_kin_round_
         assert kin.rounds.get(timeout=WAIT) is False
         assert not db_migrate.rebuild_due() and passes == []
         assert _until(lambda: stopped == [("database-maintenance", KeyError)])
-        assert not any(t.name == "database-maintenance" for t in threading.enumerate())
+        # it let the round go as its last act: the thread itself is still on its way out
+        assert _until(lambda: not any(t.name == "database-maintenance" for t in threading.enumerate()))
     finally:
         kin.stop()
         db_migrate.stop_maintenance()
