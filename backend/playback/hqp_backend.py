@@ -36,6 +36,7 @@ import re
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -347,18 +348,22 @@ class _DspChange:
             logger.info("resumed playback after a DSP change (at %d s)", position)
 
 
-def _uri_in_playlist(hqp: HQPlayerClient, uri: str) -> bool:
-    """Is `uri` already in HQPlayer's playlist? Used to avoid re-adding
-    (duplicating) a track whose add LANDED but whose response was lost to a
-    slow read-timeout. False when the playlist can't be read; the link's own
-    refusals end the sequence it serves. A request of the caller's command
-    sequence."""
+def _in_playlist(hqp: HQPlayerClient, uris: list) -> bool:
+    """Does HQPlayer's playlist hold every one of `uris`, entries handed to it
+    before one of its connections ended — a file handed twice, twice? An add
+    that LANDED with its answer lost is there, and must not be added again;
+    what a batch had added is there unless HQPlayer restarted. False when the
+    playlist can't be read; the link's own refusals end the sequence it
+    serves. A request of the caller's command sequence."""
+    def entries(of: list) -> Counter:
+        return Counter(_token_of(u) or _as_handed_uri(u) for u in of)
     try:
-        return any(t.get("uri") == uri for t in (hqp.get_playlist() or []))
+        held = [t.get("uri") or "" for t in (hqp.get_playlist() or [])]
     except (Building, Dropped):
         raise
     except (BrokenPipeError, ConnectionError, OSError):
         return False
+    return entries(held) >= entries(uris)
 
 
 # The verdicts of a start that never sounded through a fault — HQPlayer's,
@@ -397,6 +402,13 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
     of them to fail). So does an add whose answer HQPlayer owes (HqpLink.owe):
     it is no loss, and nothing is added behind it until it is answered.
 
+    A batch stands on the run of HQPlayer that took its first entry: once
+    HQPlayer ended a connection since (HQPlayerClient.losses), its playlist
+    is read, and one without what it had taken is a restart's — the batch
+    ends there with nothing of it handed over, for HQPlayer to get the queue
+    back; added to on, it would be a queue without its first tracks, and a
+    start by place another track.
+
     Returns one flag per URI, in order — taken or not — and where the batch
     stopped because HQPlayer did not answer or could not be reached: the
     URIs from that index on were not handed over (len(uris) when none was
@@ -412,6 +424,10 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
     refused = 0
     unsent = len(uris)
     owed = False
+    # HQPlayer's connections ended as the batch's first entry went, and as its
+    # playlist was read since: taken before the request, which another thread's
+    # may find the connection ended right after
+    run = None
     for i, uri in enumerate(uris):
         clear = clear_first and not any(taken)
         ok = answered = False
@@ -419,6 +435,7 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
         for attempt in (1, 2):
             silent = False
             hqp = link.client
+            ended = hqp.losses
             try:
                 ok = hqp.playlist_add(uri, clear=clear)
                 if not ok:
@@ -435,7 +452,7 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
                 result, refusal = "refused", str(e)
             if ok or answered or silent:
                 break
-            if attempt == 1 and not clear and _uri_in_playlist(hqp, uri):
+            if attempt == 1 and not clear and _in_playlist(hqp, [uri]):
                 # Its connection broke under it, yet it LANDED: a re-add
                 # would DUPLICATE the track — preview URIs are unique, so a
                 # present URI means the first add took
@@ -443,6 +460,14 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
                 break
         diag.note_add(uri, ok, None if ok else result, "" if ok else refusal)
         taken.append(ok)
+        if ok and run is None:
+            run = ended
+        elif ok and hqp.losses != run:
+            run = hqp.losses
+            if not _in_playlist(hqp, [u for u, t in zip(uris, taken) if t]):
+                logger.warning("HQPlayer restarted while it was handed %d tracks — what it had taken "
+                               "is gone", len(uris))
+                return [False] * len(uris), 0
         if ok:
             continue
         if owed:
@@ -1973,7 +1998,8 @@ class HqpBackend(PlayerBackend):
             self._set_spot(self._queue.item_at(1), 0)
             return True
         try:
-            return self._remirror()
+            self._remirror()
+            return True             # what it did not get of it, it gets at its next answer
         except Building:
             self._verify_return()
         except Owed:

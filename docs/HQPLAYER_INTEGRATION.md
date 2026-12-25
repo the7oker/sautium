@@ -1317,6 +1317,15 @@ comes after the control port answers again — so neither can end the wait.
   (`hqp_backend.Entry`), the layout (`_Layout`) is the one translation
   between them, and SelectTrack and PlaylistRemove take only an entry. The
   clear of a full mirror rides on the first add HQPlayer takes.
+- **A hand-over stands on one run of HQPlayer** (since 2026-12-25, B-649).
+  Its tracks go one PlaylistAdd each; once HQPlayer ended a connection since
+  it took the first (`HQPlayerClient.losses`), its playlist is read — one
+  request, only then: still holding what it took, the rest follows behind;
+  without it, HQPlayer restarted, and the hand-over ends as one it answered
+  nothing of — the mirror lost, the queue handed back at its next answer, a
+  new queue refused as before its first track, no start by a place. Until
+  then the rest landed in the empty playlist and the mirror was called in
+  step: the first tracks missing, the start on the second.
 - **What HQPlayer refuses whole** — every file it was handed (the disk or
   the proxy out of its reach, or the files themselves) — commits nothing of
   a person's replace or append and keeps a mirror's queue whole, none of it
