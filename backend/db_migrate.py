@@ -380,6 +380,14 @@ the letters (db_init._give_letters), or a restore of such a database's backup
 did: a Docker node, and a node installed since, runs nothing. An album it
 recognises may take MusicBrainz's title: the owner's yes of 2026-12-22.
 
+The misnamed-albums step (`misnamed_albums_v1`, 2026-12-25, CANON-MEND-3
+B-640) gives an album its own title back where the canon had named it after
+another by the titles of its songs alone (canon.misnamed): the group goes, the
+artists are due again, and the canon says what the album is. A group a person,
+another node, the AI canon, the positional pass or the seed gave stays. It
+touches no file, and names each album it changed in the log. Rows the owner
+sees change their name, so it is his yes for this named step (2026-12-25).
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -1946,6 +1954,14 @@ def apply_pending() -> dict:
             logger.info("what the canon decided seeing no letter outside ASCII, put right once: %s",
                         out["letters"])
             _mark(conn, "trigram_letters_v1")
+
+        # After every step that names an album or parts its copies
+        if not _marked(conn, "misnamed_albums_v1"):
+            from canon import misnamed
+            out["misnamed_albums"] = misnamed.run()
+            logger.info("albums named after a record their songs are not, under their own title again, once: %s",
+                        out["misnamed_albums"])
+            _mark(conn, "misnamed_albums_v1")
 
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):

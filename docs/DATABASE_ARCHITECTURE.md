@@ -1381,6 +1381,20 @@ series' prefix and the artist's name before either aside) needs no lengths: a
 vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
 its group.
 
+A pass that finds no group for an album takes none away (above), so what the
+canon gave by titles alone before that day would have stayed:
+`misnamed_albums_v1` (`canon/misnamed.py`, the owner's yes of 2026-12-25)
+takes it back once at a start. A copy leaves its album where a release of the
+group holds its songs by their titles, none does by the gate above (a bootleg
+MusicBrainz files under the group is asked too) and the cascade has no other
+group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
+names, with its listens and sessions, its artists are due again, and the log
+has a line for each. Asked is only a group of the cascade's own
+(`overlap_verified`): none a person, the AI canon, another node, the
+positional tier or a seed pick stands behind. An edition by its name stays,
+and so does a copy whose tag has a disc's number, which would name the whole
+album by one of its discs.
+
 **Which take of a song** (`canon.versions`, since 2026-12-25, CANON-MEND-3).
 A version one side names and the other nowhere says — live, a demo, an
 acoustic reading, one without the voice, the voice alone — is another

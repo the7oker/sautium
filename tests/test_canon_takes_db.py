@@ -69,7 +69,7 @@ class Node:
         root = f"{settings.music_library_path}/{artist}" + (f"/{album}" if tagged else "")
         scanner.import_metadata([(root, {
             "file_path": f"{root}/{n:02d}.flac", "title": s[0], "artist": s[2] if len(s) > 2 else artist,
-            "album_artist": album_artist or artist, "album": album if tagged else None, "year": year, "track_number": n if tagged else None, "disc_number": 1,
+            "album_artist": album_artist or artist, "album": album if tagged else None, "year": year, "date": str(year), "track_number": n if tagged else None, "disc_number": 1,
             "track_total": None, "disc_total": None, "duration_seconds": s[1], "file_format": "FLAC",
             "is_lossless": True, "sample_rate": 44100, "bit_depth": 16, "barcode": None})
             for n, s in enumerate(songs, 1)], sink=scanner.LOCAL_FILES, stats={})
@@ -705,3 +705,261 @@ def test_the_shelfs_group_stays_where_no_recording_says_another(scratch_dsn, mon
         node.bring(BAND, BAND, [(t, round(sec * 1.35, 1)) for t, sec in songs])
         node.canon()
         assert _slots(node)[0] == before
+
+
+# -- the albums the rules of before named after another (misnamed_albums_v1) --------
+
+LIVE = "Live at the Boiler Room"
+CONCERTOS = [(f"Piano Concerto No. {n}: {m}", sec) for n, m, sec in (
+    (4, "I. Allegro moderato", 1130), (4, "II. Andante con moto", 300), (4, "III. Rondo", 600),
+    (5, "I. Allegro", 1210), (5, "II. Adagio", 440), (5, "III. Rondo", 620))]
+
+
+def _of_before(node, tag: str, group: str, name: str = None, tier: str = "overlap_verified") -> None:
+    """What the canon of before 2026-12-25 wrote of a copy: the group its
+    songs' titles name, its name, and the group's recordings on the files."""
+    from canon.identity import recanonicalize_album
+    from database import get_db_context
+    cur = node.cur
+    cur.execute("SELECT al.id::text AS id FROM album_variants av JOIN albums al ON al.id = av.album_id WHERE av.raw_title = %s", (tag,))
+    album = cur.fetchone()["id"]
+    with get_db_context() as db:
+        shown = recanonicalize_album(db, album, name or group)
+        db.commit()
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = %s WHERE id = %s", (gid(f"group {group}"), tier, shown))
+    cur.execute("""UPDATE media_files f SET recording_mbid = r.gid FROM album_variants av, tracks t, mb_recording r
+                    WHERE av.id = f.album_variant_id AND av.raw_title = %s AND t.id = f.track_id AND r.name = t.title
+                      AND r.id IN (SELECT mt.recording FROM mb_track mt JOIN mb_medium m ON m.id = mt.medium JOIN mb_release rl
+                                     ON rl.id = m.release JOIN mb_release_group g ON g.id = rl.release_group WHERE g.gid = %s)
+                """, (tag, gid(f"group {group}")))
+    cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
+                   SELECT DISTINCT ON (f.recording_mbid) f.recording_mbid, f.track_id, 'overlap_verified'::mb_match_confidence, 4
+                     FROM media_files f WHERE f.recording_mbid IS NOT NULL ON CONFLICT DO NOTHING""")
+    cur.execute("UPDATE artists SET last_mb_sync = now()")
+
+
+def _lived_with(node) -> None:
+    """A rating, a listen of every song, and a session begun at a song of each album."""
+    cur = node.cur
+    cur.execute("UPDATE albums SET user_rating = 4 WHERE EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = albums.id)")
+    cur.execute("INSERT INTO listening_history (track_id, media_file_id, started_at, completed) "
+                "SELECT track_id, id, now(), TRUE FROM media_files")
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, seed_track_id, seed_media_file_id, ended_at) "
+                "SELECT DISTINCT ON (av.id) 'track', av.album_id, f.track_id, f.id, now() FROM media_files f "
+                "JOIN album_variants av ON av.id = f.album_variant_id")
+
+
+def _life(node) -> tuple:
+    """(albums rated, {a copy's tag: its files' listens}, {the tag of a session's copy: whether the session is of its album})"""
+    cur = node.cur
+    cur.execute("SELECT count(user_rating) AS n FROM albums")
+    rated = cur.fetchone()["n"]
+    cur.execute("SELECT av.raw_title AS tag, count(*) AS n FROM listening_history h JOIN media_files f ON f.id = h.media_file_id "
+                "AND f.track_id = h.track_id JOIN album_variants av ON av.id = f.album_variant_id GROUP BY 1")
+    heard = {r["tag"]: r["n"] for r in cur.fetchall()}
+    cur.execute("SELECT av.raw_title AS tag, s.origin_album_id = av.album_id AS his FROM listening_sessions s "
+                "JOIN media_files f ON f.id = s.seed_media_file_id JOIN album_variants av ON av.id = f.album_variant_id")
+    return rated, heard, {r["tag"]: r["his"] for r in cur.fetchall()}
+
+
+def _step(node) -> dict:
+    from canon import misnamed
+    return misnamed.run()
+
+
+def _under_the_concert(node) -> str:
+    """A best-of on the card of the concert he owns too."""
+    record(node.mb, node.by(BAND), LIVE, CONCERT)
+    node.bring(BAND, LIVE, CONCERT, 2011)
+    node.bring(BAND, "Greatest Hits", STUDIO, 2012)
+    _of_before(node, LIVE, LIVE)
+    _of_before(node, "Greatest Hits", LIVE)
+    return "Greatest Hits"
+
+
+def _under_the_first_album(node) -> str:
+    """A best-of MusicBrainz lacks, under the singer's first record."""
+    record(node.mb, node.by(BAND), BAND, CONCERT)
+    node.bring(BAND, "Ultimate Oak", STUDIO)
+    _of_before(node, "Ultimate Oak", BAND)
+    return "Ultimate Oak"
+
+
+def _under_another_volume(node) -> str:
+    """A pianist's concertos, the album credited to the composer, under a disc of the same movements by another take."""
+    record(node.mb, node.by("Ida Lund"), "Piano Concertos nos. 1 & 2, Vol. 2", off(CONCERTOS, 41, -33, 52, 61, 29, -47))
+    record(node.mb, node.by("Ida Lund"), "Piano Concertos nos. 4 & 5", CONCERTOS)
+    tag = "Joost: Piano Concertos Nos. 4 & 5, Vol. 1"
+    node.bring("Ida Lund", tag, CONCERTOS, 2015, album_artist="Joost")
+    _of_before(node, tag, "Piano Concertos nos. 1 & 2, Vol. 2")
+    return tag
+
+
+def _under_one_without_lengths(node) -> str:
+    record(node.mb, node.by(BAND), "Do the Heron", [(t, None) for t in SONGS])
+    node.bring(BAND, "Marsh Songs. Second Part", STUDIO)
+    _of_before(node, "Marsh Songs. Second Part", "Do the Heron")
+    return "Marsh Songs. Second Part"
+
+
+# {the case: (what makes it, the group the canon finds for the album then)}
+MISNAMED = {
+    "a best-of beside the concert": (_under_the_concert, None),
+    "a best-of under the first album": (_under_the_first_album, None),
+    "a disc under another volume": (_under_another_volume, "Piano Concertos nos. 4 & 5"),
+    "a group with no lengths": (_under_one_without_lengths, None)}
+
+
+def _then(node, tag: str, group: str) -> tuple:
+    """The album's title and group in the end: a node without the dump gives a group's name to the credited artist's album alone."""
+    return tag if group is None or node.fake and tag.startswith("Joost") else group, group
+
+
+@pytest.mark.parametrize("case", MISNAMED)
+def test_an_album_named_after_another_has_its_own_title_again(node, case):
+    build, group = MISNAMED[case]
+    tag = build(node)
+    beside = {t: a for t, a in node.albums().items() if t != tag}
+    _lived_with(node)
+    before = _life(node)
+    assert node.albums()[tag][0] != tag
+    st = _step(node)
+    assert (st["albums_renamed"], st["artists_woken"]) == (1, 1)
+    assert node.albums()[tag][:2] == (tag, None)
+    assert _step(node)["albums_renamed"] == 0
+    node.canon()
+    node.whole_pass()
+    assert node.albums()[tag][:2] == _then(node, tag, group)
+    # the card he rated stays rated, the listens and the sessions go with the files
+    assert _life(node) == before
+    assert {t: a for t, a in node.albums().items() if t != tag} == beside
+    cur = node.cur
+    cur.execute("SELECT release_year AS y FROM albums al JOIN album_variants av ON av.album_id = al.id WHERE av.raw_title = %s", (tag,))
+    year = {"_under_the_concert": 2012, "_under_another_volume": 2015}.get(build.__name__, 2004)
+    assert cur.fetchone()["y"] == year
+    assert _step(node)["albums_renamed"] == 0
+
+
+@pytest.mark.parametrize("cut", ("canon.misnamed.leave", "canon.album_titles._sessions_follow", "canon.occurrence.settle_copies"),
+                         ids=("before a copy leaves", "within the move", "at its end"))
+@pytest.mark.parametrize("case", MISNAMED)
+def test_a_step_cut_short_goes_on_at_the_next_start(node, case, cut):
+    """Two albums to put right: the run stops at the first, then at the second."""
+    build, group = MISNAMED[case]
+    tag = build(node)
+    record(node.mb, node.by("Seven Gulls"), "Pier", CONCERT_2)
+    node.bring("Seven Gulls", "Gulls Forever", STUDIO)
+    _of_before(node, "Gulls Forever", "Pier")
+    _lived_with(node)
+    before, listed = _life(node), node.albums()
+    import importlib
+    module, name = cut.rsplit(".", 1)
+    real = getattr(importlib.import_module(module), name)
+    for passed in (0, 1):
+        with pytest.MonkeyPatch.context() as m:
+            left = [passed]
+
+            def stop(*a, **k):
+                if not left[0]:
+                    raise RuntimeError("the node stopped")
+                left[0] -= 1
+                return real(*a, **k)
+            m.setattr(cut, stop)
+            with pytest.raises(RuntimeError):
+                _step(node)
+        assert sum(node.albums()[t][0] != listed[t][0] for t in listed) == passed
+        assert _life(node) == before
+    assert _step(node)["albums_renamed"] == 1
+    node.canon()
+    node.whole_pass()
+    assert node.albums()[tag][:2] == _then(node, tag, group) and node.albums()["Gulls Forever"][:2] == ("Gulls Forever", None)
+    assert _life(node) == before
+
+
+@pytest.mark.parametrize("by", ("user", "ai", "positional", "phantom", "a copy's places", "another node", "the seed", "no tag kept"))
+def test_a_group_another_gave_is_not_the_steps_to_take(node, by):
+    tag = _under_the_first_album(node)
+    cur = node.cur
+    if by in ("user", "ai", "positional", "phantom"):
+        cur.execute("UPDATE albums SET mb_match_confidence = %s WHERE musicbrainz_id IS NOT NULL", (by,))
+    elif by == "a copy's places":
+        cur.execute("UPDATE album_variants SET positional_bound = TRUE")
+    elif by == "another node":
+        cur.execute("UPDATE albums SET imported = TRUE")
+    elif by == "the seed":
+        cur.execute("INSERT INTO seed_picks (album_id, tier, rank) SELECT id, 1, 9001 FROM albums WHERE musicbrainz_id IS NOT NULL")
+    else:
+        cur.execute("UPDATE album_variants SET raw_title = NULL")
+    before = node.albums()
+    st = _step(node)
+    assert (st["albums_renamed"], st["artists_woken"]) == (0, 0) and node.albums() == before
+    assert before[None if by == "no tag kept" else tag][0] == BAND
+
+
+@pytest.mark.parametrize("tag, songs, name", (
+    ("Oak Hits (CD1)", STUDIO, LIVE),                                   # a disc's number would name the album
+    ("Hochwasser", off(CONCERT, 3), LIVE),                              # a retitle, the lengths of the group's
+    (f"{LIVE} - Deck Art", off(CONCERT, 14), LIVE),                     # an edition by its name, no lengths asked
+    ("Christmas Oak", STUDIO[:3] + [(f"Carol {n}", 150 + n) for n in range(7)], LIVE),  # not by the titles either
+), ids=("a disc", "a retitle", "an edition", "too few songs"))
+def test_what_the_step_leaves(node, tag, songs, name):
+    record(node.mb, node.by(BAND), name, CONCERT)
+    node.bring(BAND, tag, songs)
+    _of_before(node, tag, name)
+    before = node.albums()
+    assert _step(node)["albums_renamed"] == 0
+    assert node.albums() == before and before[tag][0] == name
+
+
+def test_an_album_the_canon_finds_its_own_group_for_is_the_canons(node):
+    tag = _under_the_first_album(node)
+    record(node.mb, node.by(BAND), "Ultimate Oak", STUDIO)
+    assert _step(node)["albums_renamed"] == 0 and node.albums()[tag][0] == BAND
+    node.whole_pass()
+    assert node.albums()[tag] == ("Ultimate Oak", "Ultimate Oak", 10)
+
+
+def test_a_bootleg_of_the_group_is_the_group(node):
+    """MusicBrainz files a bootleg of other takes, under another name, in the album's own group."""
+    tag = _under_the_first_album(node)
+    node.cur.execute("SELECT id FROM mb_release_group WHERE gid = %s", (gid(f"group {BAND}"),))
+    node.mb.release(gid("release boot"), BAND, node.cur.fetchone()["id"], node.by(BAND),
+                    [(t, sec * 1000, gid(f"boot/{t}")) for t, sec in STUDIO], status=3)
+    before = node.albums()
+    assert _step(node)["albums_renamed"] == 0 and node.albums() == before and before[tag][0] == BAND
+
+
+@pytest.mark.parametrize("without", ("the group", "its tracklists"))
+def test_a_node_that_holds_no_rows_of_the_group_leaves_the_album(node, without):
+    tag = _under_the_first_album(node)
+    cur = node.cur
+    if without == "the group":
+        cur.execute("UPDATE mb_release_group SET gid = gen_random_uuid() WHERE gid = %s", (gid(f"group {BAND}"),))
+    else:
+        cur.execute("DELETE FROM mb_track")
+    before = node.albums()[tag][0]
+    assert _step(node)["albums_renamed"] == 0 and node.albums()[tag][0] == before == BAND
+
+
+def test_a_start_runs_the_step_once(node, scratch_dsn, monkeypatch, caplog):
+    from urllib.parse import urlparse
+    import db_migrate
+    import seed_import
+    from config import settings
+    url = urlparse(scratch_dsn)
+    for key, value in dict(host=url.hostname, port=url.port, user=url.username, password=url.password,
+                           db=url.path.lstrip("/")).items():
+        monkeypatch.setattr(settings, f"postgres_{key}", value)
+    marked = db_migrate._marked
+    monkeypatch.setattr(db_migrate, "_marked", lambda c, name: marked(c, name) if name == "misnamed_albums_v1" else True)
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
+    tag = _under_the_first_album(node)
+    node.cur.execute("DELETE FROM _schema_migrations WHERE filename = 'misnamed_albums_v1'")
+    with caplog.at_level("INFO"):
+        first = db_migrate.apply_pending()
+    assert first["misnamed_albums"]["albums_renamed"] == 1 and node.albums()[tag][:2] == (tag, None)
+    assert [r.getMessage() for r in caplog.records if r.name == "canon.misnamed"] == [
+        f"misnamed_albums_v1: {BAND}: '{tag}' has its own title again, not '{BAND}': its songs are not that record's "
+        "by their lengths or takes"]
+    _of_before(node, tag, BAND)
+    assert "misnamed_albums" not in db_migrate.apply_pending() and node.albums()[tag][0] == BAND

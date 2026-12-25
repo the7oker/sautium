@@ -342,24 +342,59 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
     the album strongly or its group's title agrees with the name its files
     give it — a compilation always needs the title; and where that title is
     not the album's, the lengths bear the group out (_RG_BY_LENGTHS)."""
+    w = _weigh(album_id, artist_id, rel)
+    return w is not None and w["borne_out"] and _holds(w, w["cov"])
+
+
+def by_titles_alone(album_id: str, artist_id: str, copy: int, rels: Sequence[dict]) -> bool:
+    """Whether a release group, by its releases `rels`, holds a copy of the
+    album by its songs' titles and is refused by all else _covers asks: the
+    lengths, and which take of a song each side names (canon.misnamed)."""
+    held = False
+    for rel in rels:
+        w = _weigh(album_id, artist_id, rel, copy)
+        if w is None:
+            continue
+        if w["borne_out"] and _holds(w, w["cov"]):
+            return False
+        held = held or _holds(w, w["titled"])
+    return held
+
+
+def _holds(w: dict, cov: int) -> bool:
+    """_covers' gate over a weighed release, `cov` of the album's songs on it."""
+    from canon.content import _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN, _RG_OWNED_STRONG
+    if not w["total"] or cov < _RG_OWNED_MIN * w["total"] or cov < 0.5 * w["rel_total"]:
+        return False
+    named = (w["namesim"] or 0) >= _RG_NAME_MIN
+    if w["is_comp"] and not named:
+        return False
+    return named or (cov >= _RG_OWNED_STRONG * w["total"] and cov >= _RG_MIN_CONTENT)
+
+
+def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None) -> Optional[dict]:
+    """An owned album, or one copy of it, against one release: how many of its
+    songs are on it, by title (`titled`) and as the takes both sides name
+    (`cov`), and what the names and lengths say (`borne_out`). None for a
+    release that is no candidate."""
     from canon import versions
-    from canon.content import (_RG_BY_LENGTHS, _RG_DURTOL, _RG_FAR_S, _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN,
-                               _RG_OWNED_STRONG, _RG_SIM, _TAGGED_AS, _bare, _norm)
+    from canon.content import _RG_BY_LENGTHS, _RG_DURTOL, _RG_FAR_S, _RG_SIM, _TAGGED_AS, _bare, _norm
     from discography import base_title
     group = rel.get("group") or {}
     tracks = rel["tracks"]
     if rel.get("status") in ("Bootleg", "Pseudo-Release") or not tracks:
-        return False
+        return None
     if group.get("primary_type") not in ("Album", "EP", "Single", None):   # no type: as _RG_SQL admits it
-        return False
+        return None
     album = db_query_one(f"""SELECT {_TAGGED_AS} AS tags,
                                     (SELECT name FROM artists WHERE id = %(artist)s::uuid) AS artist FROM albums a
                                LEFT JOIN album_variants av ON av.album_id = a.id
                                 AND EXISTS (SELECT 1 FROM owned_files f WHERE f.album_variant_id = av.id)
+                                AND (%(copy)s::int IS NULL OR av.id = %(copy)s::int)
                               WHERE a.id = %(a)s::uuid GROUP BY a.id""",
-                         {"a": str(album_id), "artist": str(artist_id)})
+                         {"a": str(album_id), "artist": str(artist_id), "copy": copy})
     if album is None:
-        return False
+        return None
     rgn = f"f_unaccent({_norm('CAST(%(gtitle)s AS text)')})"
     called = f"(CASE WHEN {_NAMED_AS_IT} THEN (SELECT {versions.mostly('claims')} FROM theirs) ELSE 0 END)"
     row = db_query_one(f"""
@@ -377,19 +412,21 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
               JOIN tracks t ON t.id = mf.track_id
               JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
                                    AND ta.artist_id = %(artist)s::uuid
-             WHERE a.id = %(album)s::uuid GROUP BY t.id, mf.duration_seconds),
+             WHERE a.id = %(album)s::uuid AND (%(copy)s::int IS NULL OR av.id = %(copy)s::int)
+             GROUP BY t.id, mf.duration_seconds),
         fit AS (
-            SELECT o.id, min(abs(r.length / 1000.0 - o.dur)) AS apart
+            SELECT o.id, min(abs(r.length / 1000.0 - o.dur)) FILTER (WHERE a.take) AS apart, bool_or(a.take) AS take
               FROM owned o JOIN theirs r
                 ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
                AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)
-               AND {versions.same('o', 'r', 'abs(r.length / 1000.0 - o.dur)')}
+             CROSS JOIN LATERAL (SELECT {versions.same('o', 'r', 'abs(r.length / 1000.0 - o.dur)')} AS take) a
              GROUP BY o.id),
         n AS (
             SELECT (SELECT count(DISTINCT id) FROM owned) AS total,
-                   (SELECT count(*) FROM fit) AS owned_cov,
+                   (SELECT count(*) FROM fit) AS titled,
+                   (SELECT count(*) FROM fit WHERE take) AS owned_cov,
                    (SELECT count(*) FROM fit WHERE apart > {_RG_FAR_S}) AS far,
-                   (SELECT count(*) FROM fit WHERE apart IS NULL) AS unsaid,
+                   (SELECT count(*) FROM fit WHERE take AND apart IS NULL) AS unsaid,
                    (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('w.title')})),
                                         similarity({rgn}, f_unaccent({_norm('w.base')}))))
                       FROM unnest(CAST(%(names)s AS text[]), CAST(%(bases)s AS text[])) AS w(title, base)) AS namesim,
@@ -397,8 +434,8 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                        SELECT 1 FROM unnest(CAST(%(names)s AS text[]) || CAST(%(bases)s AS text[])
                                             || CAST(%(bares)s AS text[])) AS w(name)
                         WHERE f_unaccent({_norm('w.name')}) = {rgn}) AS so_named)
-        SELECT n.total, n.owned_cov AS cov, n.namesim, {_RG_BY_LENGTHS} AS borne_out FROM n""",
-                       {"artist": str(artist_id), "album": str(album_id),
+        SELECT n.total, n.titled, n.owned_cov AS cov, n.namesim, {_RG_BY_LENGTHS} AS borne_out FROM n""",
+                       {"artist": str(artist_id), "album": str(album_id), "copy": copy,
                         "titles": [t["title"] or "" for t in tracks],
                         "lengths": [t["length_ms"] for t in tracks],
                         "recs": [t["recording"] for t in tracks],
@@ -407,15 +444,7 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                         "names": album["tags"], "bases": [base_title(t) for t in album["tags"]],
                         "bares": [b for t in album["tags"] for b in (_bare(t, album["artist"]), f"{album['artist']} {t}")],
                         "named": named_as(rel, album["tags"])})
-    total, cov = row["total"], row["cov"]
-    if not total or cov < _RG_OWNED_MIN * total or cov < 0.5 * len(tracks):
-        return False
-    if not row["borne_out"]:
-        return False
-    named = (row["namesim"] or 0) >= _RG_NAME_MIN
-    if set(group.get("secondary_types") or ()) & _COMPILATION_TYPES and not named:
-        return False
-    return named or (cov >= _RG_OWNED_STRONG * total and cov >= _RG_MIN_CONTENT)
+    return {**row, "rel_total": len(tracks), "is_comp": bool(set(group.get("secondary_types") or ()) & _COMPILATION_TYPES)}
 
 
 def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],

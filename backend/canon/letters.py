@@ -40,9 +40,8 @@ from typing import Dict, List
 from sqlalchemy import text
 
 import mb_answers
-from album_identity import group_key
 from canon import confirm, versions
-from canon.album_titles import _minted, _move, copies_of, give_own_titles
+from canon.album_titles import leave, who_leaves
 from canon.content import (_CASCADE, _GROUP_TRACKS_SQL, _RESIDUE_FIT_SHARE, _TRACK_STRIP, WAKE_OWNED_SQL, _group_fit,
                            _norm)
 from canon.identity import AUTHORED_ELSEWHERE
@@ -266,20 +265,6 @@ _OF_THE_GROUP = f"""
                           AND NOT title_numbers_disagree(g.nums, o.nums)) AS theirs"""
 
 
-# An album's credit to an artist none of whose files, and no copy of whose
-# credit, it holds
-_STRAY_CREDITS = """
-    DELETE FROM album_artists aa USING artists ar
-     WHERE ar.id = aa.artist_id AND aa.album_id = CAST(:a AS uuid) AND aa.role = 'primary'
-       AND ar.id = ANY(CAST(:artists AS uuid[]))
-       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = aa.album_id)
-       AND NOT EXISTS (SELECT 1 FROM album_variants av
-                        WHERE av.album_id = aa.album_id AND lower(av.raw_artist) = lower(ar.name))
-       AND NOT EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
-                         JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-                        WHERE av.album_id = aa.album_id AND ta.artist_id = ar.id)"""
-
-
 def _false_groups(st: dict, gates: dict) -> None:
     leaving: Dict[str, List[dict]] = defaultdict(list)
     for r in db_query(_BARE_COPIES, gates):
@@ -292,45 +277,20 @@ def _false_groups(st: dict, gates: dict) -> None:
         leaving[r["album"]].append(r)
     moved = {"files": 0, "tracks_settled": 0, "albums": set()}
     for album, copies in leaving.items():
-        held, gone = copies_of([album]), {r["v"] for r in copies}
-        stay = [c for _sink, mine, files in held for c in mine if files[c["id"]] and c["id"] not in gone]
-        # a disc of bonus tracks, or another copy, is of the album its tag
-        # names, whichever of that album's copies the recordings are on
-        theirs = {group_key(c["title"], c["credit"]) for c in stay if c["title"] and c["credit"]}
-        copies = [r for r in copies if group_key(r["title"], r["credit"]) not in theirs]
+        held, stay, copies = who_leaves(album, copies)
         if not copies:
             continue
-        gone = {r["v"] for r in copies}
         with get_db_context() as db:
             # the folder rule has the last word on where they go: a copy the
             # canon had lifted out of an artist's loose tracks is one of them
             db.execute(text("UPDATE media_files SET tags_read_rev = 0 WHERE album_variant_id = ANY(:v)"),
-                       {"v": sorted(gone)})
+                       {"v": sorted(r["v"] for r in copies)})
             read_again(db)
             st["artists_woken"] += db.execute(text(
                 WAKE_OWNED_SQL + f" AND ar.id IN ({_PRIMARY_OF} f.album_variant_id IN "
                 "(SELECT id FROM album_variants WHERE album_id = CAST(:a AS uuid)))"), {"a": album}).rowcount
             db.commit()
-        if not stay or any(_minted(r["title"], r["credit"]) == album for r in copies):
-            # none is the group's, or the row is by its id the one that goes:
-            # a copy of the group's own finds its group again
-            give_own_titles([album], held, moved)
-        else:
-            artists = {r["a"] for r in db_query("""
-                SELECT DISTINCT ta.artist_id::text AS a FROM owned_files f
-                  JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-                 WHERE f.album_variant_id = ANY(%(v)s)""", {"v": sorted(gone)})}
-            with get_db_context() as db:
-                lock_credits(db)
-                db.execute(text("UPDATE album_variants SET release_mbid = NULL, edition = NULL WHERE id = ANY(:v)"),
-                           {"v": sorted(gone)})
-                for sink, mine, files in held:
-                    going = {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
-                             for c in mine if c["id"] in gone}
-                    if going:
-                        _move(sink, going, moved, apart=sorted(going), db=db)
-                db.execute(text(_STRAY_CREDITS), {"a": album, "artists": sorted(artists)})
-                db.commit()
+        leave(album, copies, held, stay, moved)
         st["albums_renamed"] += len(copies)
 
 

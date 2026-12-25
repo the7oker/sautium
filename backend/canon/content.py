@@ -1275,6 +1275,21 @@ def _release_groups(cur, artist_id, name: str, names: dict, copy: int = None) ->
     return {r["album_id"]: (r["rg_mbid"], r["rel_mbid"]) for r in cur.fetchall()}
 
 
+def group_of_a_copy(artist_id: str, name: str, album_id: str, copy: int, tag: str) -> Optional[str]:
+    """The release group the cascade gives a copy of the artist's album asked
+    alone, by its own tag (canon.misnamed)."""
+    cands, _near = _whom(artist_id, name)
+    if not cands:
+        return None
+    with get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        _load_recs(cur, cands, artist_id)
+        cur.execute("ANALYZE _recs")
+        try:
+            return _release_groups(cur, artist_id, name, {album_id: [tag]}, copy=copy).get(album_id, (None, None))[0]
+        finally:
+            cur.execute("RESET pg_trgm.similarity_threshold")  # don't leak to the pool
+
+
 def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     """Read-only cascaded recording-centric resolve. Materialises the candidate
     recordings once (TEMP _recs), then each cascade pass re-matches only the

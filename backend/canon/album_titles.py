@@ -383,6 +383,57 @@ def give_own_titles(albums: List[str], held: list, st: dict) -> None:
         db.commit()
 
 
+def who_leaves(album: str, copies: List[dict]) -> Tuple[list, list, List[dict]]:
+    """Of `copies` (`v`, `title`, `credit`) that are not of the album's group,
+    those that leave it, after its copies by who holds them (copies_of) and
+    those that stay. A disc of bonus tracks, or another copy, is of the album
+    its tag names, whichever of that album's copies the songs are on."""
+    held, gone = copies_of([album]), {r["v"] for r in copies}
+    stay = [c for _sink, mine, files in held for c in mine if files[c["id"]] and c["id"] not in gone]
+    theirs = {group_key(c["title"], c["credit"]) for c in stay if c["title"] and c["credit"]}
+    return held, stay, [r for r in copies if group_key(r["title"], r["credit"]) not in theirs]
+
+
+# An album's credit to an artist none of whose files, and no copy of whose
+# credit, it holds
+_STRAY_CREDITS = """
+    DELETE FROM album_artists aa USING artists ar
+     WHERE ar.id = aa.artist_id AND aa.album_id = CAST(:a AS uuid) AND aa.role = 'primary'
+       AND ar.id = ANY(CAST(:artists AS uuid[]))
+       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = aa.album_id)
+       AND NOT EXISTS (SELECT 1 FROM album_variants av
+                        WHERE av.album_id = aa.album_id AND lower(av.raw_artist) = lower(ar.name))
+       AND NOT EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+                         JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                        WHERE av.album_id = aa.album_id AND ta.artist_id = ar.id)"""
+
+
+def leave(album: str, copies: List[dict], held: list, stay: list, st: dict) -> None:
+    """The copies who_leaves named leave the album for the one their files'
+    tags name; where none stays, the album drops its group with them."""
+    gone = {r["v"] for r in copies}
+    if not stay or any(_minted(r["title"], r["credit"]) == album for r in copies):
+        # none is the group's, or the row is by its id the one that goes:
+        # a copy of the group's own finds its group again
+        give_own_titles([album], held, st)
+        return
+    artists = {r["a"] for r in db_query("""
+        SELECT DISTINCT ta.artist_id::text AS a FROM owned_files f
+          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+         WHERE f.album_variant_id = ANY(%(v)s)""", {"v": sorted(gone)})}
+    with get_db_context() as db:
+        lock_credits(db)
+        db.execute(text("UPDATE album_variants SET release_mbid = NULL, edition = NULL WHERE id = ANY(:v)"),
+                   {"v": sorted(gone)})
+        for sink, mine, files in held:
+            going = {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
+                     for c in mine if c["id"] in gone}
+            if going:
+                _move(sink, going, st, apart=sorted(going), db=db)
+        db.execute(text(_STRAY_CREDITS), {"a": album, "artists": sorted(artists)})
+        db.commit()
+
+
 # ── moving ───────────────────────────────────────────────────────────────────
 
 # A slot of a listening session names the album it was queued from, and a
