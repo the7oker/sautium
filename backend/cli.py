@@ -8,13 +8,18 @@ import logging.config
 import sys
 import time
 
-import click
-from sqlalchemy import text
+# The command's own run alone, as withhold.py
+if __name__ == "__main__":
+    from desktop.config_manager import bootstrap_launcher_env
+    bootstrap_launcher_env("cli")
 
-from config import settings, LOGGING_CONFIG
-from database import get_db_context, engine
-from ensemble_instruments import present_instruments
-from track_filter import get_filtered_track_ids, describe_filters, track_filter_options
+import click  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+from config import settings, LOGGING_CONFIG  # noqa: E402
+from database import get_db_context, engine  # noqa: E402
+from ensemble_instruments import present_instruments  # noqa: E402
+from track_filter import get_filtered_track_ids, describe_filters, track_filter_options  # noqa: E402
 
 logger = logging.getLogger(__name__)
 

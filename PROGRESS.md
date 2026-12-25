@@ -1893,6 +1893,14 @@ proxy, a long path, a first start with no network.
   dropped the ref of the release it is on, which `updater.head_release` reads:
   from the second start after an update on, the start line, the diagnostics, a
   backup's manifest and a scrobble named "commit f2d70b01a2c4".
+- **A command typed by hand on a launcher's host finds its node.** On a Mac
+  every `python -m …` of the backend ended on "No module named 'desktop'": the
+  launcher gives its backend PYTHONPATH, a shell does not. The path file
+  Windows' embedded interpreter had gets a Mac's `runtime` too
+  (`python_env.ensure_project_pth`). `backend.env` names the port, since
+  `cli scan` and `pairing` asked 8000 of a node on 18000, and `pairing` printed
+  the Docker node's 8800 in its link. `cli` reads that file as `backup` does:
+  it took `config`'s default database, a Docker node's on a host with both.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
