@@ -32,8 +32,8 @@ from uuid import UUID, uuid5
 logger = logging.getLogger(__name__)
 
 # Mirrors backend/mb_dump_load.py MB_LOAD_LOCK_KEY — the full-dump loader holds
-# this advisory lock EXCLUSIVE for its whole TRUNCATE+COPY pass; slice reads and
-# writes take it SHARED — never beside a load, never in a canon run's way.
+# this advisory lock EXCLUSIVE for its whole pass over the tables; slice reads
+# and writes take it SHARED — never beside a load, never in a canon run's way.
 MB_LOAD_LOCK_KEY = 0x6D626C64
 
 MAX_NAMES_PER_REQUEST = 50
@@ -695,8 +695,8 @@ def match_artist_ids(conn, name: str) -> list:
     """The mb_artist ids the slice of `name` covers, sorted. Raises DumpBusy
     while the loader runs."""
     with conn.cursor() as cur:
-        # The loader holds this lock exclusive for its whole TRUNCATE+COPY pass —
-        # serving half-truncated tables would poison the requester, so answer
+        # The loader holds this lock exclusive for its whole pass over the tables —
+        # serving half-loaded tables would poison the requester, so answer
         # 503. A shared probe: a canon run reading mb_* is no reason to refuse.
         cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (MB_LOAD_LOCK_KEY,))
         if not cur.fetchone()[0]:
