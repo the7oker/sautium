@@ -67,10 +67,11 @@ class FakeMusicBrainz:
         return mbid_
 
     def release_group(self, mbid_: str, title: str, artist_credit: list, *, primary="Album",
-                      secondary: Sequence[str] = (), first_release_date=None) -> str:
+                      secondary: Sequence[str] = (), first_release_date=None, disambiguation="") -> str:
         self.entities["release_group"][mbid_] = {
             "id": mbid_, "title": title, "primary-type": primary,
             "secondary-types": list(secondary), "first-release-date": first_release_date or "",
+            "disambiguation": disambiguation,
             "artist-credit": copy.deepcopy(artist_credit)}
         for c in artist_credit:
             self.credited.setdefault(c["artist"]["id"], []).append(mbid_)

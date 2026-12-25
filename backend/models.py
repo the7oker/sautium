@@ -579,6 +579,7 @@ class MediaFile(Base):
     # Track position within album variant
     track_number = Column(Integer)
     disc_number = Column(Integer, default=1)
+    disc = Column(SmallInteger)     # which disc of its album it is on, where its tags are not the word (canon.card_names)
     track_total = Column(Integer)   # the totals the file's tags declare
     disc_total = Column(Integer)
 
@@ -605,6 +606,7 @@ class MediaFile(Base):
     raw_artist = Column(Text)
     raw_album_artist = Column(Text)
     raw_album = Column(Text)
+    album_key = Column(Text, Computed("public.compare_key(raw_album)", persisted=True))
     raw_year = Column(Text)
     raw_genre = Column(Text)   # the genre tag as read; album_genres' filetag counts derive from it
     raw_composers = Column(ARRAY(Text))   # split, before naming; NULL = read before CREDITS-1
@@ -1361,11 +1363,13 @@ class HqpLibraryFile(Base):
     duration_seconds = Column(Numeric(10, 2))
     track_number = Column(Integer)
     disc_number = Column(Integer, default=1)
+    disc = Column(SmallInteger)     # as media_files.disc
     # Tags as HQPlayer reported them — the same ground truth media_files keeps
     raw_track_name = Column(Text)
     raw_artist = Column(Text)
     raw_album_artist = Column(Text)
     raw_album = Column(Text)
+    album_key = Column(Text, Computed("public.compare_key(raw_album)", persisted=True))
     raw_year = Column(Text)
     raw_composers = Column(ARRAY(Text))   # LibraryFile composer, split; NULL = read before CREDITS-1
     recording_mbid = Column(UUID(as_uuid=False))  # materialised MB recording for THIS file, stamped by the canon

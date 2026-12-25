@@ -3157,6 +3157,8 @@ img:not([hidden]) + .placeholder-badge { display: none; }
 .album-tracklist .disc-header:first-child {
   padding-top: calc(4 * var(--px));
 }
+.album-tracklist .disc-header .disc-name { color: var(--color-text); }
+.album-tracklist .disc-header .disc-name::before { content: '· '; color: var(--color-text-muted); }
 
 /* ---- Listening-history session detail ----
    Same anatomy as the album screen; the context is the snapshot's own. */

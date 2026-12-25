@@ -32,7 +32,7 @@ import album_identity  # noqa: E402
 import discography  # noqa: E402
 import release_groups  # noqa: E402
 import scanner  # noqa: E402
-from canon import album_titles, content, occurrence  # noqa: E402
+from canon import album_titles, card_names, content, occurrence  # noqa: E402
 from discography import base_title, release_match_key, split_edition, title_residual  # noqa: E402
 from tests import mb_fakes  # noqa: E402
 from tests.mb_fakes import Slice, mbid  # noqa: E402
@@ -148,7 +148,7 @@ def old_node(monkeypatch):
             m.setattr(mod, "group_key", lambda t, c: (album_titles.old_group_key(t, c)[0] or " ",
                                                       album_titles.old_group_key(t, c)[1]))
         m.setattr(album_identity, "_DIR_DISC_RE", OLD_DISC_FOLDER)
-        m.setattr(content, "names_edition", album_titles.old_names_edition)
+        m.setattr(card_names, "names_edition", album_titles.old_names_edition)
         m.setattr(content, "_another_version", lambda titles, rg: False)     # nor did it ask (2026-12-25)
         m.setattr(content, "base_title", album_titles.old_title_key)
         for mod in (discography, release_groups):
@@ -531,7 +531,7 @@ def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
     with old_node():
         _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN, year="2001") + other)
         _canon()
-    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Повінь (Live))": grp["Берег"]}
+    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Повінь, Live)": grp["Берег"]}
     cur.execute("INSERT INTO genres (id, name) VALUES (gen_random_uuid(), 'Чуже') RETURNING id")
     genre = cur.fetchone()["id"]
     cur.execute("""INSERT INTO album_genres (album_id, genre_id, source)
@@ -697,7 +697,7 @@ def test_a_group_of_another_word_stays(cur, old_node, why):
     else:
         cur.execute("TRUNCATE mb_track, mb_medium CASCADE")
     assert album_titles.run()["names_given_back"] == 0
-    assert _groups(cur)["Берег (Повінь (Live))"] == grp["Берег"]
+    assert _groups(cur)["Берег (Повінь, Live)"] == grp["Берег"]
 
 
 def test_the_missing_albums_of_every_script_are_offered(cur):

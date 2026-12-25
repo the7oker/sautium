@@ -7658,7 +7658,9 @@
       for (const t of tracksList) {
         if (hasMultipleDiscs && t.disc_number && t.disc_number !== lastDisc) {
           lastDisc = t.disc_number;
-          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}</div>`);
+          const discName = (d.disc_names || {})[t.disc_number];
+          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}${
+            discName ? ` <span class="disc-name">${escapeHtml(discName)}</span>` : ''}</div>`);
         }
         if (isPhantom) {
           // No local audio → the row streams. Key/BPM appear once a preview has

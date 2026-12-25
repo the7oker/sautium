@@ -33,7 +33,7 @@ import track_similarity
 import zero_shot
 from desktop.machine_tier import usable_cores
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_LATIN, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
-                         Typed, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
+                         TypedAlbum, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
 from uuid_utils import artist_uuid
 
 _VA_ID = str(artist_uuid("Various Artists"))
@@ -239,9 +239,9 @@ _LOOSE_NAMED = (
     "WHERE laa.album_id = al.id AND laa.role = 'primary')")
 
 
-def _typed(q: str) -> Typed:
+def _typed(q: str) -> TypedAlbum:
     from transliterate import latinize
-    return Typed(q, (latinize(q) or "")[:255] or None)
+    return TypedAlbum(q, (latinize(q) or "")[:255] or None)
 
 
 def _text_tool(q: str) -> Tool:
@@ -269,7 +269,7 @@ def _text_tool(q: str) -> Tool:
     and its score equals a prefix's 0.85, below an exact name's 1.0."""
     typed = _typed(q)
     artist = typed.name("a.name_latin", "a.name")
-    album = typed.title("al.title_latin", "al.title")
+    album = typed.album("al")
     track = typed.title("t.title_latin", "t.title")
     sources = [
         Source("artist_name", "artists", artist.score,
@@ -291,9 +291,9 @@ def _text_tool(q: str) -> Tool:
     loose = f"CASE WHEN al.loose THEN {_LOOSE_NAMED} END"
     # A title and its artist, a word from each: it lifts what holds the track,
     # as the title alone does.
-    for key, table, row, targets in (("track_halves", "tracks", "t", ("track", "album", "artist")),
-                                     ("album_halves", "albums", "al", ("album",))):
-        halves = typed.halves(table, row)
+    for key, table, halves, targets in (
+            ("track_halves", "tracks", typed.halves("tracks", "t"), ("track", "album", "artist")),
+            ("album_halves", "albums", typed.album_halves("al"), ("album",))):
         if halves:
             sources.append(Source(key, table, halves.score, targets=targets,
                                   floor=0.3, ceil=1.0, weight=1.0, retrieve=halves.retrieve))

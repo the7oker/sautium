@@ -903,6 +903,78 @@ the design session, 2026-12-07). Its word to the pages
 credits named (past 500, "all"): only a page among them reads again. Local: no seal, no sync,
 not in the seed or the share.
 
+### Whose the plain title is
+
+An album's id is its title and its artist, so two records of one title, or two
+editions of one, want one card. Since 2026-12-25 (CARD-NAME-1; B-307, B-652,
+B-653) an artist's owned cards are dealt all together (`canon.card_names`), as
+one function of his tags, his songs and MusicBrainz's rows: no card's present
+name, id or age is read, but the name of one no release group vouches for,
+which has no other source. Until then whoever came first had the title and the
+other was called by what stood at that moment ("(Alt)" in one pass, "(Alt 1)"
+in the next).
+
+- **Is it the group's.** A copy whose songs are under half the group's, by
+  recording, title or place and length, leaves the group it was joined to; a
+  card a tier weighed by itself (`mb_match_confidence`) has its verdict. The
+  discs of a set are asked as a whole. A group MusicBrainz knows neither the
+  titles nor a length of says nothing.
+- **Which copies are one card.** Of a group: the discs of a set, by the folder
+  rule's own reading; copies of the same tracks, of one tag, with eight tenths
+  of their songs in common, or of the same lengths place by place; and
+  different discs of one release of MusicBrainz's that share no take of a song,
+  where half of its discs at least are here and none is a record of its own.
+  Copies no group holds are one by their tag alone; two cards of one title and
+  one tag, made under two spellings of the artist, among them.
+- **The plain title** goes to the edition whose tag is the title and says
+  nothing more, else to nobody; an album with one edition here has it. Where a
+  seed pick or another node's listed record stands for the group, one edition
+  always has it: the title's id would stand beside his editions as a record he
+  lacks.
+- **The words of the others**: its release's title in MusicBrainz, its tag's,
+  the disc's mark, the year; of a second record of one title MusicBrainz's
+  comment on the group first (`mb_release_group.comment`,
+  `mbws_release_groups.comment`), its kind (Single, EP) and its year. Words that
+  are all the title's, the artist's name, a year alone or one letter are none,
+  and words two editions share tell nothing apart. "(Alt)" is what is left when
+  all are taken.
+
+A card that keeps its name to the letter keeps its id, whoever's credit it was
+made with, while no other card needs it; any other gets the id of its name and
+its artist. An id a record has that is not to be moved (another
+author's, a seed pick's) makes its name not to be had. An artist is one
+transaction, under the derives' lock: what leaves a group goes with the group's
+genres, tracklist, cover address and year taken off; the copies that move are
+set aside before any lands, for a folder may hold copies of two albums that
+trade them; the listening sessions follow the files they played, a rating, a
+description and the rest the card with most of the songs; and the names are one
+answer (`identity.rename_albums`). What stands as it should is not written. It
+runs as the last of the editions step (`content.apply_editions`), and once over
+all at a start, `db_migrate`'s `card_names_v1`, the owner's yes of 2026-12-25
+on its list. On a node fed by slices MusicBrainz's answers bear out each group,
+by one card of it, its name and the releases a name or a set leans on, and an
+artist with an answer missing stays as he is; the step there only wakes the
+artists of the albums the slices' rows would change.
+
+**The disc a file is on** (`media_files.disc`, `hqp_library_files.disc`, delta
+146): of an album of several copies the medium of MusicBrainz's release, else
+what the folder or the tag says. It is the file's and not its copy's, for two
+discs in one folder are one copy of an album (`_merge_album_variants`), each
+known by its files' tag. An album's songs are in its order, then the file's own
+disc number, then the track's, on the page, in the queue and in a session kept
+(`sql_queries.song_order`): two folders of a set whose tags both say disc 1 were
+listed and played 1, 1, 2, 2. The page calls a disc by what its files' tag says
+and the other discs' do not ("Disc 2 · Sunrise", `card_names.disc_names`).
+
+**What goes by the card's name elsewhere.** A tile of several editions is called
+as their group (`release_groups._group_names`), none of them need be. The
+missing albums know an owned group by its own name too (`_derive_shelf`), and an
+album is found by its files' tags as by its title, at half the weight
+(`sql_queries.TypedAlbum`, over the files' stored `album_key`, its `compare_key`). A seed
+pick's tracklist is the release with the most in common with the copy and not
+the one that holds most of it (`discography._pick_order`): a disc of a box
+beside the album on one card would give every node the box.
+
 ### Our own similar artists are computed on the node
 
 **`artist_kin`** (since 2026-12-09, ARTIST-KIN-1; delta 100;

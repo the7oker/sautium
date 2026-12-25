@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 
 from covers import SLEEVE_NAMES, let_go, sleeve_order, sleeve_rank
 from name_key import name_key
-from release_groups import collapse_to_groups
+from release_groups import edition_clusters
 
 logger = logging.getLogger(__name__)
 
@@ -304,7 +304,7 @@ def _one_album_s(db: Session, folders: List[List[str]]) -> set:
     # a few first: the whole of a library in one folder is thousands, and two
     # that are not one album are found among any few of them
     return {tuple(albums) for albums in folders
-            if all(len(collapse_to_groups([rows[a] for a in albums[:n]])) == 1 for n in (8, len(albums)))}
+            if all(len(edition_clusters([rows[a] for a in albums[:n]])) == 1 for n in (8, len(albums)))}
 
 
 def matches(db: Session, pictures: Dict[str, int]) -> Dict[str, List[str]]:

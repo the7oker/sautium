@@ -1,0 +1,275 @@
+"""What an artist's cards are called and which copies are one (canon.card_names,
+CARD-NAME-1): the rule alone, over copies, groups and releases made up here."""
+
+import random
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+pytest.importorskip("sqlalchemy")
+
+from canon import card_names as cn  # noqa: E402
+
+BAND = "Oak Assembly"
+SONGS = ["Overture", "Harbour", "Night Bus", "Wheat", "Tin Roof", "Nadia", "Salt", "Kingfisher", "Last Bus", "Low Water"]
+MORE = ["Lantern", "Ferry", "Cinder", "Marl"]
+OTHERS = ["Slate", "Quarry", "Ember", "Thaw", "Gale"]
+
+
+def song(title, n, disc=1, key="", seconds=None):
+    """A song; `key`: whose take of it."""
+    seconds = seconds or 150 + sum(i * ord(c) for i, c in enumerate(title, 3)) % 211 + 7 * len(key)
+    return cn.Song(disc, n, title.lower(), float(seconds), f"{key}/{title}", f"{key}/{title}")
+
+
+def songs(titles, disc=1, key=""):
+    return [song(t, n, disc, key) for n, t in enumerate(titles, 1)]
+
+
+def discs_of(copies, group, weights):
+    return {c.id: disc for c, disc in cn.disc_numbers(copies, group, weights).items()}
+
+
+def ids(edition) -> tuple:
+    return tuple(sorted(c.id for c in edition.copies))
+
+
+class Shelf:
+    """An artist's cards and what MusicBrainz has of them."""
+
+    def __init__(self):
+        self.cards, self.copies, self.groups, self.elsewhere = [], {}, {}, set()
+
+    def group(self, name, releases, key="", comment=None, kind="Album", known=False):
+        """`releases`: (its title, [the titles of each disc], its year)."""
+        mbid = f"group {key or name}"
+        made = [cn.Release(f"{mbid} {n} {title}", title, [s for d, disc in enumerate(discs, 1)
+                                                         for s in songs(disc, d, key or name)], year)
+                for n, (title, discs, year) in enumerate(releases)]
+        self.groups[mbid] = cn.Group(mbid, name, comment, kind, min((r.year for r in made if r.year), default=None),
+                                     made, known)
+        return mbid
+
+    def own(self, tag, titles, group=None, key="", card=None, disc=1, folder=None, tier="overlap_verified",
+            year=None, given=False):
+        """A copy, on a card of its own or on the `card` of another's tag."""
+        card = card or tag
+        if card not in self.copies:
+            self.cards.append(cn.Card(card, card, group, tier if group else None, tier == "ai", "artist", BAND, given))
+            self.copies[card] = []
+        n = sum(map(len, self.copies.values())) + 1
+        key = key or (self.groups[group].name if group else "own")
+        self.copies[card].append(cn.Copy(n, card, tag, BAND, folder or f"/music/{BAND}/{tag}", songs(titles, disc, key),
+                                         year))
+        return n
+
+    def weights(self):
+        return cn._Weights(self.groups, lambda recordings, n, group: (group, tuple(recordings)) in self.elsewhere)
+
+    def deal(self, seed=0, **kw):
+        cards = list(self.cards)
+        random.Random(seed).shuffle(cards)
+        return cn.deal(cards, self.copies, self.weights(), BAND, **kw)
+
+    def named(self, **kw):
+        """{the copies of a card: its name}, the same whatever comes first."""
+        dealt = [{ids(e): e.name for e in self.deal(seed, **kw)} for seed in range(6)]
+        assert all(d == dealt[0] for d in dealt)
+        assert len(set(dealt[0].values())) == len(dealt[0])
+        return dealt[0]
+
+
+@pytest.fixture
+def shelf():
+    return Shelf()
+
+
+@pytest.fixture
+def tidewater(shelf):
+    """A record MusicBrainz has in two editions."""
+    return shelf.group("Tidewater", [("Tidewater", [SONGS], 2004), ("Tidewater (Anniversary Edition)", [SONGS + MORE], 2014)])
+
+
+# -- the plain title, and the words of the others ----------------------------------
+
+def test_the_plain_title_is_of_the_edition_whose_tag_is_the_title(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater)
+    b = shelf.own("Tidewater [Box]", SONGS + MORE, tidewater)
+    assert shelf.named() == {(a,): "Tidewater", (b,): "Tidewater (Anniversary Edition)"}
+
+
+def test_an_edition_owned_alone_has_the_plain_title(shelf, tidewater):
+    a = shelf.own("Tidewater (Promo)", SONGS, tidewater)
+    assert shelf.named() == {(a,): "Tidewater"}
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_title_no_tag_is_goes_to_nobody_unless_another_record_would_take_it(shelf, tidewater, known):
+    shelf.groups[tidewater].known = known
+    a = shelf.own("Tidewater (Promo)", SONGS, tidewater)
+    b = shelf.own("Tidewater (Anniversary Edition)", SONGS + MORE, tidewater)
+    assert shelf.named() == {(a,): "Tidewater (Promo)", (b,): "Tidewater" if known else "Tidewater (Anniversary Edition)"}
+
+
+def test_a_release_s_words_that_two_editions_share_tell_nothing_apart(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS], 2004), ("Tidewater: The Tapes", [SONGS[:5]], 2006),
+                                      ("Tidewater: The Tapes", [SONGS[5:]], 2006)])
+    a = shelf.own("Tidewater", SONGS, group)
+    b = shelf.own("Tidewater (Reel to Reel)", SONGS[:5], group)
+    c = shelf.own("Tidewater (Kitchen)", SONGS[5:], group)
+    assert shelf.named() == {(a,): "Tidewater", (b,): "Tidewater (Reel to Reel)", (c,): "Tidewater (Kitchen)"}
+
+
+@pytest.mark.parametrize("tag, words", [
+    ("Tidewater", None), ("tidewater", None), ("Tidewater (CD 2)", None), ("2004 - Tidewater", None),
+    ("Tidewater (2004)", None), ("Oak Assembly - Tidewater", None), ("Tidewater B", None),
+    ("Tidewater (Deluxe Edition)", "Deluxe Edition"), ("Tidewater [Remastered] (Japan)", "Remastered, Japan"),
+    ("Halo 7 - Tidewater", "Halo 7"), ("The Kitchen Tapes", "The Kitchen Tapes"),
+    ("Tidewater (Promo) [CD1]", "Promo")])
+def test_what_a_tag_says_beyond_the_title(tag, words):
+    assert cn._words(tag, "Tidewater", BAND) == words
+
+
+def test_words_in_brackets_hold_none(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater)
+    b = shelf.own("Tidewater [Live (Late Set)]", SONGS[:4] + OTHERS[:1], tidewater, key="Tidewater")
+    assert shelf.named() == {(a,): "Tidewater", (b,): "Tidewater (Live, Late Set)"}
+
+
+def test_alt_is_what_is_left(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS], 2004)])
+    a = shelf.own("Tidewater", SONGS, group, year=2004)
+    b = shelf.own("Tidewater", SONGS[:6], group, card="b", year=2004)
+    c = shelf.own("Tidewater", SONGS[3:], group, card="c", year=2004)
+    named = shelf.named()
+    # one tag is one edition: three copies of one card
+    assert named == {(a, b, c): "Tidewater"}
+    d = shelf.own("Tidewater (Promo)", SONGS[:6], group, year=2004)
+    assert shelf.named()[(a, b, c, d)] == "Tidewater"           # and the very songs of one of them
+
+
+# -- two records of one title -------------------------------------------------------
+
+@pytest.mark.parametrize("comment, kind, years, name", [
+    ("the harbour sessions", "Album", (2004, 2009), "Tidewater (the harbour sessions)"),
+    (None, "Single", (2004, 2004), "Tidewater (Single)"),
+    (None, "Album", (2004, 2009), "Tidewater (2009)"),
+    (None, "Album", (2004, 2004), "Tidewater (Alt)")])
+def test_the_second_record_of_a_title(shelf, comment, kind, years, name):
+    one = shelf.group("Tidewater", [("Tidewater", [SONGS], years[0])])
+    two = shelf.group("Tidewater", [("Tidewater", [OTHERS], years[1])], key="two", comment=comment, kind=kind)
+    a = shelf.own("Tidewater", SONGS, one, card="a")
+    b = shelf.own("Tidewater", OTHERS, two, key="two", card="b")
+    assert shelf.named() == {(a,): "Tidewater", (b,): name}
+
+
+def test_a_title_that_is_not_to_be_had(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater, year=2004)
+    assert shelf.named(taken=["Tidewater"]) == {(a,): "Tidewater (2004)"}
+
+
+def test_a_record_musicbrainz_does_not_know_keeps_its_name(shelf):
+    a = shelf.own("Kitchen Tapes", SONGS, card="Tapes from the Kitchen")
+    b = shelf.own("Cellar Tapes", OTHERS, card="Cellar Tapes (Alt 2)")
+    assert shelf.named() == {(a,): "Tapes from the Kitchen", (b,): "Cellar Tapes"}
+
+
+# -- whose a copy is ----------------------------------------------------------------
+
+def test_songs_that_are_not_the_group_s_leave_it(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater)
+    b = shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=None)
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {
+        (a,): ("Tidewater", tidewater), (b,): ("Quarry", None)}
+
+
+@pytest.mark.parametrize("tier", ["overlap_verified", "positional", "user", "ai"])
+def test_a_verdict_of_a_tier_stands(shelf, tidewater, tier):
+    shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier)
+    (e,) = shelf.deal()
+    assert (e.name, e.group) == ("Tidewater (Alt)" if tier == "ai" else "Tidewater", tidewater)
+
+
+def test_a_set_of_discs_is_asked_as_a_whole(shelf):
+    """One disc fits a best-of of the same songs; the set is the album."""
+    album = shelf.group("Tidewater", [("Tidewater", [SONGS[:5], SONGS[5:]], 2004)])
+    best = shelf.group("The Best of Oak Assembly", [("The Best of Oak Assembly", [SONGS[:5] + OTHERS], 2010)])
+    a = shelf.own("Tidewater (CD1)", SONGS[:5], best, key="Tidewater", tier=None)
+    b = shelf.own("Tidewater (CD2)", SONGS[5:], album)
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {(a, b): ("Tidewater", album)}
+
+
+# -- which copies are one card --------------------------------------------------------
+
+def test_the_discs_musicbrainz_knows_are_one_set(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, OTHERS], 2004)])
+    a = shelf.own("Tidewater: North", SONGS, group)
+    b = shelf.own("Tidewater: South", OTHERS, group)
+    (e,) = shelf.deal()
+    assert (ids(e), e.name) == ((a, b), "Tidewater")
+    assert discs_of(e.copies, group, shelf.weights()) == {a: 1, b: 2}
+
+
+def test_a_few_discs_of_a_big_box_are_no_set(shelf):
+    discs = [[f"{w} {n}" for n in range(1, 7)] for w in ("Pine", "Elm", "Ash", "Yew", "Fir")]
+    group = shelf.group("The Box", [("The Box", discs, 2011)])
+    a = shelf.own("Pines", discs[0], group)
+    b = shelf.own("Elms", discs[1], group)
+    assert set(shelf.named()) == {(a,), (b,)}
+    c = shelf.own("Ashes", discs[2], group)
+    assert set(shelf.named()) == {(a, b, c)}
+
+
+def test_a_disc_that_is_a_record_of_its_own_joins_no_set(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, OTHERS], 2004)])
+    a = shelf.own("Tidewater", SONGS, group)
+    b = shelf.own("Quarry", OTHERS, group)
+    shelf.elsewhere.add((group, tuple(sorted(f"Tidewater/{t}" for t in OTHERS))))
+    assert set(shelf.named()) == {(a,), (b,)}
+
+
+def test_discs_that_share_a_take_are_no_set(shelf):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, SONGS[:1] + OTHERS], 2004)])
+    a = shelf.own("Tidewater", SONGS, group)
+    b = shelf.own("Tidewater (South)", SONGS[:1] + OTHERS, group)
+    assert set(shelf.named()) == {(a,), (b,)}
+
+
+# -- the discs of a card ----------------------------------------------------------------
+
+@pytest.mark.parametrize("tags, folders, discs", [
+    (("Tidewater (CD1)", "Tidewater (CD2)"), (None, None), (1, 2)),
+    (("Tidewater", "Tidewater"), ("/m/Tidewater/CD1", "/m/Tidewater/CD2"), (1, 2)),
+    (("Tidewater (Disc One)", "Tidewater (Disc Two)"), (None, None), (1, 2)),
+    (("Tidewater (CD1)", "Tidewater (DVD)"), (None, None), (1, 2)),
+    (("Tidewater", "Tidewater"), ("/m/Tidewater", "/m/Tidewater [Vinyl]"), (None, None)),
+    (("Tidewater",), ("/m/Tidewater/CD2",), (None,))])
+def test_which_disc_a_copy_is(shelf, tags, folders, discs):
+    own = [shelf.own(tag, titles, card="card", folder=folder)
+           for tag, folder, titles in zip(tags, folders, (SONGS, OTHERS))]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == dict(zip(own, discs))
+
+
+@pytest.mark.parametrize("tags, names", [
+    ({1: "Tidewater: North", 2: "Tidewater: South"}, {1: "North", 2: "South"}),
+    ({1: "Tidewater", 2: "Tidewater (Bonus Disc)"}, {2: "Bonus Disc"}),
+    ({1: "Tidewater (Deluxe Edition) [CD1]", 2: "Tidewater (Deluxe Edition) [CD2]"}, {}),
+    ({1: "Tidewater - Box Edition - The Harbour", 2: "Tidewater - Box Edition - The Mill"},
+     {1: "The Harbour", 2: "The Mill"}),
+    ({1: "Tidewater Tapes Vol. 1 [LTD]", 2: "Tidewater Tapes Vol. 2 [LTD]"}, {}),
+    ({1: "Tidewater, Side A", 2: "Tidewater, Side B"}, {}),
+    ({1: "Disc 1", 2: None}, {}), ({}, {})])
+def test_a_disc_s_own_name(tags, names):
+    assert cn.disc_names("Tidewater", BAND, tags) == names
+
+
+@pytest.mark.parametrize("mark, n", [("1", 1), ("012", 12), ("two", 2), ("iv", 4), ("xii", 12), ("dvd", None),
+                                     ("2011", None), ("0", None), ("", None), (None, None)])
+def test_a_mark_that_is_a_number(mark, n):
+    assert cn._number(mark) == n

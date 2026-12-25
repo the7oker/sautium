@@ -1310,11 +1310,13 @@ CREATE TABLE IF NOT EXISTS hqp_library_files (
     duration_seconds NUMERIC(10, 2),
     track_number INTEGER,
     disc_number INTEGER DEFAULT 1,
+    disc SMALLINT,                          -- as media_files.disc
     -- Tags as HQPlayer reported them — the same ground truth media_files keeps
     raw_track_name TEXT,
     raw_artist TEXT,
     raw_album_artist TEXT,
     raw_album TEXT,
+    album_key TEXT GENERATED ALWAYS AS (public.compare_key(raw_album)) STORED,
     raw_year TEXT,
     raw_composers TEXT[],                   -- LibraryFile composer, split; NULL = read before CREDITS-1
     recording_mbid UUID,                    -- materialised MB recording for THIS file, stamped by the canon like media_files'
@@ -1496,6 +1498,12 @@ CREATE TABLE IF NOT EXISTS media_files (
     duration_seconds NUMERIC(10, 2),
     track_number INTEGER,
     disc_number INTEGER DEFAULT 1,
+    -- Which disc of its album the file is on, where the album is several
+    -- copies, or one folder's files of several tags (canon.card_names
+    -- .disc_numbers): MusicBrainz's medium, else what the folder or the tag
+    -- says. NULL where `disc_number` is the word. An album's songs are in the
+    -- order of this, else of that (sql_queries.song_order).
+    disc SMALLINT,
     -- The totals the file's own tags declare (TRACKTOTAL / "n/N", DISCTOTAL):
     -- an album whose files declare positions that are not all here is
     -- arriving by its own words, and the canon waits for it (LIBRARY-WATCH).
@@ -1521,6 +1529,7 @@ CREATE TABLE IF NOT EXISTS media_files (
     raw_artist TEXT,
     raw_album_artist TEXT,
     raw_album TEXT,
+    album_key TEXT GENERATED ALWAYS AS (public.compare_key(raw_album)) STORED,  -- finds the album by its files' tag
     raw_year TEXT,
     raw_genre TEXT,                                 -- the genre tag as read; album_genres' filetag counts derive from it
     -- the composers the tags name, split, before naming (credits.split_names);
@@ -3384,6 +3393,9 @@ CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_
 CREATE INDEX IF NOT EXISTS idx_artists_name_latin_trgm ON artists USING gin (name_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_albums_title_latin_trgm ON albums USING gin (title_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_tracks_title_latin_trgm ON tracks USING gin (title_latin gin_trgm_ops);
+-- An album is found by its files' own tags too (sql_queries.TypedAlbum)
+CREATE INDEX IF NOT EXISTS idx_media_files_album_key_trgm ON media_files USING gin (album_key gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_album_key_trgm ON hqp_library_files USING gin (album_key gin_trgm_ops);
 
 -- Phase 0b: CJK multi-form aliases — a second Latin reading for kana-less Han
 -- (中森明菜 is stored as its pinyin reading in name_latin; its Japanese reading
@@ -6082,7 +6094,8 @@ CREATE TABLE IF NOT EXISTS mbws_release_groups (
     mbid               UUID PRIMARY KEY,
     title              TEXT NOT NULL,
     primary_type       TEXT,
-    first_release_date TEXT
+    first_release_date TEXT,
+    comment            TEXT            -- its disambiguation
 );
 CREATE TABLE IF NOT EXISTS mbws_release_group_types (
     release_group  UUID NOT NULL REFERENCES mbws_release_groups(mbid) ON DELETE CASCADE,

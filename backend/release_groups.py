@@ -193,17 +193,16 @@ def _resolve(album_id) -> List[dict]:
     return [by_id[seed["id"]]]
 
 
-def _group_name(comp: List[dict]) -> str:
-    """The release group's display name — the MB RG name when known, else the
-    primary edition's title with any edition qualifier stripped."""
-    primary = comp[0]
-    mbid = primary["mbid"] or next((a["mbid"] for a in comp if a["mbid"]), None)
-    if mbid:
-        row = db_query_one(
-            "SELECT name FROM mb_release_group WHERE gid = %(g)s::uuid", {"g": mbid})
-        if row and row["name"]:
-            return row["name"]
-    return split_edition(primary["title"])[0] or primary["title"]
+def _group_names(comps: List[List[dict]]) -> List[str]:
+    """Each release group's display name — the MB RG name when known, else the
+    primary edition's title with any edition qualifier stripped. No edition
+    need be called by it (canon.card_names)."""
+    mbids = [next((a["mbid"] for a in comp if a["mbid"]), None) for comp in comps]
+    named = {r["gid"]: r["name"] for r in db_query(
+        "SELECT gid::text AS gid, name FROM mb_release_group WHERE gid = ANY(%(g)s::uuid[])",
+        {"g": sorted({str(m) for m in mbids if m})})} if any(mbids) else {}
+    return [named.get(str(mbid)) or split_edition(comp[0]["title"])[0] or comp[0]["title"]
+            for mbid, comp in zip(mbids, comps)]
 
 
 def edition_clusters(rows: List[dict]) -> List[List[dict]]:
@@ -226,7 +225,7 @@ def release_group_meta(album_id) -> Optional[dict]:
     comp = _resolve(album_id)
     if not comp:
         return None
-    return {"id": comp[0]["id"], "name": _group_name(comp),
+    return {"id": comp[0]["id"], "name": _group_names([comp])[0],
             "edition_count": len(comp)}
 
 
@@ -234,8 +233,9 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
     """Collapse a shelf of album rows to one representative per release group.
 
     Each returned row is a copy of the group's primary edition row plus
-    ``group_id`` and ``edition_count``, its ``not_here`` (where the rows carry
-    the tile's mark) the group's; input order is preserved by first
+    ``group_id`` and ``edition_count``, its ``title`` (where there are several
+    editions) and its ``not_here`` (where the rows carry the tile's mark) the
+    group's; input order is preserved by first
     appearance. Rows must carry ``id``, ``title`` and ``musicbrainz_id`` (or
     ``mbid``). Pass ``artist_id`` when every row shares one primary artist (the
     artist shelf) so the same-artist fallback applies without a per-row lookup.
@@ -249,11 +249,15 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
     comp_of: Dict[str, int] = {}
     primary_of: Dict[int, str] = {}
     size_of: Dict[int, int] = {}
-    for i, comp in enumerate(_components(albums)):
-        primary_of[i] = _order(comp)[0]["id"]
+    several: Dict[int, List[dict]] = {}
+    for i, comp in enumerate(map(_order, _components(albums))):
+        primary_of[i] = comp[0]["id"]
         size_of[i] = len(comp)
+        if len(comp) > 1:
+            several[i] = comp
         for a in comp:
             comp_of[a["id"]] = i
+    name_of = dict(zip(several, _group_names(list(several.values()))))
 
     by_id = {r["id"]: r for r in rows}
     marks: Dict[int, list] = {}
@@ -269,6 +273,7 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
         prow = dict(by_id[primary_of[ci]])
         prow["group_id"] = primary_of[ci]
         prow["edition_count"] = size_of[ci]
+        prow["title"] = name_of.get(ci, prow["title"])
         if "not_here" in prow:
             # The group's tile is out only when no edition of it opens here:
             # each row's mark is sql_queries.album_away of an owned album (a

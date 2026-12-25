@@ -1,0 +1,489 @@
+"""Which copies are one card, and what each is called, on the rows of a node
+(CARD-NAME-1; the rule itself: test_card_names.py).
+
+What the owner gave a card — a rating, a cover, an evening, a listen, a
+description, a slot of the queue — goes with the songs it was given for: when
+two cards trade names, when discs that lay on two cards come to one, when a
+card parts. On a node with the dump, where the one-time step (card_names_v1)
+does it, and on one fed by slices, where the step wakes the artists and the
+canon does it by MusicBrainz's answers.
+
+On a real PostgreSQL built from the migrations, MusicBrainz's rows and its
+answers made up (mb_fakes); skipped without a cluster."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend", REPO / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+pytest.importorskip("psycopg2")
+pytest.importorskip("sqlalchemy")
+
+from mb_fakes import drain, gid  # noqa: E402
+from tests.test_canon_takes_db import BAND, STUDIO, node  # noqa: E402,F401
+from tests.test_copy_removal_db import library  # noqa: E402,F401
+from uuid_utils import album_uuid  # noqa: E402
+
+NIGHT = [(f"Lantern {i}", 150 + 17 * i) for i in range(1, 9)]
+DAWN = [(f"Rooster {i}", 141 + 19 * i) for i in range(1, 8)]
+DEMOS = [(f"Sketch {i}", 97 + 23 * i) for i in range(1, 7)]
+
+
+class Shelf:
+    """The band's cards, as a canon before this rule left them."""
+
+    def __init__(self, node, band=BAND):
+        self.node, self.cur, self.band = node, node.cur, band
+        self.n = 0
+
+    def group(self, title, *releases, comment=None, kind="Album") -> str:
+        """MusicBrainz's group of these releases: (title, disc, disc, …)."""
+        mb, credit = self.node.mb, self.node.by(self.band)
+        group = gid(f"group {self.band} {title} {comment}")
+        row = mb.release_group(group, title, credit, kind)
+        self.cur.execute("UPDATE mb_release_group SET comment = %s WHERE id = %s", (comment, row))
+        for name, *discs in releases:
+            release = None
+            for n, songs in enumerate(discs, 1):
+                listed = [(t, sec * 1000, gid(f"{group}/{name}/{t}")) for t, sec in songs]
+                if release is None:
+                    release = mb.release(gid(f"release {group} {name}"), name, row, credit, listed)
+                else:
+                    mb.disc(release, n, None, credit, listed)
+        return group
+
+    def copy(self, tag, songs, title=None, group=None, tier="overlap_verified") -> None:
+        """A folder of files, its card called `title` until the step."""
+        self.node.bring(self.band, tag, songs)
+        if title or group:
+            self.card(tag, title or tag, group, tier)
+
+    def card(self, tag, title, group=None, tier="overlap_verified") -> None:
+        self.cur.execute("UPDATE albums SET id = %s, title = %s, musicbrainz_id = %s, mb_match_confidence = %s WHERE id = %s",
+                         (str(album_uuid(title, self.band)), title, group, tier if group else None, self.album(tag)))
+
+    def album(self, tag) -> str:
+        self.cur.execute("SELECT DISTINCT v.album_id::text AS id FROM album_variants v JOIN media_files f "
+                         "ON f.album_variant_id = v.id WHERE f.raw_album = %s AND f.raw_artist = %s", (tag, self.band))
+        (row,) = self.cur.fetchall()
+        return row["id"]
+
+    def step(self) -> None:
+        """What a node's start does once, and the canon that follows it."""
+        import db_migrate
+        self.stats = db_migrate._name_cards()
+        if self.node.fake:
+            self.node.canon()
+
+    def names(self) -> dict:
+        """{the tag of a file: (its card's title, its group's name)}"""
+        self.cur.execute("""
+            SELECT DISTINCT f.raw_album AS tag, al.title, g.name AS grp FROM media_files f
+              JOIN album_variants v ON v.id = f.album_variant_id JOIN albums al ON al.id = v.album_id
+              LEFT JOIN mb_release_group g ON g.gid = al.musicbrainz_id WHERE f.raw_artist = %s""", (self.band,))
+        rows = self.cur.fetchall()
+        assert len({r["tag"] for r in rows}) == len(rows), rows
+        return {r["tag"]: (r["title"], r["grp"]) for r in rows}
+
+    def titles(self) -> dict:
+        return {tag: title for tag, (title, _g) in self.names().items()}
+
+    def live(self, tag) -> int:
+        """A life of its own for the card of a tag: everything that names an album, once."""
+        self.n += 1
+        n, album, cur = self.n, self.album(tag), self.cur
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (n, f"cover {n}", album))
+        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'lastfm', %s)",
+                    (album, f"about {n}"))
+        cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, str(n) * 32))
+        cur.execute("""WITH s AS (INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at)
+                                  VALUES ('album', %s, %s, now()) RETURNING id)
+                       INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id)
+                       SELECT s.id, row_number() OVER (ORDER BY f.id), f.track_id, f.id, v.album_id
+                         FROM s, media_files f JOIN album_variants v ON v.id = f.album_variant_id
+                        WHERE v.album_id = %s""", (f"evening {n}", album, album))
+        cur.execute("""INSERT INTO listening_history (media_file_id, track_id, started_at, completed)
+                       SELECT f.id, f.track_id, now(), true FROM media_files f WHERE f.raw_album = %s""", (tag,))
+        return n
+
+    def life(self, tag) -> dict:
+        """What the card of a tag's files has now."""
+        album = self.album(tag)
+        self.cur.execute("""
+            SELECT al.user_rating::float AS rating, al.cover_url AS cover,
+                   (SELECT array_agg(summary ORDER BY summary) FROM album_descriptions WHERE album_id = al.id) AS about,
+                   (SELECT array_agg(left(mbid::text, 1) ORDER BY mbid) FROM ai_album_refusals WHERE album_id = al.id) AS refused,
+                   (SELECT array_agg(title ORDER BY title) FROM listening_sessions WHERE origin_album_id = al.id) AS evenings
+              FROM albums al WHERE al.id = %s""", (album,))
+        return self.cur.fetchone()
+
+    def astray(self) -> list:
+        """What names one album while the file it means lies on another: a slot
+        of an evening, a listen whose track is not its file's."""
+        self.cur.execute("""
+            SELECT 'slot' AS what, f.raw_album FROM session_tracks st JOIN media_files f ON f.id = st.media_file_id
+              JOIN album_variants v ON v.id = f.album_variant_id
+             WHERE st.album_id IS DISTINCT FROM v.album_id OR st.track_id <> f.track_id
+            UNION ALL
+            SELECT 'listen', f.raw_album FROM listening_history h JOIN media_files f ON f.id = h.media_file_id
+             WHERE h.track_id <> f.track_id
+            UNION ALL
+            SELECT 'genre or artist', al.title FROM albums al
+             WHERE EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)
+               AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = al.id)""")
+        return self.cur.fetchall()
+
+    def rows(self) -> list:
+        """Everything the step writes, to be compared."""
+        self.cur.execute("""
+            SELECT v.id AS copy, v.edition, v.release_mbid, al.id::text AS album, al.title, al.title_latin, al.musicbrainz_id,
+                   al.mb_match_confidence, al.release_year, f.id AS file, f.disc, f.track_id, f.recording_mbid
+              FROM media_files f JOIN album_variants v ON v.id = f.album_variant_id JOIN albums al ON al.id = v.album_id
+             WHERE f.raw_artist = %s ORDER BY f.id""", (self.band,))
+        return [dict(r) for r in self.cur.fetchall()]
+
+    def placed(self) -> list:
+        """Which card each file is on, and its disc of it."""
+        return [(r["file"], r["copy"], r["album"], r["title"], r["musicbrainz_id"], r["disc"]) for r in self.rows()]
+
+    def stays(self) -> None:
+        """A whole pass keeps the names, a second step and pass every row."""
+        placed = self.placed()
+        self.node.whole_pass()
+        assert self.placed() == placed
+        was = self.rows()
+        self.step()
+        self.node.whole_pass()
+        assert self.rows() == was
+
+
+@pytest.fixture
+def shelf(node):  # noqa: F811
+    return Shelf(node)
+
+
+@pytest.fixture
+def editions(shelf):
+    """A group of two editions that share no song."""
+    shelf.tide = shelf.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", NIGHT))
+    return shelf
+
+
+# -- what the owner gave a card goes with its songs --------------------------------
+
+@pytest.mark.parametrize("were", [("Tidewater (Alt)", "Tidewater"), ("Tidewater (Night Sessions)", "Tidewater"),
+                                  ("Tidewater", "Tidewater (Alt)"), ("Tidewater", "Tidewater (Night Sessions)")],
+                         ids=("a chain", "a trade", "one is right", "both are"))
+def test_the_plain_title_is_its_editions(editions, were):
+    s = editions
+    s.copy("Tidewater", STUDIO)
+    s.copy("Tidewater (Night Sessions)", NIGHT)
+    for tag, title in (("Tidewater", "aside"), ("Tidewater (Night Sessions)", were[1]), ("Tidewater", were[0])):
+        s.card(tag, title, s.tide)
+    lives = {tag: s.live(tag) for tag in ("Tidewater", "Tidewater (Night Sessions)")}
+    s.step()
+    assert s.names() == {t: (t, "Tidewater") for t in lives}
+    for tag, n in lives.items():
+        assert s.life(tag) == {"rating": n, "cover": f"cover {n}", "about": [f"about {n}"], "refused": [str(n)],
+                               "evenings": [f"evening {n}"]}
+        assert s.album(tag) == str(album_uuid(tag, BAND))
+    assert s.astray() == []
+    s.stays()
+
+
+@pytest.mark.parametrize("one_folder", [False, True], ids=("a folder each", "one folder"))
+def test_two_discs_under_two_names_are_one_card(shelf, one_folder):
+    """Both tagged disc 1. The page and the player take them in the discs'
+    order, each called by its tag; what either card had is the one's."""
+    s = shelf
+    box = s.group("Lighthouse", ("Lighthouse", NIGHT, DAWN))
+    if one_folder:
+        import scanner
+        from config import settings
+        root = f"{settings.music_library_path}/{BAND}/Lighthouse"
+        scanner.import_metadata([(root, {
+            "file_path": f"{root}/{tag[-6:-1]}{n}.flac", "title": t, "artist": BAND, "album_artist": BAND, "album": tag,
+            "year": 2004, "date": "2004", "track_number": n, "disc_number": 1, "track_total": None, "disc_total": None,
+            "duration_seconds": sec, "file_format": "FLAC", "is_lossless": True, "sample_rate": 44100, "bit_depth": 16,
+            "barcode": None}) for tag, songs in (("Lighthouse (Sunset)", NIGHT), ("Lighthouse (Sunrise)", DAWN))
+            for n, (t, sec) in enumerate(songs, 1)], sink=scanner.LOCAL_FILES, stats={})
+        s.card("Lighthouse (Sunrise)", "Lighthouse (Alt)", box)
+        s.card("Lighthouse (Sunset)", "Lighthouse", box)
+    else:
+        s.copy("Lighthouse (Sunrise)", DAWN, "Lighthouse (Alt)", box)
+        s.copy("Lighthouse (Sunset)", NIGHT, "Lighthouse", box)
+    more, less = s.live("Lighthouse (Sunset)"), s.live("Lighthouse (Sunrise)")
+    from playback.queue import items_for_media_ids, rebind_origins
+    s.cur.execute("SELECT id FROM media_files WHERE raw_album = 'Lighthouse (Sunrise)' ORDER BY track_number LIMIT 1")
+    (slot,) = items_for_media_ids([s.cur.fetchone()["id"]])
+
+    s.step()
+    assert set(s.names().values()) == {("Lighthouse", "Lighthouse")}
+    album = s.album("Lighthouse (Sunset)")
+    assert album == s.album("Lighthouse (Sunrise)") == str(album_uuid("Lighthouse", BAND))
+    assert s.life("Lighthouse (Sunset)") == {
+        "rating": more, "cover": f"cover {more}", "about": [f"about {more}"], "refused": [str(more), str(less)],
+        "evenings": [f"evening {more}", f"evening {less}"]}
+    assert s.astray() == [] and rebind_origins([slot]) == [None]
+
+    from routers import albums, player
+    page = albums.get_album(album, variant_id=None)
+    order = [t for t, _s in NIGHT + DAWN]
+    assert [t["title"] for t in page["tracks"]] == order == [r["title"] for r in player._album_rows(album)]
+    assert [t["disc_number"] for t in page["tracks"]] == [1] * len(NIGHT) + [2] * len(DAWN)
+    assert page["disc_names"] == {1: "Sunset", 2: "Sunrise"}
+    from playback import sessions
+    played = {"id": 0, "origin": "album", "title": "", "origin_album_id": album, "seed_track_id": None}
+    slots = sessions._snapshot_slots_for(s.cur, played, [])
+    s.cur.execute("SELECT title FROM tracks t JOIN unnest(%s::uuid[]) WITH ORDINALITY o(id, n) ON o.id = t.id ORDER BY o.n",
+                  ([x[0] for x in slots],))
+    assert [r["title"] for r in s.cur.fetchall()] == order
+    s.stays()
+
+
+def test_a_card_of_two_records_parts(editions):
+    """Its life stays with most of its songs; an evening's slots go with the files."""
+    s = editions
+    s.copy("Tidewater", STUDIO)
+    s.copy("Tidewater (Night Sessions)", NIGHT)
+    s.card("Tidewater", "Tidewater", s.tide)
+    s.cur.execute("UPDATE album_variants SET album_id = %s", (s.album("Tidewater"),))
+    s.cur.execute("DELETE FROM albums a WHERE NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = a.id)")
+    n = s.live("Tidewater")
+    s.step()
+    assert s.titles() == {t: t for t in ("Tidewater", "Tidewater (Night Sessions)")}
+    assert s.life("Tidewater")["rating"] == n and s.life("Tidewater")["evenings"] == [f"evening {n}"]
+    assert s.life("Tidewater (Night Sessions)") == {"rating": None, "cover": None, "about": None, "refused": None,
+                                                    "evenings": None}
+    assert s.astray() == []
+    s.stays()
+
+
+def test_a_card_of_another_record_leaves_the_group_and_is_called_by_its_tag(editions):
+    s = editions
+    s.copy("Tidewater", STUDIO, "Tidewater", s.tide)
+    s.copy("Kitchen Sketches", DEMOS, "Tidewater (Alt)", s.tide, tier=None)
+    n = s.live("Kitchen Sketches")
+    s.step()
+    assert s.names() == {"Tidewater": ("Tidewater", "Tidewater"), "Kitchen Sketches": ("Kitchen Sketches", None)}
+    assert s.life("Kitchen Sketches")["rating"] == n and s.life("Kitchen Sketches")["evenings"] == [f"evening {n}"]
+    s.cur.execute("SELECT mb_match_confidence AS tier FROM albums WHERE title = 'Kitchen Sketches'")
+    assert s.cur.fetchone()["tier"] is None
+    s.stays()
+
+
+def test_two_groups_of_one_name_are_told_apart_by_what_musicbrainz_says(shelf):
+    """The better known has the name; the other its comment, on a node with no
+    dump as on one with it."""
+    s = shelf
+    first = s.group("Oak Assembly", ("Oak Assembly", STUDIO))
+    second = s.group("Oak Assembly", ("Oak Assembly", NIGHT), comment="green cover", kind="EP")
+    s.copy("Oak Assembly", STUDIO, "Oak Assembly (2)", first)
+    s.copy("Oak Assembly EP", NIGHT, "Oak Assembly", second)
+    s.step()
+    assert s.titles() == {"Oak Assembly": "Oak Assembly", "Oak Assembly EP": "Oak Assembly (green cover)"}
+    s.stays()
+
+
+# -- the rows that stand in the way --------------------------------------------------
+
+def test_three_records_of_one_title_have_three_cards(shelf):
+    """The third stood on the second's "(Alt)" card, under its group."""
+    s = shelf
+    known = [s.group("Tidewater", ("Tidewater", songs), comment=c) for songs, c in ((STUDIO, None), (NIGHT, "night"), (DAWN, "dawn"))]
+    s.copy("Tidewater", STUDIO, "Tidewater", known[0])
+    s.copy("Tidewater [Alfa 12]", NIGHT, "Tidewater (Alt)", known[1])
+    s.node.bring(BAND, "Tidewater", DAWN, folder="another one")
+    s.cur.execute("UPDATE album_variants SET album_id = %s WHERE directory_path LIKE '%%another one'",
+                  (s.album("Tidewater [Alfa 12]"),))
+    s.step()
+    s.node.whole_pass()
+    s.cur.execute("""SELECT al.title, left(t.title, 7) AS song, g.comment, count(*) AS n FROM media_files f
+                       JOIN album_variants v ON v.id = f.album_variant_id JOIN albums al ON al.id = v.album_id
+                       JOIN tracks t ON t.id = f.track_id JOIN mb_release_group g ON g.gid = al.musicbrainz_id
+                      WHERE t.title ~ '^(Lantern|Rooster)' GROUP BY 1, 2, 3 ORDER BY 1""")
+    assert [tuple(r.values()) for r in s.cur.fetchall()] == [
+        ("Tidewater (dawn)", "Rooster", "dawn", len(DAWN)), ("Tidewater (night)", "Lantern", "night", len(NIGHT))]
+    s.cur.execute("SELECT count(*) AS n FROM albums a WHERE EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = a.id)")
+    assert s.cur.fetchone()["n"] == 3
+    s.stays()
+
+
+def test_a_disc_s_mark_alone_makes_no_edition(editions):
+    """"(CD1)" of songs MusicBrainz lacks is no disc of the album beside it."""
+    s = editions
+    s.node.bring(BAND, "Tidewater", STUDIO)
+    s.node.bring(BAND, "Tidewater (CD1)", DEMOS)
+    s.node.whole_pass()
+    assert s.names()["Tidewater"] == ("Tidewater", "Tidewater")
+    title, group = s.names()["Tidewater (CD1)"]
+    assert group is None and title != "Tidewater" and s.album("Tidewater") != s.album("Tidewater (CD1)")
+    s.stays()
+
+
+def test_one_album_under_two_spellings_of_its_artist_is_one_card(shelf):
+    """MusicBrainz knows the band by both and lacks the album."""
+    s = shelf
+    s.node._credits[BAND] = s.node.mb.artist(gid(f"artist {BAND}"), BAND, aliases=[f"{BAND} Band"])
+    s.group("Lighthouse", ("Lighthouse", DAWN))
+    s.copy("Lighthouse", DAWN)
+    s.node.bring(BAND, "Tidewater", DEMOS, folder="one")
+    s.node.bring(f"{BAND} Band", "Tidewater", DEMOS, folder="two")
+    s.node.whole_pass()
+    s.cur.execute("""SELECT al.title, ar.name, count(DISTINCT v.id) AS copies FROM albums al JOIN album_variants v ON v.album_id = al.id
+                       JOIN album_artists aa ON aa.album_id = al.id AND aa.role = 'primary' JOIN artists ar ON ar.id = aa.artist_id
+                      GROUP BY al.id, al.title, ar.name ORDER BY 1""")
+    assert [tuple(r.values()) for r in s.cur.fetchall()] == [("Lighthouse", BAND, 1), ("Tidewater", BAND, 2)]
+
+
+def _standing(s, title, group, imported):
+    """A record he has no copy of, under the id of a name."""
+    s.cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence, imported) "
+                  "VALUES (%s, %s, %s, 'overlap_verified', %s)", (str(album_uuid(title, BAND)), title, group, imported))
+    s.cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists WHERE name = %s",
+                  (str(album_uuid(title, BAND)), BAND))
+
+
+def test_a_record_another_node_gave_keeps_its_name(editions):
+    """The edition of his takes the next name it has."""
+    s = editions
+    other = s.group("Tidewater", ("Tidewater", DAWN), comment="another")
+    s.copy("Tidewater", STUDIO, "Tidewater (Alt)", s.tide)
+    _standing(s, "Tidewater", other, True)
+    s.step()
+    assert s.titles()["Tidewater"] != "Tidewater"
+    s.cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE id = %s", (str(album_uuid("Tidewater", BAND)),))
+    assert s.cur.fetchone()["g"] == other
+    s.stays()
+
+
+def test_a_listed_record_of_another_group_gives_his_card_its_name(editions):
+    s = editions
+    other = s.group("Tidewater", ("Tidewater", DAWN), comment="another", kind="EP")
+    s.copy("Tidewater", STUDIO, "Tidewater (Alt)", s.tide)
+    _standing(s, "Tidewater", other, False)
+    s.step()
+    assert s.names() == {"Tidewater": ("Tidewater", "Tidewater")}
+    s.stays()
+
+
+# -- a run cut short -------------------------------------------------------------------
+
+def test_a_step_cut_short_is_whole_and_goes_on(node, monkeypatch):  # noqa: F811
+    """An artist is one transaction: the one it failed at is as he was, all of
+    him, the other is done, and the next run does the rest."""
+    from canon import card_names
+    ours, theirs = Shelf(node), Shelf(node, "Tin Choir")
+    for s in (ours, theirs):
+        tide = s.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", NIGHT))
+        s.copy("Tidewater", STUDIO, "Tidewater (Alt)", tide)
+        s.copy("Tidewater (Night Sessions)", NIGHT, "Tidewater", tide)
+    write = card_names._write
+
+    def cut(db, changes, cards):
+        now = write(db, changes, cards)
+        if changes[0].credit == BAND:
+            raise OSError("the power went")
+        return now
+    monkeypatch.setattr(card_names, "_write", cut)
+    was = ours.placed()
+    ours.step()
+    assert ours.placed() == was
+    assert theirs.titles() == {t: t for t in ("Tidewater", "Tidewater (Night Sessions)")}
+    monkeypatch.setattr(card_names, "_write", write)
+    ours.step()
+    assert ours.titles() == theirs.titles()
+    ours.stays()
+
+
+def test_the_step_wakes_only_whose_cards_a_node_without_the_dump_would_change(node):  # noqa: F811
+    ours, theirs = Shelf(node), Shelf(node, "Tin Choir")
+    for s, title in ((ours, "Tidewater (Alt)"), (theirs, "Tidewater")):
+        tide = s.group("Tidewater", ("Tidewater", STUDIO))
+        s.copy("Tidewater", STUDIO, title, tide)
+    node.cur.execute("UPDATE artists SET last_mb_sync = now()")
+    import db_migrate
+    st = db_migrate._name_cards()
+    node.cur.execute("SELECT name FROM artists WHERE last_mb_sync IS NULL")
+    assert [r["name"] for r in node.cur.fetchall()] == ([BAND] if node.fake else [])
+    assert st["woken"] == bool(node.fake)
+    assert ours.titles() == {"Tidewater": "Tidewater (Alt)" if node.fake else "Tidewater"}
+
+
+# -- found by a tag ------------------------------------------------------------------
+
+def test_an_album_is_found_by_its_files_tags_below_its_title(shelf, monkeypatch):
+    from sqlalchemy import text
+    from database import get_db_context
+    from discovery_engine import _typed
+    from routers import player
+    s = shelf
+    box = s.group("Lighthouse", ("Lighthouse", NIGHT, DAWN))
+    s.copy("Lighthouse (Sunset)", NIGHT, "Lighthouse", box)
+    s.copy("Lighthouse (Sunrise)", DAWN, "Lighthouse (Alt)", box)
+    s.copy("Sunrise", STUDIO)
+    s.step()
+
+    def found(q, halves=False):
+        typed = _typed(q)
+        m = typed.album_halves("al") if halves else typed.album("al")
+        with get_db_context() as db:
+            return [r[0] for r in db.execute(text(
+                f"SELECT al.title FROM albums al WHERE {m.retrieve} ORDER BY {m.order or m.score} DESC"), typed.params)]
+    assert found("sunrise") == ["Sunrise", "Lighthouse"]
+    assert found("lighthouse sunset") == ["Lighthouse"]
+    assert found(f"{BAND} sunset", halves=True) == ["Lighthouse"]
+    assert found("nobody") == []
+
+    monkeypatch.setattr(player, "_play_album_rows", lambda album: album["album"])
+    assert [player.play_album(player.PlayAlbumRequest(album_name=q)) for q in ("sunrise", "lighthouse sunset", "lighthouse")] == [
+        "Sunrise", "Lighthouse", "Lighthouse"]
+
+
+def test_a_namesake_of_an_album_he_has_is_not_offered(shelf):
+    """Though each edition he has of it is called by its own name alone."""
+    from discography import sync_artist_discography
+    s = shelf
+    s.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", NIGHT), ("Tidewater (Dawn Sessions)", DAWN))
+    s.group("Tidewater", ("Tidewater", DEMOS), comment="demos")
+    s.group("Lighthouse", ("Lighthouse", DAWN))
+    for tag, songs in (("Tidewater (Night Sessions)", NIGHT), ("Tidewater (Dawn Sessions)", DAWN)):
+        s.copy(tag, songs)
+    s.node.whole_pass()
+    assert s.names() == {t: (t, "Tidewater") for t in ("Tidewater (Night Sessions)", "Tidewater (Dawn Sessions)")}
+    s.cur.execute("SELECT id::text AS id FROM artists WHERE name = %s", (BAND,))
+    band = s.cur.fetchone()["id"]
+    while sync_artist_discography(band, BAND)["status"] == "waiting" and drain():
+        pass
+    s.cur.execute("SELECT title FROM albums a WHERE NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = a.id)")
+    assert [r["title"] for r in s.cur.fetchall()] == ["Lighthouse"]
+
+
+def test_the_group_s_tile_has_the_group_s_name(editions):
+    """Though no edition of his is called by it alone."""
+    from release_groups import collapse_to_groups
+    s = editions
+    s.copy("Tidewater (Night Sessions)", NIGHT, "Tidewater (Night Sessions)", s.tide)
+    s.copy("Tidewater (Day Sessions)", STUDIO, "Tidewater (Day Sessions)", s.tide)
+    s.cur.execute("SELECT id::text AS id, title, musicbrainz_id::text AS mbid FROM albums ORDER BY title")
+    rows = [dict(r) for r in s.cur.fetchall()]
+    (tile,) = collapse_to_groups(rows)
+    assert (tile["title"], tile["edition_count"]) == ("Tidewater", 2)
+    (alone,) = collapse_to_groups(rows[:1])
+    assert alone["title"] == "Tidewater (Day Sessions)"
+
+
+def test_a_picks_tracklist_is_the_release_most_like_its_copy():
+    from discography import _pick_order
+
+    def release(mbid, *songs):
+        return {"release_mbid": mbid, "tracks": [
+            {"recording_mbid": s, "length_ms": 1000, "title": s, "disc": 1, "position": n} for n, s in enumerate(songs, 1)]}
+    album, box = release("a", *"abcd"), release("b", *"abcdefghijkl")
+    assert _pick_order([box, album], frozenset("abcde"))[0] is album
+    assert _pick_order([album, box], frozenset("abcdefghij"))[0] is box

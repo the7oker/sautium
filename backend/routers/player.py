@@ -44,8 +44,8 @@ from playback.queue import resolved_artwork as _resolved_artwork
 from playback.queue import resolved_durations as _resolved_durations
 from playback.sessions import _SESSION_ORIGINS
 from serving import EventStream
-from sql_queries import (ALBUM_FILES, HERE, TRACK_FILES, best_rip_order, here, not_here_why, owned_rank,
-                         rip_quality)
+from sql_queries import (ALBUM_FILES, HERE, TAG_WEIGHT, TRACK_FILES, best_rip_order, here, not_here_why, owned_rank,
+                         rip_quality, song_order)
 
 logger = logging.getLogger(__name__)
 
@@ -2663,10 +2663,12 @@ def play_album(req: PlayAlbumRequest):
         raise HTTPException(status_code=400, detail="album_id or album_name required")
 
     match_conditions = [
-        "(similarity(al.title, %(album)s) > 0.15 OR al.title ILIKE %(album_like)s)"
+        "(similarity(al.title, %(album)s) > 0.15 OR al.title ILIKE %(album_like)s"
+        " OR mf.raw_album ILIKE %(album_like)s)"
     ]
     match_params: dict = {"album": req.album_name, "album_like": f"%{req.album_name}%"}
-    order_parts = ["similarity(al.title, %(album)s)"]
+    order_parts = [f"GREATEST(similarity(al.title, %(album)s), "
+                   f"{TAG_WEIGHT} * max(similarity(mf.raw_album, %(album)s)))"]
 
     if req.artist_name:
         match_conditions.append(
@@ -2683,7 +2685,9 @@ def play_album(req: PlayAlbumRequest):
         SELECT al.id, al.title as album, a.name as artist, {order_expr} as _score
         FROM albums al
         JOIN album_variants av ON av.album_id = al.id
-        JOIN owned_files mf ON mf.album_variant_id = av.id
+        JOIN (SELECT album_variant_id, track_id, raw_album FROM media_files
+              UNION ALL
+              SELECT album_variant_id, track_id, raw_album FROM hqp_library_files) mf ON mf.album_variant_id = av.id
         JOIN tracks t ON mf.track_id = t.id
         JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
         JOIN artists a ON ta.artist_id = a.id
@@ -3734,7 +3738,7 @@ def _album_rows(album_id: str) -> list[dict]:
         FROM (
             SELECT DISTINCT ON (f.track_id)
                    f.id, f.location::text AS location, f.track_id::text AS track_id,
-                   f.disc_number, f.track_number, t.title, al.loose,
+                   f.disc, f.disc_number, f.track_number, t.title, al.loose,
                    a.name AS artist, al.title AS album, f.here, {not_here_why('f')} AS why
             FROM ({ALBUM_FILES}) f
             JOIN tracks t ON t.id = f.track_id
@@ -3746,7 +3750,7 @@ def _album_rows(album_id: str) -> list[dict]:
             ORDER BY f.track_id, {owned_rank('f')}, (f.absent_since IS NOT NULL),
                      {best_rip_order('f')}
         ) picked
-        ORDER BY CASE WHEN loose THEN lower(title) END, disc_number NULLS FIRST, track_number
+        ORDER BY {song_order('picked', 'title', 'loose')}
     """, {"id": album_id, "hqp_id": active_hqp_endpoint(), "gone": _gone()})
 
 

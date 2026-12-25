@@ -119,11 +119,14 @@ class Node:
             credits.setdefault(r["c"], []).append({
                 "artist": {"id": a["gid"], "name": a["name"], "sort-name": a["name"]},
                 "name": r["name"], "joinphrase": r["join_phrase"] or ""})
-        cur.execute("""SELECT g.gid::text AS gid, g.name, g.artist_credit AS c, array_remove(array_agg(st.name), NULL) AS types
-                         FROM mb_release_group g LEFT JOIN mb_release_group_secondary_type_join j ON j.release_group = g.id
+        cur.execute("""SELECT g.gid::text AS gid, g.name, g.comment, g.artist_credit AS c, min(pt.name) AS kind,
+                              array_remove(array_agg(st.name), NULL) AS types
+                         FROM mb_release_group g LEFT JOIN mb_release_group_primary_type pt ON pt.id = g.type
+                         LEFT JOIN mb_release_group_secondary_type_join j ON j.release_group = g.id
                          LEFT JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type GROUP BY g.id""")
         for g in cur.fetchall():
-            mb.release_group(g["gid"], g["name"], credits[g["c"]], secondary=g["types"])
+            mb.release_group(g["gid"], g["name"], credits[g["c"]], primary=g["kind"], secondary=g["types"],
+                             disambiguation=g["comment"] or "")
         cur.execute("""SELECT r.id, r.gid::text AS gid, r.name, r.artist_credit AS c, r.status, g.gid::text AS grp
                          FROM mb_release r JOIN mb_release_group g ON g.id = r.release_group""")
         for r in cur.fetchall():

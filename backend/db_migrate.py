@@ -400,6 +400,20 @@ another node, the AI canon, the positional pass or the seed gave stays. It
 touches no file, and names each album it changed in the log. Rows the owner
 sees change their name, so it is his yes for this named step (2026-12-25).
 
+The cards' names (`card_names_v1`, 2026-12-25, CARD-NAME-1 B-307, B-652,
+B-653, the owner's yes for this named step of that day, given on its list)
+deals every owned album's name anew by one rule (canon.card_names): which
+copies are one card, whose the plain title is, what the others are called, and
+which disc of its album a file is on. Until then a name was what stood when the
+album came, and discs of one set lay on several cards. After the step above,
+whose albums it names. An artist is one transaction and what stands as it
+should is not written, so a run cut short goes on at the next start. On a node
+fed by slices the release groups are MusicBrainz's to confirm, and the canon
+deals: the artists of the albums the slices' rows would change are due again.
+It touches no file; what the owner gave a card (a rating, sessions, a
+description) goes with the songs it was given for, and each card it changed is
+named in the log.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -2004,6 +2018,11 @@ def apply_pending() -> dict:
                         out["misnamed_albums"])
             _mark(conn, "misnamed_albums_v1")
 
+        if not _marked(conn, "card_names_v1"):
+            out["card_names"] = _name_cards()
+            logger.info("which copies are one card, and what each is called, dealt anew once: %s", out["card_names"])
+            _mark(conn, "card_names_v1")
+
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):
             out["first_steps"] = _mark_first_steps(conn)
@@ -2449,6 +2468,28 @@ def _fold_group_rows() -> dict:
     with get_db_context() as db:
         out = fold_group_rows(db, into_copies=not checked)
         out["woken"] = wake_group_rows(db) if checked else 0
+        db.commit()
+    return out
+
+
+def _name_cards() -> dict:
+    """card_names_v1 (CARD-NAME-1). The artists of the albums whose deal is the
+    canon's to do are due again: where it failed, and on a node fed by slices
+    where the slices' rows say a card would change."""
+    from sqlalchemy import text
+    from canon import card_names, confirm, content
+    from database import get_db_context
+    out: dict = {}
+    if confirm.required():
+        due = card_names.to_be_asked()
+    else:
+        out = content.apply_editions(dry_run=False, attach=False)
+        due = out.pop("failed")
+    with get_db_context() as db:
+        out["woken"] = db.execute(text(content.WAKE_OWNED_SQL + """ AND ar.id IN (
+            SELECT ta.artist_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE v.album_id = ANY(CAST(:due AS uuid[])))"""), {"due": due}).rowcount
         db.commit()
     return out
 

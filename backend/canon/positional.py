@@ -382,7 +382,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
 
 
 # What a copy that took its group here, or from an edition beside it
-# (canon.content._split_album_editions), still owes the pass, in the column that
+# (canon.content._attach_to_group), still owes the pass, in the column that
 # says what an unbound one was asked with: written with the group, so a cut
 # before it is paid leaves it to the next pass (canon.content._positional_layer).
 OWED = "owed"
