@@ -135,8 +135,8 @@ def test_a_scanned_artist_takes_musicbrainzs_capitals_and_keeps_them(node, tag, 
     ("BJORK", "Björk"),                            # an accent beside the capitals
     ("guns n' roses", "Guns N’ Roses"),            # an apostrophe beside them
     ("AC-DC", "AC/DC"),
-    ("METIN ILHAN", "Metin İlhan"),                # a dotted İ is no I: another id
-    ("Metin ilhan", "Metin İlhan"),
+    ("IZMIR TRIO", "İzmir Trio"),                  # a dotted İ is no I: another id
+    ("izmir trio", "İzmir Trio"),
     ("Kraftwerk", "Kraftwerk")))
 def test_nothing_but_capitals_is_written(node, ours, theirs):
     from canon.content import canonicalize_pending
