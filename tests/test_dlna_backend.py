@@ -884,7 +884,7 @@ def renderers(monkeypatch):
 def quality(monkeypatch):
     """output.stream_quality as the backend reads it (no database here)."""
     value = {"q": "lossless"}
-    monkeypatch.setattr(DlnaBackend, "_quality", staticmethod(lambda: value["q"]))
+    monkeypatch.setattr(dlna_backend, "stream_quality", lambda: value["q"])
     return value
 
 
@@ -990,6 +990,30 @@ def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, prox
     _plays_next(r, manager, "Track 2")
     assert refused
     assert ("albumArtURI" in r.meta) == (picture == "handed out before")
+
+
+@pytest.mark.parametrize("preload", [True, False])
+def test_the_next_track_is_played_where_the_database_refuses_the_quality(tmp_path, proxy, renderers, manager,
+                                                                         monkeypatch, preload):
+    """Read of the shared pool for every track handed over: with every
+    connection in use the renderer was handed no next one."""
+    import routers.settings as settings_router
+    from psycopg2.pool import PoolError
+    r = renderers(sink=AK_CONNECT_SINK)
+    if not preload:
+        r.faults["SetNextAVTransportURI"] = [602] * 50
+    read, refused = settings_router._read, []
+
+    def busy(key):
+        if key != "output.stream_quality":
+            return read(key)
+        refused.append(key)
+        raise PoolError("connection pool exhausted")
+    monkeypatch.setattr(settings_router, "_read", busy)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in (1, 2)])
+    plays_until(r, lambda: _shown(manager) == "Track 1", what="the first track playing")
+    _plays_next(r, manager, "Track 2")
+    assert refused
 
 
 def _hosts(xml: str) -> set:

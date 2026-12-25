@@ -54,7 +54,7 @@ from typing import Callable, Optional
 import media_urls
 
 from playback.base import (Capabilities, PlaybackStatus, PlayerBackend, Sounding, new_id,
-                           not_opened)
+                           not_opened, stream_quality)
 from playback.queue import CanonicalQueue, QueueItem
 
 logger = logging.getLogger(__name__)
@@ -758,13 +758,6 @@ class BrowserBackend(PlayerBackend):
     # -- directives ------------------------------------------------------------------
 
     @staticmethod
-    def _quality():
-        # The global quality setting, read as the tab is handed each load and
-        # list: a mid-session change applies from the next track
-        from routers.settings import _read
-        return _read("output.stream_quality")
-
-    @staticmethod
     def _to_come(item: QueueItem) -> bool:
         """The slot's stream is still on its way (playback.substitute)."""
         return item.opener().get("kind") == "pending"
@@ -775,7 +768,7 @@ class BrowserBackend(PlayerBackend):
         # here, or the stream standing in for a copy held elsewhere. The
         # quality rides the signed URL: the media route transcodes to Opus
         # for the bandwidth tiers
-        q = q or cls._quality()
+        q = q or stream_quality()
         src = item.opener()
         if src["kind"] == "file":
             return media_urls.signed_media_url(
@@ -846,7 +839,7 @@ class BrowserBackend(PlayerBackend):
     def _queue_tail(self, from_index: int) -> list:
         tail = []
         rows = self._queue.snapshot()[from_index - 1:][:self._QUEUE_TAIL_LIMIT] if from_index >= 1 else []
-        q = self._quality() if rows else None
+        q = stream_quality() if rows else None
         for index, item in enumerate(rows, start=from_index):
             address = self._address(item, q)
             if address is not None:

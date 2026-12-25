@@ -23,6 +23,8 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, ContextManager, NamedTuple, Optional
 
+import psycopg2
+
 if TYPE_CHECKING:
     from playback.queue import QueueItem
 
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 _id_lock = threading.Lock()
 _last_id = 0
+_stream_quality = "lossless"        # as this process last read it (stream_quality)
 
 # Why an output that opens files and streams alone (the browser, a renderer)
 # holds no slot whose way in is a copy only an HQPlayer opens: one in an
@@ -83,6 +86,20 @@ def new_id() -> int:
     with _id_lock:
         _last_id = max(_last_id + 1, int(time.time() * 1000))
         return _last_id
+
+
+def stream_quality() -> str:
+    """The quality the owner chose for what a renderer or a tab is handed
+    (output.stream_quality), read as each track is: a change of his is heard
+    from the next one. Where the database does not answer, as last read: the
+    track goes out, and the music waits for no setting."""
+    global _stream_quality
+    from routers.settings import _read
+    try:
+        _stream_quality = _read("output.stream_quality") or "lossless"
+    except psycopg2.Error as e:
+        logger.warning("the stream quality was not read, %s as last read: %s", _stream_quality, e)
+    return _stream_quality
 
 
 class Sounding(NamedTuple):
