@@ -157,7 +157,8 @@ def remote_search(q: str, limit: int = 10) -> dict:
     empty list is the word of one node, whose catalogue may be older or
     partial, so another is asked before it is given (SEARCH-WORDS-1): in
     what is left of the empty one's own REMOTE_SEARCH_S, so nobody waits
-    longer than for one slow node. Failed attempts count as spend — a dead
+    longer than for one slow node, and not where that is too short to reach
+    one. A name no node has costs two nodes a search each. Failed attempts count as spend — a dead
     node must not be free to hammer. Each read is the pinned peer client's,
     signed when this node has an identity (B-147, B-257)."""
     global _remote_rr
@@ -200,7 +201,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
     until = None                # and the time its search had, for the next one's
     for url in ready:
         deadline = until or time.monotonic() + REMOTE_SEARCH_S
-        if time.monotonic() >= deadline:
+        if until and until - time.monotonic() < REMOTE_CONNECT_S:
             break
         source = (url, keys[url], signer)
         with _remote_lock:

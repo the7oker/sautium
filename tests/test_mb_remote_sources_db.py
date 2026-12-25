@@ -194,6 +194,8 @@ def test_an_empty_answer_of_one_node_is_not_the_last_word(node, monkeypatch):
     assert ask({"a": ([], 1), "b": (None, 1), "c": (["Nina Vale"], 1)}) == (
         ["Nina Vale"], "ok", "c", [("a", 5.0), ("b", 4.0), ("c", 3.0)])
     assert ask({"a": ([], 1), "b": (None, 9), "c": (["Nina Vale"], 1)}) == ([], "ok", "a", [("a", 5.0), ("b", 4.0)])
+    # too short to reach another: not asked, and it spends nothing of its own
+    assert ask({"a": ([], 4), "b": (["Nina Vale"], 0.5)}) == ([], "ok", "a", [("a", 5.0)])
     # a node that did not answer first costs its own time, as it did
     assert ask({"a": (None, 9), "b": ([], 1), "c": (["Nina Vale"], 1)}) == (
         ["Nina Vale"], "ok", "c", [("a", 5.0), ("b", 5.0), ("c", 4.0)])
