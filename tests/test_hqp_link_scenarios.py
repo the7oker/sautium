@@ -114,23 +114,31 @@ def _seeds() -> list:
 
 
 class _TrackedRLock:
-    """The manager's queue lock, with its owner known (invariant 4)."""
+    """The manager's queue lock, with its owner known (invariant 4), and
+    whether `queue` was another as its owner let it go than as it took it
+    (invariant 12: what others did before and after is not his)."""
 
-    def __init__(self) -> None:
+    def __init__(self, queue=None) -> None:
         self._lock = threading.RLock()
         self.owner: Optional[int] = None
         self._depth = 0
+        self._queue, self._taken = queue, None
+        self.changed: set = set()       # the threads that changed it, till each asks
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         ok = self._lock.acquire(blocking, timeout)
         if ok:
             self.owner = threading.get_ident()
             self._depth += 1
+            if self._depth == 1 and self._queue is not None:
+                self._taken = self._queue.snapshot()
         return ok
 
     def release(self) -> None:
         self._depth -= 1
         if not self._depth:
+            if self._queue is not None and self._queue.snapshot() != self._taken:
+                self.changed.add(self.owner)
             self.owner = None
         self._lock.release()
 
@@ -606,7 +614,7 @@ class World:
         from routers import player as player_router
         self.settings_router = _picker(self.mp, self.a)
         mgr = self.mgr = PlaybackManager()
-        mgr._mutate_lock = _TrackedRLock()
+        mgr._mutate_lock = _TrackedRLock(mgr.queue)
         mgr.queue.replace([_item(f"E:/Music/A/0{i}.flac", i) for i in range(1, 5)])
         self.mp.setattr(manager_mod, "manager", mgr)
         self.mp.setattr(player_router, "manager", mgr)
@@ -730,7 +738,8 @@ class World:
         if refused:
             for f in (self.a, self.b):
                 f.refuse.update(it.source["path"] for it in items)
-        before = self.mgr.queue.snapshot()
+        changed = self.mgr._mutate_lock.changed
+        changed.discard(threading.get_ident())
         try:
             added, gen = self.mgr.replace_queue(items, play=True,
                                                 archive=lambda: rotated.append(True))
@@ -751,7 +760,7 @@ class World:
         if len(rotated) != (1 if added else 0):
             self.violate(f"I12: {len(rotated)} rotation(s) for a replace that took {added}")
         if refused and not waited and isinstance(self.mgr.active, HqpBackend) and (
-                added or self.mgr.queue.snapshot() != before):
+                added or threading.get_ident() in changed):
             self.violate("I12: a replace HQPlayer refused whole changed the queue")
         self._taken_whole("a replace", items, added, gen)
 
@@ -1747,6 +1756,38 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
             assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
             assert world._press() and not world.violations, world.violations
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
+
+
+@pytest.mark.parametrize("by", ["another step", "the replace"])
+def test_a_refused_replace_answers_for_its_own_change_of_the_queue(fake, fake_b, listens, monkeypatch, by):
+    """I12: an append that lands while the replace waits its turn is no
+    change of the replace's; the queue changed under the replace's own hold
+    of it is."""
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        mgr, mine = world.mgr, _item("E:/Music/S/900.flac", 900)
+        monkeypatch.setattr(world.rng, "random", lambda: 0.0)               # refused whole
+        monkeypatch.setattr(world, "items", lambda n: [_item("E:/Music/S/901.flac", 901)])
+        if by == "another step":
+            real = mgr.ensure_active
+
+            def gate(*args, **kwargs):          # the replace is on its way, its turn not come
+                monkeypatch.setattr(mgr, "ensure_active", real)
+                t = threading.Thread(target=lambda: mgr.append([mine], "end"))
+                t.start()
+                t.join(10)
+                return real(*args, **kwargs)
+            monkeypatch.setattr(mgr, "ensure_active", gate)
+        else:
+            took = HqpBackend.queue_replace
+
+            def keeps(backend, items, **kwargs):
+                mgr.queue.append([mine])
+                return took(backend, items, **kwargs)
+            monkeypatch.setattr(HqpBackend, "queue_replace", keeps)
+        world.replace()
+        assert mgr.queue.index_of(mine) is not None
+        assert world.violations == ([] if by == "another step" else
+                                    ["I12: a replace HQPlayer refused whole changed the queue"])
 
 
 def test_the_rests_press_is_past_a_start_that_came_to_nothing(fake, fake_b, listens, monkeypatch):
