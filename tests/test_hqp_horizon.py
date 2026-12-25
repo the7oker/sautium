@@ -719,3 +719,33 @@ def test_a_new_order_while_a_tap_waits_for_its_stream_leaves_the_tap(fake, lane,
     finally:
         prov.land("stream-4")
         b.shutdown()
+
+
+@pytest.mark.parametrize("road", ["reach_changed", "rebind_files"])
+def test_a_tap_that_waits_for_a_stream_goes_on_its_file_once_that_is_here_again(fake, lane, monkeypatch, road):
+    """Track 3's folder is away: it opens as a stream still to come, and a tap
+    on it waits. Its file is here again — its folder back, or found by the end
+    of a scan — before any stream landed: the tap goes on the file at once."""
+    from playback import queue as queue_mod, substitute
+    here = []
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        substitute._stream_play(it) if it.track_id == "track-3" and not here else None for it in items])
+    monkeypatch.setattr(queue_mod, "rebind_origins", lambda items: [None] * len(items))
+    monkeypatch.setattr(queue_mod, "_file_lengths", lambda items: {})
+    prov, _proxy = lane
+    files = [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)]
+    mgr = _manager(lane, monkeypatch, files)
+    mgr, b = _playing(mgr, fake, monkeypatch, files)
+    try:
+        assert b.select(3, "track-3")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        assert mgr.queue.item_at(3).opener()["kind"] == "pending" and fake.track == 1
+        here.append(1)
+        getattr(mgr, road)()
+        assert mgr.queue.item_at(3).opener()["kind"] == "file"
+        assert _wait(lambda: fake.track == 3 and fake.state == int(PlaybackState.PLAYING), timeout=20), (
+            mgr._latest_status, fake.playlist)
+        assert b._parked is None and fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
+    finally:
+        prov.land("track-3")
+        b.shutdown()

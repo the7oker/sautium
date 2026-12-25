@@ -1067,6 +1067,10 @@ comes after the control port answers again — so neither can end the wait.
     its stream (the playlist is marked no mirror, and that start hands the
     queue over as a play press) or is under way (the playlist follows once
     it is over); on an HQPlayer another controller holds nothing is sent.
+    A start that waits goes at once where its slot opens a file again —
+    the folder back, or found by the end of a scan
+    (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a
+    stream nobody fetched any more).
     An edit behind it while HQPlayer reads no slot of the queue's, or a file
     queued at more than one slot it holds, lands on no entry by a guess: it
     is the queue's, the mirror lost. The entry it counts from is placed in
