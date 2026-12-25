@@ -724,15 +724,15 @@ def test_starts_are_a_full_pace_apart():
     them as far apart, give or take the signing of each request."""
     r = _run("pace", "--real-pace")
     assert len(r["gaps"]) == 3 and min(r["gaps"]) >= 600
-    assert min(r["realGaps"]) > 590
+    assert min(r["receiptGaps"]) >= 600
 
 
 def test_a_turn_further_than_the_lane_waits_is_refused_with_its_wait_and_costs_nothing():
     r = _run("busy", "--real-pace")
-    served = r["statuses"].count(200)
-    assert 2 <= served <= 4 and r["statuses"].count(429) == 12 - served     # 2 s of turns at 0.6 s
+    # 2 s of turns at 0.6 s, the first a pace after the session's exchange
+    assert r["statuses"].count(200) == 3 and r["statuses"].count(429) == 9
     assert all(b["retry_after"] >= 1 for b in r["busy"])
-    assert r["counted"] == r["nowPlayingCalls"] == served
+    assert r["counted"] == r["nowPlayingCalls"] == 3
 
 
 def test_a_wait_is_told_in_whole_minutes_and_a_random_half_minute_never_the_tokens_second():
@@ -816,7 +816,7 @@ def test_keys_waiting_take_the_turns_in_alternation_and_a_lone_key_takes_them_al
     start = order.index("B" if order[0] == "A" else "A") - 1
     end = min(len(order) - 1 - order[::-1].index(k) for k in "AB")
     assert start <= 1 and end - start >= 4 and all(x != y for x, y in zip(order[start:end], order[start + 1:end + 1]))
-    assert r["loneStatuses"] == [200] * 4 and min(r["loneGaps"]) > 590
+    assert r["loneStatuses"] == [200] * 4 and min(r["loneGaps"]) >= 600
     assert r["mixedStatuses"] == [200] * 4 and r["mixedOrder"].index("Person") <= 1
 
 
