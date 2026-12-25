@@ -746,7 +746,23 @@ def test_a_yes_takes_no_slice_while_a_sheet_has_no_word(cur, library, main_modul
     assert _slices(cur) == before
 
 
-def test_a_removals_figures_stay_in_the_outcome_of_the_round_it_asks(cur, library, main_module, live):
+@pytest.fixture
+def watcher_speaks(main_module, library, monkeypatch):
+    """The watcher's word in the middle of a removal: the round it asks waits
+    behind it."""
+    import scanner
+    relink = scanner.relink_returned_files
+
+    def meanwhile(*a, **kw):
+        assert main_module.request_scan({str(library / "Live"): False}, explicit=False)
+        return relink(*a, **kw)
+    monkeypatch.setattr(scanner, "relink_returned_files", meanwhile)
+
+
+@pytest.mark.parametrize("watcher", [False, True], ids=["alone", "the watcher speaks during it"])
+def test_a_removals_figures_stay_in_the_outcome_of_the_round_it_asks(cur, library, main_module, live, watcher, request):
+    if watcher:
+        request.getfixturevalue("watcher_speaks")
     live.write_text("")
     _round(main_module, prune=True)
     plan = main_module._scan_state["prune_plan"]
@@ -758,6 +774,38 @@ def test_a_removals_figures_stay_in_the_outcome_of_the_round_it_asks(cur, librar
     state = main_module._scan_state
     assert (state["result"]["added"], state["result"]["prune"]["pruned"], state["result"]["plan_id"]) == (1, 3, plan["id"])
     assert state["progress"].startswith("Removal complete — 3 file(s) removed. Scan complete")
+
+
+@pytest.mark.parametrize("ends", ["done", "refused", "failed"])
+def test_a_removal_that_asks_for_no_round_keeps_its_outcome_beside_the_watchers(
+        cur, library, template, main_module, monkeypatch, ends):
+    """The watcher's round took the screen a moment after it (until 2026-12-25)."""
+    import scanner
+    one, two = (_flac(template, library / "Live" / f"{t}.flac", t, "Aurora", "Live") for t in ("One", "Two"))
+    _round(main_module)
+    two.unlink()
+    _round(main_module, prune=True)
+    plan = main_module._scan_state["prune_plan"]
+    remove = scanner.prune_missing_files
+
+    def meanwhile(*a, **kw):
+        assert main_module.request_scan({str(library / "Live"): False}, explicit=False)
+        if ends == "refused":
+            return {"refused": scanner.REMOVAL_UNREACHABLE}
+        if ends == "failed":
+            raise OSError("the disk")
+        return remove(*a, **kw)
+    monkeypatch.setattr(scanner, "prune_missing_files", meanwhile)
+    asyncio.run(main_module.scan_prune(plan["id"], True))
+    _job_ended(main_module)
+    state = main_module._scan_state
+    assert state["result"]["plan_id"] == plan["id"] and state["result"]["added"] == 0
+    said, held = {
+        "done": ("Removal complete — 1 file(s) removed", lambda r: r["prune"]["pruned"] == 1),
+        "refused": ("Nothing removed: no folder of these files is connected. Reconnect it, then Rescan",
+                    lambda r: r["prune"]["refused"] == scanner.REMOVAL_UNREACHABLE),
+        "failed": ("Removal failed: the disk", lambda r: r["prune_error"] == "the disk")}[ends]
+    assert state["progress"].startswith(f"{said}. ") and held(state["result"])
 
 
 def test_a_damaged_copy_of_two_is_an_uncut_image_not_a_copy_that_went(cur, library, main_module, live):
