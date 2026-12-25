@@ -90,7 +90,7 @@ HOLDERS = {
     ("desktop/mb_slice_client.py", "MBSliceClient._get_idconn"): ("backend", 3),
     # Counted by what they listen for (LISTENERS)
     ("backend/db_pool.py", "Listener._run"): None,
-    ("desktop/p2p/sync_walk.py", "listen"): None,
+    ("desktop/p2p/sync_walk.py", "listen.connected"): None,
     # The start, before anything serves
     ("backend/canon/migrations.py", "_renormalize_tracks"): None,
     ("backend/db_migrate.py", "say_database_drift"): None,
