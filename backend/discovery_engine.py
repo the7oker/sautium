@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 import artist_kin
 import track_similarity
 import zero_shot
+from desktop.machine_tier import usable_cores
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, QUALITY_GATE, YEAR_GATE,
                          best_rip_order, loose_artist, owned_rank, word_arm, word_retrieve,
                          quality_params, year_params)
@@ -1114,9 +1115,10 @@ def _kick_model(key: str) -> None:
         model_cache.kick_load(key)
 
 
-# As many at once as FastAPI's threads let through before the requests that
-# wait for the database were given theirs (db_pool.WEB_THREADS)
-_encodes = threading.BoundedSemaphore(40)
+# An encode or a translation keeps several cores busy by itself: more at once
+# end no sooner, and each holds memory of its own. A search asks for up to four
+# (its blocks): two at a time on a small board, never more than those four
+_encodes = threading.BoundedSemaphore(max(2, min(4, usable_cores() // 2)))
 
 
 def _bounded(encode: Callable[[str], str]) -> Callable[[str], str]:
