@@ -535,7 +535,55 @@ implementation details live in the code, DB and git history.
   does not rise. The threshold stays 0.6: a one-letter near surname passes
   ("reichl" 0.63 for "reich"), as do the typos a person types (0.69–0.71).
   The arm costs up to 33 ms on that layer (45 → 78 ms for "the") and
-  up to 0.3 s on all of MusicBrainz's 2.68 M names.
+  up to 0.3 s on all of MusicBrainz's 2.68 M names. (Since 2026-12-25 an
+  owned "Johann Sebastian Bach" is first for "bach": the next entry.)
+- **A title is found by any whole word of it, and what he owns goes first
+  (2026-12-25, SEARCH-WORDS-1).** Until then a title was looked for by its
+  beginning and its trigrams alone, so "moon" did not find *The Dark Side of
+  the Moon* and "metallica one" found nothing. One rule for Discovery and the
+  assistant, `sql_queries.Typed`; no column and no index was added.
+  - *A title's words are looked for as they are*, `LIKE '%moon%'` beside
+    `~ '(^| )moon( |$)'` on the trigram index there was: 27 ms for "moon" on
+    3.4 M titles where the names' `<<%` took 320, 171–340 ms for "the"
+    against 0.9–1.2 s. The spaces are spelled out because pg_trgm takes no
+    trigram from `\m` and `\M` (a two-letter word then scanned the table).
+    The words side by side score a beginning's 0.85, every word somewhere in
+    the title 0.7, and in a name too ("the band" finds an owned "… Zager
+    Band"). One word said over ("no no") is asked for as it was said. Under
+    three letters the likeness is not asked: it found nothing the words did
+    not, at up to a second. Not found: a misspelt word inside a long title, and
+    a last word half typed.
+  - *The order*: what he owns AND what is named so — by whole words, or
+    beginning with what was typed — comes before anything he does not own, an
+    exact name or title included (`discovery_engine._mine`); then the score,
+    ownership breaking its ties. By the thing's own name only: what is found
+    by its tracks' titles passes nothing, nor does what only sounds like Han,
+    kana or Hangul (愛 is read "ai", as Aida begins). With only his own shown
+    the score alone orders, as before. Where he owns 500 titles or more by one
+    word ("love", "the") the list ends before an exact title he does not own: a
+    word of its artist brings it.
+  - *A container's lift no longer adds to its own name* (the better of the two
+    counts): added, "Radar Men from the Moon", who have a track "Moon", stood
+    over the artist Moon. The dominance cut is made over every candidate before
+    the page is taken: made after, a dropped row ahead of a kept one would leave
+    the page short, and the list would end there.
+  - *A title and its artist share the words* ("adele hello", "hello adele"):
+    each word in the title or in its primary artist's name, for two to eight
+    words, where neither holds them all (an artist's name alone brings none of
+    his titles). The names come first, 200 for each word that tells one ("the"
+    does not), those holding more of the words and the shortest ahead. Not for
+    one word typed without a space in a script that has none (周杰倫晴天).
+    10–110 ms, up to 0.4 s for three words every classical name holds.
+  - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
+    and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
+    few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.
+    Decided against: initials inside a title ("sos" for "S.O.S."), 10–350 ms
+    on the tracks for little.
+  - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
+    took the parallel plan away ("you" 236 → 559 ms).
+- **An empty answer of one node is not the last word (2026-12-25).** A
+  MusicBrainz search over the network asks a second node when the first found
+  nothing, within the five seconds the first had (`mb_discovery.remote_search`).
 
 ### Audio analysis
 

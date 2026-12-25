@@ -5260,12 +5260,14 @@
   }
 
   // What is enough to search by: two characters, or one that is a name by
-  // itself — Han, kana, a Hangul syllable (空, 宇, 비). The engine reads it in
-  // Latin letters, as it reads every name, so it costs what the two or three
-  // letters of its reading do (2026-12-23, a million made-up names). One
-  // letter of another script is noise: below this the shuffle mosaic stays.
+  // itself — Han, kana, a Hangul syllable (空, 宇, 비), a sign (÷, +). The
+  // engine reads the first three in Latin letters, as it reads every name, so
+  // they cost what the two or three letters of the reading do (2026-12-23, a
+  // million made-up names), and looks for a sign as it is, or by the word it
+  // is read as (♥ is hearts). One letter of another script is noise: below
+  // this the shuffle mosaic stays.
   const enoughToSearch = q => q.length >= 2
-    || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]/u.test(q);
+    || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]|[^\p{L}\p{N}\s]/u.test(q);
 
   // Typing pause before the composite search fires. Per-keystroke searches got
   // expensive with the engine (4 target queries + vector scoring + the
@@ -5762,7 +5764,7 @@
 
     sayDiscoveryModels();
     const completion = { remaining: DISCOVERY_BLOCKS.length, hadAnyResults: false,
-                         warming: false, limited: false, warmingFor: new Set() };
+                         unanswered: false, warming: false, limited: false, warmingFor: new Set() };
 
     DISCOVERY_BLOCKS.forEach(b => {
       // Every block carries the full composite query — the engine gates ALL
@@ -5797,6 +5799,7 @@
         .catch(err => {
           if (queryId !== getActiveId()) return;
           console.warn('discovery block failed:', b.id, err);
+          completion.unanswered = true;
         })
         .finally(() => {
           if (queryId !== getActiveId()) return;
@@ -5805,27 +5808,34 @@
             searching.hidden = true;
             screen._warmingFor = completion.warmingFor.size ? [...completion.warmingFor] : null;
             screen._warmingQueryId = queryId;
-            if (!completion.hadAnyResults) {
+            // Nothing found, or a list missing: a block whose request failed
+            // is said to be missing, under what the others found.
+            if (!completion.hadAnyResults || completion.unanswered) {
               // A bio-scope search has no tracks block to carry the per-block
               // warming note — say it here instead of a false "No matches."
               const emptyP = empty.querySelector('p');
               if (emptyP) {
-                emptyP.textContent = completion.unavailable
+                emptyP.textContent = completion.unanswered
+                  ? unansweredWords(completion.hadAnyResults
+                      ? 'Part of the search did not answer. Search again to retry.'
+                      : 'The search did not answer. Search again to retry.')
+                  : completion.unavailable
                   ? discoveryNoModels()
                   : completion.limited
                   ? 'Limited on this device: non-English Sound queries match genre descriptions only.'
                   : completion.warming
                     ? DISCOVERY_MODEL_LOADING
                     : 'No matches.';
-                emptyP.toggleAttribute('data-warming', !completion.unavailable
+                emptyP.toggleAttribute('data-warming', !completion.unanswered && !completion.unavailable
                                        && !completion.limited && completion.warming);
               }
               // Library miss + usable MB scope → offer the catalog jump
-              // right here (first-timers don't know the scope exists).
+              // right here (first-timers don't know the scope exists). A
+              // search that failed is no miss.
               const mbBtn = empty.querySelector('#dEmptyMbBtn');
               if (mbBtn) {
                 const chip = screen.querySelector('#discoveryMbChip');
-                mbBtn.hidden = !(query && chip && !chip.hidden
+                mbBtn.hidden = !(query && !completion.unanswered && chip && !chip.hidden
                   && !chip.matches('.is-disabled, .is-pending')
                   && (filters.scope || 'names') !== 'mb');
               }

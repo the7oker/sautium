@@ -153,10 +153,14 @@ def remote_search(q: str, limit: int = 10) -> dict:
     {"status": "no_peers"} | {"status": "cooldown", "retry_in": seconds} |
     {"status": "sharing_off"}. Rotation + failover: start at the
     round-robin cursor, skip nodes whose burst is exhausted, take the
-    first that answers; 429 or transport errors move to the next node.
-    Failed attempts count as spend — a dead node must not be free to
-    hammer. Each read is the pinned peer client's, signed when this node
-    has an identity (B-147, B-257)."""
+    first that answers; 429 or transport errors move to the next node. An
+    empty list is the word of one node, whose catalogue may be older or
+    partial, so another is asked before it is given (SEARCH-WORDS-1): in
+    what is left of the empty one's own REMOTE_SEARCH_S, so nobody waits
+    longer than for one slow node, and not where that is too short to reach
+    one. A name no node has costs two nodes a search each. Failed attempts count as spend — a dead
+    node must not be free to hammer. Each read is the pinned peer client's,
+    signed when this node has an identity (B-147, B-257)."""
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}
@@ -193,7 +197,12 @@ def remote_search(q: str, limit: int = 10) -> dict:
         current = {(u, keys[u], signer) for u in dumps}
         for gone in [k for k in _remote_clients if k not in current]:
             del _remote_clients[gone]
+    none_found = None           # the answer of a node that found nothing
+    until = None                # and the time its search had, for the next one's
     for url in ready:
+        deadline = until or time.monotonic() + REMOTE_SEARCH_S
+        if until and until - time.monotonic() < REMOTE_CONNECT_S:
+            break
         source = (url, keys[url], signer)
         with _remote_lock:
             _remote_hits.setdefault(url, []).append(time.monotonic())
@@ -208,7 +217,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
         api.connect_timeout = REMOTE_CONNECT_S
         try:
             found = None
-            api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
+            api.session_deadline = deadline
             if api.peer_pubkey is None:
                 api.get_health()
             if api.peer_pubkey is not None:
@@ -218,7 +227,11 @@ def remote_search(q: str, limit: int = 10) -> dict:
             if kept:
                 in_use.release()
         if isinstance(found, dict) and isinstance(found.get("artists"), list):
-            return {"status": "ok", "artists": found["artists"][:limit], "node": url}
+            answer = {"status": "ok", "artists": found["artists"][:limit], "node": url}
+            if answer["artists"] or none_found:
+                return answer
+            none_found, until = answer, deadline
+            continue
         if refused == 429:
             continue
         if kept:
@@ -229,6 +242,8 @@ def remote_search(q: str, limit: int = 10) -> dict:
         else:
             why = f"HTTP {refused}" if refused else "no answer"
         logger.info(f"MB remote search via {url} failed: {why}")
+    if none_found:
+        return none_found
     # Every known source failed — the "dump node disappeared" moment: the
     # fresh map is likely [], and the chip goes to disabled.
     _ask_for_sources()

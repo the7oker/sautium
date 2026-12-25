@@ -6,7 +6,7 @@ skipped where Node is not.
   (a long log pasted to Support was refused by the node after it had left the
   field, and nothing was said).
 - The words of a screen left stay until the node has taken them.
-- One character of Han, kana or Hangul is a search."""
+- One character of Han, kana or Hangul is a search, and one sign."""
 
 import json
 import re
@@ -67,7 +67,7 @@ const window = { Sautium: { auth: { clocksApart: () => null } } };
   out.refused = [await refusalWords(answer(403, { detail: 'You blocked them.' })),
                  await refusalWords(answer(422, { detail: [{ msg: 'x' }] })), await refusalWords(answer(502))];
 
-  out.search = ['', 'a', 'і', 'ab', '空', 'あ', 'ア', '비', 'ㅂ', '1', '々'].map(enoughToSearch);
+  out.search = ['', 'a', 'і', 'ab', '空', 'あ', 'ア', '비', 'ㅂ', '1', '々', '÷', '+', ' '].map(enoughToSearch);
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -112,7 +112,8 @@ def test_a_refusal_is_said_in_the_nodes_own_words_where_it_gave_any(out):
 
 
 def test_a_character_that_is_a_name_by_itself_is_a_search(out):
-    """空, 宇 and 비 are whole titles; a Latin or a Cyrillic letter, a digit
-    and a Hangul letter alone are the start of one."""
-    assert out["search"] == [False, False, False, True, True, True, True, True, False, False, True]
+    """空, 宇 and 비 are whole titles, and so are ÷ and +; a Latin or a
+    Cyrillic letter, a digit and a Hangul letter alone are the start of one."""
+    assert out["search"] == [False, False, False, True, True, True, True, True, False, False, True,
+                             True, True, False]
     assert "q.length < 2" not in SOURCE        # every field that searches the library asks the one rule
