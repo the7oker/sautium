@@ -2078,16 +2078,18 @@ class DlnaBackend(PlayerBackend):
             return None
         return facts.get(udn_key(self._renderer.get("udn")))
 
-    async def _as_chosen(self, item: Optional[QueueItem], start_at: float) -> tuple[str, Optional[bool]]:
-        """What a load of `item` reads of the database: the quality the owner
-        chose and, for a start mid-track in an Opus stream, whether the
-        renderer seeks one itself. On a thread: read on the loop, a database
-        that kept one read waiting held the pause, the volume and the position
-        with it (B-642)."""
+    async def _as_chosen(self, item: QueueItem, start_at: float) -> tuple[Optional[str], float]:
+        """`item`'s URL in the quality the owner chose, and the second its
+        stream begins at. An Opus stream starts at `start_at` (re-encoded from
+        there, ?ss=) — but a renderer known to seek one itself starts it from
+        the top and is sought (N-7): its own player keeps the track's scale.
+        Read on a thread: on the loop, a database that kept one read waiting
+        held the pause, the volume and the position with it (B-642)."""
         def read():
-            quality = stream_quality()
-            mid_opus = item is not None and start_at > 0 and "q=opus" in (self._url_for(item, quality) or "")
-            return quality, self._opus_seeks() if mid_opus else None
+            url = self._url_for(item, stream_quality())
+            if url is None or start_at <= 0 or "q=opus" not in url or self._opus_seeks() is True:
+                return url, 0.0
+            return f"{url}&ss={int(start_at)}", start_at
         async with self._fact_lock:
             return await asyncio.to_thread(read)
 
@@ -2883,24 +2885,8 @@ class DlnaBackend(PlayerBackend):
         # controller's still.
         if self._halts != halts:
             return True
-        # Read before the first slot is looked at, and it alone: the queue may
-        # change meanwhile, and the slot asked for follows its track
-        asked = None if again else self._queue.item_at(index)
-        waited = asked is not None and self._parked is not None and self._parked[0] is asked
-        quality, seeks_opus = await self._as_chosen(asked, start_at)
-        if self._halts != halts:
-            return True
-        parked, self._parked = self._parked, None
-        if waited:
-            # Play pressed again on a slot that waits for its stream: the wait
-            # as it stands after the read, as in slot_ready — a Seek meanwhile
-            # moved its second; a Pause, a Stop or its track's removal ended it
-            if parked is None:
-                return True
-            start_at = parked[1]
-        if asked is not None:
-            index = self._queue.index_of(asked) or index
         first = index
+        self._parked = None
         while True:
             item = again[0] if again else self._queue.item_at(index)
             if item is None:
@@ -2931,7 +2917,9 @@ class DlnaBackend(PlayerBackend):
             # `again` (a seek) carries the currently-playing stream's
             # URL, already including ?ss — keeping the format the track was
             # dispatched in even if the global quality has since changed.
-            url = again[1] if again else self._url_for(item, quality)
+            # Any other's is made once the slot is adopted (_as_chosen): that
+            # it has one is all that is asked here, in no wait
+            url = again[1] if again else self._url_for(item, "lossless")
             if url is None and play and (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the play
                 # waits on the slot and starts when it lands (slot_ready), as
@@ -2983,16 +2971,6 @@ class DlnaBackend(PlayerBackend):
                 logger.warning("DLNA: skipping slot %d, its stream still to come", index)
                 index, ss, again, start_at = index + 1, 0.0, None, 0.0
                 continue
-            if start_at > 0 and "q=opus" in url and seeks_opus is not True:
-                # The Opus stream starts there — but a renderer known to seek
-                # one itself starts it from the top and is sought (N-7): its
-                # own player keeps the track's scale
-                ss, start_at = start_at, 0.0
-            if ss > 0 and not again:
-                # Server-side seek: re-encode the track from the offset (the
-                # media route honors ?ss). Only Opus URLs (which carry ?q)
-                # take this path, so the "&" join is always right.
-                url += ("&" if "?" in url else "?") + f"ss={int(ss)}"
             # A track change is seconds of SOAP + renderer buffering: adopt
             # the new slot and report `loading` FIRST, so the UI shows the
             # tapped track with a transition spinner instead of either lying
@@ -3019,6 +2997,15 @@ class DlnaBackend(PlayerBackend):
                 self._resubscribe_task = asyncio.ensure_future(self._resubscribe(), loop=self._loop)
             if self._preload_task is not None:
                 self._preload_task.cancel()   # its "next" is not this load's next
+            if not again:
+                url, ss = await self._as_chosen(item, start_at)
+                if self._halts != halts:
+                    return True
+                if url is None:
+                    index = self._place()[0]    # its way in went meanwhile: the slot is looked at again
+                    continue
+                if ss > 0:
+                    self._pos_offset, start_at = ss, 0.0
             mime = await self._serve_ready(item, url, front=True)
             if self._halts != halts:
                 return True

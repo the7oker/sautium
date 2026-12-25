@@ -1014,36 +1014,36 @@ def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy,
 
 
 @pytest.mark.parametrize("word,state", [("seek", "loading"), ("pause", "paused"), ("stop", "stopped")])
-def test_a_word_on_a_waiting_slot_stands_though_a_second_play_reads_the_database(tmp_path, renderers, nodes, quality,
-                                                                                 monkeypatch, word, state):
-    """Play pressed again on a slot whose stream is on its way, its read of
-    the quality kept waiting: the Seek, the Pause or the Stop said meanwhile
-    is the newer word. The load took the second it was pressed at, and
-    waited on after a Pause."""
+def test_a_slot_that_waits_for_its_stream_asks_the_database_nothing(tmp_path, renderers, nodes, quality, monkeypatch,
+                                                                     word, state):
+    """The quality is read once a slot is the load's, in the wait a load has
+    anyway: a play that only waits for its stream is parked in none. Read
+    before, a Seek said on the slot meanwhile was lost, and the wait went on
+    after a Pause or a Stop."""
     waiting = track(tmp_path, 1, seconds=40.0)
     waiting.play = {"kind": "pending"}
     q = CanonicalQueue()
     q.replace([waiting])
     n = nodes(q, renderers(sink=PHONE_SINK))
-    n.backend.resume_at(1, 12.0)
-    assert n.backend.play()
-    wait_for(lambda: n.last.state == "loading", what="waiting on slot 1")
     held, freed = threading.Event(), threading.Event()
 
     def locked():
         held.set()
         assert freed.wait(60)
         return "lossless"
-    sent = _commands_sent(monkeypatch)
     monkeypatch.setattr(dlna_backend, "stream_quality", locked)
+    n.backend.resume_at(1, 12.0)
+    sent = _commands_sent(monkeypatch)
     try:
-        assert n.backend.play() and held.wait(10)
+        assert n.backend.play() and n.backend.play()
+        _through(sent)
+        assert n.last.state == "loading"
         assert n.backend.seek(14) if word == "seek" else getattr(n.backend, word)()
+        _through(sent)
+        assert n.last.state == state and n.last.position == (14 if word == "seek" else 12)
+        assert (n.backend._parked is None) == (word != "seek") and not held.is_set()
     finally:
         freed.set()
-    _through(sent)
-    assert n.last.state == state and (n.backend._parked is None) == (word != "seek")
-    assert n.last.position == (14 if word == "seek" else 12)
 
 
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
