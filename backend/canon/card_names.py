@@ -649,11 +649,12 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
     sources = [by_files, lambda disc: _most_said(d.medium for d in disc),
                lambda disc: _most_said(_number(d.copy.folder_disc) for d in disc),
                lambda disc: _most_said(_number(d.mark) for d in disc)]
-    held = [{d.copy.id for d in disc} for disc in discs]
+    held = [{d.copy for d in disc} for disc in discs]
 
     def apart(numbers: Dict[int, Optional[int]], told: Dict[int, int]) -> Dict[int, int]:
-        """The numbers no disc of another copy has: the sides of one folder's
-        record are that folder's disc, one after the other."""
+        """The numbers no disc of another copy has, nor of another tag in its
+        folder: the sides of one folder's record are that folder's disc, one
+        after the other."""
         every = {**told, **numbers}
         return {i: n for i, n in numbers.items() if n and not any(
             m == n and held[i].isdisjoint(held[j]) for j, m in every.items() if j != i)}
