@@ -4930,14 +4930,17 @@ def _dump_status(job: DumpJob) -> Dict[str, Any]:
 
 def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
     """Download (if newer) + load a dump in the background (queued behind a
-    running job of the other family)."""
+    running job of the other family). Asked for one that runs already — a
+    nightly check's, another page's, a cut load the start finishes — that one
+    is the answer (`running`), and the screens draw it."""
     try:
         job.start(force)
     except InsufficientDisk as e:
         raise HTTPException(status_code=507, detail=str(e))
-    except DumpBusy as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    return {"success": True}
+    except DumpBusy:
+        notify_library_subscribers()
+        return {"success": True, "running": True}
+    return {"success": True, "running": False}
 
 
 @router.put("/musicbrainz")

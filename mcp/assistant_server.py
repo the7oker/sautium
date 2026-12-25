@@ -919,13 +919,13 @@ def mb_dump_download(confirm: bool = False) -> str:
         return json.dumps({"status": "refused",
                            "detail": "requires confirm=true after explicit user consent"})
     try:
-        _backend_post("/api/settings/musicbrainz/update", {})
+        said = _backend_post("/api/settings/musicbrainz/update", {})
     except httpx.ConnectError:
         return "Error: Cannot connect to backend."
     except RuntimeError as e:
-        # 409 already-running / 507 insufficient-disk, with the backend's reason.
+        # 507 insufficient-disk, with the backend's reason.
         return json.dumps({"status": "error", "detail": str(e)}, ensure_ascii=False)
-    return json.dumps({"status": "started",
+    return json.dumps({"status": "already running" if said["running"] else "started",
                        "note": "background job; check later via mb_dump_status "
                                "or in More → Offline databases"})
 
@@ -979,13 +979,13 @@ def lb_dump_download(confirm: bool = False) -> str:
         return json.dumps({"status": "refused",
                            "detail": "requires confirm=true after explicit user consent"})
     try:
-        _backend_post("/api/settings/listenbrainz/update", {})
+        said = _backend_post("/api/settings/listenbrainz/update", {})
     except httpx.ConnectError:
         return "Error: Cannot connect to backend."
     except RuntimeError as e:
-        # 409 already-running / 507 insufficient-disk, with the backend's reason.
+        # 507 insufficient-disk, with the backend's reason.
         return json.dumps({"status": "error", "detail": str(e)}, ensure_ascii=False)
-    return json.dumps({"status": "started",
+    return json.dumps({"status": "already running" if said["running"] else "started",
                        "note": "background job; check later via lb_dump_status "
                                "or in More → Offline databases"})
 

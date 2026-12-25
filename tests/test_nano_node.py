@@ -880,7 +880,7 @@ def test_a_catalogue_loads_whole_while_the_models_are_on_their_way(tmp_path):
     finally:
         _recreate(name, create=False)
     got, said = _answer(out, tmp_path / "answer.json")
-    assert got["before"] == ["absent", True, True] and got["asked"] == {"success": True}, got
+    assert got["before"] == ["absent", True, True] and got["asked"] == {"success": True, "running": False}, got
     assert (got["error"], got["phase"], got["held"]) == (None, "done", True), (got, said[-3000:])
     assert got["artist"] == "Sade" and got["loaded"] == [], got
 
