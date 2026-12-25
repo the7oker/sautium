@@ -774,6 +774,7 @@ def test_a_start_that_never_went_is_not_judged_by_the_silence_of_the_request_bef
                 b.seek(7)
     finally:
         release()
+    assert _wait(lambda: _sent(fake, n))                                # HQPlayer carries it out once let go
     assert _wait(lambda: b._link.silent_since is None)                  # its next answer ends the silence
     assert _sent(fake, n) == ["Stop"]
     assert proxy._begin == {} and b._begun is None
@@ -1254,8 +1255,10 @@ def test_a_take_is_read_from_a_second_only_by_the_opening_that_carried_its_word(
     mgr, b, proxy = streamed
     assert b.seek(7)
     assert b._begun is not None and b._begun.served(proxy.opened(b._begun.token)) is None
-    _opens(fake, 2)                                                     # the word's opening
-    _opens(fake, 2)                                                     # ...and one from the top after it
+    with fake.world.stepping():                                         # no answer is read in between
+        fake.world.rest()                                               # ...nor by the pass the start woke
+        _opens(fake, 2)                                                 # the word's opening
+        _opens(fake, 2)                                                 # ...and one from the top after it
     assert _read_on(fake, lambda: b._begun is None)
     assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
                     and mgr._latest_status.get("position", 99) < 6)
