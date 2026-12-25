@@ -538,6 +538,28 @@ def test_a_commit_of_a_long_walk_falls_between_no_two_names(cur, shelf, library,
         "one": ("Harbour (CD2)", "evening 1", 1.0), "two": ("Harbour (CD1)" if trade else "Harbour", "evening 2", 2.0)}
 
 
+def test_albums_far_apart_that_trade_marks_hold_up_no_commit(cur, shelf, monkeypatch):
+    """The files of one name are read one after another wherever they lie, the
+    others after them: a commit waits for one name, not for all that is read
+    between its first file and its last."""
+    ends = [_disc(f"{shelf}/{place}", 1, tag, rip) for place, rip, tag in (
+        ("a", "one", "Harbour (CD1)"), ("z", "two", "Harbour (CD2)"))]
+    others = [_disc(f"{shelf}/m", 1, f"Record {n:02d}", f"r{n:02d}", tuple(f"{n} {i}" for i in range(10))) for n in range(40)]
+    entries = [e for part in (ends[0], *others, ends[1]) for e in part]
+    _import(entries)
+    cur.execute("UPDATE albums SET user_rating = CASE title WHEN 'Harbour (CD1)' THEN 1 ELSE 2 END WHERE title LIKE 'Harbour%'")
+    with scanner.get_db_context() as db:
+        rows = {r.file_path: r for r in db.execute(scanner._REREAD_ROWS_SQL, {"paths": [md["file_path"] for _d, md in entries]})}
+    trade = {"Harbour (CD1)": "Harbour (CD2)", "Harbour (CD2)": "Harbour (CD1)"}
+    again = [(d, {**md, "album": trade.get(md["album"], md["album"])}, rows[md["file_path"]]) for d, md in entries]
+    stats, locked, lock = {"errors": 0}, [], scanner.lock_credits
+    monkeypatch.setattr(scanner, "lock_credits", lambda db: locked.append(stats.get("reread", 0)) or lock(db))
+    scanner.reread_metadata(again, {md["file_path"]: (md["album"], BAND, None, None) for _d, md, _r in again}, stats, {}, set())
+    assert stats["reread"] == 404 and locked == [0, 100, 200, 300, 400]         # taken anew after each commit
+    cur.execute("SELECT title, user_rating::int FROM albums WHERE title LIKE 'Harbour%' ORDER BY 1")
+    assert cur.fetchall() == [("Harbour (CD1)", 2), ("Harbour (CD2)", 1)]
+
+
 def test_a_card_that_gives_up_no_name_is_met_in_the_walk_that_moves_others(cur, shelf, library, template):
     """One of two that trade places ends under the name of an album no tag
     changed for: the two are one album in two copies, with both lives."""

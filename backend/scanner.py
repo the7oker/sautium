@@ -1406,9 +1406,13 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
     retagged: Dict[int, str] = {}   # the copies a file of which has another album tag: the title it gives them
-    # {the name such albums share: its files still to be read}: they take names from one another
-    coming = Counter(group_key(*assignments[md["file_path"]][:2]) for _d, md, row in entries
-                     if (row.raw_album or None) != (md.get("album") or None))
+    # {file: the name its album shares with others}, where its album tag changed. Such albums take names from one
+    # another: a commit waits for every file of a name begun, so a name's files are read one after another, wherever
+    # they lie
+    shared = {row.id: group_key(*assignments[md["file_path"]][:2]) for _d, md, row in entries
+              if (row.raw_album or None) != (md.get("album") or None)}
+    entries = sorted(entries, key=lambda e: (e[2].id not in shared, shared.get(e[2].id, ())))
+    coming = Counter(shared.values())           # {name: its files still to be read}
     between: Set[Tuple[str, str]] = set()       # those of the retagged
     written = stats["reread"] % 100     # the rows read since the last commit
     vacated: Set[str] = set()       # the tracks a file left
@@ -1460,8 +1464,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
             stats["split"] = stats.get("split", 0) + len(splits)
         for dir_path, md, row in entries:
             title, credit, track_ov, disc_ov = assignments[md["file_path"]]
-            if (row.raw_album or None) != (md.get("album") or None):
-                coming[group_key(title, credit)] -= 1
+            if row.id in shared:
+                coming[shared[row.id]] -= 1
             if not md.get("title") or not (md.get("artist") or md.get("album_artist")):
                 logger.warning(f"Missing title or artist for {md['file_path']}, its row kept as it was")
                 stats["errors"] += 1
@@ -1542,10 +1546,9 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                                    {"t": title, "c": credit, "v": row.album_variant_id})
                     elif group_key(row.v_title, row.v_artist) != group_key(title, credit):
                         moves.setdefault(row.album_variant_id, []).append((row.id, title, credit, disc))
-                    elif ((row.raw_album or None) != (md.get("album") or None)
-                          and disc_names(title) & disc_names(row.v_title)):
+                    elif row.id in shared and disc_names(title) & disc_names(row.v_title):
                         retagged[row.album_variant_id] = title
-                        between.add(group_key(title, credit))
+                        between.add(shared[row.id])
                     if (row.raw_genre or None) != (md.get("genre") or None):
                         touched_albums.add(row.album_id)
                 # the file's composers changed, it moved (a re-home: both tracks
