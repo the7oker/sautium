@@ -872,7 +872,8 @@ and stop for the design session.
   a paired browser makes — `CHANGE_REPORTS`: the AI key, an agent's
   sign-in, the account email, an invite link with rights or widened, and
   since 2026-12-13 a sign-in link that signed a device in; since
-  2026-12-24, on the maintainer's node, the network's mail guard shut) is an
+  2026-12-24, on the maintainer's node, the network's mail guard shut; since
+  2026-12-25, on a Docker node, a restore that was cut and is settled) is an
   event the server keeps until it is seen: unseen, it toasts whatever the
   snapshot — the connect-time one included — lasting, and its close or
   button posts `POST /api/settings/notices/{key}/seen {since}` (`toast({

@@ -10,11 +10,13 @@ every credential exchange is boxed end to end instead. The peer surface
 (p2p_app.py, port 8801) keeps its own TLS, pinned to the node key.
 """
 
+import json
 import logging.config
 import os
 import sys
 import time
-from typing import Optional
+from contextlib import closing
+from datetime import datetime, timezone
 
 import psycopg2
 import uvicorn
@@ -30,12 +32,24 @@ from serving import (WEB_HOST as HOST, WEB_LISTENING, WEB_PORT as PORT, Server,
 RELOAD = os.getenv("UVICORN_RELOAD", "false").lower() in ("1", "true", "yes")
 
 
-def _settle_cut_restore() -> Optional[str]:
+def _settle_cut_restore() -> bool:
+    """What a restore that was cut left (node_backup.settle_swap): whether
+    the node's database was missing and is in place now. That is said in the
+    log and to the owner on the page: a report among the notices, kept in the
+    database put in place."""
     from desktop import node_backup
     settled = node_backup.settle_swap(node_backup.PgTarget(
         host=settings.postgres_host, port=settings.postgres_port, dbname=settings.postgres_db,
         user=settings.postgres_user, password=settings.postgres_password))
-    return settled and settled.words
+    if settled is None:
+        return False
+    logging.getLogger("entrypoint").warning(settled.words)
+    with closing(psycopg2.connect(settings.database_url, connect_timeout=5)) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP""",
+                    (node_backup.SETTLED_REPORT, json.dumps({"at": datetime.now(timezone.utc).isoformat(),
+                                                             **settled._asdict()})))
+    return True
 
 
 def _wait_for_database() -> None:
@@ -51,25 +65,30 @@ def _wait_for_database() -> None:
     service_manager._wait_for_postgres does before it spawns uvicorn, instead
     of starting half-initialized and dying on the first unguarded query.
     Before a connection exists there is no event to subscribe to; the probe
-    is the only signal, the same one the healthcheck uses. A server that
-    answers and has no database of the node's name may hold a restore whose
-    swap was cut: that is settled here, before anything reads the node.
+    is the only signal, the same one the healthcheck uses. What a restore
+    that was cut left in a server that answers is settled here, before
+    anything reads the node: the node's own database, missing in the middle
+    of the swap, or a copy beside it.
     """
     started = time.monotonic()
     delay = 1.0
     last_report = None
     while True:
+        refusal = None
         try:
             psycopg2.connect(settings.database_url, connect_timeout=5).close()
         except psycopg2.OperationalError as e:
             refusal = e
-            try:
-                settled = _settle_cut_restore()
-            except psycopg2.OperationalError as unsettled:
-                settled, refusal = None, unsettled
-            if settled is not None:
-                logging.getLogger("entrypoint").warning(settled)
+        try:
+            if _settle_cut_restore():
                 continue
+        except psycopg2.OperationalError as e:
+            if refusal is None:
+                logging.getLogger("entrypoint").warning(
+                    "whether a restore that was cut left a copy was not asked: %s", e)
+            else:
+                refusal = e
+        if refusal is not None:
             waited = time.monotonic() - started
             if last_report is None or waited - last_report >= 30:
                 reason = str(refusal).strip().splitlines()[0]

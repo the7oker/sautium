@@ -122,10 +122,10 @@ HAD, OLDER = "before", "before that"
 
 
 @pytest.mark.parametrize("step, left, said, settled", [
-    # marked whole: nothing was moved, and the node starts as it was
-    (1, {NODE: HAD, STAGING: "restored", PREVIOUS: OLDER}, None, None),
+    # marked whole: nothing was moved, and the node starts as it was; the copy goes
+    (1, {NODE: HAD, STAGING: "restored", PREVIOUS: OLDER}, None, {NODE: HAD, PREVIOUS: OLDER}),
     # the older copy gone, as every restore drops it
-    (2, {NODE: HAD, STAGING: "restored"}, None, None),
+    (2, {NODE: HAD, STAGING: "restored"}, None, {NODE: HAD}),
     # the live one renamed away and nothing in its place
     (3, {STAGING: "restored", PREVIOUS: HAD}, nb.Settled(True, WHOLE + KEPT), {NODE: "restored", PREVIOUS: HAD}),
     # in its place: only the answer was lost
@@ -144,7 +144,7 @@ def test_a_swap_over_the_owners_data_cut_at_each_statement(admin, backup, monkey
 
 
 @pytest.mark.parametrize("step, left, said, settled", [
-    (1, {NODE: "fresh", STAGING: "restored", PREVIOUS: OLDER}, None, None),
+    (1, {NODE: "fresh", STAGING: "restored", PREVIOUS: OLDER}, None, {NODE: "fresh", PREVIOUS: OLDER}),
     (2, {STAGING: "restored", PREVIOUS: OLDER}, FINISHED, {NODE: "restored", PREVIOUS: OLDER}),
     (3, {NODE: "restored", PREVIOUS: OLDER}, None, None),
 ], ids=["marked", "fresh one dropped", "in place"])
@@ -163,12 +163,105 @@ def test_a_swap_over_a_fresh_node_cut_at_each_statement(admin, backup, monkeypat
 
 def test_with_no_whole_copy_to_put_in_place_the_one_renamed_away_goes_back(admin):
     """The way back of a failed restore cut in its turn: a half-loaded copy
-    carries no mark, and is never a node's database."""
+    is never a node's database. One that says it is a restore's goes; one
+    that says nothing (a restore's of before 0.3.22) stays for the next
+    restore to drop."""
     nb._drop_database(admin, NODE)
     _made(admin, PREVIOUS, HAD, own=True)
     _made(admin, STAGING, "half")
     assert nb.settle_swap(_of(NODE)) == UNDONE
     assert _says(admin) == {NODE: HAD, STAGING: "half"}
+    nb._rename_database(admin, NODE, PREVIOUS)
+    nb._say_of(admin, STAGING, nb._FILLING)
+    assert nb.settle_swap(_of(NODE)) == UNDONE
+    assert _says(admin) == {NODE: HAD}
+
+
+# ─── The copy a cut leaves beside a database that stands (NODE-LOWS-1, B-596) ──
+
+def _fill_cut(path, monkeypatch) -> None:
+    """The process gone while pg_restore fills the copy: the connections
+    close, and nothing of the restore's own cleaning up runs."""
+    real, held = nb.PgTarget.connect, []
+
+    def connect(self, *a, **kw):
+        held.append(real(self, *a, **kw))
+        return held[-1]
+    with monkeypatch.context() as m:
+        m.setattr(nb.PgTarget, "connect", connect)
+        m.setattr(nb, "_build_session", lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt))
+        m.setattr(nb, "_drop_database", lambda conn, name: None)
+        with pytest.raises(KeyboardInterrupt):
+            _restore(path)
+    for conn in held:
+        conn.close()
+
+
+def test_the_copy_of_a_restore_cut_while_it_was_filled_goes_at_the_next_start(admin, backup, monkeypatch, caplog):
+    """A whole database's bytes, held until somebody restored again."""
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    _fill_cut(backup, monkeypatch)
+    assert _names(admin) == {NODE, STAGING}
+    caplog.set_level("INFO")
+    assert nb.settle_swap(_of(NODE)) is None
+    assert _says(admin) == {NODE: HAD}
+    assert f"{STAGING}, left by a restore that was cut, is removed" in caplog.text
+
+
+def _names(admin) -> set:
+    with admin.cursor() as cur:
+        cur.execute("SELECT datname FROM pg_database WHERE datname = ANY(%s)", ([NODE, STAGING, PREVIOUS],))
+        return {r[0] for r in cur.fetchall()}
+
+
+def test_a_copy_that_does_not_say_it_is_a_restores_stays(admin):
+    """One made by hand under that name, or by a restore of before 0.3.22:
+    the next restore drops it, as it did."""
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    _made(admin, STAGING, "somebody's")
+    assert nb.settle_swap(_of(NODE)) is None
+    nb._say_of(admin, STAGING, "mine")
+    assert nb.settle_swap(_of(NODE)) is None
+    assert _says(admin) == {NODE: HAD, STAGING: "somebody's"}
+
+
+def test_a_restore_at_work_keeps_its_copy_through_a_start_of_the_node(admin, backup):
+    """The node starts beside a restore run by hand: before its data, after
+    it, and as the copy is about to take the place."""
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    met = []
+
+    def started(phase=None, **_f):
+        if phase in (None, "preparing", "migrating"):
+            assert nb.settle_swap(_of(NODE)) is None
+            met.append((phase, STAGING in _names(admin)))
+    assert _restore(backup, progress=started, before_swap=started)["previous"] == PREVIOUS
+    assert met == [("preparing", True), ("migrating", True), (None, True)]
+    assert _says(admin) == {NODE: "restored", PREVIOUS: HAD}
+
+
+def test_a_copy_somebody_is_connected_to_stays_and_nobody_is_cut_off(admin, caplog):
+    """pg_restore outlives the process that ran it, for a while."""
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    _made(admin, STAGING, "half")
+    nb._say_of(admin, STAGING, nb._FILLING)
+    at_it = psycopg2.connect(dbname=STAGING, **PG)
+    try:
+        assert nb.settle_swap(_of(NODE)) is None
+        assert f"{STAGING}, left by a restore that was cut, stays" in caplog.text
+        with at_it.cursor() as cur:
+            cur.execute("SELECT name FROM genres")
+            assert cur.fetchone() == ("half",)
+    finally:
+        at_it.close()
+    assert nb.settle_swap(_of(NODE)) is None
+    assert _says(admin) == {NODE: HAD}
 
 
 def test_an_updates_way_back_is_the_host_agents_to_finish(admin):
@@ -280,25 +373,78 @@ def test_what_else_a_backup_fills_in_is_done_before_the_swap(admin, backup):
 
 # ─── The starts ───────────────────────────────────────────────────────────
 
-def test_the_docker_backend_settles_it_before_anything_reads_the_node(admin, monkeypatch, caplog):
+@pytest.fixture()
+def docker_start(monkeypatch):
+    """The Docker backend's start as far as the database (entrypoint)."""
     import entrypoint
-    nb._drop_database(admin, NODE)
-    nb._drop_database(admin, STAGING)
-    _made(admin, PREVIOUS, HAD, own=True)
     monkeypatch.setattr(entrypoint, "settings", types.SimpleNamespace(
         postgres_host=PG["host"], postgres_port=PG["port"], postgres_db=NODE,
         postgres_user=PG["user"], postgres_password=PG["password"],
         database_url=f"postgresql://{PG['user']}:{PG['password']}@{PG['host']}:{PG['port']}/{NODE}"))
     monkeypatch.setattr(entrypoint.time, "sleep", lambda _s: pytest.fail("it waited"))
-    entrypoint._wait_for_database()
+    return entrypoint._wait_for_database
+
+
+def _report() -> list:
+    """What the page is told of a cut restore (routers/settings.py), without its moment."""
+    return [{k: v for k, v in value.items() if k != "at"}
+            for value, in _one(NODE, "SELECT value FROM user_settings WHERE key = 'restore.settled'")]
+
+
+def test_the_docker_backend_settles_it_before_anything_reads_the_node(admin, docker_start, caplog):
+    """And keeps the words for the page: until 2026-12-25 the log alone had them."""
+    nb._drop_database(admin, NODE)
+    nb._drop_database(admin, STAGING)
+    _made(admin, PREVIOUS, HAD, own=True)
+    docker_start()
     assert _says(admin) == {NODE: HAD}
     assert UNDONE.words in caplog.text
+    assert _report() == [{"finished": False, "words": UNDONE.words}]
+    # a later one is told anew, in its own words
+    nb._rename_database(admin, NODE, STAGING)
+    nb._say_whole(admin, STAGING, False)
+    docker_start()
+    assert _report() == [{"finished": True, "words": FINISHED.words}]
+    docker_start()
+    assert _report() == [{"finished": True, "words": FINISHED.words}]
 
 
-@pytest.mark.parametrize("settled", [FINISHED, UNDONE, None], ids=["finished", "undone", "a new node"])
-def test_the_launcher_makes_an_empty_database_only_where_no_restore_left_one(monkeypatch, settled):
+def test_the_docker_backend_has_a_copy_left_beside_its_database_go_and_says_nothing(admin, docker_start):
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    _made(admin, STAGING, "half")
+    nb._say_of(admin, STAGING, nb._FILLING)
+    docker_start()
+    assert _says(admin) == {NODE: HAD} and _report() == []
+
+
+def test_a_node_whose_own_database_answers_starts_whatever_the_maintenance_one_does(
+        admin, docker_start, monkeypatch, caplog):
+    _made(admin, NODE, HAD, own=True)
+
+    def away(_target):
+        raise psycopg2.OperationalError('FATAL:  database "postgres" does not exist')
+    monkeypatch.setattr(nb, "settle_swap", away)
+    docker_start()
+    assert 'database "postgres" does not exist' in caplog.text
+
+
+def test_a_backup_never_brings_an_earlier_restores_report(admin, backup, tmp_path):
+    """Its moment is another one than any the page was told, so it would be told again as news."""
+    _exec(SOURCE, [("INSERT INTO user_settings (key, value) VALUES ('restore.settled', '{}')", None)])
+    path = nb.create_backup(tmp_path, target=_of(SOURCE), seed=SEED, username="me")["path"]
+    _exec(SOURCE, [("DELETE FROM user_settings WHERE key = 'restore.settled'", None)])
+    _made(admin, NODE, "fresh")
+    _restore(path)
+    assert _report() == []
+
+
+@pytest.mark.parametrize("settled, stands", [(FINISHED, False), (UNDONE, False), (None, False), (None, True)],
+                         ids=["finished", "undone", "a new node", "every other start"])
+def test_the_launcher_makes_an_empty_database_only_where_no_restore_left_one(monkeypatch, settled, stands):
+    """And asks what a restore left at every start: a copy beside the node's database goes then."""
     from desktop import db_init
-    ran, there = [], []
+    ran, there, asked = [], [True] if stands else [], []
 
     class Cursor:
         def __enter__(self): return self
@@ -319,12 +465,13 @@ def test_the_launcher_makes_an_empty_database_only_where_no_restore_left_one(mon
 
     def settle(target):
         assert (target.dbname, target.admin_user, target.port) == ("sautium", "postgres", 15432)
+        asked.append(True)
         there.extend([True] if settled else [])
         return settled
     monkeypatch.setattr(nb, "settle_swap", settle)
     notes, restored = [], []
     db_init.create_database("pw", port=15432, notes=notes, restored=lambda: restored.append(list(ran)))
-    assert any("CREATE DATABASE" in q for q in ran) is (settled is None)
+    assert any("CREATE DATABASE" in q for q in ran) is (settled is None and not stands) and asked == [True]
     assert notes == ([settled.words] if settled else [])
     # said at once: a step after it may stop this start, and the next finds nothing to finish
     assert restored == ([ran[:ran.index(restored[0][-1]) + 1]] if settled is FINISHED else [])

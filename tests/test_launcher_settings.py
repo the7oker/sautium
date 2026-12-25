@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import secrets
+import socket
 import stat
 from pathlib import Path
 
@@ -373,6 +374,29 @@ def test_another_server_on_the_port_is_named(cluster, monkeypatch):
     assert db_init.settle_password({"postgres_password": "wrong"}, port) == (
         f"Another PostgreSQL answers on port {port}, not Sautium's. Stop it, or change Sautium's database port, "
         "and start again.")
+
+
+def test_a_server_gone_since_it_answered_is_said_and_never_in_the_drivers_words(node, monkeypatch):
+    """B-596: the set-up's last page, and the window at a start, read
+    'connection to server at "127.0.0.1", port 15432 failed: …'."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert db_init.settle_password({"postgres_password": "any"}, port) == "PostgreSQL does not accept connections"
+    # gone between its two passwords
+    config_manager.save_config({"postgres_password": "the settings'"})
+    answers = iter([False, psycopg2.OperationalError("server closed the connection unexpectedly")])
+
+    def takes(_password, _port):
+        said = next(answers)
+        if isinstance(said, Exception):
+            raise said
+        return said
+    monkeypatch.setattr(db_init, "_takes_password", takes)
+    monkeypatch.setattr(db_init, "is_postgres_running", lambda: True)
+    monkeypatch.setattr(db_init, "last_start_env", lambda: {"POSTGRES_PASSWORD": "the last start's"})
+    assert db_init.settle_password({"postgres_password": "the settings'"}, port) == (
+        "PostgreSQL does not accept connections")
 
 
 def test_the_setup_tells_a_refused_password_from_a_server_that_is_down(node, monkeypatch):

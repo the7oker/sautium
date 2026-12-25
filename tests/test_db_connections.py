@@ -96,6 +96,7 @@ HOLDERS = {
     ("backend/db_migrate.py", "say_database_drift"): None,
     ("backend/db_migrate.py", "apply_pending"): None,
     ("backend/entrypoint.py", "_wait_for_database"): None,
+    ("backend/entrypoint.py", "_settle_cut_restore"): None,
     ("desktop/db_init.py", "wait_until_accepting"): None,
     ("desktop/db_init.py", "_takes_password"): None,
     ("desktop/db_init.py", "create_database"): None,

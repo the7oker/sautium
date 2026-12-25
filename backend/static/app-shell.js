@@ -17405,6 +17405,14 @@
       : { title: `The update to ${release} did not start`,
           text: `Sautium is back on ${escapeHtml(d.running || 'the release before')}, with its data as before.` };
   };
+  // A restore that was cut, as this node's start left it (a report), in the
+  // words a launcher's window says it with (desktop/node_backup.settle_swap):
+  // up to their first pause they are the title
+  NOTICE_COPY['restore.settled'] = n => {
+    const words = String((n.data && n.data.words) || '');
+    const [, title, text] = /^(.+?)[.:] (.+)$/.exec(words) || [null, words, ''];
+    return { title: escapeHtml(title), text: escapeHtml(text.charAt(0).toUpperCase() + text.slice(1)) };
+  };
   NOTICE_COPY['update.running'] = n => updateWords(n.data || {}, null);
 
   /* ---------- The update under way (UPDATE-STAGES-1, B-412) ----------
