@@ -90,68 +90,15 @@ def refresh_album_mb_genres(progress_cb: ProgressCb = _noop) -> int:
 
 
 def materialize_album_genres(album_ids: List[str]) -> int:
-    """Targeted album_genres(source='mb') materialization for a specific set of
-    albums (e.g. phantom albums just minted by a discography sync): what
-    refresh_album_mb_genres would leave them with, where their group's row is
-    here. A genre of the group an album held before goes — but not off a row
-    another author gave, whose genres are his. Idempotent: writes what changed,
-    safe to call per batch. Returns the rows written."""
+    """derive_album_genres in a transaction of its own."""
     if not album_ids:
         return 0
-    from psycopg2.extras import execute_values
     from db_pool import get_conn
-    from uuid_utils import genre_uuid
-    from normalize_genres import normalize_genre_name
-
-    ids = [str(a) for a in album_ids]
     with get_conn() as conn:
         try:
             conn.autocommit = False
             with conn.cursor() as cur:
-                cur.execute("SELECT name FROM mb_genre WHERE name IS NOT NULL")
-                tag_lc_to_gid: Dict[str, str] = {}
-                genres: Dict[str, str] = {}
-                for (name,) in cur.fetchall():
-                    norm = normalize_genre_name(name)
-                    gid = str(genre_uuid(norm))
-                    tag_lc_to_gid[name.lower()] = gid
-                    genres[gid] = norm
-                if not tag_lc_to_gid:
-                    conn.rollback()
-                    return 0
-
-                execute_values(cur,
-                    "INSERT INTO genres (id, name) VALUES %s ON CONFLICT (id) DO NOTHING",
-                    list(genres.items()))
-
-                cur.execute("CREATE TEMP TABLE _mbg (tag_lc text PRIMARY KEY, "
-                            "genre_id uuid NOT NULL) ON COMMIT DROP")
-                execute_values(cur, "INSERT INTO _mbg (tag_lc, genre_id) VALUES %s",
-                               list(tag_lc_to_gid.items()))
-
-                cur.execute("""
-                    WITH al AS MATERIALIZED (
-                        SELECT a.id, a.imported, rg.id AS rg
-                          FROM albums a JOIN mb_release_group rg ON rg.gid = a.musicbrainz_id
-                         WHERE a.id = ANY(%(ids)s::uuid[]) AND a.mb_match_confidence IS DISTINCT FROM 'ai'),
-                    held AS MATERIALIZED (
-                        SELECT al.id AS album_id, m.genre_id, MAX(rgt.count) AS count
-                          FROM al
-                          JOIN mb_release_group_tag rgt ON rgt.release_group = al.rg AND rgt.count > 0
-                          JOIN mb_tag mt ON mt.id = rgt.tag
-                          JOIN _mbg m ON m.tag_lc = lower(mt.name)
-                         GROUP BY al.id, m.genre_id),
-                    gone AS (
-                        DELETE FROM album_genres ag USING al
-                         WHERE ag.album_id = al.id AND ag.source = 'mb' AND NOT al.imported
-                           AND NOT EXISTS (SELECT 1 FROM held h
-                                            WHERE h.album_id = ag.album_id AND h.genre_id = ag.genre_id))
-                    INSERT INTO album_genres (album_id, genre_id, source, count)
-                    SELECT album_id, genre_id, 'mb', count FROM held
-                    ON CONFLICT (album_id, genre_id, source) DO UPDATE SET count = EXCLUDED.count
-                     WHERE album_genres.count IS DISTINCT FROM EXCLUDED.count
-                """, {"ids": ids})
-                n = cur.rowcount
+                n = derive_album_genres(cur, album_ids)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -159,6 +106,63 @@ def materialize_album_genres(album_ids: List[str]) -> int:
         finally:
             conn.autocommit = True
     return n
+
+
+def derive_album_genres(cur, album_ids: List[str]) -> int:
+    """Targeted album_genres(source='mb') materialization for a specific set of
+    albums (e.g. phantom albums just minted by a discography sync), in the
+    caller's transaction: what refresh_album_mb_genres would leave them with,
+    where their group's row is here. A genre of the group an album held before
+    goes — but not off a row another author gave, whose genres are his.
+    Idempotent: writes what changed. Returns the rows written."""
+    from psycopg2.extras import execute_values
+    from uuid_utils import genre_uuid
+    from normalize_genres import normalize_genre_name
+
+    ids = [str(a) for a in album_ids]
+    cur.execute("SELECT name FROM mb_genre WHERE name IS NOT NULL")
+    tag_lc_to_gid: Dict[str, str] = {}
+    genres: Dict[str, str] = {}
+    for (name,) in cur.fetchall():
+        norm = normalize_genre_name(name)
+        gid = str(genre_uuid(norm))
+        tag_lc_to_gid[name.lower()] = gid
+        genres[gid] = norm
+    if not tag_lc_to_gid:
+        return 0
+
+    execute_values(cur,
+        "INSERT INTO genres (id, name) VALUES %s ON CONFLICT (id) DO NOTHING",
+        list(genres.items()))
+
+    cur.execute("CREATE TEMP TABLE _mbg (tag_lc text PRIMARY KEY, "
+                "genre_id uuid NOT NULL) ON COMMIT DROP")
+    execute_values(cur, "INSERT INTO _mbg (tag_lc, genre_id) VALUES %s",
+                   list(tag_lc_to_gid.items()))
+
+    cur.execute("""
+        WITH al AS MATERIALIZED (
+            SELECT a.id, a.imported, rg.id AS rg
+              FROM albums a JOIN mb_release_group rg ON rg.gid = a.musicbrainz_id
+             WHERE a.id = ANY(%(ids)s::uuid[]) AND a.mb_match_confidence IS DISTINCT FROM 'ai'),
+        held AS MATERIALIZED (
+            SELECT al.id AS album_id, m.genre_id, MAX(rgt.count) AS count
+              FROM al
+              JOIN mb_release_group_tag rgt ON rgt.release_group = al.rg AND rgt.count > 0
+              JOIN mb_tag mt ON mt.id = rgt.tag
+              JOIN _mbg m ON m.tag_lc = lower(mt.name)
+             GROUP BY al.id, m.genre_id),
+        gone AS (
+            DELETE FROM album_genres ag USING al
+             WHERE ag.album_id = al.id AND ag.source = 'mb' AND NOT al.imported
+               AND NOT EXISTS (SELECT 1 FROM held h
+                                WHERE h.album_id = ag.album_id AND h.genre_id = ag.genre_id))
+        INSERT INTO album_genres (album_id, genre_id, source, count)
+        SELECT album_id, genre_id, 'mb', count FROM held
+        ON CONFLICT (album_id, genre_id, source) DO UPDATE SET count = EXCLUDED.count
+         WHERE album_genres.count IS DISTINCT FROM EXCLUDED.count
+    """, {"ids": ids})
+    return cur.rowcount
 
 
 def materialize_artists_genres(artist_ids: Iterable[str]) -> int:

@@ -537,6 +537,44 @@ def test_a_namesake_of_an_album_he_has_is_not_offered(shelf):
     s.node.whole_pass()
     assert s.names() == {t: (t, "Tidewater") for t in ("Tidewater (Night Sessions)", "Tidewater (Dawn Sessions)")}
     s.cur.execute("SELECT id::text AS id FROM artists WHERE name = %s", (BAND,))
+def test_a_step_that_dies_leaves_no_card_without_its_genres(node, monkeypatch):  # noqa: F811
+    """A node switched off between two artists goes on with the second: the
+    first is dealt, and nothing comes to him again."""
+    from canon import card_names
+    ours, theirs = Shelf(node), Shelf(node, "Tin Choir")
+    groups = []
+    for s in (ours, theirs):
+        groups.append(s.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", NIGHT)))
+        s.copy("Tidewater", STUDIO, "Tidewater", groups[-1])
+        s.copy("Tidewater (Night Sessions)", NIGHT)
+        s.cur.execute("UPDATE album_variants SET album_id = %s WHERE raw_title = 'Tidewater (Night Sessions)' AND raw_artist = %s",
+                      (s.album("Tidewater"), s.band))
+    node.cur.execute("INSERT INTO mb_genre (id, gid, name) VALUES (9001, %s, 'dub') ON CONFLICT DO NOTHING", (gid("dub"),))
+    node.cur.execute("INSERT INTO mb_tag (id, name) VALUES (9001, 'dub') ON CONFLICT DO NOTHING")
+    node.cur.execute("""INSERT INTO mb_release_group_tag (release_group, tag, count)
+                        SELECT id, 9001, 5 FROM mb_release_group WHERE gid = ANY(%s::uuid[])""", (groups,))
+    write, done = card_names._write, []
+
+    class Off(BaseException):
+        """No handler of an error is run."""
+
+    def until_it_is_off(db, changes, cards):
+        if done:
+            raise Off
+        write(db, changes, cards)
+        done.append(changes[0].credit)
+    monkeypatch.setattr(card_names, "_write", until_it_is_off)
+    with pytest.raises(Off):
+        ours.step()
+    node.cur.execute("""SELECT al.title, array_agg(ge.name) FILTER (WHERE g.source = 'mb') AS mb
+                          FROM albums al JOIN album_artists aa ON aa.album_id = al.id JOIN artists ar ON ar.id = aa.artist_id
+                          LEFT JOIN album_genres g ON g.album_id = al.id LEFT JOIN genres ge ON ge.id = g.genre_id
+                         WHERE ar.name = %s AND EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)
+                         GROUP BY al.id ORDER BY 1""", tuple(done))
+    assert [(r["title"], [g.lower() for g in r["mb"] or []]) for r in node.cur.fetchall()] == [
+        ("Tidewater", ["dub"]), ("Tidewater (Night Sessions)", ["dub"])]
+
+
     band = s.cur.fetchone()["id"]
     while sync_artist_discography(band, BAND)["status"] == "waiting" and drain():
         pass

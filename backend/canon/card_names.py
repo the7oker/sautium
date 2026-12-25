@@ -35,8 +35,8 @@ from sqlalchemy import text
 import mb_answers
 from album_identity import _unmarked, dir_disc, group_key, shared_title
 from canon import confirm
-from canon.content import _CHANNEL_DISC_RE, _COPIES_BESIDE_SQL, _disc_base, _jaccard, _title_key
-from canon.genres import materialize_album_genres
+from canon.content import _another_version, _CHANNEL_DISC_RE, _COPIES_BESIDE_SQL, _disc_base, _jaccard, _title_key
+from canon.genres import derive_album_genres
 from canon.identity import AUTHORED_ELSEWHERE
 from db_pool import id_batches
 from credits import lock_credits
@@ -1366,9 +1366,9 @@ def _new_row(db, beside: str) -> str:
     return new
 
 
-def _write(db, changes: List[_Change], cards: Iterable[Card]) -> List[str]:
-    """The changes, in the caller's transaction, under the derives' lock.
-    Returns the albums as they are called now."""
+def _write(db, changes: List[_Change], cards: Iterable[Card]) -> None:
+    """The changes, in the caller's transaction, under the derives' lock, with
+    all that follows from which files an album has and which group."""
     from canon.album_titles import _YEARS_SQL, _sessions_follow, _ungroup
     from canon.identity import _merge_album_variants, _update_album_uuid, rename_albums
     from canon.occurrence import settle_copies
@@ -1453,7 +1453,8 @@ def _write(db, changes: List[_Change], cards: Iterable[Card]) -> List[str]:
     # is listed among those he lacks
     db.execute(text("""UPDATE artists SET last_album_sync = NULL, last_mb_sync = NULL
                         WHERE id = ANY(CAST(:a AS uuid[]))"""), {"a": sorted(regrouped)})
-    return now
+    with db.connection().connection.cursor() as cur:
+        derive_album_genres(cur, now)
 
 
 _DEALT_AT_ONCE = 200        # artists
@@ -1476,7 +1477,6 @@ def run(artist_ids: Optional[Iterable[str]] = None, waiting: Optional[set] = Non
         return st
     with get_db_context() as db:
         dealers = _dealers(db, ids)
-    now: Set[str] = set()
     for i in range(0, len(dealers), _DEALT_AT_ONCE):
         due = []
         with get_db_context() as db:
@@ -1502,12 +1502,11 @@ def run(artist_ids: Optional[Iterable[str]] = None, waiting: Optional[set] = Non
                     reading = _Reading(db, [artist], take_arriving, answers)
                     changes = reading.answer(artist)
                     if changes:
-                        now.update(_write(db, changes, [c for cs in reading.cards.values() for c in cs]))
+                        _write(db, changes, [c for cs in reading.cards.values() for c in cs])
                         db.commit()
                         _count(st, changes)
             except Exception as e:
                 _failed(st, artist, reading, e)
-    materialize_album_genres(sorted(now))
     return st
 
 
