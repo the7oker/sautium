@@ -2386,7 +2386,13 @@ def reorder(req: ReorderRequest):
     # output switch may land first)
     current_items = manager.queue.snapshot()
 
-    status_idx = manager.latest_status.get("track_index") or 0
+    status = manager.latest_status
+    status_idx = status.get("track_index") or 0
+    if (out := status.get("plays_out_after")) is not None and status["output"]["type"] != "hqplayer":
+        # A track the queue let go plays out: no slot to keep in place, and an
+        # output that is handed no playlist needs none — only HQPlayer's
+        # sequence turns on the entry it plays
+        status_idx = min(out + 1, len(current_items))
     if status_idx < 1 or status_idx > len(current_items):
         raise HTTPException(
             status_code=409,

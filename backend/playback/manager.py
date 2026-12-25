@@ -657,9 +657,13 @@ class PlaybackManager:
         track it plays, starts or holds paused, or the spot a stopped one's
         play press resumes (`resume`: an HQPlayer's, a renderer's that
         stopped answering, or the one an attach that failed was to resume
-        at). None when it stands nowhere — stopped, or no output."""
+        at). Of a track the queue let go that plays out: what follows it, from
+        its top. None when it stands nowhere — stopped, or no output."""
         st = self._latest_status
         state, slot = st.get("state"), st.get("track_index")
+        out = st.get("plays_out_after")
+        if out is not None and state in ("playing", "paused") and out < len(self.queue):
+            return Spot(out + 1, 0.0, state == "playing")
         if state in ("playing", "loading", "paused") and isinstance(slot, int) and slot >= 1:
             return Spot(slot, float(st.get("position") or 0.0), state != "paused")
         resume = st.get("resume")
@@ -1197,7 +1201,12 @@ class PlaybackManager:
         `playlist_version`; a status of the manager's own, with none, is
         made now): a status said again after an edit moved the slots
         (_end_follows, a radio switch) counts from where that item sits now,
-        never from its stale number. Under the status lock."""
+        never from its stale number. A track the queue let go that plays out
+        counts from its place (`plays_out_after`). Under the status lock."""
+        backend, out = self._active, status.get("plays_out_after")
+        if out is not None:
+            return (not self.radio_mode and backend is not None
+                    and backend.beside(self.queue.snapshot(), out, 1) is None)
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
         if not isinstance(at, int) or at < 1:
             return False
@@ -1207,7 +1216,6 @@ class PlaybackManager:
             self._end_pin = items[at - 1] if at <= len(items) else None
         else:
             at = next((s for s, it in enumerate(items, 1) if it is self._end_pin), None)
-        backend = self._active
         return (not self.radio_mode and backend is not None and at is not None
                 and backend.beside(items, at, 1) is None)
 
@@ -1580,8 +1588,9 @@ class PlaybackManager:
         moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
-        self._maintain_preview_window(idx, s.extra.get("start_slot") if out is None
-                                      else sounds["track_index"])
+        # A track the queue let go plays out at no slot: the window is where it stands
+        self._maintain_preview_window(idx if s.out_after is None else s.out_after + 1,
+                                      s.extra.get("start_slot") if out is None else sounds["track_index"])
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
             if new_data["state"] == "playing":
@@ -1882,8 +1891,9 @@ class PlaybackManager:
     def before_step(self, backend: PlayerBackend, step: int) -> None:
         """Next (`step` 1) or Previous (-1) is about to hand the output a
         start of the slot beside the one it is on — beside the spot a Play
-        would resume, where the status names one: the same one look at the
-        file that start would open (before_start, as a tap on that row).
+        would resume, where the status names one, or the place of a track the
+        queue let go: the same one look at the file that start would open
+        (before_start, as a tap on that row).
         Not while a queue mutation is in flight, as for a tap: the slots
         move under it, and the output carries the word out on the queue it
         is handed."""
@@ -1891,6 +1901,8 @@ class PlaybackManager:
             return
         status = self._latest_status
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
+        if (out := status.get("plays_out_after")) is not None:
+            at = out if step > 0 else out + 1
         if isinstance(at, int) and 1 <= at + step <= len(self.queue):
             self.before_start(backend, at + step)
 

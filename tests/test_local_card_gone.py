@@ -187,8 +187,10 @@ class Rig:
     def _decode(self, src, rate, channels, seek_to, **_kw):
         """What is left of the track, as much of it as the ring takes."""
         self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None, kill=lambda: None)
+        self.e._pump_stop.clear()
         with self.e._written_lock:
-            self.e._written_frames += self.e._ring.write(np.ones((8 * RATE, channels), dtype=np.int32))
+            self.e._written_frames += self.e._ring.write(np.ones((8 * RATE, channels), dtype=np.int32),
+                                                         self.e._pump_stop)
 
     def tick(self, n=1, plays=0.0):
         """The loop's turns, a quarter of a second each: every word posted, the

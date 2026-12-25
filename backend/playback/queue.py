@@ -20,7 +20,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from db_pool import db_query as _db_query
 from hqplayer_client import file_path_to_uri
@@ -599,6 +599,15 @@ class CanonicalQueue:
             "index": idx,
             "play": play,
         }
+
+
+def place_behind(head: Iterable[QueueItem], items: list[QueueItem]) -> int:
+    """How many of the queue's slots (`items`) a slot the queue let go stands
+    behind while an output plays it out, `head` the slots before it as it went:
+    up to the last of those still queued — none, at the queue's head. What
+    follows that place plays next."""
+    before = {id(it) for it in head}
+    return max((n for n, it in enumerate(items, 1) if id(it) in before), default=0)
 
 
 def _set_play(item: QueueItem, play: Optional[dict]) -> None:
