@@ -482,6 +482,93 @@ def test_files_no_title_names_are_the_songs_only_by_their_voices(studio, release
     assert (got, bound) == (group, 10 if group else 0)
 
 
+# -- what is read of MusicBrainz, and for whom ---------------------------------------
+
+@pytest.fixture
+def boiler_room(studio):
+    """MusicBrainz has the band's concert too, and calls it live by its group's type alone."""
+    group = record(studio.mb, studio.by(BAND), "Boiler Room", CONCERT)
+    studio.cur.execute("INSERT INTO mb_release_group_secondary_type (id, name) VALUES (6, 'Live') ON CONFLICT DO NOTHING")
+    studio.cur.execute("INSERT INTO mb_release_group_secondary_type_join (release_group, secondary_type) "
+                       "SELECT id, 6 FROM mb_release_group WHERE gid = %s", (group,))
+    studio.bring(BAND, "Tidewater", STUDIO)
+    return studio
+
+
+def test_the_releases_are_read_for_the_files_asked_alone(boiler_room):
+    """The concert's files claim a version, so what the releases say of every
+    recording is read for them, and not where the studio album alone is asked."""
+    from canon import content
+    from db_pool import transaction
+    node = boiler_room
+    node.bring(BAND, "Boiler Room (Live)", off(CONCERT, 4))
+    node.cur.execute("SELECT av.raw_title AS tag, av.album_id::text AS id FROM album_variants av")
+    albums = {r["tag"]: r["id"] for r in node.cur.fetchall()}
+    node.cur.execute("SELECT id::text AS id FROM artists WHERE name = %s", (BAND,))
+    artist = node.cur.fetchone()["id"]
+
+    def said(asked) -> set:
+        with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            content._load_recs(cur, [gid(f"artist {BAND}")], artist, asked)
+            cur.execute("SELECT DISTINCT rl.name, r.says FROM _recs r JOIN mb_track mt ON mt.recording = r.id "
+                        "JOIN mb_medium md ON md.id = mt.medium JOIN mb_release rl ON rl.id = md.release")
+            got = {(r["name"], r["says"]) for r in cur.fetchall()}
+            cur.execute(content._RECS_DROP)
+        return got
+
+    assert said(None) == said([albums["Boiler Room (Live)"]]) == {("Boiler Room", 1), ("Tidewater", 0)}
+    assert said([albums["Tidewater"]]) == {("Boiler Room", 0), ("Tidewater", 0)}
+
+
+def test_the_other_roads_hear_the_releases_of_a_concert(boiler_room):
+    """A copy asked alone (canon.misnamed) and loose songs, four seconds from takes only the group's type calls live."""
+    from canon import content
+    node = boiler_room
+    node.bring(BAND, "Boiler Room (Live)", off(CONCERT, 4))
+    node.cur.execute("SELECT av.id AS v, av.album_id::text AS album, aa.artist_id::text AS artist FROM album_variants av "
+                     "JOIN album_artists aa ON aa.album_id = av.album_id WHERE av.raw_title = 'Boiler Room (Live)'")
+    c = node.cur.fetchone()
+    assert content.group_of_a_copy(c["artist"], BAND, c["album"], c["v"], "Boiler Room (Live)") == gid("group Boiler Room")
+    node.bring(BAND, None, said(off(CONCERT[:3], 5), "Live"), tagged=False)
+    node.canon()
+    node.cur.execute("SELECT t.title, f.recording_mbid::text AS rec FROM media_files f JOIN tracks t ON t.id = f.track_id "
+                     "WHERE f.track_number IS NULL")
+    assert {r["title"]: r["rec"] for r in node.cur.fetchall()} == {f"{t} (Live)": gid(f"Boiler Room/{t}") for t, _s in CONCERT[:3]}
+
+
+def test_a_concert_under_a_name_near_the_bands_hears_the_releases_too(boiler_room):
+    """The files name a line-up of its own as their artist, the band as the
+    album's: the residue's album, and no file of the band's claims a version."""
+    if boiler_room.fake:
+        pytest.skip("MusicBrainz credits the band, not the line-up")
+    boiler_room.bring(f"{BAND} Quartet", "Boiler Room", said(off(CONCERT, 4), "Live"), album_artist=BAND)
+    boiler_room.canon()
+    assert boiler_room.albums()["Boiler Room"][:2] == ("Boiler Room", "Boiler Room")
+
+
+def test_a_claim_is_read_as_its_pattern_reads_it(scratch_dsn):
+    """Letters stand before a pattern, and the function of the numbers behind
+    one: neither may turn a title away."""
+    from canon import content, versions
+    titles = [f"{a}{w}{b}" for w in ("Live", "live at", "Concert", "in concert", "Demo", "DEMOS", "Acoustic", "Karaoke", "Instrumental",
+                                     "instrumentals", "A Cappella", "a-capella", "acappella", "Accapella", "Unplugged", "Capable", "Alive")
+              for a in ("", "Harbour ", "Harbour (", "Harbour - ", "Harbour_", "[")
+              for b in ("", ")", " Version", " 1988", "_", "] x", " (Harbour)")]
+    titles += ["Op. 8", "RV 315", "No. 14", "Suite: II. Largo", "II.", "ii. Largo", "İ. Largo", "xx.", "Mix", "3. Allegro", "Harbour: 3. Allegro",
+               "iv", "Harbour", "?", "", "Vivaldi. Spring", "１４", "K. 331", "Vol.IV."]
+    plain = " | ".join(f"CASE WHEN lower(t) ~ '{pattern}' THEN {bit} ELSE 0 END" for bit, _letters, pattern in versions._CLAIMS)
+    with psycopg2.connect(scratch_dsn) as conn, conn.cursor() as cur:
+        cur.execute(f"""SELECT t FROM unnest(%s::text[]) t
+                         WHERE {versions.claims('t')} <> CASE WHEN {versions._has('t', versions.ANY)} THEN {plain} ELSE 0 END
+                            OR {versions.says('t')} <> {versions.says('t', '63')}
+                            OR {versions.says('t')} & 9 <> {versions.says('t', '9')}
+                            OR {content._numbers('t')} IS DISTINCT FROM title_numbers(t)""", (titles,))
+        assert cur.fetchall() == []
+        cur.execute(f"SELECT count(DISTINCT {versions.claims('t')}), count(DISTINCT {content._numbers('t')}) FROM unnest(%s::text[]) t", (titles,))
+        assert cur.fetchone() > (5, 5)
+    conn.close()
+
+
 # -- a tribute act, a misspelt name -------------------------------------------------
 
 GULLS = [("Copper Wire", 204), ("Gravel", 187), ("Marmalade Sky", 251), ("Ninety Doors", 222),

@@ -247,6 +247,13 @@ SELECT rec, track, 'overlap_verified', %(mv)s FROM held_by
           IS DISTINCT FROM (EXCLUDED.track_id, EXCLUDED.confidence, EXCLUDED.matcher_version)"""
 
 
+def _numbers(col: str) -> str:
+    """title_numbers of a title that can hold one: a digit, or a movement's
+    numeral with its point. Seven in eight hold neither, and over an artist's
+    whole catalogue the function costs what all else of a row does."""
+    return f"CASE WHEN lower({col}) ~ '[0-9]|[ivx]\\.' THEN title_numbers({col}) ELSE ARRAY[]::text[] END"
+
+
 # Materialise the candidate artist(s)' recordings into a session temp table once.
 # What MusicBrainz says is read of the versions the files claim alone (_load_recs):
 # nothing else of `says` is ever weighed (versions.same), and most files claim none.
@@ -260,7 +267,7 @@ cand_credit AS (
 ),
 named AS (
 SELECT rec.id, rec.gid::text AS rec_mbid, cc.artist_mbid,
-       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums, {_mix('rec.name')} AS mix,
+       {_norm('rec.name')} AS rname, rec.length, {_numbers('rec.name')} AS nums, {_mix('rec.name')} AS mix,
        {versions.says("concat_ws(' ', rec.name, rec.comment)", _CLAIMED)} AS says, {versions.claims('rec.name')} AS claims
 FROM mb_recording rec JOIN cand_credit cc ON cc.artist_credit = rec.artist_credit
 UNION
@@ -275,7 +282,7 @@ UNION
 -- holds it (CANON-COST-2 §2.3: Nonesuch's "Music for 18 Musicians", its
 -- tracks credited to Steve Reich, its recordings to Steve Reich and Musicians)
 SELECT rec.id, rec.gid::text, cc.artist_mbid,
-       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name), {_mix('mt.name')},
+       {_norm('mt.name')}, coalesce(mt.length, rec.length), {_numbers('mt.name')}, {_mix('mt.name')},
        {versions.says("concat_ws(' ', rec.name, rec.comment, mt.name)", _CLAIMED)}, {versions.claims('mt.name')}
 FROM mb_track mt
 JOIN cand_credit cc ON cc.artist_credit = mt.artist_credit
