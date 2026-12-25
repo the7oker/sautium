@@ -1046,7 +1046,6 @@ def run(dsn, signals, library, monkeypatch):
                       for r in bench.ENTRY_RATES}
     monkeypatch.setattr(bench, "TICK_S", 0.01)
     monkeypatch.setattr(bench, "STABLE_AFTER_S", 0.03)
-    monkeypatch.setattr(bench, "SETTLE_CAP_S", 0.3)
     monkeypatch.setattr(bench, "START_DEADLINE_S", 2.0)
     monkeypatch.setattr(bench, "SELECT_POLL_S", 0.01)
     monkeypatch.setattr(bench, "_RECONNECT_PAUSES", (0.05, 0.1))
