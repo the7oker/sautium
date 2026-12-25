@@ -1126,9 +1126,10 @@ the automatic update off: it is the job the owner asked for. The load leaves
 three things for it: a record of its version and its archives' checksums
 (`musicbrainz.load_under_way`, written before the first COPY, deleted in the
 completion marker's transaction), the archives, removed only after that
-marker, and the definitions of the indexes it dropped. The start builds the
-lost indexes first, before the disk is asked and before any wait
-(`mb_dump_load.mend_indexes`) — a table without them is read whole at each
+marker, and the definitions of the indexes it dropped. The start first drops
+the tables the load had begun to fill (since 2026-12-25) and builds the lost
+indexes, before the disk is asked and before any wait
+(`mb_dump_load.mend`) — a table without them is read whole at each
 lookup —, then the job loads the version again from the archives on the disk,
 checked against their checksums, no network asked; where one is gone it takes
 the mirror's newest. While the record stands the catalogue holds two versions:
@@ -1141,15 +1142,23 @@ the new table takes the old one's place: the old one is whole and in use
 until then. An update asks the disk for the room its largest table takes twice
 (`desktop/dump_sizes.py`): its old rows stand until the new ones commit.
 
-**A load asks for its room where its bytes go** (since 2026-12-25,
-DUMP-ROOM-1; `dump_common.disk_budget`): the archive's on the disk of the
-nearest folder above its own that is there, the tables' where PostgreSQL keeps
-its data, asked as a restore asks it (`node_backup.free_where_kept`). Where
-both read the same free bytes it is one disk and the sum is asked of it; else
-each is asked its part, and a refusal names the disk that is short. In every
-compose file the archive is in the checkout and the database in a volume, and
-Docker Desktop keeps its volumes on a virtual disk: what that says is free is
-its own, not the drive's under it. A disk that does not say what it has is not
-read as a full one: nothing is asked of it. Before it the archive's disk was
-asked for all of it, and an installed launcher, whose folder for the archives
-nobody had made, read 0 GB free: it could load neither database.
+**A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
+`dump_common.disk_budget`): the archive's on the disk of the nearest folder
+above its own that is there, the tables' where PostgreSQL keeps its data, asked
+as a restore asks it (`node_backup.free_where_kept`). Where both read the same
+free bytes it is one disk and the sum is asked of it; else each is asked its
+part, and a refusal names the disk that is short. In every compose file the
+archive is in the checkout and the database in a volume, and Docker Desktop
+keeps its volumes on a virtual disk: what that says is free is its own, not the
+drive's under it. A disk that does not say what it has is not read as a full
+one: nothing is asked of it. What a load has written already is taken off what
+it asks, byte for byte: its archive, what it parked beside it, its working
+tables, and what its tables grew by since it began (the record says what it
+found). So a load that was let in once is let in again on the same disk,
+wherever the machine went off in it, and `tests/test_dump_cut_room_db.py` cuts
+it at every step to hold that. A first load of MusicBrainz that was cut empties
+each table of what it had brought before the rows come again: twice at once,
+the largest would not fit. Before DUMP-ROOM-1 the archive's disk was asked for
+all of it, an installed launcher, whose folder for the archives nobody had
+made, read 0 GB free and could load neither database, and a cut load was
+refused the disk it was let onto.

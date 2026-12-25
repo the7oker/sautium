@@ -137,13 +137,11 @@ def node(scratch_dsn, tmp_path, monkeypatch):
 
 @pytest.fixture
 def job(node, monkeypatch):
-    settings_router = pytest.importorskip("routers.settings")
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
     store = {}
     j = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=store.get,
-                         write=store.__setitem__, notify=lambda: None,
-                         pre_load=settings_router._mb_pre_load)
+                         write=store.__setitem__, notify=lambda: None)
     return j
 
 
@@ -385,7 +383,7 @@ def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, 
     Path(mb._saved_ddl_path("mbdump")).write_text(json.dumps(ddl))
     node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
     if then == "mended":
-        mb.mend_indexes()
+        mb.mend()
     else:
         node.publish(NEW)
         mb.stream_load("mbdump", NEW)
@@ -422,18 +420,18 @@ def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_lo
 @pytest.mark.parametrize("whole,held,needs", [
     (True, 26.0, 6.9), (True, 28.0, 6.9),
     (True, 23.5, 9.4),              # an older dump: what the new one is larger by, and the table twice
-    # a first load, and one that was cut: its tables are replaced before the others come
+    # a first load, and one over a part of a catalogue that no record says is a cut load's
     (False, 0.0, 26.0), (False, 3.0, 23.0), (False, 16.0, 10.0), (False, 22.0, 6.9)])
 def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
                                                                    needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
-    old rows until it commits; a disk with 11 GB free was let in. A first
-    load that was cut takes no more in the end than it would have uncut: with
-    12 GB of it in, the disk it began on was refused its rest."""
+    old rows until it commits; a disk with 11 GB free was let in. What a cut
+    load asks: test_dump_cut_room_db."""
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(dump_common, "free_beside", lambda folder: 10 ** 11)
     monkeypatch.setattr(dump_common, "free_in_database", lambda: 10 ** 11)
-    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9),
+                                              "begun_bytes": int(held * 1e9), "working_bytes": 0})
     sizes = dump_sizes.MUSICBRAINZ
     grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
     assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

@@ -273,6 +273,11 @@ class _Loader(types.ModuleType):
     def disk_budget(self):
         return {"can_fit": True, "required_gb": 1, "free_gb": 10}
 
+    def cut_short(self):
+        return False
+
+    to_mend = cut_short
+
     def latest_version(self):
         return self.latest
 
@@ -574,7 +579,7 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
         def cursor(self): return Cur()
 
     loader = types.ModuleType("_night_lb_loader")
-    loader.disk_budget = lambda: {"can_fit": True}
+    loader.disk_budget, loader.cut_short = lambda: {"can_fit": True}, lambda: False
     def load(progress, force, hold):
         progress({"phase": "loading", "pct": 0})
         return L._stage(Conn(), str(path), progress, hold)
@@ -819,7 +824,8 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
-    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None
     content = types.ModuleType("canon.content")

@@ -90,6 +90,10 @@ STAGE_BATCH_DOCS = 5000
 DB_VERSION_KEY = "listenbrainz.db_version"
 
 
+# What a load fills before its tables take the old ones' places (_stage, _aggregate)
+_WORKING = ("lb_stage_recording", "lb_stage_artist", "lb_recording_new", "lb_artist_new")
+
+
 def _archive_path(version: str) -> str:
     return os.path.join(_DATA, f"listenbrainz-statistics-dump-{version}.tar.zst")
 
@@ -408,6 +412,24 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
 
 # ── orchestrator ─────────────────────────────────────────────────────────────
 
+def cut_short() -> bool:
+    """Whether a load was cut by the end of its process: asked at the
+    backend's start, before one can run."""
+    return to_mend()
+
+
+def to_mend() -> bool:
+    """Whether a load left the database something to put right (mend): one
+    that was cut, or that failed in a process that lives on."""
+    return bool(table_stats(_WORKING))
+
+
+def mend(progress_cb: ProgressCb = _noop) -> None:
+    """The working tables of a load that was cut go; the tables in use it
+    never touched."""
+    dump_common.drop_working(LB_LOAD_LOCK_KEY, _WORKING)
+
+
 def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
     """One transaction: the completion marker, and the slice ledgers cleared —
     a node that holds the whole dump has nothing to ask for, and its cached
@@ -462,7 +484,7 @@ def stats() -> Dict:
     """reltuples estimates + on-disk size + loaded version. No count(*) scans.
     ``loaded`` needs the marker too: a slice node's lb_recording has rows
     (its artists' slices) and no dump."""
-    by = table_stats(TABLES)
+    by, working = table_stats(TABLES), table_stats(_WORKING)
     version = loaded_version()
     recordings = by.get("lb_recording", {}).get("est_rows", 0)
     return {
@@ -470,6 +492,8 @@ def stats() -> Dict:
         "version": version,
         "total_records": sum(v["est_rows"] for v in by.values()),
         "size_bytes": sum(v["bytes"] for v in by.values()),
+        # What the working tables of a load that has not ended take beside it (disk_budget)
+        "working_bytes": sum(v["bytes"] for v in working.values()),
         "tables": len(by),
         "catalogue": {
             "recordings": recordings,
@@ -481,7 +505,7 @@ def stats() -> Dict:
 def disk_budget() -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
     staging + the new tables, built beside the old ones until the swap."""
-    return dump_common.disk_budget(SIZES, _DATA, "*.tar.zst", SIZES.tables)
+    return dump_common.disk_budget(SIZES, _DATA, ("*.tar.zst",), SIZES.tables, stats()["working_bytes"])
 
 
 def delete_dump() -> Dict:

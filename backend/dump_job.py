@@ -113,23 +113,20 @@ class Music(dump_common.Hold):
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
     ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``,
-    ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both loaders implement."""
+    ``cut_short()``, ``to_mend()``, ``mend(progress_cb)``, ``delete_dump()`` and
+    ``SIZES`` (desktop/dump_sizes.py) — the contract both loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
 
     def __init__(self, family: str, loader_module: str, settings_prefix: str, *,
                  read: Callable[[str], Any], write: Callable[[str, Any], None],
                  notify: Callable[[], None],
-                 pre_load: Optional[Callable[["DumpJob"], bool]] = None,
                  post_load: Optional[Callable[["DumpJob", Dict], None]] = None,
                  passive_phases: FrozenSet[str] = frozenset()):
         self.family = family
         self.prefix = settings_prefix
         self._loader_name = loader_module
         self._read, self._write, self._notify = read, write, notify
-        # Run first of all, before the disk is asked and any wait: mends what
-        # a load that was cut left, and answers whether this job finishes one
-        self._pre_load = pre_load
         self._post_load = post_load
         self._passive = frozenset(passive_phases)
         # The end of the night's window the job in hand begins before (start);
@@ -217,10 +214,10 @@ class DumpJob:
         "started" — when the disk budget says no (in the state too, for every
         page that shows the row) or when a job of this family is already
         queued/running: that first, for the room the running one takes is no
-        shortage. Not on the disk's word where a load that failed left tables
-        without their indexes: the
-        job builds those first (`pre_load`), which needs little of it, and
-        asks before it loads (run). ``until``: the end of the night's window
+        shortage. Not on the disk's word where a load that failed left
+        something to mend — tables without their indexes, gigabytes of working
+        ones: the job does that first (`run`), which needs little of the disk,
+        and asks before it loads. ``until``: the end of the night's window
         a nightly check queued it in — it begins only before then (a
         person's Update has none, and lifts that of the night's job it
         finds waiting)."""
@@ -229,7 +226,7 @@ class DumpJob:
                 self._until = None
             self._refuse_if_running()
         budget = self.loader.disk_budget()
-        if not budget["can_fit"] and not (self._pre_load and self.loader.indexes_lost()):
+        if not budget["can_fit"] and not self.loader.to_mend():
             msg = _short_of_disk(budget)
             with self.lock:
                 self._refuse_if_running()
@@ -242,8 +239,7 @@ class DumpJob:
         """At the backend's start: a load the end of the last one cut — the
         machine switched off, the launcher closed — is queued again, the job
         the owner asked for then. No disk is asked for here: what the job
-        mends first (`pre_load`) needs none of it, and it asks before it
-        loads (run)."""
+        mends first needs none of it, and it asks before it loads (run)."""
         if self.loader.cut_short():
             logger.warning("%s: the last load was cut before its end; it is finished now", self.family)
             self._enqueue(False, None, finishes_cut=True)
@@ -263,19 +259,21 @@ class DumpJob:
         self._notify()
 
     def run(self, force: bool) -> None:
-        """The worker's body. Re-checks the budget (a nightly check queues
-        without the endpoint's check — a full disk must fail before the
-        download, not 6 GB into it)."""
+        """The worker's body. What a load that was cut left is put right first
+        of all, before the disk is asked and any wait. Re-checks the budget (a
+        nightly check queues without the endpoint's check — a full disk must
+        fail before the download, not 6 GB into it)."""
         left = False
         try:
             with self.lock:
                 self.state.update(running=True, phase="checking", progress="Starting…",
                                   pct=None, error=None, waiting=False)
             self._notify()
-            if self._pre_load and self._pre_load(self):
+            loader = self.loader
+            if loader.cut_short():
+                loader.mend(self.progress)
                 with self.lock:
                     self.state["finishes_cut"] = True
-            loader = self.loader
             budget = loader.disk_budget()
             if not budget["can_fit"]:
                 raise RuntimeError(_short_of_disk(budget))

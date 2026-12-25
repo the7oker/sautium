@@ -341,7 +341,7 @@ def test_a_key_a_cut_load_left_out_waits_for_a_backup_before_its_table(node):
     node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
     node.stand_at = "dumping"
     backup = node.backup()
-    mend = Job(mb.mend_indexes)
+    mend = Job(mb.mend)
     pid, = _until(node.waiting, "the mend's wait")
     assert node.holds(pid) == [] and node.names() == ["Contemporary Noise Ensemble"]
     node.go.set()

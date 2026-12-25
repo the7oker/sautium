@@ -17,7 +17,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, node_backup, tls_trust
 from desktop.dump_sizes import Dump
@@ -115,44 +115,61 @@ def _models_to_write(free: int) -> int:
     return rest if rest and _one_disk(free, free_beside(ml_dir())) else 0
 
 
-def disk_budget(sizes: Dump, data_dir: str, archives: str, tables_gb: float) -> Dict:
-    """Is there room for the rest of a load: for what the `archives` (a glob)
-    in `data_dir` lack of the download, on their disk, and for `tables_gb`
-    where the database is kept. One disk holds both, or each its own, and then
-    the numbers are of the one with the least to spare, which `where` names
-    ("archive", "database"). What an archive on the disk holds counts as
-    fetched, whichever version it is of (discard_other_versions). Of a disk
-    that does not say what it has free nothing is asked, as by a restore:
-    `unknown` names it, and `free_gb` is None where neither says."""
-    fetched = 0
-    for path in glob.glob(os.path.join(glob.escape(data_dir), archives)):
-        try:
-            fetched += os.path.getsize(path)
-        except FileNotFoundError:
-            pass                        # a load ended meanwhile, and removed it
+def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int) -> Dict:
+    """Is there room for a load of `tables_gb` of tables: beside its archive in
+    `data_dir`, and where the database is kept. One disk takes both, or each
+    its own, and then the numbers are of the one with the least to spare, which
+    `where` names ("archive", "database").
+
+    What the load has on the disk already is taken off what it asks, byte for
+    byte: its `files` (globs, the archives' first), whichever version they are
+    of (discard_other_versions), and `written`, what a cut one left in the
+    database (its loader's stats). Nor is one that has begun asked for its
+    spare again, which is there for what others wrote meanwhile. So a load
+    that was let in once is let in again on the same disk, wherever it was cut.
+
+    Of a disk that does not say what it has free nothing is asked, as by a
+    restore: `unknown` names it, and `free_gb` is None where neither says."""
+    fetched, *beside = [_bytes_of(data_dir, pattern) for pattern in files]
     download_gb = max(0.0, sizes.archive - fetched / 1e9)
     if download_gb < 0.3:
         # Measured on one dump; another's archive, whole on the disk, must
         # read as "nothing left", not "0.1 GB left"
         download_gb = 0.0
     in_database = free_in_database()        # first: a connection takes its time, and the two are compared
-    free = {"archive": free_beside(data_dir), "database": in_database}
-    asks = dict(zip(free, sizes.asks(download_gb, tables_gb)))
-    if _one_disk(*free.values()):
-        free, asks = {None: min(free.values())}, {None: sum(asks.values())}
-    disks = []
-    for where, room in free.items():
+    disks, free = ["archive", "database"], [free_beside(data_dir), in_database]
+    asks, held = sizes.asks(tables_gb), [fetched + sum(beside), written]
+    if any(held):
+        held[1] += int(sizes.spare * 10 ** 9)
+    if _one_disk(*free):
+        disks, free, asks, held = [None], [min(free)], [sum(asks)], [sum(held)]
+    needs = [max(0, math.ceil(gb) * 10 ** 9 - has) for gb, has in zip(asks, held)]
+    said = []
+    for where, need, room in zip(disks, needs, free):
         if room is not None:
             kept = _models_to_write(room)
-            disks.append({"where": where, "required_gb": math.ceil(asks[where]),
-                          "free_gb": max(0, room - kept) / 1e9, "kept_gb": kept / 1e9})
-    said = (min(disks, key=lambda d: d["free_gb"] - d["required_gb"]) if disks
-            else {"where": None, "required_gb": math.ceil(sum(asks.values())), "free_gb": None, "kept_gb": 0.0})
-    return {"download_gb": round(download_gb, 1), **said,
-            "free_gb": said["free_gb"] and round(said["free_gb"], 1),
-            "kept_gb": round(said["kept_gb"], 1),
-            "unknown": [where for where, room in free.items() if room is None],
-            "can_fit": said["free_gb"] is None or said["free_gb"] >= said["required_gb"]}
+            said.append((max(0, room - kept) - need, where, need, max(0, room - kept), kept))
+    _spare, where, need, room, kept = (min(said, key=lambda disk: disk[0]) if said
+                                       else (0, None, sum(needs), None, 0))
+    return {
+        "download_gb": round(download_gb, 1),
+        "required_gb": math.ceil(need / 1e9),
+        "free_gb": room if room is None else round(room / 1e9, 1),
+        "kept_gb": round(kept / 1e9, 1),
+        "where": where,
+        "unknown": [where for where, room in zip(disks, free) if room is None],
+        "can_fit": room is None or room >= need,
+    }
+
+
+def _bytes_of(folder: str, pattern: str) -> int:
+    total = 0
+    for path in glob.glob(os.path.join(glob.escape(folder), pattern)):
+        try:
+            total += os.path.getsize(path)
+        except FileNotFoundError:
+            pass                        # a load ended meanwhile, and removed it
+    return total
 
 
 class Hold:
@@ -559,6 +576,41 @@ def unlock_all(conn) -> None:
             cur.execute("ROLLBACK")
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_unlock_all()")
+
+
+# ── a cut load's working tables ──────────────────────────────────────────────
+
+def begun_with(held: int, loaded: bool, cut: Optional[Dict]) -> int:
+    """The bytes a load's tables took as it began: `held`, what they take
+    now, unless `cut`, the record of one that has not ended, names another.
+    What they grew by since is that load's own. A record of 0.3.20 or 0.3.21
+    does not say: an update found them about as large, a first load empty."""
+    if cut is None:
+        return held
+    return cut.get("held", held if loaded else 0)
+
+
+def drop_working(lock_key: int, tables, parked=()) -> None:
+    """The working tables a cut load left, and the files it had `parked`,
+    gone before the disk is asked for the next: gigabytes no page shows. Not
+    while a load runs in another process, whose they are then: its lock,
+    `lock_key`, is asked for as the readers of the tables hold it, shared, and
+    never waited for."""
+    from db_pool import get_conn
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
+        if not cur.fetchone()[0]:
+            return
+        try:
+            for path in parked:
+                os.remove(path)
+            left = table_stats(tables)
+            if left:
+                cur.execute("DROP TABLE " + ", ".join(left))
+                logger.warning("dropped what a load that was cut left: %s (%.1f GB)", ", ".join(sorted(left)),
+                               sum(t["bytes"] for t in left.values()) / 1e9)
+        finally:
+            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (lock_key,))
 
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:

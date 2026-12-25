@@ -22,13 +22,15 @@ import dump_common  # noqa: E402
 import dump_job  # noqa: E402
 
 GB = 10 ** 9
+NOTHING = {"loaded": False, "size_bytes": 0, "begun_bytes": 0, "working_bytes": 0}
 FAMILIES = pytest.mark.parametrize("loader,family", [(mb, "musicbrainz"), (lb, "listenbrainz")],
                                    ids=["musicbrainz", "listenbrainz"])
 
 
 def _job(monkeypatch, loader, family):
     """The family's job on a node that holds nothing of it, and what it queued."""
-    monkeypatch.setattr(loader, "stats", lambda: {"loaded": False, "size_bytes": 0})
+    monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+    monkeypatch.setattr(loader, "to_mend", lambda: False)
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     job = dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
                            notify=lambda: None)
@@ -100,7 +102,7 @@ def test_each_of_two_disks_is_asked_its_own_part(monkeypatch, disks, loader, fam
     """Every compose file: the archive in the checkout, the database in a
     volume. 26 GB of tables were let onto a volume with 12 free."""
     job, queued = _job(monkeypatch, loader, family)
-    beside, within = loader.SIZES.asks(loader.SIZES.archive, loader.SIZES.tables)
+    beside, within = loader.SIZES.asks(loader.SIZES.tables)
     for disk, needs, said in (("archive", beside, "where it is downloaded"),
                               ("database", within, "where the database is kept")):
         disks.update(archive=500 * GB, database=900 * GB)
@@ -131,7 +133,7 @@ def test_one_disk_is_asked_for_both(monkeypatch, disks):
 def test_the_models_still_to_come_are_kept_from_their_own_disk(monkeypatch, disks, tmp_path):
     """A launcher's model stack is written beside the application, as the
     archives are; a database on another disk loses nothing to it."""
-    monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "size_bytes": 0})
+    monkeypatch.setattr(mb, "stats", lambda: NOTHING)
     monkeypatch.setattr("ml_stack.to_write", lambda: 13 * GB)
     disks.update(archive=20 * GB, database=35 * GB)
     budget = mb.disk_budget()

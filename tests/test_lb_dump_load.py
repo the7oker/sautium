@@ -187,6 +187,7 @@ def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatc
 
 def test_disk_budget_shape(monkeypatch):
     monkeypatch.setattr("dump_common.free_in_database", lambda: None)
+    monkeypatch.setattr(L, "stats", lambda: {"working_bytes": 0})
     b = L.disk_budget()
     assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "where", "unknown", "can_fit"}
     assert b["where"] == "archive" and b["required_gb"] >= L.SIZES.archive
