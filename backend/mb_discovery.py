@@ -468,7 +468,8 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     On a dump-less node the clicked artist's rows are acquired first via
     the P2P slice protocol (artist_name is the slice key — the protocol
     speaks names, and its closed-world answer delivers every namesake, so
-    the clicked gid lands with them). The search result and the slice are
+    the clicked gid lands with them), and his own slice where MusicBrainz's
+    name for him has none yet: a guest's bare row is no slice of his. The search result and the slice are
     then only a nomination: MusicBrainz is asked for the gid (the person
     waits a few seconds), and the artist is minted under MusicBrainz's own
     name; a merged gid mints its target.
@@ -515,6 +516,13 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     if not _names_artist(asked, data):
         return {"status": "unknown_artist"}
     name = data["name"]
+    from discography import _mb_source_covers
+    if not _mb_source_covers(name) and remote_sources():
+        # His row alone says nothing of his records: it came with a slice of
+        # somebody he shares a credit with, or of another name of his. His own
+        # is asked for now; where no node gives it the name waits in the pool,
+        # and his page says so.
+        _fetch_remote_slice(name)
 
     link = db_query_one(
         "SELECT artist_id::text AS aid FROM artist_mbids WHERE mbid = %(g)s::uuid",

@@ -157,6 +157,70 @@ def test_an_artist_no_node_gave_the_rows_of_is_a_retry_not_unknown(node, monkeyp
     assert _artists(conn) == []
 
 
+def _a_guest(conn, fake, monkeypatch, gives: bool = True) -> list:
+    """The artist G is here as a guest on another's record alone; a peer holds
+    his own slice, and `gives` it or not. Returns the names it is asked for."""
+    import mb_discovery
+    songs = [(f"Song {w}", 200) for w in ("ash", "bay", "cob", "dew", "elm")]
+    host = "6b2e0000-0000-4000-8000-000000000003"
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE mb_slice_fetches, albums, artists CASCADE")
+        s = Slice(cur)
+        mb_fakes.record(s, s.credit((s.artist(host, "Queen"), "Queen"), (s.artist(G, "David Bowie"), "David Bowie")),
+                        "Under Pressure", [("Under Pressure", 248)], primary="Single")
+        cur.execute("INSERT INTO mb_slice_fetches (name_key, dump_version, matched_ids) VALUES ('queen', 'v', 1)")
+    cr = mb_fakes.credit(("David Bowie", G))
+    fake.artist(G, "David Bowie")
+    group = fake.release_group(mb_fakes.gid("group Low"), "Low", cr, first_release_date="1977")
+    fake.release(mb_fakes.gid("release Low"), "Low", group, cr,
+                 [{"title": t, "length": n * 1000, "recording": mb_fakes.gid(f"Low/{t}")} for t, n in songs])
+    asked = []
+
+    def fetch(name):
+        asked.append(name)
+        if not gives:
+            return {"ok": False, "retry_after": None}
+        with conn.cursor() as cur:
+            s = Slice(cur)
+            cur.execute("SELECT id FROM mb_artist WHERE gid = %s", (G,))
+            mb_fakes.record(s, s.credit((cur.fetchone()[0], "David Bowie")), "Low", songs, key="Low")
+            cur.execute("INSERT INTO mb_slice_fetches (name_key, dump_version, matched_ids) "
+                        "VALUES (lower(%s), 'v', 1)", (name,))
+        return {"ok": True}
+    monkeypatch.setattr(mb_discovery, "remote_sources", lambda kind=None: [{"url": "", "kind": "dump", "node": ""}])
+    monkeypatch.setattr(mb_discovery, "_fetch_remote_slice", fetch)
+    return asked
+
+
+def test_a_click_on_an_artist_here_only_as_a_guest_asks_for_his_own_slice(node, monkeypatch):
+    conn, fake = node
+    import mb_discovery
+    asked = _a_guest(conn, fake, monkeypatch)
+    out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert asked == ["David Bowie"]
+    while out["status"] == "waiting" and drain():
+        out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert (out["status"], asked) == ("success", ["David Bowie"])
+    with conn.cursor() as cur:
+        cur.execute("SELECT title FROM albums")
+        assert cur.fetchall() == [("Low",)]
+
+
+def test_a_click_opens_the_page_of_a_guest_whose_slice_no_node_gives(node, monkeypatch):
+    conn, fake = node
+    import mb_discovery
+    asked = _a_guest(conn, fake, monkeypatch, gives=False)
+    out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert asked == ["David Bowie"] and out["status"] == "no_source" and out["artist_id"]
+    with conn.cursor() as cur:
+        assert "david bowie" in _pool(cur)
+
+
+def _pool(cur) -> list:
+    from desktop.p2p.mb_slice_queries import pending_slice_names
+    return pending_slice_names(cur.connection)
+
+
 @pytest.fixture
 def dump(node, monkeypatch):
     """The same node, with the MusicBrainz database."""
