@@ -354,11 +354,13 @@ def test_a_set_up_with_no_network_says_so(bootstrap, monkeypatch):
     window said (until 2026-12-23). The real pip, on an index nobody answers."""
     pytest.importorskip("pip")
     monkeypatch.setattr(bootstrap, "RUNTIME_PYTHON", Path(sys.executable))
-    monkeypatch.setenv("PIP_INDEX_URL", "http://127.0.0.1:9/simple")
-    monkeypatch.setenv("PIP_RETRIES", "1")
+    # What a developer set for their own pip is not ours: this one alone ended
+    # the first start on "Could not find an activated virtualenv"
+    monkeypatch.setenv("PIP_REQUIRE_VIRTUALENV", "1")
     heard = []
     with pytest.raises(RuntimeError) as failed:
-        bootstrap.pip_install(["sautium-no-such-package"], heard.append)
+        bootstrap.pip_install(["--index-url", "http://127.0.0.1:9/simple", "--retries", "1",
+                               "sautium-no-such-package"], heard.append)
     assert str(failed.value) == ("Sautium could not download what it runs on. Check the internet connection, then "
                                  "start Sautium again.")
     assert any("No matching distribution found" in line for line in heard)

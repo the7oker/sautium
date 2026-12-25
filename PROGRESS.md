@@ -1901,6 +1901,10 @@ proxy, a long path, a first start with no network.
   `cli scan` and `pairing` asked 8000 of a node on 18000, and `pairing` printed
   the Docker node's 8800 in its link. `cli` reads that file as `backup` does:
   it took `config`'s default database, a Docker node's on a host with both.
+- **pip hears nothing the person set for their own** (`--isolated` beside the
+  switched-off configuration file): with `PIP_REQUIRE_VIRTUALENV` in a
+  developer's environment the first start ended on "Could not find an activated
+  virtualenv", and `PIP_TARGET` or `PIP_USER` lay the packages elsewhere.
 
 ### CLI agent sign-in without a console (2026-09-09)
 

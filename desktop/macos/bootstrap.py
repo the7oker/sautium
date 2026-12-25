@@ -440,17 +440,19 @@ def install_runtime(report: Callable[[str], None]) -> None:
 
 
 def pip_install(args: list, report: Callable[[str], None]) -> None:
-    """pip's `install`. One that could not reach the packages ends by "No
-    matching distribution found", as if there were none: that it did not
-    connect it says before, once a try, and that is what is told. A try that
-    failed once before another trouble (a full disk) is not."""
+    """pip's `install`, deaf to what the person set for their own pip
+    (PIP_REQUIRE_VIRTUALENV, an index, --user). One that could not reach the
+    packages ends by "No matching distribution found", as if there were none:
+    that it did not connect it says before, once a try, and that is what is
+    told. A try that failed once before another trouble (a full disk) is
+    not."""
     said = []
 
     def heard(line: str) -> None:
         said.append(line)
         report(line)
     try:
-        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--disable-pip-version-check", *args], heard)
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", *args], heard)
     except RuntimeError as exc:
         unanswered = any("Retrying (Retry(" in line for line in said)
         if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line
