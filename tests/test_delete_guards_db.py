@@ -63,7 +63,9 @@ def compilation(cur, library, template):  # noqa: F811
 
 
 def _phantom_canon(monkeypatch) -> dict:
+    import mb_backend
     from canon import confirm, phantom
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
     monkeypatch.setattr(confirm, "required", lambda: False)      # a node with the MusicBrainz dump
     return phantom.canonize_phantom_similars()
 

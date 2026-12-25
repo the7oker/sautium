@@ -5,7 +5,8 @@ stub's name, namesakes are told apart on MusicBrainz's own genres, nothing is
 deleted for want of an answer, a stub kept unbound is taken again only once
 something could change its answer (or when its answers wake it), and a credit
 head is anchored on MusicBrainz's credit of its recording. A node with the
-dump keeps discarding the stubs it cannot bind.
+dump keeps discarding the stubs it cannot bind; one with neither the dump nor
+a slice yet touches none (CANON-LOWS-1, B-641).
 
 On the module's scratch database; MusicBrainz is tests/mb_fakes.py's fake."""
 
@@ -148,6 +149,35 @@ def test_a_node_with_the_dump_still_discards_what_it_cannot_bind(node):
     assert stats["discarded"] == 1 and fake.asked == []
     with conn.cursor() as cur:
         assert not _exists(cur, stub)
+
+
+def test_a_new_node_with_no_musicbrainz_row_keeps_every_similar_artist_until_its_first_slice(node):
+    import background_enrichment
+    import mb_backend
+    conn, fake = node
+    gid = mbid()
+    fake.artist(gid, "Basil O'Glue")
+    with conn.cursor() as cur:
+        stubs = [_stub(cur, "Basil O'Glue"), _stub(cur, "Nobody Of That Name")]
+    assert mb_backend.refresh() is False
+
+    for _ in range(2):
+        step = background_enrichment._step_canonize(2)
+        assert "errors" not in step and not step.get("retry_soon")
+        assert (step["phantom"]["phantoms"], step["phantom"]["discarded"]) == (0, 0)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*), count(*) FILTER (WHERE a.last_mb_sync IS NULL) FROM similar_artists s "
+                    "JOIN artists a ON a.id = s.similar_artist_id")
+        assert cur.fetchone() == (2, 2)
+        Slice(cur).artist(gid, "Basil O'Glue")
+    assert mb_backend.refresh() is True
+    background_enrichment._step_canonize(2)
+    drain()
+    background_enrichment._step_canonize(2)
+    with conn.cursor() as cur:
+        assert all(_exists(cur, s) for s in stubs)
+        assert _binding(cur, stubs[0]) == [(gid, "phantom")] and _binding(cur, stubs[1]) == []
 
 
 def test_a_stub_kept_unbound_is_taken_again_only_once_something_could_change_its_answer(node):
