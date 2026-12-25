@@ -703,9 +703,11 @@ from the sketch above, each for a reason found while building:
   the line a paused run prints names it; with no flag, the weekly task's
   contract, it waits. A person's backup that comes while the weekly one
   waits takes its place (the design session's answer, 2026-12-01, B-244):
-  it cancels that one's wait (`pg_cancel_backend` on the session the
-  catalogue shows holding the making's lock and asking for the playback
-  lock) under a lock of its own held to its end (`SUPERSEDE_LOCK_KEY`); the
+  it cancels that one's wait (`pg_cancel_backend` on the session that holds
+  the making's lock and calls itself paused, which it does before it says so,
+  since 2026-12-25) under a lock of its own held to its end
+  (`SUPERSEDE_LOCK_KEY`), which the wait's own statement reads first, for the
+  server drops a cancel that comes before the statement (B-650); the
   weekly maker — at its wait, or at its next read should the music have
   stopped meanwhile — removes its part, lets the making's lock go, waits for
   the person's backup to end and names its file as its own result, which
@@ -721,16 +723,23 @@ from the sketch above, each for a reason found while building:
   one statement a read (autocommit: the lock goes with it, since 2026-12-01),
   blocks in the server until the holder releases, an event rather than a
   poll, and a backend that dies takes the lock with it, so no stale flag
-  can ever hang a backup. A cancel aborts a blocked wait by cancelling the
-  statement. pg_dump keeps its snapshot across the pause.
+  can ever hang a backup. A Cancel ends that wait whenever it comes, before
+  the wait too (next item). pg_dump keeps its snapshot across the pause.
 - **A Cancel ends the backup whatever it waits for** (since 2026-12-25,
   B-645). `node_backup.CancelToken` holds the flag the writer reads between
   blocks and the calls that end the step under way: `pg_dump` is killed, and
   the job's sessions in the database — the snapshot's and `pg_dump`'s, which
   carry a name of that one job — are ended there, for a client killed while
-  its session waits for a lock leaves the session waiting. The node's stop is
-  the same Cancel, and waits for the job's end (`backup_job`), as the
-  launcher's does for the jobs it runs.
+  its session waits for a lock leaves the session waiting. The hold's waits
+  (`PlaybackHold`: for the music, for the other maker) hear the Cancel
+  themselves: `load_meter.LockSession` waits for the server's answer and for
+  a word that stays said (`StopWord`), together, and ends its session in the
+  server afterwards. Until then a Cancel said between "paused" and the wait
+  found no statement to end, and the backup stood until the music ended
+  (B-650). The playback signal and the launcher's follower of it wait the
+  same way for their own stop. The node's stop is the same Cancel, and waits
+  for the job's end (`backup_job`), as the launcher's does for the jobs it
+  runs.
 - **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
   again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where

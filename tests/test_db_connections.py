@@ -41,14 +41,16 @@ COMPOSE = ("docker-compose.yml", "docker-compose.wsl.yml", "docker-compose.mac.y
 HOLDERS = {
     # The jobs of a person or of the week, one of each kind at a time
     # (launcher._run_cli): a backup, a merge, an export and its plan, an import
-    ("backend/backup.py", "PlaybackHold.__init__"): ("backend", 2),   # the job's, and the one that takes its place
     ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 6),   # a backup's snapshot, its pg_dump and its Cancel; the others
     ("backend/share.py", "plan_import"): ("backend", 1),
     ("backend/share.py", "apply_import"): ("backend", 1),
     ("backend/seed_import.py", "load_again"): ("backend", 1),
     ("backend/routers/host.py", "_hold_the_making"): ("backend", 1),
     # Kept as long as the process lives, or for one short statement
-    ("backend/backup.py", "PlaybackSignal._move"): ("backend", 1),
+    # A backup's hold, that of the one that takes its place, and the music's own;
+    # the launcher's, which follows it. One is ended by another at a time
+    ("desktop/p2p/load_meter.py", "LockSession.__init__"): ("backend", 4),
+    ("desktop/p2p/load_meter.py", "LockSession._end_in_server"): ("backend", 1),
     ("backend/db_migrate.py", "recover_maintenance"): ("backend", 1),
     ("backend/db_pool.py", "WaitedPool._end_in_server"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
@@ -61,7 +63,6 @@ HOLDERS = {
     ("desktop/launcher.py", "LauncherApp._record_node_started"): ("launcher", 1),
     ("desktop/launcher.py", "LauncherApp._tell_backend_key"): ("launcher", 1),
     ("desktop/p2p/diag_events.py", "record_or_spool"): ("launcher", 1),
-    ("desktop/p2p/load_meter.py", "PlaybackLockFollower._run"): ("launcher", 1),
     # P2PManager's own short reads and writes, on the executor: two at a time
     ("desktop/p2p/p2p_manager.py", "P2PManager._notify_blocking"): ("launcher", 1),
     ("desktop/p2p/p2p_manager.py", "P2PManager._searches_lyrics"): ("launcher", 0),

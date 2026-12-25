@@ -169,6 +169,12 @@ def _rows(conn, sql, *params):
         return cur.fetchall()
 
 
+# The UTC days the test runs in: two, where a midnight fell inside it (`conn`
+# connects as the test begins)
+_DAYS = ("(SELECT date_trunc('day', t) FROM pg_stat_activity, unnest(ARRAY[backend_start, now()]) t "
+         "WHERE pid = pg_backend_pid())")
+
+
 def _count(conn, table):
     return _rows(conn, f"SELECT count(*) FROM {table}")[0][0]
 
@@ -243,7 +249,7 @@ def test_a_kept_slice_is_passed_on_only_once_this_node_checked_it(conn, scratch_
     assert {r[0] for r in _rows(conn, "SELECT priority FROM mbws_queue")} == {slice_checks.PRIORITY}
     planned = _rows(conn, "SELECT planned_at FROM slice_check_plans")
     # Another node's ask drew the plan: its day is all the plan keeps.
-    assert planned == _rows(conn, "SELECT date_trunc('day', now())")
+    assert _rows(conn, f"SELECT planned_at IN {_DAYS} FROM slice_check_plans") == [(True,)]
     mb_slice_queries.serve_slices(conn, [s.name], own_pubkey=OWN)       # asked again meanwhile
     assert _rows(conn, "SELECT planned_at FROM slice_check_plans") == planned
     # MusicBrainz knows the artist and credits the group to it.
@@ -445,13 +451,14 @@ def test_at_start_a_slice_whose_subject_was_answered_unknown_after_its_check_is_
                     (groups[later.name][0], [artist, artist_later.gid, replaced.gid]))
         # The index row of "since replaced" names another version of its blob.
         cur.execute("UPDATE slice_index SET payload_sha256 = %s WHERE key = 'since replaced'", ("cd" * 32,))
-        cur.execute("""UPDATE mbws_answers SET status = 'unknown', target = NULL,
-                              answered_at = date_trunc('day', now()) - interval '1 minute'
-                        WHERE kind = 'artist' AND mbid = %s""", (earlier.gid,))
-        cur.execute("""UPDATE mbws_answers SET status = 'unknown', target = NULL,
-                              answered_at = date_trunc('day', now())
-                        WHERE kind = 'artist' AND mbid = %s""", (that_day.gid,))
-    assert _rows(conn, "SELECT bool_and(checked_at = date_trunc('day', now())) FROM mb_slice_blobs") == [(True,)]
+        # The day of each one's own check: a midnight may have fallen since
+        cur.execute("""UPDATE mbws_answers SET status = 'unknown', target = NULL, answered_at = b.checked_at + o.after
+                         FROM mb_slice_blobs b JOIN (VALUES (%s::uuid, 'answered earlier', interval '-1 minute'),
+                                                            (%s, 'answered that day', interval '0')) o(gid, name, after)
+                                                 ON o.name = b.name_key
+                        WHERE kind = 'artist' AND mbid = o.gid""", (earlier.gid, that_day.gid))
+        assert cur.rowcount == 2
+    assert _rows(conn, f"SELECT bool_and(checked_at IN {_DAYS}) FROM mb_slice_blobs") == [(True,)]
     assert slice_checks.uncheck_answered(conn) == 4
     assert slice_checks.servable(conn, "mb", "answered later", OWN) is None
     assert slice_checks.servable(conn, "mb", "artist answered later", OWN) is None

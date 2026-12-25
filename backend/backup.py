@@ -86,7 +86,7 @@ logger = logging.getLogger(__name__)
 MIN_FREE_BYTES = 3 * 1024 ** 3
 # One key, one meaning: HQPlayer plays on this machine (load_meter.listening).
 # Held by the backend's session while it does; waited on by a running backup.
-from desktop.p2p.load_meter import PLAYBACK_LOCK_KEY  # noqa: E402
+from desktop.p2p.load_meter import PLAYBACK_LOCK_KEY, LockSession, Stopped, StopWord  # noqa: E402
 MAKING_LOCK_KEY = 0x5342434B          # "SBCK": one backup of a node being made
 # Held by a person's backup from its taking the place of a weekly one that
 # waits for the music to its own end (B-244)
@@ -100,18 +100,28 @@ SUPERSEDE_LOCK_KEY = 0x53425350       # "SBSP"
 # at the page's next read. The act's own try of the lock is the guard either way.
 MAKING_CHANNEL = "sautium_backup_making"
 
-# The session of a backup being made (the making's lock) that waits for the
-# music (the playback lock asked, not granted): a weekly maker paused. Its pid.
-_WAITING_MAKER_SQL = """
-    SELECT m.pid
-      FROM pg_locks m
-      JOIN pg_locks w ON w.pid = m.pid AND w.database = m.database
-     WHERE m.locktype = 'advisory' AND m.granted AND m.mode = 'ExclusiveLock'
-       AND m.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-       AND m.objsubid = 1 AND ((m.classid::bigint << 32) | m.objid::bigint) = %(making)s
-       AND w.locktype = 'advisory' AND NOT w.granted
-       AND w.objsubid = 1 AND ((w.classid::bigint << 32) | w.objid::bigint) = %(playback)s
-"""
+# What a maker's session calls itself from before it says "paused" to the end
+# of that wait
+_PAUSED = "sautium-backup-paused"
+_NAMED_SQL = "SELECT set_config('application_name', %s, false)"
+
+
+def _held_sql(key: int) -> str:
+    """The session that holds the advisory lock `key` alone, read off the
+    catalogue: to ask for the lock would keep it from who tries it."""
+    return ("SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock' "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+            f"AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {key}")
+
+
+# The session of a backup being made that waits for the music: a weekly maker paused
+_PAUSED_MAKER_SQL = (f"SELECT pid FROM pg_stat_activity WHERE application_name = '{_PAUSED}' "
+                     f"AND pid IN ({_held_sql(MAKING_LOCK_KEY)})")
+# The wait for the music's end; no row, and no wait, where a person's backup
+# has the place. Both in one statement: the person's signal either finds it
+# under way or came before it, and then it reads the lock taken before the signal
+_MUSIC_OVER_SQL = (f"SELECT pg_advisory_xact_lock_shared({PLAYBACK_LOCK_KEY}) "
+                   f"WHERE NOT EXISTS ({_held_sql(SUPERSEDE_LOCK_KEY)})")
 
 
 # ---------------------------------------------------------------------------
@@ -208,8 +218,8 @@ class PlaybackSignal:
         self._switch = switch if switch is not None else load_meter.listening
         self._lock = threading.Lock()
         self._held = False
-        self._stopping = False
-        self._conn = None
+        self._stop = StopWord()
+        self._session: Optional[LockSession] = None
         self._wake_r, self._wake_w = socket.socketpair()
         # Subscribed before the first read: an edge between the two is the
         # state read
@@ -224,22 +234,28 @@ class PlaybackSignal:
         # status, the watch of HQPlayer here) may hand edges in either order
         with self._lock:
             self._want = self._switch.active
-        self._poke()
-
-    def _poke(self) -> None:
         try:
             self._wake_w.send(b"x")
         except OSError:
             pass                        # closed: the signal is stopping
 
     def _run(self) -> None:
+        try:
+            self._follow()
+        except Stopped:
+            pass
+        finally:
+            self._drop()
+            self._wake_r.close()
+            self._stop.close()
+
+    def _follow(self) -> None:
         failures = 0
         with selectors.DefaultSelector() as sel:
             sel.register(self._wake_r, selectors.EVENT_READ)
-            while True:
+            sel.register(self._stop, selectors.EVENT_READ)
+            while not self._stop.said():
                 with self._lock:
-                    if self._stopping:
-                        return
                     want = self._want
                 if want != self._held:
                     try:
@@ -247,7 +263,7 @@ class PlaybackSignal:
                         failures = 0
                         continue
                     except psycopg2.Error as e:
-                        if self._stopping:
+                        if self._stop.said():
                             return
                         logger.warning("playback signal: %s", str(e).strip())
                         self._drop()
@@ -256,7 +272,7 @@ class PlaybackSignal:
                 else:
                     timeout = None
                 # An edge, a stop — or, holding, the lock's session going
-                watched = self._conn.fileno() if self._held and self._conn is not None else None
+                watched = self._session.fileno() if self._held and self._session is not None else None
                 if watched is not None:
                     sel.register(watched, selectors.EVENT_READ)
                 try:
@@ -267,14 +283,14 @@ class PlaybackSignal:
                 for key, _ in ready:
                     if key.fileobj is self._wake_r:
                         self._wake_r.recv(4096)
-                    else:
+                    elif key.fileobj is not self._stop:
                         self._lost()
 
     def _lost(self) -> None:
         """The lock's connection has something to say: an error is its end
         (the lock went with the session), taken again by the loop."""
         try:
-            self._conn.poll()
+            self._session.look()
         except psycopg2.Error as e:
             logger.warning("playback signal: the lock's session went (%s) — taken again",
                            str(e).strip())
@@ -282,43 +298,25 @@ class PlaybackSignal:
 
     def _move(self, playing: bool) -> None:
         from desktop.p2p.load_meter import LISTENING_CHANNEL
-        if self._conn is None or self._conn.closed:
-            self._conn = psycopg2.connect(self._dsn, keepalives=1, keepalives_idle=30,
-                                          keepalives_interval=10, keepalives_count=3)
-            self._conn.autocommit = True
-            self._held = False
-        with self._conn.cursor() as cur:
-            if playing:
-                cur.execute("SELECT pg_advisory_lock(%s)", (PLAYBACK_LOCK_KEY,))
-            else:
-                cur.execute("SELECT pg_advisory_unlock(%s)", (PLAYBACK_LOCK_KEY,))
-            self._held = playing
-            cur.execute("SELECT pg_notify(%s, %s)", (LISTENING_CHANNEL, "1" if playing else "0"))
+        if self._session is None:
+            self._session = LockSession(self._dsn, self._stop, keepalives=1, keepalives_idle=30,
+                                        keepalives_interval=10, keepalives_count=3)
+        self._session.ask("SELECT pg_advisory_lock(%s)" if playing else "SELECT pg_advisory_unlock(%s)",
+                          (PLAYBACK_LOCK_KEY,))
+        self._held = playing
+        self._session.ask("SELECT pg_notify(%s, %s)", (LISTENING_CHANNEL, "1" if playing else "0"))
 
     def _drop(self) -> None:
-        conn, self._conn = self._conn, None
+        session, self._session = self._session, None
         self._held = False
-        if conn is not None:
-            try:
-                conn.close()
-            except psycopg2.Error:
-                pass
+        if session is not None:
+            session.close()
 
     def close(self) -> None:
         self._switch.unsubscribe(self._on_edge)
-        with self._lock:
-            self._stopping = True
-        conn = self._conn
-        if conn is not None:
-            try:
-                conn.cancel()           # a take waiting in the server ends at once
-            except psycopg2.Error:
-                pass
-        self._poke()
+        self._stop.say()                # a take waiting in the server ends at once
         self._thread.join(2.0)
-        self._drop()
         self._wake_w.close()
-        self._wake_r.close()
 
 
 class _GaveWay(Exception):
@@ -329,14 +327,26 @@ class _GaveWay(Exception):
 class PlaybackHold:
     """The job's side: a dedicated session that returns at once while nobody
     plays and otherwise blocks on the lock until the backend releases it.
-    `cancel()` from another thread aborts a blocked wait (the server cancels
-    the statement) so a cancelled job does not outlive the music. Its locks
-    are taken per statement (autocommit: a transaction's lock goes with it)
-    except the making's, which is the session's."""
+    `cancel()` from another thread ends whatever wait it is in, or the next
+    one (LockSession), so a cancelled job does not outlive the music. Its
+    locks are taken per statement (autocommit: a transaction's lock goes with
+    it) except the making's, which is the session's."""
 
     def __init__(self, dsn: str):
-        self._conn = psycopg2.connect(dsn)
-        self._conn.autocommit = True
+        self._cancel = StopWord()
+        self._session = LockSession(dsn, self._cancel)
+
+    def _ask(self, statement: str, params=None) -> Optional[tuple]:
+        """`statement`'s first row. A person's signal that lands on it
+        (sole_maker) says to look whose the place is, which each wait does
+        first: the statement is asked again. This job's own Cancel ends it."""
+        while True:
+            try:
+                return self._session.ask(statement, params)
+            except psycopg2.errors.QueryCanceled:
+                pass
+            except Stopped:
+                raise nb.Cancelled("backup cancelled")
 
     def sole_maker(self, person: bool = False) -> bool:
         """One backup of a node at a time, whoever makes it — the Web UI's
@@ -344,108 +354,62 @@ class PlaybackHold:
         closes. A second maker would take the first's part file for a dead
         job's and delete it under it. A person's backup (`person`, B-244)
         takes the place of one that waits for the music — the weekly task's:
-        that one gives way at once (its wait cancelled, or at its next read
+        that one gives way at once (at its wait, or at its next read
         should the music have stopped meanwhile) and this one is made now;
         True when it did. Otherwise a second maker is refused."""
-        with self._conn.cursor() as cur:
-            try:
-                cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
-                if cur.fetchone()[0]:
-                    return False
-                if person:
-                    cur.execute(_WAITING_MAKER_SQL, {"making": MAKING_LOCK_KEY,
-                                                     "playback": PLAYBACK_LOCK_KEY})
-                    waiting = cur.fetchone()
-                    if waiting is not None:
-                        # One person's backup takes its place; another person's is refused
-                        cur.execute("SELECT pg_try_advisory_lock(%s)", (SUPERSEDE_LOCK_KEY,))
-                        if cur.fetchone()[0]:
-                            cur.execute("SELECT pg_cancel_backend(%s)", (waiting[0],))
-                            if cur.fetchone()[0]:
-                                cur.execute("SELECT pg_advisory_lock(%s)", (MAKING_LOCK_KEY,))
-                                return True
-                            # Not signalled: it ended meanwhile, its locks
-                            # with it — made now if the making is free, never
-                            # waiting for the music
-                            cur.execute("SELECT pg_advisory_unlock(%s)", (SUPERSEDE_LOCK_KEY,))
-                            cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
-                            if cur.fetchone()[0]:
-                                return False
-            except psycopg2.errors.QueryCanceled:
-                raise nb.Cancelled("backup cancelled")
+        if self._ask("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))[0]:
+            return False
+        waiting = self._ask(_PAUSED_MAKER_SQL) if person else None
+        # One person's backup takes its place; another person's is refused
+        if waiting is not None and self._ask("SELECT pg_try_advisory_lock(%s)", (SUPERSEDE_LOCK_KEY,))[0]:
+            if self._ask("SELECT pg_cancel_backend(%s)", waiting)[0]:
+                self._ask("SELECT pg_advisory_lock(%s)", (MAKING_LOCK_KEY,))
+                return True
+            # Not signalled: it ended meanwhile, its locks with it — made now
+            # if the making is free, never waiting for the music
+            self._ask("SELECT pg_advisory_unlock(%s)", (SUPERSEDE_LOCK_KEY,))
+            if self._ask("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))[0]:
+                return False
         raise nb.Refused("another backup of this node is being made — wait for it to end")
 
     def wait(self, on_pause: Optional[Callable[[], None]] = None) -> None:
         """Before a read of a maker the music pauses: returns while nobody
         plays; raises _GaveWay once a person's backup takes its place."""
-        with self._conn.cursor() as cur:
-            try:
-                # Shared: waiters never wait on one another, only on the backend
-                cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s), "
-                            "pg_try_advisory_xact_lock_shared(%s)",
-                            (PLAYBACK_LOCK_KEY, SUPERSEDE_LOCK_KEY))
-                free, kept = cur.fetchone()
-                if not kept:
-                    raise _GaveWay()
-                if free:
-                    return
-                if on_pause is not None:
-                    on_pause()
-                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-            except psycopg2.errors.QueryCanceled:
-                if not self._kept(cur):
-                    raise _GaveWay()
-                raise nb.Cancelled("backup cancelled")
+        # Shared: waiters never wait on one another, only on the backend
+        free, kept = self._ask("SELECT pg_try_advisory_xact_lock_shared(%s), pg_try_advisory_xact_lock_shared(%s)",
+                               (PLAYBACK_LOCK_KEY, SUPERSEDE_LOCK_KEY))
+        if not kept:
+            raise _GaveWay()
+        if free:
+            return
+        # Before the word: whoever reads it finds a maker whose place is to be had
+        self._ask(_NAMED_SQL, (_PAUSED,))
+        if on_pause is not None:
+            on_pause()
+        over = self._ask(_MUSIC_OVER_SQL)
+        self._ask(_NAMED_SQL, ("",))
+        if over is None:
+            raise _GaveWay()
 
-    @staticmethod
-    def _kept(cur) -> bool:
-        """No person's backup takes this one's place."""
-        cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s)", (SUPERSEDE_LOCK_KEY,))
-        return cur.fetchone()[0]
-
-    def give_place(self, cancelled: Callable[[], bool]) -> None:
+    def give_place(self) -> None:
         """This maker gave way to a person's backup: the making's lock let
         go, it waits for that backup's end (its session holds the supersede
-        lock to its close) and takes the making's lock again. Only its own
-        Cancel (`cancelled()`) ends it: the person's signal may land here
-        rather than at the wait it was meant for — when the music stopped
-        between the person's look and its cancel, this maker gave way at its
-        next read — and then the statement is asked again."""
-        with self._conn.cursor() as cur:
-            for statement in ("SELECT pg_advisory_unlock(%s)",
-                              "SELECT pg_advisory_xact_lock_shared(%s)",
-                              "SELECT pg_advisory_lock(%s)"):
-                key = SUPERSEDE_LOCK_KEY if "shared" in statement else MAKING_LOCK_KEY
-                while True:
-                    # Looked at before each statement too: a Cancel that
-                    # reached the session between two of them was dropped
-                    if cancelled():
-                        raise nb.Cancelled("backup cancelled")
-                    try:
-                        cur.execute(statement, (key,))
-                        break
-                    except psycopg2.errors.QueryCanceled:
-                        pass
+        lock to its close) and takes the making's lock again."""
+        self._ask("SELECT pg_advisory_unlock(%s)", (MAKING_LOCK_KEY,))
+        self._ask("SELECT pg_advisory_xact_lock_shared(%s)", (SUPERSEDE_LOCK_KEY,))
+        self._ask("SELECT pg_advisory_lock(%s)", (MAKING_LOCK_KEY,))
 
     def cancel(self) -> None:
-        try:
-            self._conn.cancel()
-        except psycopg2.Error:
-            pass
+        self._cancel.say()
 
     def say_making(self) -> None:
-        with self._conn.cursor() as cur:
-            cur.execute("SELECT pg_notify(%s, 'made')", (MAKING_CHANNEL,))
+        self._ask("SELECT pg_notify(%s, 'made')", (MAKING_CHANNEL,))
 
     def close(self) -> None:
-        try:
-            with self._conn.cursor() as cur:
-                # Let go before it is said: a page that reads at the word finds it free
-                cur.execute("SELECT pg_advisory_unlock_all()")
-                cur.execute("SELECT pg_notify(%s, 'ended')", (MAKING_CHANNEL,))
-            self._conn.close()
-        except psycopg2.Error:
-            pass
+        # Let go before it is said: a page that reads at the word finds it free
+        self._session.close(("SELECT pg_advisory_unlock_all()", ()),
+                            ("SELECT pg_notify(%s, 'ended')", (MAKING_CHANNEL,)))
+        self._cancel.close()
 
 
 # ---------------------------------------------------------------------------
@@ -484,8 +448,8 @@ def create(*, out_dir: Optional[Path] = None,
             return                                   # Cancelled is create_backup's to raise
         hold.wait(on_pause=lambda: progress("paused", reason="playback"))
 
-    # A Cancel ends the wait for a weekly maker to give way, and a wait for
-    # the person's backup that took this one's place
+    # A Cancel ends the wait for the music, for a weekly maker to give way, and
+    # for the person's backup that took this one's place
     cancel.add(hold.cancel)
     try:
         took_place = hold.sole_maker(person=beside_music)
@@ -507,7 +471,7 @@ def create(*, out_dir: Optional[Path] = None,
                 if cancel.event.is_set():
                     raise nb.Cancelled("backup cancelled")
             progress("gave_way")
-            hold.give_place(cancel.event.is_set)
+            hold.give_place()
             made = [p for p in out.glob("*" + nb.FILE_SUFFIX) if p not in have]
             if made:
                 newest = max(made, key=lambda p: p.stat().st_mtime)
