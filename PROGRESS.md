@@ -594,7 +594,10 @@ implementation details live in the code, DB and git history.
     Decided against: initials inside a title ("sos" for "S.O.S."), 10–350 ms
     on the tracks for little.
   - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
-    took the parallel plan away ("you" 236 → 559 ms).
+    took the parallel plan away ("you" 236 → 559 ms). An artist's is a guard,
+    so the names are found before it is asked (2026-12-25, SEARCH-WORDS-2):
+    2.5 s of "orchestra" with a composer, among what he does not own too, are
+    0.3.
   - *A word said over is likened once, and a search ends at 30 s* (2026-12-25,
     SEARCH-WORDS-2). The likeness is of a text's set of trigrams, so 255
     letters of "a a a …" say what "a" says, and cost each of a million titles

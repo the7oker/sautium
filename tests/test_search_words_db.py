@@ -610,3 +610,22 @@ def test_no_part_of_a_question_is_put_again_for_each_track_he_owns(many_named_yo
 def test_what_narrows_is_not_gone_through_for_each_track_found(many_named_you, corpus, narrowed):
     plan = _assistants_plan(many_named_you, corpus, query="slow", **narrowed)
     assert _most_handled(plan) < OWNED_MANY * NAMED_YOU / 4
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+def test_the_names_are_read_by_as_many_as_would_read_them_alone(many_named_you, corpus):
+    """Beside the asking who is owned the reading of the names weighs nothing
+    in the planner's sum, and it gave it to one process: 2.5 s of a "the" among
+    what he does not own, where three take 0.3 (SEARCH-WORDS-2)."""
+    import assistant_queries
+    typed = discovery_typed("the you")
+    with many_named_you.cursor() as cur:
+        cur.execute("SET parallel_setup_cost = 1")
+        cur.execute("SET parallel_tuple_cost = 0")
+        cur.execute("SET min_parallel_table_scan_size = 0")
+        for match in ("SELECT 1 FROM artists a WHERE " + typed.name("a.name_latin", "a.name").retrieve.replace("%", "%%"),
+                      assistant_queries._artist_match(assistant_queries._typed("the you", ""))):
+            cur.execute("EXPLAIN (FORMAT JSON) " + re.sub(r"(?<!:):(\w+)", r"%(\1)s", match),
+                        {**typed.params, "owned_only": corpus == "owned"})
+            assert "Gather" in {n["Node Type"].split(" ")[0] for n in _nodes(cur.fetchone()[0][0]["Plan"])}, match[:20]
+        cur.execute("RESET ALL")

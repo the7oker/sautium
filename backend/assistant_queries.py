@@ -49,9 +49,14 @@ def _titled(m: Match, kind: str, row: str, limit: int) -> str:
 
 
 def _artist_match(typed: Typed) -> str:
-    # Asked once a row (the fence): of a composer it is a millisecond and more
-    return _matched(typed.name("a.name_latin", "a.name"), "artists", "a", "name", "own.has", 25,
-                    f"CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS has OFFSET 0) own")
+    # Who is owned is asked once a row (the fence): of a composer it is a
+    # millisecond and more. Beside that price the planner took one process for
+    # as good as three to read the names (2.5 s for 0.3), so they are found first
+    named = typed.name("a.name_latin", "a.name")
+    return f"""
+    WITH named AS MATERIALIZED (SELECT a.id, a.name, a.name_latin FROM artists a WHERE {named.retrieve})
+    {_matched(named._replace(retrieve="true"), "named", "a", "name", "own.has", 25,
+              f"CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS has OFFSET 0) own")}"""
 
 
 def _album_match(typed: Typed) -> str:
