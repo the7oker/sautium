@@ -14608,6 +14608,130 @@ def test_a_play_that_failed_takes_nothing_of_a_list_made_after_it(fake, output, 
     assert b._mirror == "drift" and not b._reconverge_due, (b._mirror, b._reconverge_due)
 
 
+@pytest.mark.parametrize("ends", ["drift", "refused"])
+def test_a_play_made_while_a_hand_back_runs_has_a_repair_of_its_own(fake, output, monkeypatch, ends):
+    """HQPlayer rests paused, and the queue is on its way back to it as the
+    person presses Play. That hand-back ends with an entry of theirs in its
+    way, or on a removal HQPlayer refuses: the Play's repair is still to come,
+    and takes the playlist back."""
+    mgr, b = output
+    with fake._lock:
+        fake.playlist = ([_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)] if ends == "drift"
+                         else [_A.format(1), _A.format(3), _A.format(2)])
+        fake.track, fake.state, fake.position = 1, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused", limit=12)
+    follow, met, played = b._follow_behind, threading.Event(), threading.Event()
+
+    def held(*a, **kw):
+        if met.is_set():
+            return follow(*a, **kw)
+        met.set()
+        assert played.wait(20)
+        if ends == "refused":
+            fake.replies["PlaylistRemove"] = '<PlaylistRemove result="Error">busy</PlaylistRemove>'
+        try:
+            return follow(*a, **kw)
+        finally:
+            fake.replies.pop("PlaylistRemove", None)
+    monkeypatch.setattr(b, "_follow_behind", held)
+    b.lose_mirror("HQPlayer did not answer a removal")
+    b.poke()
+    assert met.wait(20)
+    try:
+        assert b.play()
+    finally:
+        played.set()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=20), (b._mirror, b._reconverge_due, fake.playlist)
+
+
+def test_a_plays_repair_still_due_outlasts_a_new_queue_hqplayer_refuses(fake, output):
+    """A Play on a pause is to mend a playlist that drifted, and HQPlayer
+    refuses to say what it holds. A new album is refused whole meanwhile: the
+    queue stays, and so does what the Play had still to repair — no other
+    Play is needed for it."""
+    from playback.manager import QueueRefused
+    mgr, b = output
+    with fake._lock:
+        fake.playlist = [_A.format(1), _A.format(3), _A.format(2)]
+        fake.track, fake.state, fake.position = 1, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused" and b._mirror == "drift",
+                    limit=40), b._mirror
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    assert b.play()
+    _settled(fake)
+    assert (b._mirror, b._reconverge_due) == ("drift", "press")
+    fake.refuse.update({"B/01", "B/02", "B/03"})
+    with pytest.raises(QueueRefused):
+        mgr.replace_queue(_b_album(), play=True)
+    del fake.replies["PlaylistGet"]
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=20), (b._mirror, b._lost_by, b._reconverge_due, fake.playlist)
+
+
+@pytest.mark.parametrize("cut", ["gone as it begins", "refused amid the repair"])
+def test_a_hand_back_cut_short_waits_for_the_pollers_own_read(fake, output, monkeypatch, cut):
+    """The hand-back begins and HQPlayer is gone, or refuses its playlist as
+    the repair reads it once more: it stays due, and its end asks for no read
+    — the poller's interval brings the next, never a round of its own."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist.pop()
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    if cut == "gone as it begins":
+        fake.close()
+    else:
+        repair = b._repair_tail
+
+        def refused(*a, **kw):
+            fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+            return repair(*a, **kw)
+        monkeypatch.setattr(b, "_repair_tail", refused)
+    b._wake.clear()
+    b._start_reconverge()
+    assert _wait(lambda: not b._reconverging, timeout=30)
+    assert b._reconverge_due == "loss" and not b._wake.is_set(), (b._reconverge_due, b._wake.is_set())
+
+
+def test_a_plays_repair_that_finds_hqplayer_stopped_on_their_playlist_is_over(fake, output):
+    """A Play on a pause is to mend a playlist with an entry of theirs in it,
+    a track of the queue gone, and HQPlayer refuses to say what it holds. By
+    the time it says, it was stopped in its own window: the list is left as it
+    is, and is not asked for again and again."""
+    mgr, b = output
+    theirs = [_A.format(1), _THEIR_ENTRY, _A.format(2)]
+    with fake._lock:
+        fake.playlist = list(theirs)
+        fake.track, fake.state, fake.position = 1, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused" and b._mirror == "drift",
+                    limit=40), b._mirror
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    assert b.play()
+    _settled(fake)
+    assert (b._mirror, b._reconverge_due) == ("drift", "press")
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0.0
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+    n = len(fake.commands)
+    del fake.replies["PlaylistGet"]
+    assert _wait(lambda: not b._reconverge_due, timeout=20), b._reconverge_due
+    assert b._mirror == "drift" and fake.playlist == theirs and _edits_sent(fake, n) == []
+
+
+def test_a_plays_repair_that_finds_the_mirror_in_step_is_over(fake, output):
+    """A Play asks for its repair as the playlist comes in step by another
+    road: nothing is asked of HQPlayer, and nothing stays due."""
+    mgr, b = output
+    _unpolled(b)
+    n = len(fake.commands)
+    b._start_reconverge(press=True)
+    assert _wait(lambda: not b._reconverging)
+    assert b._mirror == "step" and not b._reconverge_due, (b._mirror, b._reconverge_due)
+    assert fake.commands[n:] == [], fake.commands[n:]
+
+
 def _an_add_owed(fake, mgr, b, monkeypatch, name: str) -> threading.Event:
     """A track added that HQPlayer is still opening past the node's wait: its
     answer is owed until the event returned is set."""
