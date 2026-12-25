@@ -10,6 +10,7 @@ removed. What names the album follows it.
 On a real PostgreSQL — the module's scratch database; the re-read, the removal
 and the CUE sheets with real FLAC files (test_library_reread_db's)."""
 
+import random
 import sys
 from pathlib import Path
 
@@ -514,6 +515,39 @@ def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, lib
     assert _lives(cur) == said(*map(tag, to))
     with scanner.get_db_context() as db:
         assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
+
+
+def test_marks_dealt_anew_at_random(cur, shelf):
+    """Of each name two to six rips that are no set of one another, their marks
+    dealt anew in one round, some alike: a rip alone under its new name has the
+    life its album had, those of one name are one card with all their evenings."""
+    rnd = random.Random(12)
+    was, to = {}, {}
+    for name in ("Harbour", "Haven", "Tidewater", "Quay", "Heron", "Kingfisher", "Ferry", "Marsh", "Low Ebb", "Night Bus", "Alder", "Birch"):
+        marks = [name, *(f"{name} (CD{n})" for n in range(1, 9))]
+        for n, tag in enumerate(rnd.sample(marks, rnd.randint(2, 6))):
+            was[f"{name} {n}"], to[f"{name} {n}"] = tag, rnd.choice(marks)
+    _import(*(_disc(f"{shelf}/{rip}", 1, tag, rip, (rip,)) for rip, tag in was.items()))
+    rating = {rip: n % 10 / 2 + .5 for n, rip in enumerate(was)}
+    for rip, tag in was.items():
+        album = str(album_uuid(tag, BAND))
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (rating[rip], rip, album))
+        cur.execute("INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at) VALUES ('album', %s, %s, now())", (rip, album))
+    for rip, tag in to.items():
+        cur.execute("UPDATE media_files SET raw_album = %s WHERE file_path LIKE %s", (tag, f"%/{rip}/{rip}/%"))
+        cur.execute("UPDATE album_variants SET raw_title = %s WHERE directory_path LIKE %s", (tag, f"%/{rip}/{rip}"))
+    with scanner.get_db_context() as db:
+        scanner.name_by_discs(db, [str(album_uuid(tag, BAND)) for rip, tag in was.items() if tag != to[rip]])
+        db.commit()
+    cur.execute("""SELECT al.title, al.id::text, al.user_rating::float, al.cover_url,
+                          (SELECT array_agg(s.title ORDER BY s.title) FROM listening_sessions s WHERE s.origin_album_id = al.id)
+                     FROM albums al""")
+    cards = {title: (album, rated, cover, evenings) for title, album, rated, cover, evenings in cur.fetchall()}
+    rips = {tag: sorted(r for r in to if to[r] == tag) for tag in to.values()}
+    assert {title: folders for title, (_a, folders) in _cards(cur).items()} == rips and cards.keys() == rips.keys()
+    for tag, (album, rated, cover, evenings) in cards.items():
+        assert album == str(album_uuid(tag, BAND)) and evenings == rips[tag], tag
+        assert rated in {rating[r] for r in rips[tag]} and cover in rips[tag], tag
 
 
 @pytest.mark.parametrize("case", ["the other of two comes after the commit", "a commit within the album"])
