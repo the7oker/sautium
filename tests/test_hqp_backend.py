@@ -8620,13 +8620,12 @@ def test_a_reconverge_hqplayer_refuses_its_playlist_asks_no_faster_than_the_poll
     go = _owed_add(fake, mgr, b, monkeypatch)
     fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
     with world.stepping():
-        n = len(fake.commands)
         go.set()
-        # The held add is carried out by the fake's own thread, which no rest of
-        # the world waits for: read before it, the passes below were counted a
-        # read or two early, and the one the add's answer then landed in held
-        # three Status
-        assert _wait(lambda: any(c == "PlaylistAdd" for c, _ in fake.commands[n:]))
+        # The add's answer is taken by a thread that lives on while HQPlayer
+        # owes it, which no rest of the world waits for: read before it, the
+        # passes below were counted a read or two early — one with no reconverge
+        # in it, the add still owed, and the one the answer landed in with two
+        assert _wait(lambda: b._link.owed is None)
         world.reads(1)                  # the read it is due at, the add's answer behind it: refused
         assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
         for _ in range(5):
@@ -8652,6 +8651,7 @@ def test_a_reconverge_due_again_through_a_build_asks_at_the_builds_end(fake, out
     fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
     with world.stepping():
         go.set()
+        assert _wait(lambda: b._link.owed is None)      # its answer taken: no reconverge runs before
         world.reads(1)                                  # refused at the read: due again
         assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
         fake.build("SetFilter", 1.0)                    # answered, then silent (6.2.4)
