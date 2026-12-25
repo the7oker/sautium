@@ -17,6 +17,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -25,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import device_auth
 import psycopg2
 import psycopg2.extensions
 from config import settings
@@ -351,17 +353,21 @@ def _recorded_verified() -> bool:
     return bool(row and row["email_verified"])
 
 
-def _email_verified(info_path, email: str, pubkey: str) -> bool:
-    """The Worker's word that `email` is verified for the key `pubkey`,
-    kept while the file still names both: an address set since, or a key
-    rotated since, is not marked with another's verdict. Under the grant's
-    lock, as the address's own write."""
-    data = _node_info(info_path)
-    if data.get("email") != email or str(data.get("public_key_hex", "")).lower() != pubkey:
-        return False
-    data["email_verified"] = True
-    write_info(info_path.parent, data)
-    _record_email_verified(True)
+def _email_verified(identity: dict) -> bool:
+    """The Worker's word that `identity`'s address is verified for its key:
+    the one way it is kept, whoever asked, and only while the file still
+    names both. The Worker is asked with no lock held, so an address set
+    meanwhile, or a key rotated, is not marked with another's verdict. Under
+    the grant's lock, which both of those writes take; off the loop."""
+    info_path = Path(settings.p2p_identity_dir) / "node_info.json"
+    with device_auth._grant_lock:
+        data = _node_info(info_path)
+        if (data.get("email") != identity["email"]
+                or str(data.get("public_key_hex", "")).lower() != identity["public_key_hex"].lower()):
+            return False
+        data["email_verified"] = True
+        write_info(info_path.parent, data)
+        _record_email_verified(True)
     return True
 
 
@@ -381,7 +387,6 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     if not settings.p2p_identity_dir:
         raise HTTPException(400, "This node has no identity folder (P2P_IDENTITY_DIR)")
 
-    from pathlib import Path
     info_path = Path(settings.p2p_identity_dir) / "node_info.json"
     if not info_path.exists():
         raise HTTPException(500, "node_info.json is missing")
@@ -403,13 +408,12 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     except HTTPException as e:
         logger.warning(f"check-email after email change: {e.detail}")
         result = None
-    verified = _verified_for_this_key(result)
+    verified = _verified_for_this_key(result) and identity["email"] == email
     if verified:
         # Under the token that asked, as the address was: one ended since
         # leaves the flag to /email/status, as a busy Worker does
         try:
-            verified = await asyncio.to_thread(act_as_signer, request, _email_verified, info_path, email,
-                                               identity["public_key_hex"].lower())
+            verified = await asyncio.to_thread(act_as_signer, request, _email_verified, identity)
         except HTTPException:
             verified = False
 
@@ -1796,9 +1800,7 @@ async def email_status() -> Dict[str, Any]:
         return {"email": email, "verified": True, "changed_at": set_at}
 
     result = await _check_email_upgrade(identity)
-    verified = _verified_for_this_key(result)
-    if verified:
-        await asyncio.to_thread(_record_email_verified, True)
+    verified = _verified_for_this_key(result) and await asyncio.to_thread(_email_verified, identity)
     return {"email": email, "verified": verified, "changed_at": set_at}
 
 
@@ -1863,13 +1865,12 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
         import p2p_identity
         changed = p2p_identity.save_certificate(settings, result["birth_cert"])
 
-    # Persist so future /email/status checks return verified without a
-    # Worker round-trip. Email-change and password-change flows (when
-    # they land) must clear this flag.
-    await asyncio.to_thread(_record_email_verified, True)
+    # Kept so that /email/status answers with no Worker round-trip; an
+    # address changed while the Worker checked the code is not this one
+    verified = await asyncio.to_thread(_email_verified, identity)
     if changed:
         await _certificate_changed()
-    return reply({"verified": True, "email": email})
+    return reply({"verified": verified, "email": email})
 
 
 @router.post("/chat/wake")

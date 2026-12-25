@@ -531,8 +531,11 @@ def mailbox(node, worker, monkeypatch):
     assert _post(worker, "/birth-certificate", {
         "pubkey_hex": pub, "signature": key.sign(f"birth:{pub}".encode()).signature.hex()})["pubkey"] == pub
 
+    info_path = node.dir / "node_info.json"
+    info_path.write_text(json.dumps({**json.loads(info_path.read_text()), "public_key_hex": pub}))
+
     def identity():
-        info = json.loads((node.dir / "node_info.json").read_text())
+        info = json.loads(info_path.read_text())
         return {"node_id": pub, "public_key_hex": pub, "username": "owner", "invite_code": code,
                 "email": info.get("email", "")}
 
@@ -605,7 +608,7 @@ def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(nod
     info = node.dir / "node_info.json"
     pub = "ab" * 32
     info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub}))
-    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub})
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub, "email": _email(node)})
     meanwhile = {}
 
     async def mapped(identity):
@@ -626,6 +629,68 @@ def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(nod
     meanwhile.clear()
     meanwhile.update(public_key_hex="cd" * 32)
     assert put("third@example.org") == (False, ("third@example.org", False, "cd" * 32))
+
+
+@pytest.mark.parametrize("moved", ["address", "key", None])
+@pytest.mark.parametrize("route", ["status", "verify-code"])
+def test_the_workers_late_yes_is_not_for_the_address_or_the_key_set_meanwhile(node, monkeypatch, route, moved):
+    """The owner sets another address, or changes the key, while the Worker
+    answers about the one before: its yes marks nothing, and the next look
+    asks about the address of now (until 2026-12-25 both of these routes
+    recorded it, and Profile said an address nobody proved was verified)."""
+    info, pub, asked = node.dir / "node_info.json", "ab" * 32, []
+    info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub, "email": "first@example.org",
+                                "email_verified": False}))
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {
+        "public_key_hex": pub, "email": _email(node), "invite_code": "owner#ABCD-EF01-2345", "username": "owner"})
+    monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
+
+    async def cert(refresh=False):
+        return {"pubkey": pub}
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
+
+    async def yes(*a):
+        asked.append(_email(node))
+        if len(asked) == 1 and moved == "address":
+            await asyncio.to_thread(p2p._write_email, info, "second@example.org")
+        elif len(asked) == 1 and moved == "key":
+            info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": "cd" * 32}))
+        return {"verified": len(asked) == 1, "birth_cert": {"pubkey": pub}}
+    monkeypatch.setattr(p2p, "_check_email_upgrade", yes)
+    monkeypatch.setattr(p2p, "_worker_post", yes)
+    monkeypatch.setattr(p2p_identity, "save_certificate", lambda settings, cert: False)
+    p2p._record_email_verified(False)
+
+    held = []
+
+    def another_writer() -> None:                    # an address's write, or a rotation's, as this one is made
+        free = device_auth._grant_lock.acquire(blocking=False)
+        held.append(not free)
+        if free:
+            device_auth._grant_lock.release()
+    record = p2p._record_email_verified
+
+    def recorded(verified):
+        writer = threading.Thread(target=another_writer)
+        writer.start()
+        writer.join()
+        record(verified)
+    monkeypatch.setattr(p2p, "_record_email_verified", recorded)
+
+    if route == "status":
+        said = node.client.get("/api/p2p/email/status").json()
+    else:
+        r, said = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": "ABC123"})
+        assert r.status_code == 200
+    kept = moved is None
+    assert (said["email"], said["verified"]) == ("first@example.org", kept)
+    file = json.loads(info.read_text())
+    assert file["email_verified"] is kept and p2p._recorded_verified() is kept
+    if kept:
+        assert held == [True]                        # one step with the address's own write
+    now = node.client.get("/api/p2p/email/status").json()
+    assert (now["email"], now["verified"]) == (file["email"], kept)
+    assert asked == (["first@example.org"] if kept else ["first@example.org", file["email"]])
 
 
 # -- invite links ----------------------------------------------------------------
