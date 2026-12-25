@@ -3970,13 +3970,13 @@ def test_a_start_the_renderer_takes_at_once_is_no_missed_start_however_late_its_
 # -- a track the renderer does not take, and one file in two slots (B-599) --------
 
 
-def _at_the_boundary(tmp_path, renderers, nodes, *, tracks: int = 3) -> tuple:
+def _at_the_boundary(tmp_path, renderers, nodes, *, tracks: int = 3, seconds: float = 6.0) -> tuple:
     """Slot 1 of a queue of six-second tracks plays, on a renderer that takes
     no next in advance: the node loads slot 2 as slot 1 ends."""
     r = renderers(sink=AK_CONNECT_SINK)
     r.faults["SetNextAVTransportURI"] = [602] * 50
     q = CanonicalQueue()
-    q.replace([track(tmp_path, k, seconds=6.0) for k in range(1, tracks + 1)])
+    q.replace([track(tmp_path, k, seconds=seconds) for k in range(1, tracks + 1)])
     n = nodes(q, r)
     assert n.backend.select(1)
     plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=8, what="slot 1 playing")
@@ -4381,8 +4381,9 @@ def _breaks(r) -> None:
 
 
 def test_a_track_that_breaks_after_it_was_heard_stops_as_before(tmp_path, proxy, renderers, nodes, quality):
-    """What was heard was not refused."""
-    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    """What was heard was not refused — far from its end: a stop near it is
+    the track's end, whatever the status said."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, seconds=60.0)
     _breaks(r)
     plays_until(r, lambda: n.last.state == "stopped", seconds=5, what="the stop")
     r.stage.reads(8)
