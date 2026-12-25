@@ -516,6 +516,28 @@ def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, lib
         assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
 
 
+@pytest.mark.parametrize("case", ["the other of two comes after the commit", "a commit within the album"])
+def test_a_commit_of_a_long_walk_falls_between_no_two_names(cur, shelf, library, template, case):
+    """The rows read again are written a hundred at a time, and named at each
+    writing. An album is named when all that share its name are read: never
+    after the one that still has the name it takes, nor after half of itself."""
+    trade = case.startswith("the other")
+    songs = 100 if trade else 103
+    one = [_flac(template, library / BAND / "a" / "one" / f"{i:03d}.flac", f"one {i}", BAND, "Harbour (CD1)", track=i)
+           for i in range(1, songs + 1)]
+    tag = "Harbour (CD2)" if trade else "Harbour"
+    two = [_flac(template, library / BAND / "b" / "two" / f"{i}.flac", f"two {i}", BAND, tag, track=i) for i in (1, 2)]
+    _walk()
+    _live(cur, ("one", "two"))
+    for f in one:
+        _tag(f, album="Harbour (CD2)")
+    for f in two if trade else ():
+        _tag(f, album="Harbour (CD1)")
+    _walk()
+    assert {rip: life[:3] for rip, life in _lives(cur).items()} == {
+        "one": ("Harbour (CD2)", "evening 1", 1.0), "two": ("Harbour (CD1)" if trade else "Harbour", "evening 2", 2.0)}
+
+
 def test_a_card_that_gives_up_no_name_is_met_in_the_walk_that_moves_others(cur, shelf, library, template):
     """One of two that trade places ends under the name of an album no tag
     changed for: the two are one album in two copies, with both lives."""
