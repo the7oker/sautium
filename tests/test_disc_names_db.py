@@ -601,34 +601,84 @@ def test_files_read_again_after_the_rename_count_for_the_album(cur, shelf, libra
     assert _cards(cur) == _one_card("Harbour", "CD1") and _genres(cur) == [("Harbour", "Jazz", 103)]
 
 
-def test_an_album_given_its_own_title_back_has_the_set_s(cur, shelf):
-    """album_titles_v1 and trigram_letters_v1 undo a group an album took."""
+# ---------------------------------------------------------------------------
+# A set some wrong group took, given its own title back: the mover of
+# album_titles_v1, trigram_letters_v1 and misnamed_albums_v1
+# ---------------------------------------------------------------------------
+
+def _misled(cur, apart=False):
+    """Every copy on the shelf in an album of one wrong group, or each in an album of its own of it."""
+    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants ORDER BY directory_path")
+    copies = [dict(v=v, title=title, credit=credit, rg="a group", album=str(album_uuid(f"Port {n}" if apart else "Port", BAND)))
+              for n, (v, title, credit) in enumerate(cur.fetchall())]
+    for c in copies:
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                    "VALUES (%s, 'Port', md5('Port')::uuid, 'overlap_verified') ON CONFLICT DO NOTHING", (c["album"],))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists ON CONFLICT DO NOTHING",
+                    (c["album"],))
+        cur.execute("UPDATE album_variants SET album_id = %s WHERE id = %s", (c["album"], c["v"]))
+    cur.execute("DELETE FROM albums al WHERE NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)")
+    return copies
+
+
+def _give_back(copies):
     from canon import album_titles
-    from tests.test_library_reread_db import _canon_rename
-    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
-    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
-    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
     st = {"files": 0, "tracks_settled": 0, "albums": set()}
-    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
-    leaving, = album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
-                                             for v, title, credit in cur.fetchall()])
-    album_titles.leave(leaving, st)
-    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    for leaving in album_titles.leaving_in_turn(copies):
+        album_titles.leave(leaving, st)
+    return st["files"]
 
 
-def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, shelf):
-    """The set ends under the name its discs share: that card is asked for too."""
-    from canon import album_titles
-    from tests.test_library_reread_db import _canon_rename
-    from uuid_utils import album_uuid
-    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
-    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
-    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
-    listed = str(album_uuid("Harbour", BAND))
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Harbour', gen_random_uuid())", (listed,))
-    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
-    assert not list(album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
-                                                  for v, title, credit in cur.fetchall()]))
+def _on_cards(cur):
+    """{a copy's folder, its title's: the card's title} — of the owned"""
+    cur.execute("SELECT av.directory_path, al.title FROM album_variants av JOIN albums al ON al.id = av.album_id ORDER BY 1")
+    return {d.rsplit("/", 1)[-1]: title for d, title in cur.fetchall()}
+
+
+SETS = {    # {how the discs of "Harbour" lie: (their files, whether each has an album of its own)}
+    "two folders": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)")], False),
+    "one folder": (lambda s: [_disc(s, 1, "Harbour (CD1)", "Harbour") + _disc(s, 2, "Harbour (CD2)", "Harbour", ("One", "Two", "Three"))],
+                   False),
+    "an album of another title with them": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)"),
+                                                       _disc(s, 1, "Night Bus", "bus", ("Seven", "Eight"))], False),
+    "two spellings of the artist": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"),
+                                               _disc(f"{s}/Harbour", 2, "Harbour (CD2)", credit=BAND.upper())], False),
+    "an album of the group each": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)")], True)}
+
+
+@pytest.mark.parametrize("how", SETS)
+def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, shelf, how, caplog):
+    """It ends under the name its discs share, whatever shape it leaves in:
+    where a card has that name the set stays as it is, and it is said. What
+    leaves with it goes to its own title. Without the card it is the set's."""
+    files, apart = SETS[how]
+    _import(*files(shelf))
+    copies = _misled(cur, apart)
+    taken = _on_cards(cur)
+    _card_beside(cur, shelf, "listed")
+    listed = next(r for r in _stands(cur) if r[1] == "Harbour")
+    with caplog.at_level("INFO", logger="canon.album_titles"):
+        _give_back(copies)
+    other = {"bus": "Night Bus"} if "bus" in taken else {}
+    assert _on_cards(cur) == {**taken, **other}
+    assert next(r for r in _stands(cur) if r[1] == "Harbour") == listed
+    of_the_set = [c for c in copies if c["title"] != "Night Bus"]
+    assert len([m for m in caplog.messages if "stays in the album" in m]) == len(of_the_set)
+    cur.execute("DELETE FROM albums WHERE title = 'Harbour'")
+    _give_back(of_the_set)
+    assert _on_cards(cur) == {**dict.fromkeys(taken, "Harbour"), **other}
+    assert _cards(cur)["Harbour"][0] == str(album_uuid("Harbour", BAND))
+
+
+@pytest.mark.parametrize("tag", ["Harbour Vol. %d", "Harbour (CD%d)"])
+def test_two_rips_that_leave_a_wrong_group_each_go_to_their_own_title(cur, shelf, tag):
+    """In folders that make them no set each is an album by its own tag: a card
+    of the name the two share is in neither's way."""
+    _import(_disc(f"{shelf}/a", 1, tag % 1, "one"), _disc(f"{shelf}/b", 1, tag % 2, "two", ("Three", "Four")))
+    copies = _misled(cur)
+    _card_beside(cur, shelf, "listed")
+    _give_back(copies)
+    assert _cards(cur) == {**_one_card(tag % 1, "one"), **_one_card(tag % 2, "two")}
 
 
 def test_the_canon_undone_leaves_the_set_whole(cur, shelf):

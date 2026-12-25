@@ -1462,9 +1462,13 @@ group holds its songs by their titles, none does by the gate above (a bootleg
 MusicBrainz files under the group is asked too) and the cascade has no other
 group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
 names, with its listens and sessions, its artists are due again, and the log
-has a line for each. Where a card of that title stands already, his or the
+has a line for each. Where it would come to a card that stands already, his or the
 discography's, it stays as it is, and the log says so: a record of the same
-name is another record. A card the step itself gives up is free: the albums of
+name is another record. Which card that is the move itself says, made and taken
+back: the one of its own title, and the one of the title the discs it is with
+share (since 2026-12-25, CANON-ROADS-1; before, the name was worked out apart,
+and a set in one folder, one with a copy of another title beside it, or one in
+two albums of the group went to another record's card). A card the step itself gives up is free: the albums of
 one wrong group go in one transaction, the group off first, so one best-of on
 two cards by two spellings of its artist finds both its titles; of two under
 different groups that would have one title the first has it

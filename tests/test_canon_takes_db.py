@@ -1239,15 +1239,21 @@ def _ids(node) -> dict:
 def test_a_card_the_step_empties_is_free(node, case, cut):
     """The first goes to the card the second leaves, or is on by right of its tag: both have their own title again, on
     the cards a scan of the two folders would make."""
-    import importlib
     then = _on_two_cards(node, *TWO_CARDS[case])
     _lived_with(node)
     before, life = _ids(node), _life(node)
     if cut:
+        from canon import misnamed
+        real = misnamed.leave
+
         def stop(*_a, **_k):
             raise RuntimeError("the node stopped")
+
+        def leave(*a):
+            m.setattr(cut, stop)                # not before: who leaves is asked by the same moves, tried and taken back
+            misnamed.leave(*a) if misnamed.leave is stop else real(*a)
         with pytest.MonkeyPatch.context() as m:
-            m.setattr(cut, stop)
+            m.setattr(misnamed, "leave", leave)
             with pytest.raises(RuntimeError):
                 _step(node)
         assert _ids(node) == before
