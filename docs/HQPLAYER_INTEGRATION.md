@@ -1009,7 +1009,10 @@ comes after the control port answers again — so neither can end the wait.
     It stays due until the queue is handed over (HQPlayer refusing that
     hand-over ends it: the next Play), a press takes it on, or the playlist
     proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
-    due, as the queue it was for stays. With the backend detached it is over.
+    due, as the queue it was for stays, and so does a silence, a build it
+    waited out in vain or an owed add that cuts the hand-back short. What a
+    person's Play had still to repair is a Play's still when it comes again.
+    With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
     after its Stop: no slot becomes a gap (every slot a gap would read as an

@@ -2989,6 +2989,7 @@ class HqpBackend(PlayerBackend):
                 # mirror till then, the reconverge reads it at the answer
                 state, by, asked = "lost", "owed", False
             if state == "lost" and by == "owed" and (self._mirror, self._lost_by) == ("lost", "owed"):
+                self._reconverge_due = True     # a hand-back's own add owed again
                 return False
             if state == "lost" and by == "refusal" and self._reconverge_due:
                 by = self._lost_by
@@ -3085,10 +3086,18 @@ class HqpBackend(PlayerBackend):
         def step() -> None:
             try:
                 manager.mirror_step(self, lambda: self._follow_queue(press))
-            except NotAnswering:
-                # A silence begun since the pass that heard HQPlayer (or an
-                # add it owes now): refused like an unanswered read
+            except Building:
+                raise                   # waited out, and asked again (through)
+            except OSError:
+                # A silence begun since the pass that heard HQPlayer, an add
+                # it owes now, a connection or a link gone: refused like an
+                # unanswered read
                 self._due_again()
+                raise
+            except Exception:
+                # The node's own fault, and the next pass would meet it again:
+                # the next play press hands the queue over
+                self._reconverge_due = False
                 raise
         try:
             background("HQPlayer did not get the queue back", step,
@@ -3282,7 +3291,6 @@ class HqpBackend(PlayerBackend):
                           only_from=("step", "tail", "lost"))
             return False
         items = want[keep:]
-        self._reconverge_due = False        # handed over from here: what comes of it says what is next
         uris = [self._uri_for(it) for it in items]
 
         def repair(hq: HQPlayerClient):
@@ -3311,6 +3319,9 @@ class HqpBackend(PlayerBackend):
                     return "silent" if unanswered else None
             return _add_uris_with_retry(self._link, uris)
         out = self._cmd(repair)
+        self._reconverge_due = False        # handed over: what came of it says what is next
+        if press and out in ("silent", "moved"):
+            self._reconverge_press = True   # and is a person's Play still to carry out
         if out != "silent":
             self.poke()                     # what it sent, read at once — never into the silence
         if out == "silent" and self._lost_by != "silence":
@@ -3363,15 +3374,14 @@ class HqpBackend(PlayerBackend):
                            base=(at, position) if at is not None else None, owes=False,
                            intent="rebuild", yields=True) as n:
             if n is None:
-                self._local.waits = True
                 return False        # a play press asked meanwhile takes the queue to it
-            self._reconverge_due = False    # handed over from here: what comes of it says what is next
             refused = None
             try:
                 fresh = self._afresh([self._uri_for(it) for it in layout.handed], "rebuild",
                                      number=n)
             except OutputRefused as e:
                 fresh, refused = None, e
+        self._reconverge_due = False        # handed over: what came of it says what is next
         if refused is not None:
             # An answer, no silence: the next play press tries again
             self.lose_mirror(f"{refused} for an empty queue", by="refusal")
@@ -7315,6 +7325,7 @@ class HqpBackend(PlayerBackend):
                         taken, unsent = _add_uris_with_retry(self._link, uris,
                                                              clear_first=True)
                         press.took = run, [u for u, t in zip(uris, taken) if t]
+                        self._cleared(uris, taken)
                         # Nothing of the queue for this HQPlayer — emptied
                         # while the press waited its turn, every slot a gap
                         # here — has no add to carry the clear: a PlaylistClear
@@ -8684,10 +8695,18 @@ class HqpBackend(PlayerBackend):
         return accepted
 
     def _clears_for(self, uris: list) -> None:
-        """HQPlayer's playlist is cleared for the queue's `uris`: what it held
-        before is gone, whoever put it there."""
-        self._given, self._passing = set(uris), None
+        """HQPlayer's playlist is about to be cleared for the queue's `uris`."""
+        self._given.update(uris)
+        self._passing = None
         self._link.left, self._found_theirs = frozenset(), False
+
+    def _cleared(self, uris: list, taken: list) -> None:
+        """The clear a hand-over of `uris` carried, on the first add HQPlayer
+        took: what it held before is gone, whoever put it there — with none
+        taken it holds it still, and what of it the node gave stays given
+        (gave)."""
+        if any(taken):
+            self._given = set(uris)
 
     def _afresh(self, uris: list, intent: str, *, number: Optional[int] = None,
                 reading: Optional[tuple] = None) -> Optional[tuple]:
@@ -8733,6 +8752,7 @@ class HqpBackend(PlayerBackend):
                     return None
                 return [], 0, n
             taken, unsent = _add_uris_with_retry(self._link, uris, clear_first=True)
+            self._cleared(uris, taken)
         return taken, unsent, n
 
     def _play_replaced(self, item: Item) -> None:
