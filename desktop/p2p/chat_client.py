@@ -112,11 +112,14 @@ def replied_friends(notes) -> set:
     return out
 
 
-def upnp_heuristic(upnp, dht):
-    """Local CGNAT tells, no network calls: a private/RFC 6598 router WAN
-    address, or a router-WAN vs DHT-observed mismatch (another NAT above the
-    router). (status, detail) or None — the launcher's, and a host-networked
-    Docker node's, which has the host's router."""
+def upnp_heuristic(upnp):
+    """The local CGNAT tell, no network calls: a router whose own WAN address
+    is private or RFC 6598 stands behind another NAT. (status, detail) or
+    None — the launcher's, and a host-networked Docker node's, which has the
+    host's router. A WAN address other than the one the DHT's peers see is
+    no tell (public_addresses): a second WAN, a VPN on the router and votes
+    anybody can forge look the same as a carrier's NAT, and a reachable node
+    taken for one holds its announces and hides behind relays."""
     import ipaddress
     cgnat_net = ipaddress.ip_network("100.64.0.0/10")
     wan = upnp.external_ip if upnp else None
@@ -126,26 +129,22 @@ def upnp_heuristic(upnp, dht):
             if addr.is_private or addr in cgnat_net:
                 return ("cgnat", f"router WAN {wan} is private/carrier-grade")
         except ValueError:
-            wan = None
-    observed = getattr(dht, "observed_external_ip", None) if dht else None
-    if wan and observed and wan != observed:
-        # The ISP's change, read minutes apart: the router's renewal and the
-        # DHT's voters each see it in their own time. A mismatch with the
-        # other side's address of before is that lag, not a NAT above
-        if observed == getattr(upnp, "external_ip_before", None) or \
-                wan == getattr(dht, "observed_before", None):
-            return None
-        return ("cgnat", f"router WAN {wan} != observed {observed}")
+            pass
     return None
 
 
-def public_addresses(upnp, dht) -> frozenset:
-    """The internet addresses this node knows as its own router's: the
-    router's WAN address (UPnP) and the one DHT peers see. A peer at one of
-    them stands behind the same router as this node."""
-    known = (upnp.external_ip if upnp else None,
-             getattr(dht, "observed_external_ip", None) if dht else None)
-    return frozenset(canon_host(a) for a in known if a and is_internet_vantage(a))
+def public_addresses(upnp, dht=None) -> frozenset:
+    """The internet addresses this node takes for its own router's: a peer at
+    one of them stands behind the same router. The one the router names, and
+    only where it names none (no UPnP, a router behind another) the one the
+    DHT's peers see (`dht`): they are strangers, and their votes can be
+    forged — some 60 packets no one asked for move the outcome (measured on a
+    closed network, 2026-12-25). So the word of a router stands against
+    theirs, and a node choosing whom to ask for its verdict gives none at
+    all (`dht` None): a forged master's address would leave the master out."""
+    wan = upnp.external_ip if upnp else None
+    known = {wan} if wan and is_internet_vantage(wan) else dht.seen_addresses if dht else ()
+    return frozenset(canon_host(a) for a in known if is_internet_vantage(a))
 
 
 # Where a relay's knock reached us, as its refusal says it: an address and a
@@ -328,8 +327,9 @@ class ChatClient:
                 set later (`client.dht = ...`), the DHT starts after.
             lan: a LANDiscovery or None (a container on a bridge).
             heuristic: () -> (status, detail) | None, the local tells.
-            own_addresses: () -> this node's own public addresses
-                (public_addresses), where the runtime has a router to ask.
+            own_addresses: () -> the public address this node's router names
+                (public_addresses with no DHT), where the runtime has one to
+                ask: a vantage there is not asked for the verdict.
             on_reachability: the runtime's consumers of a verdict:
                 (status, detail, the port it was made at or None).
             on_incoming: a message stored from a relay, or a history pull
@@ -425,6 +425,8 @@ class ChatClient:
         # A peer relay's frames and refusals, kept across its reconnects.
         self._relay_windows: dict[str, tuple] = {}
         self._recheck: Optional[asyncio.Event] = None
+        # When the master last answered a probe, on the monotonic clock (_rest)
+        self._probe_answered = float("-inf")
         # The master's first handshake with this node's key (_handshake_
         # accepted): what the master's stream waits for. And a message just
         # kept for Support: the stream's next dial comes sooner (L4).
@@ -511,13 +513,22 @@ class ChatClient:
             self._soon(self._resolve_nudge.set)
 
     def recheck_reachability(self) -> None:
-        """Probe again now (any thread): what the probe would see changed —
-        the router mapped the peer port, moved it or lost it. The verdict's
-        consumers, this client's relay need among them, ask again first, at
-        the port named now: a verdict made at another port counts there for
-        nothing until the probe's (B-441)."""
+        """Probe again, now or within the minute (any thread; _rest): what
+        the probe would see changed — the router mapped the peer port, moved
+        it or lost it. The verdict's consumers, this client's relay need
+        among them, ask again first, at the port named now: a verdict made at
+        another port counts there for nothing until the probe's (B-441)."""
         if self._recheck is not None:
             self._soon(self._recheck_now)
+
+    def probe_again(self) -> None:
+        """The probe alone (any thread), at a stranger's word: the DHT's
+        voters see this node at another address. The port is as it was, so
+        the verdict's consumers hear what the probe finds; told at the word,
+        the relay need would recruit at the pace its forgers choose, not at
+        RELAY_SCAN_INTERVAL's (_relay_refused: the same rule)."""
+        if self._recheck is not None:
+            self._soon(self._recheck.set)
 
     def _recheck_now(self) -> None:
         self._recheck.set()
@@ -2218,6 +2229,7 @@ class ChatClient:
                     async with session.post(
                             f"https://{fmt_addr(ip, mport)}/api/relay/probe-connect",
                             json=payload, allow_redirects=False) as resp:
+                        self._probe_answered = time.monotonic()
                         if resp.status == 429:
                             return _ProbeResult(None, "master probe on cooldown", retry_soon=True,
                                                 asked_lately=True)
@@ -2300,11 +2312,20 @@ class ChatClient:
             logger.info("Delivery to friend %s: %s", friend_id, state)
 
     async def _rest(self, seconds: float) -> None:
-        """The verdict's cadence — cut short by recheck_reachability."""
+        """The verdict's cadence — cut short by a recheck, down to one
+        question in PROBE_COOLDOWN from the master's last answer, whatever it
+        said: a verdict spends its own cooldown for this key, and "no vantage"
+        or a refusal, which spend none there, are not asked for oftener
+        either. A recheck wanted within it is the probe at its end, one for
+        all that asked meanwhile, so an address the DHT's voters cannot agree
+        on, or a mapping a router gives and takes, costs the master one
+        question a minute. A probe it did not answer spends nothing: the
+        network just back is asked over at once."""
         try:
             await asyncio.wait_for(self._recheck.wait(), seconds)
         except asyncio.TimeoutError:
             pass
+        await asyncio.sleep(max(0.0, self._probe_answered + relay_admit.PROBE_COOLDOWN - time.monotonic()))
         self._recheck.clear()
 
     # ------------------------------------------------------------------

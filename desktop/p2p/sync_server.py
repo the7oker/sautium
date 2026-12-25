@@ -95,7 +95,6 @@ TOKEN_FRIENDS_PER_HOUR = 600
 # when it names an open invite of ours — and at most this many times for one
 # invite, whoever nudges with it.
 NUDGE_PICKUPS_PER_INVITE = 3
-PROBE_COOLDOWN = 60
 # Forwarding caps — mirror backend/routers/peer_chat.py, keep in step (the
 # stream caps live in desktop/p2p/wake_registry.py, which both import).
 FORWARD_INFLIGHT_PER_SENDER = 10
@@ -1988,13 +1987,13 @@ class SyncServer:
 
         now = time.monotonic()
         last = self._probe_last.get(pubkey, 0)
-        if now - last < PROBE_COOLDOWN:
+        if now - last < relay_admit.PROBE_COOLDOWN:
             return self._json_response(
                 request, {"error": "probe cooldown"}, status=429)
         self._probe_last[pubkey] = now
         if len(self._probe_last) > 10_000:   # bound the table under a flood
             for k in [k for k, v in self._probe_last.items()
-                      if now - v > PROBE_COOLDOWN]:
+                      if now - v > relay_admit.PROBE_COOLDOWN]:
                 self._probe_last.pop(k, None)
 
         result = await relay_admit.call_back(source_ip, port, pubkey, own_pubkey)

@@ -601,7 +601,7 @@ def test_the_launcher_follows_a_move(keeper):
     assert calls.said == ["set_announce_port", "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     manager._seen_elsewhere()                           # the DHT's peers see another internet address
-    assert calls.said == ["recheck_reachability"]
+    assert calls.said == ["probe_again"]
 
 
 def test_the_launcher_starts_the_watch_beside_the_keeper_and_stops_it():
@@ -650,7 +650,7 @@ def test_a_host_networked_node_follows_a_move(monkeypatch, keeper):
     assert calls.said == ["set_announce_port", "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     main._seen_elsewhere()
-    assert calls.said == ["recheck_reachability"]
+    assert calls.said == ["probe_again"]
     source = inspect.getsource(main)
     assert "AddressWatch(_lan_moved, on_open=_address_at_watch).run()" in source and \
         "keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)" in source and \

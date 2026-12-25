@@ -76,6 +76,10 @@ UNPROVEN_MAX = 32
 RECOUNT_MIN = 300
 # The call-back's whole exchange, and what the dialled /health may answer.
 KNOCK_TIMEOUT = 3.0
+# The least time between two probes answered to one key: the master's route
+# keeps it (429 within it), and the node that asks waits it out itself
+# (ChatClient._rest).
+PROBE_COOLDOWN = 60
 KNOCK_HEALTH_CAP = 256 * wire.KiB
 # A relay candidate's /health and voucher: a few hundred bytes each.
 VERIFY_TIMEOUT = 5

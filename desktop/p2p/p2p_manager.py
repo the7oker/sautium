@@ -242,11 +242,10 @@ class P2PManager:
 
     def _seen_elsewhere(self) -> None:
         """The DHT's peers see this machine at another internet address (the
-        ISP's change): the verdict is asked again, its local tell comparing
-        it with the router's (backend/main._seen_elsewhere, the Docker
-        node's)."""
+        ISP's change): what they reach there is asked again
+        (backend/main._seen_elsewhere, the Docker node's)."""
         if self._chat_client:
-            self._chat_client.recheck_reachability()
+            self._chat_client.probe_again()
 
     async def _lan_moved(self, old: Optional[str], new: Optional[str]) -> None:
         """The address this machine's default route leaves from moved
@@ -455,7 +454,7 @@ class P2PManager:
                         dht=self._dht_service,
                         lan=self._lan_discovery,
                         heuristic=self._local_tells,
-                        own_addresses=lambda: public_addresses(self._upnp, self._dht_service),
+                        own_addresses=lambda: public_addresses(self._upnp),
                         on_reachability=self._apply_reachability,
                         on_incoming=self._chat_incoming,
                         on_warrant=lambda warrant, addr: self._diag.warrant(warrant, addr),
@@ -821,7 +820,7 @@ class P2PManager:
         (upnp_heuristic)."""
         if self._no_listener:
             return ("unreachable", _NO_LISTENER)
-        return upnp_heuristic(self._upnp, self._dht_service)
+        return upnp_heuristic(self._upnp)
 
     async def _check_sync_server_health(self) -> bool:
         """Check if the sync server is actually accepting connections.

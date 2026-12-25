@@ -388,13 +388,152 @@ def test_a_vantage_that_found_itself_behind_our_router_gives_no_verdict(scratch_
     assert probe == cc._ProbeResult(None, cc.SAME_ROUTER_DETAIL, False)
 
 
-def test_a_node_knows_its_public_addresses_from_its_router_and_the_dht():
-    upnp = SimpleNamespace(external_ip="8.8.8.8")
-    dht = SimpleNamespace(observed_external_ip="2A00:1450:4001:0::1")
-    assert cc.public_addresses(upnp, dht) == {"8.8.8.8", "2a00:1450:4001::1"}      # one spelling each
-    assert cc.public_addresses(SimpleNamespace(external_ip="100.64.0.9"), None) == frozenset()
-    assert cc.public_addresses(None, SimpleNamespace(observed_external_ip="9.9.9.9")) == {"9.9.9.9"}
-    assert cc.public_addresses(None, None) == frozenset()
+def _asked_at(client, vantages, monkeypatch, scene) -> list:
+    """The instants the client's own verdict loop asked the master at, while
+    `scene(client)` ran on its loop."""
+    asked, post = [], vantages.post
+
+    def noted(url, **kw):
+        asked.append(time.monotonic())
+        return post(url, **kw)
+    monkeypatch.setattr(vantages, "post", noted)
+
+    async def run():
+        client._loop = asyncio.get_running_loop()
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        loop = asyncio.create_task(client._reachability_loop())
+        await scene(client)
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+    asyncio.run(run())
+    return asked
+
+
+@pytest.mark.parametrize("status, answer", [
+    (200, {"reachable": True}), (200, {"reachable": False}),
+    (200, {"reachable": None, "same_router": True}), (429, {"error": "probe cooldown"}), (503, {})])
+def test_whatever_flaps_asks_the_master_once_a_cooldown(scratch_dsn, master, monkeypatch, status, answer):
+    """The master answers these questions for every node (B-630): an address
+    two lines share, a mapping that comes and goes ask it once in its own
+    cooldown, whatever it answered."""
+    cooldown = 0.3
+    monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", cooldown)
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set(), answer=answer)
+    monkeypatch.setattr(vantages, "post", lambda url, **kw: _Answer(status, answer))
+    flapped = []
+
+    async def flaps(client):
+        until = time.monotonic() + 1.0
+        while time.monotonic() < until:
+            client.recheck_reachability()
+            flapped.append(1)
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(2 * cooldown)
+    asked = _asked_at(client, vantages, monkeypatch, flaps)
+    gaps = [b - a for a, b in zip(asked, asked[1:])]
+    assert len(flapped) > 10 and 3 <= len(asked) <= 5
+    assert min(gaps) >= cooldown - 0.01, gaps
+
+
+def test_a_recheck_within_the_cooldown_is_asked_at_its_end(scratch_dsn, master, monkeypatch):
+    """A mapping made just after a probe: its verdict is a minute away, not
+    the settled cadence's six hours."""
+    cooldown = 0.4
+    monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", cooldown)
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set(), answer={"reachable": True})
+
+    async def once_after_the_answer(client):
+        client.recheck_reachability()
+        await asyncio.sleep(0.15)
+        client.recheck_reachability()
+        await asyncio.sleep(2 * cooldown)
+    asked = _asked_at(client, vantages, monkeypatch, once_after_the_answer)
+    assert len(asked) == 2 and asked[1] - asked[0] >= cooldown - 0.01
+
+
+def test_a_recheck_past_the_cooldown_and_one_nobody_answered_are_asked_at_once(scratch_dsn, master, monkeypatch):
+    monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", 0.3)
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set(), answer={"reachable": True})
+    wanted = []
+
+    async def two_words(client):
+        for _ in range(2):
+            wanted.append(time.monotonic())
+            client.recheck_reachability()
+            await asyncio.sleep(0.45)
+    asked = _asked_at(client, vantages, monkeypatch, two_words)
+    assert len(asked) == 2 and all(0 <= at - want < 0.25 for at, want in zip(asked, wanted))
+
+    monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", 60)
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set())
+
+    def away(url, **_kw):
+        raise OSError("no route")
+    monkeypatch.setattr(vantages, "post", away)
+    asked = _asked_at(client, vantages, monkeypatch, two_words)
+    assert len(asked) == 2                                    # the network came back within the minute
+
+
+def test_a_routers_word_stands_against_the_dhts():
+    """One rule for whose word counts: the DHT's peers are strangers whose
+    votes can be forged, so they are heard only where no router names an
+    internet address — none at all, one behind another router, one whose WAN
+    is down."""
+    dht = SimpleNamespace(seen_addresses=frozenset({"9.9.9.9"}))
+    assert cc.public_addresses(SimpleNamespace(external_ip="8.8.8.8"), dht) == {"8.8.8.8"}
+    for silent in (None, *(SimpleNamespace(external_ip=ip) for ip in (None, "192.168.1.1", "100.64.0.9", "0.0.0.0"))):
+        assert cc.public_addresses(silent, dht) == {"9.9.9.9"}
+        assert cc.public_addresses(silent) == cc.public_addresses(silent, None) == frozenset()
+        assert cc.public_addresses(silent, SimpleNamespace(seen_addresses=frozenset())) == frozenset()
+    assert cc.public_addresses(SimpleNamespace(external_ip="2A00:1450:4001:0::1"), dht) == {"2a00:1450:4001::1"}
+
+
+@pytest.mark.parametrize("router", ["8.8.8.8", None])
+def test_votes_forged_to_name_the_master_leave_it_asked_and_the_verdict_its_own(
+        conn, scratch_dsn, master, monkeypatch, router):
+    """The asker's side of a forged vote: with the DHT's word heard here, an
+    address of the master's took the master for a neighbour behind this node's
+    router. It was not asked, and the tell that compared the two addresses
+    called the node "cgnat": 60 packets, and a reachable node was off."""
+    monkeypatch.chdir(REPO / "backend")              # main mounts static/ from its folder
+    import main
+    monkeypatch.setattr(main, "_upnp", SimpleNamespace(external_ip=router))
+    monkeypatch.setattr(main, "_dht_service", SimpleNamespace(seen_addresses=frozenset({"9.9.9.9"})))
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], main._router_address(),
+                               answer={"reachable": True})
+    client._heuristic = main._upnp_heuristic
+
+    async def one_look(client):
+        client.recheck_reachability()
+        await asyncio.sleep(0.3)
+    assert len(_asked_at(client, vantages, monkeypatch, one_look)) == 1
+    assert client.reachable_at(8801)
+    # ... and with the master away it is a node not yet checked, which announces, never "cgnat"
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], main._router_address())
+    client._heuristic = main._upnp_heuristic
+
+    def away(url, **_kw):
+        raise OSError("no route")
+    monkeypatch.setattr(vantages, "post", away)
+    _asked_at(client, vantages, monkeypatch, one_look)
+    assert client.reachability == "unknown" and not client._needs_relay()
+
+
+def test_both_runtimes_ask_by_their_routers_word_and_answer_by_the_one_rule():
+    import inspect
+    from desktop.p2p import p2p_manager
+    launcher = inspect.getsource(p2p_manager.P2PManager.start)
+    assert "own_addresses=lambda: public_addresses(self._upnp)," in launcher
+    assert "own_addresses = lambda: public_addresses(self._upnp, self._dht_service)" in launcher
+    docker = (REPO / "backend" / "main.py").read_text(encoding="utf-8")
+    assert "own_addresses=_router_address," in docker and "set_own_addresses(_own_addresses)" in docker
+
+
+@pytest.mark.parametrize("wan, tell", [
+    ("8.8.8.8", None), (None, None), ("10.0.0.7", "cgnat"), ("100.64.0.9", "cgnat")])
+def test_a_router_behind_another_is_told_by_its_own_address(wan, tell):
+    said = cc.upnp_heuristic(SimpleNamespace(external_ip=wan))
+    assert (said and said[0]) == tell and cc.upnp_heuristic(None) is None
 
 
 def test_a_docker_nodes_relay_role_and_own_announces_follow_the_verdict(monkeypatch):

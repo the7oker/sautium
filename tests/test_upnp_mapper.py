@@ -1377,67 +1377,24 @@ def test_a_round_with_no_route_tells_no_move(moving, monkeypatch):
     assert _kept(upnp, scene, rounds_back=2) == [("external", None), ("followed", 8801)]
 
 
-@pytest.mark.parametrize("router_first", [True, False])
-def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, monkeypatch, router_first):
+def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, monkeypatch):
     """B-476: the ISP hands the router another external address, and no LAN
-    address moves. A discovery alone read it before: the old one stayed
-    named to the directory, and beside the one the DHT's peers now see, the
-    verdict's local tell said "cgnat" wherever the probe had no answer (the
-    master away) — announces held, relays taken, for the 6 h to the next
-    check. Now the renewal reads it (a change told as a move: the verdict
-    asked), and the DHT's peers seeing another address asks the verdict too
-    (review round 1 of NET-ADDR-2). The two reads come minutes apart, in
-    either order: a mismatch with the other side's address of before is
-    that lag, never "cgnat", in between either (review round 2)."""
-    from desktop.p2p import dht_service
-    from desktop.p2p.chat_client import public_addresses, upnp_heuristic
-    Ext = type("Ext", (), {})
-    monkeypatch.setattr(dht_service, "lt", SimpleNamespace(external_ip_alert=Ext), raising=False)
-
-    def seen(address):
-        alert = Ext()
-        alert.external_address = address
-        return alert
+    address moves. A discovery alone read it before, and the old one stayed
+    the one this node took for its own. Now the renewal reads it, and the
+    change is told as a move: the verdict asked."""
+    from desktop.p2p.chat_client import public_addresses
     router = _routed(monkeypatch, Router(moving))
     wan = ["145.40.1.2"]
     router.externalipaddress = lambda: wan[0]
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
     upnp.open_ports()
-    dht, asked = dht_service.DHTService(sharing_enabled=lambda: True), []
-    dht.set_seen_elsewhere_listener(lambda: asked.append(upnp_heuristic(upnp, dht)))
-    dht._handle_alert(seen("145.40.1.2"))
-    assert asked == [] and upnp_heuristic(upnp, dht) is None       # a first sighting asks nothing
     upnp._renew_at = 0.0                                 # the renewal is due
 
     def scene(loop):
         wan[0] = "93.184.216.34"                         # the ISP's new address
-        if not router_first:
-            dht._handle_alert(seen("93.184.216.34"))     # the DHT's peers see it before the renewal reads it
-    told = _kept(upnp, scene, rounds_back=1)
-    assert told == [("followed", 8801)]                  # the verdict asked: the router's read of it
-    if router_first:
-        assert asked == [] and upnp_heuristic(upnp, dht) is None      # the DHT's old address: its lag
-        dht._handle_alert(seen("93.184.216.34"))         # minutes later, the DHT's voters agree
-    assert asked == [None]                               # the DHT's ask: the router's old read is its lag
+    assert _kept(upnp, scene, rounds_back=1) == [("followed", 8801)]
     assert upnp.external_ip == "93.184.216.34"
-    assert upnp_heuristic(upnp, dht) is None             # no "cgnat" with the probe unanswered, either way
-    assert public_addresses(upnp, dht) == frozenset({"93.184.216.34"})
-
-
-def test_a_nat_above_the_router_is_still_told_after_the_isps_change(moving, monkeypatch):
-    """The lag rule names only the other side's address of before: a router
-    whose WAN is a public address, with the DHT's peers seeing another one
-    that neither side ever said, is a NAT above it — "cgnat" as before."""
-    from desktop.p2p.chat_client import upnp_heuristic
-    router = _routed(monkeypatch, Router(moving))
-    wan = ["145.40.1.2"]
-    router.externalipaddress = lambda: wan[0]
-    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
-    upnp.open_ports()
-    wan[0] = "93.184.216.34"
-    assert upnp.renew_ports() and upnp.external_ip_before == "145.40.1.2"
-    dht = SimpleNamespace(observed_external_ip="203.0.113.77", observed_before="198.51.100.20")
-    assert upnp_heuristic(upnp, dht) == ("cgnat", "router WAN 93.184.216.34 != observed 203.0.113.77")
+    assert public_addresses(upnp) == frozenset({"93.184.216.34"})
 
 
 def test_a_router_whose_wan_is_down_leaves_the_address_it_said(moving, monkeypatch):
