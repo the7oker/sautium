@@ -541,7 +541,7 @@ def _run_tool(args: list, timeout: float) -> subprocess.CompletedProcess:
         _proc = subprocess.Popen(
             [sys.executable, "-I", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
-            env=dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1"),
+            env=dict(os.environ, PIP_CONFIG_FILE=os.devnull),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
     try:
         out, err = _proc.communicate(timeout=timeout)
@@ -693,7 +693,7 @@ def _build(variant: str) -> Path:
                           "detail": f"{entry.filename} changed on the disk after its download"})
         if tmp.exists():
             shutil.rmtree(tmp)
-        result = _run_tool(["-m", "pip", "install", "--no-index", "--no-deps", "--no-compile",
+        result = _run_tool(["-m", "pip", "install", "--isolated", "--no-index", "--no-deps", "--no-compile",
                             "--no-warn-script-location", "--quiet", "--target", str(tmp), str(wheel)],
                            1800)
         if result.returncode != 0:

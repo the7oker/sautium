@@ -512,7 +512,7 @@ def test_the_desk_gives_each_nodes_first_steps_plain_beside_its_text(node, maste
     app.include_router(support.router)
 
     class Client(TestClient):
-        def __init__(self, base_url, timeout):
+        def __init__(self, base_url, timeout, trust_env):
             super().__init__(app, base_url=base_url)
 
     monkeypatch.setattr(desk.httpx, "Client", Client)

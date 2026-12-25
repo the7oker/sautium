@@ -56,6 +56,9 @@ RUNTIME_PRUNE_GLOBS = ("**/*.pdb",)
 # MinGit: Git for Windows without the shell, the GUI or the installer — what
 # its authors publish for exactly this, an application carrying its own git.
 # The tag and the asset version differ in shape; bump both together.
+# Its https goes by Windows' own TLS alone and trusts what the machine does:
+# asked for another, `git -c http.sslBackend=other ls-remote https://…`, 2.55
+# answers "Supported SSL backends: schannel". Ask the next one too.
 MINGIT_TAG = "v2.55.0.windows.5"
 MINGIT_VERSION = "2.55.0.5"
 MINGIT_URL = (

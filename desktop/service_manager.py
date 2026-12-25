@@ -446,7 +446,7 @@ class ServiceManager:
                         len(legacy), f"the stack runs from {stack}" if stack
                         else "it is not this release's, and runs on no other core")
             result = subprocess.run(
-                [python, "-I", "-m", "pip", "uninstall", "--yes", "--quiet", *sorted(legacy)],
+                [python, "-I", "-m", "pip", "uninstall", "--isolated", "--yes", "--quiet", *sorted(legacy)],
                 capture_output=True, text=True, timeout=1800, env=self._pip_env(),
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
             if result.returncode != 0:
@@ -480,8 +480,9 @@ class ServiceManager:
     @staticmethod
     def _pip_env() -> dict:
         """pip with none of the machine's own configuration: a user's pip.ini
-        that says --user or another index must not reach the runtime."""
-        return dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1")
+        that says --user or another index must not reach the runtime, nor the
+        same said by their PIP_* (every pip of ours is --isolated)."""
+        return dict(os.environ, PIP_CONFIG_FILE=os.devnull)
 
     @staticmethod
     def _installed(python: str) -> Optional[dict]:
@@ -532,7 +533,7 @@ class ServiceManager:
         # --no-compile: the first imports compile what they use (the core's
         # compile took 90 s of a 106 s install, FIRST-RUN-1 § 3.6)
         result = subprocess.run(
-            [python, "-I", "-m", "pip", "install", "--no-index", "--no-deps", "--no-compile",
+            [python, "-I", "-m", "pip", "install", "--isolated", "--no-index", "--no-deps", "--no-compile",
              "--no-warn-script-location", "--quiet", *map(str, files)],
             capture_output=True, text=True, timeout=1800, env=self._pip_env(),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)

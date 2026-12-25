@@ -59,8 +59,11 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
   the repository's admin, which a leaked push token does not carry.
   A first install meets the same rule from the installer's own release: an
   installer older than a rewritten history, or one that meets a fork, installs
-  none and starts from its bundled copy, which never updates until a newer
-  installer runs. Build new installers after a rewrite.
+  none and starts from its bundled copy. So does one that cannot reach GitHub.
+  The copy becomes a checkout of the installer's own release at the launcher's
+  first check that finds that release on origin (since 2026-12-26,
+  `updater._adopt_copy`); after a rewrite origin has it no more, and only a
+  newer installer moves the copy. Build new installers after a rewrite.
 - **A rewrite.** A newer signed release that does not descend from HEAD (a
   rewritten history) is refused. The dialog says that reinstalling moves to
   it, and nothing is purged.
@@ -1096,7 +1099,8 @@ re-downloads every asset over the public URL and verifies it.
    Run anyway**. The install is per-user, without an administrator prompt,
    into `%LOCALAPPDATA%\Programs\Sautium`.
 2. The first launch checks out the newest signed release into
-   `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback),
+   `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback, a
+   checkout as soon as a later start reaches GitHub),
    installs the launcher's packages
    into the bundled Python and starts the launcher, which then downloads
    PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, Microsoft's C++

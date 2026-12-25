@@ -34,6 +34,7 @@ from desktop import vc_runtime
 from desktop.config_manager import (LOOPBACK, START_NOTES, SettingsError, get_config_path, last_start_env,
                                     save_config, write_whole)
 from desktop.downloads import ARTIFACTS, MACOS_PG, THEN_TRY_AGAIN, Refused, advice, fetch
+from desktop.pg_path import NoName, for_postgres
 
 logger = logging.getLogger(__name__)
 
@@ -217,12 +218,13 @@ IS_WINDOWS = sys.platform == "win32"
 
 
 def get_pg_bin_dir() -> Path:
-    """The launcher's own pgsql/bin, else the PostgreSQL on PATH (a
-    checkout run on Linux, where the machine provides PostgreSQL)."""
+    """The launcher's own pgsql/bin, by the name its programs can take
+    (pg_path), else the PostgreSQL on PATH (a checkout run on Linux, where
+    the machine provides PostgreSQL)."""
     from desktop.utils import get_project_root
     pg_dir = get_project_root() / "pgsql" / "bin"
     if pg_dir.exists():
-        return pg_dir
+        return for_postgres(pg_dir)
     pg_ctl = _which("pg_ctl")
     if pg_ctl:
         return Path(pg_ctl).parent
@@ -295,14 +297,24 @@ def moving_from_homebrew() -> bool:
 
 def data_folder_refusal() -> Optional[str]:
     """Why the node's data folder cannot run on this release's PostgreSQL,
-    or None. A folder is a cluster once it has global/pg_control (initdb
+    or None. Its folders first: one PostgreSQL has no name for (pg_path)
+    would stop initdb after the downloads. A folder is a cluster once it has global/pg_control (initdb
     writes PG_VERSION first, so a PG_VERSION alone is an initdb cut short:
     initialize_cluster's to move aside). A cluster of another major, or one
     whose major cannot be read, is refused and left as it is — asked before
     the binaries are touched, so a node refused keeps the binaries that ran
     it (B-513): the move to another major is a named step with the owner's
     yes (pg_upgrade with both majors' binaries, or a dump and a restore)."""
+    from desktop.utils import get_project_root
     data_dir = get_pg_data_dir()
+    for folder in (data_dir, get_project_root() / "pgsql"):
+        try:
+            for_postgres(folder)
+        except NoName as e:
+            logger.error("%s", e)
+            return (f"The database can't run in {folder}: PostgreSQL takes only folder names in plain Latin "
+                    f"letters, and Windows couldn't give this one another name ({e.__cause__}). Nothing was "
+                    "downloaded. Sautium will run under a Windows account whose folder has a plain Latin name.")
     if not (data_dir / "global" / "pg_control").exists():
         return None
     major = _datadir_pg_major(data_dir)
@@ -609,7 +621,8 @@ def _started_on(process, data_dir: Path) -> bool:
         words = process.cmdline()
     except (psutil.Error, OSError):
         return False            # another account's: no server of ours
-    return any(flag == "-D" and Path(folder) == data_dir for flag, folder in zip(words, words[1:]))
+    names = (data_dir, for_postgres(data_dir))
+    return any(flag == "-D" and Path(folder) in names for flag, folder in zip(words, words[1:]))
 
 
 # How long a stop may take: the server writes everything it holds to the disk
@@ -620,8 +633,8 @@ _STOP_SECONDS = 90
 def _pg_ctl_stop(pg_bin: Path, data_dir: Path) -> Optional[str]:
     """None once the server of `data_dir` ended, else pg_ctl's word."""
     try:
-        result = _run_pg_cmd([str(pg_bin / "pg_ctl"), "stop", "-D", str(data_dir), "-m", "fast", "-w",
-                              "-t", str(_STOP_SECONDS)], timeout=_STOP_SECONDS + 30)
+        result = _run_pg_cmd([str(pg_bin / "pg_ctl"), "stop", "-D", str(for_postgres(data_dir)), "-m", "fast",
+                              "-w", "-t", str(_STOP_SECONDS)], timeout=_STOP_SECONDS + 30)
     except subprocess.TimeoutExpired as e:
         return f"no answer in {e.timeout:.0f} s"
     except OSError as e:
@@ -1020,12 +1033,16 @@ def _get_pg_env() -> dict:
 
 
 def _run_pg_cmd(cmd: list, env: Optional[dict] = None, timeout: int = 60) -> subprocess.CompletedProcess:
-    """Run a PostgreSQL command with CREATE_NO_WINDOW on Windows."""
+    """Run a PostgreSQL command with CREATE_NO_WINDOW on Windows: the program
+    by the name it can take of its own folder, a path among its words the
+    caller's to name so (pg_path)."""
+    cmd = [str(for_postgres(Path(cmd[0]))), *cmd[1:]]
     if env is None:
         env = _get_pg_env()
     kwargs = {
         "capture_output": True,
         "text": True,
+        "errors": "replace",        # a path in it is in the machine's code page
         "timeout": timeout,
         "env": env,
     }
@@ -1129,11 +1146,11 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
             result = _run_pg_cmd(
                 [
                     initdb,
-                    "-D", str(staging),
+                    "-D", str(for_postgres(staging)),
                     "-U", "postgres",
                     "-E", "UTF8",
                     "--locale=C",
-                    f"--pwfile={pw_file}",
+                    f"--pwfile={for_postgres(pw_file)}",
                     "-A", "md5",
                 ],
                 timeout=INITDB_TIMEOUT_S,
@@ -1355,8 +1372,9 @@ def start_postgres(port: int = 5432) -> bool:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     # Back as soon as the server takes connections or ends; one that recovers
     # for longer is waited for by wait_until_accepting
-    proc = subprocess.Popen([str(get_pg_bin_dir() / "pg_ctl"), "start", "-D", str(data_dir),
-                             "-l", str(data_dir / "server.log"), "-o", f"-p {port}", "-w", "-t", "30"], **kwargs)
+    named = for_postgres(data_dir)
+    proc = subprocess.Popen([str(get_pg_bin_dir() / "pg_ctl"), "start", "-D", str(named),
+                             "-l", str(named / "server.log"), "-o", f"-p {port}", "-w", "-t", "30"], **kwargs)
     try:
         proc.wait(timeout=45)
     except subprocess.TimeoutExpired:

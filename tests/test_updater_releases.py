@@ -725,6 +725,23 @@ def test_a_release_that_verifies_is_fetched_with_its_history(world):
     assert _has(world.managed, f"{tip}^{{tree}}")
 
 
+def test_the_installed_release_keeps_its_name(world, monkeypatch):
+    """The next check dropped it, and every launcher's node said a commit
+    where its version belongs (until 2026-12-26)."""
+    old = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", old)
+    world.update()
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))        # what the running tree states
+    for _ in range(2):
+        assert world.check().offered.name == "v0.3.0"
+        assert updater.head_release(world.managed) == "v0.2.0"
+    world.update()
+    world.check()
+    assert git(world.managed, "for-each-ref", "--format=%(refname)", updater.RELEASE_REFS) == \
+        f"{updater.RELEASE_REFS}v0.3.0"
+
+
 def test_a_deleted_tag_leaves_with_its_release(world):
     tip = world.commit("v2\n")
     world.tag("v0.2.0", tip)
@@ -1519,3 +1536,133 @@ def test_an_update_whose_database_step_fails_stops_there_and_says_so(world, monk
     assert stopped.value.moved and failed == ["migration"]
     assert services.calls == ["stop_backend"]
     assert not any("complete" in line for line in said)
+
+
+# ── a bundled copy, which a first start that could not reach origin leaves ─
+
+class Copy:
+    """The managed tree as a bootstrap lays it from an installer of v0.2.0:
+    the release's files without what no installer carries, a stamp, no
+    repository; beside them what the launcher downloaded since."""
+
+    def __init__(self, world, monkeypatch):
+        self.world, self.tree = world, world.managed
+        (world.seed / "docs").mkdir()
+        (world.seed / "docs" / "read me.md").write_text("not in an installer\n")
+        git(world.seed, "add", "docs")
+        self.release = world.commit("v2\n", version="0.2.0")
+        world.tag("v0.2.0", self.release)
+        git(self.tree, "pull", "-q", "origin", "main")
+        updater._remove_repository(self.tree / ".git")
+        (self.tree / "docs" / "read me.md").unlink()
+        (self.tree / "docs").rmdir()
+        (self.tree / ".sautium_build").write_text("0.2.0+0123456789ab\n")
+        (self.tree / "pgsql").mkdir()
+        (self.tree / "pgsql" / "postgres").write_text("downloaded\n")
+        os.utime(self.tree / "app.txt", ns=(1, 1))
+        monkeypatch.setattr(updater, "REPOSITORY", str(world.origin))
+
+    def is_a_copy(self) -> bool:
+        assert (self.tree / "pgsql" / "postgres").read_text() == "downloaded\n"
+        assert (self.tree / "app.txt").stat().st_mtime_ns == 1          # as it lay: the node runs on it
+        born = (self.tree / ".git").exists() and updater._rev("HEAD") is not None
+        assert born != ((self.tree / ".sautium_build").exists())
+        return not born
+
+
+@pytest.fixture
+def copy(world, monkeypatch):
+    made = Copy(world, monkeypatch)
+    world.use(made.tree)
+    return made
+
+
+def test_a_bundled_copy_becomes_a_checkout_and_is_updated_as_any(copy, monkeypatch):
+    """It said "Refresh Registries" and took no update until its owner ran
+    another installer (until 2026-12-26)."""
+    world = copy.world
+    survey = world.check()
+    assert (survey.installed.name, survey.offered) == ("v0.2.0", None)
+    assert not copy.is_a_copy() and updater.installed_build() is None
+    assert world.head() == copy.release and git(copy.tree, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert (copy.tree / "docs" / "read me.md").read_text() == "not in an installer\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    assert world.check().offered.name == "v0.3.0"
+    services = Services()
+    assert updater.perform_update(services, {})[0] is True
+    assert (copy.tree / "app.txt").read_text() == "v3\n" and (copy.tree / "pgsql" / "postgres").exists()
+
+
+def test_a_copy_older_than_the_newest_release_is_offered_it_at_once(copy):
+    copy.world.tag("v0.3.0", copy.world.commit("v3\n", version="0.3.0"))
+    survey = copy.world.check()
+    assert (survey.installed.name, survey.offered.name) == ("v0.2.0", "v0.3.0")
+    assert copy.world.head() == copy.release and not copy.is_a_copy()
+
+
+def test_a_copy_is_judged_from_its_own_release_on(copy):
+    """As a first clone is: a release below it, of a history since rewritten,
+    is nothing it continues."""
+    copy.world.tag("v0.1.5", off_main(copy.world, copy.world.base, "before the rewrite\n"))
+    survey = copy.world.check()
+    assert (survey.installed.name, survey.fork) == ("v0.2.0", None) and not copy.is_a_copy()
+
+
+def test_a_copy_that_cannot_reach_origin_stays_one_and_asks_again(copy):
+    away = copy.world.origin.with_name("away.git")
+    copy.world.origin.rename(away)
+    for _ in range(2):
+        assert copy.world.check() is None and copy.is_a_copy()
+    away.rename(copy.world.origin)
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+@pytest.mark.parametrize("tagged", ["by nobody", "by a stranger", "not at all"])
+def test_a_copy_of_no_signed_release_is_said_to_be_none(copy, tagged):
+    world = copy.world
+    git(world.origin, "tag", "-d", "v0.2.0")
+    if tagged == "by nobody":
+        world.lightweight("v0.2.0", copy.release)
+    elif tagged == "by a stranger":
+        git(world.seed, "tag", "-d", "v0.2.0")
+        world.tag("v0.2.0", copy.release, key=Key())
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    with pytest.raises(updater.NotARelease) as said:
+        world.check()
+    assert str(said.value) == updater.NOT_A_RELEASE and copy.is_a_copy()
+
+
+@pytest.mark.parametrize("step", ["init", "config", "read-tree", "checkout-index", "update-ref"])
+def test_a_copy_cut_on_its_way_is_a_copy_still_and_the_next_check_finishes_it(copy, monkeypatch, step):
+    real = updater._git_bytes
+
+    def cut(args, *rest, **how):
+        if step in args:
+            if step == "init":                          # the power leaves files of zeroes
+                (copy.tree / ".git" / "objects").mkdir(parents=True)
+                (copy.tree / ".git" / "config").write_bytes(bytes(40))
+            raise updater.UpdateError("cut")
+        return real(args, *rest, **how)
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", cut)
+        assert copy.world.check() is None
+    assert copy.is_a_copy() and not updater.tree_cut()
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
+    (copy.tree / "app.txt").write_text("patched by hand\n")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert (copy.tree / "app.txt").read_text() == "patched by hand\n"
+    copy.world.tag("v0.3.0", copy.world.commit("v3\n", version="0.3.0"))
+    _, release, error, set_aside = copy.world.update()
+    assert (release.name, error) == ("v0.3.0", None) and "patched by hand" in set_aside.read_text()
+
+
+def test_a_copy_nobody_installed_is_left_alone(copy, tmp_path):
+    import shutil
+    elsewhere = tmp_path / "unpacked"
+    shutil.copytree(copy.tree, elsewhere)
+    assert copy.world.check(elsewhere) is None and not (elsewhere / ".git").exists()

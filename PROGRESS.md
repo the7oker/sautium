@@ -1827,6 +1827,95 @@ The short version of the hard-learned lessons:
   firewall command were run by hand (2026-12-23), and no launcher and no
   installer with any of this ran on a Windows or a Mac before the release.
 
+### The machine of the person who installs it (2026-12-26, INSTALL-2)
+
+What a checkout on the maintainer's machines never met: an account's name, a
+proxy, a long path, a first start with no network.
+
+- **PostgreSQL's programs on Windows get ASCII folder names alone**
+  (`desktop/pg_path.py`). They are narrow programs: a path reaches them in the
+  machine's code page. Run on Windows with code page 1251 and PostgreSQL 18.7:
+  under a Greek or Japanese user folder initdb did not find its own programs,
+  and under a Cyrillic one, whose letters the page has, it stopped on
+  `invalid byte sequence for encoding "UTF8"` all the same, since it hands the
+  server the path of its share folder as the text of an SQL statement. Programs
+  and data both lie under the user's folder, so no Windows account whose
+  folder has a letter past ASCII could be set up, and it was said only after the
+  downloads. The names they get are the short ones NTFS keeps
+  (`C:\Users\7D52~1`), or, on a volume that keeps none (`fsutil
+  8dot3name query` says), a junction to the data folder in a
+  folder of ProgramData this account alone may write. `SHOW data_directory`
+  is then ASCII too: the old answer came in the machine's code page, which the
+  UTF-8 connection refused in the middle of a restore. Where neither name can
+  be had the start says so before it downloads.
+- **A path past 259 characters is opened in Windows' extended form**
+  (`file_stat.openable`, `\\?\E:\…`), unless an administrator switched long
+  paths on for the machine, which a program may not count on. The walk lists such a
+  file (the limit is the opener's) and could not stat it: it was taken for one
+  gone between the two and left out with no word, while a folder past the
+  limit was said as unread. Box sets of classical music reach it: of five
+  files made so, one came in (Windows, a Python with its long-path manifest
+  taken out). The form comes from the walk and from
+  `settings.translate_to_local_path`, which every reader of a library's file
+  asks already, so mutagen, soundfile, ffmpeg and fpcalc take it with no word
+  of their own, and the catalogue keeps the path as a person writes it.
+  HQPlayer is given that plain path: whether it opens one so long is its own
+  affair, not seen yet.
+- **An address of this machine or of its network is never asked of a proxy**
+  (`desktop/proxies.py`). A work or a school machine names one, and Python's
+  clients take it for the loopback too (urllib heeds Windows' "not for local
+  addresses" alone, httpx only NO_PROXY): the launcher asked the proxy for its
+  own backend, was refused, and never saw it start though it ran; the
+  assistant's tools, the CLI, HQPlayer Embedded's log and a model
+  server of the owner's own went the same way. Loopback, private, link-local
+  and shared (a tailnet's) addresses and names only a home network has go
+  straight, a peer among them; everything else goes as the system says.
+  Everything aiohttp asks (chat, the relay, the mailbox) reads no proxy at all
+  and goes straight to the internet: behind a proxy that lets nothing past
+  itself a node has no chat, as before.
+- **A bundled copy is a checkout as soon as GitHub answers**
+  (`updater._adopt_copy`). A first start that could not fetch a release laid
+  the installer's own files, and that node took no update again: its button
+  read "Refresh Registries" and only another installer moved it. Now the
+  launcher's own check at each start, beside the start, makes a repository
+  beside the files, fetches and verifies the release they are of by the same
+  chain a first clone walks, and names HEAD last; the files stay as they lie,
+  since the node runs on them, and so does everything beside them. From then on
+  it is any launcher's checkout. Both bootstraps lay the tree in place too: a
+  Mac's used to delete the whole folder first, PostgreSQL and Node with it,
+  before it knew whether a release could be had.
+- **git goes by the system's proxy** (`proxies.for_child`), which it reads from
+  the environment alone, and on Windows takes a certificate whose revocation
+  nobody answers for (`http.schannelCheckRevoke=best-effort`), as every other
+  client of the node does: an antivirus or an office that reads TLS signs such
+  ones. Either is enough to leave a first start with the copy.
+- **A launcher's node says its release, not a commit.** Each check for updates
+  dropped the ref of the release it is on, which `updater.head_release` reads:
+  from the second start after an update on, the start line, the diagnostics, a
+  backup's manifest and a scrobble named "commit f2d70b01a2c4".
+- **A command typed by hand on a launcher's host finds its node.** On a Mac
+  every `python -m …` of the backend ended on "No module named 'desktop'": the
+  launcher gives its backend PYTHONPATH, a shell does not. The path file
+  Windows' embedded interpreter had gets a Mac's `runtime` too
+  (`python_env.ensure_project_pth`). `backend.env` names the port, since
+  `cli scan` and `pairing` asked 8000 of a node on 18000, and `pairing` printed
+  the Docker node's 8800 in its link. `cli` reads that file as `backup` does:
+  it took `config`'s default database, a Docker node's on a host with both.
+- **pip hears nothing the person set for their own** (`--isolated` beside the
+  switched-off configuration file): with `PIP_REQUIRE_VIRTUALENV` in a
+  developer's environment the first start ended on "Could not find an activated
+  virtualenv", and `PIP_TARGET` or `PIP_USER` lay the packages elsewhere.
+- **`DEBUG` is not a word of ours.** `config.Settings` reads each field from
+  the environment by its name and a launcher's node inherits its person's:
+  `DEBUG=*` or `DEBUG=release`, which other programs ask for, stopped the
+  backend before it started, and `DEBUG=true` wrote every SQL statement into
+  its log. The switch is `SAUTIUM_SQL_ECHO`.
+- **The shipped tree starts in the suite** (`tests/test_shipped_tree_db.py`,
+  six seconds): the payload's folders alone, by the launcher's own code, in the
+  home "Олег О'Браєн Jr", with a proxy and `DEBUG` set; a scan, the commands
+  typed by hand and the assistant's tools. Every fault above but Windows' own
+  shows there, and none showed in a checkout.
+
 ### CLI agent sign-in without a console (2026-09-09)
 
 - **The console was the only interactive thing about either login.** Both

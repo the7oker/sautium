@@ -35,6 +35,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Optional, Tuple
 
+from desktop import proxies
 from desktop.p2p.addrs import fmt_addr
 
 logger = logging.getLogger(__name__)
@@ -434,8 +435,8 @@ class LANDiscovery:
         import urllib.request
         import ssl
 
-        def _ask(url: str, **kw) -> dict:
-            with urllib.request.urlopen(url, timeout=2, **kw) as answer:
+        def _ask(url: str) -> dict:
+            with proxies.opener(urllib.request.HTTPSHandler(context=ctx)).open(url, timeout=2) as answer:
                 return json.loads(answer.read(_SIBLING_HEALTH_BYTES).decode())
 
         loop = asyncio.get_running_loop()
@@ -450,8 +451,7 @@ class LANDiscovery:
                 for scheme in ("https", "http"):
                     try:
                         url = f"{scheme}://127.0.0.1:{port}/health"
-                        kw = {"context": ctx} if scheme == "https" else {}
-                        data = await loop.run_in_executor(self._pool, lambda: _ask(url, **kw))
+                        data = await loop.run_in_executor(self._pool, lambda: _ask(url))
                         if data.get("type") == "sautium-peer":
                             key = ("127.0.0.1", port)
                             is_new = key not in self._peers

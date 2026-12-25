@@ -133,7 +133,7 @@ def backend_get(path: str, params: Optional[dict] = None):
     clean = {k: v for k, v in (params or {}).items() if v not in (None, "", [], ())}
     qs = urllib.parse.urlencode(clean, doseq=True)
     path_q = f"{path}?{qs}" if qs else path
-    with httpx.Client(base_url=BACKEND_URL, timeout=60.0) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=60.0, trust_env=False) as client:
         resp = client.get(path_q, headers=_signed("GET", path_q, b""))
         _raise_for(resp)
         return resp.json()
@@ -141,7 +141,7 @@ def backend_get(path: str, params: Optional[dict] = None):
 
 def backend_post(path: str, body: Optional[dict] = None, timeout: float = 120.0):
     payload = json.dumps(body or {}).encode("utf-8")
-    with httpx.Client(base_url=BACKEND_URL, timeout=timeout) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=timeout, trust_env=False) as client:
         resp = client.post(path, content=payload, headers={
             **_signed("POST", path, payload), "content-type": "application/json"})
         _raise_for(resp)
@@ -149,7 +149,7 @@ def backend_post(path: str, body: Optional[dict] = None, timeout: float = 120.0)
 
 
 def backend_delete(path: str):
-    with httpx.Client(base_url=BACKEND_URL, timeout=60.0) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=60.0, trust_env=False) as client:
         resp = client.delete(path, headers=_signed("DELETE", path, b""))
         _raise_for(resp)
         return resp.json()

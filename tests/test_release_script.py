@@ -360,7 +360,9 @@ def test_release_publish_accepts_a_new_roots_installers(stand, tmp_path):
     # launcher's verifier; here they stand beside the stand's tracked files.
     (stand.repo / "scripts").mkdir()
     shutil.copy2(SCRIPT, stand.repo / "scripts" / "release.py")
-    for name in ("__init__.py", "updater.py", "release_verify.py", "release_images.py"):
+    (stand.repo / "desktop" / "p2p").mkdir()
+    for name in ("__init__.py", "p2p/__init__.py", "p2p/addrs.py", "proxies.py", "updater.py", "release_verify.py",
+                 "release_images.py"):
         shutil.copy2(SCRIPT.parent.parent / "desktop" / name, stand.repo / "desktop" / name)
     publish = SCRIPT.parent / "release-publish.sh"
     result = subprocess.run(["bash", str(publish), "--tree", str(stand.repo), "--dry-run", str(installer)],

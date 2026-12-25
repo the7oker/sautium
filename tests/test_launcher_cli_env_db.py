@@ -1,6 +1,6 @@
 """A hand-run CLI of the node's on the launcher's host (B-432,
-desktop/config_manager.bootstrap_launcher_env): `python -m backup` and
-`python -m withhold` read the launcher's generated environment,
+desktop/config_manager.bootstrap_launcher_env): `python -m backup`, `cli`,
+`pairing` and `withhold` read the launcher's generated environment,
 <data_dir>/backend.env, before `config` builds its Settings; outside a
 container with no such file they refuse before they reach a database, where
 `config` would have named a Docker node's on a host that runs one beside the
@@ -21,8 +21,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 BACKEND = REPO / "backend"
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+for path in (BACKEND, REPO):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from desktop import config_manager  # noqa: E402
 
@@ -94,11 +95,12 @@ def _run(data_home: Path, *argv: str, **env: str) -> subprocess.CompletedProcess
                           capture_output=True, text=True, timeout=180)
 
 
-@pytest.mark.parametrize("command", ["backup", "withhold"])
+@pytest.mark.parametrize("command", ["backup", "withhold", "cli", "pairing"])
 def test_with_no_launcher_here_the_command_acts_on_no_database(db, scratch_dsn, tmp_path, command):
     with db.cursor() as cur:
         track = _owned_track(cur)
-    argv = {"backup": ["export", "--plan"], "withhold": ["add", track, "all"]}[command]
+    argv = {"backup": ["export", "--plan"], "withhold": ["add", track, "all"],
+            "cli": ["stats"], "pairing": []}[command]
     run = _run(tmp_path, command, *argv, **_pg_env(scratch_dsn))
     assert run.returncode == 1, run.stdout + run.stderr
     missing = tmp_path / "Sautium" / "backend.env"
@@ -134,12 +136,74 @@ def test_backup_on_the_launcher_reads_the_launchers_database_and_folders(db, scr
                                   f"exports go to {exports}")
 
 
-@pytest.mark.parametrize("module", ["backup", "withhold"])
+@pytest.mark.parametrize("module", ["backup", "withhold", "cli", "pairing"])
 def test_an_import_reads_no_launcher_file(tmp_path, module):
     """The backend imports backup for its locks, with the environment its
     parent gave it: only the command's own run reads the file, or refuses."""
     run = _run(tmp_path, "--import", module)
     assert (run.returncode, run.stdout, run.stderr) == (0, "", "")
+
+
+def test_the_launchers_file_names_the_port_its_backend_listens_on(tmp_path):
+    """`cli scan` and `pairing` ask the node itself, and asked 8000 of a node
+    on 18000 (until 2026-12-26)."""
+    env = tmp_path / "backend.env"
+    config_manager.generate_env_file({**config_manager.DEFAULT_CONFIG, "ports": {"web": 18123}}, env)
+    assert config_manager.load_env_file(env)["UVICORN_PORT"] == "18123"
+
+
+@pytest.mark.parametrize("word", ["*", "release", "true"])
+def test_debug_in_the_persons_environment_is_not_the_nodes(monkeypatch, word):
+    from config import Settings
+    monkeypatch.setenv("DEBUG", word)
+    assert Settings().sautium_sql_echo is False
+
+
+@pytest.fixture
+def tree(monkeypatch, tmp_path):
+    """An install's tree and data folder, and a Python that is not its own."""
+    from desktop import utils
+    monkeypatch.setattr(utils, "get_project_root", lambda: tmp_path / "Sautium" / "app")
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path / "Sautium")
+    (tmp_path / "Sautium" / "app" / "backend").mkdir(parents=True)
+    return tmp_path / "Sautium"
+
+
+def _put_on_the_path(site: Path) -> list:
+    """What an interpreter's `site` adds for the path files of a folder."""
+    run = subprocess.run([sys.executable, "-S", "-c", "import site, sys; was = list(sys.path); "
+                          "site.addsitedir(sys.argv[1]); print('\\n'.join(p for p in sys.path if p not in was))",
+                          str(site)], capture_output=True, text=True, check=True)
+    return [Path(line).resolve() for line in run.stdout.splitlines() if Path(line).resolve() != site.resolve()]
+
+
+@pytest.mark.parametrize("shape", ["windows", "mac"])
+def test_the_installs_own_interpreter_finds_the_node_by_itself(tree, monkeypatch, shape):
+    """A command typed by hand has no PYTHONPATH of the launcher's, and
+    Windows' embedded interpreter reads none: a path file in the interpreter's
+    own site-packages names the tree, whichever system it is."""
+    from desktop import python_env
+    if shape == "windows":
+        site = tree / "app" / "python312" / "Lib" / "site-packages"
+        (tree / "app" / "python312").mkdir()
+        (tree / "app" / "python312" / "python312._pth").write_text("python312.zip\n")
+    else:
+        site = tree / "runtime" / "lib" / "python3.12" / "site-packages"
+        monkeypatch.setattr(python_env.sys, "prefix", str(tree / "runtime"))
+        monkeypatch.setattr(python_env.sysconfig, "get_path", lambda name: str(site))
+    site.mkdir(parents=True)
+    python_env.ensure_project_pth()
+    assert _put_on_the_path(site) == [tree / "app" / "backend", tree / "app"]
+    written = (site / python_env.PROJECT_PTH).stat().st_mtime_ns
+    python_env.ensure_project_pth()
+    assert (site / python_env.PROJECT_PTH).stat().st_mtime_ns == written
+
+
+def test_a_developers_own_python_is_given_no_path_file(tree, monkeypatch):
+    from desktop import python_env
+    monkeypatch.setattr(python_env.sys, "prefix", str(tree.parent / "usr"))
+    python_env.ensure_project_pth()
+    assert not list(tree.parent.rglob("*.pth"))
 
 
 def _host(monkeypatch, data_dir: Path, *, container: bool) -> None:

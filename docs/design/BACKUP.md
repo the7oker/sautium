@@ -779,7 +779,9 @@ from the sketch above, each for a reason found while building:
   embedded Windows interpreter (`python312/`) ignores the current directory
   and PYTHONPATH (`python312._pth`), so the launcher provisions
   `Lib/site-packages/sautium-project.pth` with `backend/` and the project
-  root (`python_env.ensure_project_pth`, every start) — which is also what
+  root (`python_env.ensure_project_pth`, every start; since 2026-12-26 on a
+  Mac too, in its own `runtime`, where a command typed by hand had no
+  PYTHONPATH and ended on "No module named 'desktop'") — which is also what
   makes the backend's own `desktop.*` imports explicit there instead of a
   side effect of `routers/sync.py`.
 - **The weekly task's contract** (the maintainer's own scheduled script):
@@ -811,7 +813,8 @@ create|inspect|restore|selftest` in the container (`docker compose run
 --rm --no-deps backend python -m backup restore /app/data/backup/<file>
 [--db music_ai_test] [--replace]` — `--identity` went with v2: the identity
 folder is completed always, from its own key's backup alone) or on the launcher's
-interpreter (`python312\python.exe -m backup …` from `backend/`).
+interpreter (`python312\python.exe -m backup …` from `backend/`, a Mac's
+`~/.local/share/Sautium/runtime/bin/python3 -m backup …` since 2026-12-26).
 Tests: `tests/test_node_backup.py` (the seed's HKDF key, round trip,
 manifest-first, another identity's backup refused before any unwrap, a
 retired seed, a v1 file refused with its words, edited header, flipped

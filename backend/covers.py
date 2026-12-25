@@ -65,6 +65,7 @@ from PIL import EpsImagePlugin, Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+import file_stat
 from caa import CAA_FRONT_URL
 from config import settings
 from db_pool import db_query_one
@@ -152,7 +153,7 @@ def sleeves_in(folder: Path) -> List[Path]:
             found = [entry.name for entry in entries if sleeve_rank(entry.name) and entry.is_file()]
     except OSError as e:
         raise NotNow(f"{folder}: {e}") from e
-    return [folder / name for name in sorted(found, key=sleeve_order)]
+    return [Path(file_stat.openable(str(folder / name))) for name in sorted(found, key=sleeve_order)]
 
 
 class _File(io.FileIO):

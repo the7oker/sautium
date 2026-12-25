@@ -23664,8 +23664,8 @@
 
   // How a node with no host agent updates, by what it is (the Library's
   // word `console`, routers/host.console_place; B-318): a launcher's clone
-  // by its own Check for Updates; a launcher's packaged copy by the next
-  // installer (its code takes no update); the Linux file's node by the host
+  // by its own Check for Updates; a launcher's packaged copy by the same
+  // once GitHub answers it; the Linux file's node by the host
   // agent, which `./sautium` installs; a node set up by hand elsewhere as
   // docs/DOCKER.md says — to a signed release, never main. Nothing before
   // the word.
@@ -23676,10 +23676,11 @@
         return 'Updates: the launcher looks for a new release each time it starts, and its Check for Updates '
           + 'button looks now.';
       case 'launcher_copy':
-        return 'Updates: this copy was installed while the newest release could not be fetched, and it does not '
-          + 'update itself. A newer installer from '
+        return 'Updates: the releases on GitHub could not be fetched when Sautium was installed here, and none '
+          + 'has reached it since. The launcher tries again each time it starts, and its Check for Updates button '
+          + 'tries now. If neither helps, a newer installer from '
           + `<a class="form-value-link" href="${escapeHtml(siteLink(SITE_PATHS.download))}" rel="noreferrer">sautium.net</a>`
-          + ' brings it to the newest signed release.';
+          + ' brings the newest release.';
       case 'linux':
         return `Updates come from the host agent; install it: ${consoleCommandHtml('')}`;
       case 'by_hand':
