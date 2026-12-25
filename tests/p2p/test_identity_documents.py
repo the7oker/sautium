@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -185,10 +186,12 @@ def test_the_mining_worker_keeps_another_key_s_proof(tmp_path):
     mine = _key()
     cert = dict(certificate(mine, method="pow"), difficulty=2)
     kept = _write(tmp_path, PROOF, proof(certificate(_key(), method="pow")))
-    mined = identity_proof.ensure_identity_proof(
-        cert, tmp_path / PROOF, stop=threading.Event(), on_state=lambda state: None,
-        params=PowParams(version=0, memory_kib=8 * 1024, time_cost=1, parallelism=1),
-        mem_available_kib=lambda: 10 ** 9, pause_seconds=0.01)
+    with ThreadPoolExecutor(1) as miner:        # a thread of its own: it lowers its thread's priority for good
+        mined = miner.submit(
+            identity_proof.ensure_identity_proof,
+            cert, tmp_path / PROOF, stop=threading.Event(), on_state=lambda state: None,
+            params=PowParams(version=0, memory_kib=8 * 1024, time_cost=1, parallelism=1),
+            mem_available_kib=lambda: 10 ** 9, pause_seconds=0.01).result()
     assert mined is not None and mined["pubkey"] == mine
     assert _aside(tmp_path) == {PROOF: kept}
 
