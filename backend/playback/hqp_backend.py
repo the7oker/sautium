@@ -9351,12 +9351,18 @@ class HqpBackend(PlayerBackend):
         the plan's status, the new order is the queue's and the mirror lost
         the same way — the entry it plays is never removed, nor restarted by
         a rebuild — and so is a step HQPlayer leaves unanswered (it carries it
-        out once its silence is over).
+        out once its silence is over), and a new order made while a start
+        waits for its stream: that start goes in the new order.
         The rebuild is a full mirror: what HQPlayer refuses of it is a gap
         (_took)."""
         spot = self._spot
         unchanged = {"removed": 0, "added": 0, "interrupted": False}
         if self._mirror in ("lost", "drift"):
+            return unchanged
+        if self._parked_now() is not None:
+            # The plan's slot is the one that waits for its stream, no entry
+            # HQPlayer reads, and a rebuild would be newer than that start
+            self.lose_mirror("a new order made while a start waits for its stream")
             return unchanged
         tail = self._mirror == "tail"
         if tail and not (plan.seamless and plan.old_before == plan.new_before):

@@ -970,7 +970,10 @@ comes after the control port answers again — so neither can end the wait.
     repair of a drifted playlist included (HQPlayer carries it out once its
     silence is over; the repair is then due again),
     when a re-bind's read of HQPlayer's playlist went unanswered or was
-    refused, when HQPlayer moved on from the slot a new order was planned on,
+    refused, when a new order was made while a start waits for its stream —
+    it is planned around the slot that waits, no entry HQPlayer reads, and its
+    rebuild was newer than that start and dropped it (since 2026-12-25) —
+    when HQPlayer moved on from the slot a new order was planned on,
     or reads none such an edit may go by — another controller's entry and,
     in step, a state the SDK does not name or a stop under way — read in the
     edit's own sequence (since 2026-10-14): the entry it plays is never
