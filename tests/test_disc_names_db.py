@@ -670,6 +670,19 @@ def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, she
     assert _cards(cur)["Harbour"][0] == str(album_uuid("Harbour", BAND))
 
 
+def test_a_set_given_its_title_back_is_not_put_on_the_card_of_one_of_its_discs(cur, shelf):
+    """The name the discs share is free, and on the way to it the first would
+    join another copy of that disc, an album of its own."""
+    _import(*SETS["two folders"][0](shelf))
+    copies = _misled(cur)
+    _import(_disc(f"{shelf}/spare", 1, "Harbour (CD1)", "Harbour one"))
+    cur.execute("UPDATE albums SET user_rating = 3 WHERE title = 'Harbour (CD1)'")
+    before = _stands(cur)
+    assert _on_cards(cur) == {"CD1": "Port", "CD2": "Port", "Harbour one": "Harbour (CD1)"}
+    _give_back(copies)
+    assert _stands(cur) == before
+
+
 @pytest.mark.parametrize("tag", ["Harbour Vol. %d", "Harbour (CD%d)"])
 def test_two_rips_that_leave_a_wrong_group_each_go_to_their_own_title(cur, shelf, tag):
     """In folders that make them no set each is an album by its own tag: a card
