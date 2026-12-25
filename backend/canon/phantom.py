@@ -300,6 +300,9 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
             # execute_values' rowcount only reflects the last page; rows is the
             # deduped attempt count (ON CONFLICT skips already-mapped MBIDs).
             stats["canonized"] = len(rows)
+    if rows:
+        from canon.content import write_mb_capitals
+        write_mb_capitals([ph_id for _gid, ph_id in rows])
     if discard:
         # Discard the batch's failures: every phantom this pass could not give
         # an MBID (not in MB, or namesakes genre couldn't split — collabs land
@@ -605,6 +608,8 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                     SELECT COUNT(*) FROM artist_mbids
                     WHERE artist_id = ANY(%s::uuid[])""", ([a for _, a in anchors],))
                 stats["canonized"] = cur.fetchone()[0]
+        from canon.content import write_mb_capitals
+        write_mb_capitals([a for _gid, a in anchors])
     # An anchor refused by ON CONFLICT (its MBID is another row's) keeps its
     # digest too: the same inputs meet the same holder.
     tried = [(r["artist_id"], r["asked"]) for r in rows if r["artist_id"] not in waiting]

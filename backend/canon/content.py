@@ -45,6 +45,7 @@ from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicali
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
 from release_groups import edition_clusters, names_edition, release_group_cluster, simplify_edition_name
+from transliterate import latinize
 from uuid_utils import album_uuid, artist_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -2921,9 +2922,8 @@ def rename_to_canonical(artist_ids: list = None, dry_run: bool = False,
         if checked:
             rows = _confirmed_renames(rows, waiting, dry_run)
         for aid, cur, canonical, _mbid in rows:
-            # Skip case/normalize-only differences ("SATeN" -> "Saten"): normalize()
-            # already collapses them to the same UUID, so there's nothing to converge
-            # and recanonicalize would no-op anyway.
+            # One id already: nothing converges. What the two differ by is capitals,
+            # write_mb_capitals' to write, or punctuation, which stays the tag's.
             if artist_uuid(cur) == artist_uuid(canonical):
                 continue
             out["plan"].append({"from": cur, "to": canonical})
@@ -2950,6 +2950,71 @@ def rename_to_canonical(artist_ids: list = None, dry_run: bool = False,
     finally:
         db.close()
     return out
+
+
+# MusicBrainz's own name of each artist: the dump's rows, or, on a node fed by
+# slices, what MusicBrainz answered of the MBID (a merged one's target) — never a
+# slice's row, a peer's word for him. Various Artists is asked by no node.
+_MB_ARTIST_NAMES = {
+    False: "SELECT gid AS mbid, name FROM mb_artist",
+    True: """SELECT w.mbid, x.name FROM mbws_answers w JOIN mbws_artists x ON x.mbid = w.target
+              WHERE w.kind = 'artist'
+             UNION ALL SELECT %(va)s::uuid, %(va_name)s::text""",
+}
+
+
+def write_mb_capitals(artist_ids: list = None) -> int:
+    """The artists bound to an MBID whose name differs from MusicBrainz's in
+    capitals alone, written as MusicBrainz writes them (ARTIST-CASE-1) — the
+    one place that writes them: the id folds the case, so no rename moves such
+    a row, and every mint leaves the row it finds as it is. Any other
+    difference is none of its business, and an artist nobody bound keeps his
+    tag's form.
+
+    A row of several MBIDs keeps a name one of them has. None of theirs his, it
+    takes the first by its code points where every one is his but for capitals,
+    the same on every node and in every order; where one is another name
+    altogether, or not known here yet, the row may hold two people ("Nova", bound
+    to a band NOVA and to Nova Reed), and nothing is written.
+
+    One statement finds the rows, so the whole node is read at every pass's end
+    (canonicalize_pending) and a name written is found no more; `artist_ids`:
+    those a layer has just bound. A row that another transaction holds (a scan's
+    or an import's, of a new track of his) is left to the next pass: waiting for
+    it here, with the rest locked, is what a deadlock is made of."""
+    scope = "WHERE am.artist_id = ANY(%(ids)s::uuid[])" if artist_ids is not None else ""
+    with transaction() as cur:
+        cur.execute(f"""
+            WITH due AS (
+                SELECT a.id, a.name AS was, min(m.name COLLATE "C") AS name
+                  FROM artist_mbids am JOIN artists a ON a.id = am.artist_id
+                  LEFT JOIN ({_MB_ARTIST_NAMES[confirm.required()]}) m ON m.mbid = am.mbid
+                 {scope}
+                 GROUP BY a.id
+                -- folded as the id is (str.lower), whatever the database's locale,
+                -- whose own lower() may read a Turkish İ as an I, another id
+                HAVING bool_and(coalesce(lower(m.name COLLATE "pg_unicode_fast")
+                                         = lower(a.name COLLATE "pg_unicode_fast"), FALSE))
+                   AND NOT bool_or(m.name = a.name))
+            SELECT a.id::text, due.was, due.name FROM due JOIN artists a ON a.id = due.id AND a.name = due.was
+             ORDER BY a.id FOR UPDATE OF a SKIP LOCKED""",
+            {"ids": artist_ids, "va": _VA_GID, "va_name": _VA_NAME})
+        rows = cur.fetchall()
+        if not rows:
+            return 0
+        psycopg2.extras.execute_values(cur, """
+            UPDATE artists a SET name = v.name, name_latin = v.latin, alias_read_rev = NULL
+              FROM (VALUES %s) AS v(id, name, latin) WHERE a.id = v.id::uuid""",
+            [(aid, name, latinize(name)) for aid, _was, name in rows])
+        # what the AI canon and the owner said of a name, kept by its letters
+        for memo, key in (("ai_artist_verdicts", ""), ("ai_artist_abstentions", ""),
+                          ("ai_artist_refusals", "AND x.mbid = t.mbid")):
+            psycopg2.extras.execute_values(cur, f"""
+                UPDATE {memo} t SET name = v.name FROM (VALUES %s) AS v(was, name)
+                 WHERE t.name = v.was AND NOT EXISTS (SELECT 1 FROM {memo} x WHERE x.name = v.name {key})""",
+                [(was, name) for _aid, was, name in rows])
+    logger.info("canon: %d artists' names written with MusicBrainz's capitals", len(rows))
+    return len(rows)
 
 
 def _confirmed_renames(rows: list, waiting: set = None, dry_run: bool = False) -> list:
@@ -4007,4 +4072,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     st["waiting"] = len(p.waiting)
     if st["held_groups_kept"]:
         logger.info("canon: %d albums kept the group they hold over the plan's", st["held_groups_kept"])
+    # last, over every bound artist: the merges and the names above, and whoever
+    # was bound with no pass of his own since (an import, a listen's placement)
+    st["capitals"] = write_mb_capitals()
     return st

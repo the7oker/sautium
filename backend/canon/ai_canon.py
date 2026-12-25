@@ -903,10 +903,13 @@ def _refusals(names: list) -> dict:
     return out
 
 
-def _refused_now(items: list, checked: bool) -> None:
-    """Under the run's lock: each name's refusals as they stand now, for its
-    landing (_land) — one the owner said while the model thought among
-    them, one he took back gone."""
+def _refused_now(items: list, live: dict, checked: bool) -> None:
+    """Under the run's lock: each name in the letters its row has now (`live`,
+    by the artist's id: a pass may have written MusicBrainz's capitals while the
+    model thought), and its refusals as they stand now, for its landing (_land)
+    — one the owner said meanwhile among them, one he took back gone."""
+    for it in items:
+        it["name"] = live.get(it["id"], it["name"])
     refusals = _refusals([it["name"] for it in items])
     for it in items:
         known = {r["mbid"]: r["name"] for r in it.get("refused") or ()}
@@ -1087,6 +1090,21 @@ def not_sure_picks() -> list:
 
 
 
+def _kept_as(name: str) -> str:
+    """The letters what was said of `name` is kept by now. A page or a toast
+    names an artist as he was drawn; a canon pass may have written
+    MusicBrainz's capitals since, and these tables' rows with them
+    (content.write_mb_capitals). Asked under the run's lock, which a pass
+    holds."""
+    row = db_query("""
+        SELECT a.name FROM artists a WHERE a.id = %(a)s::uuid
+           AND NOT EXISTS (SELECT 1 FROM ai_artist_abstentions WHERE name = %(n)s
+                           UNION ALL SELECT 1 FROM ai_artist_refusals WHERE name = %(n)s
+                           UNION ALL SELECT 1 FROM ai_artist_verdicts WHERE name = %(n)s)""",
+                   {"a": str(artist_uuid(name)), "n": name})
+    return row[0]["name"] if row else name
+
+
 def _approve(name: str, gid: str) -> bool:
     """The owner's yes on the pick `gid` the memo holds for `name`, kept
     while it waits: its arrival lands it (land_approved).
@@ -1176,6 +1194,7 @@ def apply_pick(name: str, gid: str) -> dict:
     from canon import ai_mutations, confirm
     checked = confirm.required()
     with ai_mutations() as ok:
+        name = _kept_as(name)
         if not ok:
             return {"outcome": "waits", "wait": "catalogue"} if _approve(name, gid) else {"outcome": "changed"}
         return _owner_land(name, gid, checked)
@@ -1287,6 +1306,7 @@ def refuse_pick(name: str, gid: str) -> dict:
     of what it withdrew."""
     from canon import ai_mutations
     with ai_mutations() as ok:
+        name = _kept_as(name)
         db = SessionLocal()
         try:
             _withdraw(db, name, gid, ok, owner=False)
@@ -1318,7 +1338,7 @@ def undo_refuse(name: str, gid: str) -> None:
                        RETURNING turned)
             UPDATE ai_artist_abstentions ab SET kind = 'unsure' FROM r
              WHERE ab.name = %(n)s AND ab.mbid = %(g)s::uuid AND ab.kind = 'refused'
-               AND ab.asked_at = r.turned""", {"n": name, "g": gid})
+               AND ab.asked_at = r.turned""", {"n": _kept_as(name), "g": gid})
 
 
 def undo_apply(name: str, gid: str) -> None:
@@ -1330,6 +1350,7 @@ def undo_apply(name: str, gid: str) -> None:
     with ai_mutations() as ok:
         db = SessionLocal()
         try:
+            name = _kept_as(name)
             _withdraw(db, name, gid, ok, owner=True)
             db.execute(_sql("UPDATE ai_artist_abstentions SET approved_at = NULL "
                             "WHERE name = :n AND mbid = CAST(:g AS uuid)"), {"n": name, "g": gid})
@@ -1645,8 +1666,9 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             if not _ok:
                 yield {**done, "yielded": True, **st}
                 return
-            live = {r["id"] for r in _residue(None, artists=[it["id"] for it, _ in chunk], dry_run=dry_run)}
-            _refused_now([it for it, _ in chunk], checked)
+            live = {r["id"]: r["name"]
+                    for r in _residue(None, artists=[it["id"] for it, _ in chunk], dry_run=dry_run)}
+            _refused_now([it for it, _ in chunk], live, checked)
             for it, m in chunk:
                 if it["id"] not in live:
                     st["skipped"] += 1
@@ -1702,12 +1724,13 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             # What an algorithmic pass did while the model thought (it holds
             # this lock): a name it decided, merged or set waiting is no
             # longer the residue's, and its pick lands nowhere
-            live = {r["id"] for r in _residue(None, artists=[it["id"] for it in batch], dry_run=dry_run)}
+            live = {r["id"]: r["name"]
+                    for r in _residue(None, artists=[it["id"] for it in batch], dry_run=dry_run)}
             # What the owner said while the model thought (his words take
             # this lock): a pick he applied stands (land_approved lands it),
             # and an artist he said a name is not is his refusal again
+            _refused_now(batch, live, checked)
             approved = {n for n, m in _memo([it["name"] for it in batch]).items() if m["approved"]}
-            _refused_now(batch, checked)
             decisions = [d for d in decisions if d["n"] in by_n]
             for d in decisions:
                 if by_n[d["n"]]["id"] not in live or by_n[d["n"]]["name"] in approved:
