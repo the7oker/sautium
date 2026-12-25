@@ -297,9 +297,28 @@ def test_a_measurement_that_fails_is_unknown_and_said(monkeypatch, tmp_path, cap
         maintenance_db = "postgres"
 
         def connect(self, dbname, admin):
-            raise psycopg2.OperationalError("no such role")
+            raise psycopg2.OperationalError("sorry, too many clients already")
     monkeypatch.setattr("backup.pg_target", Server)
-    assert dump_common.free_in_database() is None and "no such role" in caplog.text
+    with pytest.raises(dump_common.NoDatabase, match="the database gives no connection: sorry, too many clients"):
+        dump_common.free_in_database()
+
+
+def test_a_server_that_gives_no_connection_lets_no_load_onto_a_full_disk(monkeypatch, disks):
+    """Read as a disk that does not say, it left one with 15 GB free to a load of 42: the archive's part alone
+    was asked, as where the database is on another."""
+    from fastapi import HTTPException
+    from routers import settings
+    job, queued = _job(monkeypatch, mb, "musicbrainz")
+    disks["archive"] = 15 * GB
+
+    def none():
+        raise dump_common.NoDatabase("the database gives no connection: sorry")
+    monkeypatch.setattr(dump_common, "free_in_database", none)
+    for asked in (lambda: settings._dump_update(job, False), lambda: settings._dump_status(job)):
+        with pytest.raises(HTTPException) as said:
+            asked()
+        assert said.value.status_code == 503 and "gives no connection" in said.value.detail
+    assert not queued and job.state["error"] == "the database gives no connection: sorry"
 
 
 def test_the_database_says_what_is_free_where_it_keeps_its_data(scratch_dsn, monkeypatch):

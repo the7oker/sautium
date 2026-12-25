@@ -84,6 +84,10 @@ def free_beside(folder: str) -> Optional[int]:
         return None
 
 
+class NoDatabase(RuntimeError):
+    """The server gave no connection to ask it by."""
+
+
 def free_in_database() -> Optional[int]:
     """The bytes free where PostgreSQL keeps its data, asked as a restore asks
     it (node_backup.free_where_kept): in Docker it is a volume, on another

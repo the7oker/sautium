@@ -227,17 +227,17 @@ class DumpJob:
 
     def start(self, force: bool = False, until: Optional[float] = None) -> None:
         """Queue the job. Refuses synchronously — the assistant must not report
-        "started" — when the disk budget says no (in the state too, for every
-        page that shows the row) or when a job of this family is already
-        queued/running: that first, for the room the running one takes is no
-        shortage. Not on the disk's word where a load that failed left
-        something to mend — tables without their indexes, gigabytes of working
-        ones: the job does that first (`run`), which needs little of the disk,
-        and asks before it loads. ``until``: the end of the night's window
-        a nightly check queued it in — it begins only before then (a
-        person's Update has none, and lifts that of the night's job it
-        finds waiting). A job of the start's not come to its load becomes the
-        one asked for here, and downloads what that takes."""
+        "started" — when the disk budget says no or there is no database to
+        ask (in the state too, for every page that shows the row), or when a
+        job of this family is already queued/running: that first, for the room
+        the running one takes is no shortage. Not on the disk's word where a
+        load that failed left something to mend — tables without their
+        indexes, gigabytes of working ones: the job does that first (`run`),
+        which needs little of the disk, and asks before it loads. ``until``:
+        the end of the night's window a nightly check queued it in — it begins
+        only before then (a person's Update has none, and lifts that of the
+        night's job it finds waiting). A job of the start's not come to its
+        load becomes the one asked for here, and downloads what that takes."""
         with self.lock:
             if until is None:
                 self._until = None
@@ -250,15 +250,20 @@ class DumpJob:
         if taken:
             return self._notify()
         with _asks:
-            budget = self.disk_budget()
-            if budget["can_fit"] or self.loader.to_mend():
+            refusal = None
+            try:
+                budget = self.disk_budget()
+                if not budget["can_fit"]:
+                    refusal = InsufficientDisk(_short_of_disk(budget))
+            except dump_common.NoDatabase as e:
+                refusal = e
+            if refusal is None or self.loader.to_mend():
                 return self._enqueue(force, until)
-        msg = _short_of_disk(budget)
         with self.lock:
             self._refuse_if_running()
-            self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
+            self.state.update(phase="error", progress=f"Failed: {refusal}", error=str(refusal))
         self._notify()
-        raise InsufficientDisk(msg)
+        raise refusal
 
     def disk_budget(self) -> Dict[str, Any]:
         """The loader's, less what the jobs that run before this one have
