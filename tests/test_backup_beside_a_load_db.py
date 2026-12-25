@@ -13,6 +13,7 @@ join and a lock_timeout have a limit so that a red test ends.
 """
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 mb = pytest.importorskip("mb_dump_load")
 lb = pytest.importorskip("lb_dump_load")
 import db_pool  # noqa: E402
+import dump_common  # noqa: E402
 import dump_job  # noqa: E402
 import musicbrainz  # noqa: E402
 from desktop import db_init, node_backup as nb, node_identity as ni  # noqa: E402
@@ -333,23 +335,38 @@ def test_both_databases_loads_wait_for_one_backup_and_nobody_for_them(node):
     assert lb.loaded_version() == VERSION
 
 
+def test_a_key_a_cut_load_left_out_waits_for_a_backup_before_its_table(node):
+    """The mend at the next start: on a table in use, unlike a load's own build."""
+    Path(mb._saved_ddl_path("mbdump")).write_text(json.dumps(dump_common.live_index_ddl(node.conn, ["mb_artist"])))
+    node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
+    node.stand_at = "dumping"
+    backup = node.backup()
+    mend = Job(mb.mend_indexes)
+    pid, = _until(node.waiting, "the mend's wait")
+    assert node.holds(pid) == [] and node.names() == ["Contemporary Noise Ensemble"]
+    node.go.set()
+    _ended(backup, mend)
+    assert node.one("SELECT count(*) FROM pg_constraint WHERE conname = 'mb_artist_pkey'") == 1
+
+
 @pytest.mark.parametrize("loader", [mb, lb], ids=["MusicBrainz", "ListenBrainz"])
 def test_a_delete_beside_a_backup_is_refused_at_once_and_takes_nothing(node, loader, monkeypatch):
     monkeypatch.setattr(mb, "_rename_composers", lambda why: None)
     node.stand_at = "dumping"
     backup = node.backup()
-    with pytest.raises(RuntimeError) as said:
-        loader.delete_dump()
-    assert str(said.value) == ("A backup is being made. Wait until it has finished, or cancel it, "
-                               "then delete the database.")
+    refused = Job(loader.delete_dump)
+    refused.join(LIMIT)
+    assert str(refused.error) == ("A backup is being made. Wait until it has finished, or cancel it, "
+                                  "then delete the database.")
     assert node.names() == ["Contemporary Noise Ensemble"]
     node.go.set()
     _ended(backup)
     other = psycopg2.connect(node.dsn)              # another load, at its change of place
     with other.cursor() as cur:
         nb.take_tables(cur)
-        with pytest.raises(RuntimeError, match="^a dump load is running$"):
-            loader.delete_dump()
+        refused = Job(loader.delete_dump)
+        refused.join(LIMIT)
+        assert str(refused.error) == "a dump load is running"
     other.close()
     assert loader.delete_dump()["deleted"]
 
@@ -422,13 +439,17 @@ def held(node):
     conn.close()
 
 
+def _only_the_holder(node):
+    _until(lambda: node.others() == ["the-holder"], "the end of the backup's sessions")
+
+
 def _cancelled(node, backup):
     """It ended as a cancelled one, with the holder still there: nothing of it
     in the database, on the disk or among the processes."""
     backup.join(LIMIT)
     assert not backup.is_alive(), "the Cancel did not end it"
     assert isinstance(backup.error, nb.Cancelled), backup.error
-    assert node.others() == ["the-holder"]
+    _only_the_holder(node)
     assert not node.out.exists() or not list(node.out.iterdir())
 
 
@@ -440,6 +461,21 @@ def test_a_cancel_ends_a_pg_dump_that_waits_for_a_table(node, held):
     _until(node.waiting, "pg_dump's wait")
     cancel.request()
     _cancelled(node, backup)
+
+
+def test_a_cancel_ends_pg_dump_where_the_server_takes_no_more_connections(node, held, monkeypatch):
+    """Its sessions cannot be ended then: the process is, and the backup with it."""
+    def full(_self, **_kw):
+        raise psycopg2.OperationalError("FATAL:  sorry, too many clients already")
+    cancel = nb.CancelToken()
+    backup = node.backup(cancel=cancel)
+    held()
+    node.go.set()
+    _until(node.waiting, "pg_dump's wait")
+    monkeypatch.setattr(nb.PgTarget, "connect", full)
+    cancel.request()
+    backup.join(LIMIT)
+    assert isinstance(backup.error, nb.Cancelled) and not list(node.out.iterdir())
 
 
 def test_a_cancel_ends_a_count_that_waits_for_a_table(node, held):
@@ -477,7 +513,8 @@ def test_a_backup_that_fails_leaves_no_session_of_its_pg_dump(node, held):
     held()
     node.go.set()
     backup.join(LIMIT)
-    assert isinstance(backup.error, OSError) and node.others() == ["the-holder"]
+    assert isinstance(backup.error, OSError)
+    _only_the_holder(node)
 
 
 # ── the node's stop ──────────────────────────────────────────────────────────
@@ -521,12 +558,12 @@ def test_the_nodes_end_ends_its_backup_and_whatever_that_waits_for(node, held, t
         _until(node.waiting, "pg_dump's wait")
         if end == "stopped":
             parent.communicate("\n", timeout=LIMIT)
-            assert parent.returncode == 0
+            assert parent.returncode == 0 and not list(node.out.iterdir())
         else:
             parent.kill()
             parent.communicate(timeout=LIMIT)
-            _until(lambda: node.others() == ["the-holder"], "the backup's end")
-        assert node.others() == ["the-holder"] and not list(node.out.iterdir())
+            _until(lambda: not list(node.out.iterdir()), "the backup's end")
+        _only_the_holder(node)
     finally:
         held.release()
         node.cur.execute("DROP SCHEMA made_up CASCADE")
