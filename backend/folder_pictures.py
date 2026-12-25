@@ -116,7 +116,8 @@ _LOOK_AGAIN = text("""
         SELECT id FROM media_files mf
          WHERE cover_id IS NOT NULL AND regexp_replace(file_path, '[^/]+$', '') = ANY(CAST(:folders AS text[]))
          ORDER BY id FOR NO KEY UPDATE)
-    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id""")
+    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id
+    RETURNING old.cover_id""")
 
 # Beside one the list did not hold (:folders, with the best sleeve of each) what
 # they wear is asked: they keep a picture embedded in a file of that folder, and
@@ -139,7 +140,8 @@ _LOOK_AGAIN_BESIDE_NEW = text(f"""
                     ELSE c.source_path <> b.path OR c.source_mtime IS NULL
                          OR abs(extract(epoch FROM c.source_mtime) - b.mtime_ns / 1e9) > 0.001 END
          ORDER BY mf.id FOR NO KEY UPDATE OF mf)
-    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id""")
+    UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id
+    RETURNING old.cover_id""")
 
 
 def _folder(path: str) -> str:
@@ -190,9 +192,9 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
     with _stirred_lock:
         _stirred.update(whose[r.path] for r in (*gone, *changed) if r.path in whose)
     sleeves = [r for r in changed if sleeve_rank(_name(r.path))]
-    looked = db.execute(_LOOK_AGAIN, {"folders": sorted(
+    took_off = db.execute(_LOOK_AGAIN, {"folders": sorted(
         {_folder(r.path) for r in sleeves if r.known} | {_folder(r.path) for r in gone if sleeve_rank(_name(r.path))})}
-    ).rowcount
+    ).scalars().all()
     first, new = whole and walk_due(db), {_folder(r.path) for r in sleeves if not r.known}
     if first or new:
         best: Dict[str, str] = {}
@@ -200,14 +202,17 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
             folder = _folder(path)
             if folder in new and sleeve_rank(_name(path)):
                 best[folder] = min(path, best.get(folder, path), key=lambda p: sleeve_order(_name(p)))
-        looked += db.execute(_LOOK_AGAIN_BESIDE_NEW, {
+        took_off += db.execute(_LOOK_AGAIN_BESIDE_NEW, {
             **params, "first": first, "folders": list(best), "paths": list(best.values()),
-            "mtimes": [seen[p].mtime_ns for p in best.values()]}).rowcount
+            "mtimes": [seen[p].mtime_ns for p in best.values()]}).scalars().all()
+    if not first:
+        # that walk doubts what a whole library wears, and most of it is right
+        let_go(db, set(took_off))
     if whole:
         db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, to_jsonb(CAST(:v AS int)))
                            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
                    {"k": SEEN_KEY, "v": SEEN_REV})
-    return {"seen": len(seen), "changed": len(changed), "gone": len(gone), "covers": looked}
+    return {"seen": len(seen), "changed": len(changed), "gone": len(gone), "covers": len(took_off)}
 
 
 def walk_due(db: Session) -> bool:

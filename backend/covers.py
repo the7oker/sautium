@@ -25,9 +25,11 @@ policy every outside cover has (routers/covers._art_lookup), so an album the
 canon binds later, or a front that is added later, is found.
 
 A COVER FOLLOWS ITS DISK. `media_files.cover_id` NULL is "to look for": a file
-whose bytes changed is there again as the scan reads it (scanner._REREAD_SQL),
-and so is every file of a folder whose sleeve came, changed or went as the
-walk hands it in (folder_pictures.saw). A look keeps what it found only while
+with another picture in it is there again as the scan reads it
+(scanner._REREAD_SQL), and so is every file of a folder whose sleeve came,
+changed or went as the walk hands it in (folder_pictures.saw). The picture they
+took off goes with them where nothing else wears it (let_go), as a removed
+file's does. A look keeps what it found only while
 both stand as it read them (_keep). No cover of an album is chosen by hand:
 the owner's own pictures are an artist's photo and his avatar, elsewhere.
 
@@ -205,9 +207,17 @@ def extract_embedded_cover(audio_path: Path) -> Optional[bytes]:
             audio = None
         if raw.failed is not None:
             raise NotNow(f"{audio_path}: {raw.failed}") from raw.failed
-    if audio is None:
-        return None
+    return None if audio is None else _picture_in(audio)
 
+
+def embedded_id(audio) -> Optional[str]:
+    """The covers(id) of the picture embedded in the file mutagen read as
+    `audio`, kept here or not; None for a file with none."""
+    data = _picture_in(audio)
+    return str(_cover_uuid(hashlib.blake2b(data, digest_size=32).digest())) if data else None
+
+
+def _picture_in(audio) -> Optional[bytes]:
     # FLAC (and any format exposing .pictures: also Vorbis comments
     # in Ogg containers when mutagen surfaces them this way).
     pics = getattr(audio, "pictures", None)
@@ -420,10 +430,14 @@ def ingest_cover(
 
 
 # What wears a cover: every column that refers to covers(id)
-# (tests/test_artist_photo_db.py holds this to the schema)
+# (tests/test_artist_photo_db.py holds this to the schema), and the stored
+# queue, whose rows show the picture they were queued with
 _WORN_BY = (("media_files", "cover_id"), ("listening_sessions", "cover_id"), ("user_profile", "avatar_cover_id"),
             ("friends", "avatar_cover_id"), ("library_pictures", "cover_id"), ("artist_photos", "cover_id"))
-UNWORN_SQL = " AND ".join(f"NOT EXISTS (SELECT 1 FROM {t} WHERE {c} = covers.id)" for t, c in _WORN_BY)
+UNWORN_SQL = " AND ".join([*(f"NOT EXISTS (SELECT 1 FROM {t} WHERE {c} = covers.id)" for t, c in _WORN_BY), """
+           NOT EXISTS (SELECT 1 FROM user_settings us CROSS JOIN LATERAL jsonb_array_elements(
+                           CASE WHEN jsonb_typeof(us.value -> 'items') = 'array' THEN us.value -> 'items' ELSE '[]' END) slot
+                        WHERE us.key = 'player.queue' AND slot ->> 'cover_id' = covers.id::text)"""])
 
 
 # The photos kept for an artist who is no more (merged, swept, gone with his
@@ -436,10 +450,17 @@ DROP_ORPHAN_PHOTOS_SQL = f"""
 
 def let_go(db: Session, cover_ids) -> int:
     """These pictures, where nothing wears them any more: an artist's photo
-    replaced, refused or gone from the folder it lay in. Returns how many."""
+    replaced, refused or gone from the folder it lay in; what a file wore that
+    was tagged with another, whose folder's sleeve changed, or that left the
+    library. In the transaction of the event that took them off, and those
+    alone: a picture nobody wears may be one a look has just found. Returns how
+    many."""
     ids = [str(c) for c in cover_ids if str(c) != str(SENTINEL_COVER_ID)]
     if not ids:
         return 0
+    # Held first, asked in a statement of its own: a transaction that just put
+    # one on is waited for, and seen
+    db.execute(text("SELECT id FROM covers WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY id FOR UPDATE"), {"ids": ids})
     return db.execute(text(f"DELETE FROM covers WHERE id = ANY(CAST(:ids AS uuid[])) AND {UNWORN_SQL}"),
                       {"ids": ids}).rowcount
 

@@ -408,12 +408,88 @@ def test_a_picture_embedded_anew_is_followed_and_a_tag_alone_changes_nothing(nod
     first = worn(node)
     _tag(folder / "01.flac", title="Renamed")
     _scan()
-    assert worn(node) == [None, first[1]]
-    assert show(mf).status_code == 200 and worn(node) == first
+    assert worn(node) == first
     for f in folder.glob("*.flac"):
         embed(f, picture("blue"))
     _scan()
     assert show(mf).status_code == 200 and worn(node) == [cover_of(picture("blue"))] * 2
+
+
+def test_a_tag_alone_keeps_what_is_not_embedded_too(node):
+    """The folder's sleeve, which the walk follows, "none", and the archive's
+    front of the album its tags still name."""
+    red = picture("red")
+    (node.album("Sleeve") / "cover.jpg").write_bytes(red)
+    node.album("Front")
+    node.album("None")
+    embed(node.album("Gone", picture("its own")) / "01.flac")
+    _scan()
+    for mf in files(node):
+        show(mf)
+    with get_db_context() as db:
+        front = str(covers.ingest_cover(db, picture("front"), "external", "caa:" + str(uuid.uuid4())))
+        db.commit()
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/Front/%%'", (front,))
+    before = {name: worn(node, name) for name in ("Sleeve", "Front", "None")}
+    assert before == {"Sleeve": [cover_of(red)] * 2, "Front": [front] * 2, "None": [NONE] * 2}
+    for f in node.root.glob("*/*.flac"):
+        _tag(f, genre="Jazz")
+    embed(node.root / "Gone" / "02.flac")           # its own picture taken out
+    _scan()
+    assert {name: worn(node, name) for name in before} == before and worn(node, "Gone") == [NONE, None]
+
+
+def test_the_archives_front_of_an_album_its_tags_name_no_more_goes(node):
+    """The front is the album's: put right, a file kept the wrong one beside
+    tracks that show the right."""
+    folder = node.album("Wrong")
+    _scan()
+    group, front = str(uuid.uuid4()), picture("the wrong album's")
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s", (group,))
+    node.archive = lambda url: (200, "image/jpeg", front) if group in url else (404, "", b"")
+    for mf in files(node):
+        assert show(mf).status_code == 200
+    assert worn(node) == [cover_of(front)] * 2
+    for f in folder.glob("*.flac"):
+        _tag(f, album="Right")
+    _scan()
+    assert worn(node) == [None, None]
+    node.cur.execute("SELECT count(*) FROM covers WHERE id = %s", (cover_of(front),))
+    assert node.cur.fetchone()[0] == 0
+
+
+def test_a_picture_put_on_as_the_sweep_looks_stays(node):
+    """An artist's photo of the same bytes, its transaction still open: waited for, and seen."""
+    import psycopg2
+    node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    old = cover_of(picture("old"))
+    other, swept = psycopg2.connect(node.dsn), []
+    with other, other.cursor() as cur:
+        cur.execute("INSERT INTO artist_photos (artist_id, source, cover_id) "
+                    "SELECT id, 'owner', %s FROM artists WHERE name = 'Aurora'", (old,))
+
+        def sweep():
+            from sqlalchemy import text
+            with get_db_context() as db:
+                db.execute(text("UPDATE media_files SET cover_id = NULL"))
+                swept.append(covers.let_go(db, [old]))
+                db.commit()
+        t = threading.Thread(target=sweep)
+        t.start()
+        waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        for _ in range(200):
+            node.cur.execute(waits)
+            if node.cur.fetchone()[0]:
+                break
+            t.join(0.05)
+        assert t.is_alive() and swept == []
+    other.close()
+    t.join(10)
+    node.cur.execute("SELECT count(*) FROM artist_photos WHERE cover_id = %s", (old,))
+    assert swept == [0] and node.cur.fetchone()[0] == 1
 
 
 def test_a_larger_scan_of_the_same_sleeve_takes_its_place(node):
@@ -477,6 +553,105 @@ def test_while_a_scan_hands_in_pictures_a_look_answers_and_keeps_nothing(node):
     assert show(files(node)[0]).status_code == 200 and None not in worn(node)
 
 
+# ── a picture nothing wears any more ─────────────────────────────────────────
+
+def kept(node, *names):
+    """Which of the pictures of these names the node still holds."""
+    node.cur.execute("SELECT id::text FROM covers")
+    held = {r[0] for r in node.cur.fetchall()}
+    return {n for n in names if cover_of(picture(n)) in held}
+
+
+def test_a_picture_goes_with_the_last_file_tagged_with_another(node):
+    folder = node.album("LP", picture("old"))
+    node.album("Other", picture("its own"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    embed(folder / "01.flac", picture("new"))
+    _scan()
+    assert worn(node, "LP") == [None, cover_of(picture("old"))] and kept(node, "old") == {"old"}
+    embed(folder / "02.flac", picture("new"))
+    _scan()
+    assert kept(node, "old", "its own") == {"its own"}
+    show(files(node, "LP")[0])
+    assert worn(node, "LP") == [cover_of(picture("new"))] * 2
+
+
+def test_a_sleeve_and_the_pictures_in_the_files_changed_at_once_leave_neither(node):
+    folder = node.album("LP", picture("old"))
+    (folder / "cover.jpg").write_bytes(picture("old"))
+    bare = node.album("Bare")
+    (bare / "cover.jpg").write_bytes(picture("old sleeve"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    assert kept(node, "old", "old sleeve") == {"old", "old sleeve"}
+    for f in folder.glob("*.flac"):
+        embed(f, picture("new"))
+    for sleeve in (folder / "cover.jpg", bare / "cover.jpg"):
+        sleeve.write_bytes(picture("new"))
+    _scan()
+    assert kept(node, "old", "old sleeve") == set()
+    for mf in files(node):
+        assert served(mf) == (200, etag(picture("new")))
+
+
+def remove(node, folder):
+    """A folder's files deleted, a Rescan, and the person's yes to their removal."""
+    import scanner
+    shutil.rmtree(node.root / folder)
+    scanner.plan_prune()                                        # the copy is away: seen, nothing asked
+    assert kept(node, "old", "shared") == {"old", "shared"}
+    plan = scanner.plan_away_removal()
+    counts = scanner.prune_counts(plan)
+    assert len(plan["file_ids"]) == 2 and kept(node, "old", "shared") == {"old", "shared"}
+    refused = scanner.prune_missing_files(plan["file_ids"], dict.fromkeys(counts, -1))
+    assert refused["grew"] and kept(node, "old", "shared") == {"old", "shared"}
+    assert scanner.prune_missing_files(plan["file_ids"], counts)["pruned"] == 2
+
+
+def test_a_removal_takes_the_pictures_only_its_files_wore(node):
+    node.album("LP", picture("old"), picture("shared"))
+    node.album("Other", picture("shared"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    remove(node, "LP")
+    assert kept(node, "old", "shared") == {"shared"} and worn(node) == [cover_of(picture("shared"))] * 2
+    node.cur.execute("SELECT count(*) FROM covers WHERE id = %s", (NONE,))
+    assert node.cur.fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("wearer", ["the owner's avatar", "a friend's", "an artist's photo", "a session", "the queue"])
+def test_a_picture_somebody_else_wears_outlives_the_file(node, wearer):
+    node.album("LP", picture("old"), picture("shared"))
+    node.album("Other", picture("shared"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    old = cover_of(picture("old"))
+    node.cur.execute("DELETE FROM user_settings WHERE key = 'player.queue'")
+    node.cur.execute({
+        "the owner's avatar": "UPDATE user_profile SET avatar_cover_id = %s",
+        "a friend's": "INSERT INTO friends (public_key_hex, invite_code, avatar_cover_id) VALUES ('k', 'c', %s)",
+        "an artist's photo": "INSERT INTO artist_photos (artist_id, source, cover_id) "
+                             "SELECT id, 'owner', %s FROM artists WHERE name = 'Aurora'",
+        "a session": "INSERT INTO listening_sessions (origin, title, cover_id, ended_at) VALUES ('mix', 'M', %s, now())",
+        "the queue": "INSERT INTO user_settings (key, value) VALUES ('player.queue', "
+                     "jsonb_build_object('items', jsonb_build_array(jsonb_build_object('cover_id', %s::text))))",
+    }[wearer], (old,))
+    assert node.cur.rowcount == 1
+    try:
+        remove(node, "LP")
+        assert kept(node, "old") == {"old"}
+    finally:
+        node.cur.execute("DELETE FROM user_settings WHERE key = 'player.queue'")
+        node.cur.execute("DELETE FROM friends")
+        node.cur.execute("DELETE FROM listening_sessions")
+        node.cur.execute("UPDATE user_profile SET avatar_cover_id = NULL")
+
+
 # ── the update ───────────────────────────────────────────────────────────────
 
 def test_the_first_walk_that_hands_in_sleeves_has_only_what_moved_looked_for(node):
@@ -504,9 +679,10 @@ def test_the_first_walk_that_hands_in_sleeves_has_only_what_moved_looked_for(nod
         "same": [cover_of(pictures["same"])], "embedded": [cover_of(pictures["embedded"])],
         "changed": [None], "removed": [None], "better": [None]}
     assert worn(node, "came") == [None]
+    assert kept(node, *pictures) == set(pictures)       # that walk doubts a whole library: it takes nothing away
 
 
-def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
+def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node, monkeypatch):
     """On the node as the older code left it: cover_processed_at was filled in
     by nothing, so it is empty beside the good covers too."""
     delta = (Path(covers.__file__).parents[1] / "desktop/migrations/139_cover_follows_disk.sql").read_text()
@@ -526,7 +702,9 @@ def test_the_delta_has_what_was_said_of_an_unread_disk_looked_for_again(node):
     for f in ("01.flac", "02.flac"):
         embed(node.root / "replaced" / f, picture("another"))
         os.utime(node.root / "replaced" / f, (1_500_000_000, 1_500_000_000))
-    _scan()
+    with monkeypatch.context() as older:
+        older.setattr(covers, "let_go", lambda db, cover_ids: 0)
+        _scan()
     assert worn(node, "replaced") == [None, None]
     for name in ("written", "replaced"):            # the older scan left them what they wore
         for mf, cover in zip(files(node, name), before[name]):
