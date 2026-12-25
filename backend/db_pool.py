@@ -341,16 +341,23 @@ class WaitedPool(LivePool):
         for turn in waited:
             turn.woken.set()
         if in_server:
-            # Ended, not cancelled: a cancel that comes between two statements is dropped
+            # On a thread of its own: the node's loop asks this, and asyncio's
+            # threads may all be waiting themselves
+            threading.Thread(target=self._end_in_server, args=(in_server,), daemon=True,
+                             name="waits-in-server").start()
+
+    def _end_in_server(self, pids: list) -> None:
+        """End these sessions. Ended, not cancelled: a cancel that comes
+        between two statements is dropped."""
+        try:
+            conn = psycopg2.connect(*self._args, **self._kwargs)
             try:
-                conn = psycopg2.connect(*self._args, **self._kwargs)
-                try:
-                    with conn, conn.cursor() as cur:
-                        cur.execute("SELECT pg_terminate_backend(pid) FROM unnest(%s) AS pid", (in_server,))
-                finally:
-                    conn.close()
-            except psycopg2.Error as e:
-                logger.warning("the sessions that wait in the server were not ended: %s", str(e).strip())
+                with conn, conn.cursor() as cur:
+                    cur.execute("SELECT pg_terminate_backend(pid) FROM unnest(%s) AS pid", (pids,))
+            finally:
+                conn.close()
+        except psycopg2.Error as e:
+            logger.warning("the sessions that wait in the server were not ended: %s", str(e).strip())
 
     @contextmanager
     def waits_in_server(self, conn):
