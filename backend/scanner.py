@@ -1410,7 +1410,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     coming = Counter(group_key(*assignments[md["file_path"]][:2]) for _d, md, row in entries
                      if (row.raw_album or None) != (md.get("album") or None))
     between: Set[Tuple[str, str]] = set()       # those of the retagged
-    written = 0                     # the rows read since the last commit
+    written = stats["reread"] % 100     # the rows read since the last commit
     vacated: Set[str] = set()       # the tracks a file left
     outworn: Set[str] = set()       # the pictures a file wears no more
 
