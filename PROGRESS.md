@@ -574,6 +574,9 @@ implementation details live in the code, DB and git history.
     on the tracks for little.
   - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
     took the parallel plan away ("you" 236 → 559 ms).
+- **An empty answer of one node is not the last word (2026-12-25).** A
+  MusicBrainz search over the network asks a second node when the first found
+  nothing, within the five seconds the first had (`mb_discovery.remote_search`).
 
 ### Audio analysis
 

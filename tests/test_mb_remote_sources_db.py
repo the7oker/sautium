@@ -145,6 +145,60 @@ def test_a_search_is_signed_for_and_pinned_to_the_listed_key(node, peer):
     assert peer.searches == [(q, ASKER.pub, None) for q in (asked, "klaus schulze", "ash ra tempel")]
 
 
+class Sources:
+    """Several nodes with the dump, each with its answer and what it takes to
+    give it, on a clock the test holds: the pinned peer client's stand-in, for
+    what a search asks whom."""
+
+    def __init__(self, monkeypatch, answers: dict):
+        import mb_discovery
+        import desktop.api_client as api_client
+        self.answers, self.now, self.asked = answers, 1000.0, []
+        sources = self
+
+        class Client:
+            def __init__(self, url, **kwargs):
+                self.url, self.peer_pubkey, self.seen_pubkey = url, "k", None
+                self.last_http_error = self.connect_timeout = self.session_deadline = None
+
+            def mb_search(self, q):
+                names, takes = sources.answers[self.url]
+                sources.asked.append((self.url, round(self.session_deadline - sources.now, 1)))
+                sources.now += min(takes, self.session_deadline - sources.now)
+                if names is None or takes > 5:
+                    return None
+                return {"artists": [{"name": n} for n in names]}
+        monkeypatch.setattr(api_client, "BackendAPIClient", Client)
+        monkeypatch.setattr(mb_discovery, "time", SimpleNamespace(monotonic=lambda: self.now))
+
+
+def test_an_empty_answer_of_one_node_is_not_the_last_word(node, monkeypatch):
+    """Another is asked, in what is left of the empty one's own time; a third
+    is not; and one node's empty answer stands where no other has another."""
+    import mb_discovery
+
+    def ask(answers):
+        monkeypatch.setattr(mb_discovery, "_remote_hits", {})
+        monkeypatch.setattr(mb_discovery, "_remote_rr", 0)
+        monkeypatch.setattr(mb_discovery, "_remote_clients", {})
+        _list(node, [{"url": u, "kind": "dump", "node": "k"} for u in answers])
+        sources = Sources(monkeypatch, answers)
+        out = mb_discovery.remote_search("nina vale")
+        return [a["name"] for a in out.get("artists", [])], out["status"], out.get("node"), sources.asked
+
+    assert ask({"a": ([], 0.5), "b": (["Nina Vale"], 0.5)}) == (["Nina Vale"], "ok", "b", [("a", 5.0), ("b", 4.5)])
+    assert ask({"a": (["Nina Vale"], 0.5), "b": ([], 0.5)}) == (["Nina Vale"], "ok", "a", [("a", 5.0)])
+    assert ask({"a": ([], 1), "b": ([], 1), "c": (["Nina Vale"], 1)}) == ([], "ok", "b", [("a", 5.0), ("b", 4.0)])
+    assert ask({"a": ([], 1)}) == ([], "ok", "a", [("a", 5.0)])
+    # the second fails: the next is asked in what is left, and nobody waits past the five seconds
+    assert ask({"a": ([], 1), "b": (None, 1), "c": (["Nina Vale"], 1)}) == (
+        ["Nina Vale"], "ok", "c", [("a", 5.0), ("b", 4.0), ("c", 3.0)])
+    assert ask({"a": ([], 1), "b": (None, 9), "c": (["Nina Vale"], 1)}) == ([], "ok", "a", [("a", 5.0), ("b", 4.0)])
+    # a node that did not answer first costs its own time, as it did
+    assert ask({"a": (None, 9), "b": ([], 1), "c": (["Nina Vale"], 1)}) == (
+        ["Nina Vale"], "ok", "c", [("a", 5.0), ("b", 5.0), ("c", 4.0)])
+
+
 def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch, caplog):
     """Listed under STRANGER's key: the peer at that address is DUMP, so the
     pin refuses the handshake, no search is sent, the log says which node
