@@ -266,7 +266,14 @@ def test_offline_the_install_fails_and_nothing_tries_again_by_itself(node, npm):
     npm.close()
     s = node.install()
     assert s["error"]["kind"] == "offline"
-    assert not [t for t in threading.enumerate() if t.name.startswith("claude-code-")]
+
+    def installs() -> list:
+        return [t for t in threading.enumerate() if t.name.startswith("claude-code-")]
+    said = installs()               # its end is the last thing an install says, its thread still going out
+    assert len(said) <= 1
+    for t in said:
+        t.join(30)
+    assert not installs()
     assert agent_install.unavailable_answer().startswith("Claude Code could not be downloaded")
 
 
