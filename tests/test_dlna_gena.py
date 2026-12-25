@@ -6,7 +6,6 @@ older than one of its subscription already taken is answered and not taken,
 and its service read again by the reader its backend gave (read_late)."""
 
 import asyncio
-import socket
 import sys
 from pathlib import Path
 
@@ -19,6 +18,7 @@ if str(BACKEND) not in sys.path:
 
 from config import settings  # noqa: E402
 from playback import dlna_backend  # noqa: E402
+from tests.conftest import held_port  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not dlna_backend.HAS_UPNP, reason="async-upnp-client not installed")
 
@@ -26,20 +26,15 @@ EVENT = ('<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property>'
          '<LastChange>x</LastChange></e:property></e:propertyset>')
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture
 def notify(monkeypatch):
-    """The process's notify server, on a free port of its own, gone after."""
-    monkeypatch.setattr(settings, "dlna_gena_port", _free_port())
-    monkeypatch.setattr(settings, "media_proxy_advertised_host", "127.0.0.1")
-    monkeypatch.setattr(dlna_backend, "_shared_notify", None)
-    monkeypatch.setattr(dlna_backend, "_shared_notify_host", None)
-    return settings.dlna_gena_port
+    """The process's notify server, on a port of its own, gone after."""
+    with held_port() as held:
+        monkeypatch.setattr(settings, "dlna_gena_port", held.getsockname()[1])
+        monkeypatch.setattr(settings, "media_proxy_advertised_host", "127.0.0.1")
+        monkeypatch.setattr(dlna_backend, "_shared_notify", None)
+        monkeypatch.setattr(dlna_backend, "_shared_notify_host", None)
+        yield settings.dlna_gena_port
 
 
 def _event(seq: int) -> str:

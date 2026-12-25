@@ -45,6 +45,7 @@ from streaming.proxy import MediaProxy  # noqa: E402
 import playback_clocks  # noqa: E402
 from streaming import proxy as proxy_mod  # noqa: E402
 from test_hqp_backend import _moving_transport, fake  # noqa: E402,F401
+from tests.conftest import held_port  # noqa: E402
 
 # The tracker as the module defines it: the manager fixture stands it down
 _TRACK_PLAY_EVENT = tracker.track_play_event
@@ -74,12 +75,6 @@ def _mint_all(proxy, pairs):
     """Tokens for (query, chain) pairs, as the fetch lane's queue side mints
     them: nothing fetched until a slot wants it or a consumer waits on it."""
     return [proxy.mint(q, chain) for q, chain in pairs]
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 def _hms(seconds: float) -> str:
     total = max(0, int(seconds))
@@ -277,7 +272,8 @@ class FakeRenderer:
         self._t0: Optional[float] = None  # monotonic start while PLAYING
         self._subs: dict[str, tuple[str, str]] = {}   # sid → (service key, callback)
         self._seq: dict[str, int] = {}
-        self.port = _free_port()
+        self._port = held_port()          # the renderer's while it stops answering too
+        self.port = self._port.getsockname()[1]
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True,
                                         name=f"fake-renderer-{self.port}")
@@ -373,6 +369,7 @@ class FakeRenderer:
             raise AssertionError(f"{self.name} did not close; its tasks:\n" + self._tasks_now()) from None
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(5)
+        self._port.close()
 
     def _tasks_now(self) -> str:
         """Where each task of its loop stands — what a close that did not end waits on."""
@@ -838,8 +835,9 @@ def _gena_port():
     """The node's GENA callback server is a process singleton on a fixed port
     (dlna_backend._ensure_notify): one free port for the module."""
     before = settings.dlna_gena_port
-    settings.dlna_gena_port = _free_port()
-    yield
+    with held_port() as held:
+        settings.dlna_gena_port = held.getsockname()[1]
+        yield
     settings.dlna_gena_port = before
 
 
@@ -849,14 +847,15 @@ def proxy(monkeypatch, tmp_path):
     Its server stops at once at the test's end (playback_clocks.StopsAtOnce)."""
     monkeypatch.setattr(proxy_mod, "_BoundedServer",
                         type("_BoundedServer", (playback_clocks.StopsAtOnce, proxy_mod._BoundedServer), {}))
-    p = MediaProxy(port=_free_port(), advertised_host="127.0.0.1",
-                   file_token_key=b"test-key", bind_host="127.0.0.1")
-    p.start()
-    monkeypatch.setattr(streaming_service, "_proxy", p)
-    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "transcode_cache")
-    yield p
-    p._httpd.shutdown()
-    p._httpd.server_close()
+    with held_port() as held:
+        p = MediaProxy(port=held.getsockname()[1], advertised_host="127.0.0.1",
+                       file_token_key=b"test-key", bind_host="127.0.0.1")
+        p.start()
+        monkeypatch.setattr(streaming_service, "_proxy", p)
+        monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "transcode_cache")
+        yield p
+        p._httpd.shutdown()
+        p._httpd.server_close()
 
 
 _READ_COVERS = CanonicalQueue.read_covers
