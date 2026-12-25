@@ -415,6 +415,22 @@ def test_three_records_of_one_title_have_three_cards(shelf):
     s.stays()
 
 
+def test_an_album_has_its_group_s_name_in_the_pass_that_gives_it_the_group(shelf):
+    """On the card of another record called as the band, though its files are
+    of a box; the residue's tier, behind all others, finds the album."""
+    s = shelf
+    named = s.group(BAND, (BAND, NIGHT), comment="the white one")
+    s.group(BAND, (f"{BAND} in Stereo", STUDIO, NIGHT, DAWN, DEMOS), comment="box set")
+    s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Tidewater (24 BIT Remastered)", STUDIO, BAND, named, tier=None)
+    s.cur.execute("""UPDATE album_variants SET positional_bound = true,
+                            release_mbid = (SELECT gid FROM mb_release WHERE name = %s)""", (f"{BAND} in Stereo",))
+    s.step()
+    s.node.whole_pass()
+    assert s.names() == {"Tidewater (24 BIT Remastered)": ("Tidewater", "Tidewater")}
+    s.stays()
+
+
 def test_a_disc_s_mark_alone_makes_no_edition(editions):
     """"(CD1)" of songs MusicBrainz lacks is no disc of the album beside it."""
     s = editions

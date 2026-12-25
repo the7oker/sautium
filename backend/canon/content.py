@@ -35,7 +35,7 @@ from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
 from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm, versions
-from canon.genres import materialize_album_genres, materialize_artists_genres
+from canon.genres import materialize_artists_genres
 from canon.occurrence import TRACK_LENGTH_FIT_S
 from canon.match import (ANOTHERS_SONGS, SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, bearers, match_whole_gids,
                          _name_exact_gids, _own_spellings, names_nobody, part_mbids, registered_whole, respelt_whole)
@@ -2526,7 +2526,8 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
     Then each group those albums hold — on a node without the dump, as
     MusicBrainz confirms it — keeps one row of this node's own beside its
     editions (discography.fold_group_rows, `folded`). `failed` names the
-    albums whose editions raised."""
+    albums whose editions raised, `regrouped` the artists an album of whose
+    left its group."""
     from canon import card_names
     st = {"albums": 0, "editions_split": 0, "attached": 0, "anomalies": 0, "merged": 0, "folded": 0, "failed": []}
     ids = None if artist_ids is None else sorted({str(a) for a in artist_ids})
@@ -2807,20 +2808,21 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
             logger.error("album residue: the pass over %s failed — asked again next pass", name,
                          exc_info=True)
     if st["bound"] and not dry_run:
-        # The groups it bound keep one row of this node's own each: a phantom
-        # of the group minted under another key folds into the album (B-519);
-        # and MusicBrainz's genres of them
+        # An album has its group's name and genres in the pass that gave it the
+        # group; a phantom of the group minted under another key folds into it
+        # (B-519)
         try:
-            with SessionLocal() as db:
-                st["folded"] = fold_group_rows(db, [r[0] for r in db.execute(_sql(
-                    "SELECT DISTINCT musicbrainz_id::text FROM albums WHERE id = ANY(CAST(:ids AS uuid[])) "
-                    "AND musicbrainz_id IS NOT NULL AND mb_match_confidence IS DISTINCT FROM 'ai'"),
-                    {"ids": sorted({r["album_id"] for r in todo})})])["pairs"]
-                db.commit()
-            materialize_album_genres(sorted({r["album_id"] for r in todo}))
+            bound = [r["id"] for r in db_query("""
+                SELECT DISTINCT aa.artist_id::text AS id FROM albums a
+                  JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
+                 WHERE a.id = ANY(%(ids)s::uuid[]) AND a.musicbrainz_id IS NOT NULL
+                   AND a.mb_match_confidence IS DISTINCT FROM 'ai'""", {"ids": sorted({r["album_id"] for r in todo})})]
+            named = apply_editions(dry_run=False, artist_ids=bound, take_arriving=take_arriving, attach=False)
+            st["folded"], st["failed"] = named["folded"], st["failed"] + named["anomalies"]
+            materialize_artists_genres(bound)
         except Exception:
             st["failed"] += 1
-            logger.error("album residue: the bound groups' rows or genres failed", exc_info=True)
+            logger.error("album residue: the bound albums' names or genres failed", exc_info=True)
     st["abstained"] = dict(st["abstained"])
     logger.info("distill_album_residue: %s",
                 {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})
@@ -2931,8 +2933,9 @@ def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str,
         cur.execute("UPDATE album_variants SET release_mbid = %s "
                     "WHERE album_id = %s AND release_mbid IS NULL", (release, album))
     cur.execute("DELETE FROM album_residue_asked WHERE album_id = %s", (album,))
-    # the group's name and editions are his next pass's to give (apply_editions):
-    # due again, or the album kept its tag's name until he had news of his own
+    # the group's name comes behind the last artist (distill_album_residue): due
+    # again, or an album that failed there kept its tag's name until he had
+    # news of his own
     cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE id = %s", (aid,))
     st["bound"] += 1
     if len(st["examples"]) < 80:

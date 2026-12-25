@@ -1427,9 +1427,10 @@ def _new_row(db, beside: str) -> str:
     return new
 
 
-def _write(db, changes: List[_Change], cards: Iterable[Card]) -> None:
+def _write(db, changes: List[_Change], cards: Iterable[Card]) -> Set[str]:
     """The changes, in the caller's transaction, under the derives' lock, with
-    all that follows from which files an album has and which group."""
+    all that follows from which files an album has and which group. Returns the
+    artists an album of whose has not the group it had."""
     from canon.album_titles import _YEARS_SQL, _sessions_follow, _ungroup
     from canon.identity import _merge_album_variants, _update_album_uuid, rename_albums
     from canon.occurrence import settle_copies
@@ -1516,6 +1517,7 @@ def _write(db, changes: List[_Change], cards: Iterable[Card]) -> None:
                         WHERE id = ANY(CAST(:a AS uuid[]))"""), {"a": sorted(regrouped)})
     with db.connection().connection.cursor() as cur:
         derive_album_genres(cur, now)
+    return regrouped
 
 
 _DEALT_AT_ONCE = 200        # artists
@@ -1528,10 +1530,11 @@ def run(artist_ids: Optional[Iterable[str]] = None, waiting: Optional[set] = Non
     answers are waited for, whose cards stay as they are; without
     `take_arriving` so does an album whose files are still coming. Each
     artist's cards are one transaction. `groups` in what it returns are those
-    the cards hold, confirmed; `failed` the albums whose artist's deal
-    raised."""
+    the cards hold, confirmed; `failed` the albums whose artist's deal raised;
+    `regrouped` the artists an album of whose left its group, and is asked of
+    the canon anew."""
     st = {"albums": 0, "renamed": 0, "editions_split": 0, "merged": 0, "left_group": 0, "unconfirmed": 0,
-          "failed": [], "groups": set()}
+          "failed": [], "groups": set(), "regrouped": set()}
     answers = _Answers(waiting, st)
     ids = None if artist_ids is None else sorted({str(a) for a in artist_ids})
     if ids == []:
@@ -1563,8 +1566,9 @@ def run(artist_ids: Optional[Iterable[str]] = None, waiting: Optional[set] = Non
                     reading = _Reading(db, [artist], take_arriving, answers)
                     changes = reading.answer(artist)
                     if changes:
-                        _write(db, changes, [c for cs in reading.cards.values() for c in cs])
+                        regrouped = _write(db, changes, [c for cs in reading.cards.values() for c in cs])
                         db.commit()
+                        st["regrouped"] |= regrouped
                         _count(st, changes)
             except Exception as e:
                 _failed(st, artist, reading, e)

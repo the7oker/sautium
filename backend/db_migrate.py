@@ -2473,7 +2473,9 @@ def _fold_group_rows() -> dict:
 
 
 def _name_cards() -> dict:
-    """card_names_v1 (CARD-NAME-1). The artists of the albums whose deal is the
+    """card_names_v1 (CARD-NAME-1). An album that left its group has the canon's
+    word on its own before the step ends, or it would be called one thing now
+    and another at the next pass. The artists of the albums whose deal is the
     canon's to do are due again: where it failed, and on a node fed by slices
     where the slices' rows say a card would change."""
     from sqlalchemy import text
@@ -2484,7 +2486,10 @@ def _name_cards() -> dict:
         due = card_names.to_be_asked()
     else:
         out = content.apply_editions(dry_run=False, attach=False)
-        due = out.pop("failed")
+        due, regrouped = out.pop("failed"), sorted(out.pop("regrouped"))
+        if regrouped:
+            content.canonicalize_pending(artist_ids=regrouped)
+            out["bound"] = content.distill_album_residue(dry_run=False, artist_ids=regrouped)["bound"]
     with get_db_context() as db:
         out["woken"] = db.execute(text(content.WAKE_OWNED_SQL + """ AND ar.id IN (
             SELECT ta.artist_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
