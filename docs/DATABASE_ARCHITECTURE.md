@@ -478,8 +478,10 @@ track's featured credits are all its files':
    "(feat. X)" MusicBrainz knows.
 A guest is the row bound to his MBID, but for one named after him and another
 of the credit ("Jeff Golub With Brian Auger", bound to Brian Auger by a canon of
-June 2026; `credits._resolve`, the album credits' too), else the row of his
-name. Never the file's own artist, a composer (MusicBrainz's names before its
+June 2026; `credits._resolve`, the album credits' too), and, since 2026-12-25,
+for one that bears another artist's name where a row of his own name stands
+("Marlowe", an artist and an alias of Marlow's, bound to Marlow by an album so
+tagged); else the row of his name. Never the file's own artist, a composer (MusicBrainz's names before its
 ";"), a special-purpose artist, "His Orchestra" and "Orchestra", nor the last
 name of a tag cut at ID3v1's 30 characters that MusicBrainz does not know. No
 MBID is written: one would make the canon derive a guest's whole discography.

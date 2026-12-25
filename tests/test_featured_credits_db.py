@@ -231,6 +231,53 @@ def test_a_guest_a_row_of_another_spelling_holds_is_that_artist(songs):
     assert songs.credited(songs.file("Sasha", rec=songs.recording("Sasha", "Paul van Dyk"))) == {"PvD": "mb"}
 
 
+@pytest.mark.parametrize("held_by, his_own_row, credited", (
+    ("Marlowe", True, "Marlow"),            # an alias of his, and an artist of its own
+    ("Marlow Tribute", True, "Marlow"),     # a name MusicBrainz does not give him
+    ("Marlowe", False, "Marlowe"),
+    ("DJ Marlow", True, "DJ Marlow"),       # his alias and nobody else's name: he, spelt otherwise
+    ("Marlowe", "a namesake's", "Marlowe")))
+def test_a_guest_keeps_the_row_of_his_own_name(songs, held_by, his_own_row, credited):
+    """CANON-LOWS-1 (B-641, S8): the owner's album by Marlow is tagged
+    "Marlowe", so that row holds Marlow's MBID, rightly; a guest "Marlow" of
+    another record, whose own name has its row, is not shown as "Marlowe"."""
+    songs.knows("Sasha", "Marlowe")
+    gid = mbid()
+    songs.kept["Marlow"] = (songs.s.artist(gid, "Marlow", ("Marlowe", "DJ Marlow")), gid)
+    songs.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(artist_uuid(held_by)), held_by))
+    songs.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                      (gid, str(artist_uuid(held_by))))
+    if his_own_row:
+        songs.cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Marlow')", (str(artist_uuid("Marlow")),))
+    if his_own_row == "a namesake's":
+        songs.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                          (mbid(), str(artist_uuid("Marlow"))))
+    by_credit = songs.file("Sasha", rec=songs.recording("Sasha", "Marlow"))
+    by_tag = songs.file("Sasha feat. Marlow", "Theme", copy="Two")
+    assert (songs.credited(by_credit), songs.credited(by_tag)) == ({credited: "mb"}, {credited: "tag"})
+    before = songs.rows()
+    songs.derive(by_credit, by_tag)
+    assert songs.rows() == before
+
+
+@pytest.mark.parametrize("fed_by, credited", (("dump", "Marlow"), ("slices", "Tricky Marlow")))
+def test_a_name_he_is_not_known_by_is_no_word_on_a_guest_whose_aliases_are_not_here(songs, fed_by, credited):
+    """A slice of another artist's brings a guest it credits without his
+    aliases (mb_slice_queries.get_slice_one)."""
+    from desktop.p2p import mb_asks
+    songs.knows("Sasha", "Marlow")
+    held_by = str(artist_uuid("Tricky Marlow"))
+    songs.cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Tricky Marlow'), (%s, 'Marlow')",
+                      (held_by, str(artist_uuid("Marlow"))))
+    songs.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                      (songs.kept["Marlow"][1], held_by))
+    if fed_by == "slices":
+        songs.cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+    rows = [{"track_id": "t", "mbid": songs.kept["Marlow"][1], "name": "Marlow", "mb_name": "Marlow"}]
+    credits._resolve(songs.cur, rows, {}, mint=False, of="track_id")
+    assert rows[0]["artist_id"] == str(artist_uuid(credited))
+
+
 def test_a_row_named_after_two_of_the_credit_is_neither_of_them(songs):
     """A canon of June 2026 left the guest's MBID on the compound's row: "Jeff
     Golub With Brian Auger" is no guest of Jeff Golub's, Brian Auger is — the

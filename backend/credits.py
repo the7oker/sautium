@@ -31,6 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from db_pool import db_query, id_batches, transaction
+from desktop.p2p.mb_asks import DUMP_HELD_SQL
 from name_key import name_key
 from sql_queries import ARTIST_PHOTO_NOT_HIS, ARTIST_UNCREDITED
 from streaming.base import norm_key
@@ -1202,6 +1203,28 @@ def _read_credits(cur, pairs: List[tuple], ask: bool) -> tuple:
     return _rows(cur, _ANSWER_CREDIT_SQL, params), {r["album_id"] for r in waiting}
 
 
+# The MBIDs held by a row that bears another's name, while a row of the artist's
+# own name (`names`, `ids`: that name's identity) stands beside it with no MBID:
+# "Marlowe", an alias of Marlow's and an artist of its own, which the owner's
+# album by Marlow so tagged bound to him. A name MusicBrainz gives him and
+# nobody else is another spelling of his, and that row is he; an own-named row
+# bound to a namesake is that namesake. A node fed by slices holds an artist
+# another's slice credits without his aliases: that he lacks one is known where
+# any of his is here.
+_UNDER_ANOTHERS_NAME_SQL = f"""
+    SELECT g.mbid::text AS mbid
+      FROM unnest(CAST(%(m)s AS uuid[]), CAST(%(n)s AS text[]), CAST(%(i)s AS uuid[])) AS g(mbid, name, own)
+      JOIN artist_mbids am ON am.mbid = g.mbid
+      JOIN artists a ON a.id = am.artist_id
+      JOIN mb_artist m ON m.gid = am.mbid
+     WHERE EXISTS (SELECT 1 FROM artists o WHERE (o.name = g.name OR o.id = g.own) AND o.id <> a.id
+                      AND NOT EXISTS (SELECT 1 FROM artist_mbids x WHERE x.artist_id = o.id))
+       AND (EXISTS (SELECT 1 FROM mb_artist x WHERE lower(x.name) = lower(a.name) AND x.id <> m.id)
+            OR (EXISTS ({DUMP_HELD_SQL}) OR EXISTS (SELECT 1 FROM mb_artist_alias al WHERE al.artist = m.id))
+               AND NOT EXISTS (SELECT 1 FROM mb_artist_alias al
+                                WHERE al.artist = m.id AND lower(al.name) = lower(a.name)))"""
+
+
 def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint: bool,
              of: str = "album_id", beside: Optional[Dict[str, List[str]]] = None) -> None:
     """Each credit row's artist (`artist_id` on the row; None for a
@@ -1209,7 +1232,9 @@ def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint:
     bound to its MBID (None: a tag's name of no one artist of MusicBrainz's)
     — but one whose name is his and another's of the same credit ("Jeff Golub
     With Brian Auger", which a canon of June bound to Brian Auger), who is
-    neither: `rows` hold the credit, `beside` what else is in it;
+    neither: `rows` hold the credit, `beside` what else is in it; nor, of a
+    track's guests (`of` "track_id"), one that bears another artist's name
+    where a row of his own name stands (_UNDER_ANOTHERS_NAME_SQL);
     else a performer of the album's tracks — of the track, with `of`
     "track_id" — MusicBrainz's or the credited name is, by the name a row
     holds or by the identity rule (a tag's spelling, the orchestra's featured
@@ -1225,6 +1250,13 @@ def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint:
         SELECT am.mbid::text AS mbid, a.id::text AS artist_id, a.name
           FROM artist_mbids am JOIN artists a ON a.id = am.artist_id
          WHERE am.mbid = ANY(CAST(%(m)s AS uuid[]))""", {"m": mbids})} if mbids else {}
+    if of == "track_id":
+        other = {r["mbid"]: r["mb_name"] or r["name"] for r in rows
+                 if r["mbid"] in bound and _key(r["mb_name"] or r["name"]) != _key(bound[r["mbid"]]["name"])}
+        for r in _rows(cur, _UNDER_ANOTHERS_NAME_SQL, {
+                "m": list(other), "n": list(other.values()),
+                "i": [str(artist_uuid(n)) for n in other.values()]}) if other else []:
+            del bound[r["mbid"]]
     credit: Dict[str, Set[str]] = defaultdict(set)
     for r in rows:
         credit[r[of]] |= {r["mb_name"] or r["name"], r["name"]}
