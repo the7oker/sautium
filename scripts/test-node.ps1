@@ -67,7 +67,7 @@ switch ($Verb) {
         $config = @'
 {
   "first_run_complete": false,
-  "ports": {"postgres": 15488, "web": 18088, "tracker": 18788,
+  "ports": {"postgres": 15488, "web": 18088,
             "media": 8846, "gena": 8847, "p2p_sync": 0}
 }
 '@

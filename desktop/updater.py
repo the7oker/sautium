@@ -22,7 +22,7 @@ scripts/release.py, the maintainer's tool, walks the chain with the same
 `walk_chain` from its recorded floor, so it can never accept a release
 launchers refuse, nor refuse one they take.
 
-After update: run pending DB migrations, restart backend+tracker. Dependency
+After update: run pending DB migrations, restart the backend. Dependency
 installs are not done here — see perform_update.
 """
 
@@ -1480,14 +1480,14 @@ def perform_update(
     """
     Full update sequence, with P2P already stopped by the caller (it owns the
     manager, and the slot it empties is what the restart's "up" refills):
-    1. Stop backend + tracker (keep PostgreSQL). On a tree an earlier move
+    1. Stop the backend (keep PostgreSQL). On a tree an earlier move
        left cut that one is settled then, and the launcher comes back
     2. Move the checkout to the offered release (fetch, verify, reset --hard
        to its commit; a managed tree's own edits are set aside as a patch
        first)
     3. Run migrations if new ones exist
-    4. Restart backend + tracker — UNLESS the launcher itself has to come
-       back as a new process, which starts them on its own
+    4. Restart the backend — UNLESS the launcher itself has to come
+       back as a new process, which starts it on its own
 
     Dependencies are not installed here: each interpreter's owner does that
     from the hash it keeps. The backend start lays the core of the
@@ -1506,7 +1506,6 @@ def perform_update(
         always False with a relaunch, whose successor starts them.
         UpdateStopped where the node is to stay down.
     """
-    service_manager.stop_tracker()
     service_manager.stop_backend()
 
     if progress_cb:
@@ -1536,8 +1535,7 @@ def perform_update(
     if error:
         logger.error(f"update failed: {error}")
         _update_failed(config, "checkout", error)
-        services_up = (service_manager.start_backend(progress_cb)
-                       and service_manager.start_tracker(progress_cb))
+        services_up = service_manager.start_backend(progress_cb)
         return False, [], False, services_up
 
     if set_aside:
@@ -1571,8 +1569,7 @@ def perform_update(
     if progress_cb:
         progress_cb("Restarting services...")
 
-    services_up = (service_manager.start_backend(progress_cb)
-                   and service_manager.start_tracker(progress_cb))
+    services_up = service_manager.start_backend(progress_cb)
 
     if progress_cb and services_up:
         progress_cb("Update complete!")

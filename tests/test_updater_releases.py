@@ -769,17 +769,15 @@ def test_an_update_that_breaks_after_the_stop_brings_the_services_back(world, mo
     calls = []
 
     class Services:
-        def stop_tracker(self): calls.append("stop_tracker")
         def stop_backend(self): calls.append("stop_backend")
         def start_backend(self, cb=None): calls.append("start_backend"); return True
-        def start_tracker(self, cb=None): calls.append("start_tracker"); return True
 
     def broken():
         raise UnicodeDecodeError("cp1252", b"\x81", 0, 1, "undefined")
     monkeypatch.setattr(updater, "reset_to_release", broken)
     monkeypatch.setattr(updater, "_update_failed", lambda config, step, error: calls.append(("failed", step)))
     assert updater.perform_update(Services(), {}) == (False, [], False, True)
-    assert calls == ["stop_tracker", "stop_backend", ("failed", "checkout"), "start_backend", "start_tracker"]
+    assert calls == ["stop_backend", ("failed", "checkout"), "start_backend"]
 
 
 def test_git_output_is_read_as_utf8_whatever_the_locale(world, monkeypatch):
@@ -1473,13 +1471,13 @@ def test_no_service_starts_on_a_tree_of_two_versions(cut, monkeypatch):
     services = Services()
     cut.do("refuse-new")
     assert updater.perform_update(services, {})[0] is False         # undone: whole, and started again
-    assert services.calls == ["stop_tracker", "stop_backend", "start_backend", "start_tracker"]
+    assert services.calls == ["stop_backend", "start_backend"]
     services.calls.clear()
     (cut.tree / "m.slow").unlink()              # so the way back has to lay it as well
     cut.do("refuse")
     with pytest.raises(updater.UpdateStopped, match="two versions") as stopped:
         updater.perform_update(services, {})
-    assert services.calls == ["stop_tracker", "stop_backend"] and not stopped.value.moved
+    assert services.calls == ["stop_backend"] and not stopped.value.moved
 
 
 def test_the_update_button_over_a_cut_tree_finishes_the_cut_one(cut, monkeypatch):
@@ -1493,7 +1491,7 @@ def test_the_update_button_over_a_cut_tree_finishes_the_cut_one(cut, monkeypatch
         updater.perform_update(services, {}, progress_cb=said.append)
     cut.do("pass")
     assert updater.perform_update(services, {}, progress_cb=said.append) == (True, [], True, False)
-    assert services.calls == ["stop_tracker", "stop_backend"] * 2       # stopped before it, started by nobody
+    assert services.calls == ["stop_backend"] * 2       # stopped before it, started by nobody
     assert said == ["Downloading updates...", updater.FINISHING] * 2
     cut.whole(cut.new, "new")
 
@@ -1519,5 +1517,5 @@ def test_an_update_whose_database_step_fails_stops_there_and_says_so(world, monk
     assert str(stopped.value) == ("Sautium 0.2.0 is in place, but its change to the database failed: "
                                   "column \"kind\" does not exist")
     assert stopped.value.moved and failed == ["migration"]
-    assert services.calls == ["stop_tracker", "stop_backend"]
+    assert services.calls == ["stop_backend"]
     assert not any("complete" in line for line in said)

@@ -1703,7 +1703,6 @@ class LauncherApp(ctk.CTk):
                 except Exception as e:
                     logger.debug(f"P2P stop error: {e}")
                 self.p2p_manager = None
-            self.service_manager.stop_tracker()
             self.service_manager.stop_backend()
             failure = None
             try:
@@ -1724,7 +1723,6 @@ class LauncherApp(ctk.CTk):
                 self.ui_call(lambda: self._progress_text.configure(text=note))
                 self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
-            self.service_manager.start_tracker()
             if failure:
                 # Whatever the restart made of the window, the restore's own
                 # failure stays in view — not "All services running".
@@ -1782,7 +1780,6 @@ class LauncherApp(ctk.CTk):
                 except Exception as e:          # the services must come back up whatever P2P did
                     logger.warning(f"P2P did not stop cleanly before the identity's import: {e}",
                                    exc_info=True)
-            self.service_manager.stop_tracker()
             self.service_manager.stop_backend()
             failure = None
             try:
@@ -1795,7 +1792,6 @@ class LauncherApp(ctk.CTk):
                 logger.info(note)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
             self.service_manager.start_backend(progress_cb=progress)
-            self.service_manager.start_tracker()
             if failure:
                 self.ui_call(lambda: self._set_status("error", "The identity was not brought here"))
                 self.ui_call(lambda: self._progress_text.configure(text=failure))

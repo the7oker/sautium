@@ -66,7 +66,6 @@ DEFAULT_CONFIG = {
     "ports": {
         "postgres": 15432,
         "web": 18000,
-        "tracker": 18765,
         # Plain-http media surfaces, offset from the Docker node's 8830/8831
         # (held by its netsh portproxy even while the container is down) so
         # a launcher test node can drive DLNA on the same host.
