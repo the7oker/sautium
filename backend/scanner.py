@@ -2839,6 +2839,7 @@ class LibraryScanner:
         superseded_tracks: set = set()
         superseded_variants: set = set()
         if recon_plans:
+            outworn: set = set()        # the pictures these rows wore
             with get_db_context() as db:
                 for host_path, keep in recon_plans.items():
                     keep_arr = [-1.0 if s is None else s for s in keep]
@@ -2846,12 +2847,14 @@ class LibraryScanner:
                         DELETE FROM media_files
                          WHERE file_path = :path
                            AND COALESCE(cue_start_seconds, -1.0) <> ALL(:keep)
-                        RETURNING track_id, album_variant_id
+                        RETURNING track_id, album_variant_id, cover_id::text
                     """), {"path": host_path, "keep": keep_arr}).fetchall()
-                    for track_id, variant_id in rows:
+                    for track_id, variant_id, cover_id in rows:
                         superseded_tracks.add(str(track_id))
                         superseded_variants.add(variant_id)
+                        outworn.add(cover_id)
                         stats["superseded"] += 1
+                covers.let_go(db, filter(None, outworn))
                 db.commit()
             if stats["superseded"]:
                 logger.info(f"Cue reconciliation: removed {stats['superseded']} "

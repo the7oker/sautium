@@ -1997,7 +1997,8 @@ picture was kept. The look itself is each album's next showing.
 
 A picture goes with the last that wore it (`covers.let_go`, since 2026-12-25,
 B-606), in the transaction of the event that took it off: the scan that read a
-file with another picture, the walk that met another sleeve, the owner's own
+file with another picture, a CUE sheet that no longer names a track (its rows
+go in the scan that reads it), the walk that met another sleeve, the owner's own
 removal of the files. Asked are the files, the sessions, the owner's and the
 friends' avatars, the artists' photos and the folders' pictures (every foreign
 key to `covers`, `covers._WORN_BY`). The queue is not asked, it stores no

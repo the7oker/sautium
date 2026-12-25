@@ -598,6 +598,37 @@ def test_a_sleeve_and_the_pictures_in_the_files_changed_at_once_leave_neither(no
         assert served(mf) == (200, etag(picture("new")))
 
 
+def sheet(folder, *starts):
+    """The folder's image cut into tracks by a sheet beside it; none: the image is one file again."""
+    cue = folder / "01.cue"
+    cue.unlink(missing_ok=True)
+    if starts:
+        cue.write_text('PERFORMER "Aurora"\nTITLE "LP"\nFILE "01.flac" WAVE\n' + "".join(
+            f'  TRACK {n:02} AUDIO\n    TITLE "Part {n} at {s}"\n    INDEX 01 00:{s:02}:00\n'
+            for n, s in enumerate(starts, 1)))
+
+
+@pytest.mark.parametrize("before, after", [((0, 1), (2,)), ((0, 1), ()), ((), (0, 1))])
+def test_a_sheet_that_drops_tracks_takes_the_picture_only_they_wore(node, before, after):
+    """B-633: the rows a changed sheet takes away — here every row of the
+    image, whose picture was embedded anew too — left theirs in `covers` for
+    good; one another album wears stays."""
+    folder = node.album("LP", picture("old"), tracks=1)
+    node.album("Other", picture("shared"), tracks=1)
+    sheet(folder, *before)
+    _scan()
+    for mf in files(node):
+        show(mf)
+    assert worn(node, "LP") == [cover_of(picture("old"))] * (len(before) or 1)
+    embed(folder / "01.flac", picture("shared"))
+    sheet(folder, *after)
+    assert _scan()["superseded"] == (len(before) or 1)
+    assert worn(node, "LP") == [None] * (len(after) or 1)
+    assert kept(node, "old", "shared") == {"shared"}
+    for mf in files(node):
+        assert served(mf) == (200, etag(picture("shared")))
+
+
 def remove(node, folder):
     """A folder's files deleted, a Rescan, and the person's yes to their removal."""
     import scanner
