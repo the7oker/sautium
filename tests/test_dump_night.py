@@ -829,6 +829,7 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
     monkeypatch.setattr(mb, "load_cut", lambda: None)
+    monkeypatch.setattr(mb, "record_load", lambda *a: None)
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None
     content = types.ModuleType("canon.content")

@@ -623,7 +623,44 @@ def unlock_all(conn) -> None:
         cur.execute("SELECT pg_advisory_unlock_all()")
 
 
-# ── a cut load's working tables ──────────────────────────────────────────────
+@contextmanager
+def load_lock(lock_key: int):
+    """`lock_key`, a loader's, held exclusive from the first COPY of a load
+    until its completion marker is written: `hold()` takes it, the block's end
+    releases it. A rebuild of the slice catalogue that waited on it then finds
+    the marker and leaves the dump alone (desktop/p2p/slice_rebuild.rebuild),
+    instead of truncating it between the COPY and the marker; and another
+    process's load of the same version finds it loaded."""
+    from db_pool import get_conn
+    with get_conn() as conn:
+        held = []
+
+        def hold() -> None:
+            if not held:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
+                held.append(True)
+        try:
+            yield hold
+        finally:
+            unlock_all(conn)
+
+
+# ── a cut load ───────────────────────────────────────────────────────────────
+
+def record_load(key: str, version: str, sums, held: int, paths) -> None:
+    """A load begins, under its lock, and says so: what is found at `key`
+    where none runs is a load that was cut. Not one whose archives, `paths`,
+    another process's load took while this one waited for the lock: nothing
+    could finish it."""
+    from db_pool import db_execute
+    for path in paths:
+        if not os.path.exists(path):
+            raise RuntimeError(f"dump not found: {path}")
+    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
+               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+               {"k": key, "v": json.dumps({"version": version, "sha256": sums, "held": held})})
+
 
 def begun_with(held: int, loaded: bool, cut: Optional[Dict]) -> int:
     """The bytes a load's tables took as it began: `held`, what they take
@@ -650,11 +687,11 @@ def drop_working(lock_key: int, tables, parked=()) -> None:
                 return
         try:
             for path in parked:
-                os.remove(path)
+                Path(path).unlink(missing_ok=True)
             left = table_stats(tables)
             if left:
                 with ends_with_node(conn), conn.cursor() as cur:
-                    cur.execute("DROP TABLE " + ", ".join(left))
+                    cur.execute("DROP TABLE IF EXISTS " + ", ".join(left))
                 logger.warning("dropped what a load that was cut left: %s (%.1f GB)", ", ".join(sorted(left)),
                                sum(t["bytes"] for t in left.values()) / 1e9)
         finally:

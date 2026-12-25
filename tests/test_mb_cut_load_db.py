@@ -7,6 +7,7 @@ The real loader over a database of the test's own and archives of a few rows;
 no mirror is asked: what asks one fails the test."""
 
 import hashlib
+import importlib
 import io
 import json
 import math
@@ -14,6 +15,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import types
 import uuid
@@ -39,6 +41,32 @@ ROWS = 40
 
 class Cut(BaseException):
     """The process's end, as the load sees it: nothing after it runs."""
+
+
+class ByHand:
+    """A load by hand beside the node: a thread for its process, standing at `place`, a function it comes to."""
+
+    def __init__(self, monkeypatch, loader, place):
+        module, name = place.rsplit(".", 1)
+        real, here, self.go = getattr(importlib.import_module(module), name), threading.Event(), threading.Event()
+
+        def stands(*a, **k):
+            here.set()
+            assert self.go.wait(30)
+            return real(*a, **k)
+        monkeypatch.setattr(place, stands)
+        self.load = ThreadPoolExecutor(1).submit(loader.download_and_load)
+        assert here.wait(30), self.load
+
+    def ends_beside(self, job, node):
+        """The node's job comes to the load's lock, and then the load ends."""
+        waits = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        deadline = time.monotonic() + 30
+        while not node.one(waits) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert node.one(waits), job.state
+        self.go.set()
+        assert self.load.result(30)["loaded"] and _ended(job)
 
 
 def _artist(n, version):
@@ -232,6 +260,26 @@ def test_a_cut_load_whose_archive_is_gone_takes_the_newest_version(node, job, mo
     assert _ended(job) and job.state["error"] is None
     assert mb.loaded_version() == NEWER and node.indexes() == node.whole
     assert not list(node.data.glob("*.tar.bz2"))               # the other version's is gone too
+
+
+@pytest.mark.parametrize("asked", ["finish_cut", "start"], ids=["the node's start", "Update"])
+@pytest.mark.parametrize("place", ["mb_dump_load.rebuild_indexes", "canon.genres.refresh_album_mb_genres"],
+                         ids=["at a table", "past the last"])
+def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(node, job, monkeypatch, asked, place):
+    """The node waited for its lock, then wrote its own record of a load, found the archives gone and failed: a
+    whole catalogue was said to be cut, served to nobody, and fetched again at the next start."""
+    sums, loads = node.publish(NEW), []
+    monkeypatch.setattr(mb, "latest_version", lambda: NEW)
+    monkeypatch.setattr(mb, "expected_sha256", lambda version, archive: sums[archive])
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+    monkeypatch.setattr(mb, "stream_load", lambda archive, *a, load=mb.stream_load, **k: (
+        loads.append(archive), load(archive, *a, **k)))
+    by_hand = ByHand(monkeypatch, mb, place)
+    getattr(job, asked)()
+    by_hand.ends_beside(job, node)
+    assert job.state["error"] is None and loads == mb._archives()
+    assert mb.loaded_version() == NEW and mb.load_cut() is None and not job.section()["cut"] and not mb.cut_short()
+    assert node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
 
 
 def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):

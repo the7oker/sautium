@@ -47,7 +47,6 @@ import shutil
 import subprocess
 import tarfile
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -57,7 +56,8 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_
 import dump_common
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
                          NO_HOLD, Hold, download_resumable, empty_tables, is_key, live_index_ddl,
-                         noop as _noop, rebuild_indexes, saved_index_ddl, standing, table_stats, unlock_all, verified)
+                         load_lock, noop as _noop, rebuild_indexes, record_load, saved_index_ddl, standing,
+                         table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -475,8 +475,9 @@ def mend(progress_cb: ProgressCb = _noop) -> None:
                     rebuild_indexes(conn, ddl, _on_frac, live=progress_cb)
             finally:
                 unlock_all(conn)
-        # The live catalogs hold them all again: a load to come reads them there
-        os.remove(_saved_ddl_path(archive))
+        # The live catalogs hold them all again: a load to come reads them
+        # there. Another process's, waited for here, took the file itself
+        Path(_saved_ddl_path(archive)).unlink(missing_ok=True)
 
 
 def _beside(table: str, name: str, statement: str) -> str:
@@ -495,7 +496,7 @@ def stream_load(archive: str, version: str,
     narrows the pass to a subset of the archive's (table, member) pairs — how
     tables added to TABLES after a dump landed are loaded without redoing the
     rest. ``locked``: the caller holds MB_LOAD_LOCK_KEY already (a full load,
-    `_load_lock`), so this pass takes it no second time. ``hold`` is asked
+    `load_lock`), so this pass takes it no second time. ``hold`` is asked
     before each table and each ANALYZE — between transactions, under the load
     lock: the readers back off while it is held as they do for the whole
     load, and releasing it between tables would show them a dump half one
@@ -692,30 +693,6 @@ def stream_load(archive: str, version: str,
 
 # ── orchestrator ─────────────────────────────────────────────────────────────
 
-@contextmanager
-def _load_lock():
-    """MB_LOAD_LOCK_KEY held exclusive from the first COPY of a full load
-    until its completion marker is written — `hold()` takes it, the block's
-    end releases it. A rebuild of the slice catalogue that waited on the lock
-    then finds the marker and leaves the dump alone (desktop/p2p/
-    slice_rebuild.rebuild), instead of truncating it between the COPY and
-    the marker."""
-    from db_pool import get_conn
-    with get_conn() as conn:
-        conn.autocommit = True
-        held = []
-
-        def hold() -> None:
-            if not held:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
-                held.append(True)
-        try:
-            yield hold
-        finally:
-            unlock_all(conn)
-
-
 # The owned artists a file of which is stamped with an MBID MusicBrainz merged
 # into another recording: their canon is due again once the redirects land.
 REDIRECTED_WAKE_SQL = """
@@ -787,8 +764,10 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         return {"version": version, "loaded": True, "up_to_date": False,
                 "added": missing}
 
-    with _load_lock() as take_lock:
-        _full_load(version, progress_cb, take_lock, hold, cut["sha256"] if here else None)
+    with load_lock(MB_LOAD_LOCK_KEY) as take_lock:
+        if not _full_load(version, progress_cb, take_lock, hold, cut["sha256"] if here else None, force):
+            progress_cb({"phase": "done", "version": version})
+            return {"version": version, "loaded": True, "up_to_date": True}
     # What the node learned while it asked MusicBrainz no longer binds a node
     # that holds its database: a pairing its answers refuted is the dump's to
     # judge now, and a cooldown on asking it would only keep the "waits for
@@ -844,8 +823,16 @@ def _rename_composers(why: str) -> None:
         logger.info("composer credits derived again for %d track(s) %s", renamed, why)
 
 
+def _is_loaded(version: str) -> bool:
+    """Whether this database holds `version` whole."""
+    from db_pool import db_query_one
+    return (stats()["loaded"] and load_cut() is None and db_query_one(
+        "SELECT 1 AS x FROM user_settings WHERE key = 'musicbrainz.db_version' AND value = %(v)s::jsonb",
+        {"v": json.dumps(version)}) is not None)
+
+
 def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], None],
-               hold: Hold = NO_HOLD, on_disk: Optional[Dict[str, str]] = None) -> None:
+               hold: Hold = NO_HOLD, on_disk: Optional[Dict[str, str]] = None, force: bool = False) -> bool:
     """Every archive of `version` loaded, the post-load refreshes, and the
     completion marker — under the load lock from the first COPY on. Every
     archive is downloaded and verified before the lock is taken: a wait for
@@ -853,7 +840,9 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     checksums of the archives a load that was cut left whole — read again,
     for a power cut may take the end of a file just written, and nothing is
     fetched. A cut load begins anew: which tables it had loaded is not kept,
-    for a node without the dump may have taken peers' slices beside them."""
+    for a node without the dump may have taken peers' slices beside them.
+    False where another process loaded the version while this one waited for
+    the lock, and it is not loaded again (unless ``force``)."""
     if on_disk:
         paths = [verified(_dump_path(archive, version), on_disk[archive], progress_cb, hold)
                  for archive in _archives()]
@@ -863,12 +852,13 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
         paths = [download(version, archive, progress_cb, hold, sums[archive])   # resumes this version's partial
                  for archive in _archives()]
     take_lock()
+    if not force and _is_loaded(version):
+        for path in paths:
+            Path(path).unlink(missing_ok=True)
+        return False
     from db_pool import db_execute
     held, again = stats(), load_cut() is not None
-    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
-               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-               {"k": LOADING_KEY, "v": json.dumps({"version": version, "sha256": sums,
-                                                   "held": held["begun_bytes"]})})
+    record_load(LOADING_KEY, version, sums, held["begun_bytes"], paths)
     for archive in _archives():
         stream_load(archive, version, progress_cb, locked=True, hold=hold,
                     anew=again and not held["loaded"])
@@ -940,6 +930,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     # derive above: a pause left the node without it until the next load.
     import mb_answers
     mb_answers.ask_genre_list()
+    return True
 
 
 def load_genre_list(progress_cb: ProgressCb = _noop) -> int:

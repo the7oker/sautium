@@ -21,7 +21,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 import dump_job  # noqa: E402
-from tests.test_mb_cut_load_db import Cut, _ended  # noqa: E402
+from tests.test_mb_cut_load_db import ByHand, Cut, _ended  # noqa: E402
 
 lb = pytest.importorskip("lb_dump_load")
 zstandard = pytest.importorskip("zstandard")
@@ -159,6 +159,30 @@ def test_a_cut_load_whose_archive_is_gone_or_spoiled_takes_the_newest_version(st
     statistics.publish(NEWER)
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER and _nothing_left(statistics)
+
+
+@pytest.mark.parametrize("place", ["lb_dump_load.rebuild_indexes", "lb_dump_load._mark_loaded"],
+                         ids=["at a table", "past the last"])
+def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(statistics, job, monkeypatch, place):
+    statistics.publish(NEW)
+    loads = []
+    monkeypatch.setattr(lb, "stream_load", lambda *a, load=lb.stream_load, **k: (loads.append(a), load(*a, **k))[1])
+    by_hand = ByHand(monkeypatch, lb, place)
+    job.finish_cut()
+    by_hand.ends_beside(job, statistics)
+    assert job.state["error"] is None and len(loads) == 1
+    assert lb.loaded_version() == NEW and _nothing_left(statistics)
+
+
+def test_an_archive_another_load_took_leaves_no_record(statistics, job, monkeypatch):
+    """A load by hand of another version began meanwhile: it removes what is not its own."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.publish(NEW)
+    monkeypatch.setattr(lb, "verified", lambda path, *a: Path(path).unlink() or path)
+    job.start()
+    assert _ended(job) and "dump not found" in job.state["error"]
+    assert lb.load_cut() is None and lb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("cut", ["in the load", "in the download"])

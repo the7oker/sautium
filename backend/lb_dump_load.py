@@ -49,8 +49,8 @@ from typing import Dict, Optional, Tuple
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, standing, table_stats,
-                         unlock_all, verified)
+                         download_resumable, empty_tables, load_lock, noop as _noop, rebuild_indexes,
+                         record_load, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("lb_dump_load")
 
@@ -386,11 +386,12 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
 
 
 def stream_load(version: str, progress_cb: ProgressCb = _noop,
-                hold: Hold = NO_HOLD) -> Dict[str, int]:
-    """Stage + aggregate + swap under the loader's advisory lock; ANALYZE
-    after. ``hold`` is asked between statements, under the lock: the slice
-    server answers 503 while it is held, as for the whole load. Returns the
-    kept-item counts per member."""
+                hold: Hold = NO_HOLD, locked: bool = False) -> Dict[str, int]:
+    """Stage + aggregate + swap under the loader's advisory lock (``locked``:
+    the caller has it, a whole load's load_lock); ANALYZE after. ``hold`` is
+    asked between statements, under the lock: the slice server answers 503
+    while it is held, as for the whole load. Returns the kept-item counts per
+    member."""
     from db_pool import get_conn
     path = _archive_path(version)
     if not os.path.exists(path):
@@ -401,7 +402,8 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
             _ensure_schema(cur)
             # Session-level lock on a POOLED connection — released explicitly
             # (unlock_all in the finally), never on connection close.
-            cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
+            if not locked:
+                cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
         try:
             kept = _stage(conn, path, progress_cb, hold)
             _aggregate(conn, version, progress_cb, hold)
@@ -472,7 +474,8 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     """Full update: newest complete dump, download if needed, stage +
     aggregate + swap, stamp the marker; ``hold`` is where it gives way to the
     music. A load that was cut is finished first, from the archive it left on
-    the disk where it is whole, the network not asked (as mb_dump_load's).
+    the disk where it is whole, the network not asked (as mb_dump_load's); one
+    whose version another process loaded meanwhile is not loaded again.
     Returns ``{version, loaded, up_to_date}``."""
     from db_pool import db_execute
     progress_cb({"phase": "checking"})
@@ -490,18 +493,23 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             return {"version": version, "loaded": True, "up_to_date": True}
         expected = expected_sha256(url)   # before the 25 GB, not after
         path = download(version, url, expected, progress_cb, hold)  # resumes a partial; complete → 416, instant
-    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
-               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-               {"k": LOADING_KEY, "v": json.dumps({"version": version, "sha256": expected,
-                                                   "held": stats()["begun_bytes"]})})
-    kept = stream_load(version, progress_cb, hold)
-    _mark_loaded(version, progress_cb)
+    with load_lock(LB_LOAD_LOCK_KEY) as take_lock:
+        take_lock()
+        held = stats()
+        meanwhile = not force and held["loaded"] and held["version"] == version and load_cut() is None
+        if not meanwhile:
+            record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
+            kept = stream_load(version, progress_cb, hold, locked=True)
+            _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
     try:
         os.remove(path)
     except OSError:
         pass
+    if meanwhile:
+        progress_cb({"phase": "done", "version": version})
+        return {"version": version, "loaded": True, "up_to_date": True}
     # The peer surface re-reads the marker; the launcher's P2PManager announces
     # the lbdump capability; the Offline databases block shows the version.
     db_execute("NOTIFY sautium_lb_sources")
