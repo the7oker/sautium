@@ -415,12 +415,12 @@ def _unnameable(moves: Moves) -> Set[int]:
     return {v for v, files in moves.items() if any(len(t) > TITLE_MAX for _f, t, *_r in files)}
 
 
-def _with_no_card_to_go_to(db, leaving: List[Leaving]) -> Set[int]:
+def _with_no_card_to_go_to(db, leaving: List[Leaving]) -> Dict[int, Set[str]]:
     """Those of the copies that go at once whom the move would put on a card
-    that stands: another record's of the same name, or by the folder rule one
-    that holds a disc of theirs. Nothing says the two are one, and the card has
-    its own group, cover and tracks. A card that is itself given up whole
-    stands no more.
+    that stands, and the card: another record's of the same name, or by the
+    folder rule one that holds a disc of theirs. Nothing says the two are one,
+    and the card has its own group, cover and tracks. A card that is itself
+    given up whole stands no more.
 
     Where a copy comes to is the move's to say, so the move is made and taken
     back: by the title of the copy, then by the one the discs it is with there
@@ -449,17 +449,19 @@ def _with_no_card_to_go_to(db, leaving: List[Leaving]) -> Set[int]:
         trial.rollback()
     given_up = {album for album, _held, whole, _going in leaving if whole}
     stand = _standing(db, set().union(*comes_to.values()) - given_up)
-    return untitled | {v for v, cards in comes_to.items() if cards & stand - {of[v]}}
+    met = {v: cards & stand - {of[v]} for v, cards in comes_to.items()}
+    return {**dict.fromkeys(untitled, set()), **{v: cards for v, cards in met.items() if cards}}
 
 
-def _who_leaves(albums: Dict[str, List[dict]]) -> Tuple[List[Leaving], List[dict]]:
+def _who_leaves(albums: Dict[str, List[dict]]) -> Tuple[List[Leaving], List[dict], Set[str]]:
     """Of the copies ({album: copies}) that are not of their albums' one
-    group, those that leave, at once, and those a card of their title keeps.
-    A disc of bonus tracks, or another copy, is of the album its tag names,
-    whichever of that album's copies the songs are on."""
+    group, those that leave, at once, those a card of their title keeps, and
+    the cards that do. A disc of bonus tracks, or another copy, is of the
+    album its tag names, whichever of that album's copies the songs are on."""
     held = {album: _copies_of(album) for album in albums}
     mine = {album: {c["id"]: c for _sink, cs, _files in parts for c in cs} for album, parts in held.items()}
     kept: Set[int] = set()
+    cards: Set[str] = set()
     with get_db_context() as db:
         lock_credits(db)                    # the move is tried here
         while True:
@@ -476,12 +478,13 @@ def _who_leaves(albums: Dict[str, List[dict]]) -> Tuple[List[Leaving], List[dict
                 leaving.append((album, held[album], whole, list(going.values())))
             lost = _with_no_card_to_go_to(db, leaving)
             if not lost:
-                return leaving, [r for copies in albums.values() for r in copies if r["v"] in kept]
+                return leaving, [r for copies in albums.values() for r in copies if r["v"] in kept], cards
+            cards.update(*lost.values())
             movers = _movers(leaving)
             for album, _held, _whole, going in leaving:
                 own = {r["v"] for r in going}
                 # where one of the group's own would have none, all of the album stays
-                kept |= own if lost & movers[album] - own else lost & own
+                kept |= own if lost.keys() & movers[album] - own else lost.keys() & own
 
 
 def leaving_in_turn(copies: List[dict]) -> Iterator[List[Leaving]]:
@@ -492,24 +495,34 @@ def leaving_in_turn(copies: List[dict]) -> Iterator[List[Leaving]]:
     copy's by its id. The groups go in turn, always the first that can: a card
     a move made or took away decides the rest anew, so of two records that
     would have one title the first has it, and a run cut short ends as a whole
-    one. What stays because a card stands is said once, at the end."""
+    one. What stays because a card stands is asked again when that card has
+    gone, and said once, at the end."""
     waiting: Dict[str, Dict[str, List[dict]]] = defaultdict(lambda: defaultdict(list))
     for r in copies:
         waiting[r["rg"]][r["album"]].append(r)
+    stay: Dict[str, Tuple[List[dict], Set[str]]] = {}       # {group: its copies a card keeps, the cards}
     while True:
-        stay: List[dict] = []
+        with get_db_context() as db:
+            standing = _standing(db, set().union(*(cards for _kept, cards in stay.values())))
         for group in sorted(waiting):
-            leaving, kept = _who_leaves(waiting[group])
+            if group in stay and stay[group][1] <= standing:
+                continue
+            leaving, kept, cards = _who_leaves(waiting[group])
             if leaving:
+                stay.pop(group, None)
                 break
-            stay += kept
+            stay[group] = kept, cards
         else:
-            for r in stay:
-                logger.info("%s: %r stays in the album %s, not of its title: a card of that title, or of one that "
-                            "would go with it, stands already", r["credit"], r["title"], r["album"])
+            for group in sorted(stay):
+                for r in stay[group][0]:
+                    logger.info("%s: %r stays in the album %s, not of its title: a card of that title, or of one that "
+                                "would go with it, stands already", r["credit"], r["title"], r["album"])
             return
         gone = {r["v"] for _album, _held, _whole, going in leaving for r in going}
-        waiting[group] = {album: [r for r in rs if r["v"] not in gone] for album, rs in waiting[group].items()}
+        waiting[group] = {album: left for album, rs in waiting[group].items()
+                          if (left := [r for r in rs if r["v"] not in gone])}
+        if not waiting[group]:
+            del waiting[group]
         yield leaving
 
 

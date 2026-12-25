@@ -681,6 +681,21 @@ def test_two_rips_that_leave_a_wrong_group_each_go_to_their_own_title(cur, shelf
     assert _cards(cur) == {**_one_card(tag % 1, "one"), **_one_card(tag % 2, "two")}
 
 
+def test_a_group_is_asked_once_whether_it_left_or_stays(cur, shelf, monkeypatch):
+    """The first that can go is looked for again after each that went: not
+    among those that have, nor those whose title's card still stands."""
+    from canon import album_titles
+    for n in range(12):
+        _import(_disc(shelf, 1, f"Harbour {n:02d}", f"rip {n:02d}", (f"Song {n}",)))
+    copies = [{**c, "rg": f"group {n:02d}"} for n, c in enumerate(_misled(cur, apart=True))]
+    for n in range(4):
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (str(album_uuid(f"Harbour {n:02d}", BAND)), f"Harbour {n:02d}"))
+    asked, real = [], album_titles._who_leaves
+    monkeypatch.setattr(album_titles, "_who_leaves", lambda albums: asked.append(albums) or real(albums))
+    assert _give_back(copies) == 8 and len(asked) == 12
+    assert _on_cards(cur) == {f"rip {n:02d}": "Port" if n < 4 else f"Harbour {n:02d}" for n in range(12)}
+
+
 def test_the_canon_undone_leaves_the_set_whole(cur, shelf):
     """mb_split_editions --revert: the scan-time identity of a disc is its set's."""
     import mb_split_editions
