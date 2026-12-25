@@ -961,6 +961,24 @@ class FakeHqp:
         self._srv.server_close()
         self.restart()
 
+    def drop(self, *, away: bool = False) -> None:
+        """The network between them goes for a moment — `away`: until
+        come_back, the port refusing: every connection ends, and HQPlayer
+        goes on, its playlist, its transport and its take what they were."""
+        if away:
+            self._down = True
+            self._srv.shutdown()
+            self._srv.server_close()
+        with self._lock:
+            conns, self._conns = self._conns, []
+            self._epoch += 1
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            c.close()
+
     def come_back(self) -> None:
         """Booted again on the same port — playlist and transport empty."""
         self._down = False
@@ -14559,6 +14577,58 @@ def test_a_plays_repair_hqplayer_did_not_answer_is_a_plays_still(fake, output, m
     assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3)], timeout=30), (
         b._mirror, b._lost_by, fake.playlist)
     assert fake.state == int(PlaybackState.PLAYING)
+
+
+def _answer_lost(fake, monkeypatch, command, at=1):
+    """HQPlayer carries out the `at`-th `command` from here on, and the
+    answer is lost with its connection."""
+    real, met = fake._dispatch, []
+
+    def dispatch(cmd, attrs):
+        reply = real(cmd, attrs)
+        if cmd == command:
+            met.append(1)
+            if len(met) == at:
+                fake.drop()
+        return reply
+    monkeypatch.setattr(fake, "_dispatch", dispatch)
+    return met
+
+
+@pytest.mark.parametrize("edit", ["a removal", "play next", "a new order", "a radio", "an emptied queue"])
+def test_an_edit_whose_answer_went_with_its_connection_is_no_refusal(fake, output, monkeypatch, edit):
+    """HQPlayer carries out a removal or a clear and the answer is lost with
+    the connection, its take counting on: not a refusal, and nobody else's
+    edit. The queue takes the edit, and HQPlayer gets the queue as it stands
+    at its next answer."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.track_serial = 3
+    _polls(fake, 2)
+    met = _answer_lost(fake, monkeypatch, "PlaylistClear" if edit in ("a radio", "an emptied queue")
+                       else "PlaylistRemove")
+    if edit == "a removal":
+        assert mgr.remove(3, "track-3")
+        want = [1, 2]
+    elif edit == "play next":
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)], position="next") == 1
+        want = [1, 4, 2, 3]
+    elif edit == "a new order":
+        player_router.reorder(player_router.ReorderRequest(order=["track-1", "track-3", "track-2"]))
+        want = [1, 3, 2]
+    elif edit == "a radio":
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        want = [1]
+    else:
+        assert b.stop()
+        _stopped(mgr, fake)
+        with mgr._mutate_lock:
+            mgr.queue.replace([])
+        b.lose_mirror("HQPlayer did not answer a removal")
+        want = []
+    assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in want] and b._mirror == "step",
+                 timeout=40), (met, b._mirror, b._reconverge_due, fake.playlist)
+    assert [it.track_id for it in mgr.queue.snapshot()] == [f"track-{i}" for i in want]
 
 
 @pytest.mark.parametrize("play", ["a tap", "a Play on a pause"])

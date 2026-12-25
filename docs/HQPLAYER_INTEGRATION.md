@@ -962,13 +962,14 @@ comes after the control port answers again — so neither can end the wait.
     no slot of yet), when it left a
     removal or the radio's clear unanswered within its wait (it carries
     them out once its silence is over: the slot leaves the queue, the radio
-    goes on), when a replace was cut short by a silence (the queue takes
+    goes on) or their connection ended before the answer (since 2026-12-25:
+    it may have carried them out, and such an end is no refusal, in any step
+    of a hand-over), when a replace was cut short by a silence (the queue takes
     every track of it), when a radio began while HQPlayer was stopped (its
     clear keeps no entry of the seed the queue keeps) or had moved on from
     the slot the queue keeps since its last status, when a step of a new
-    order or of this repair went unanswered within its wait — a Play's
-    repair of a drifted playlist included (HQPlayer carries it out once its
-    silence is over; the repair is then due again),
+    order or of this repair went unanswered so — a Play's
+    repair of a drifted playlist included (the repair is then due again),
     when a re-bind's read of HQPlayer's playlist went unanswered or was
     refused, when a new order was made while a start waits for its stream —
     it is planned around the slot that waits, no entry HQPlayer reads, and its

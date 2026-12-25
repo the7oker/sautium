@@ -518,16 +518,18 @@ def _add_one(hqp: HQPlayerClient, uri: str, *, clear: bool = False) -> bool:
     return ok
 
 
-def _hqp_safe(link: HqpLink, action, command: str) -> bool:
+def _hqp_safe(link: HqpLink, action, command: str) -> Optional[bool]:
     """Run one HQPlayer command (stop / play / clear / remove) of a command
     sequence on `link` tolerantly: nothing is raised but the link's own
     refusals — a build, an item a newer intent superseded, a link let go —
     which end the sequence; a connection it could not have is HQPlayer not
     taking it. Frames a resilient multi-add so a churning control port can't
     abort the whole operation at its stop()/play() bookends before the add
-    even runs. Returns whether HQPlayer took it: one it did not is logged in
-    its words, and a mirror step it did not take leaves its playlist no
-    mirror — the caller says so. A command that could not be sent is a step
+    even runs. Returns whether HQPlayer took it: False, it refused it, logged
+    in its words, and a mirror step it did not take leaves its playlist no
+    mirror — the caller says so; None, it did not say — a silence, or a
+    connection that ended or could not be had — and what it did with it is
+    not known (since 2026-12-25). A command that could not be sent is a step
     of the play intent it served — it never reached HQPlayer, so its client
     heard nothing."""
     try:
@@ -536,14 +538,14 @@ def _hqp_safe(link: HqpLink, action, command: str) -> bool:
             return True
         logger.warning("HQPlayer did not take %s: %s", command,
                        diag.redact_text(hqp.refusal()))
-        return False
+        return False if hqp.answered else None
     except (Building, Dropped):
         raise
     except (BrokenPipeError, ConnectionError, OSError) as e:
         attached = link.attached
         if attached is not None:
             attached._refused(command, str(e))
-        return False
+        return None
 
 
 def _slot_key(item: QueueItem) -> tuple:
@@ -3332,17 +3334,11 @@ class HqpBackend(PlayerBackend):
             if ([t.get("uri") for t in listed] != [t.get("uri") for t in playlist]
                     or _entry_in(now, listed) != reads):
                 return "moved"
-            unanswered = False
-
-            def remove(c: HQPlayerClient) -> bool:
-                nonlocal unanswered
-                took = _remove(c, reads + (keep + 1))
-                unanswered = not took and c.timed_out and not c.answered
-                return took
             for _ in range(len(after) - keep):
-                if not _hqp_safe(self._link, remove, "PlaylistRemove"):
-                    # Unanswered, HQPlayer removes it once its silence is over
-                    return "silent" if unanswered else None
+                took = _hqp_safe(self._link, lambda c: _remove(c, reads + (keep + 1)), "PlaylistRemove")
+                if not took:
+                    # Unanswered, HQPlayer removed it, or does once its silence is over
+                    return "silent" if took is None else None
             return _add_uris_with_retry(self._link, uris)
         out = self._cmd(repair)
         if out not in ("silent", "moved"):
@@ -7394,17 +7390,11 @@ class HqpBackend(PlayerBackend):
                         # the mirror is lost by how: refused or unanswered
                         uncleared = None
                         if not uris:
-                            def clear(c: HQPlayerClient) -> bool:
-                                nonlocal uncleared
-                                took = c.playlist_clear()
-                                if not took:
-                                    uncleared = ("refusal" if c.answered or not c.timed_out
-                                                 else "silence")
-                                return took
-                            if _hqp_safe(self._link, clear, "PlaylistClear"):
+                            took = _hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear")
+                            if took:
                                 self._cleared(uris)
                             else:
-                                uncleared = uncleared or "silence"
+                                uncleared = "refusal" if took is False else "silence"
                 if dead:
                     att.request_end("superseded")
                     self.lose_mirror("a word made before the play press began came first")
@@ -8801,17 +8791,11 @@ class HqpBackend(PlayerBackend):
                     if self._inflight is not None:
                         self._inflight.stopped = True
             if not uris:
-                refusal = None
-
-                def clear(c: HQPlayerClient) -> bool:
-                    nonlocal refusal
-                    took = c.playlist_clear()
-                    if not took and (c.answered or not c.timed_out):
-                        refusal = c.refusal()
-                    return took
-                if not _hqp_safe(self._link, clear, "PlaylistClear"):
-                    if refusal is not None:
-                        raise OutputRefused(f"HQPlayer did not clear its playlist: {refusal}")
+                took = _hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear")
+                if took is False:
+                    raise OutputRefused("HQPlayer did not clear its playlist: "
+                                        f"{self._link.client.refusal()}")
+                if took is None:
                     return None
                 self._cleared(uris)
                 return [], 0, n
@@ -8939,10 +8923,13 @@ class HqpBackend(PlayerBackend):
             # the rest shift down into), then re-append it behind the new
             # tracks.
             after = [t.get("uri") for t in raw[place:] if t.get("uri")]
-            removed = 0
-            while removed < len(after) and _hqp_safe(
-                    self._link, lambda c: _remove(c, Entry(place + 1)), "PlaylistRemove"):
+            removed, took = 0, True
+            while removed < len(after) and (took := _hqp_safe(
+                    self._link, lambda c: _remove(c, Entry(place + 1)), "PlaylistRemove")):
                 removed += 1
+            if took is None:
+                # Gone or not, HQPlayer gets the queue back at its next answer
+                self.lose_mirror("HQPlayer did not answer as the tracks after the playing one went")
             taken, unsent = _add_uris_with_retry(self._link, uris)
             if ahead is not None:
                 self._horizon = ahead
@@ -9239,7 +9226,7 @@ class HqpBackend(PlayerBackend):
 
         def why(h: HQPlayerClient) -> str:
             nonlocal unanswered
-            unanswered = h.timed_out and not h.answered
+            unanswered = not h.answered
             return h.refusal()
         refusal = self._refusal_of("PlaylistRemove", remove, why, intent=None)
         if passing is not None:
@@ -9250,9 +9237,9 @@ class HqpBackend(PlayerBackend):
             settle()
         self.poke()
         if refusal is not None and unanswered:
-            # HQPlayer carries out after its silence what was sent into it: the
-            # slot leaves the queue, and HQPlayer gets the queue back once it
-            # answers again
+            # HQPlayer carries out after its silence what was sent into it, and
+            # may have before its connection ended: the slot leaves the queue,
+            # and HQPlayer gets the queue back once it answers again
             self.lose_mirror(f"HQPlayer did not answer a removal ({refusal})")
             return True
         if refusal is not None:
@@ -9284,15 +9271,7 @@ class HqpBackend(PlayerBackend):
             playing = self._playing(now, mutating=True) if now is not None else None
             if now is not None and self._plays_out(now) is not None:
                 playing = None                  # the node's own removal: no slot it keeps
-            unanswered = False
-
-            def clear_it(c: HQPlayerClient) -> bool:
-                nonlocal unanswered
-                took = c.playlist_clear()
-                unanswered = not took and c.timed_out and not c.answered
-                return took
-            took = _hqp_safe(self._link, clear_it, "PlaylistClear")
-            return took, unanswered, now, playing
+            return _hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear"), now, playing
         self._link.refuse_edits()           # before it is numbered: it supersedes nothing
         if self._taken() or self._rests_on_another():
             # Another controller holds HQPlayer, or HQPlayer rests on its
@@ -9308,8 +9287,8 @@ class HqpBackend(PlayerBackend):
         with self._handing([seed] if seed is not None else [], stops=False,
                            base=(seed, int(last.position)) if seed is not None else None,
                            owes=False, intent="queue") as n:
-            cleared, unanswered, now, playing = self._cmd(clear, "queue", number=n)
-        if unanswered:
+            cleared, now, playing = self._cmd(clear, "queue", number=n)
+        if cleared is None:
             # HQPlayer clears once its silence is over: the radio goes on, and
             # HQPlayer gets the queue back once it answers again
             self.lose_mirror("HQPlayer did not answer the radio's clear")
@@ -9457,8 +9436,9 @@ class HqpBackend(PlayerBackend):
                         taken = _remove(hqp, cursor)
                 if taken:
                     return None
-                if hqp.timed_out and not hqp.answered:
-                    # HQPlayer carries the step out once its silence is over
+                if not hqp.answered:
+                    # HQPlayer carries the step out once its silence is over, or
+                    # did before its connection ended
                     unplaced = "HQPlayer did not answer a step of the new order"
                     return None
                 return hqp.refusal()
