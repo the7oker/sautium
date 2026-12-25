@@ -1156,7 +1156,11 @@ The seed's coverage report is read off the same envelopes since 2026-12-23
 Withheld means not served, not unsaid: the carry's filter still names the
 track as held, so no carrier pushes it back, and a peer's cached holdings may
 name it for up to five minutes. A withheld track is never an orphan
-(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row.
+(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row;
+a merge takes it to the survivor, and since 2026-12-25 (CANON-LOWS-1) a file
+that moves alone off a withheld track takes a copy of it to the other
+(`canon.identity.carry_stops`): which file the letter meant is written
+nowhere, so both stay stopped, and `withhold list` names both.
 Written by hand, `python -m withhold` (`docker exec sautium-backend python
 -m withhold …`, or the launcher's backend interpreter in its backend
 folder); no page shows it. It stops this node alone.
@@ -1469,14 +1473,11 @@ diagnostics").
    shared by tail announces and rare-artist lookups (the lookups used to run
    20 traversals at once, outside every brake), and the tail itself is gated
    on the size of the network — "Two keys" above.
-5. **MB slice replication and freshness**: a replica holds the blob of the
-   dump version it was signed under. Once a dump node updates, two
-   generations of one name's blob coexist in the network. Today whoever
-   answers first wins (replicas are asked first), and it only self-corrects
-   when the name is re-opened. Whether selection should consider
-   `dump_version` is open. The LB family answered it for itself on
-   2026-09-20 (versioned requests, "LB slices" below); the MB family has
-   not been given the same rule.
+5. **MB slice replication and freshness** — answered 2026-12-25
+   (SLICE-FRESH-1, "Closed for its dump" under E below): two generations of
+   one name's blob coexist in the network, a name's FIRST answer is whoever's
+   comes first (replicas are asked first), and a held one is renewed by a
+   versioned request once an event of the node's own has outrun it.
 
 ---
 
@@ -2113,7 +2114,8 @@ name_key and 16 MiB of blobs at most — a miss past any of these is
 dump before it, and every blob the node did not build (one signed by a key it shares, a same-account sibling's,
 would pass for its own).
 
-**Who answers.** `/health` reports `mb_slices` — since 2026-11-07 the blobs
+**Who answers.** `/health` reports `mb_slices` (and since 2026-12-25
+`mb_slices_version`, the newest dump among them) — since 2026-11-07 the blobs
 the node may pass on: its own builds, and, on a node that asks MusicBrainz
 (slice-fed: catalogue slices in its ledger and no completed full dump), other authors' that it
 has checked against MusicBrainz or will check when first asked; every other
@@ -2122,8 +2124,102 @@ author");
 `MbSliceCycle.find_sources` puts **replicas BEFORE dump nodes**, and misses (`missing`
 in the response) carry over to the next candidate. A dump node no longer 404s:
 partially useful is useful. A name closes only on an author's **signed**
-zero-match, never on transport silence — and since 2026-11-07 for 30 days,
-after which it is asked again, of another author's source first.
+answer, never on transport silence: a zero-match, since 2026-11-07, for 30
+days, after which it is asked again, of another author's source first; a match
+for the dump it was cut from.
+
+**Closed for its dump (since 2026-12-25, SLICE-FRESH-1).** Until then a match
+closed a name for good, and what MusicBrainz learnt of an artist after his
+slice was cut never reached a node without the dump. What opens a name now is
+an event of the node's own that the held answer predates, read off its rows and
+kept nowhere (`mb_slice_queries.outdated_names`), for an artist with an owned
+file or a listen completed here (never an imported history's alone):
+MusicBrainz's own list of his groups, read again when a month old, names one no
+tracklist here holds (of the shelf's kinds; of any where he has a copy whose
+album has no group) — a group's bare row is no album, whoever sent it —; such a
+copy came and no list was read since; he has no MBID, so no list, such a copy,
+and an answer a month old.
+A dump cut after the day of the event answers it. The request is the LB
+family's: `POST /api/mb/slice` `{"names": […], "min_version": V}`, where an
+older blob is `missing` and a dump node whose own dump is older builds nothing;
+V is the first dump at or past the need that a reachable source says it holds,
+and names of two needs share no request. Whom to ask is read off `/health`:
+`mb_dump`, or a replica's `mb_slices_version` — the newest dump among the blobs
+it may pass on —, and a source that says neither is not asked for these. An answer closes the
+name until the next event, whether or not it brought the group, so a name is
+asked once a list (30 days), however many dumps come between; opening every
+name at every dump, measured on a node of 34,000 known artists, was 23 hours of
+asking twice a week. An answer that leaves out what MusicBrainz lists goes on
+to the next source of the same run, and so does every name a source did not
+answer, whatever the reason.
+
+What such a request tells its source, beside the name: a V marks it off from the
+stream of first asks, so that this node has the artist's records, or heard him
+here, and that something of his is newer than its answer; and about when, to
+the dump — to the day, for a source that says it holds dumps nobody published
+(only the newest one is known here, `published.newest`).
+
+When a later answer takes the held one's place (`mb_slice_client._held_stays`).
+A later dump holds what an earlier one did, but for what MusicBrainz merged,
+removed or renamed; so the held answer — what this node reads, keeps and passes
+on — is not given up for less, whoever signed it, and is not kept against
+MusicBrainz's word either:
+
+- an older answer never takes the place;
+- one that matches nobody, that lacks the artist the node binds the name to or
+  a group it has an album of, or more than one in twenty of the held groups
+  (one, of a few), does when MusicBrainz says of what it lacks that it is gone:
+  an artist's or a group's MBID leads elsewhere or is unknown; the artist bears
+  the name no more (never the one the node binds the name to: he stands under
+  any name); the list of a credited artist, read since the held dump, is
+  without the group. A list is not read twice in a month: what one read before
+  the held dump names stands until the next list, and what it does not is asked
+  about itself. A group counts with its tracks, where the held blob is kept to
+  say it had any;
+- one that lacks more than half of the held recordings of the groups that stay
+  does when MusicBrainz's tracklists of three of the releases they were on are
+  without them too, or the release is in another group and by none of the
+  artists this answer names (one of theirs moved there, or its group was
+  merged): that it knows a recording says nothing of where it is;
+- one whose rows clash with rows here does when it is right in each clash
+  judged and its author has a win left that day (three, a rebuild each). Then
+  what carries the false rows loses whole, and the rebuild lands it; so past
+  the first three clashes one is not judged where every kept blob that carries
+  the held row has lost, or none carries it (it goes with the rebuild) — but
+  always where an answer in force that is too large to be kept (over 2 MB) may
+  have brought it: of a name's artists and groups in the subject index, all
+  that a slice carries with them (`slice_checks.of_unkept`; checked on 317 kept
+  answers, 604,240 MBIDs, none missed). The order they are judged in is the
+  node's own.
+
+Each is a question MusicBrainz can answer, and it is asked then — ten at most
+at a time (for the clashes past the first three, once those are won, 500 rows'),
+and about three answers of one author to one name a month. Every source of the
+run is heard first. A name one of whose answers waits for MusicBrainz stays
+open for the next run, and so does one that a source has not answered for: it
+was limited, its build budget was spent, it failed and no search has been
+without it since, or it is a dump node that has no dump so late yet. That
+source is asked again; one whose answer was refused is not, until the next event
+or the process's next start. Refused by all, the name is closed for that dump.
+What this node passes on stays the held answer.
+
+What is left: a source can keep one new group of an artist from a node for a
+month, by an answer that leaves it out while no other source that holds the
+dump is reachable; two rows of one id that MusicBrainz knows both as MBIDs of
+its own cannot be told apart, and the held one stays; an answer too large to be
+kept takes no place while its rows clash; an artist MusicBrainz renamed with no
+alias left keeps his held answer, as he did before; and what a false first
+answer put into a table nothing can be asked about (a credit) goes only with the
+next rebuild.
+
+A listed group that an answer leaves out or names without tracks is asked of the
+next source too, and again after the next list, whoever said so before: a few
+artists have such entries for good (27 of the 2,373 on a node measured, nine of
+whom nothing else would have opened).
+
+A release before this one ignores `min_version` and serves what it keeps: its
+older blob is no answer here, and as a replica it says no version, so it is not
+asked. Its own requests carry none and are answered as they were.
 
 **A "Music catalogue" wizard step** with the box pre-ticked when the disk has
 room for the load (~33 GB: the 7.5 GB archive, ~21.5 GB of tables, the
@@ -2505,7 +2601,10 @@ streams (the Docker gateway, which an address-hiding NAT gives every peer, has
 no per-address share — the totals bound it); a support bundle's warrant is
 checked before its body; the peer surface's SQL, parsing and answers made on two lanes of
 their own (`db_pool.in_peer_lane` for data, `in_chat_lane` for chat, relay,
-diagnostics and `/health`'s counts) beside the Web UI's loop and pool; the
+diagnostics and `/health`'s counts) beside the Web UI's loop and pool — since
+2026-12-25 what the admission and the identity gate read and write too, which
+took the owner's connections on the threads his pages wait on
+(POOL-QUEUE-1); the
 global `mb/search` and slice windows, the dump node's build budget and a
 slice answer's 16 MiB; the load meter and the gate's backstops come on top.
 

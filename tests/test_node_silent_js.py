@@ -543,15 +543,21 @@ def test_beyond_your_library_undraws_what_the_node_did_not_hear():
       q('[data-action="phantom-cancel"]').click();
       const c = q('[data-action="phantom-cancel"]'), at = [c.disabled, c.textContent];
       out.cancel = [at, await said(), c.disabled, c.textContent];
+      const cancel = async (node) => { answers = node; c.click(); return [await said(), c.disabled, c.textContent]; };
+      out.cancelRefused = await cancel([500]);
+      out.cancelOver = await cancel([409]);
       return out;
     }""", *PHANTOMS)
     assert out["layer"] == [[False, True], [SAID], True, False, True]
     assert out["place"] == [False, [SAID], True, "1"]
     assert out["placeUnderOff"] == [False, "1", True]
     assert out["pruneSilent"] == [True, [SAID], True]
-    assert out["pruneRefused"] == [True, [[None, "Could not start", "Refused here."]], True]
+    assert out["pruneRefused"] == [True, [["phantom.prune", "Could not start", "Refused here."]], True]
     assert out["pruneRuns"] == [True, [], False]
     assert out["cancel"] == [[True, "Cancelling…"], [SAID], False, "Cancel"]
+    assert out["cancelRefused"] == [[["phantom.prune", "Not stopped", "Refused here."]], False, "Cancel"]
+    # nothing runs any more: the removal's own end draws the block again
+    assert out["cancelOver"] == [[], False, "Cancel"]
 
 
 def test_a_databases_download_never_heard_gives_its_button_back_and_it_still_works():
@@ -571,6 +577,130 @@ def test_a_databases_download_never_heard_gives_its_button_back_and_it_still_wor
     assert out["silent"] == ["Starting…", [SAID], True]
     assert out["again"] == [[["POST", "/api/settings/musicbrainz/update", None]], "Starting…", 0]
     assert out["auto"] == [True, [SAID], False]
+
+
+DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpBlockHTML"),
+              _function("_wireDump"),
+              _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
+              "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
+              " fmtNum = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
+              " let wake = null; const libraryWake = { on: f => { wake = f; return { abort() {} }; } };"
+              " let dumps = null; const _fetchDumps = async () => dumps;"]
+
+
+@pytest.mark.parametrize("order", ["answer first", "word first"])
+def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(order):
+    """No room on the disk: the node keeps the reason with the databases,
+    sends the Library's word and answers 507 (dump_job.start). The page drew
+    its button again and said nothing."""
+    out = _page(r"""async () => {
+      const block = u => ({ loaded: false, auto_update: false, update: u });
+      const state = u => ({ musicbrainz: block(u), window: {} });
+      dumps = state({ running: false, progress: '', error: null });
+      const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);
+      _wireDump(root, 'mb'); _subscribeDumpStream(root);
+      const q = s => root.querySelector(s), row = () => q('[data-mb-actions]').textContent.replace(/\s+/g, ' ').trim();
+      const out = { before: row() };
+      answers = [507];
+      q('[data-action="mb-update"]').click(); await Promise.resolve();
+      out.pressed = row();
+      dumps = state({ running: false, progress: 'Failed: no room', error: 'no room' });
+      if (ORDER === 'word first') { await wake(); await settle(); } else { await settle(); await wake(); }
+      out.after = [row(), await said()];
+      const kept = q('[data-action="mb-update"]');
+      await wake();
+      out.drawnOnce = q('[data-action="mb-update"]') === kept;
+      // pressed again, and taken
+      answers = [200]; kept.click(); await settle();
+      dumps = state({ running: true, progress: 'Downloading…', error: null }); await wake();
+      out.taken = [row(), await said()];
+      return out;
+    }""".replace("ORDER", repr(order)), *DUMP_BLOCK)
+    assert out == {"before": "Download", "pressed": "Starting…", "drawnOnce": True, "taken": ["Downloading…", []],
+                   "after": ["Failed: no room Download", [["dump.update", "Could not start", "Refused here."]]]}
+
+
+def test_a_queue_edit_the_node_refuses_is_said_unless_the_queue_itself_says_it():
+    """A queue that moved meanwhile is read again and drawn."""
+    out = _page(r"""async () => {
+      window.fetchPlaylist = () => { reads += 1; };
+      let reads = 0;
+      const edit = async (node, how) => {
+        const q = { tracks: [1, 2, 3].map(n => ({ track_id: n })), render() {}, _drawAhead, commitReorder, removeAt };
+        answers = [node]; reads = 0; how(q);
+        return [await said(), q.tracks.map(t => t.track_id).join(''), reads];
+      };
+      const order = q => q.commitReorder(0, 2), gone = q => q.removeAt(2);
+      return [await edit(503, order), await edit(409, order), await edit(500, order), await edit(200, order),
+              await edit(503, gone), await edit(409, gone), await edit(500, gone), await edit(200, gone)];
+    }""", _method("async commitReorder(fromIdx, insertIdx)"), _method("async removeAt(index)"), _method("_drawAhead(tracks)"))
+    order, gone = ["queue.edit", "Order not changed", "Refused here."], ["queue.edit", "Not removed", "Refused here."]
+    assert out == [[[order], "123", 1], [[], "123", 1], [[order], "123", 1], [[], "231", 1],
+                   [[gone], "123", 1], [[], "123", 1], [[gone], "123", 1], [[], "13", 1]]
+
+
+def test_a_wish_from_the_registry_the_node_refuses_says_why():
+    out = _page(r"""async () => {
+      const root = el('<button data-registry-want="7">+ Want</button>'), opts = {}, b = root.childNodes[0];
+      WIRE
+      const press = async (node) => { answers = node; b.click(); return [b.textContent, await said(), b.textContent, b.disabled]; };
+      return [await press([404]), await press([]), await press([200])];
+    }""".replace("WIRE", _between("    root.querySelectorAll('[data-registry-want]')", "    root.querySelectorAll('[data-target-variant]')")),
+                "const renderGearAdvisor = () => {};")
+    assert out == [["Queued…", [["gear.want", "Not added", "Refused here."]], "+ Want", False],
+                   ["Queued…", [SAID], "+ Want", False], ["Queued…", [], "Queued…", True]]
+
+
+def test_a_friend_a_history_and_a_backup_say_the_nodes_refusal():
+    """A friend's sheet closed as if he were deleted, Sync and Stop did
+    nothing. A friend the node holds no more is what Delete asked for."""
+    out = _page(r"""async () => {
+      window.confirmDestructive = async () => true;
+      const out = {};
+      for (const [how, node] of [['refused', 503], ['gone', 404], ['taken', 200]]) {
+        const overlay = el('<button data-act="delete">Delete</button>');
+        let closed = 0, changed = 0;
+        const close = () => { closed += 1; }, onChanged = () => { changed += 1; };
+        const friend = { id: 7 }, isMaster = false, name = 'Ann';
+        FRIEND
+        answers = [node]; overlay.querySelector('[data-act="delete"]').click();
+        out[how] = [await said(), closed, changed];
+      }
+      const holder = el('');
+      _paintHistory(holder, { api: '/api/h' }, 'before', 'me');
+      answers = [503]; holder.querySelector('button').click(); out.sync = [await said(), holder.textContent];
+      const start = el(''), stop = el('<button>Stop</button>').childNodes[0], painted = [], paint = d => painted.push(d);
+      BACKUP
+      answers = [503]; stop.click(); out.stop = [await said(), painted.length];
+      answers = [200]; stop.click(); out.stopped = [await said(), painted.length];
+      return out;
+    }""".replace("FRIEND", _between("""    overlay.querySelector('[data-act="delete"]')""", "\n  }\n\n  const TOKEN_EXPIRY_PRESETS"))
+         .replace("BACKUP", _between("    stop.addEventListener('click', () => onceInFlight(stop, async () => {\n      const r = await fetch('/api/backup/cancel'", "    keep.addEventListener(")),
+                _function("_paintHistory"), "const escapeProfileHtml = String, _historyHTML = (src, h) => `<button data-action=\"hist-sync\">${h}</button>`;")
+    assert out == {"refused": [[["friend.delete", "Not deleted", "Refused here."]], 0, 0],
+                   "gone": [[], 1, 1], "taken": [[], 1, 1],
+                   "sync": [[["history.sync", "Not started", "Refused here."]], "before"],
+                   "stop": [[["backup.cancel", "Not stopped", "Refused here."]], 0], "stopped": [[], 1]}
+
+
+def test_no_press_throws_the_nodes_answer_away():
+    """Read from the source, the three ways it was done: a change sent as a
+    statement, its answer looked at by nobody; one whose answer is looked at
+    when it is a yes, and no line for the no; one given back to a caller that
+    looks at none. The ones left stop something or mark what was seen: they
+    have no refusal of their own, and the page reads the node's state after
+    them, or the node sends it."""
+    sent = r"fetch\((?P<to>[^;]*?)method: '(?:POST|PUT|PATCH|DELETE)'[^;]*?"
+    address = lambda pattern: [re.match(r"['`]([^'`]*)", m["to"])[1] for m in re.finditer(pattern, SHELL, re.M)]
+    dropped = address(r"(?:^ *|[;{)] )await " + sent)
+    # `if (r.ok) return …;` goes on to the refusal
+    yes_alone = address(r"const (?P<r>\w+) = await " + sent
+                        + r"\);\n *if \((?P=r)\.ok\b(?!\) return\b)[^\n{]*;\n(?! *else\b)")
+    handed_back = address(r"'[\w-]+': (?:async )?\([^)]*\) => " + sent)
+    assert dropped == ["/api/player/radio/stop", "/api/p2p/friends/${fid}/messages/read",
+                       "/api/settings/library/scan/cancel", "/api/settings/library/enrich/cancel"]
+    assert yes_alone == ["/api/settings/guidance/${id}/seen"]
+    assert handed_back == ["/api/settings/library/hqp-sync/cancel", "/api/hqplayer/benchmark/cancel"]
 
 
 def test_the_queue_goes_back_unless_the_nodes_own_word_came():

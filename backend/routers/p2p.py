@@ -17,6 +17,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -25,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import device_auth
 import psycopg2
 import psycopg2.extensions
 from config import settings
@@ -351,17 +353,21 @@ def _recorded_verified() -> bool:
     return bool(row and row["email_verified"])
 
 
-def _email_verified(info_path, email: str, pubkey: str) -> bool:
-    """The Worker's word that `email` is verified for the key `pubkey`,
-    kept while the file still names both: an address set since, or a key
-    rotated since, is not marked with another's verdict. Under the grant's
-    lock, as the address's own write."""
-    data = _node_info(info_path)
-    if data.get("email") != email or str(data.get("public_key_hex", "")).lower() != pubkey:
-        return False
-    data["email_verified"] = True
-    write_info(info_path.parent, data)
-    _record_email_verified(True)
+def _email_verified(identity: dict) -> bool:
+    """The Worker's word that `identity`'s address is verified for its key:
+    the one way it is kept, whoever asked, and only while the file still
+    names both. The Worker is asked with no lock held, so an address set
+    meanwhile, or a key rotated, is not marked with another's verdict. Under
+    the grant's lock, which both of those writes take; off the loop."""
+    info_path = Path(settings.p2p_identity_dir) / "node_info.json"
+    with device_auth._grant_lock:
+        data = _node_info(info_path)
+        if (data.get("email") != identity["email"]
+                or str(data.get("public_key_hex", "")).lower() != identity["public_key_hex"].lower()):
+            return False
+        data["email_verified"] = True
+        write_info(info_path.parent, data)
+        _record_email_verified(True)
     return True
 
 
@@ -381,7 +387,6 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     if not settings.p2p_identity_dir:
         raise HTTPException(400, "This node has no identity folder (P2P_IDENTITY_DIR)")
 
-    from pathlib import Path
     info_path = Path(settings.p2p_identity_dir) / "node_info.json"
     if not info_path.exists():
         raise HTTPException(500, "node_info.json is missing")
@@ -403,13 +408,12 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     except HTTPException as e:
         logger.warning(f"check-email after email change: {e.detail}")
         result = None
-    verified = _verified_for_this_key(result)
+    verified = _verified_for_this_key(result) and identity["email"] == email
     if verified:
         # Under the token that asked, as the address was: one ended since
         # leaves the flag to /email/status, as a busy Worker does
         try:
-            verified = await asyncio.to_thread(act_as_signer, request, _email_verified, info_path, email,
-                                               identity["public_key_hex"].lower())
+            verified = await asyncio.to_thread(act_as_signer, request, _email_verified, identity)
         except HTTPException:
             verified = False
 
@@ -1195,8 +1199,7 @@ async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[s
         raise HTTPException(
             status_code=400,
             detail="Verify your email in Profile first — an invite goes out under your verified address.")
-    if not await _born():
-        raise HTTPException(status_code=502, detail=_NOT_BORN)
+    await _born_or_why()
 
     invite_code = identity["invite_code"]
     public_key_hex = identity["public_key_hex"]
@@ -1362,11 +1365,13 @@ def dismiss_friend_request(request_id: int) -> Dict[str, Any]:
 
 # -- Email verification -------------------------------------------------------
 
-async def _get_own_birth_cert(refresh: bool = False) -> Optional[dict]:
+async def _own_birth_cert(refresh: bool = False) -> Optional[dict]:
     """This node's identity certificate: the disk cache first (verified on
     load), else the Worker — public read, then self-signed issuance when not
     yet issued — persisted for next time. `refresh` skips the cache (after
-    an email upgrade the Worker holds a newer certificate)."""
+    an email upgrade the Worker holds a newer certificate). A Worker that
+    does not issue it raises, in the words of _worker_post; None is a
+    certificate that came and is not this key's."""
     from birth_authority import verify_certificate
     import p2p_identity
 
@@ -1384,21 +1389,30 @@ async def _get_own_birth_cert(refresh: bool = False) -> Optional[dict]:
     if not cert:
         signature = _sign_message(f"birth:{pubkey}")
         if not signature:
-            return None
-        try:
-            cert = await _worker_post("/birth-certificate", {
-                "pubkey_hex": pubkey,
-                "signature": signature,
-            })
-        except HTTPException as e:
-            if e.status_code == 429:
-                raise
-            return None
+            raise HTTPException(500, "Cannot sign request")
+        cert = await _worker_post("/birth-certificate", {
+            "pubkey_hex": pubkey,
+            "signature": signature,
+        })
     if cert and cert.get("pubkey") == pubkey and verify_certificate(cert):
         if p2p_identity.save_certificate(settings, cert):
             await _certificate_stored()
         return cert
     return None
+
+
+async def _get_own_birth_cert(refresh: bool = False) -> Optional[dict]:
+    """_own_birth_cert for a caller that goes on without one — the identity
+    worker waits for it, the address's check is asked again: a refusal,
+    which _worker_post logged, is no certificate. A Worker too busy to
+    answer raises its 429 (_busy): the wait it names is the caller's to
+    keep."""
+    try:
+        return await _own_birth_cert(refresh)
+    except HTTPException as e:
+        if e.status_code == 429:
+            raise
+        return None
 
 
 async def _born() -> bool:
@@ -1413,6 +1427,17 @@ async def _born() -> bool:
 # Its certificate is asked for again at each try.
 _NOT_BORN = ("This node's Sautium account has not reached the network yet. Check the internet "
              "connection and try again.")
+
+
+async def _born_or_why() -> dict:
+    """The certificate a route needs before it asks the Worker for more, or
+    why there is none, to the person who waits: the Worker's own reason (the
+    service closed for a while, not reached, busy), and _NOT_BORN where one
+    came that does not verify."""
+    cert = await _own_birth_cert()
+    if cert is None:
+        raise HTTPException(502, _NOT_BORN)
+    return cert
 
 
 async def _born_quietly() -> bool:
@@ -1775,9 +1800,7 @@ async def email_status() -> Dict[str, Any]:
         return {"email": email, "verified": True, "changed_at": set_at}
 
     result = await _check_email_upgrade(identity)
-    verified = _verified_for_this_key(result)
-    if verified:
-        await asyncio.to_thread(_record_email_verified, True)
+    verified = _verified_for_this_key(result) and await asyncio.to_thread(_email_verified, identity)
     return {"email": email, "verified": verified, "changed_at": set_at}
 
 
@@ -1793,8 +1816,7 @@ async def email_send_code(opened=boxed(EmptyPayload)) -> Dict[str, Any]:
     if not identity or not identity.get("email"):
         raise HTTPException(400, "No email configured: set one in Profile first")
 
-    if not await _born():
-        raise HTTPException(502, _NOT_BORN)
+    await _born_or_why()
     email = identity["email"]
     invite_code = identity["invite_code"]
     signature = _sign_message(f"sendcode:{invite_code}:{email}")
@@ -1822,10 +1844,7 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
     if not identity or not identity.get("email"):
         raise HTTPException(400, "No email configured")
 
-    cert = await _get_own_birth_cert()
-    if cert is None:
-        raise HTTPException(502, _NOT_BORN)
-
+    cert = await _born_or_why()
     email = identity["email"]
     invite_code = identity["invite_code"]
     signature = _sign_message(f"register:{invite_code}:{email}")
@@ -1846,12 +1865,14 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
         import p2p_identity
         changed = p2p_identity.save_certificate(settings, result["birth_cert"])
 
-    # Persist so future /email/status checks return verified without a
-    # Worker round-trip. Email-change and password-change flows (when
-    # they land) must clear this flag.
-    await asyncio.to_thread(_record_email_verified, True)
+    # Kept so that /email/status answers with no Worker round-trip
+    verified = await asyncio.to_thread(_email_verified, identity)
     if changed:
         await _certificate_changed()
+    if not verified:
+        # the address, or the key, was changed while the Worker checked: the
+        # code was the one before's
+        raise HTTPException(400, _WORKER_REASONS["invalid or expired code"])
     return reply({"verified": True, "email": email})
 
 

@@ -7,13 +7,16 @@ from contextlib import contextmanager
 from typing import Generator
 
 import psycopg2
-from sqlalchemy import create_engine
+import psycopg2.errors
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 
 from config import settings
+from db_pool import WAIT_S, holds_one, lets_go
+from sql_queries import SearchTooLong
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +30,24 @@ def make_engine(dsn: str, **kwargs) -> Engine:
 
     An error never prints a statement's parameters: it lands in the log, the
     log in a support bundle, and what is stored stays on this node (the video a
-    track was heard from, WRONG-REC-1)."""
-    return create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
-                         hide_parameters=True, **kwargs)
+    track was heard from, WRONG-REC-1).
+
+    A connection given out is told to db_pool, whose line lets a request past
+    that holds one already, of either pool; its record remembers whom it was
+    counted to, for a session may be closed on another thread than it was
+    opened on."""
+    engine = create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
+                           hide_parameters=True, **kwargs)
+
+    @event.listens_for(engine, "checkout")
+    def _given_out(connection, record, proxy):
+        record.info["holds"] = holds_one()
+
+    @event.listens_for(engine, "checkin")
+    def _came_back(connection, record):
+        lets_go(record.info.pop("holds", None))
+
+    return engine
 
 
 engine = make_engine(
@@ -37,7 +55,8 @@ engine = make_engine(
     echo=settings.debug,
     pool_pre_ping=True,  # Verify connections before using
     pool_size=10,
-    max_overflow=20
+    max_overflow=20,
+    pool_timeout=WAIT_S
 )
 
 # Create session factory
@@ -98,6 +117,33 @@ def get_db_context() -> Generator[Session, None, None]:
         raise
     finally:
         db.close()
+
+
+# What the assistant's own login has (desktop/db_init), so that a search ends
+# for a person and for every model at the same moment
+SEARCH_LIMIT = "30s"
+
+
+@contextmanager
+def search_session() -> Generator[Session, None, None]:
+    """A session for a search of the catalogue: a statement of it that runs
+    over SEARCH_LIMIT is ended by the database itself, whoever has stopped
+    waiting for it, and is SearchTooLong here."""
+    with get_db_context() as db:
+        db.execute(text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": SEARCH_LIMIT})
+        try:
+            yield db
+        except OperationalError as e:
+            if not isinstance(e.orig, psycopg2.errors.QueryCanceled):
+                raise
+            logger.warning("A search was ended by the database: %s", str(e.orig).strip())
+            raise SearchTooLong from e
+
+
+def search_query(sql: str, params=None) -> list[dict]:
+    """db_pool.db_query for a search (assistant_queries.search_tracks)."""
+    with search_session() as db:
+        return [dict(row) for row in db.connection().exec_driver_sql(sql, params).mappings()]
 
 
 def init_db():

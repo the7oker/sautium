@@ -292,6 +292,41 @@ def test_one_listen_in_both_histories_is_one_listen_under_the_first_placed(db):
         assert scrobbles.enter_waiting_room(cur, [again], "lastfm") == []
 
 
+def _long(n: int, letter: int) -> str:
+    """`n` characters no compression makes small, from the block at `letter`."""
+    import random
+    r = random.Random(n + letter)
+    return "".join(chr(letter + r.randrange(0x3000)) for _ in range(n))
+
+
+@pytest.mark.parametrize("source", ["lastfm", "listenbrainz"])
+@pytest.mark.parametrize("artist, title", [(_long(460, 0x4E00), _long(460, 0x5E00)),
+                                           (_long(500, 0x20000), _long(500, 0x21000)),
+                                           (_long(20, 0x4E00), _long(500, 0x20000))])
+def test_a_listen_of_very_long_names_stops_no_import(db, source, artist, title):
+    """Names of three- and four-byte letters may be longer than the waiting
+    room's key holds: the listen comes in, cut to it, with the ones around
+    it, and is the same listen when the history is read again."""
+    import lastfm
+    import listenbrainz_history
+    at = int(T0.timestamp())
+    heard = [("Sade", "Kiss of Life"), (artist, title), ("Ж" * 500, "Щ" * 500)]
+    if source == "lastfm":
+        page = lastfm._recent_tracks({"total": 3, "listens": [
+            {"played_at": at + 60 * i, "artist": a, "title": t} for i, (a, t) in enumerate(heard)]})["items"]
+    else:
+        page = [listenbrainz_history.item({"listened_at": at + 60 * i, "track_metadata": {
+            "artist_name": a, "track_name": t}}) for i, (a, t) in enumerate(heard)]
+    with db.cursor() as cur:
+        assert len(scrobbles.enter_waiting_room(cur, page, source)) == 3
+        assert scrobbles.enter_waiting_room(cur, page, source) == []
+        cur.execute("SELECT artist, title FROM pending_scrobbles ORDER BY played_at")
+        first, cut, last = cur.fetchall()
+    assert (first, last) == (heard[0], heard[2])
+    assert artist.startswith(cut[0]) and title.startswith(cut[1])
+    assert len("".join(cut).encode()) > 1500
+
+
 def test_stage_b_takes_the_namesake_the_evidence_names(db):
     with db.cursor() as cur:
         _wait(cur, 0, "Kiss of Life")
@@ -324,6 +359,45 @@ def test_stage_b_waits_rather_than_pour_a_namesake_onto_an_artist(db):
     with db.cursor() as cur:
         cur.execute("SELECT artist_id FROM pending_scrobble_artists")
         assert cur.fetchone() == (None,)
+
+
+def test_what_follows_the_canon_follows_a_batch_of_names_once_and_the_pictures_only_what_was_written(db, monkeypatch):
+    """The canon's lock is let go after each name; what follows its release
+    followed each name — the pictures' re-check alone, a second on a library
+    with thousands, was nine tenths of the pass (until 2026-12-25)."""
+    import canon
+    said = []
+    monkeypatch.setattr(canon, "_on_algo_released", {})
+    monkeypatch.setattr(canon, "_on_algo_wrote", {})
+    canon.on_algo_released("resume", lambda: said.append("over"))
+    canon.on_algo_released("pictures", lambda: said.append("written"), wrote=True)
+    others = ("Fela Kuti", "Nobody Known", "Yello")
+    with db.cursor() as cur:
+        for i, name in enumerate(others):
+            _wait(cur, 10 * i, f"A Song of {name}", name)
+        _wait(cur, 90, "Kiss of Life")
+        for n, name in ((3, "Fela Kuti"), (4, "Yello")):
+            cur.execute("INSERT INTO mb_artist (id, gid, name) VALUES (%s, %s, %s)", (n, str(uuid.uuid4()), name))
+            cur.execute("INSERT INTO mb_artist_credit_name (artist_credit, position, artist, name) "
+                        "VALUES (%s, 0, %s, %s)", (10 * n, n, name))
+            cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) VALUES (%s, %s, %s, %s, 200000)",
+                        (100 * n, str(uuid.uuid4()), f"A Song of {name}", 10 * n))
+    stats = scrobbles.resolve_names()
+    assert (stats["resolved"], stats["not_in_mb"]) == (3, 1) and said == ["over", "written"]
+
+    with db.cursor() as cur:            # a name the node has bound already: decided again, nothing written
+        cur.execute("UPDATE pending_scrobble_artists SET artist_id = NULL, checked_at = NULL")
+    said.clear()
+    assert scrobbles.resolve_names()["resolved"] == 3 and said == ["over"]
+
+    said.clear()
+    with canon.algo_pass():
+        with canon.algo_canon() as run:         # one that says nothing of itself is a word to everyone
+            assert run
+        assert said == []
+        with canon.algo_canon() as run:
+            run.wrote = False
+    assert said == ["over", "written"]
 
 
 def test_stage_d_places_through_the_catalogue(db):

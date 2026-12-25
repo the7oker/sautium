@@ -56,7 +56,7 @@ import logging
 import random
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from desktop.p2p import mb_asks, slice_trust
 
@@ -89,7 +89,7 @@ def parse_subject_key(value: str) -> Tuple[str, str]:
 _TABLE = {"mb": ("mb_slice_blobs", "name_key"), "lb": ("lb_slice_blobs", "artist_mbid")}
 
 
-_VERSION = re.compile(r"^\d{8}-\d{6}$")
+_VERSION = re.compile(r"[0-9]{8}-[0-9]{6}")
 
 
 def version_bound(conn, family: str) -> str:
@@ -100,14 +100,25 @@ def version_bound(conn, family: str) -> str:
         cur.execute("SELECT value->>'version' FROM user_settings WHERE key = %s",
                     (f"{family}_slice.published",))
         row = cur.fetchone()
-    if row and row[0] and _VERSION.match(row[0]):
+    if row and is_version(row[0]):
         return row[0]
     return (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y%m%d-%H%M%S")
 
 
+def is_version(version) -> bool:
+    """A moment of the calendar, as MetaBrainz names its dumps."""
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        return False
+    try:
+        datetime.strptime(version, "%Y%m%d-%H%M%S")
+    except ValueError:
+        return False
+    return True
+
+
 def version_ok(version, bound: str) -> bool:
     """A dump's own version, and none later than `bound` (version_bound)."""
-    return isinstance(version, str) and bool(_VERSION.match(version)) and version <= bound
+    return is_version(version) and version <= bound
 
 
 def _blob(conn, family: str, key: str) -> Optional[dict]:
@@ -193,18 +204,19 @@ def servable(conn, family: str, key: str, own_pubkey: Optional[str]) -> Optional
     return True if b["fresh_check"] else None
 
 
-def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
-    """The blobs that can be passed on, checked or not yet, none kept for this
-    node alone: this node's own builds, and — on a node that checks — those
-    of verified authors with no penalty, from sources with none, not suspect
-    nor contested: what `/health` advertises."""
+def checkable(conn, family: str, own_pubkey: Optional[str]) -> Tuple[int, Optional[str]]:
+    """How many blobs can be passed on, checked or not yet, and the newest
+    dump version among them — none kept for this node alone: this node's own
+    builds, and — on a node that checks — those of verified authors with no
+    penalty, from sources with none, not suspect nor contested: what `/health`
+    advertises."""
     from desktop.p2p.birth_cert import CERT_VERSION
     table, _ = _TABLE[family]
     contested = "AND NOT b.contested" if family == "mb" else ""
     checks = mb_asks.node_asks(conn)
     with conn.cursor() as cur:
         cur.execute(f"""
-            SELECT count(*) FROM {table} b
+            SELECT count(*), max(b.dump_version) FROM {table} b
              WHERE NOT b.local_only
                AND ((b.relay IS NULL AND btrim(b.author_pubkey) = %(own)s)
                     OR (%(checks)s AND NOT b.suspect {contested}
@@ -225,7 +237,11 @@ def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
                                          WHERE f.pubkey = btrim(b.relay) AND f.status = 'failed')))
         """, {"own": (own_pubkey or "").lower(), "checks": checks,
               "bound": version_bound(conn, family), "cert_v": CERT_VERSION})
-        return int(cur.fetchone()[0])
+        return cur.fetchone()
+
+
+def checkable_count(conn, family: str, own_pubkey: Optional[str]) -> int:
+    return checkable(conn, family, own_pubkey)[0]
 
 
 # --------------------------------------------------------------------------
@@ -686,7 +702,7 @@ def _named_by(conn, kind: str, mbid: str, name: Optional[str]) -> bool:
         return bool(cur.fetchone()[0])
 
 
-def _clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
+def clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
     """'won' or 'lost' for one clash of a blob, None while its answers are
     missing (noted in `need`). An id under two MBIDs: this blob wins only
     where MusicBrainz knows its MBID and not the held one. One MBID under two
@@ -703,6 +719,9 @@ def _clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
         mine = _named_by(conn, kind, a[1], incoming_name)
         theirs = _named_by(conn, kind, a[1], held_name)
         return "won" if mine and not theirs else "lost"
+    h = mb_asks.answer(conn, kind, held)
+    if h is not None and h[0] != "unknown":
+        return "lost"        # whatever the other MBID is: a new one each time asks nothing
     a, h = _status(conn, kind, incoming, need), _status(conn, kind, held, need)
     if a is None or h is None:
         return None
@@ -713,7 +732,7 @@ def clash_questions(conn, key: str, payload: str, need: list) -> None:
     """What the next unsettled clash of the blob asks MusicBrainz, into
     `need` — one clash at a time, the next only once the one before is won."""
     for row in _clash_rows(conn, key, payload):
-        if _clash_verdict(conn, row, need) != "won":
+        if clash_verdict(conn, row, need) != "won":
             return
 
 
@@ -745,7 +764,7 @@ def _settle_clashes(conn, key: str, b: dict, need: list) -> Optional[bool]:
         return True
     won = []
     for row in rows:
-        verdict = _clash_verdict(conn, row, need)
+        verdict = clash_verdict(conn, row, need)
         if verdict is None:
             return None
         if verdict == "lost":
@@ -756,18 +775,26 @@ def _settle_clashes(conn, key: str, b: dict, need: list) -> Optional[bool]:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM slice_clashes WHERE family = 'mb' AND key = %s AND payload_sha256 = %s",
                         (key, b["payload"]))
-        if len(won) < len(rows) or not _win_allowed(conn, b["author"]):
+        if len(won) < len(rows) or not win_allowed(conn, b["author"]):
             lose(conn, key, b["payload"])
             return True
-        for row in won:
-            _lose_held(conn, row, key)
-        with conn.cursor() as cur:
-            cur.execute("UPDATE mb_slice_fetches SET void = FALSE WHERE name_key = %s", (key,))
-        slice_rebuild.request(conn, "clash")
+        land_won(conn, key, won)
     return True
 
 
-def _win_allowed(conn, author: str) -> bool:
+def land_won(conn, key: str, won: List[tuple]) -> None:
+    """The kept blob of `key` won the clashes `won`: the kept blobs that carry
+    the held rows lose, the name is answered, and a rebuild lands it. In the
+    caller's transaction."""
+    from desktop.p2p import slice_rebuild
+    for row in won:
+        _lose_held(conn, row, key)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE mb_slice_fetches SET void = FALSE WHERE name_key = %s", (key,))
+    slice_rebuild.request(conn, "clash")
+
+
+def win_allowed(conn, author: str) -> bool:
     """One more clash win for `author` today, when it has fewer than
     CLASH_WINS_A_DAY — counted, in the caller's transaction."""
     with conn.cursor() as cur:
@@ -804,6 +831,60 @@ def apply_subjects(conn, keys: List[str]) -> None:
                              CROSS JOIN LATERAL unnest(i.subject_artists) s(mbid)
                              JOIN artist_mbids am ON am.mbid = s.mbid
                             WHERE i.family = 'mb' AND i.key = ANY(%s)))""", (sorted(keys),))
+
+
+def carriers(conn, held: Iterable[str]) -> Dict[str, set]:
+    """MBID → the names whose kept blobs, none of them lost already, carry it."""
+    out: Dict[str, set] = {}
+    with conn.cursor() as cur:
+        # One pass over what is kept, however many are looked for: a false
+        # answer may clash in tens of thousands of rows
+        cur.execute("""SELECT u.mbid::text, b.name_key FROM mb_slice_blobs b CROSS JOIN LATERAL unnest(b.mbids) AS u(mbid)
+                        WHERE NOT (b.suspect AND b.contested) AND b.mbids && %(held)s::uuid[]
+                          AND u.mbid = ANY(%(held)s::uuid[])""", {"held": sorted(held)})
+        for mbid, name_key in cur.fetchall():
+            out.setdefault(mbid, set()).add(name_key)
+    return out
+
+
+def of_unkept(conn, held: Iterable[str]) -> set:
+    """Of the MBIDs held, those whose row an answer in force may have brought
+    that is not kept to say so (it was too large): of a name's artists and
+    their groups, all that a slice carries with them (get_slice_one) — the
+    groups' releases and the recordings on them, the recordings credited to
+    the artists, whom a credit names beside them and a band's members."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            WITH h AS MATERIALIZED (SELECT DISTINCT mbid FROM unnest(%s::uuid[]) AS u(mbid)),
+            his AS MATERIALIZED (
+                SELECT i.subject_artists, i.subject_groups FROM mb_slice_fetches f
+                  JOIN slice_index i ON i.family = 'mb' AND i.key = f.name_key AND i.payload_sha256 = f.payload_sha256
+                 WHERE NOT f.void AND f.matched_ids > 0
+                   AND NOT EXISTS (SELECT 1 FROM mb_slice_blobs b WHERE b.name_key = f.name_key)),
+            a AS MATERIALIZED (
+                SELECT DISTINCT x.id FROM his CROSS JOIN LATERAL unnest(his.subject_artists) AS s(mbid)
+                  JOIN mb_artist x ON x.gid = s.mbid),
+            g AS MATERIALIZED (
+                SELECT DISTINCT r.id FROM his CROSS JOIN LATERAL unnest(his.subject_groups) AS s(mbid)
+                  JOIN mb_release_group r ON r.gid = s.mbid)
+            SELECT h.mbid::text FROM h JOIN mb_release_group r ON r.gid = h.mbid JOIN g USING (id)
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_release l ON l.gid = h.mbid JOIN g ON g.id = l.release_group
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_recording c ON c.gid = h.mbid JOIN mb_track t ON t.recording = c.id
+              JOIN mb_medium m ON m.id = t.medium JOIN mb_release l ON l.id = m.release JOIN g ON g.id = l.release_group
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_recording c ON c.gid = h.mbid
+              JOIN mb_artist_credit_name n ON n.artist_credit = c.artist_credit JOIN a ON a.id = n.artist
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN a USING (id)
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN mb_artist_credit_name n ON n.artist = x.id
+              JOIN mb_artist_credit_name o ON o.artist_credit = n.artist_credit JOIN a ON a.id = o.artist
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN mb_l_artist_artist l ON l.entity0 = x.id
+              JOIN a ON a.id = l.entity1""", (sorted(held),))
+        return {r[0] for r in cur.fetchall()}
 
 
 def _lose_held(conn, row: tuple, key: str) -> None:

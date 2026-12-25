@@ -43,8 +43,8 @@ from db_pool import db_query, id_batches
 from discography import release_match_key
 from models import Album
 from release_groups import names_edition
-from scanner import (LOCAL_FILES, TAGS_READ_KEY, FileSink, _own_assignment, bound_files, derive_filetag_genres,
-                     move_albums)
+from scanner import (LOCAL_FILES, FileSink, _own_assignment, bound_files, derive_filetag_genres,
+                     move_albums, read_again)
 from uuid_utils import album_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -495,7 +495,7 @@ def _wake(db, st: dict) -> None:
     db.execute(text("DELETE FROM album_residue_asked WHERE album_id = ANY(CAST(:a AS uuid[]))"), {"a": albums})
     if st["reread"]:
         db.execute(text("UPDATE media_files SET tags_read_rev = 0 WHERE id = ANY(:f)"), {"f": st["reread"]})
-        db.execute(text("DELETE FROM user_settings WHERE key = :k"), {"k": TAGS_READ_KEY})
+        read_again(db)
 
 
 def run() -> dict:

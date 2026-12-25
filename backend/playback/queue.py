@@ -20,11 +20,13 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
+
+import psycopg2
 
 from db_pool import db_query as _db_query
 from hqplayer_client import file_path_to_uri
-from sql_queries import HERE, best_rip_order, shown_cover
+from sql_queries import HERE, album_cover, best_rip_order, shown_cover
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,8 @@ class QueueItem:
     album_id: Optional[str] = None   # albums.id this slot came from; see TrackQuery.album_id
     track_number: Optional[int] = None
     duration_seconds: Optional[float] = None
+    # What the slot's file wears, else its album: as last read
+    # (CanonicalQueue.read_covers), never the slot's own to keep
     cover_id: Optional[str] = None
     cover_url: Optional[str] = None
     preview: bool = False
@@ -366,6 +370,36 @@ class CanonicalQueue:
                 self._version += 1
             return moved
 
+    def read_covers(self, items: Optional[Iterable[QueueItem]] = None) -> None:
+        """The slots' covers, read again as they are about to be shown: the
+        queue's rows, a renderer's track, a queue restored. A cover follows its
+        file's disk (covers.py) — it goes, another comes, the queue unasked — so
+        the queue keeps none: a stored one names no cover, and none is kept for
+        it (covers.UNWORN_SQL). All of them, or `items`; a slot of no file and
+        no album has what it was queued with. No new version of the playlist:
+        whoever shows it next reads them again. Where the database does not
+        answer — every connection in use, its restart — they stay as last
+        read: the queue and the music wait for no picture."""
+        rows = [(it, it.media_file_id, it.album_id)
+                for it in (self.snapshot() if items is None else items)
+                if it.media_file_id is not None or it.album_id is not None]
+        if not rows:
+            return
+        try:
+            read = _db_query(_COVERS_SQL, {"mids": [r[1] for r in rows], "aids": [r[2] for r in rows]})
+        except psycopg2.Error as e:
+            logger.warning("the covers of %d queued slot(s) were not read, shown as last read: %s", len(rows), e)
+            return
+        with self._lock:
+            for r in read:
+                it, mid, album_id = rows[r["slot"] - 1]
+                if (it.media_file_id, it.album_id) != (mid, album_id):
+                    continue
+                if r["known"]:
+                    it.cover_id, it.cover_url = _worn(r)
+                else:
+                    it.cover_id = None      # its album left the library, and the pictures with it
+
     def read_ways_in(self, pick, plays) -> tuple[int, list[tuple]]:
         """What opens here changed under the queue (PlaybackManager.
         reach_changed): the way in of every slot `pick` names, read through
@@ -420,6 +454,7 @@ class CanonicalQueue:
         read raced), and the raced; the version is bumped when any
         changed."""
         ticket, rows = read
+        lengths = _file_lengths([(it, play) for it, _seen, play in rows if play != it.play])
         with self._lock:
             queued = {id(it) for it in self._items}
             self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
@@ -441,8 +476,9 @@ class CanonicalQueue:
                     continue
                 _set_play(it, play)
                 changed.append(it)
+            for it in changed:
+                it.duration_seconds = lengths.get(id(it), it.duration_seconds)
             if changed:
-                _file_lengths(changed)
                 self._version += 1
             return changed, owed, []
 
@@ -601,6 +637,15 @@ class CanonicalQueue:
         }
 
 
+def place_behind(head: Iterable[QueueItem], items: list[QueueItem]) -> int:
+    """How many of the queue's slots (`items`) a slot the queue let go stands
+    behind while an output plays it out, `head` the slots before it as it went:
+    up to the last of those still queued — none, at the queue's head. What
+    follows that place plays next."""
+    before = {id(it) for it in head}
+    return max((n for n, it in enumerate(items, 1) if id(it) in before), default=0)
+
+
 def _set_play(item: QueueItem, play: Optional[dict]) -> None:
     """The slot's way in is `play` now; one that is no provider's stream any
     more keeps nothing a stream told of itself (its provider). Caller holds
@@ -624,23 +669,23 @@ def _still(item: QueueItem, seen: tuple) -> bool:
             and item.media_file_id == media_file_id and item.track_id == track_id)
 
 
-def _file_lengths(items: list[QueueItem]) -> None:
-    """Each of `items` whose way in is a file of this node shows that file's
-    length — a stream's landing wrote its own (CanonicalQueue.
-    refresh_proxy_items). Caller holds the queue's lock."""
-    by_file = {}
-    for it in items:
-        src = it.opener()
+def _file_lengths(ways_in: list[tuple[QueueItem, Optional[dict]]]) -> dict[int, float]:
+    """id(item) → the length to show of each whose way in is to be a file of
+    this node, that file's — a stream's landing wrote its own (CanonicalQueue.
+    refresh_proxy_items). Read before the queue's lock is taken: who waits for
+    that lock waits for no database."""
+    file_of = {}
+    for it, play in ways_in:
+        src = play or it.source
         if src.get("kind") == "file":
-            by_file.setdefault(src.get("media_file_id") or it.media_file_id, []).append(it)
-    by_file.pop(None, None)
-    if not by_file:
-        return
-    for r in _db_query("SELECT id, duration_seconds FROM media_files "
-                       "WHERE id = ANY(%(ids)s) AND duration_seconds IS NOT NULL",
-                       {"ids": list(by_file)}):
-        for it in by_file[r["id"]]:
-            it.duration_seconds = float(r["duration_seconds"])
+            file_of[id(it)] = src.get("media_file_id") or it.media_file_id
+    ids = sorted({mid for mid in file_of.values() if mid is not None})
+    if not ids:
+        return {}
+    seconds = {r["id"]: float(r["duration_seconds"]) for r in _db_query(
+        "SELECT id, duration_seconds FROM media_files "
+        "WHERE id = ANY(%(ids)s) AND duration_seconds IS NOT NULL", {"ids": ids})}
+    return {slot: seconds[mid] for slot, mid in file_of.items() if mid in seconds}
 
 
 # -- item constructors -----------------------------------------------------
@@ -661,6 +706,25 @@ _MEDIA_ITEM_SQL = f"""
 """
 
 
+# What each slot is shown with: its file's cover, and one of no file here (held
+# at an HQPlayer, streamed) its album's
+_COVERS_SQL = f"""
+    SELECT s.slot, al.id IS NOT NULL AS known, al.cover_url,
+           (CASE WHEN mf.id IS NOT NULL THEN {shown_cover()} ELSE {album_cover('al.id')} END)::text AS cover_id
+    FROM unnest(%(mids)s::int[], %(aids)s::uuid[]) WITH ORDINALITY AS s(mid, album_id, slot)
+    LEFT JOIN media_files mf ON mf.id = s.mid
+    LEFT JOIN album_variants av ON av.id = mf.album_variant_id
+    LEFT JOIN albums al ON al.id = COALESCE(av.album_id, s.album_id)
+"""
+
+
+def _worn(r: dict) -> tuple[Optional[str], Optional[str]]:
+    """(cover_id, cover_url) of a row: the album's own URL only where no file
+    carries a cover — the rule every album surface follows (coverUrl() prefers
+    the URL). A held album's is the Cover Art Archive front it was given."""
+    return r["cover_id"], None if r["cover_id"] else r["cover_url"]
+
+
 def file_source(r: dict) -> dict:
     """The `file` source of a media_files row (file_path, file_format, the
     CUE bounds)."""
@@ -676,6 +740,7 @@ def file_source(r: dict) -> dict:
 
 
 def _item_from_media_row(r: dict) -> QueueItem:
+    cover_id, cover_url = _worn(r)
     return QueueItem(
         track_id=r["track_uuid"],
         media_file_id=r["id"],
@@ -687,10 +752,8 @@ def _item_from_media_row(r: dict) -> QueueItem:
         track_number=r["track_number"],
         duration_seconds=(float(r["duration_seconds"])
                           if r["duration_seconds"] is not None else None),
-        cover_id=r["cover_id"],
-        # the album's own URL only where no file carries a cover — the rule
-        # every album surface follows (coverUrl() prefers the URL)
-        cover_url=None if r["cover_id"] else r.get("cover_url"),
+        cover_id=cover_id,
+        cover_url=cover_url,
     )
 
 
@@ -913,12 +976,10 @@ def items_for_media_ids(ids: list[int]) -> list[QueueItem]:
     return [_item_from_media_row(r) for r in rows]
 
 
-_HQP_ITEM_SQL = """
+_HQP_ITEM_SQL = f"""
     SELECT hf.id, hf.hqp_path, hf.file_format, av.hqp_endpoint_id,
            t.id::text AS track_uuid, t.title, hf.track_number, hf.duration_seconds,
-           (SELECT mf.cover_id::text FROM media_files mf
-            JOIN album_variants av2 ON av2.id = mf.album_variant_id
-            WHERE av2.album_id = al.id AND mf.cover_id IS NOT NULL LIMIT 1) AS cover_id,
+           {album_cover('al.id')}::text AS cover_id,
            al.cover_url, a.name AS artist, al.title AS album, al.id::text AS album_id
     FROM hqp_library_files hf
     JOIN tracks t ON hf.track_id = t.id
@@ -930,6 +991,7 @@ _HQP_ITEM_SQL = """
 
 
 def _item_from_hqp_row(r: dict) -> QueueItem:
+    cover_id, cover_url = _worn(r)
     return QueueItem(
         track_id=r["track_uuid"],
         media_file_id=None,
@@ -942,12 +1004,8 @@ def _item_from_hqp_row(r: dict) -> QueueItem:
         track_number=r["track_number"],
         duration_seconds=(float(r["duration_seconds"])
                           if r["duration_seconds"] is not None else None),
-        cover_id=r["cover_id"],
-        # No bytes here to read a cover from: the album's own URL (the Cover
-        # Art Archive front a held album is given) is what the mini-player
-        # and Now Playing show, as the album page does — unless a local rip
-        # of the album carries a cover.
-        cover_url=None if r["cover_id"] else r.get("cover_url"),
+        cover_id=cover_id,
+        cover_url=cover_url,
     )
 
 

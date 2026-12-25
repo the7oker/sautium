@@ -190,14 +190,16 @@ def env_folder() -> Optional[str]:
 # write drops them (invalidate): a reader on the play path — a file served to a
 # renderer, a slot's way in — asks the database nothing.
 _rows: Optional[List[Dict[str, Any]]] = None
+_rows_written = 0                    # how often the table was written
 _rows_lock = threading.Lock()
 
 
 def invalidate() -> None:
     """The folders changed (a write of the table): read again at next use."""
-    global _rows
+    global _rows, _rows_written
     with _rows_lock:
         _rows = None
+        _rows_written += 1
 
 
 def given() -> List[Dict[str, Any]]:
@@ -206,9 +208,16 @@ def given() -> List[Dict[str, Any]]:
     its row)."""
     global _rows
     with _rows_lock:
-        if _rows is None:
-            _rows = [dict(r) for r in db_query("SELECT id, path, label FROM library_folders ORDER BY added_at, id")]
-        rows = [dict(r) for r in _rows]
+        kept, written = _rows, _rows_written
+    if kept is None:
+        # Read outside the lock, which a reader on the play path takes: a page
+        # that stood in line for its connection held him behind it. Kept
+        # unless the table was written meanwhile.
+        kept = db_query("SELECT id, path, label FROM library_folders ORDER BY added_at, id")
+        with _rows_lock:
+            if written == _rows_written:
+                _rows = kept
+    rows = [dict(r) for r in kept]
     env = env_folder()
     if env is not None and not any(_key(r["path"]) == _key(env) for r in rows):
         rows.append({"id": None, "path": env, "label": None})
@@ -461,6 +470,9 @@ def _unnest(cur) -> None:
                     RETURNING i.path, o.path""")
     for inner, outer in cur.fetchall():
         logger.info("music folder %s is part of %s: one folder from now on", inner, outer)
+        # due as a new one is: what it was read under says nothing of the inner
+        cur.execute("UPDATE library_folders SET tags_read_rev = NULL, pictures_seen_rev = NULL WHERE path = %s",
+                    (outer,))
 
 
 def _label_of(real: str) -> Optional[str]:

@@ -17,6 +17,7 @@ import shutil
 import threading
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ from tests.test_artist_photo_db import picture
 import covers  # noqa: E402
 import db_pool  # noqa: E402
 import folder_pictures  # noqa: E402
+import library_root  # noqa: E402
 from database import get_db_context  # noqa: E402
 from mutagen.flac import FLAC, Picture  # noqa: E402
 from routers import covers as covers_route  # noqa: E402
@@ -44,9 +46,8 @@ def node(cur, library, template, monkeypatch, scratch_dsn):  # noqa: F811
     for table in ("artist_photos", "library_pictures", "media_files", "albums"):
         cur.execute(f"DELETE FROM {table}")
     cur.execute("DELETE FROM covers WHERE id <> %s", (NONE,))
-    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                (folder_pictures.SEEN_KEY, str(folder_pictures.SEEN_REV)))
+    library_root.apply()
+    cur.execute("UPDATE library_folders SET pictures_seen_rev = %s", (folder_pictures.SEEN_REV,))
     node = SimpleNamespace(cur=cur, root=library, dsn=scratch_dsn, held=_held, archive=lambda url: (404, "", b""), asked=[])
 
     async def fetch_art(source, url, quiet=False):
@@ -597,6 +598,37 @@ def test_a_sleeve_and_the_pictures_in_the_files_changed_at_once_leave_neither(no
         assert served(mf) == (200, etag(picture("new")))
 
 
+def sheet(folder, *starts):
+    """The folder's image cut into tracks by a sheet beside it; none: the image is one file again."""
+    cue = folder / "01.cue"
+    cue.unlink(missing_ok=True)
+    if starts:
+        cue.write_text('PERFORMER "Aurora"\nTITLE "LP"\nFILE "01.flac" WAVE\n' + "".join(
+            f'  TRACK {n:02} AUDIO\n    TITLE "Part {n} at {s}"\n    INDEX 01 00:{s:02}:00\n'
+            for n, s in enumerate(starts, 1)))
+
+
+@pytest.mark.parametrize("before, after", [((0, 1), (2,)), ((0, 1), ()), ((), (0, 1))])
+def test_a_sheet_that_drops_tracks_takes_the_picture_only_they_wore(node, before, after):
+    """B-633: the rows a changed sheet takes away — here every row of the
+    image, whose picture was embedded anew too — left theirs in `covers` for
+    good; one another album wears stays."""
+    folder = node.album("LP", picture("old"), tracks=1)
+    node.album("Other", picture("shared"), tracks=1)
+    sheet(folder, *before)
+    _scan()
+    for mf in files(node):
+        show(mf)
+    assert worn(node, "LP") == [cover_of(picture("old"))] * (len(before) or 1)
+    embed(folder / "01.flac", picture("shared"))
+    sheet(folder, *after)
+    assert _scan()["superseded"] == (len(before) or 1)
+    assert worn(node, "LP") == [None] * (len(after) or 1)
+    assert kept(node, "old", "shared") == {"shared"}
+    for mf in files(node):
+        assert served(mf) == (200, etag(picture("shared")))
+
+
 def remove(node, folder):
     """A folder's files deleted, a Rescan, and the person's yes to their removal."""
     import scanner
@@ -623,7 +655,7 @@ def test_a_removal_takes_the_pictures_only_its_files_wore(node):
     assert node.cur.fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("wearer", ["the owner's avatar", "a friend's", "an artist's photo", "a session", "the queue"])
+@pytest.mark.parametrize("wearer", ["the owner's avatar", "a friend's", "an artist's photo", "a session"])
 def test_a_picture_somebody_else_wears_outlives_the_file(node, wearer):
     node.album("LP", picture("old"), picture("shared"))
     node.album("Other", picture("shared"))
@@ -631,25 +663,210 @@ def test_a_picture_somebody_else_wears_outlives_the_file(node, wearer):
     for mf in files(node):
         show(mf)
     old = cover_of(picture("old"))
-    node.cur.execute("DELETE FROM user_settings WHERE key = 'player.queue'")
     node.cur.execute({
         "the owner's avatar": "UPDATE user_profile SET avatar_cover_id = %s",
         "a friend's": "INSERT INTO friends (public_key_hex, invite_code, avatar_cover_id) VALUES ('k', 'c', %s)",
         "an artist's photo": "INSERT INTO artist_photos (artist_id, source, cover_id) "
                              "SELECT id, 'owner', %s FROM artists WHERE name = 'Aurora'",
         "a session": "INSERT INTO listening_sessions (origin, title, cover_id, ended_at) VALUES ('mix', 'M', %s, now())",
-        "the queue": "INSERT INTO user_settings (key, value) VALUES ('player.queue', "
-                     "jsonb_build_object('items', jsonb_build_array(jsonb_build_object('cover_id', %s::text))))",
     }[wearer], (old,))
     assert node.cur.rowcount == 1
     try:
         remove(node, "LP")
         assert kept(node, "old") == {"old"}
     finally:
-        node.cur.execute("DELETE FROM user_settings WHERE key = 'player.queue'")
         node.cur.execute("DELETE FROM friends")
         node.cur.execute("DELETE FROM listening_sessions")
         node.cur.execute("UPDATE user_profile SET avatar_cover_id = NULL")
+
+
+# ── the queue is shown with what its files wear then ─────────────────────────
+
+@pytest.fixture
+def player(node):
+    """`queue(folder)`: a player whose queue is a folder's files, as they are
+    now; `after_a_restart()`: the next process's, of the queue the last one
+    stored."""
+    from playback import queue
+    from playback.manager import PlaybackManager
+
+    def fresh():
+        m = PlaybackManager()
+        m.lane.maintain = m._schedule_persist = lambda: None
+        return m
+
+    def queued(folder):
+        player.manager = fresh()
+        player.manager.queue.replace(queue.items_for_media_ids(files(node, folder)))
+        return player.manager
+
+    def after_a_restart():
+        player.manager._persist_queue()
+        player.manager = fresh()
+        player.manager._restore_persisted_queue()
+        return player.manager
+    player = SimpleNamespace(queue=queued, after_a_restart=after_a_restart)
+    yield player
+    node.cur.execute("DELETE FROM user_settings WHERE key = 'player.queue'")
+
+
+def rows(manager):
+    return [t["cover_id"] for t in manager.playlist()["tracks"]]
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("since", ["went", "another", "came"])
+def test_the_queue_s_rows_follow_their_files_covers(node, player, since, restarted):
+    """A cover that delta 139 deleted, one the disk changed, one that was not
+    there yet: the album's page was right, the queue's sheet, a renderer and
+    the first status were not until the tracks were queued again."""
+    folder = node.album("LP", *([] if since == "came" else [picture("old")]))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    manager = player.queue("LP")
+    assert rows(manager) == [NONE if since == "came" else cover_of(picture("old"))] * 2
+    now = None
+    if since == "went":
+        node.cur.execute("DELETE FROM covers WHERE id = %s", (cover_of(picture("old")),))
+    else:
+        now = cover_of(picture("new"))
+        (folder / "cover.jpg").write_bytes(picture("new"))
+        for f in sorted(folder.glob("*.flac")):
+            embed(f, picture("new"))
+        _scan()
+        for mf in files(node):
+            show(mf)
+        assert kept(node, "old") == set()
+    if restarted:
+        manager = player.after_a_restart()
+        assert [it.cover_id for it in manager.queue.snapshot()] == [now] * 2      # what its first status says
+    assert rows(manager) == [now] * 2
+    assert [t["id"] for t in manager.playlist()["tracks"]] == files(node)       # a row with none asks by its file
+
+
+@contextmanager
+def _no_connection_left():
+    """Every connection of the shared pool in use: it refuses at once."""
+    taken = []
+    with pytest.raises(pools.PoolError):
+        while True:
+            taken.append(db_pool._get_pool().getconn())
+    try:
+        yield
+    finally:
+        for conn in taken:
+            db_pool._get_pool().putconn(conn)
+
+
+def test_a_queue_is_shown_whole_where_its_covers_cannot_be_read(node, player, caplog):
+    """With the pictures it had, and a line in the log; the next read has
+    what its files wear."""
+    node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    manager = player.queue("LP")
+    node.cur.execute("DELETE FROM covers WHERE id = %s", (cover_of(picture("old")),))
+    with _no_connection_left(), caplog.at_level("WARNING", logger="playback.queue"):
+        shown = manager.playlist()["tracks"]
+    assert [(t["id"], t["cover_id"]) for t in shown] == [(mf, cover_of(picture("old"))) for mf in files(node)]
+    [said] = caplog.records
+    assert "connection pool exhausted" in said.getMessage() and not said.exc_info
+    assert rows(manager) == [None] * 2
+
+
+def test_a_queue_is_restored_whole_where_its_covers_cannot_be_read(node, player, monkeypatch):
+    from playback import queue
+    node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    player.queue("LP")
+    ask, refused = queue._db_query, []
+
+    def busy(sql, params=None):
+        if sql is not queue._COVERS_SQL or refused:
+            return ask(sql, params)
+        refused.append(1)
+        with _no_connection_left():
+            return ask(sql, params)
+    monkeypatch.setattr(queue, "_db_query", busy)
+    manager = player.after_a_restart()
+    assert refused
+    assert [(it.media_file_id, it.cover_id) for it in manager.queue.snapshot()] == [(mf, None) for mf in files(node)]
+    assert rows(manager) == [cover_of(picture("old"))] * 2
+
+
+def test_a_queue_keeps_no_picture_its_files_wear_no_more(node, player):
+    """The sweep asks what a picture is worn by, and the queue shows none that
+    no file wears."""
+    node.album("LP", picture("old"), picture("shared"))
+    node.album("Other", picture("shared"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    manager = player.queue("LP")
+    manager._persist_queue()
+    remove(node, "LP")
+    assert kept(node, "old", "shared") == {"shared"}
+    for m in (manager, player.after_a_restart()):
+        m.rebind_files()
+        assert [t["cover_id"] for t in m.playlist()["tracks"]] == [None, None]
+
+
+def test_a_held_track_s_slot_is_shown_with_its_album_s_cover(node, player):
+    """Its file lies at an HQPlayer: the album's local copy has the picture,
+    whichever of its files has it."""
+    from playback import queue
+    node.album("LP", None, picture("red"), tracks=3)
+    _scan()
+    for mf in files(node):
+        show(mf)
+    assert worn(node) == [NONE, cover_of(picture("red")), NONE]
+    node.cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('Box') RETURNING id")
+    endpoint = node.cur.fetchone()[0]
+    try:
+        node.cur.execute("""
+            WITH held AS (INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id)
+                          SELECT av.album_id, '/box', 'hqplayer', %s FROM album_variants av LIMIT 1 RETURNING id)
+            INSERT INTO hqp_library_files (album_variant_id, track_id, hqp_path, file_format, duration_seconds)
+            SELECT held.id, mf.track_id, '/box/' || mf.id, 'FLAC', 1 FROM held, media_files mf RETURNING id""", (endpoint,))
+        held = [r[0] for r in node.cur.fetchall()]
+        manager = player.queue("LP")
+        manager.queue.replace(list(queue.items_for_hqp_ids(held).values()))
+        assert [it.cover_id for it in manager.queue.snapshot()] == [cover_of(picture("red"))] * 3
+        node.cur.execute("DELETE FROM covers WHERE id = %s", (cover_of(picture("red")),))
+        node.cur.execute("UPDATE albums SET cover_url = 'https://coverartarchive.org/front'")
+        assert [(t["cover_id"], t["cover_url"]) for t in manager.playlist()["tracks"]] \
+            == [(None, "https://coverartarchive.org/front")] * 3
+    finally:
+        node.cur.execute("DELETE FROM album_variants WHERE hqp_endpoint_id = %s", (endpoint,))
+        node.cur.execute("DELETE FROM hqp_endpoints WHERE id = %s", (endpoint,))
+
+
+def test_a_renderer_is_given_the_cover_its_track_wears_as_it_is_handed_over(node, player, monkeypatch):
+    from playback import dlna_backend
+    from streaming import service
+    folder = node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    manager = player.queue("LP")
+    for f in sorted(folder.glob("*.flac")):
+        embed(f, picture("new"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    given = []
+    proxy = SimpleNamespace(blob_token_for=lambda key: None, art_url=lambda token, host: f"http://{host}/art/{token}",
+                            register_blob=lambda key, data, mime: given.append((key, mime)) or "token")
+    monkeypatch.setattr(service, "ensure_proxy", lambda: proxy)
+    monkeypatch.setattr(dlna_backend, "media_host", lambda peer: "node.test")
+    renderer = SimpleNamespace(_queue=manager.queue, _peer_host="renderer.test", _art_misses=set(),
+                               _load_cover_jpeg=dlna_backend.DlnaBackend._load_cover_jpeg, _fetch_cover_jpeg=None)
+    url = asyncio.run(dlna_backend.DlnaBackend._art_url(renderer, manager.queue.item_at(1)))
+    assert (url, given) == ("http://node.test/art/token", [(cover_of(picture("new")), "image/jpeg")])
 
 
 # ── the update ───────────────────────────────────────────────────────────────
@@ -668,7 +885,7 @@ def test_the_first_walk_that_hands_in_sleeves_has_only_what_moved_looked_for(nod
         show(mf)
     node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/came/%%'", (NONE,))
     node.cur.execute("DELETE FROM library_pictures")
-    node.cur.execute("UPDATE user_settings SET value = '1' WHERE key = %s", (folder_pictures.SEEN_KEY,))
+    node.cur.execute("UPDATE library_folders SET pictures_seen_rev = 1")
 
     (node.root / "changed" / "folder.jpg").write_bytes(picture("another"))
     (node.root / "removed" / "folder.jpg").unlink()

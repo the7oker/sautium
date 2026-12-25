@@ -20,7 +20,9 @@ import mutagen  # noqa: E402
 from mutagen.id3 import ID3, TALB, TIT2, TPE1, TRCK  # noqa: E402
 
 import folder_pictures  # noqa: E402
+import library_root  # noqa: E402
 import scanner  # noqa: E402
+from database import get_db_context  # noqa: E402
 from tests.test_dlna_backend import dsf_bytes  # noqa: E402
 from tests.test_library_reread_db import _clean, _flac, _scan, pytestmark, template  # noqa: E402,F401
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
@@ -109,31 +111,37 @@ def test_a_node_no_event_reaches_walks_its_library_only_for_such_files(cur, libr
     """Docker Desktop's bind: the start queues a whole walk while reread_due() says so (library_watch)."""
     _clean(cur)
     cur.execute("DELETE FROM library_left_out")
-    cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([scanner.TAGS_READ_KEY, folder_pictures.SEEN_KEY],))
-    assert scanner.reread_due()                     # no walk has read this library yet
+    library_root.apply()                            # the folder's row, as a start writes it
+    (folder,) = library_root.paths()
+
+    def due():
+        return scanner.reread_due(folder)
+    assert due()                                    # no walk has read this library yet
     _flac(template, library / "LP" / "a.flac", "One", "Aurora", "LP")
     _as_the_reader_before()
-    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                (folder_pictures.SEEN_KEY, json.dumps(folder_pictures.SEEN_REV)))
-    cur.execute("SELECT value FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))
-    assert cur.fetchone() == (3,) and not scanner.reread_due()
+    cur.execute("SELECT tags_read_rev, pictures_seen_rev FROM library_folders")
+    assert cur.fetchone() == (3, folder_pictures.SEEN_REV) and not due()
     cur.execute("INSERT INTO library_left_out VALUES ('/f', 'a.tta', 'no_title', now())")
-    assert scanner.reread_due()                     # it may be named by what this reader takes
+    assert not due()                                # no folder of the library's holds it
+    cur.execute("UPDATE library_left_out SET folder = %s", (f"{folder}/LP",))
+    assert due()                                    # it may be named by what this reader takes
     _scan()                                         # the walk it owes finds nothing to read, and is the last
     cur.execute("SELECT count(*) FROM library_left_out")
-    assert cur.fetchone() == (1,) and not scanner.reread_due()
+    assert cur.fetchone() == (1,) and not due()
 
     cur.execute("DELETE FROM library_left_out")
     _wv(library / "LP" / "b.wv", "Two", track="2")
     _as_the_reader_before()
-    assert scanner.reread_due()
+    assert due()
     (library / "LP" / "b.wv").write_bytes(b"no music")          # the one due file opens no more: walked, and done
     _scan()
-    assert not scanner.reread_due()
+    assert not due()
     cur.execute("SELECT count(*) FROM media_files WHERE tags_read_rev = 3")
     assert cur.fetchone() == (2,)                               # the file no event would bring, and the FLAC
-    cur.execute("DELETE FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))        # canon/letters asks for one
-    assert scanner.reread_due()
+    with get_db_context() as db:
+        scanner.read_again(db)                                  # canon/letters asks for one
+        db.commit()
+    assert due()
 
 
 @pytest.mark.parametrize("analysed", ["1-1.wv", "2-1.wv"])

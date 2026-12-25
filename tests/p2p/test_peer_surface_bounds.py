@@ -269,7 +269,7 @@ def test_a_lane_takes_its_connections_from_its_own_pool(monkeypatch):
         def putconn(self, conn):
             pass
 
-    monkeypatch.setattr(db_pool.psycopg2.pool, "ThreadedConnectionPool", Pool)
+    monkeypatch.setattr(db_pool, "LivePool", Pool)
     monkeypatch.setattr(db_pool, "_pool", None)
     monkeypatch.setattr(db_pool, "_lane_pools", {})
 

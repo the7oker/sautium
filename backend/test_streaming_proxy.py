@@ -811,6 +811,90 @@ def test_a_refetch_that_fails_is_told_and_comes_back_with_no_fetch():
     assert failed == [tok] and not proxy.bytes_away(tok)
 
 
+def _no_answer(proxy, prov, tok):
+    """The bytes of `tok` dropped by the budget, the gate of their refetch
+    with no database to ask: who asked it, what each read of the stream gave,
+    and what makes the database answer again."""
+    import psycopg2
+    proxy.wait_ready(tok, timeout=5)
+    proxy.enforce_budget(set(), [tok], 0)
+    asked, admits = [], proxy.link_admissible
+
+    def away(provider, query):
+        asked.append(query.title)
+        raise psycopg2.OperationalError("connection refused")
+    proxy.link_admissible = away
+    return asked, lambda: setattr(proxy, "link_admissible", admits)
+
+
+def test_a_stream_whose_gate_had_no_answer_is_asked_about_by_each_read_and_by_nothing_else():
+    """An output that reads it again got the old answer, the database back
+    for long: it was asked anew only at the queue's next look. A read asks
+    once and is answered; between two reads nobody asks, and the lane's want
+    is not in it either: an output asks at the pace it reads at."""
+    prov, proxy = _Instant("p"), _proxy()
+    told = []
+    proxy.track_failed_hooks.append(lambda e: told.append(e.token))
+    tok = _mint(proxy, prov, "a1")[0]
+    asked, answers = _no_answer(proxy, prov, tok)
+    for n in range(1, 6):
+        e = proxy.wait_ready(tok, timeout=5, front=True)
+        assert e.error and e.audio is None and len(asked) == len(told) == n
+        for _ in range(3):
+            proxy.demand(tok)
+            proxy.wake()
+        assert not proxy.wanted(tok) and not proxy.bytes_away(tok)
+        assert proxy.state(tok) == ("waiting", None, None) and len(asked) == n
+    answers()
+    assert proxy.wait_ready(tok, timeout=5, front=True).audio is not None
+    assert prov.fetched == ["a1", "a1"] and proxy.state(tok)[0] == "ready"
+
+
+def test_a_read_that_comes_while_another_asks_waits_for_its_answer():
+    """HQPlayer opens a stream more than once at a time."""
+    prov, proxy = _Instant("p"), _proxy()
+    tok = _mint(proxy, prov, "a1")[0]
+    asked, _answers = _no_answer(proxy, prov, tok)
+    assert proxy.wait_ready(tok, timeout=5).error
+    refuse, asks, let = proxy.link_admissible, threading.Event(), threading.Event()
+    proxy.link_admissible = lambda *a: (asks.set(), let.wait(5), refuse(*a))
+    first = threading.Thread(target=proxy.wait_ready, args=(tok, 5), daemon=True)
+    first.start()
+    assert asks.wait(5)
+    for _ in range(3):
+        with pytest.raises(TimeoutError):
+            proxy.wait_ready(tok, timeout=0.05, front=True)
+    let.set()
+    first.join(5)
+    assert not first.is_alive() and asked == ["a1", "a1"]
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_an_output_is_served_once_the_database_answers(method):
+    import urllib.error
+    import urllib.request
+    prov = _Instant("p")
+    proxy = MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"k", bind_host="127.0.0.1")
+    proxy.start()
+
+    def read():
+        req = urllib.request.Request(f"http://127.0.0.1:{proxy._httpd.server_address[1]}/preview/{tok}",
+                                     method=method)
+        try:
+            return urllib.request.urlopen(req, timeout=5).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        tok = _mint(proxy, prov, "a1")[0]
+        asked, answers = _no_answer(proxy, prov, tok)
+        assert proxy.wait_ready(tok, timeout=5).error
+        assert read() == 502 and len(asked) == 2
+        answers()
+        assert read() == 200
+    finally:
+        proxy._httpd.shutdown()
+
+
 def test_a_refetch_that_lands_in_another_shape_says_so():
     """The demo channel's bytes dropped (its listen spent), the refetch
     lands on the next provider: another size and type than the consumers

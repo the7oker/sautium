@@ -63,7 +63,7 @@ from playback import hqp_benchmark
 from playback.hqp_benchmark import _building
 from playback.hqp_link import (NOT_ANSWERING, QUESTION_WAIT_S, UNFINISHED, Building, Dropped,
                                GaveUp, HqpLink, Item, NotAnswering, Owed, background, through)
-from playback.queue import CanonicalQueue, QueueItem
+from playback.queue import CanonicalQueue, QueueItem, place_behind
 
 logger = logging.getLogger(__name__)
 
@@ -4255,10 +4255,8 @@ class HqpBackend(PlayerBackend):
 
     def _out_at(self, passing: _Passing, items: list) -> int:
         """How many of the queue's slots (`items`) the node's own removal
-        playing out stands behind: up to the last of the slots that were
-        before it still queued — none, at the queue's head."""
-        head = {id(it) for it in passing.head}
-        return max((i for i, it in enumerate(items, 1) if id(it) in head), default=0)
+        playing out stands behind."""
+        return place_behind(passing.head, items)
 
     def _pass_by(self, status, read_at: float) -> Optional[_Passing]:
         """The poller's word on the node's own removal playing out: a tick

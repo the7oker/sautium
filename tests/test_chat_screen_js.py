@@ -34,7 +34,8 @@ def _block(head: str, end: str = "\n  }\n") -> str:
 CODE = "\n".join((
     _block("const typedHere = {", "\n  };\n"), _block("function fieldLimit("), _block("function httpError("),
     _block("function unreachableCopy("), _block("function unansweredWords("), _block("function cameTooLate("),
-    _block("const CAME_TOO_LATE", ";\n"), _block("async function refusalWords("), _block("async function onceInFlight("),
+    _block("const CAME_TOO_LATE", ";\n"), _block("async function refusalWords("), _block("async function takenOrSaid("),
+    _block("async function onceInFlight("),
     _block("function tsStampLabel("), _block("const MESSAGE_STATE_LINE", ";\n"), _block("const SUPPORT_WAIT_LINE", ";\n"),
     _block("function threadRows("), _block("const THREAD_PAGE", ";\n"), _block("const THREAD_KEPT", ";\n"),
     _block("const MESSAGE_MAX", ";\n"), _block("function threadPage("), _block("async function renderChatThread(")))

@@ -8,6 +8,7 @@ Handles:
 - Schema migrations (numbered SQL files)
 """
 
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -170,6 +171,15 @@ def grant_assistant_reads(cur) -> None:
                      ", ".join(sorted(missing)))
     cur.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(
         sql.SQL(", ").join(sql.Identifier(t) for t in ASSISTANT_READS if t not in missing), role))
+
+
+def grant_assistant_read(cur, table: str) -> None:
+    """The assistant's read of one table made anew in an old one's place,
+    which took the grant with it, in the caller's transaction."""
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ASSISTANT_ROLE,))
+    if table in ASSISTANT_READS and cur.fetchone():
+        cur.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(table),
+                                                                sql.Identifier(ASSISTANT_ROLE)))
 
 
 def end_assistant_sessions(cur, keep: Optional[int] = None) -> int:
@@ -1241,7 +1251,7 @@ shared_preload_libraries = ''
 log_destination = 'stderr'
 logging_collector = off
 # Single-node appliance, no replication/PITR: minimal WAL lets the MB-dump
-# loader's TRUNCATE+COPY-in-one-txn skip WAL; 4GB keeps a 21GB dump load from
+# loader's COPY into a table its own transaction made skip WAL; 4GB keeps a 21GB dump load from
 # checkpointing every ~1GB written (mirrors docker-compose.yml).
 wal_level = minimal
 max_wal_senders = 0
@@ -1300,14 +1310,35 @@ def _log_server_log_tail(data_dir: Path, lines: int = 15) -> None:
         logger.error("PostgreSQL server.log (tail):\n%s", "\n".join(tail))
 
 
-def start_postgres(port: int = 5432) -> bool:
-    """Whether a server runs on the node's data folder, started now unless
-    one does. Running is not yet taking connections (wait_until_accepting)."""
+def running_port() -> Optional[int]:
+    """The port the node's server listens on, by its own word (the fourth line
+    of postmaster.pid, there from its first write), or None where none runs."""
     data_dir = get_pg_data_dir()
-    _ensure_conf_settings(data_dir)
+    if _running_postmaster(data_dir) is None:
+        return None
+    try:
+        return int((data_dir / "postmaster.pid").read_text().split("\n")[3])
+    except (FileNotFoundError, ValueError, IndexError):
+        return None             # it ended since
+
+
+def start_postgres(port: int = 5432) -> bool:
+    """Whether a server runs on the node's data folder at `port`, started now
+    unless one does. One that runs at another port is stopped and started
+    again at this: a server takes its port at its start alone, and one left
+    where it was made every start after the port's change in Settings & Tools
+    wait at the new one for nobody (until 2026-12-25). Running is not yet
+    taking connections (wait_until_accepting)."""
+    data_dir = get_pg_data_dir()
     if _running_postmaster(data_dir) is not None:
-        logger.info("PostgreSQL is already running")
-        return True
+        at = running_port()
+        if at == port:
+            logger.info("PostgreSQL is already running")
+            return True
+        logger.info("PostgreSQL runs at port %s, and is to run at %d: stopping it", at, port)
+        if not stop_postgres():
+            return False
+    _ensure_conf_settings(data_dir)
 
     pid_file = data_dir / "postmaster.pid"
     if pid_file.exists():
@@ -1422,7 +1453,16 @@ def settle_password(config: dict, port: int) -> Optional[str]:
     otherwise why the start stops. One it refuses gives way to the last
     start's (config_manager.last_start_env) where the cluster takes that:
     until 0.3.20 a settings file that did not read was written over with a
-    password of its own."""
+    password of its own. A server that went meanwhile is said as the wait
+    before this says it, never in the driver's words."""
+    try:
+        return _settle_password(config, port)
+    except psycopg2.OperationalError as e:
+        logger.error(f"PostgreSQL went before it was asked for the password: {e}")
+        return "PostgreSQL does not accept connections"
+
+
+def _settle_password(config: dict, port: int) -> Optional[str]:
     if _takes_password(config["postgres_password"], port):
         return None
     if not is_postgres_running():
@@ -1514,7 +1554,8 @@ def create_database(
 ) -> None:
     """Create the sautium role, sautium database, and install pgvector. A
     database missing because a restore's swap was cut is put back, never made
-    empty (node_backup.settle_swap: its words go to `notes`). `restored` is
+    empty (node_backup.settle_swap: its words go to `notes`), and the copy a
+    cut restore left beside one that stands goes. `restored` is
     called as soon as that finished the restore: no later start finds anything
     to finish, whatever stops this one."""
     from desktop import node_backup
@@ -1545,19 +1586,16 @@ def create_database(
                 logger.info("Created role 'sautium'")
 
             # Create database if not exists
-            held = "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
-            cur.execute(held)
-            if not cur.fetchone():
-                settled = node_backup.settle_swap(node_backup.PgTarget(
-                    host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
-                    admin_user="postgres", admin_password=password))
-                if settled is not None:
-                    logger.warning(settled.words)
-                    if settled.finished:
-                        restored()
-                    if notes is not None:
-                        notes.append(settled.words)
-            cur.execute(held)
+            settled = node_backup.settle_swap(node_backup.PgTarget(
+                host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
+                admin_user="postgres", admin_password=password))
+            if settled is not None:
+                logger.warning(settled.words)
+                if settled.finished:
+                    restored()
+                if notes is not None:
+                    notes.append(settled.words)
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = 'sautium'")
             if not cur.fetchone():
                 cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
                     launcher_locale(cur)))
@@ -1904,7 +1942,9 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
     (backend/db_migrate.py at startup, Docker included) and a restore.
     Before the files it ends whatever session of the assistant's login is
     left in this database (end_assistant_sessions): a statement a stopped
-    backend's turn left running would hold the locks a delta waits for.
+    backend's turn left running would hold the locks a delta waits for. A
+    backup under way holds them too — a launcher's own, a console's — and is
+    waited for before the file, never inside it (node_backup.take_tables).
     After the files it states the assistant's grants (grant_assistant_reads):
     a new table gets its decision, a restored database its lost grants.
 
@@ -1921,6 +1961,15 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         logger.info("No migration files found")
         return 0
 
+    from desktop import node_backup
+
+    @contextlib.contextmanager
+    def waiting():
+        logger.info(node_backup.BACKUP_WAIT)
+        if progress_cb:
+            progress_cb(node_backup.BACKUP_WAIT)
+        yield
+
     ensure_migrations_table(conn)
     with conn.cursor() as cur:
         ended = end_assistant_sessions(cur)
@@ -1929,6 +1978,7 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         # Get already applied migrations
         cur.execute(f"SELECT filename FROM {MIGRATIONS_TABLE}")
         applied = {row[0] for row in cur.fetchall()}
+        conn.commit()
 
         applied_count = 0
         for migration_file in migration_files:
@@ -1943,9 +1993,10 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
             sql = migration_file.read_text(encoding="utf-8")
 
             try:
+                node_backup.take_tables(cur, waiting)
                 cur.execute(sql)
                 cur.execute(
-                    f"INSERT INTO {MIGRATIONS_TABLE} (filename) VALUES (%s)",
+                    f"INSERT INTO {MIGRATIONS_TABLE} (filename, applied_at) VALUES (%s, clock_timestamp())",
                     (filename,),
                 )
                 conn.commit()
@@ -1975,11 +2026,12 @@ def complete_dump_tables(conn) -> List[str]:
     """Build what a restored database's mb_* and lb_* tables lack of 001's
     keys and indexes, in the caller's transaction; returns their names.
 
-    A dump's load takes a table's down, fills it and builds them again one by
-    one (dump_common.drop_indexes), so a backup made meanwhile carries a schema
+    A dump's load puts a table filled without its indexes in the old one's
+    place — without its keys too until 2026-12-25 — and builds them one by one
+    (mb_dump_load.stream_load), so a backup made meanwhile carries a schema
     without them (B-619): no slice could land there (its ON CONFLICT names a
-    key), and the next load, which builds again what it finds, would leave them
-    out for good. For a schema the migrations brought up to date, and for the
+    key or a unique index), and the next load, which builds again what it
+    finds, would leave them out for good. For a schema the migrations brought up to date, and for the
     dumps' tables as a restore leaves them, empty: no row is read.
 
     The keys are read off empty tables 001's own statements make in a schema
@@ -2038,6 +2090,23 @@ def run_migrations(
         conn.close()
 
 
+def settle_ports(config: dict) -> None:
+    """A new node's ports, each one its server can listen on at this machine:
+    those of the settings where they are free, else the next that are, kept
+    in the settings. A second account of a computer with a Sautium of its own
+    runs beside the first, and is told of no port. For the set-up, and a start
+    that makes the database a set-up cut short did not; on a node that stands
+    a port is its owner's to change: its phones and its firewall know it."""
+    from desktop.utils import free_port
+    ports = config["ports"]
+    before = dict(ports)
+    for name, host in (("postgres", LOOPBACK), ("web", "0.0.0.0"), ("media", "0.0.0.0"), ("gena", "0.0.0.0")):
+        ports[name] = free_port(ports[name], host, {p for other, p in ports.items() if other != name})
+    if ports != before:
+        logger.info("Ports taken on this machine: the new node's are %s, not %s", ports, before)
+        save_config(config)
+
+
 def full_init(
     config: dict,
     progress_cb: Optional[Callable] = None,
@@ -2048,11 +2117,11 @@ def full_init(
     service_manager._start_postgres, the same steps):
     0. PostgreSQL's binaries from this release's pin (Windows, macOS)
     1. Initialize cluster (if needed)
-    2. Start PostgreSQL
+    2. Start PostgreSQL, at a port that is free (settle_ports)
     3. Create database/role/pgvector (if needed), fit it to the engine
     4. Run migrations
     """
-    password, port = config["postgres_password"], config["ports"]["postgres"]
+    password = config["postgres_password"]
     if IS_WINDOWS or IS_MACOS:
         failure = ensure_postgres(progress_cb)
         if failure is not None:
@@ -2065,12 +2134,16 @@ def full_init(
     failure = initialize_cluster(password, progress_cb=progress_cb, notes=notes)
     if failure is not None:
         raise RuntimeError(failure)
-    from desktop.utils import port_refusal
     await_closing(progress_cb)
     if progress_cb:
         progress_cb("Starting PostgreSQL...")
+    # One of a set-up cut short runs already, at the port that one took
+    if not is_postgres_running():
+        settle_ports(config)
+    port = config["ports"]["postgres"]
+    # A port taken since it was found free is found again at the next try
     if not start_postgres(port=port):
-        raise RuntimeError(port_refusal(port, LOOPBACK) or "PostgreSQL did not start")
+        raise RuntimeError("PostgreSQL did not start")
     if not wait_until_accepting(port, progress_cb):
         raise RuntimeError("PostgreSQL does not accept connections")
     failure = settle_password(config, port)

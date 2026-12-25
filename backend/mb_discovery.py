@@ -19,7 +19,7 @@ import unit is the artist slice anyway — the UI scope says "Artist or
 album".
 
 Release groups are pre-filtered to what the canon pipeline will actually
-materialize (_ALLOWED_PRIMARY minus _DISQUALIFYING_SECONDARY) so search
+materialize (SHELF_PRIMARY minus SHELF_NOT_SECONDARY) so search
 never shows a click-dead compilation/live row it would then refuse to mint.
 
 P2P search for dump-less nodes was originally DEFERRED over dump-node load
@@ -153,10 +153,14 @@ def remote_search(q: str, limit: int = 10) -> dict:
     {"status": "no_peers"} | {"status": "cooldown", "retry_in": seconds} |
     {"status": "sharing_off"}. Rotation + failover: start at the
     round-robin cursor, skip nodes whose burst is exhausted, take the
-    first that answers; 429 or transport errors move to the next node.
-    Failed attempts count as spend — a dead node must not be free to
-    hammer. Each read is the pinned peer client's, signed when this node
-    has an identity (B-147, B-257)."""
+    first that answers; 429 or transport errors move to the next node. An
+    empty list is the word of one node, whose catalogue may be older or
+    partial, so another is asked before it is given (SEARCH-WORDS-1): in
+    what is left of the empty one's own REMOTE_SEARCH_S, so nobody waits
+    longer than for one slow node, and not where that is too short to reach
+    one. A name no node has costs two nodes a search each. Failed attempts count as spend — a dead
+    node must not be free to hammer. Each read is the pinned peer client's,
+    signed when this node has an identity (B-147, B-257)."""
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}
@@ -193,7 +197,12 @@ def remote_search(q: str, limit: int = 10) -> dict:
         current = {(u, keys[u], signer) for u in dumps}
         for gone in [k for k in _remote_clients if k not in current]:
             del _remote_clients[gone]
+    none_found = None           # the answer of a node that found nothing
+    until = None                # and the time its search had, for the next one's
     for url in ready:
+        deadline = until or time.monotonic() + REMOTE_SEARCH_S
+        if until and until - time.monotonic() < REMOTE_CONNECT_S:
+            break
         source = (url, keys[url], signer)
         with _remote_lock:
             _remote_hits.setdefault(url, []).append(time.monotonic())
@@ -208,7 +217,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
         api.connect_timeout = REMOTE_CONNECT_S
         try:
             found = None
-            api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
+            api.session_deadline = deadline
             if api.peer_pubkey is None:
                 api.get_health()
             if api.peer_pubkey is not None:
@@ -218,7 +227,11 @@ def remote_search(q: str, limit: int = 10) -> dict:
             if kept:
                 in_use.release()
         if isinstance(found, dict) and isinstance(found.get("artists"), list):
-            return {"status": "ok", "artists": found["artists"][:limit], "node": url}
+            answer = {"status": "ok", "artists": found["artists"][:limit], "node": url}
+            if answer["artists"] or none_found:
+                return answer
+            none_found, until = answer, deadline
+            continue
         if refused == 429:
             continue
         if kept:
@@ -229,6 +242,8 @@ def remote_search(q: str, limit: int = 10) -> dict:
         else:
             why = f"HTTP {refused}" if refused else "no answer"
         logger.info(f"MB remote search via {url} failed: {why}")
+    if none_found:
+        return none_found
     # Every known source failed — the "dump node disappeared" moment: the
     # fresh map is likely [], and the chip goes to disabled.
     _ask_for_sources()
@@ -338,12 +353,12 @@ def search(q: str, limit: int = 20) -> dict:
     name similarity then by discography size / release count (the only
     popularity proxy the dump carries — the real Sade has 80 release
     groups, the Valencian punk namesake has 0)."""
-    from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
+    from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
     begins = re.sub(r"([\\%_])", r"\\\1", q) + "%"
     artists = db_query(_ARTIST_SQL, {"q": q, "begins": begins, "limit": limit})
     albums = db_query(_RG_SQL, {"q": q, "begins": begins, "limit": limit,
-                                "allowed": sorted(_ALLOWED_PRIMARY),
-                                "disq": sorted(_DISQUALIFYING_SECONDARY)})
+                                "allowed": sorted(SHELF_PRIMARY),
+                                "disq": sorted(SHELF_NOT_SECONDARY)})
     return {
         "artists": [{
             "gid": r["gid"],
@@ -468,7 +483,8 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     On a dump-less node the clicked artist's rows are acquired first via
     the P2P slice protocol (artist_name is the slice key — the protocol
     speaks names, and its closed-world answer delivers every namesake, so
-    the clicked gid lands with them). The search result and the slice are
+    the clicked gid lands with them), and his own slice where MusicBrainz's
+    name for him has none yet: a guest's bare row is no slice of his. The search result and the slice are
     then only a nomination: MusicBrainz is asked for the gid (the person
     waits a few seconds), and the artist is minted under MusicBrainz's own
     name; a merged gid mints its target.
@@ -515,6 +531,13 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     if not _names_artist(asked, data):
         return {"status": "unknown_artist"}
     name = data["name"]
+    from discography import _mb_source_covers
+    if not _mb_source_covers(name) and remote_sources():
+        # His row alone says nothing of his records: it came with a slice of
+        # somebody he shares a credit with, or of another name of his. His own
+        # is asked for now; where no node gives it the name waits in the pool,
+        # and his page says so.
+        _fetch_remote_slice(name)
 
     link = db_query_one(
         "SELECT artist_id::text AS aid FROM artist_mbids WHERE mbid = %(g)s::uuid",

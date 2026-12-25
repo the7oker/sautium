@@ -24,6 +24,7 @@ import track_similarity
 import zero_shot
 from config import settings
 from db_pool import (
+    AheadLock,
     db_query as _db_query,
     db_query_one as _db_query_one,
 )
@@ -308,7 +309,7 @@ _dlna_lock = threading.Lock()
 # a pick keeps one while a scan's end teaches another its address, and the
 # later write dropped what the earlier added. A Forget's take from what the
 # Seeks showed (`output.dlna_opus_seek`) too. Never taken under _dlna_lock
-_pins_lock = threading.Lock()
+_pins_lock = AheadLock(threading.Lock())
 
 
 def udn_key(udn: Optional[str]) -> Optional[str]:
@@ -1692,8 +1693,8 @@ def browser_event(req: BrowserEventRequest):
 @router.get("/playlist")
 def get_playlist():
     """The canonical queue, serialized — each slot the active output does
-    not hold named with why (a gap). Always instant — the queue lives here;
-    no player round-trip, no cache."""
+    not hold named with why (a gap). The queue lives here: no player
+    round-trip, no cache, one query for the covers its rows wear now."""
     return manager.playlist()
 
 
@@ -2386,7 +2387,13 @@ def reorder(req: ReorderRequest):
     # output switch may land first)
     current_items = manager.queue.snapshot()
 
-    status_idx = manager.latest_status.get("track_index") or 0
+    status = manager.latest_status
+    status_idx = status.get("track_index") or 0
+    if status_idx < 1 and (manager.active is None or status["output"]["type"] != "hqplayer"):
+        # Nothing plays, or a track the queue let go plays out: no slot to keep
+        # in place, and an output that is handed no playlist needs none — only
+        # HQPlayer's sequence turns on the entry it plays
+        status_idx = min((status.get("plays_out_after") or 0) + 1, len(current_items))
     if status_idx < 1 or status_idx > len(current_items):
         raise HTTPException(
             status_code=409,

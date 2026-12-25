@@ -1888,6 +1888,25 @@ def test_the_first_seam_of_the_sonic_pass_holds_no_open_write(cur, prints, model
     assert seen[0] == 1
 
 
+def test_no_track_waits_for_the_batch_that_registered_the_next_one(cur, prints, models, one_a_batch):
+    """B-625: the batch ahead is registered while the one before it is still
+    to be embedded; its rows were held until that was written, and a re-read's
+    save, a listen or a scan of its track waited behind them."""
+    tracks = _three(cur, prints, fixed=True)
+    met = []
+
+    def the_accelerator_works():
+        ahead = [t for t in sorted(tracks.values()) if "features" not in _records(cur, t)][1:2]
+        for track in ahead:
+            cur.execute("SELECT count(*) FROM analysis_sources WHERE track_id = %s", (track,))
+            registered = cur.fetchone()[0]
+            cur.execute("SELECT id FROM tracks WHERE id = %s FOR UPDATE SKIP LOCKED", (track,))
+            met.append((registered, cur.fetchone() is not None))
+    models.on_clap = the_accelerator_works
+    assert models.sonic()["success"] == 3
+    assert met == [(1, True), (1, True)]
+
+
 def test_the_running_mean_forgets_the_machine_it_was(cur, machine):
     with database.get_db_context() as db:
         analysis_pace._machine = lambda: ("cuda", 16, 16)

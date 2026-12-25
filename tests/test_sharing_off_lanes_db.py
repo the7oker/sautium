@@ -198,7 +198,7 @@ def test_a_click_asks_for_its_name_in_the_stream_s_one_form(node, monkeypatch):
         # a catalogue source is a peer, with or without an identity here, pinned to its listed key
         assert remote and expected_pubkey == "ab" * 32
 
-    def mb_slice(self, names):
+    def mb_slice(self, names, min_version=None):
         asked.append(list(names))
         return {"v": mb_slice_queries.PROTOCOL_VERSION, "slices": {}, "missing": list(names)}
 

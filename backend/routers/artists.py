@@ -21,9 +21,9 @@ from pydantic import BaseModel, Field
 import artist_photo
 import mb_answers
 from database import get_db_context
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import db_execute, db_query, db_query_one, in_looks_lane
 from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
-                         sync_artist_discography)
+                         shelf_waits_for, sync_artist_discography)
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from routers.covers import want_photos
@@ -39,8 +39,9 @@ router = APIRouter(prefix="/api/artists", tags=["artists"])
 # --- The open pages' word: what they wait for arrived --------------------------
 # An opened artist or genre page asks for what it lacks — Last.fm's text
 # (lastfm.ask_page / ask_genre, LASTFM-LAZY-1), a not-owned artist's list of
-# ours (artist_kin.ask_page) — and says it is on its way (`bio_pending`,
-# `kin_pending`, `text_pending`). Each end reaches the open pages over
+# ours (artist_kin.ask_page), his missing albums (sync_discography) — and says
+# it is on its way (`bio_pending`, `kin_pending`, `text_pending`,
+# `discography_pending`). Each end reaches the open pages over
 # /api/events ('artist') with the ids of the pages it answers, an artist's or
 # a genre's, or `all` for an end that answers no one page (a kin round's):
 # only a page it names reads its snapshot again (ARTIST-PAGE-SPEED-1, B-410:
@@ -389,7 +390,8 @@ async def set_photo(artist_id: str, request: Request) -> dict:
     def keep() -> Optional[str]:
         with get_db_context() as db:
             return artist_photo.set_own(db, artist_id, bytes(data))
-    if not data or await run_in_threadpool(keep) is None:
+    # Encoded where the covers are: as many at once as the lane has threads
+    if not data or await in_looks_lane(keep) is None:
         raise HTTPException(status_code=422, detail="This file is not a picture Sautium can read. "
                                                     "Choose a JPEG, PNG or WebP.")
     return await run_in_threadpool(_photo_said, artist_id)
@@ -1021,19 +1023,9 @@ def get_artist(
     artist["new_albums_sort"] = phantom_sort(sort)
     _format_album_tiles(artist["new_albums"], artist["new_albums_sort"])
     artist["new_albums_stale"] = shelved and not various and _is_discography_stale(last_album_sync)
-    # A dump-less node shelves an artist only once a peer served its MB
-    # slice; until then the discography sync answers no_source and the
-    # card stays bare. Say so on the card instead of looking broken — the
-    # notices channel carries when the network is asked next.
-    # An artist on no owned track — he composes, or an album's credit names
-    # him — engages nothing, so no slice of his name is ever asked for: the
-    # card promises nothing it will not get.
-    from discography import _mb_source_covers
-    artist["discography_pending"] = (
-        shelved and not various
-        and not db_query_one(f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a "
-                             "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
-        and not _mb_source_covers(artist["name"]))
+    # The shelf still to come, and what for: the card says so instead of
+    # looking broken.
+    artist["discography_pending"] = _shelf_waits(artist_id, artist["name"]) if shelved and not various else None
 
     # Namesake split metadata for the screen: the selected namesake's caption +
     # flags (dominant landing? wears the artist's photo?), plus the
@@ -1066,6 +1058,19 @@ def get_artist(
     return artist
 
 
+def _shelf_waits(artist_id: str, name: str) -> Optional[str]:
+    """What the artist's missing albums wait for (discography.shelf_waits_for).
+    An artist on no owned track — he composes, or an album's credit names
+    him — engages nothing, so no slice of his name is ever asked for: he waits
+    for none, and his card promises nothing it will not get."""
+    waits = shelf_waits_for(artist_id, name)
+    if waits == "network" and db_query_one(
+            f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a WHERE a.id = %(id)s::uuid",
+            {"id": artist_id})["x"]:
+        return None
+    return waits
+
+
 @router.post("/{artist_id}/sync-discography")
 def sync_discography(artist_id: str,
                      sort: str = Query(default="release_year")) -> dict:
@@ -1093,13 +1098,15 @@ def sync_discography(artist_id: str,
     shelf_sort = phantom_sort(sort)
     from routers.settings import phantoms_shown
     if row["owned"] and not phantoms_shown("missing_albums"):
-        return {"new_albums": [], "new_albums_sort": shelf_sort, "synced": False}
+        return {"new_albums": [], "new_albums_sort": shelf_sort, "synced": False,
+                "discography_pending": None}
 
     def _shelf() -> list:
         return _format_album_tiles(fetch_new_albums(artist_id, sort=sort), shelf_sort)
 
     if not _is_discography_stale(row["last_album_sync"]):
-        return {"new_albums": _shelf(), "new_albums_sort": shelf_sort, "synced": False}
+        return {"new_albums": _shelf(), "new_albums_sort": shelf_sort, "synced": False,
+                "discography_pending": _shelf_waits(artist_id, row["name"])}
 
     # The person opened the page: their own act, asked first.
     result = sync_artist_discography(artist_id, row["name"], priority=mb_answers.PRIORITY_PERSON)
@@ -1112,4 +1119,5 @@ def sync_discography(artist_id: str,
         "new_albums_sort": shelf_sort,
         "synced": result.get("status") == "success",
         "status": result.get("status"),
+        "discography_pending": _shelf_waits(artist_id, row["name"]),
     }

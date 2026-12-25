@@ -531,8 +531,11 @@ def mailbox(node, worker, monkeypatch):
     assert _post(worker, "/birth-certificate", {
         "pubkey_hex": pub, "signature": key.sign(f"birth:{pub}".encode()).signature.hex()})["pubkey"] == pub
 
+    info_path = node.dir / "node_info.json"
+    info_path.write_text(json.dumps({**json.loads(info_path.read_text()), "public_key_hex": pub}))
+
     def identity():
-        info = json.loads((node.dir / "node_info.json").read_text())
+        info = json.loads(info_path.read_text())
         return {"node_id": pub, "public_key_hex": pub, "username": "owner", "invite_code": code,
                 "email": info.get("email", "")}
 
@@ -541,16 +544,12 @@ def mailbox(node, worker, monkeypatch):
         def sign(message):
             return key.sign(message).signature
 
-    async def born():
-        return True
-
     async def cert(refresh=False):
         return json.loads(urllib.request.urlopen(f"{worker}/birth-certificate?pubkey={pub}").read())
     monkeypatch.setattr(p2p, "VERIFY_WORKER_URL", worker)
     monkeypatch.setattr(p2p, "_get_identity", identity)
     monkeypatch.setattr(p2p, "_get_private_key", lambda: Key)
-    monkeypatch.setattr(p2p, "_born", born)
-    monkeypatch.setattr(p2p, "_get_own_birth_cert", cert)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
 
     def mailed_code(to):
         mails = json.loads(urllib.request.urlopen(worker + "/__harness/mails", timeout=10).read())
@@ -609,7 +608,7 @@ def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(nod
     info = node.dir / "node_info.json"
     pub = "ab" * 32
     info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub}))
-    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub})
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub, "email": _email(node)})
     meanwhile = {}
 
     async def mapped(identity):
@@ -630,6 +629,71 @@ def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(nod
     meanwhile.clear()
     meanwhile.update(public_key_hex="cd" * 32)
     assert put("third@example.org") == (False, ("third@example.org", False, "cd" * 32))
+
+
+@pytest.mark.parametrize("moved", ["address", "key", None])
+@pytest.mark.parametrize("route", ["status", "verify-code"])
+def test_the_workers_late_yes_is_not_for_the_address_or_the_key_set_meanwhile(node, monkeypatch, route, moved):
+    """The owner sets another address, or changes the key, while the Worker
+    answers about the one before: its yes marks nothing, and the next look
+    asks about the address of now (until 2026-12-25 both of these routes
+    recorded it, and Profile said an address nobody proved was verified)."""
+    info, pub, asked = node.dir / "node_info.json", "ab" * 32, []
+    info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub, "email": "first@example.org",
+                                "email_verified": False}))
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {
+        "public_key_hex": pub, "email": _email(node), "invite_code": "owner#ABCD-EF01-2345", "username": "owner"})
+    monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
+
+    async def cert(refresh=False):
+        return {"pubkey": pub}
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
+
+    async def yes(*a):
+        asked.append(_email(node))
+        if len(asked) == 1 and moved == "address":
+            await asyncio.to_thread(p2p._write_email, info, "second@example.org")
+        elif len(asked) == 1 and moved == "key":
+            info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": "cd" * 32}))
+        return {"verified": len(asked) == 1, "birth_cert": {"pubkey": pub}}
+    monkeypatch.setattr(p2p, "_check_email_upgrade", yes)
+    monkeypatch.setattr(p2p, "_worker_post", yes)
+    monkeypatch.setattr(p2p_identity, "save_certificate", lambda settings, cert: False)
+    p2p._record_email_verified(False)
+
+    held = []
+
+    def another_writer() -> None:                    # an address's write, or a rotation's, as this one is made
+        free = device_auth._grant_lock.acquire(blocking=False)
+        held.append(not free)
+        if free:
+            device_auth._grant_lock.release()
+    record = p2p._record_email_verified
+
+    def recorded(verified):
+        writer = threading.Thread(target=another_writer)
+        writer.start()
+        writer.join()
+        record(verified)
+    monkeypatch.setattr(p2p, "_record_email_verified", recorded)
+
+    kept = moved is None
+    if route == "status":
+        said = node.client.get("/api/p2p/email/status").json()
+        assert (said["email"], said["verified"]) == ("first@example.org", kept)
+    else:
+        r, said = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": "ABC123"})
+        if kept:
+            assert said == {"verified": True, "email": "first@example.org"}
+        else:                                        # the page says "Verified." of every other answer
+            assert (r.status_code, r.json()["detail"]) == (400, "Invalid or expired code")
+    file = json.loads(info.read_text())
+    assert file["email_verified"] is kept and p2p._recorded_verified() is kept
+    if kept:
+        assert held == [True]                        # one step with the address's own write
+    now = node.client.get("/api/p2p/email/status").json()
+    assert (now["email"], now["verified"]) == (file["email"], kept)
+    assert asked == (["first@example.org"] if kept else ["first@example.org", file["email"]])
 
 
 # -- invite links ----------------------------------------------------------------
@@ -1212,12 +1276,8 @@ def test_a_change_queued_behind_the_nodes_busy_threads_meets_the_sign_out_at_its
             change = asyncio.ensure_future(c.put(key_path, content=key_body,
                                                  headers=_headers("PUT", key_path, key_body, old)))
             await asyncio.wait_for(queued.wait(), 10)
-            pool, held = db_pool._get_pool(), []
-            try:
-                while True:
-                    held.append(pool.getconn())
-            except psycopg2.pool.PoolError:
-                pass
+            pool = db_pool._get_pool()
+            held = [pool.getconn() for _ in range(pool.maxconn)]
             try:
                 out = await asyncio.wait_for(c.post(sign_out_path, content=out_body,
                                                     headers=_headers("POST", sign_out_path, out_body, old)), 10)
@@ -1323,8 +1383,8 @@ def _an_invite_to_send(node, monkeypatch) -> dict:
     async def verified():
         return {"email": "owner@example.org", "verified": True}
 
-    async def born():
-        return True
+    async def cert(refresh=False):
+        return {"pubkey": "ab" * 32}
 
     async def send(path, payload):
         node.sent.append(path)
@@ -1334,7 +1394,7 @@ def _an_invite_to_send(node, monkeypatch) -> dict:
         "invite_code": node_identity.make_invite_code("owner", bytes.fromhex("ab" * 32)),
         "public_key_hex": "ab" * 32, "username": "owner", "email": "owner@example.org"})
     monkeypatch.setattr(p2p, "email_status", verified)
-    monkeypatch.setattr(p2p, "_born", born)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
     monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
     monkeypatch.setattr(p2p, "_worker_post", send)
     return {}

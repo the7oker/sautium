@@ -51,7 +51,7 @@ from credits import lock_credits
 from database import get_db_context
 from db_pool import db_query, id_batches
 from release_groups import names_edition
-from scanner import TAGS_READ_KEY
+from scanner import read_again
 
 # A letter or a digit outside ASCII, which a database under LC_CTYPE C read as
 # none. (A lookahead, not [^...] alone: "–" and "’" are no letters to anyone.)
@@ -304,7 +304,7 @@ def _false_groups(st: dict, gates: dict) -> None:
             # canon had lifted out of an artist's loose tracks is one of them
             db.execute(text("UPDATE media_files SET tags_read_rev = 0 WHERE album_variant_id = ANY(:v)"),
                        {"v": sorted(gone)})
-            db.execute(text("DELETE FROM user_settings WHERE key = :k"), {"k": TAGS_READ_KEY})
+            read_again(db)
             st["artists_woken"] += db.execute(text(
                 WAKE_OWNED_SQL + f" AND ar.id IN ({_PRIMARY_OF} f.album_variant_id IN "
                 "(SELECT id FROM album_variants WHERE album_id = CAST(:a AS uuid)))"), {"a": album}).rowcount

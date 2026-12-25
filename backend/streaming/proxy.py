@@ -61,6 +61,8 @@ from typing import Callable, NamedTuple, Optional
 
 from urllib.parse import urlsplit, urlunsplit
 
+from db_pool import NO_ANSWER
+
 from . import from_second, transcode
 from .base import (CONVERT_S, FetchCancelled, FetchContext, FetchedAudio, ProviderError, Refused,
                    StreamProvider, TrackQuery, fetch_context)
@@ -255,12 +257,22 @@ class _Entry:
     # the first coded one (None: a plain failure, "couldn't be fetched")
     refusals: list = field(default_factory=list)
     code: Optional[str] = None
+    # A link was not asked for its gate had no answer (link_admissible met the
+    # database away): no bytes say nothing of the track then (gave_no_answer)
+    unanswered: bool = False
     cancelled: bool = False
     # Its bytes dropped as its one full demo listen ended (drop_audio): a
     # replay streams past the demo channel, fetched only for a slot still to
     # play or by a consumer's demand, never again for the slot that played
     # it (playback.substitute.Lane.pick)
     spent: bool = False
+
+    @property
+    def gave_no_answer(self) -> bool:
+        """Its fetch is over with no bytes, and a gate of its links had no
+        answer: the queue's next look asks again (ask_again), and so does the
+        next read of an output, once a read (_ensure_ready)."""
+        return self.unanswered and self.audio is None and self.ready.is_set()
 
 
 # A fetch's progress is told in tenths: a row's line, never a repaint a second
@@ -500,6 +512,7 @@ class MediaProxy:
         e.refusals = []
         e.fetch_seconds = None
         e.progress = None
+        e.unanswered = False
         e.evicted = True
         e.spent = False
         e._claimed = False
@@ -533,8 +546,10 @@ class MediaProxy:
     def bytes_away(self, token: str) -> bool:
         """Whether the stream `token` names is out of RAM and comes back with
         a fetch — the budget dropped its bytes, or they are on their way or
-        not asked for yet. Not one whose fetch failed (its GET answers at
-        once, with the error), nor one in hand or unknown here."""
+        not asked for yet. Not one whose fetch failed, for want of an answer
+        too: nothing fetches it until it is read or looked at, and a start that
+        waited for its bytes would read "loading" for good. Nor one in hand or
+        unknown here."""
         with self._lock:
             e = self._entries.get(token)
             return e is not None and e.audio is None and e.error is None
@@ -557,7 +572,7 @@ class MediaProxy:
     def state(self, token: str) -> Optional[tuple]:
         """What a row shows of the stream `token`: (state, progress, code) —
         `waiting` (its fetch not begun: behind another, or its bytes dropped
-        by the budget), `spent` (its bytes dropped as its one full demo
+        by the budget; or its gate gave no answer), `spent` (its bytes dropped as its one full demo
         listen ended, not fetched since), `buffering` (its fetch runs;
         progress 0..1 where the provider gives it), `ready` (its bytes in
         hand), `failed` (code: the refusal's, None for a plain failure). None
@@ -566,6 +581,8 @@ class MediaProxy:
             e = self._entries.get(token)
             if e is None:
                 return None
+            if e.gave_no_answer:
+                return "waiting", None, None
             if e.ready.is_set():
                 return ("ready", None, None) if e.audio is not None else ("failed", None, e.code)
             if e._claimed:
@@ -585,6 +602,14 @@ class MediaProxy:
             self._woken += 1
             self._start_worker()
             self._fetch_cv.notify()
+
+    def ask_again(self) -> None:
+        """The queue is looked at anew: a stream whose gate gave no answer is
+        to be fetched as one whose bytes the budget dropped."""
+        with self._lock:
+            for e in self._entries.values():
+                if e.gave_no_answer:
+                    self._evict(e)
 
     def cancel(self, token: str) -> bool:
         """Nobody wants the bytes of `token` any more (the slot that named it
@@ -1169,6 +1194,7 @@ class MediaProxy:
                 return
             e._claimed = True
             e.spent = False                     # fetched again: a replay's, or a slot still to play
+            e.unanswered = False
             e.progress = None
             ctx = e.ctx = FetchContext(on_progress=lambda f: self._progress(e, f))
         self._said(e)
@@ -1181,7 +1207,16 @@ class MediaProxy:
             for prov, sid in e.chain:
                 if ctx.cancelled.is_set():
                     break
-                if not self.link_admissible(prov, e.query):
+                try:
+                    admitted = self.link_admissible(prov, e.query)
+                except NO_ANSWER as ex:
+                    last_err = ex
+                    e.unanswered = True
+                    logger.warning("preview link not asked %s via %s: whether the track's demo listen is spent "
+                                   "is not known now, the database did not answer: %s",
+                                   shown(token), prov.manifest.id, str(ex).strip())
+                    continue
+                if not admitted:
                     # The host's own refusal, shown as the link's: the
                     # track's one full listen is spent
                     last_err = last_err or ProviderError(
@@ -1284,8 +1319,13 @@ class MediaProxy:
                       front: bool = False) -> _Entry:
         with self._lock:
             e = self._entries.get(token)
-        if e is None:
-            raise KeyError(token)
+            if e is None:
+                raise KeyError(token)
+            # Asked again by the read itself, one asking a read: a failure
+            # told asks for nothing, so an output that reads on against a
+            # database that refuses asks no more often than it reads
+            if e.gave_no_answer:
+                self._evict(e)
         if not e._claimed:
             self._submit(token, front=front)
         asked = time.monotonic()

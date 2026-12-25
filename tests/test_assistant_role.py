@@ -205,6 +205,15 @@ def test_a_start_takes_back_what_a_session_changed_of_its_own_login(owner, scrat
     again.close()
 
 
+def test_a_search_is_ended_at_the_same_moment_whatever_model_asks(assistant):
+    """Claude Code and Codex by their login, an API provider's tools and the
+    Web UI by the backend's search session."""
+    import database
+    with assistant.cursor() as cur:
+        cur.execute("SHOW statement_timeout")
+        assert cur.fetchone()[0] == database.SEARCH_LIMIT
+
+
 def test_without_the_login_the_grants_wait_and_say_why(owner, monkeypatch, caplog):
     """A launcher whose setup failed before the backend started."""
     monkeypatch.setattr(db_init, "ASSISTANT_ROLE", "sautium_assistant_absent")

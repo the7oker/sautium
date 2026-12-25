@@ -13,9 +13,10 @@ import re
 import shutil
 import threading
 import time
+from contextlib import contextmanager
 from typing import Callable, Dict, Optional, Tuple
 
-from desktop import machine_tier, tls_trust
+from desktop import machine_tier, node_backup, tls_trust
 
 logger = logging.getLogger("dump_common")
 
@@ -48,6 +49,8 @@ def obstacle() -> Optional[Dict]:
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
 # (checking | downloading | verifying | loading | aggregating | indexing |
 # analyzing | genres | done); the job runner turns it into a status line.
+# {"backup_first": bool}, with no phase, begins and ends a wait for a backup
+# (change_place).
 ProgressCb = Callable[[Dict], None]
 
 
@@ -260,9 +263,59 @@ def verify_sha256(path: str, expected_hex: str,
                            f"expected {expected_hex}, got {got}")
 
 
+# ── a table's change of place ────────────────────────────────────────────────
+
+@contextmanager
+def change_place(conn, progress_cb: ProgressCb = noop):
+    """A cursor in the transaction where a table in use is dropped, renamed,
+    emptied whole or given a key, no backup under way
+    (node_backup.take_tables). A backup may wait an evening for the music, and
+    this for it: nobody who reads the table waits meanwhile, `progress_cb`
+    hears the wait begin and end, and the node's stop ends it. ``conn``: the
+    shared pool's, in autocommit."""
+    from db_pool import ends_with_node
+
+    @contextmanager
+    def waiting():
+        progress_cb({"backup_first": True})
+        try:
+            with ends_with_node(conn):
+                yield
+        finally:
+            progress_cb({"backup_first": False})
+    with _in_transaction(conn) as cur:
+        node_backup.take_tables(cur, waiting)
+        yield cur
+
+
+@contextmanager
+def empty_tables(conn):
+    """change_place for a Delete: a person's request, refused where a load of
+    the other dump or a backup has the tables, never left waiting."""
+    with _in_transaction(conn) as cur:
+        if not node_backup.try_tables(cur):
+            raise RuntimeError("A backup is being made. Wait until it has finished, or cancel it, then "
+                               "delete the database." if node_backup.backup_under_way(cur)
+                               else "a dump load is running")
+        yield cur
+
+
+@contextmanager
+def _in_transaction(conn):
+    with conn.cursor() as cur:
+        cur.execute("BEGIN")
+        try:
+            yield cur
+        except BaseException:
+            if not conn.closed:
+                cur.execute("ROLLBACK")
+            raise
+        cur.execute("COMMIT")
+
+
 # ── index drop/rebuild around a bulk load ────────────────────────────────────
-# COPY into indexed tables maintains every index row-by-row; dropping indexes
-# + PK/UNIQUE constraints first and rebuilding after replaces incremental
+# COPY into indexed tables maintains every index row-by-row; copying without
+# indexes + PK/UNIQUE constraints and building them after replaces incremental
 # maintenance with sorted bottom-up builds (parallel on PG18, GIN included).
 # A DDL snapshot persisted next to the archive makes a crash at any point
 # recoverable: the next run merges it with the live catalogs and rebuilds.
@@ -296,20 +349,23 @@ def saved_index_ddl(saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
 
 def live_index_ddl(conn, tables) -> Dict[str, Dict[str, str]]:
     """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from
-    the live catalogs."""
+    the live catalogs. A constraint is its index first, then the constraint on
+    it: whoever reads the table waits for the second alone, a moment, where an
+    ADD CONSTRAINT by itself locks the table for the whole build."""
     ddl: Dict[str, Dict[str, str]] = {}
     with conn.cursor() as cur:
         for table in tables:
             cur.execute(
-                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
-                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
-            live = {name: f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
-                    for name, condef in cur.fetchall()}
+                "SELECT conname, pg_get_indexdef(conindid), "
+                "       CASE contype WHEN 'p' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END "
+                "  FROM pg_constraint WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
+            live = {name: f"{idxdef}; ALTER TABLE {table} ADD CONSTRAINT {name} {kind} USING INDEX {name}"
+                    for name, idxdef, kind in cur.fetchall()}
             cur.execute(
                 "SELECT indexname, indexdef FROM pg_indexes "
                 "WHERE schemaname = 'public' AND tablename = %s", (table,))
             for name, idxdef in cur.fetchall():
-                # constraint-owned indexes (pkey) keep the ALTER form from above
+                # constraint-owned indexes (pkey) keep the form from above
                 live.setdefault(name, idxdef)
             ddl[table] = live
     return ddl
@@ -338,14 +394,6 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
     return ddl
 
 
-def drop_indexes(cur, table: str, ddl: Dict[str, str]) -> None:
-    for name, stmt in ddl.items():
-        if stmt.startswith("ALTER TABLE"):
-            cur.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
-        else:
-            cur.execute(f"DROP INDEX IF EXISTS {name}")
-
-
 def watch_index_build(pid: int, i: int, n: int,
                       on_frac: Callable[[float], None],
                       stop: threading.Event) -> None:
@@ -372,8 +420,15 @@ def watch_index_build(pid: int, i: int, n: int,
         logger.warning("index-build progress watcher stopped: %s", e)
 
 
+def is_key(statement: str) -> bool:
+    """Whether an index's DDL is a PK/UNIQUE constraint's (live_index_ddl's
+    form, and that of a file a release before 2026-12-24 saved)."""
+    return "ADD CONSTRAINT" in statement
+
+
 def rebuild_indexes(conn, ddl: Dict[str, str],
-                    on_frac: Callable[[float], None], hold: Hold = NO_HOLD) -> None:
+                    on_frac: Callable[[float], None], hold: Hold = NO_HOLD,
+                    live: Optional[ProgressCb] = None) -> None:
     """Each build in its own transaction: SET LOCAL scopes the memory/parallel
     bump to the statement, and a write-free transaction is what allows the
     parallel (leader+workers) build path at all. ``on_frac`` gets the
@@ -381,7 +436,9 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
     inside each multi-minute build; ``hold`` is asked before each build,
     outside its transaction: for tables nobody reads yet alone — one in use
     is never left without its indexes for as long as an evening's listen or
-    the quiet hours last. ``conn`` must be in autocommit mode."""
+    the quiet hours last. ``live``: the tables are in use, so a key, whose
+    constraint wants its table alone, is built as a change of place is made,
+    and this hears it wait. ``conn`` must be in autocommit mode."""
     n = len(ddl)
     if not n:
         return
@@ -396,12 +453,10 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                                    args=(pid, i, n, on_frac, stop), daemon=True)
         watcher.start()
         try:
-            with conn.cursor() as cur:
-                cur.execute("BEGIN")
+            with (change_place(conn, live) if live and is_key(stmt) else _in_transaction(conn)) as cur:
                 cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
                 cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
                 cur.execute(stmt)
-                cur.execute("COMMIT")
         finally:
             stop.set()
             watcher.join()
@@ -411,8 +466,11 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
 def unlock_all(conn) -> None:
     """Release a session-level advisory lock held on a POOLED connection. A
     failed statement leaves an explicit transaction aborted — clear it first
-    or the unlock itself would fail and the lock would outlive the load."""
+    or the unlock itself would fail and the lock would outlive the load. A
+    session that ended (the node's stop) let its locks go with it."""
     from psycopg2.extensions import TRANSACTION_STATUS_IDLE
+    if conn.closed:
+        return
     if conn.info.transaction_status != TRANSACTION_STATUS_IDLE:
         with conn.cursor() as cur:
             cur.execute("ROLLBACK")
@@ -422,12 +480,13 @@ def unlock_all(conn) -> None:
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:
     """{relname: {est_rows, bytes}} from reltuples + pg_total_relation_size —
-    no count(*) scans; exact right after the loaders' ANALYZE."""
+    no count(*) scans; exact right after the loaders' ANALYZE. 0 bytes for a
+    table a load replaces at that moment: its size is NULL."""
     from db_pool import db_query
     rows = db_query("""
         SELECT c.relname,
                GREATEST(c.reltuples, 0)::bigint AS est_rows,
-               pg_total_relation_size(c.oid) AS bytes
+               coalesce(pg_total_relation_size(c.oid), 0) AS bytes
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)
     """, {"t": list(tables)})

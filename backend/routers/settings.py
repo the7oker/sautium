@@ -40,8 +40,9 @@ import model_cache
 from backup import MAKING_CHANNEL
 from config import settings as app_settings
 from database import get_db_context
-from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
+from db_pool import (Listener, AheadLock, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
                      on_listen_stopped, transaction)
+from desktop.node_backup import SETTLED_REPORT
 from desktop.p2p import load_meter
 from routers.auth import EmptyPayload, act_as_signer, boxed, signed_by
 from sql_queries import ARTIST_OWNED_SET
@@ -458,7 +459,7 @@ def _aicanon_should_run() -> bool:
     st = _ai_state(picks=False)
     c = st.get("canonization") or {}
     # also defer to a dump op's data phases (mb_load_active) — AI must not read a
-    # half-TRUNCATEd dump (the dump's own post-load AI trigger fires in its
+    # half-loaded dump (the dump's own post-load AI trigger fires in its
     # 'canonicalizing' phase, where mb_load_active is already False).
     return bool(c.get("available")) and bool(c.get("enabled")) and not mb_load_active()
 
@@ -707,7 +708,7 @@ class _GuidanceTrail:
     PACE_S = 0.2
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = AheadLock(threading.Lock())     # the player's stream opens with an answer
         self._moved = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -2493,7 +2494,8 @@ CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assista
                   # nothing undoes, so its words say who may have given it
                   "change.terms": "account"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "hqplayer.ab_left_on", "auth.login_failures",
-            "auth.pin_failures", "power.undervoltage", "update.result", "mail.guard", *CHANGE_REPORTS)
+            "auth.pin_failures", "power.undervoltage", "update.result", "mail.guard", SETTLED_REPORT,
+            *CHANGE_REPORTS)
 _change_lock = threading.Lock()
 
 
@@ -2927,6 +2929,14 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "since": updated["since"], "until": None,
                       "data": {"outcome": updated["outcome"], "release": updated["release"],
                                "running": _software()["version"]}})
+    # A restore that was cut, finished or undone by this Docker node's start
+    # (entrypoint._settle_cut_restore): a report, dropped once seen. A
+    # launcher says it in its own window (start_notes)
+    settled = _read(SETTLED_REPORT)
+    if settled is not None:
+        items.append({"key": SETTLED_REPORT, "domain": "node",
+                      "kind": "info" if settled["finished"] else "warning",
+                      "since": settled["at"], "until": None, "data": {"words": settled["words"]}})
     # The seed's import cut off before its end (killed for memory, a power
     # cut), which no start runs again under the same release: Load again on
     # the Beyond your library screen (seed_import)
@@ -4356,7 +4366,7 @@ def get_hqplayer_prefs() -> Dict[str, Any]:
 
 # The pick is written by one writer at a time: a person's, or the node's own
 # re-save of it over the address it read (_apply_hqplayer_address's only_if)
-_pick_lock = threading.RLock()
+_pick_lock = AheadLock(threading.RLock())
 
 
 def _apply_hqplayer_address(host: Optional[str], port: Optional[int], *,

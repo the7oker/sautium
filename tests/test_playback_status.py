@@ -169,7 +169,7 @@ def test_a_library_gone_from_disk_is_walked_past_without_recursing(monkeypatch):
     monkeypatch.setattr(streaming_service, "_proxy",
                         MediaProxy(port=0, advertised_host="127.0.0.1",
                                    file_token_key=b"test-key"))
-    monkeypatch.setattr(DlnaBackend, "_quality", staticmethod(lambda: "lossless"))
+    monkeypatch.setattr("playback.dlna_backend.stream_quality", lambda: "lossless")
     queue = CanonicalQueue()
     # Every owned slot of an unmounted library is one to skip, and a queue
     # longer than the old per-slot recursion could go (~1000) must end in
@@ -443,7 +443,7 @@ def test_a_renderer_names_as_a_gap_the_very_slots_its_load_walks_past(monkeypatc
     without asking, and waits on the stream still to come."""
     monkeypatch.setattr(streaming_service, "_proxy",
                         MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"test-key"))
-    monkeypatch.setattr(DlnaBackend, "_quality", staticmethod(lambda: "lossless"))
+    monkeypatch.setattr("playback.dlna_backend.stream_quality", lambda: "lossless")
     queue = CanonicalQueue()
     queue.replace(_ways_in())
     backend = DlnaBackend(emit=lambda b, s: None, queue=queue,

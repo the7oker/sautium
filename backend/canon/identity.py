@@ -275,6 +275,19 @@ def lock_listens(db: Session, *track_ids) -> None:
                {"ids": sorted({str(t) for t in track_ids})})
 
 
+def carry_stops(db: Session, old: str, new: str) -> None:
+    """The kinds the owner withheld of ``old`` (withheld_records, TERMS-1: a
+    rightholder's stop) hold for ``new`` too: the survivor of a merge, and the
+    track a file goes to from one that keeps others. Which of the files the
+    letter was about is written nowhere, so both tracks stay stopped: one stop
+    too many is taken off by hand (`withhold list` names both), one too few
+    serves what was asked not to be."""
+    db.execute(text("""
+        INSERT INTO withheld_records (track_id, kind, note, withheld_at)
+        SELECT CAST(:new AS uuid), kind, note, withheld_at FROM withheld_records WHERE track_id = :old
+        ON CONFLICT (track_id, kind) DO NOTHING"""), {"old": old, "new": new})
+
+
 def _update_track_uuid(db: Session, old_id, new_id) -> str:
     """
     Update track UUID via ON UPDATE CASCADE, or merge if target exists.
@@ -337,9 +350,14 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         # its seal on the track_id change.
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
+        # An artist on both in two roles has the survivor's: its first artist
+        # is no guest of its, and its guest no first artist of its
         db.execute(text("""
             INSERT INTO track_artists (track_id, artist_id, role, source)
-            SELECT :new, artist_id, role, source FROM track_artists WHERE track_id = :old
+            SELECT :new, o.artist_id, o.role, o.source FROM track_artists o
+             WHERE o.track_id = :old
+               AND NOT EXISTS (SELECT 1 FROM track_artists n WHERE n.track_id = :new
+                                  AND n.artist_id = o.artist_id AND n.role <> o.role)
             ON CONFLICT (track_id, role, artist_id) DO UPDATE
                     SET source = GREATEST(track_artists.source, EXCLUDED.source)
                   WHERE EXCLUDED.source IS NOT NULL"""), p)
@@ -390,12 +408,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             SELECT :new, provider_id, provider_ref, heard_source_id, refused_at
               FROM stream_refusals WHERE track_id = :old
             ON CONFLICT (track_id, provider_id, provider_ref) DO NOTHING"""), p)
-        # the kinds the owner withheld (TERMS-1): a rightholder's stop holds
-        # for the survivor, which now carries the old track's records
-        db.execute(text("""
-            INSERT INTO withheld_records (track_id, kind, note, withheld_at)
-            SELECT :new, kind, note, withheld_at FROM withheld_records WHERE track_id = :old
-            ON CONFLICT (track_id, kind) DO NOTHING"""), p)
+        # the survivor now carries the old track's records
+        carry_stops(db, old_str, new_str)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
         # The demo channel's ledger: one full stream per track, ever
@@ -485,11 +499,12 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     identity that exists (a phantom slot, another rip): listens, sessions,
     lyrics and analysis with it. When the track keeps other files (another
     rip, the HQPlayer's copy) only this file moves, with the analysis made
-    from its material (_move_file_analysis); the listens stay — a listen is
-    of the track. Either way the track's primary credit is the tags' artist;
-    the featured credits a renamed or merged track brings along, and those of
-    a track the file leaves to others, are the caller's settle's to derive
-    again (credits.derive_featured) and to drop (occurrence.settle_featured).
+    from its material (_move_file_analysis) and the stops on the track
+    (carry_stops); the listens stay — a listen is of the track. Either way
+    the track's primary credit is the tags' artist; the featured credits a
+    renamed or merged track brings along, and those of a track the file
+    leaves to others, are the caller's settle's to derive again
+    (credits.derive_featured) and to drop (occurrence.settle_featured).
 
     `split` (the re-read batch moves every file of the track to tracks of
     two or more identities — TITLE's values joined, CANON-CLASSICAL-DESIGN
@@ -527,6 +542,7 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
         db.execute(text("UPDATE media_files SET is_analysis_source = false, track_id = :new "
                         "WHERE id = :mf"), {"new": new, "mf": media_file_id})
         _move_file_analysis(db, media_file_id, old_track, new)
+        carry_stops(db, old_track, new)
         # what stayed (the new track holds its own analysis): the old track's,
         # no longer of a file of its — pending, and relinked by its print
         db.execute(text("UPDATE analysis_sources SET media_file_id = NULL "
@@ -593,10 +609,51 @@ def _merge_album_variants(db: Session, new_album_id: str, *,
                        {"a": new_album_id, "e": edition, "v": vid})
 
 
-def _update_album_uuid(db: Session, old_id, new_id) -> str:
+def rekeyed_album(album_id, title: str, loose: bool, was: str, name: str) -> str:
+    """The id of an album one of whose first artists is called ``name`` now,
+    ``was`` until then: made anew where his name made it. An album two artists
+    share is keyed by one of them (discography._upsert_phantom_album: the one
+    whose shelf listed it first), and the other's rename is nothing to it: it
+    keeps its id."""
+    if str(album_uuid(title, was, loose)) != str(album_id):
+        return str(album_id)
+    return str(album_uuid(title, name, loose))
+
+
+def _give_up_record(db: Session, album: str, stays: str) -> List[str]:
+    """Of two rows of one title that are two records, ``album`` becomes a row
+    of the record ``stays`` holds: its own slots, artists, MusicBrainz genres
+    and descriptions go, and its columns say what the other's say. The
+    owner's things on it stay. Returns the tracks its slots listed."""
+    p = {"album": album, "stays": stays}
+    left = db.execute(text("DELETE FROM album_tracks WHERE album_id = :album RETURNING track_id::text"),
+                      p).scalars().all()
+    db.execute(text("DELETE FROM album_artists WHERE album_id = :album"), p)
+    db.execute(text("DELETE FROM album_genres WHERE album_id = :album AND source = 'mb'"), p)
+    db.execute(text("DELETE FROM album_descriptions WHERE album_id = :album"), p)
+    db.execute(text("""
+        UPDATE albums a SET
+            title = s.title, title_latin = s.title_latin, latin_read_rev = s.latin_read_rev,
+            release_year = s.release_year, label = s.label, catalog_number = s.catalog_number,
+            total_tracks = s.total_tracks, cover_url = s.cover_url, imported = s.imported,
+            musicbrainz_id = s.musicbrainz_id, mb_match_confidence = s.mb_match_confidence
+          FROM albums s WHERE a.id = :album AND s.id = :stays"""), p)
+    return left
+
+
+def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> str:
     """
     Update album UUID via ON UPDATE CASCADE, or merge if target exists.
     Returns the final album UUID.
+
+    An id is a title and a name, so two records of one title meet in it: both
+    rows hold a group, and not one. One record stays, whole, and the other
+    goes with its slots' tracks nothing refers to any more (ORPHAN_TRACK_SQL):
+    the record of the row that has copies where the other has none — they were
+    matched to it —, else the target's; and the target's where another author
+    gave it (AUTHORED_ELSEWHERE), or where the copies are its by their tags
+    now (``retagged``, the scanner's move). What is the owner's is of both:
+    the copies, the sessions, his refusals and rating, a seed pick.
     """
     old_str = str(old_id)
     new_str = str(new_id)
@@ -614,18 +671,32 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
             {"new_id": new_str, "old_id": old_str},
         )
     else:
-        # Merge: move album variants to target (folding same-directory
-        # siblings), then everything else the target lacks — tracklist slots
-        # (a slot the target already fills is the target's), artist links,
-        # genres, descriptions, refused groups, session origins and slots;
+        # Merge: one record of the two rows' (gives_up), then move album
+        # variants to target (folding same-directory siblings), then everything
+        # else the target lacks — tracklist slots (a slot the target already
+        # fills is the target's), artist links, genres, descriptions, refused
+        # groups, session origins and slots;
         # fill blank canon fields from the old row — the group with its
         # confidence as one row's pair; none of a target another author gave
         # (AUTHORED_ELSEWHERE); an external cover only where no file of the
         # merged album carries art (the page prefers the url, and the
         # discography's reconcile clears it there); the owner's rating where
         # the target has none — then delete old.
-        _merge_album_variants(db, new_str, from_album=old_str)
+        sealed = AUTHORED_ELSEWHERE.format(a="n")
         p = {"new": new_str, "old": old_str}
+        # The AI canon's group is a judgment, no evidence of two records
+        gives_up = db.execute(text(f"""
+            SELECT CASE WHEN NOT :retagged AND NOT {sealed}
+                         AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = o.id)
+                         AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = n.id)
+                        THEN n.id ELSE o.id END::text
+              FROM albums n, albums o
+             WHERE n.id = :new AND o.id = :old AND n.musicbrainz_id <> o.musicbrainz_id
+               AND n.mb_match_confidence IS DISTINCT FROM 'ai'
+               AND o.mb_match_confidence IS DISTINCT FROM 'ai'"""), {**p, "retagged": retagged}).scalar()
+        _merge_album_variants(db, new_str, from_album=old_str)
+        left = [] if gives_up is None else _give_up_record(
+            db, gives_up, stays=old_str if gives_up == new_str else new_str)
         db.execute(text("""
             UPDATE album_tracks at2 SET album_id = :new
             WHERE at2.album_id = :old
@@ -658,7 +729,6 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                         "WHERE origin_album_id = :old"), p)
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
-        sealed = AUTHORED_ELSEWHERE.format(a="n")
         # The group and its confidence are one row's pair, never two rows'
         # halves: a confidence names the tier that bound ITS group (B-436). The
         # target's pair stays when it holds a group — another author's
@@ -690,6 +760,9 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                 user_rating = COALESCE(n.user_rating, o.user_rating)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
+        if left:
+            db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
+                            f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": left})
 
     return new_str
 
@@ -739,7 +812,8 @@ def repoint_track_artists(db: Session, source: str, target: str) -> None:
     """An artist merging into another takes along the tracks it is on, in
     every role. Where the target is on a track in the same role, the two rows
     are one: whoever says either says it (track_artists.source, MusicBrainz
-    before a tag)."""
+    before a tag). On a track one of them is the first artist of and the other
+    a guest on, he is the first alone."""
     p = {"s": source, "t": target}
     db.execute(text("""
         INSERT INTO track_artists (track_id, artist_id, role, source)
@@ -747,6 +821,10 @@ def repoint_track_artists(db: Session, source: str, target: str) -> None:
         ON CONFLICT (track_id, role, artist_id) DO UPDATE
                 SET source = GREATEST(track_artists.source, EXCLUDED.source)
               WHERE EXCLUDED.source IS NOT NULL"""), p)
+    db.execute(text("""
+        DELETE FROM track_artists g USING track_artists p
+         WHERE g.artist_id = :t AND g.role = 'featured'
+           AND p.track_id = g.track_id AND p.artist_id = g.artist_id AND p.role = 'primary'"""), p)
     db.execute(text("DELETE FROM track_artists WHERE artist_id = :s"), p)
 
 
@@ -780,6 +858,22 @@ def repoint_photo_choices(db: Session, source: str, target: str) -> None:
         INSERT INTO artist_photo_refusals (artist_id, cover_id, file, refused_at)
         SELECT CAST(:t AS uuid), cover_id, file, refused_at FROM artist_photo_refusals WHERE artist_id = :s
         ON CONFLICT ON CONSTRAINT artist_photo_refusals_once DO NOTHING"""), p)
+
+
+def repoint_members(db: Session, source: str, target: str) -> None:
+    """An artist merging into another takes its place in the collaborations it
+    is a member of, and its own members where it is one: a row the canon split
+    once (verified_collab) is not split again. A pair the target already holds
+    keeps its role, and nobody becomes a member of himself; the source's own
+    rows go with it."""
+    db.execute(text("""
+        INSERT INTO artist_members (compound_artist_id, member_artist_id, role)
+        SELECT m.compound, m.member, m.role
+          FROM (SELECT CASE WHEN compound_artist_id = :s THEN CAST(:t AS uuid) ELSE compound_artist_id END AS compound,
+                       CASE WHEN member_artist_id = :s THEN CAST(:t AS uuid) ELSE member_artist_id END AS member, role
+                  FROM artist_members WHERE compound_artist_id = :s OR member_artist_id = :s) m
+         WHERE m.compound <> m.member
+        ON CONFLICT DO NOTHING"""), {"s": source, "t": target})
 
 
 def names_a_file(db: Session, artist_id) -> bool:
@@ -859,12 +953,13 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     # an album's kind is an input of its id: the artist's loose tracks are
     # re-keyed under the new name, never minted from their display title
     albums = db.execute(text("""
-        SELECT a.id::text, a.title, a.loose FROM albums a
+        SELECT a.id::text, a.title, a.loose, ar.name FROM albums a
         JOIN album_artists aa ON aa.album_id = a.id
+        JOIN artists ar ON ar.id = aa.artist_id
         WHERE aa.artist_id = :aid AND aa.role = 'primary'
     """), {"aid": source_str}).fetchall()
-    for aid_, title, loose in albums:
-        _update_album_uuid(db, aid_, str(album_uuid(title, canonical_name, loose)))
+    for aid_, title, loose, was in albums:
+        _update_album_uuid(db, aid_, rekeyed_album(aid_, title, loose, was, canonical_name))
 
     # Repoint every association (any role) source → canonical, skipping
     # rows that would duplicate an existing (entity, canonical, role).
@@ -878,6 +973,7 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     db.execute(text("DELETE FROM album_artists WHERE artist_id = :s"), {"s": source_str})
     repoint_credits(db, source_str, canonical_id)
     repoint_photo_choices(db, source_str, canonical_id)
+    repoint_members(db, source_str, canonical_id)
     db.execute(text("DELETE FROM artists WHERE id = :s"), {"s": source_str})
 
     _stamp()

@@ -22,6 +22,7 @@ import customtkinter as ctk
 
 from desktop import vc_runtime
 from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
+from desktop.backup_task import WAIT_FOR_JOB
 from desktop.config_manager import START_NOTES, SettingsError, load_config, save_config
 from desktop.downloads import TRY_AGAIN
 from desktop.node_identity import IdentitySettling
@@ -529,16 +530,17 @@ class LauncherApp(ctk.CTk):
     def _say_progress(self, msg: str) -> None:
         self.ui_call(lambda: self._progress_text.configure(text=msg))
 
-    def _start_services(self) -> None:
-        """Every service, on the caller's worker thread; one that did not
-        start is on the panel and in the diagnostics' spool."""
+    def _start_services(self, start=None) -> None:
+        """Every service, on the caller's worker thread, by the manager's
+        whole start or the `start` given; one that did not start is on the
+        panel and in the diagnostics' spool."""
         from desktop.config_manager import get_data_dir
         from desktop.p2p import diag_events
         if self._mend_tree():
             return
         data_dir = get_data_dir()
         try:
-            success = self.service_manager.start_all(progress_cb=self._say_progress)
+            success = (start or self.service_manager.start_all)(progress_cb=self._say_progress)
         except Exception as e:
             logger.error(f"Startup failed: {e}", exc_info=True)
             err_msg = str(e)[:200]
@@ -710,10 +712,10 @@ class LauncherApp(ctk.CTk):
         # Start P2P services only if not already running, and only on an
         # identity — the check starts them once one is on disk (_identity_ready);
         # one already running refuses a second.
-        # _on_services_ready is also called from the Scan flow's
-        # `restart_backend_and_tracker`, but P2P is independent of the backend
-        # process — its only DB-side dependency (postgres password / port)
-        # doesn't change on a backend restart, so there's nothing to rebuild.
+        # _on_services_ready also follows a restart of the backend
+        # (_on_settings_saved), but P2P is independent of the backend
+        # process — its only DB-side dependency is the database's address,
+        # and a change of that stops it first (_on_settings_saved).
         # Re-running stop+start here used to race with the still-mounting
         # first P2PManager (its background thread hadn't yet assigned
         # self.p2p_manager) and bound two managers to the same port. Update
@@ -1212,7 +1214,6 @@ class LauncherApp(ctk.CTk):
                 from desktop.p2p.p2p_manager import P2PManager, settled_port
                 from desktop.node_identity import get_node_id
 
-                db_dsn = self._get_local_db_dsn()
                 node_id = get_node_id() or ""
 
                 sync_port = settled_port(self.config)
@@ -1222,7 +1223,7 @@ class LauncherApp(ctk.CTk):
                 with self._p2p_lifecycle:
                     if self._shutting_down:
                         return
-                    self.p2p_manager = P2PManager(db_dsn, self.config,
+                    self.p2p_manager = P2PManager(self._get_local_db_dsn(), self.config,
                                                   self.service_manager.loops_stopped)
                     self.p2p_manager.set_identity_rotated_callback(
                         self._on_identity_rotated)
@@ -1684,7 +1685,7 @@ class LauncherApp(ctk.CTk):
         to it, so everything that talks to it stops first — P2P, the backend
         — and comes back on the restored database."""
         if any(run.running for run in self._jobs.values()):
-            self._progress_text.configure(text="Wait for the running backup, export or import to finish")
+            self._progress_text.configure(text=WAIT_FOR_JOB)
             return
         self._set_status("starting", "Restoring from backup...")
         for btn in (self._btn_open, self._btn_scan, self._btn_settings):
@@ -1762,7 +1763,7 @@ class LauncherApp(ctk.CTk):
         backend — the file's identity is placed, and the services start on
         it; their start's identity check starts P2P on the new key."""
         if any(run.running for run in self._jobs.values()):
-            self._progress_text.configure(text="Wait for the running backup, export or import to finish")
+            self._progress_text.configure(text=WAIT_FOR_JOB)
             return
         self._set_status("starting", "Bringing the identity here...")
         for btn in (self._btn_open, self._btn_scan, self._btn_settings):
@@ -1803,19 +1804,33 @@ class LauncherApp(ctk.CTk):
         threading.Thread(target=_run, daemon=True, name="identity-import").start()
 
     def _on_settings_saved(self, new_config):
+        """The services on the ports saved in Settings & Tools
+        (ServiceManager.restart). A database that moves to another port is
+        left first by what this process holds on it: P2P, which the services'
+        start starts again on the new address (_on_services_ready)."""
+        moved = new_config["ports"]["postgres"] != self.config["ports"]["postgres"]
         self.config = new_config
         self.service_manager.config = new_config
         port = new_config.get("ports", {}).get("web", 8000)
         self.api_client.set_port(port)
         self._set_status("starting", "Applying settings...")
+        for btn in (self._btn_open, self._btn_scan, self._btn_settings):
+            btn.configure(state="disabled")
 
         def _restart():
-            def progress(msg):
-                self.ui_call(lambda: self._progress_text.configure(text=msg))
+            if moved:
+                with self._p2p_lifecycle:
+                    manager, self.p2p_manager = self.p2p_manager, None
+                    if manager is not None:
+                        try:
+                            manager.stop()
+                        except Exception as e:      # the services must come back up whatever P2P did
+                            logger.warning(f"P2P did not stop cleanly before the database's move: {e}",
+                                           exc_info=True)
+            self._start_services(self.service_manager.restart)
+            self.ui_call(lambda: self._btn_settings.configure(state="normal"))
 
-            self.service_manager.restart_backend_and_tracker(progress_cb=progress)
-
-        threading.Thread(target=_restart, daemon=True).start()
+        threading.Thread(target=_restart, daemon=True, name="settings-saved").start()
 
     # The update button IS the update flow's state: one flow at a time, and
     # every entry — the button, the tray menu, the startup check — moves it

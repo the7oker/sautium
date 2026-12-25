@@ -326,8 +326,11 @@ def test_an_env_folder_inside_one_of_before_narrows_it_and_no_folder_ever_nests(
     db.execute("INSERT INTO library_folders (path) VALUES ('E:/Inner')")   # as a writer outside add() would
     library_root.invalidate()
     assert library_root.folder_of("E:/Inner/01.flac") == "E:/Inner"         # the deepest
+    db.execute("UPDATE library_folders SET tags_read_rev = 4, pictures_seen_rev = 2 WHERE path = 'E:/'")
     library_root.apply()
     assert _rows(db) == [("E:/", None)]                                     # taken in
+    db.execute("SELECT tags_read_rev, pictures_seen_rev FROM library_folders")
+    assert db.fetchall() == [(None, None)]                                  # and read with what it took in
 
 
 def test_the_env_folder_of_a_setup_node_is_not_forgotten_here(db, monkeypatch):
@@ -400,16 +403,61 @@ def test_the_route_adds_arms_the_watch_and_scans_the_folder_alone(tree, db, monk
     assert no.value.status_code == 409
 
 
-def test_the_table_is_in_the_baseline_and_its_delta_alike(db):
-    baseline = (REPO / "desktop" / "migrations" / "001_initial.sql").read_text(encoding="utf-8")
-    delta = (REPO / "desktop" / "migrations" / "079_library_folders.sql").read_text(encoding="utf-8")
-    ddl = delta[delta.index("CREATE TABLE IF NOT EXISTS library_folders"):].strip()
-    assert ddl in baseline
-    db.execute(delta)                                         # again, on the schema that has it
-    db.execute("""SELECT conname FROM pg_constraint
-                  WHERE conrelid = 'library_folders'::regclass AND contype IN ('p', 'u')
-                  ORDER BY conname""")
-    assert [r[0] for r in db.fetchall()] == ["library_folders_path", "library_folders_pkey"]
+DELTAS = [(REPO / "desktop" / "migrations" / name).read_text(encoding="utf-8")
+          for name in ("079_library_folders.sql", "145_folder_reads.sql")]
+
+
+def test_the_table_is_in_the_baseline_and_its_deltas_alike(db):
+    def shape():
+        db.execute("""SELECT attname, format_type(atttypid, atttypmod), attnotnull, pg_get_expr(adbin, adrelid)
+                        FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum
+                       WHERE attrelid = 'library_folders'::regclass AND attnum > 0 AND NOT attisdropped
+                       ORDER BY attnum""")
+        columns = db.fetchall()
+        db.execute("""SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = 'library_folders'::regclass ORDER BY conname""")
+        return columns, db.fetchall()
+    baseline = shape()
+    assert [name for name, _def in baseline[1] if "not_null" not in name] == ["library_folders_path",
+                                                                              "library_folders_pkey"]
+    for delta in DELTAS:
+        db.execute(delta)                                     # again, on the schema that has it
+    assert shape() == baseline
+    db.execute("BEGIN")
+    try:
+        db.execute("DROP TABLE library_folders")
+        for delta in DELTAS:
+            db.execute(delta)
+        assert shape() == baseline
+    finally:
+        db.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("keys, read", [
+    ({"scanner.tags_read_rev": "3", "library.pictures_seen_rev": "2"}, (3, 2)),
+    ({"scanner.tags_read_rev": "4"}, (4, 1)),                 # each number is copied where its key is
+    ({"library.pictures_seen_rev": "2"}, (None, 2)),
+    ({}, (None, 1)),                                          # a fresh node, or a second run: the rows know better
+], ids=["both", "the tags' alone", "the pictures' alone", "neither"])
+def test_each_folder_takes_the_librarys_number_once(db, keys, read):
+    """Delta 145: a node whose library was read whole does not walk it again
+    for the word having moved."""
+    db.execute("DELETE FROM user_settings")
+    db.execute("INSERT INTO user_settings (key, value) VALUES ('other.key', '7')")
+    db.execute("INSERT INTO library_folders (path, pictures_seen_rev) VALUES ('/a', 1), ('/b', 1)")
+    for key, value in keys.items():
+        db.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)", (key, value))
+
+    def said():
+        db.execute("SELECT tags_read_rev, pictures_seen_rev FROM library_folders ORDER BY path")
+        return db.fetchall()
+    db.execute(DELTAS[1])
+    assert said() == [read, read]
+    db.execute("SELECT key FROM user_settings")
+    assert db.fetchall() == [("other.key",)]
+    db.execute("UPDATE library_folders SET tags_read_rev = 9, pictures_seen_rev = 9 WHERE path = '/b'")
+    db.execute(DELTAS[1])
+    assert said() == [read, (9, 9)]
 
 
 # -- the one folder of before (db_migrate's library_folders_v1) -----------------------------------

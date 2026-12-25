@@ -1635,7 +1635,7 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                             # written of that release, picked as one: not of his loose tracks
                             for t in ("album_descriptions", "seed_picks"):
                                 db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": v.album_id})
-                        _update_album_uuid(db, v.album_id, target)
+                        _update_album_uuid(db, v.album_id, target, retagged=True)
                     else:
                         _merge_album_variants(db, target, variant_ids=[vid])
                     if minted:
@@ -1828,23 +1828,33 @@ def _int_or_none(value) -> Optional[int]:
 # 2026-12-24: an APEv2's track, disc and year (B-587). Which rows a revision has
 # read again is _READ_BY_OLDER's to say.
 TAGS_READ_REV = 4
-# The revision the last whole walk read the library under (user_settings).
-TAGS_READ_KEY = "scanner.tags_read_rev"
 
 
-def reread_due() -> bool:
-    """No whole walk has read the library under this reader, or handed in its
-    pictures (folder_pictures), yet — and one under this reader has something
-    to read: a row an older one read less of, or a file left out for what this
-    one may take. A library no walk has read under any has everything."""
+def reread_due(folder: str) -> bool:
+    """No walk of the whole folder (its stored path) has read it under this
+    reader, or handed in its pictures (folder_pictures), yet — and one under
+    this reader has something to read there: a row an older one read less of,
+    or a file left out for what this one may take. A folder no walk has read
+    under any has everything. Each folder's word is its own row's: one that is
+    away stays due, and asks for no walk of the others. One with no row is no
+    folder of the library's (the start writes a setup node's before its watch:
+    library_root.apply)."""
     with get_db_context() as db:
-        walked = db.execute(text("SELECT value FROM user_settings WHERE key = :k"),
-                            {"k": TAGS_READ_KEY}).scalar()
-        if walked is None or folder_pictures.walk_due(db):
-            return True
-        return walked < TAGS_READ_REV and db.execute(text(f"""
-            SELECT EXISTS (SELECT 1 FROM media_files mf WHERE {_READ_BY_OLDER})
-                OR EXISTS (SELECT 1 FROM library_left_out)""")).scalar()
+        return bool(db.execute(text(f"""
+            SELECT coalesce(f.pictures_seen_rev, 0) < :seen OR f.tags_read_rev IS NULL
+                OR f.tags_read_rev < :rev AND (
+                   EXISTS (SELECT 1 FROM media_files mf
+                            WHERE starts_with(mf.file_path, rtrim(f.path, '/') || '/') AND {_READ_BY_OLDER})
+                OR EXISTS (SELECT 1 FROM library_left_out l
+                            WHERE starts_with(l.folder || '/', rtrim(f.path, '/') || '/')))
+              FROM library_folders f WHERE f.path = :f"""),
+            {"f": folder, "rev": TAGS_READ_REV, "seen": folder_pictures.SEEN_REV}).scalar())
+
+
+def read_again(db: Session) -> None:
+    """Every folder is due (reread_due): rows are marked to be read again that
+    a walk of their folder has read already. The caller commits."""
+    db.execute(text("UPDATE library_folders SET tags_read_rev = NULL"))
 
 
 def _utf8_or_nothing(value: APETextValue, data: bytes) -> None:
@@ -2420,8 +2430,7 @@ class LibraryScanner:
         with get_db_context() as db:
             met = folder_pictures.saw(
                 db, {stored(path): seen for path, seen in pictures.items()}, judged,
-                [stored(u) for u in unread],
-                whole=not self.last_out and set(self.folders) <= {s for s, r in judged if r})
+                [stored(u) for u in unread], whole=self._walked_whole(judged))
             db.commit()
         if met["changed"] or met["gone"]:
             logger.info("Pictures in the library's folders, artists' photos and sleeves: %s", met)
@@ -2500,17 +2509,21 @@ class LibraryScanner:
 
         return track
 
+    def _walked_whole(self, scopes: Sequence[Tuple[str, bool]]) -> List[str]:
+        """The library's folders among a round's `scopes`, each walked whole."""
+        return sorted(set(self.folders) & {s for s, recursive in scopes if recursive})
+
     def _read_whole(self, limit: Optional[int]) -> None:
-        """At the end of a scan that ran to it: where its walk was the whole
-        library's, every file it met is read under this reader — the re-read a
-        start queues where no events come is done (library_watch.start,
-        reread_due), whatever it could not read, and with nothing to read."""
-        if limit or self.last_out or not set(self.folders) <= {s for s, r in self.last_scopes if r}:
+        """At the end of a scan that ran to it: every file it met in a folder
+        it walked whole is read under this reader — the re-read a start queues
+        where no events come is done (library_watch.start, reread_due),
+        whatever it could not read, and with nothing to read. A folder that
+        left during the walk is due still."""
+        if limit:
             return
         with get_db_context() as db:
-            db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, CAST(:v AS jsonb))
-                               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
-                       {"k": TAGS_READ_KEY, "v": json.dumps(TAGS_READ_REV)})
+            db.execute(text("UPDATE library_folders SET tags_read_rev = :rev WHERE path = ANY(:walked)"),
+                       {"rev": TAGS_READ_REV, "walked": self._walked_whole(_still_answering(self.last_scopes))})
             db.commit()
 
     def scan_and_import(
@@ -2826,6 +2839,7 @@ class LibraryScanner:
         superseded_tracks: set = set()
         superseded_variants: set = set()
         if recon_plans:
+            outworn: set = set()        # the pictures these rows wore
             with get_db_context() as db:
                 for host_path, keep in recon_plans.items():
                     keep_arr = [-1.0 if s is None else s for s in keep]
@@ -2833,12 +2847,14 @@ class LibraryScanner:
                         DELETE FROM media_files
                          WHERE file_path = :path
                            AND COALESCE(cue_start_seconds, -1.0) <> ALL(:keep)
-                        RETURNING track_id, album_variant_id
+                        RETURNING track_id, album_variant_id, cover_id::text
                     """), {"path": host_path, "keep": keep_arr}).fetchall()
-                    for track_id, variant_id in rows:
+                    for track_id, variant_id, cover_id in rows:
                         superseded_tracks.add(str(track_id))
                         superseded_variants.add(variant_id)
+                        outworn.add(cover_id)
                         stats["superseded"] += 1
+                covers.let_go(db, filter(None, outworn))
                 db.commit()
             if stats["superseded"]:
                 logger.info(f"Cue reconciliation: removed {stats['superseded']} "

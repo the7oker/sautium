@@ -530,14 +530,14 @@ def test_a_slice_source_whose_session_is_over_keeps_its_place(monkeypatch):
         def __init__(self, api, db_dsn, source_node):
             pass
 
-        def run(self, batch, avoid=None):
+        def run(self, batch, avoid=None, min_version=None):
             asked.append(batch)
             return {"error": "no response"}
 
         def close(self):
             pass
 
-    cycle._publish, cycle.find_sources = publish, sources
+    cycle._publish, cycle.find_sources, cycle._says = publish, sources, {}
     monkeypatch.setattr(cycle_mod, "dump_held", lambda dsn: False)
     monkeypatch.setattr(cycle_mod, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(cycle_mod, "pending_names", lambda dsn, n: ["A", "B"])
@@ -549,8 +549,8 @@ def test_a_slice_source_whose_session_is_over_keeps_its_place(monkeypatch):
     assert published[-1]["unserved"] == 2
     # A batch under way when the session ends fails by the session's end.
     monkeypatch.setattr(cycle_mod, "PEER_SESSION_S", 0.2)
-    _Client.run = lambda self, batch, avoid=None: (asked.append(batch), time.sleep(0.3),
-                                                   {"error": "no response"})[2]
+    _Client.run = lambda self, batch, avoid=None, min_version=None: (
+        asked.append(batch), time.sleep(0.3), {"error": "no response"})[2]
     asyncio.run(cycle.run())
     assert asked == [["A", "B"]] and dropped == []
     assert published[-1]["unserved"] == 2

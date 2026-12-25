@@ -299,6 +299,18 @@ def _ended(pid: int) -> bool:
         return True
 
 
+def _still_there(pids) -> list:
+    """The processes of `pids` to wait for: one that ended before its handle
+    was made is waited for already."""
+    found = []
+    for pid in pids:
+        try:
+            found.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            continue
+    return found
+
+
 def _shim(tmp_path, fake_cli):
     """An npm shim's shape: a script that runs the CLI as its child — a
     POSIX shell script, or on Windows a .cmd that cmd.exe runs (the Job
@@ -382,7 +394,7 @@ def test_a_kill_ends_what_the_cli_put_in_process_groups_of_its_own(cli_of_groups
     beside = agent_login.end_whole(proc, None)
     assert sorted(beside) == sorted(set(pids) - {proc.pid})
     proc.wait()
-    psutil.wait_procs([psutil.Process(pid) for pid in beside if psutil.pid_exists(pid)], timeout=10)
+    psutil.wait_procs(_still_there(beside), timeout=10)
     assert all(_ended(pid) for pid in pids)
     with pytest.raises(ProcessLookupError):
         agent_login.end_whole(proc, None)

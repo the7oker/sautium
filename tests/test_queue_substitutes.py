@@ -364,6 +364,7 @@ def test_a_streamed_slot_survives_a_restart_as_its_identity(monkeypatch):
     again; a queued stream of the old kind is not kept."""
     from playback.manager import PlaybackManager
     from routers import settings as settings_router
+    monkeypatch.setattr(CanonicalQueue, "read_covers", lambda self: None)     # no library here
     stored = {}
     monkeypatch.setattr(settings_router, "_write", lambda key, value: stored.__setitem__(key, value))
     monkeypatch.setattr(settings_router, "_read", lambda key: stored.get(key))

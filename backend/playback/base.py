@@ -23,6 +23,8 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, ContextManager, NamedTuple, Optional
 
+import psycopg2
+
 if TYPE_CHECKING:
     from playback.queue import QueueItem
 
@@ -30,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 _id_lock = threading.Lock()
 _last_id = 0
+_stream_quality = "lossless"        # as this process last read it (stream_quality)
 
 # Why an output that opens files and streams alone (the browser, a renderer)
 # holds no slot whose way in is a copy only an HQPlayer opens: one in an
@@ -49,24 +52,23 @@ def not_opened(src: dict) -> str:
 
 class WalkedPast:
     """The tracks in a row an output could not play and went on past: one
-    rule for every output that does, and its words. An album left playing
-    survives an odd file; an output none of them play on is not led through
-    the whole queue."""
+    rule for every output that does, and what the page is told of them, once
+    (`event`: its id and its words, on the status as `skipped`; None of
+    none). An album left playing survives an odd file; an output none of them
+    play on is not led through the whole queue."""
     LIMIT = 5
 
     def __init__(self):
         self._items: "list[QueueItem]" = []
+        self.event: Optional[dict] = None
 
     def add(self, item: "QueueItem") -> bool:
         """`item` did not play: whether to stop there."""
         self._items.append(item)
+        self.event = {"id": new_id(), "text": self._words()}
         return len(self._items) >= self.LIMIT
 
-    @property
-    def word(self) -> Optional[str]:
-        """What the page is told of them; None of none."""
-        if not self._items:
-            return None
+    def _words(self) -> str:
         if len(self._items) >= self.LIMIT:
             return "too many unplayable tracks"
         if len(self._items) > 1:
@@ -77,13 +79,27 @@ class WalkedPast:
 def new_id() -> int:
     """An id for what an output says of itself once — a play attempt
     (playback.hqp_diagnostics), an event another controller caused or a sound
-    card that went (`output_event`): the clock's milliseconds, never the same
-    twice in a process, a later one larger. A page tells an event by it,
-    whichever output said it."""
+    card that went (`output_event`), tracks walked past (`skipped`): the
+    clock's milliseconds, never the same twice in a process, a later one
+    larger. A page tells an event by it, whichever output said it."""
     global _last_id
     with _id_lock:
         _last_id = max(_last_id + 1, int(time.time() * 1000))
         return _last_id
+
+
+def stream_quality() -> str:
+    """The quality the owner chose for what a renderer or a tab is handed
+    (output.stream_quality), read as each track is: a change of his is heard
+    from the next one. Where the database does not answer, as last read: the
+    track goes out, and the music waits for no setting."""
+    global _stream_quality
+    from routers.settings import _read
+    try:
+        _stream_quality = _read("output.stream_quality") or "lossless"
+    except psycopg2.Error as e:
+        logger.warning("the stream quality was not read, %s as last read: %s", _stream_quality, e)
+    return _stream_quality
 
 
 class Sounding(NamedTuple):
@@ -112,9 +128,10 @@ class PlaybackStatus:
     # it — a mutation may have committed between the backend's look and the
     # manager's, and an index looked up again would name another item.
     item: Optional["QueueItem"] = None
-    # A slot the queue let go that plays out (`item`, at no slot — HQPlayer's
-    # own removal record): it stands behind this many of the queue's slots,
-    # where a "play next" goes; its listen goes on all the same.
+    # A slot the queue let go that plays out (`item`, at no slot — on HQPlayer
+    # and on a renderer): it stands behind this many of the queue's slots,
+    # where a "play next" goes, and what Next and its own end go to follows
+    # (queue.place_behind); its listen goes on all the same.
     out_after: Optional[int] = None
     # A start waits for its stream (`loading`, the slot that will start) while
     # the track before it plays out: that track, as it sounds now — the

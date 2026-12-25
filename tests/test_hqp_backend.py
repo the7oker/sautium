@@ -961,6 +961,7 @@ def _queue_stays_in_memory(monkeypatch):
     in the backend container, the suite overwrote the node's player.queue and
     the next start crash-looped on "track-1" (2026-10-09)."""
     monkeypatch.setattr(PlaybackManager, "_schedule_persist", lambda self: None)
+    monkeypatch.setattr(CanonicalQueue, "read_covers", lambda self, items=None: None)     # no library either
 
 
 @pytest.fixture

@@ -25,6 +25,10 @@ from desktop import node_backup as nb
 
 logger = logging.getLogger(__name__)
 
+# What stops the services or moves the database waits for the CLI at work on it
+WAIT_FOR_JOB = "Wait for the running backup, export or import to finish"
+
+
 def backup_dir() -> Path:
     from desktop.config_manager import get_data_dir
     return get_data_dir() / "backup"

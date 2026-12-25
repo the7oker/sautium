@@ -111,24 +111,29 @@ def test_a_restore_says_each_step_on_a_line_no_log_line_shares(backup_mod, capsy
 
 
 def test_stdin_cancel_on_the_word_and_on_eof(backup_mod):
-    token = backup_mod.CancelToken()
+    token = backup_mod.nb.CancelToken()
     t = backup_mod.watch_stdin_for_cancel(token, stream=io.StringIO("noise\nCancel\nmore\n"))
     t.join(2)
     assert token.event.is_set()
-    token2 = backup_mod.CancelToken()
+    token2 = backup_mod.nb.CancelToken()
     t2 = backup_mod.watch_stdin_for_cancel(token2, stream=io.StringIO(""))
     t2.join(2)
     assert token2.event.is_set()                 # the parent went away
 
 
-def test_cancel_token_aborts_a_blocked_hold(backup_mod):
-    class Hold:
-        cancelled = False
-        def cancel(self): self.cancelled = True
-    token = backup_mod.CancelToken()
-    token._hold = Hold()
+def test_a_cancel_ends_what_a_job_waits_in_and_nothing_after_it(backup_mod):
+    token, ended = backup_mod.nb.CancelToken(), []
+
+    def of(step):
+        return lambda: ended.append(step)
+    done, now = of("done"), of("now")
+    token.add(done)
+    token.remove(done)
+    token.add(now)
     token.request()
-    assert token.event.is_set() and token._hold.cancelled
+    assert token.event.is_set() and ended == ["now"]
+    token.add(of("begun after the Cancel"))
+    assert ended == ["now", "begun after the Cancel"]
 
 
 def test_load_env_file_skips_comments_and_blanks(tmp_path):
@@ -242,6 +247,9 @@ class _Hold:
         pass
 
     def wait(self, on_pause=None):
+        pass
+
+    def cancel(self):
         pass
 
     def close(self):
@@ -411,7 +419,7 @@ def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
         try:
             for _ in range(3):
                 wait_ok()
-                if cancel.is_set():
+                if cancel.event.is_set():
                     raise nb.Cancelled("backup cancelled")
                 if who == "person":
                     assert ns.person_reads.wait(15)

@@ -430,14 +430,12 @@ def ingest_cover(
 
 
 # What wears a cover: every column that refers to covers(id)
-# (tests/test_artist_photo_db.py holds this to the schema), and the stored
-# queue, whose rows show the picture they were queued with
+# (tests/test_artist_photo_db.py holds this to the schema). The queue is none of
+# them: its rows are shown with what their files wear then
+# (playback.queue.read_covers)
 _WORN_BY = (("media_files", "cover_id"), ("listening_sessions", "cover_id"), ("user_profile", "avatar_cover_id"),
             ("friends", "avatar_cover_id"), ("library_pictures", "cover_id"), ("artist_photos", "cover_id"))
-UNWORN_SQL = " AND ".join([*(f"NOT EXISTS (SELECT 1 FROM {t} WHERE {c} = covers.id)" for t, c in _WORN_BY), """
-           NOT EXISTS (SELECT 1 FROM user_settings us CROSS JOIN LATERAL jsonb_array_elements(
-                           CASE WHEN jsonb_typeof(us.value -> 'items') = 'array' THEN us.value -> 'items' ELSE '[]' END) slot
-                        WHERE us.key = 'player.queue' AND slot ->> 'cover_id' = covers.id::text)"""])
+UNWORN_SQL = " AND ".join(f"NOT EXISTS (SELECT 1 FROM {t} WHERE {c} = covers.id)" for t, c in _WORN_BY)
 
 
 # The photos kept for an artist who is no more (merged, swept, gone with his

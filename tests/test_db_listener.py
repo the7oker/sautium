@@ -451,18 +451,16 @@ def test_a_stop_waits_for_a_busy_handler_only_so_long(channel, notify, monkeypat
 
 
 def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog, waits, monkeypatch):
-    """The sweep is the connect's last step: one that failed — the pool's
-    connections stale after a PostgreSQL restart — and was left so, would
-    leave what came meanwhile waiting for the next NOTIFY of its kind. The
-    database answered the connect: a restart leaves one stale connection per
-    failed sweep, so as many as the pool keeps idle come after the first
-    wait, the rest doubled; said once until one holds."""
-    import db_pool
-    monkeypatch.setattr(db_pool, "IDLE_CONNECTIONS", 2)
+    """The sweep is the connect's last step: one that failed and was left so
+    would leave what came meanwhile waiting for the next NOTIFY of its kind.
+    The waits double; the failure is said once until one holds. Between two,
+    a return is still to come (`returns`), and none once it listens."""
+    returning = []
     heard = Heard()
 
     def on_connect():
         heard.on_connect()
+        returning.append(listener.returns())
         if heard.connects <= 4:
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
     listener = Listener("test-listener", (channel,), heard.on_notify, on_connect)
@@ -475,7 +473,7 @@ def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, c
             _until(lambda: heard.payloads == ["after"])
         finally:
             listener.stop()
-    assert waits == [0.1, 0.1, 0.2, 0.4]
+    assert waits == [0.1, 0.2, 0.4, 0.8] and returning == [False] * 5
     assert _messages(caplog, logging.WARNING) == [
         "test-listener: its sweep failed — swept again on a connection made in 0.1 s: "
         "server closed the connection unexpectedly"]

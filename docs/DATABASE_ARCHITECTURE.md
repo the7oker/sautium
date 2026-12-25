@@ -126,8 +126,12 @@ and stops at the first that can be its track; its waits end by the
 answer or the slice that comes, never by another pass. No entity is ever
 named after a service's strings or MBIDs, which are hints: a ListenBrainz
 recording MBID places a listen only on a track here that already carries
-that recording and whose title is the listen's (stage A′), and ranks first
-only inside the resolved artist's catalogue. Sautium's own plays come back
+that recording and whose title is the listen's (stage A′); inside the
+resolved artist's catalogue either service's MBID ranks its row first where
+the title is the listen's, and last where the title is one the canon's forms
+do not know but can be the same song's (a slip, a word more, another script;
+never another take or part: `scrobbles._one_song`, 2026-12-25) — else it
+says nothing. Sautium's own plays come back
 from both (it scrobbles to Last.fm and, with the person's switch, submits
 to ListenBrainz — `backend/listenbrainz_submit.py`, an outbox sent on
 events; a listen names an artist's MBID only where the artist holds one,
@@ -463,6 +467,28 @@ only) and `whole_names_v1` (2026-12-24, CANON-MEND-2: once, the copies whose
 tag artist was cut inside a name MB registers whole; the featured credits of
 each of their tracks).
 
+**A bound artist wears MusicBrainz's capitals** (since 2026-12-25,
+ARTIST-CASE-1, B-641): "PINK FLOYD" bound to MusicBrainz's "Pink Floyd" is
+written "Pink Floyd". The id folds the case, so to the canon's rename the two
+were one name, and every mint leaves the row it finds: the first tag's
+capitals stayed for good. `canon.content.write_mb_capitals` is the one place
+that writes them, `artists.name` with its Latin form: at the end of every
+canon pass (`canonicalize_pending`) over all bound artists, whoever was due,
+which is also what heals a node that was there before, and after the phantom
+layer's own binds. Capitals alone: a name that differs by an accent or a mark
+too stays as it goes above, and an artist nobody bound keeps his tag's form.
+Whose name: the dump's, or on a node fed by slices MusicBrainz's own answer
+about the artist, never a peer's row; with no such answer here (nobody asks
+one for a heard credit head, whose recording named him) nothing is written.
+An artist of several MBIDs keeps a name one of them has;
+where every one is his name but for capitals he takes the first by code
+points, and where one is another name, or not known here yet, nothing is
+written, for the row may hold two people. The AI canon's memos of a name
+(`ai_artist_verdicts`, `ai_artist_abstentions`, `ai_artist_refusals`), kept by
+its letters, follow it, and the owner's word from a page drawn before finds
+them (`ai_canon._kept_as`). What was written down as text before stays as it was:
+a queued or sent scrobble, a listen's card, the composer a file names.
+
 **Who else is on an owned track is derived from its files**
 (`credits.derive_featured`, since 2026-12-23, TAG-CREDITS-2, B-539; until
 then the tag wrote no featured credit from 2026-12-02 on, when CANON-SYNC-1
@@ -478,8 +504,10 @@ track's featured credits are all its files':
    "(feat. X)" MusicBrainz knows.
 A guest is the row bound to his MBID, but for one named after him and another
 of the credit ("Jeff Golub With Brian Auger", bound to Brian Auger by a canon of
-June 2026; `credits._resolve`, the album credits' too), else the row of his
-name. Never the file's own artist, a composer (MusicBrainz's names before its
+June 2026; `credits._resolve`, the album credits' too), and, since 2026-12-25,
+for one that bears another artist's name where a row of his own name stands
+("Marlowe", an artist and an alias of Marlow's, bound to Marlow by an album so
+tagged); else the row of his name. Never the file's own artist, a composer (MusicBrainz's names before its
 ";"), a special-purpose artist, "His Orchestra" and "Orchestra", nor the last
 name of a tag cut at ID3v1's 30 characters that MusicBrainz does not know. No
 MBID is written: one would make the canon derive a guest's whole discography.
@@ -489,21 +517,24 @@ where a file alone does; delta 136), and no
 other row carries one: the derive takes over a row it also names and lets its
 own go once no file names them — to the mint (source NULL) where a slot of
 the track names the guest, else off, with the artist nothing names any more.
-The mint and a slot's credit write and take off the rows with no source
-alone. It runs at the end of every settle, over each track of the settled
-copies and each a file left (the canon's pass settles the copies the
-positional tier bound too), and at each removal of files
-(`credits.derive_left`); a track that fails waits alone in `credits_due`, as
-the composers' batch does. On a node fed by slices the slice nominates and MusicBrainz
-decides: a recording with no answer is asked for, unless the slice credits it
-to one artist (it nominates no guest), and a guest's name counts as
-MusicBrainz's answer for its artist bears it out; the track keeps its rows
-until the answer's arrival wakes the artist. A slice's arrival wakes the
-artists whose titles name the name as it does those whose tags do. **A guest
-only a file names never leaves the node**: the share and the seed leave out a
-'tag' row and an artist only such a row names, an album is no guest's of a tag
-in the share's by-artist scope, and a file-less track takes no such guest from
-another's credit.
+The mint and a slot's credit write and take off the rows with no source alone.
+A track's first artist is no guest of its, whoever wrote him one (since
+2026-12-25): the derive takes such a row off (a file moved to an artist its
+old track held as a guest left him both), no merge of tracks or of artists
+brings one, and the mint writes none. It runs at the end of every settle, over
+each track of the settled copies and each a file left (the canon's pass
+settles the copies the positional tier bound too), and at each removal of
+files (`credits.derive_left`); a track that fails waits alone in
+`credits_due`, as the composers' batch does. On a node fed by slices the slice
+nominates and MusicBrainz decides: a recording with no answer is asked for,
+unless the slice credits it to one artist (it nominates no guest), and a
+guest's name counts as MusicBrainz's answer for its artist bears it out; the
+track keeps its rows until the answer's arrival wakes the artist. A slice's
+arrival wakes the artists whose titles name the name as it does those whose
+tags do. **A guest only a file names never leaves the node**: the share and
+the seed leave out a 'tag' row and an artist only such a row names, an album
+is no guest's of a tag in the share's by-artist scope, and a file-less track
+takes no such guest from another's credit.
 `featured_credits_v1` (2026-12-23) derived every owned track once and took
 off the older rows nothing bears out (`credits.drop_unnamed_featured`).
 
@@ -713,9 +744,12 @@ him back once). Since then every delete of an artist, album or track is a sweep
 under one of the shared guards or a named merge, and
 `tests/test_delete_guards_db.py` reads the foreign keys: a new table is asked
 by the guard or said to go with the row. A sweep that is no act of the owner's
-asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A track merge is
-not guarded so: `track_id` cascades, so
-`_update_track_uuid`, the one track merge, copies the credits itself. The
+asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A merge of two
+rows deletes one of them, so since 2026-12-25 (CANON-LOWS-1) the same test
+asks of every column that names one of the three what a merge makes of it
+(`FOLLOWS`), and holds what is said to go along to the merge's code: `track_id`
+cascades, so `_update_track_uuid`, the one track merge, copies the credits
+itself. The
 tag rows are DERIVED (since 2026-11-21, step 2b; `backend/credits.py`):
 each file keeps the composers its tags name (`raw_composers` on
 `media_files` and `hqp_library_files` — COMPOSER, TCOM, ©wrt, a cue's
@@ -800,7 +834,11 @@ minted. A name's artist is resolved when its album is derived: a binding
 or a performer that changes later moves it at the album's next event or
 sweep, not before. The derive is one transaction a batch, an album's write
 its own savepoint: one that fails (an artist merged away meanwhile) is
-logged and taken again at once, then with the worker's next round. Every
+logged and taken again at once, then with the worker's next round. An album
+the canon folds into another meanwhile (`_update_album_uuid`, which takes no
+derives' lock) is not written and not waited for: the fold's commit says both
+albums (since 2026-12-25; before, the derive waited for the fold and failed
+on an album that was gone). Every
 merge and sweep of artists takes the derives' lock before it writes (since
 2026-12-09, NODE-FIXES-4, B-292: the canon's merge `recanonicalize_artist`,
 the phantom discard, the CLI's name clean and un-split GC; the scanner's
@@ -1266,8 +1304,12 @@ read again by the next scan that meets it, where that reader read less of it
 (`scanner._READ_BY_OLDER`): since 2026-12-24, rev 4 (B-587), an APE, a WavPack
 and a TTA file, and an MP3 with no track number, for what an APEv2 says; no
 file of another format is opened again. A node whose mount sends no
-events queues one at its start until a whole walk has read the library
-under that reader (`reread_due`; none where nothing of it is due). An album
+events queues one at its start until a walk of the whole folder has read it
+under that reader (`reread_due`; none where nothing of it is due). Since
+2026-12-25 each folder's row says what it was read under
+(`library_folders.tags_read_rev`, its pictures' `pictures_seen_rev`), so one
+that is away stays due alone; before, one number stood for the whole library,
+and a node with two folders walked it at every start (B-628). An album
 that has no year, label or catalogue number takes them from its files read
 again, and one that has keeps its own, whoever wrote it (`_fill_albums`). A
 track whose files now name two or more identities is split. The **positional pass** (`canon/positional.py`, after
@@ -1514,7 +1556,11 @@ slot bound to a file and its open listen follow in one step
 track that uuid is now — the rewrite keeps its word in its own
 transaction (`track_rewrites`, read by `play_stats.track_now_sql`), and
 the save locks the track's row as the rewrite does
-(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146). The save
+(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146). The demo
+channel's ledger is written the same way (`play_stats.hold_track`) and asked
+the same way, by the track the slot's uuid is now (`demo.consumed`, since
+2026-12-25, B-643: a track renamed while it stood in the queue streamed in
+full a second time). The save
 is the one writer's of finished listens, which waits out such a rewrite
 itself: the tick that ended the listen hands it over and returns, so no
 output's thread — for DLNA the loop a person's Next or Stop waits on —
@@ -1986,13 +2032,18 @@ picture was kept. The look itself is each album's next showing.
 
 A picture goes with the last that wore it (`covers.let_go`, since 2026-12-25,
 B-606), in the transaction of the event that took it off: the scan that read a
-file with another picture, the walk that met another sleeve, the owner's own
+file with another picture, a CUE sheet that no longer names a track (its rows
+go in the scan that reads it), the walk that met another sleeve, the owner's own
 removal of the files. Asked are the files, the sessions, the owner's and the
 friends' avatars, the artists' photos and the folders' pictures (every foreign
-key to `covers`, `covers._WORN_BY`), and the stored queue, whose rows name
-theirs. No start and no timer sweeps, and no event takes a picture it did not
+key to `covers`, `covers._WORN_BY`). The queue is not asked, it stores no
+cover: its rows, a renderer's track and the queue a start restores
+read what their files wear at that moment (`playback.queue.read_covers`, since
+2026-12-25, PLAY-MEND-2), as every other row does; until then the stored queue
+named the covers it was queued with, and showed none where delta 139 had taken
+one. No start and no timer sweeps, and no event takes a picture it did not
 take off itself: one nobody wears may be one a look has just found. So what was
-left behind before stays, as does one a queue held at that event.
+left behind before stays.
 
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner
@@ -2022,9 +2073,11 @@ too, for the albums' covers —
 (`library_pictures`), never a byte; whose they are is derived again
 (`artist_photo.recheck`) at a scan's end, files removed, each start's connect
 sweep, a canon run's end and a dump load, so an alias that comes later needs
-no walk. The first walk after the update is the one each start queues where
-the folder watch is armed; where no events come a start queues one, once
-(`folder_pictures.walk_due`), and no audio file is opened again for it. A
+no walk. A batch of imported names is one run here and not one a name, and
+one that bound no artist anew asks for nothing (`canon.algo_pass`, since
+2026-12-25). The first walk after the update is the one each start queues where
+the folder watch is armed; where no events come a start queues one, once a
+folder (`scanner.reread_due`), and no audio file is opened again for it. A
 picture is read when a page first shows its artist.
 
 *From Commons* (`commons.py`): which picture there is of an MBID, by whom and

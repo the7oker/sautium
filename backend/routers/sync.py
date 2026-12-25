@@ -623,8 +623,9 @@ async def mb_slice(request: Request, body: dict = Depends(_json_body)) -> Respon
     """Per-name signed blobs (v4) — mirrors
     desktop/p2p/sync_server.handle_mb_slice. Dump holders compute+sign+
     cache misses; a replica answers only the blobs it checked, misses land
-    in `missing`. Blobs carry the ORIGINAL author's signature either way. A
-    signer this node penalized is refused with the evidence."""
+    in `missing`; ``min_version`` keeps an answer the requester has already
+    from coming again. Blobs carry the ORIGINAL author's signature either way.
+    A signer this node penalized is refused with the evidence."""
     _require_sharing()
     refused = await _slice_refusal(request)
     if refused is not None:
@@ -642,7 +643,7 @@ async def mb_slice(request: Request, body: dict = Depends(_json_body)) -> Respon
         with get_conn() as conn:
             return mb_slice_queries.serve_slices(
                 conn, body.get("names", []), sign_fn, author,
-                _requester(request), _own_slice_cert(), node_pubkey_hex())
+                _requester(request), _own_slice_cert(), node_pubkey_hex(), body.get("min_version"))
 
     try:
         return await _answer(request, _run)

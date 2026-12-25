@@ -1017,13 +1017,14 @@ def test_a_node_that_passes_nothing_on_says_nothing_of_what_it_holds(monkeypatch
     import asyncio
     from desktop.p2p import birth_cert, sync_queries
     from desktop.p2p.sync_server import SyncServer
-    held = {"mb_dump": "20261101", "mb_slices": 7, "lb_dump": None, "lb_slices": 3, "lb_slices_version": "v"}
+    held = {"mb_dump": "20261101", "mb_slices": 7, "mb_slices_version": "m",
+            "lb_dump": None, "lb_slices": 3, "lb_slices_version": "v"}
     monkeypatch.setattr(sync_queries, "holdings_summary", lambda: {"version": 4, "tracks": 100})
     monkeypatch.setattr(birth_cert, "served_certificate", lambda *a: None)
     server = SyncServer.__new__(SyncServer)
     server.node_id, server._dumps = "ab" * 32, ("20261101", None)
     server._json_response = lambda request, body: body
-    server._slice_counts = lambda: (7, None, (3, "v"))
+    server._slice_counts = lambda: ((7, "m"), None, (3, "v"))
     answers = {}
     for serving in (True, False):
         server._serving_enabled = lambda: serving

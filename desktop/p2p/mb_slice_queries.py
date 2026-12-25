@@ -32,11 +32,23 @@ from uuid import UUID, uuid5
 logger = logging.getLogger(__name__)
 
 # Mirrors backend/mb_dump_load.py MB_LOAD_LOCK_KEY — the full-dump loader holds
-# this advisory lock EXCLUSIVE for its whole TRUNCATE+COPY pass; slice reads and
-# writes take it SHARED — never beside a load, never in a canon run's way.
+# this advisory lock EXCLUSIVE for its whole pass over the tables; slice reads
+# and writes take it SHARED — never beside a load, never in a canon run's way.
 MB_LOAD_LOCK_KEY = 0x6D626C64
 
 MAX_NAMES_PER_REQUEST = 50
+
+# The groups the "Missing albums" shelf shows (backend/discography.py), and so
+# those whose absence makes an answered name asked again (outdated_names):
+# singles add too much noise (pre-release duplicates of album tracks), and a
+# secondary type here is no part of the artist's core studio discography.
+# `Soundtrack` is deliberately not one: an artist-credited film score is a
+# first-class studio release.
+SHELF_PRIMARY = frozenset({"Album", "EP"})
+SHELF_NOT_SECONDARY = frozenset({
+    "Compilation", "Live", "Remix", "DJ-mix", "Mixtape/Street",
+    "Demo", "Interview", "Audiobook", "Spokenword", "Field recording",
+})
 
 # What one received blob may inflate to: TABLE_ROW_LIMITS keep an honest
 # subtree near 30 MB raw at its largest (one prolific artist, measured), and
@@ -695,8 +707,8 @@ def match_artist_ids(conn, name: str) -> list:
     """The mb_artist ids the slice of `name` covers, sorted. Raises DumpBusy
     while the loader runs."""
     with conn.cursor() as cur:
-        # The loader holds this lock exclusive for its whole TRUNCATE+COPY pass —
-        # serving half-truncated tables would poison the requester, so answer
+        # The loader holds this lock exclusive for its whole pass over the tables —
+        # serving half-loaded tables would poison the requester, so answer
         # 503. A shared probe: a canon run reading mb_* is no reason to refuse.
         cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (MB_LOAD_LOCK_KEY,))
         if not cur.fetchone()[0]:
@@ -935,7 +947,8 @@ def pending_slice_names(conn, limit: int = 200) -> list:
     never which of its reasons it is.
 
     The pool, minus the names a peer already answered (mb_slice_fetches — a
-    zero-match included, the slice is a closed world per name):
+    zero-match included, the slice is a closed world per name; an answered name
+    whose answer an event has outrun is outdated_names'):
     - owned artists past their last_mb_sync watermark — here or at the
       HQPlayer (canonicalize_pending's feed): album canon, editions,
       discographies and carry pushability gate on them;
@@ -1044,6 +1057,131 @@ def pending_slice_names(conn, limit: int = 200) -> list:
                     (sorted(set(keys.values())),))
         closed = {r[0] for r in cur.fetchall()}
         return [n for n in names if keys[n] not in closed]
+
+
+# The version of the first dump a day after {t} (UTC): what a dump holds is
+# judged by the day it was cut on.
+_DAY_AFTER = "to_char({t} + 1, 'YYYYMMDD') || '-000000'"
+_UTC_DAY = "({t} AT TIME ZONE 'UTC')::date"
+# The groups MusicBrainz's list of the artist {a} names, of {kinds}, that no
+# tracklist here holds: the list as this node read it, a merged MBID's under
+# the artist it leads to. A group's row alone is no album — an answer may name
+# one and leave out what is on it. The kinds are told first (OFFSET 0 keeps the
+# planner from turning it round): the look for tracks is the dear part.
+_LISTED_UNHELD = """
+      FROM (SELECT l.release_group, l.browsed_at
+              FROM artist_mbids am
+              JOIN mbws_answers la ON la.kind = 'artist_release_groups' AND la.mbid = am.mbid
+              JOIN mbws_artist_release_groups l ON l.artist = la.target
+              JOIN mbws_release_groups g ON g.mbid = l.release_group
+             WHERE am.artist_id = {a} AND {kinds}
+            OFFSET 0) l
+     WHERE NOT EXISTS (SELECT 1 FROM mb_release_group r
+                         JOIN mb_release rl ON rl.release_group = r.id
+                         JOIN mb_medium m ON m.release = rl.id
+                         JOIN mb_track t ON t.medium = m.id
+                        WHERE r.gid = l.release_group)"""
+_SHELVED = """(g.primary_type = ANY(%(shelf)s)
+             AND NOT EXISTS (SELECT 1 FROM mbws_release_group_types gt
+                              WHERE gt.release_group = g.mbid AND gt.secondary_type = ANY(%(unshelved)s)))"""
+
+
+def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
+    """{name: the version its answer must be of, or later} for up to `limit`
+    names, at random, whose matching answer an event of this node's own has
+    outrun — and that a dump of `newest`, the latest a reachable source serves,
+    answers better. A name is closed for the dump it was answered from, not for
+    good; what opens it, for an artist with an owned file or a listen completed
+    here (an imported history's alone asks for nothing with a dump's name on
+    it — a request that carries one says that something happened here):
+
+    - MusicBrainz's own list of his groups (mb_answers, read again when a
+      month old) names one no tracklist here holds — of a kind the shelf shows,
+      or of any where he has a copy whose album has no group;
+    - such a copy came, and no list of his was read since: MusicBrainz may
+      know its album by now;
+    - the same copy a month after his last answer, where he has no MBID, so
+      no list to read.
+
+    Each asks for a dump cut after the day of its event, and an answer from
+    one closes the name until the next event: a name is asked once a list,
+    whatever number of dumps comes between. Everyone else's names stay closed:
+    opened at every dump, the tens of thousands of artists a node knows would
+    be asked for all day, twice a week. Nothing is stored — the events are the
+    rows themselves. (An artist whose name_key SQL's lower(btrim()) does not
+    make — a dotted capital I — is not found here and stays closed.)"""
+    if newest is None or limit <= 0:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(f"""
+            WITH engaged AS (
+                SELECT ta.artist_id FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                UNION
+                SELECT ta.artist_id FROM track_artists ta
+                  JOIN listening_history lh ON lh.track_id = ta.track_id
+                 WHERE lh.completed AND NOT lh.skipped AND lh.source = 'sautium'),
+            held AS MATERIALIZED (
+                SELECT a.id, f.name_key, f.dump_version, f.fetched_at
+                  FROM engaged e JOIN artists a ON a.id = e.artist_id
+                  JOIN mb_slice_fetches f ON f.name_key = lower(btrim(a.name))
+                 WHERE NOT f.void AND f.matched_ids > 0 AND f.dump_version < %(newest)s),
+            ungrouped AS MATERIALIZED (
+                SELECT h.id, max(f.content_at) AS came
+                  FROM held h JOIN track_artists ta ON ta.artist_id = h.id AND ta.role = 'primary'
+                  JOIN owned_files f ON f.track_id = ta.track_id
+                  JOIN album_variants av ON av.id = f.album_variant_id
+                  JOIN albums al ON al.id = av.album_id AND al.musicbrainz_id IS NULL AND NOT al.loose
+                 GROUP BY h.id),
+            needed AS (
+                SELECT h.name_key, h.dump_version, u.need
+                  FROM held h CROSS JOIN LATERAL (
+                       SELECT max({_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))}) AS need
+                       {_LISTED_UNHELD.format(a="h.id", kinds=f"({_SHELVED} OR EXISTS "
+                                              "(SELECT 1 FROM ungrouped c WHERE c.id = h.id))")}) u
+                UNION ALL
+                SELECT h.name_key, h.dump_version, {_DAY_AFTER.format(t=_UTC_DAY.format(t="c.came"))}
+                  FROM held h JOIN ungrouped c ON c.id = h.id
+                 WHERE NOT EXISTS (SELECT 1 FROM artist_mbids am
+                                     JOIN mbws_answers la ON la.kind = 'artist_release_groups' AND la.mbid = am.mbid
+                                    WHERE am.artist_id = h.id AND la.answered_at > c.came)
+                UNION ALL
+                SELECT h.name_key, h.dump_version, left(h.dump_version, 8) || '-999999'
+                  FROM held h JOIN ungrouped c ON c.id = h.id
+                 WHERE h.fetched_at <= now() - interval '30 days'
+                   AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = h.id))
+            SELECT name_key, max(need) FROM needed
+             WHERE need > dump_version AND need <= %(newest)s
+             GROUP BY name_key ORDER BY random() LIMIT %(lim)s
+        """, {"newest": newest, "lim": limit, "shelf": list(SHELF_PRIMARY),
+              "unshelved": list(SHELF_NOT_SECONDARY)})
+        return dict(cur.fetchall())
+
+
+def listed_unheld(conn, nk: str, version: str) -> set:
+    """The groups of the shelf's kinds that MusicBrainz's list of an artist
+    named `nk` names and no tracklist here holds, though an answer of
+    `version` was cut after the list was read."""
+    with conn.cursor() as cur:
+        cur.execute(f"""SELECT x.release_group::text
+                          FROM artists a CROSS JOIN LATERAL (
+                               SELECT l.release_group {_LISTED_UNHELD.format(a="a.id", kinds=_SHELVED)}
+                                  AND {_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))} <= %(v)s) x
+                         WHERE lower(btrim(a.name)) = %(nk)s""",
+                    {"nk": nk, "v": version, "shelf": list(SHELF_PRIMARY),
+                     "unshelved": list(SHELF_NOT_SECONDARY)})
+        return {r[0] for r in cur.fetchall()}
+
+
+def close_outdated(conn, versions: dict) -> None:
+    """These names' answers, of the dumps given, may not take the held ones'
+    place: closed for those dumps like any answered name, until the next event."""
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE mb_slice_fetches f
+                          SET dump_version = GREATEST(f.dump_version, v.version), fetched_at = now()
+                         FROM unnest(%s::text[], %s::text[]) AS v(name_key, version)
+                        WHERE f.name_key = v.name_key AND NOT f.void""",
+                    (list(versions), list(versions.values())))
+    conn.commit()
 
 
 def unanswered_artists(conn, artist_ids) -> set:
@@ -1285,7 +1423,8 @@ def _build(conn, name: str, version: str, sign_fn, author_pubkey: str,
                            len(blob))
             return None
         sig = sign_fn(receipt_message_for(blob)).hex()
-        blob_gz = gzip.compress(blob)
+        # The same answer is the same bytes, whenever it is built
+        blob_gz = gzip.compress(blob, mtime=0)
         nk = name_key(name)
         if match and (kept < VARIANTS_PER_MATCH or replace):
             if _musicbrainz_name(conn, nk):
@@ -1296,7 +1435,7 @@ def _build(conn, name: str, version: str, sign_fn, author_pubkey: str,
                 if spelled is not None:
                     own = _respelled(blob_gz, spelled, ids)
                     store_slice_blob(conn, name_key(spelled), version, author_pubkey,
-                                     sign_fn(receipt_message_for(own)).hex(), gzip.compress(own),
+                                     sign_fn(receipt_message_for(own)).hex(), gzip.compress(own, mtime=0),
                                      cap=False, match=match)
         return {"dump_version": version, "author_pubkey": author_pubkey,
                 "sig": sig, "blob_gz": blob_gz}
@@ -1304,17 +1443,20 @@ def _build(conn, name: str, version: str, sign_fn, author_pubkey: str,
         _builds.done(requester, counted=bool(ids))
 
 
-def count_slice_blobs(conn, own_pubkey: Optional[str] = None) -> int:
+def slice_inventory(conn, own_pubkey: Optional[str] = None) -> tuple:
     """What /health advertises: the blobs this node may pass on, checked or
-    not yet (desktop/p2p/slice_checks.checkable_count) — a node holding only
-    unchecked ones must still be asked, or it would never check them."""
+    not yet — a node holding only unchecked ones must still be asked, or it
+    would never check them — and the newest dump version among them, by which a
+    requester knows whether to ask here for something later than it holds
+    (desktop/p2p/slice_checks.checkable)."""
     from desktop.p2p import slice_checks
-    return slice_checks.checkable_count(conn, "mb", own_pubkey)
+    return slice_checks.checkable(conn, "mb", own_pubkey)
 
 
 def serve_slices(conn, names: list, sign_fn=None,
                  author_pubkey: str = "", requester: Optional[str] = "",
-                 own_cert: Optional[tuple] = None, own_pubkey: Optional[str] = None) -> dict:
+                 own_cert: Optional[tuple] = None, own_pubkey: Optional[str] = None,
+                 min_version: Optional[str] = None) -> dict:
     """The shared v4 server body for both surfaces.
 
     Per name: a dump node answers from its own build — cached, or computed,
@@ -1325,7 +1467,9 @@ def serve_slices(conn, names: list, sign_fn=None,
     lately is `missing` this time and its check is queued. Everything else
     lands in `missing` too — the requester takes misses to the next
     candidate, and so are a name_key asked twice and what ANSWER_MAX_BYTES
-    cuts. The entry carries the ORIGINAL author's pubkey, signature and
+    cuts. `min_version`: the requester holds the names' answers and asks for
+    those of this dump or a later one; an older one is `missing`, nothing built
+    from a dump older than that, and no check queued for it. The entry carries the ORIGINAL author's pubkey, signature and
     certificate (`own_cert` — (certificate, proof) — for this node's own
     build; for a relayed blob, the author's as this node recorded it)."""
     import base64
@@ -1337,6 +1481,8 @@ def serve_slices(conn, names: list, sign_fn=None,
         raise ValueError(f"names must be a list of 1..{MAX_NAMES_PER_REQUEST}")
     if not all(isinstance(n, str) and n.strip() for n in names):
         raise ValueError("names must be non-empty strings")
+    if min_version is not None and not slice_checks.is_version(min_version):
+        raise ValueError("min_version must be a dump version")
 
     version = (dump_version_file() or "") if (
         sign_fn is not None and local_dump_available(conn)) else None
@@ -1353,15 +1499,16 @@ def serve_slices(conn, names: list, sign_fn=None,
             # Fetched for this node's imported history or its owner's own
             # lookup: no other node is told it holds it.
             entry = None
-        if version is not None and (entry is None or entry["dump_version"] != version
-                                    or entry["author_pubkey"].lower() != own):
+        if (version is not None and (min_version is None or version >= min_version)
+                and (entry is None or entry["dump_version"] != version
+                     or entry["author_pubkey"].lower() != own)):
             # A miss, a blob cut from an earlier dump or another author's: built
             # from this one when the budget allows — a stale own blob still
             # beats none.
             built = _build(conn, name, version, sign_fn, author_pubkey,
                            requester, replace=entry is not None)
             entry = built or (entry if entry and entry["author_pubkey"].lower() == own else None)
-        if entry is None:
+        if entry is None or (min_version is not None and entry["dump_version"] < min_version):
             missing.append(name)
             continue
         if entry["author_pubkey"].lower() == own:

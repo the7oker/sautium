@@ -29,7 +29,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from config import settings, ui_build
 from desktop.p2p import load_meter
-from db_pool import Listener, db_execute
+from db_pool import Listener, AheadLock, db_execute
 from hqplayer_client import STATUS_READINGS, format_time
 from play_stats import track_now_sql
 
@@ -166,16 +166,16 @@ class PlaybackManager:
     def __init__(self):
         self.queue = CanonicalQueue()
         self._active: Optional[PlayerBackend] = None
-        self._active_lock = threading.Lock()
+        self._active_lock = AheadLock(threading.Lock())
         # Serializes ensure_active's check→detach→attach sequence so two
         # concurrent play intents don't double-attach (it nests activate,
         # which takes _active_lock — keep them separate).
-        self._ensure_lock = threading.Lock()
+        self._ensure_lock = AheadLock(threading.Lock())
         # Last known 1-based queue slot, independent of _latest_status —
         # the output-switch path hops through activate(None), whose
         # "disconnected" push wipes track_index from the status dict.
         self._last_slot = 0
-        self._mutate_lock = threading.RLock()
+        self._mutate_lock = AheadLock(threading.RLock())
         self.radio_mode = False
         # What the output is lent to (hold), with the job's progress; every
         # status payload carries it while it lasts.
@@ -227,7 +227,8 @@ class PlaybackManager:
         # window ahead of the playhead; what each streamed row shows
         # (`slots`, told on the event stream apart from the status)
         self.lane = Lane(self.queue, self._slot_ready, self._window_anchor,
-                         self._slots_changed, self._slot_failed, self._stream_arriving)
+                         self._slots_changed, self._slot_failed, self._stream_arriving,
+                         returns=lambda: _files_listener.returns())
         self._slots: list = []
         self._slots_at = 0          # the queue version they were read at
         self._slots_version = 0
@@ -657,9 +658,13 @@ class PlaybackManager:
         track it plays, starts or holds paused, or the spot a stopped one's
         play press resumes (`resume`: an HQPlayer's, a renderer's that
         stopped answering, or the one an attach that failed was to resume
-        at). None when it stands nowhere — stopped, or no output."""
+        at). Of a track the queue let go that plays out: what follows it, from
+        its top. None when it stands nowhere — stopped, or no output."""
         st = self._latest_status
         state, slot = st.get("state"), st.get("track_index")
+        out = st.get("plays_out_after")
+        if out is not None and state in ("playing", "paused") and out < len(self.queue):
+            return Spot(out + 1, 0.0, state == "playing")
         if state in ("playing", "loading", "paused") and isinstance(slot, int) and slot >= 1:
             return Spot(slot, float(st.get("position") or 0.0), state != "paused")
         resume = st.get("resume")
@@ -857,7 +862,7 @@ class PlaybackManager:
             # the slot it resumes at — the play press finds them buffering.
             if prev_idx >= 1:
                 self._anchor_item, self._anchor_slot = self.queue.item_at(prev_idx), prev_idx
-            self.lane.maintain()
+            self.lane.look()
             self._slots_changed()       # the rows are told against the anchor (B-480)
             logger.info("playback backend activated: %s", backend.id)
             return told
@@ -1197,7 +1202,12 @@ class PlaybackManager:
         `playlist_version`; a status of the manager's own, with none, is
         made now): a status said again after an edit moved the slots
         (_end_follows, a radio switch) counts from where that item sits now,
-        never from its stale number. Under the status lock."""
+        never from its stale number. A track the queue let go that plays out
+        counts from its place (`plays_out_after`). Under the status lock."""
+        backend, out = self._active, status.get("plays_out_after")
+        if out is not None:
+            return (not self.radio_mode and backend is not None
+                    and backend.beside(self.queue.snapshot(), out, 1) is None)
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
         if not isinstance(at, int) or at < 1:
             return False
@@ -1207,7 +1217,6 @@ class PlaybackManager:
             self._end_pin = items[at - 1] if at <= len(items) else None
         else:
             at = next((s for s, it in enumerate(items, 1) if it is self._end_pin), None)
-        backend = self._active
         return (not self.radio_mode and backend is not None and at is not None
                 and backend.beside(items, at, 1) is None)
 
@@ -1447,10 +1456,14 @@ class PlaybackManager:
             # loaded with and reload themselves on mismatch (player.js).
             "ui_build": ui_build(),
         }
-        # Engine failure surface (device open/start failed, unplayable
-        # tracks) — additive; absent when everything is healthy.
+        # Engine failure surface (device open/start failed) — additive;
+        # absent when everything is healthy.
         if s.extra.get("error"):
             new_data["error"] = s.extra["error"]
+        # Tracks an output walked past: an event, told once per page by its id
+        # while its words stand here (playback.base.WalkedPast)
+        if s.extra.get("skipped"):
+            new_data["skipped"] = s.extra["skipped"]
         # The output is playing something that is not ours (HQPlayer's
         # playlist edited in its own GUI, another source): additive, and
         # the slot above is 0 so nothing is tracked against a wrong track.
@@ -1580,14 +1593,17 @@ class PlaybackManager:
         moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
-        self._maintain_preview_window(idx, s.extra.get("start_slot") if out is None
-                                      else sounds["track_index"])
+        # A track the queue let go plays out at no slot: the window is where it stands
+        self._maintain_preview_window(idx if s.out_after is None else s.out_after + 1,
+                                      s.extra.get("start_slot") if out is None else sounds["track_index"])
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
             if new_data["state"] == "playing":
                 self._ask_lyrics(item)
-        self.lane.maintain()
-        if moved:
+        if not moved:
+            self.lane.maintain()
+        else:
+            self.lane.look()
             # The rows behind and ahead are told against the anchor (Lane.slots):
             # its move alone changes what they show, no fetch need follow (B-480)
             self._slots_changed()
@@ -1697,7 +1713,7 @@ class PlaybackManager:
         """After a mutation: a slot that left cancels its fetch at the source,
         the window is the new queue's, and the rows' states are read again."""
         self.lane.prune()
-        self.lane.maintain()
+        self.lane.look()
         self._slots_changed()
 
     @staticmethod
@@ -1840,7 +1856,9 @@ class PlaybackManager:
         stream to wait for, on an HQPlayer another controller holds too
         (nothing sent until it landed). A Play of which nothing from its
         slot on opens, on a node that streams nothing, is refused (NotHere)
-        with the output never asked."""
+        with the output never asked. And the press asks again about a slot
+        that failed for want of an answer (Lane.look)."""
+        self.lane.look(failed=True)
         tapped = slot is not None
         if slot is None:
             slot = self._start_slot()
@@ -1882,8 +1900,9 @@ class PlaybackManager:
     def before_step(self, backend: PlayerBackend, step: int) -> None:
         """Next (`step` 1) or Previous (-1) is about to hand the output a
         start of the slot beside the one it is on — beside the spot a Play
-        would resume, where the status names one: the same one look at the
-        file that start would open (before_start, as a tap on that row).
+        would resume, where the status names one, or the place of a track the
+        queue let go: the same one look at the file that start would open
+        (before_start, as a tap on that row).
         Not while a queue mutation is in flight, as for a tap: the slots
         move under it, and the output carries the word out on the queue it
         is handed."""
@@ -1891,6 +1910,8 @@ class PlaybackManager:
             return
         status = self._latest_status
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
+        if (out := status.get("plays_out_after")) is not None:
+            at = out if step > 0 else out + 1
         if isinstance(at, int) and 1 <= at + step <= len(self.queue):
             self.before_start(backend, at + step)
 
@@ -2258,6 +2279,7 @@ class PlaybackManager:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
+            self.queue.read_covers()
             if moved or reread:
                 # heard in the mutation that wrote it: never a way in the
                 # output has not heard of while the lock is let go (B-334)
@@ -2418,13 +2440,15 @@ class PlaybackManager:
             update = {"playlist_version": self.queue.version}
             item = self.queue.item_at(status.get("track_index"))
             if item is not None:
-                update.update(media_file_id=item.media_file_id,
-                              track_id=item.track_id)
+                update.update(media_file_id=item.media_file_id, track_id=item.track_id,
+                              cover_id=item.cover_id, cover_url=item.cover_url)
             self._push_status({**status, **update})
 
     def playlist(self) -> dict:
-        """The queue as /api/player/playlist serves it: each slot the active
-        output does not hold named with why (PlayerBackend.gap)."""
+        """The queue as /api/player/playlist serves it: each slot in the cover
+        it wears now, and one the active output does not hold named with why
+        (PlayerBackend.gap)."""
+        self.queue.read_covers()
         b = self._active
         return self.queue.payload(gap=b.gap if b is not None else None, states=self.lane.slots)
 
@@ -2552,7 +2576,9 @@ class PlaybackManager:
 
     def persist_owed(self) -> None:
         """At the node's stop: the persist the debounce still holds is
-        written now — its timer would go with the process."""
+        written now — its timer would go with the process —, and the demo
+        listens the database did not take are handed to the listens' writer
+        once more, which the stop waits for next (tracker.stop)."""
         with self._persist_timer_lock:
             t = self._persist_timer
             owed = t is not None and not t.finished.is_set()
@@ -2560,6 +2586,8 @@ class PlaybackManager:
                 t.cancel()
         if owed:
             self._persist_queue()
+        from streaming import demo
+        demo.write_what_is_owed()
 
     def _persist_queue(self) -> None:
         with self._persist_lock:
@@ -2567,7 +2595,7 @@ class PlaybackManager:
                 from routers.settings import _write
                 kept = [it for it in self.queue.snapshot()
                         if it.source.get("kind") in ("file", "track", "hqp")]
-                items = [{**asdict(it), "play": None,
+                items = [{**asdict(it), "play": None, "cover_id": None,
                           **({"provider": None} if it.source.get("kind") == "track" else {})}
                          for it in kept]
                 stored = {"items": items}
@@ -2666,9 +2694,17 @@ def _files_changed(notifies: list) -> None:
     manager.rebind_files(tuple((old, new) for _word, old, new in words))
 
 
+def _files_heard() -> None:
+    """The files listener is connected: at the backend's start, and each time
+    the database is back."""
+    from streaming import demo
+    demo.write_what_is_owed()
+    manager.rebind_files()
+    manager.lane.look(failed=True)
+
+
 _files_listener = Listener("queue-files-listener", ("sautium_files_removed",),
-                           on_notify=_files_changed,
-                           on_connect=lambda: manager.rebind_files())
+                           on_notify=_files_changed, on_connect=_files_heard)
 
 # Whether the queue follows the scanner's records of what is reachable here.
 # Off over the boot's activation (PlaybackManager.init_from_settings) and on

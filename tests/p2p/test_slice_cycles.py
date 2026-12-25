@@ -203,7 +203,7 @@ class _Client:
     def __init__(self, api, db_dsn, source_node):
         self.node = source_node
 
-    def run(self, batch, avoid=None):
+    def run(self, batch, avoid=None, min_version=None):
         _Client.asked.append((self.node, list(batch)))
         _Client.avoided.append((self.node, dict(avoid or {})))
         if self.node in _Client.broken:

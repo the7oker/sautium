@@ -13,13 +13,12 @@ import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from covers import ingest_cover
 from database import get_db_context
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import db_execute, db_query, db_query_one, in_looks_lane
 from routers.auth import act_as_signer, boxed
 from uuid_utils import gear_brand_uuid, gear_model_uuid
 
@@ -246,8 +245,9 @@ async def upload_avatar(request: Request) -> Dict[str, Any]:
                     {"id": str(cover_id)},
                 )
         return cover_id
-    # A phone's photo takes a small board seconds to encode
-    cover_id = await run_in_threadpool(keep)
+    # A phone's photo takes a small board seconds to encode, and memory: with
+    # the other pictures' encodes, as many at once as their lane has threads
+    cover_id = await in_looks_lane(keep)
     if cover_id is None:
         raise HTTPException(status_code=500, detail="failed to encode image")
     return {"avatar_cover_id": str(cover_id)}

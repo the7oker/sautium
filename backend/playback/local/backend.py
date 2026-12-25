@@ -8,12 +8,9 @@ when items are appended past a finished tail). Status is fully
 event-driven — the engine emits on every transition and once per second
 while playing, from its own frame counters.
 
-Known v1 trade-off, accepted deliberately: audio that is ALREADY decoded
-into the ring is never rewound. If the user edits the slot right after
-the playing track while its successor is already buffered, the buffered
-track finishes before the new order takes effect — the same "never touch
-what the player is reading" stance the HQPlayer mirror takes, applied to
-our own buffer.
+Audio decoded into the ring ahead of time is taken back when an edit puts
+another track right after the playing one (Engine._take_back, since
+2026-12-25): only what the card has begun to read plays on.
 """
 
 import logging
@@ -61,11 +58,12 @@ class LocalBackend(PlayerBackend):
     # -- transport ---------------------------------------------------------
 
     def resume_at(self, index: int, position: float = 0.0) -> None:
-        if self._queue.item_at(index) is None:
+        item = self._queue.item_at(index)
+        if item is None:
             return
         # Pre-play seed, in the engine's own order: its play command starts
-        # from the slot, at the second
-        self._engine.post("seed", index=index, seconds=position)
+        # the slot, at the second
+        self._engine.post("seed", index=index, item=item, seconds=position)
 
     def slot_ready(self, index: int, item=None) -> None:
         self._engine.post("slot_ready", index=index)
@@ -115,8 +113,10 @@ class LocalBackend(PlayerBackend):
         return self.set_volume(max(0.0, self._engine.volume - 5.0))
 
     def _engine_index(self) -> int:
-        # Racy read of a monotonic int — good enough for next/prev intent.
-        return self._engine._index or 0
+        # By its track: the engine's number is of the queue as its loop last
+        # saw it, and the loop may be busy opening a file. Racy reads — good
+        # enough for next/prev intent.
+        return self._queue.index_of(self._engine._current) or self._engine._index or 0
 
     # -- canonical-queue hooks --------------------------------------------------
     # The pre-commit mirror hooks are pure accepts (nothing to mirror — the
@@ -134,5 +134,6 @@ class LocalBackend(PlayerBackend):
                 self._engine.post("select", index=1)
             else:
                 self._engine.post("stop")
+                self._engine.post("resync")     # Play starts this queue at its head
         else:
             self._engine.post("resync")

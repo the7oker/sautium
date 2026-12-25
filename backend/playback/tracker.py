@@ -25,7 +25,7 @@ from psycopg2.extras import RealDictCursor
 
 from db_pool import run_on_lane, transaction as _transaction
 from desktop.p2p import diag_events
-from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
+from play_stats import PLAY_STATS_SQL, hold_track, listen_track_sql
 
 logger = logging.getLogger(__name__)
 
@@ -463,7 +463,7 @@ _INSERT_LISTEN = (
 def _write_listen(p: dict) -> None:
     """A finished listen's row and its track's stats, in one transaction
     that first waits out a rewrite of that track in flight — its row locked
-    (play_stats.TRACK_LISTEN_LOCK_SQL, B-146): the row is written before
+    (play_stats.hold_track, B-146): the row is written before
     the canon's rewrite, which then carries it, or after it — the track read
     again once the row is held, against what the rewrite left — and after
     another save of the track, whose listen its stats then count."""
@@ -473,25 +473,7 @@ def _write_listen(p: dict) -> None:
         # that has the file and waits for the track waits on the save as the
         # save waits on it
         cur.execute("SELECT 1 FROM media_files WHERE id = %(mf)s FOR KEY SHARE", p)
-        held = None
-        cur.execute("SAVEPOINT hop")
-        while True:
-            cur.execute(f"SELECT {_LISTEN_TRACK}::text AS t", p)
-            track = cur.fetchone()["t"]
-            if track == held:
-                break
-            # A rewrite that committed between the read and the lock moved the
-            # listen on (a row renamed or merged away is no longer there to
-            # lock), to a track whose next rewrite only that track's row
-            # holds off: its row too, until the read stands under the row
-            # held. The row of a track the read left is let go (the hop's
-            # savepoint rolled back): held, a rewrite that locks the next one
-            # first and then it would wait on the save as the save waits on it
-            if held is not None:
-                cur.execute("ROLLBACK TO SAVEPOINT hop")
-            cur.execute(TRACK_LISTEN_LOCK_SQL, {"t": track})
-            held = track
-        cur.execute(_INSERT_LISTEN, dict(p, track=held))
+        cur.execute(_INSERT_LISTEN, dict(p, track=hold_track(cur, _LISTEN_TRACK, p)))
         row = cur.fetchone()
         cur.execute(PLAY_STATS_SQL, {"ids": [row["track_id"] if row else p["tid"]]})
 
@@ -631,9 +613,9 @@ def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)
     if _writer is None:
-        # On a lane of its own (db_pool, since 2026-12-23): the shared pool
-        # refuses at once where every connection is in use, and the listen
-        # was lost
+        # On a lane of its own (db_pool, since 2026-12-23): where every
+        # connection of the shared pool was in use the listen was lost, and
+        # a listen waits for no page now
         _writer = threading.Thread(target=run_on_lane, args=("listen", _write_ended), name="listen-writer", daemon=True)
         _writer.start()
 
@@ -677,8 +659,8 @@ def stop(timeout: float) -> None:
             listens = sum(isinstance(s, _PlaySession) for s in _saving)
             others = len(_saving) - listens
         logger.error("%d finished listen(s) and %d other write(s) (listening sessions, the first listen's "
-                     "note) not written within the stop's bound (%.1f s left of it): lost unless written "
-                     "before the connections close",
+                     "note, a spent demo listen) not written within the stop's bound (%.1f s left of it): "
+                     "lost unless written before the connections close",
                      listens, others, timeout)
 
 

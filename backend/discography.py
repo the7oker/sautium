@@ -45,9 +45,10 @@ the phantom's row into its own (fold_group_rows).
 """
 
 import logging
-from collections import Counter, defaultdict
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from collections import Counter, defaultdict
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import mb_answers
 import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_DUMP
@@ -56,24 +57,12 @@ from psycopg2.extras import execute_values
 from compare_key import compare_key, fold, own_text
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from desktop.p2p import master_node
+from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
 from mb_dump_load import MB_LOAD_LOCK_KEY
 from sql_queries import ARTIST_VARIOUS
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
 logger = logging.getLogger(__name__)
-
-# Release-group primary types surfaced on the "Missing albums" shelf.
-# Singles add too much noise (pre-release duplicates of album tracks).
-_ALLOWED_PRIMARY = {"Album", "EP"}
-
-# Secondary types that disqualify a release-group from the shelf — not part
-# of the artist's core studio discography. `Soundtrack` is deliberately
-# absent: an artist-credited film score is a first-class studio release
-# (VA soundtracks never appear here — the fetch is per artist credit).
-_DISQUALIFYING_SECONDARY = {
-    "Compilation", "Live", "Remix", "DJ-mix", "Mixtape/Street",
-    "Demo", "Interview", "Audiobook", "Spokenword", "Field recording",
-}
 
 # Cover Art Archive front image by release-group MBID, written verbatim into
 # `albums.cover_url`. The CAA image API has no rate limit, so the browser
@@ -216,7 +205,7 @@ def _stamp_sync(artist_id: str) -> None:
 
 def _mb_load_in_progress() -> bool:
     """True while mb_dump_load.stream_load holds the reload lock (exclusive).
-    The reconcile must not run against half-TRUNCATEd mb_* tables — it would
+    The reconcile must not run against half-loaded mb_* tables — it would
     read an empty discography and strip the artist's phantom shelf. A SHARED
     probe: canon runs holding the lock shared are readers like us, not a load.
     try-lock + unlock must happen on the SAME pooled connection."""
@@ -253,6 +242,17 @@ def _mb_source_covers(artist_name: str) -> bool:
         "SELECT 1 AS x WHERE " + _MB_SOURCE_COVERS_SQL.format(name="%(name)s"),
         {"name": artist_name},
     ) is not None
+
+
+def shelf_waits_for(artist_id: str, artist_name: str) -> Optional[str]:
+    """What the artist's missing albums still wait for: "network" — no node
+    gave his slice yet —, "musicbrainz" — its answers for them are on their
+    way —, or None. A run of sync_artist_discography that derives his shelf
+    ends either and tells his open page; an answer of the network that knows
+    nobody by his name derives nothing, and the page says so when read again."""
+    if not _mb_source_covers(artist_name):
+        return "network"
+    return "musicbrainz" if mb_answers.waiting("discography", artist_id) else None
 
 
 def _artist_mbids(artist_id: str) -> List[str]:
@@ -891,7 +891,9 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
         out.append({"disc": tr["disc"] or 1, "position": tr["position"], "title": title,
                     "occurrence": occurrence, "track_id": str(track_uuid(title, head_name, occurrence)),
                     "head_id": head_id, "head": head_name, "head_new": head_new,
-                    "featured": [(str(artist_uuid(n)), n) for n in featured],
+                    # a credit that names its head again names one artist
+                    "featured": [(fid, n) for fid, n in ((str(artist_uuid(n)), n) for n in featured)
+                                 if fid != head_id],
                     "recording_mbid": tr["recording_mbid"], "length_ms": tr["length_ms"]})
     return out
 
@@ -1609,9 +1611,9 @@ def _confirmed_groups(artist_id: str, artist_name: str, mbids: List[str],
         vetoes = {r["rg_mbid"]: [r["title"], *r["release_titles"]]
                   for r in mb.fetch_album_release_groups(mbid)}
         for g in groups:
-            if g["primary_type"] not in _ALLOWED_PRIMARY or not g["title"]:
+            if g["primary_type"] not in SHELF_PRIMARY or not g["title"]:
                 continue
-            if set(g["secondary_types"]) & _DISQUALIFYING_SECONDARY:
+            if set(g["secondary_types"]) & SHELF_NOT_SECONDARY:
                 continue
             candidates.setdefault(g["mbid"], ({
                 "rg_mbid": g["mbid"], "title": g["title"][:500],
@@ -1634,6 +1636,44 @@ def _with_tracklist(rg_mbids: List[str]) -> set:
               AND EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = al.id)""",
             {"rgs": batch}))
     return listed
+
+
+# The shelves a person's own act asked for that wait for MusicBrainz's answers
+# (artist id → the name each was asked by): go_on takes one up the moment its
+# answers are in, where the bulk step would take it in its turn of every
+# canonized artist, and not while music plays here. A restart forgets them,
+# and the step has them all.
+_opened: Dict[str, str] = {}
+_opened_lock = threading.Lock()
+
+
+def _wait_for(asks: mb_answers.Asks, artist_name: str) -> None:
+    """Queue what the shelf lacks. Noted as a person's before it is queued: an
+    answer that came meanwhile wakes it at once."""
+    if asks.priority == mb_answers.PRIORITY_PERSON:
+        with _opened_lock:
+            _opened[asks.key] = artist_name
+    asks.flush()
+
+
+def go_on(artist_ids: Iterable[str]) -> List[str]:
+    """Of the artists whose shelf's answers have just come, those a person
+    asked for: each shelf is derived now, on a thread of its own (a person's
+    wait), and they are returned."""
+    with _opened_lock:
+        mine = {a: _opened.pop(a) for a in map(str, artist_ids) if a in _opened}
+
+    def run() -> None:
+        for artist_id, name in mine.items():
+            try:
+                sync_artist_discography(artist_id, name, priority=mb_answers.PRIORITY_PERSON)
+            except Exception:
+                # Unstamped, it is the bulk step's, which tells the page in turn
+                logger.exception("Discography of the opened artist %s failed", artist_id)
+
+    if mine:
+        threading.Thread(target=run, daemon=True, name="opened-shelf").start()
+    return list(mine)
 
 
 def sync_artist_discography(artist_id, artist_name: str,
@@ -1679,7 +1719,7 @@ def sync_artist_discography(artist_id, artist_name: str,
         return _not_canonized(artist_id, stats)
 
     if _mb_load_in_progress():
-        # Dump reload in flight — candidates would come from TRUNCATEd
+        # Dump reload in flight — candidates would come from half-loaded
         # tables. Not stamped: retried on the next view/batch.
         stats["status"] = "mb_loading"
         return stats
@@ -1691,14 +1731,29 @@ def sync_artist_discography(artist_id, artist_name: str,
         stats["status"] = "no_source"
         return stats
 
+    _derive_shelf(artist_id, artist_name, mbids, priority, stats)
+    if stats["status"] != "waiting":
+        # His open page may say the albums are on their way. A page that asks
+        # again at this word finds the artist stamped or no longer canonized:
+        # its ask runs nothing, and says no other.
+        from routers.artists import wake_artist_clients
+        wake_artist_clients([artist_id])
+    return stats
+
+
+def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: int,
+                  stats: Dict[str, int]) -> None:
+    """The shelf of an artist this node has MusicBrainz's facts of
+    (sync_artist_discography), its outcome into `stats`."""
+    from canon import confirm
     asks = None
     if confirm.required():
         asks = mb_answers.Asks("discography", artist_id, priority)
         candidates = _confirmed_groups(artist_id, artist_name, mbids, asks)
         if candidates is None:
-            asks.flush()
+            _wait_for(asks, artist_name)
             stats["status"] = "waiting"
-            return stats
+            return
         if candidates is confirm.UNPROVEN:
             # The shelf stays as it is: nothing minted, nothing reconciled
             # away. Stamped all the same, so the batch moves on (an unstamped
@@ -1706,16 +1761,17 @@ def sync_artist_discography(artist_id, artist_name: str,
             # and the staleness re-check it.
             _stamp_sync(artist_id)
             stats["status"] = "unproven"
-            return stats
+            return
         if not _artist_mbids(artist_id):
-            return _not_canonized(artist_id, stats)
+            _not_canonized(artist_id, stats)
+            return
     else:
         candidates = {}
         for mbid in mbids:
             for rg in mb.fetch_album_release_groups(mbid):
-                if rg["primary_type"] not in _ALLOWED_PRIMARY:
+                if rg["primary_type"] not in SHELF_PRIMARY:
                     continue
-                if set(rg["secondary_types"]) & _DISQUALIFYING_SECONDARY:
+                if set(rg["secondary_types"]) & SHELF_NOT_SECONDARY:
                     continue
                 if not rg["title"]:
                     continue
@@ -1864,7 +1920,7 @@ def sync_artist_discography(artist_id, artist_name: str,
     import library_counts
     library_counts.moved()          # Beyond your library's figures
     if asks is not None and asks.waiting:
-        asks.flush()
+        _wait_for(asks, artist_name)
         stats["status"] = "waiting"
     else:
         _stamp_sync(artist_id)
@@ -1872,7 +1928,6 @@ def sync_artist_discography(artist_id, artist_name: str,
         # New slots can place imported scrobbles waiting for this artist.
         from canon import scrobbles
         scrobbles.wake(artist_ids=[artist_id])
-    return stats
 
 
 # The artist page's album sorts — ONE map for the owned shelf

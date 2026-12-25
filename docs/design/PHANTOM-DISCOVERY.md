@@ -180,8 +180,10 @@ virtual-cable / live-input design is superseded.
 **The demo policy (2026-09-17).** The core channel is an acquaintance
 tool, not a free replacement for a streaming service: a track streams
 from it in full at most **once** — the listen is spent when playback
-passes 90 % (`demo_plays`, life data: backed up and merged, never synced)
-— and from then on the track does not stream here: its row reads "Heard
+passes 90 % (`demo_plays`, life data: backed up and merged, never synced),
+whether the database takes the row then or, away, once it is back, and
+whatever uuid the canon has given the track since it was queued (since
+2026-12-25) — and from then on the track does not stream here: its row reads "Heard
 in full — it streams once", dimmed, and an album all of whose tracks are
 spent says "Heard in full" in its header. Until 2026-12-21 a 30 s excerpt
 of the Deezer catalog played instead (the core `deezer_preview`
@@ -581,7 +583,7 @@ collapses onto the same `track_uuid` row (gains files, no migration).
   file, slot, analysis, lyrics or life data — a listened phantom loses its
   album, never its listens.
 - **Reload guard:** a pg advisory lock (`MB_LOAD_LOCK_KEY`) is held by
-  `stream_load` for the whole TRUNCATE+COPY loop; the sync try-locks it
+  `stream_load` for its whole pass over the tables; the sync try-locks it
   and returns `status="mb_loading"` (not stamped) — without this, a
   view mid-reload would derive an empty discography and strip the
   artist's shelf. Cross-process by design (DB-level).

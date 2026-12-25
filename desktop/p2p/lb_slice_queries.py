@@ -13,7 +13,8 @@ Separate from the MusicBrainz slices in every artefact — context prefix,
 protocol version, ledgers, capabilities, route family — because a node may
 hold either dump and one ledger cannot track two families' holes.
 
-VERSIONED from the start (what the MB family lacks): ``dump_version`` rides
+VERSIONED from the start (the MB family took the request over on 2026-12-25,
+for the names an event has outrun alone): ``dump_version`` rides
 inside the signed bytes and in every ledger row; a request carries
 ``min_version`` (the newest dump the requester learnt a source holds) and a
 cached blob older than that is ``missing``, not an answer; a dump node never

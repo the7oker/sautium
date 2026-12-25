@@ -531,14 +531,14 @@ def test_the_folder_rule_has_the_last_word_on_a_copy_that_leaves(node):
     from canon import letters
     node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", UNKNOWN)])
     _write(node.dsn, "UPDATE media_files SET tags_read_rev = 1; "
-                     "INSERT INTO user_settings (key, value) VALUES ('scanner.tags_read_rev', '1')")
+                     "INSERT INTO library_folders (path, tags_read_rev) VALUES ('/a', 1), ('/b', 1)")
     node.give_letters()
     letters.run()
     assert _write(node.dsn, "SELECT 1 FROM media_files WHERE tags_read_rev = 0") == len(UNKNOWN)
     assert _write(node.dsn, "SELECT 1 FROM media_files WHERE tags_read_rev = 0 "
                             "AND file_path LIKE '%/Дача (live)/%'") == len(UNKNOWN)
     # and the start asks for it (scanner.reread_due)
-    assert _write(node.dsn, "SELECT 1 FROM user_settings WHERE key = 'scanner.tags_read_rev'") == 0
+    assert _write(node.dsn, "SELECT 1 FROM library_folders WHERE tags_read_rev IS NULL") == 2
 
 
 ENGLISH = dict(albums=[("Songs", [("Aaa", 180), ("Bbb", 200), ("Ccc", 220)])],

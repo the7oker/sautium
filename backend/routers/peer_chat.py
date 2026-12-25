@@ -90,7 +90,7 @@ def _identity_gate():
     if _gate is None:
         import birth_authority
         from desktop.p2p import identity_registry
-        _gate = identity_registry.IdentityGate(get_conn, birth_authority.verify_certificate)
+        _gate = identity_registry.IdentityGate(get_conn, birth_authority.verify_certificate, in_thread=in_chat_lane)
     return _gate
 
 

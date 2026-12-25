@@ -1,6 +1,8 @@
 """The connections a node may hold to its PostgreSQL at once, counted over the
 code (B-606 a): every pool at its ceiling, every listener, every connection a
-thread or a program opens for itself. The sum of each runtime stays under
+thread or a program opens for itself. A pool that waits (db_pool.WaitedPool)
+waits at its own ceiling: past PostgreSQL's nobody waits, the server refuses
+whoever asks next. The sum of each runtime stays under
 desktop/db_init.MAX_CONNECTIONS, which every compose file and the launcher's
 postgresql.conf state. A pool that grows is counted by itself; a new place
 that connects is refused here until HOLDERS says who holds it and how many at
@@ -40,7 +42,7 @@ HOLDERS = {
     # The jobs of a person or of the week, one of each kind at a time
     # (launcher._run_cli): a backup, a merge, an export and its plan, an import
     ("backend/backup.py", "PlaybackHold.__init__"): ("backend", 2),   # the job's, and the one that takes its place
-    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 5),   # a backup's snapshot and its pg_dump; the others
+    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 6),   # a backup's snapshot, its pg_dump and its Cancel; the others
     ("backend/share.py", "plan_import"): ("backend", 1),
     ("backend/share.py", "apply_import"): ("backend", 1),
     ("backend/seed_import.py", "load_again"): ("backend", 1),
@@ -48,6 +50,7 @@ HOLDERS = {
     # Kept as long as the process lives, or for one short statement
     ("backend/backup.py", "PlaybackSignal._move"): ("backend", 1),
     ("backend/db_migrate.py", "recover_maintenance"): ("backend", 1),
+    ("backend/db_pool.py", "WaitedPool._end_in_server"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
     ("backend/main.py", "test_db_connection"): ("backend", 1),
     ("backend/main.py", "_get_announce_tail_uuids"): ("docker", 1),
@@ -96,6 +99,7 @@ HOLDERS = {
     ("backend/db_migrate.py", "say_database_drift"): None,
     ("backend/db_migrate.py", "apply_pending"): None,
     ("backend/entrypoint.py", "_wait_for_database"): None,
+    ("backend/entrypoint.py", "_settle_cut_restore"): None,
     ("desktop/db_init.py", "wait_until_accepting"): None,
     ("desktop/db_init.py", "_takes_password"): None,
     ("desktop/db_init.py", "create_database"): None,
@@ -198,7 +202,7 @@ def test_every_place_that_connects_is_counted():
             listeners.append(ast.literal_eval(call.args[0]))
         elif name in LISTEN_CALLS:
             loops[path, scope] = loops.get((path, scope), 0) + 1
-        elif last in ("ThreadedConnectionPool", "SimpleConnectionPool", "create_engine"):
+        elif last in ("ThreadedConnectionPool", "WaitedPool", "LivePool", "SimpleConnectionPool", "create_engine"):
             pools.append((path, scope))
     assert sites == set(HOLDERS), "say in HOLDERS who holds it, and how many at once"
     assert sorted(listeners) == sorted(LISTENERS)
@@ -229,7 +233,8 @@ def test_no_module_connects_under_another_name():
 
 def test_every_runtimes_sum_fits_its_postgresql():
     sums = _sums()
-    assert max(sums.values()) <= db_init.MAX_CONNECTIONS, sums
+    # Eight free at the worst moment, on the runtime with the most
+    assert max(sums.values()) <= db_init.MAX_CONNECTIONS - 8, sums
     # Not a number nobody needs either: a slot is some 80 kB of shared memory
     assert max(sums.values()) > db_init.MAX_CONNECTIONS - 50, sums
 

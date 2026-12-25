@@ -1384,6 +1384,27 @@ def test_a_first_start_has_no_log_to_keep(checkout, monkeypatch):
     assert docker.asked == ["ps", "up"] and not (checkout / "host" / "logs").exists()
 
 
+def test_a_start_past_composes_wait_is_followed_while_a_one_time_step_is_at_work(checkout, monkeypatch):
+    """B-618: a release's one-time step on a large library outlasts
+    `up --wait`; the setup asks as the host agent's update does, and stops
+    with compose's words only where no step is at work."""
+    docker, followed = _Docker(monkeypatch, "", remade=True), []
+    run = docker.run
+    monkeypatch.setattr(setup, "run", lambda args, **kw: (
+        subprocess.CompletedProcess(args, 0 if up and followed else 1, b"", b"container sautium-backend is unhealthy")
+        if "up" in args else run(args, **kw)))
+    monkeypatch.setattr(setup.agent, "_through_steps", lambda root: followed.append(root) or True)
+    up = True
+    setup.start()
+    assert followed == [checkout]
+    up = False                                  # an `up` that failed before it reached the node fails again
+    with pytest.raises(setup.Stop, match="Sautium did not start"):
+        setup.start()
+    monkeypatch.setattr(setup.agent, "_through_steps", lambda root: False)
+    with pytest.raises(setup.Stop, match="Sautium did not start:\n    container sautium-backend is unhealthy"):
+        setup.start()
+
+
 # -- the release the setup leaves the folder on (PI-NODE-2E F22) ----------------------------
 # The setup moves a checkout only forward, and only before the host agent
 # exists: on 2D's evening a setup run again after an update checked out the

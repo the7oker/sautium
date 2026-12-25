@@ -6,6 +6,7 @@ it reached, and the next Play starts there, on that card and no other.
 PortAudio here is a stand-in, and so is the card: no sound device is opened,
 nothing is decoded, and the clock is the test's."""
 
+import html
 import logging
 import subprocess
 import sys
@@ -158,7 +159,7 @@ class Rig:
 
     def __init__(self, monkeypatch, device_id):
         self.audio = Audio(SPEAKERS, DAC)
-        self.now, self.rates, self.said = 1000.0, {}, []
+        self.now, self.rates, self.lengths, self.said = 1000.0, {}, {}, []
         monkeypatch.setattr(engine_mod, "sd", self.audio)
         monkeypatch.setattr(devices, "sd", self.audio)
         monkeypatch.setattr(devices, "_reinit_survives_elsewhere", lambda: True)
@@ -185,10 +186,14 @@ class Rig:
         self.mgr._on_backend_status(backend, status)
 
     def _decode(self, src, rate, channels, seek_to, **_kw):
-        """What is left of the track, as much of it as the ring takes."""
-        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None, kill=lambda: None)
+        """What is left of the track, as much of it as the ring takes; one of
+        `lengths` whole, and its decoder is done."""
+        whole = self.lengths.get(src)
+        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None if whole is None else 0, kill=lambda: None)
+        self.e._pump_stop.clear()
         with self.e._written_lock:
-            self.e._written_frames += self.e._ring.write(np.ones((8 * RATE, channels), dtype=np.int32))
+            self.e._written_frames += self.e._ring.write(np.ones((int((whole or 8) * rate), channels), dtype=np.int32),
+                                                         self.e._pump_stop)
 
     def tick(self, n=1, plays=0.0):
         """The loop's turns, a quarter of a second each: every word posted, the
@@ -257,6 +262,31 @@ def _gone(rig, slot, at):
     assert rig.at() == ("stopped", slot, at)
     assert rig.st["resume"] == {"index": slot, "position": pytest.approx(at)}
     assert rig.st["output_event"]["kind"] == "gone" and "error" not in rig.st
+
+
+# -- a track shorter than what is buffered -------------------------------------------
+
+@pytest.mark.parametrize("follows", ["at another rate", "a stream still to come"])
+def test_a_short_track_before_one_that_waits_for_the_ring_is_shown_and_counted(rig, settle, follows):
+    """It was in the ring whole, and the track after it parked, before it began:
+    it sounded under the name of the one before, whose time ran past its end."""
+    for n, seconds in ((1, 3.0), (2, 4.0)):
+        rig.lengths[f"/music/{n}.flac"] = rig.items[n - 1].duration_seconds = seconds
+    if follows == "at another rate":
+        rig.rates["/music/3.flac"] = 2 * RATE
+    else:
+        rig.items[2].play = {"kind": "pending"}
+    said = []
+    rig.mgr.subscribe_status(lambda st, _item: said.append((st["track_index"], st["position"], st["length"])))
+    rig.e.post("select", index=1, seconds=0.0)
+    rig.tick()
+    assert rig.e._pending_switch == 3
+    rig.tick(12, plays=0.25)
+    assert rig.at() == ("playing", 2, 0.0) and settle() == [("t1", 3)]
+    rig.tick(16, plays=0.25)
+    assert rig.at()[:2] == ("playing" if follows == "at another rate" else "loading", 3)
+    assert settle() == [("t2", 4)]
+    assert all(position <= length for _slot, position, length in said)
 
 
 # -- the ways a card goes ------------------------------------------------------------
@@ -579,6 +609,236 @@ def test_the_last_track_removed_while_its_spot_is_held_leaves_play_a_slot(rig):
     rig.tick()
     rig.tick(4, plays=0.25)
     assert rig.at() == ("playing", 3, 1.0)
+
+
+def _switched(rig):
+    """Another output's spot, taken over as it stood paused."""
+    rig.b.resume_at(3, 30.0)
+    rig.tick()
+
+
+def _waits(rig):
+    """A start on a slot whose stream is on its way."""
+    rig.items[2].play = {"kind": "pending"}
+    rig.e.post("select", index=3, seconds=30.0)
+    rig.tick()
+
+
+def _wait_paused(rig):
+    _waits(rig)
+    rig.e.post("pause")
+    rig.tick()
+
+
+def _paused(rig):
+    rig.play(slot=3, at=30.0, seconds=0)
+    rig.e.post("pause")
+    rig.tick()
+
+
+def _card_went(rig):
+    rig.play(slot=3, at=30.0, seconds=0)
+    rig.audio.unplug(DAC)
+    rig.tick()
+    rig.audio.plug(DAC)
+
+
+HELD = pytest.mark.parametrize("hold", [_switched, _waits, _wait_paused, _paused, _card_went],
+                               ids=lambda f: f.__name__.strip("_"))
+
+
+def _on(rig):
+    """The slot the output says, its track and the second."""
+    state, slot, at = rig.at()
+    item = rig.mgr.queue.item_at(slot)
+    return state, slot, item and item.title, at
+
+
+def _play(rig):
+    for it in rig.items:
+        it.play = None              # every stream has landed by now
+    rig.e.post("play")
+    rig.tick()
+    return _on(rig)
+
+
+@HELD
+@pytest.mark.parametrize("heard", [True, False], ids=["the loop looked", "play came first"])
+def test_a_spot_follows_its_track_however_it_came_to_be_held(rig, hold, heard):
+    """Only a lost card's did, and a start's that waited: after a switch, or a
+    Pause of the wait, a row swiped away above it made Play start the next
+    track at this one's second."""
+    hold(rig)
+    held = rig.st["state"]
+    assert _on(rig) == (held, 3, "T3", 30.0)
+    rig.mgr.queue.remove(1)
+    if heard:
+        rig.e.post("resync")
+        rig.tick()
+        assert _on(rig) == (held, 2, "T3", 30.0) and rig.st["length"] == LENGTH
+    assert _play(rig) == ("playing", 2, "T3", 30.0)
+
+
+@HELD
+@pytest.mark.parametrize("edits", [(3,), (3, 1), (1, 2)], ids=["it", "it, then one above", "one above, then it"])
+@pytest.mark.parametrize("together", [True, False])
+def test_a_spot_goes_with_its_track_and_play_starts_what_took_its_place(rig, hold, edits, together):
+    hold(rig)
+    for slot in edits:
+        rig.mgr.queue.remove(slot)
+        if not together:
+            rig.e.post("resync")
+            rig.tick()
+    if together:
+        rig.e.post("resync")
+        rig.tick()
+    slot = 4 - len(edits)
+    assert _on(rig) == ("stopped", slot, "T4", 0.0) and "resume" not in rig.st
+    rig.tick(4)
+    assert _on(rig) == ("stopped", slot, "T4", 0.0)        # and sounds at his Play alone
+    assert _play(rig) == ("playing", slot, "T4", 0.0)
+
+
+@HELD
+def test_a_spot_goes_with_the_queue_it_was_in(rig, hold):
+    """A new queue put together without playing is started at its head."""
+    hold(rig)
+    fresh = [QueueItem(track_id=f"n{n}", media_file_id=10 + n, title=f"N{n}", duration_seconds=LENGTH,
+                       source={"kind": "file", "path": f"/music/n{n}.flac", "format": "FLAC"}) for n in range(1, 5)]
+    rig.mgr.queue.replace(fresh)
+    rig.b.queue_changed("replace")
+    rig.tick()
+    assert _on(rig) == ("stopped", 1, "N1", 0.0)
+    assert _play(rig) == ("playing", 1, "N1", 0.0)
+
+
+@pytest.mark.parametrize("opens", [True, False])
+@pytest.mark.parametrize("edit, follows", [("two removed", "T4"), ("a new queue", "N1")])
+def test_the_queue_edited_while_a_file_is_opened_is_followed_from_there(rig, monkeypatch, edit, follows, opens):
+    """A disk that wakes, a stream far away: up to ten seconds, and the queue
+    its slot was read in is another by then. The track that opens and the one
+    walked past alike."""
+    def probe(src):
+        if src == "/music/3.flac":
+            if edit == "two removed":
+                for slot in (3, 1):
+                    rig.mgr.queue.remove(slot)
+                    rig.b.queue_changed("remove")
+            else:
+                rig.mgr.queue.replace([_item(n, "N") for n in range(1, 5)])
+                rig.b.queue_changed("replace")
+            return (RATE, 2, LENGTH) if opens else None
+        return RATE, 2, LENGTH
+    monkeypatch.setattr(engine_mod, "_probe", probe)
+    rig.mgr.queue.append([_item(n) for n in (5, 6)])
+    rig.e.post("select", index=3)
+    rig.tick(2)
+    slot = 2 if edit == "two removed" else 1
+    assert _on(rig)[1:3] == (slot, follows)
+
+
+def test_a_track_stopped_at_and_removed_leaves_play_what_took_its_place(rig):
+    rig.play(slot=4)
+    rig.e.post("stop")
+    rig.mgr.queue.remove(4)
+    rig.e.post("resync")
+    rig.tick()
+    assert _on(rig) == ("stopped", 3, "T3", 0.0)
+    assert _play(rig) == ("playing", 3, "T3", 0.0)
+
+
+# -- a track walked past ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad, words", [((2,), "“T2” doesn't play here — skipped"),
+                                        ((2, 3, 4), "3 tracks don't play here — skipped")])
+def test_a_skip_is_said_once_to_the_pages_that_were_there(rig, monkeypatch, bad, words):
+    """Its words stand on the status with what it led to, the next track
+    playing well: a page told them again after every lost link, and one opened
+    during that track told them too."""
+    from playback.base import new_id
+    from tests.test_output_events_js import NODE, _run
+    if NODE is None:
+        pytest.skip("node not installed")
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(src.rsplit("/", 1)[1][:-5]) in bad
+                        else (RATE, 2, LENGTH))
+    rig.play(slot=1, seconds=1)
+    opens = lambda: {**rig.st, "event_floor": new_id()}
+    first = opens()
+    rig.e.post("select", index=2)
+    rig.tick()
+    said = dict(rig.st)
+    rig.tick(4, plays=0.25 if said["state"] == "playing" else 0)
+    later = dict(rig.st)
+    lost, gone_by = {"state": "disconnected"}, {"pass": 60_000}
+    out = _run({"there": [first, said, later, gone_by, lost, opens(), later, gone_by, lost, opens()],
+                "opened later": [opens(), later]})
+    told = [[html.unescape(t["text"]) for t in step["shown"]] for step in out["there"]]
+    assert told[:4] == [[], [words], [words], []]
+    assert told[4:] == [[]] * 6
+    assert [step["shown"] for step in out["opened later"]] == [[], []]
+
+
+def _item(n, name="T"):
+    return QueueItem(track_id=f"{name.lower()}{n}", media_file_id=n, title=f"{name}{n}", duration_seconds=LENGTH,
+                     source={"kind": "file", "path": f"/music/{n if name == 'T' else name + str(n)}.flac", "format": "FLAC"})
+
+
+def _told(rig, monkeypatch, *bad):
+    """The skips the statuses name, each once; the tracks of those numbers do
+    not open."""
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(src.rsplit("/", 1)[1][:-5]) in bad
+                        else (RATE, 2, LENGTH))
+    told = {}
+    rig.mgr.subscribe_status(lambda st, _item: st.get("skipped") and told.update({st["skipped"]["id"]: st["skipped"]["text"]}))
+    return told
+
+
+def test_a_skip_is_said_once_however_the_queue_is_edited_behind_it(rig, monkeypatch):
+    """Each edit looks at what follows again, and past the same track: it was
+    told of at every row removed."""
+    told = _told(rig, monkeypatch, 2, 5)
+    rig.lengths["/music/1.flac"] = 6.0
+    rig.play(slot=1, seconds=1)
+    assert list(told.values()) == ["“T2” doesn't play here — skipped"]
+    for _ in range(2):
+        rig.mgr.queue.remove(3)
+        rig.b.queue_changed("remove")
+        rig.tick(2, plays=0.25)
+    assert rig.at()[:2] == ("playing", 1) and len(told) == 1
+    rig.mgr.queue.append([_item(5)])
+    rig.b.queue_changed("append")
+    rig.tick(2, plays=0.25)
+    assert list(told.values())[1:] == ["2 tracks don't play here — skipped"]
+
+
+def test_a_skip_found_while_paused_is_said_at_the_play(rig, monkeypatch):
+    told = _told(rig, monkeypatch, 5)
+    rig.lengths["/music/4.flac"] = 2.0
+    rig.play(slot=4, seconds=1)
+    rig.e.post("pause")
+    rig.tick()
+    rig.mgr.queue.append([_item(5), _item(6)])
+    rig.b.queue_changed("append")
+    rig.tick(2)
+    rig.e.post("play")
+    rig.tick(8, plays=0.25)
+    assert _on(rig)[:3] == ("playing", 6, "T6")
+    assert list(told.values()) == ["“T5” doesn't play here — skipped"]
+
+
+def test_a_queue_at_rest_takes_a_new_order(rig, monkeypatch):
+    """The sheet's drag after a start of the node: no slot plays, and the row
+    went back with no word."""
+    from routers import player
+    monkeypatch.setattr(player, "manager", rig.mgr)
+    rig.e._emit_status()
+    assert rig.at()[:2] == ("stopped", 0)
+    order = ["t2", "t1", "t3", "t4"]
+    assert player.reorder(player.ReorderRequest(order=order))["ok"]
+    assert [it.track_id for it in rig.mgr.queue.snapshot()] == order
+    rig.b.play()
+    rig.tick()
+    assert _on(rig)[:3] == ("playing", 1, "T2")
 
 
 # -- the listen ------------------------------------------------------------------------------

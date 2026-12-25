@@ -21,6 +21,7 @@ import customtkinter as ctk
 from desktop import console_command, node_identity
 from desktop.api_client import BackendAPIClient
 from desktop.config_manager import SettingsError, save_config
+from desktop.utils import NOT_A_PORT, read_port
 
 logger = logging.getLogger(__name__)
 
@@ -392,17 +393,26 @@ class SettingsDialog(ctk.CTkToplevel):
 
     def _save(self):
         """Persist port changes and notify the parent launcher (which restarts
-        the backend); the dialog closes so the progress line is in view."""
+        the services on them); the dialog closes so the progress line is in
+        view. Another port for the database restarts it too, under no backup,
+        export or import at work on it. What is no port is refused here: by the
+        time a server refuses it, the services are stopped."""
+        from desktop.backup_task import WAIT_FOR_JOB
         before = self.config["ports"]
         try:
-            self.config["ports"] = {
+            ports = {
                 **before,
-                "postgres": int(self._pg_port_var.get()),
-                "web": int(self._web_port_var.get()),
-                "tracker": int(self._tracker_port_var.get()),
+                "postgres": read_port(self._pg_port_var.get()),
+                "web": read_port(self._web_port_var.get()),
+                "tracker": read_port(self._tracker_port_var.get()),
             }
         except ValueError:
-            pass
+            self._save_error.configure(text=NOT_A_PORT)
+            return
+        if ports["postgres"] != before["postgres"] and any(row.running for row in self._rows.values()):
+            self._save_error.configure(text=WAIT_FOR_JOB)
+            return
+        self.config["ports"] = ports
 
         try:
             save_config(self.config)

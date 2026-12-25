@@ -149,7 +149,7 @@ def test_a_malformed_mb_entry_is_dropped_not_raised():
     class _Peer:
         base_url = "https://dump:1"
 
-        def mb_slice(self, names):
+        def mb_slice(self, names, min_version=None):
             return {"v": mb.PROTOCOL_VERSION, "slices": {"Sade": bad}, "missing": []}
 
     client = mb_slice_client.MBSliceClient(_Peer(), db_dsn="postgresql://unused")

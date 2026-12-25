@@ -213,7 +213,7 @@ def test_various_artists_page_is_his_owned_compilations_and_nothing_he_would_fan
     page, other = _page(va), _page(control)
     assert {a["title"] for a in page["albums"]} == {"Various Artists 0", "Various Artists 1", "Various Artists 2"}
     assert page["new_albums"] == [] and page["new_albums_stale"] is False
-    assert page["discography_pending"] is False
+    assert page["discography_pending"] is None
     assert page["similar_artists"] == [] and page["kin_pending"] is False
     # the control artist of the same shape keeps all of it
     assert [a["title"] for a in other["new_albums"]] == ["Not Here"]

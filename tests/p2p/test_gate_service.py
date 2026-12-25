@@ -62,6 +62,22 @@ def test_honest_payment_passes_and_cannot_be_replayed():
     assert replay.status == "replay" and replay.http_status == 403 and replay.error == "gate_replay"
 
 
+def test_its_pools_reads_run_where_the_node_puts_a_peers():
+    """The owner's connections are no stranger's: the peer surface gives its
+    lane (backend/p2p_app), the launcher's own server its executor."""
+    svc, _ = _service(price=4)
+    ran = []
+
+    async def lane(fn, *args):
+        ran.append(fn.__name__)
+        return fn(*args)
+    svc._in_thread = lane
+    client = "cd" * 32
+    assert asyncio.run(svc.check_payment(_pay(svc, client)[1], client)).status == "ok"
+    assert asyncio.run(svc.check_payment(_pay(svc, client, "short")[1], client)).status == "failed"
+    assert ran == ["_pool", "_settle", "_pool", "_settle_used"]
+
+
 def test_wrong_client_signature_or_digest_are_invalid():
     svc, pub = _service(price=3)
     q, header = _pay(svc, "cd" * 32)

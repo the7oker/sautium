@@ -1136,5 +1136,7 @@ the node serves no slice from it (`local_dump_available`) and asks no peer
 (`dump_held`), and the row says it. Between a table's COPY and its last index
 the load gives way to nothing: until then the quiet hours beginning there
 left a table without its indexes for the night, when machines are switched
-off. An update asks the disk for the room its largest table takes twice
+off. It waits there for a backup under way alone (since 2026-12-25), before
+the new table takes the old one's place: the old one is whole and in use
+until then. An update asks the disk for the room its largest table takes twice
 (`SWAP_GB`): its old rows stand until the new ones commit.

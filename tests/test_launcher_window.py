@@ -9,6 +9,7 @@ the lab image has neither."""
 import json
 import os
 import sys
+import types
 
 import pytest
 
@@ -135,3 +136,73 @@ def test_a_moved_network_draws_again_and_an_unmoved_one_asks_for_nothing(app):
     app._services_ready = False
     app._network_moved()
     assert len(drawn) == 1
+
+
+@pytest.fixture
+def saved(app, monkeypatch):
+    """The window of a node that runs, and Settings & Tools › Save on another
+    port: `save(postgres=…)`; `did`, what it did and on which database port."""
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    monkeypatch.setattr(app, "_mend_tree", lambda: False)
+    app.config = {**app.config, "ports": {"web": 18000, "postgres": 15432, "tracker": 8765}}
+    did = []
+    app.p2p_manager = types.SimpleNamespace(stop=lambda: did.append(("p2p stops", app.config["ports"]["postgres"])))
+    monkeypatch.setattr(app.service_manager, "restart", lambda progress_cb: did.append(
+        ("services", app.service_manager.config["ports"]["postgres"])) or True)
+
+    def save(running=False, **ports):
+        app._open_settings()
+        dialog = app._settings_dialog
+        dialog._pg_port_var.set(str(ports.get("postgres", 15432)))
+        dialog._web_port_var.set(str(ports.get("web", 18000)))
+        dialog._tracker_port_var.set(str(ports.get("tracker", 8765)))
+        dialog._rows["backup"].running = running
+        dialog._save()
+        app.update_idletasks()
+        return dialog
+    return types.SimpleNamespace(save=save, did=did)
+
+
+def test_another_database_port_stops_what_this_window_holds_on_the_old_one(app, saved):
+    """P2P runs in the launcher on the database's address: it goes on asking
+    the old port until Sautium is quit, or is started again on the new one."""
+    p2p = app.p2p_manager
+    saved.save(web=18001)
+    assert saved.did == [("services", 15432)] and app.p2p_manager is p2p
+    saved.save(postgres=15999, web=18001)
+    assert saved.did[1:] == [("p2p stops", 15999), ("services", 15999)] and app.p2p_manager is None
+    assert ":15999/" in app._get_local_db_dsn()
+
+
+def test_a_save_that_did_not_start_the_node_leaves_the_settings_open_to_another(app, saved, monkeypatch):
+    def refused(progress_cb):
+        assert app._btn_settings.cget("state") == "disabled"        # one restart at a time
+        app._show_node_down("Failed to start services", "Port 15999 is used")
+        return False
+    monkeypatch.setattr(app.service_manager, "restart", refused)
+    saved.save(postgres=15999)
+    assert app._progress_text.cget("text") == "Port 15999 is used" and app._btn_settings.cget("state") == "normal"
+
+
+@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("tracker", "99999"),
+                                          ("postgres", ""), ("web", "18000a")])
+def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field, typed):
+    """A number no server can listen on stopped the database and then failed
+    to start it; a word was passed over, and the window closed as if saved."""
+    from desktop.config_manager import get_config_path
+    before = dict(app.config["ports"])
+    dialog = saved.save(**{field: typed})
+    assert dialog.winfo_exists() and dialog._save_error.cget("text") == "A port is a number from 1 to 65535."
+    assert saved.did == [] and not get_config_path().exists()
+    assert app.config["ports"] == dialog.config["ports"] == before
+    dialog.destroy()
+
+
+def test_the_database_does_not_move_under_a_backup(app, saved):
+    from desktop.config_manager import get_config_path
+    dialog = saved.save(running=True, postgres=15999)
+    assert dialog._save_error.cget("text") == "Wait for the running backup, export or import to finish"
+    assert saved.did == [] and not get_config_path().exists()
+    assert app.config["ports"]["postgres"] == dialog.config["ports"]["postgres"] == 15432
+    dialog.destroy()

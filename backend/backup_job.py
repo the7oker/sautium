@@ -16,10 +16,13 @@ node_ed25519.key for itself.
 
 One job at a time. Its progress is process memory, said on the Library
 stream; a cancel closes the child's stdin, which the child reads as the
-parent's word (backup.watch_stdin_for_cancel) and removes its part file —
-as it does when this process ends, the pipe's other end going with it.
+parent's word (backup.watch_stdin_for_cancel): it ends its pg_dump and their
+sessions in the database and removes its part file. The node's stop cancels
+it so too, and waits for it (_end_with_the_node); a process that is killed
+takes the pipe's other end along, which is the same word.
 """
 
+import atexit
 import json
 import logging
 import os
@@ -36,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 # How many of the newest backups "Keep the newest" leaves
 KEEP_NEWEST = 3
+# What a cancelled job gets to end in, at the node's stop
+END_S = 10.0
 
 _lock = threading.Lock()
 _proc: Optional[subprocess.Popen] = None
@@ -128,18 +133,40 @@ def _follow(proc: subprocess.Popen) -> None:
         _tell_library_streams("backup")
 
 
-def cancel() -> bool:
-    """Ask the running job to stop: its stdin closed is the parent's word."""
+def _ask_to_end() -> Optional[subprocess.Popen]:
+    """The running job, its stdin closed: the parent's word."""
     with _lock:
         if not _state["running"] or _proc is None:
-            return False
+            return None
         _state["cancel_requested"] = True
         try:
             _proc.stdin.close()
         except OSError:
             pass
+        return _proc
+
+
+def cancel() -> bool:
+    """Ask the running job to stop."""
+    if _ask_to_end() is None:
+        return False
     _wake()
     return True
+
+
+def _end_with_the_node() -> None:
+    """At this process's end, which in a container is every child's, killed as
+    it stands: a pg_dump that waits for a lock there would leave its session in
+    the database, and the locks it has, for as long as the lock is held."""
+    proc = _ask_to_end()
+    if proc is not None:
+        try:
+            proc.wait(END_S)
+        except subprocess.TimeoutExpired:
+            logger.warning("the backup under way did not end in %.0f s; the node stops without it", END_S)
+
+
+atexit.register(_end_with_the_node)
 
 
 def _files() -> list:

@@ -6,8 +6,11 @@ and no database here."""
 import asyncio
 import sys
 import threading
+from types import SimpleNamespace
 
+import psycopg2
 import pytest
+from psycopg2.pool import PoolError
 
 from tests.conftest import REPO_ROOT
 
@@ -948,6 +951,70 @@ def test_a_last_stream_that_fails_under_the_wait_ends_the_queue_with_its_reason(
     assert tab.post("failed", 6, 0.0, media=load["media"]) is None
     assert output.said()[0] == "stopped" and output.mgr.latest_status["error"] == words
     assert heard() == [("listen", "t5", 40)]
+
+
+@pytest.fixture
+def setting(monkeypatch):
+    """output.stream_quality in the database, which may refuse the read
+    (`busy`), as nothing in this process has read it yet."""
+    import routers.settings as settings_router
+    from playback import base
+    db = SimpleNamespace(value=None, busy=None)
+
+    def read(key):
+        if db.busy is not None:
+            raise db.busy
+        return db.value if key == "output.stream_quality" else None
+    monkeypatch.setattr(settings_router, "_read", read)
+    monkeypatch.setattr(base, "_stream_quality", "lossless")
+    return db
+
+
+BUSY = PoolError("connection pool exhausted")
+
+
+def test_the_quality_is_the_owners_as_last_read_where_the_database_does_not_answer(setting, caplog):
+    from playback.base import stream_quality
+    caplog.set_level("WARNING", logger="playback.base")
+    setting.busy = BUSY
+    assert stream_quality() == "lossless"               # never read: the setting's own default
+    setting.busy = None
+    for value, heard in (("opus_96", "opus_96"), ("opus_192", "opus_192"), (None, "lossless"), ("opus_96", "opus_96")):
+        setting.value = value
+        assert stream_quality() == heard                # a change is heard by the next track
+    setting.busy = psycopg2.OperationalError("the database went away")
+    assert stream_quality() == "opus_96"
+    assert [bool(r.exc_info) for r in caplog.records] == [False, False]
+    setting.busy = RuntimeError("a fault of ours")
+    with pytest.raises(RuntimeError):
+        stream_quality()
+
+
+@pytest.mark.parametrize("event", ["ended", "advanced"])
+def test_a_tab_is_answered_where_the_database_refuses_the_quality(output, setting, monkeypatch, event):
+    """The tab does not ask twice: with no answer to the end of its list it
+    stood silent, and with none to an advance it kept a list run dry."""
+    monkeypatch.setattr(media_urls, "signed_media_url", lambda kind, ident, q=None: f"/m/{kind}/{ident}?{q}")
+    setting.value = "opus_96"
+    tab = Tab(output).attach()
+    assert output.b.select(1)
+    tab.post("playing", 1, 1.0)
+    setting.busy = BUSY
+    answer = tab.post(event, 1 if event == "ended" else 2, LENGTH if event == "ended" else 0.0)
+    if event == "ended":
+        assert (answer["directive"]["queue_index"], answer["directive"]["url"]) == (2, "/m/file/2?opus_96")
+        answer = answer["directive"]
+    assert [d["url"] for d in answer["queue"]] == [f"/m/file/{n}?opus_96" for n in range(2, 7)]
+
+
+def test_an_edit_of_the_queue_reaches_the_tab_where_the_database_refuses_the_quality(output, setting):
+    tab = Tab(output).attach()
+    assert output.b.select(1)
+    tab.post("playing", 1, 1.0)
+    tab.take()
+    setting.busy = BUSY
+    assert output.mgr.remove(3)
+    assert [d["url"] for d in tab.told[-1]["queue"]] == ["/m/file/1", "/m/file/2", "/m/file/4", "/m/file/5", "/m/file/6"]
 
 
 def test_an_end_before_slots_that_do_not_open_passes_them(output):

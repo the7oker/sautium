@@ -95,7 +95,9 @@ def required() -> bool:
     """This node decides on MusicBrainz's answers: its `mb_*` rows came from
     slices (mb_backend.LOCAL_DUMP) and it holds no completed full dump (the
     loader's in-database marker) — desktop/p2p/mb_asks.node_asks, with the
-    catalogue's presence as mb_backend keeps it."""
+    catalogue's presence as mb_backend keeps it. False is not "the dump is
+    here": a node with no rows at all has nothing to ask about either. Who
+    takes a name's absence for MusicBrainz's word asks LOCAL_DUMP first."""
     import mb_backend
     from desktop.p2p import mb_asks
     if not mb_backend.LOCAL_DUMP:

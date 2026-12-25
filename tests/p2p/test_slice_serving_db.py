@@ -319,3 +319,22 @@ def test_what_a_node_kept_of_who_asked_is_cut_once(conn, dump_node):
             assert cur.fetchone() == (True,), table
         cur.execute("DELETE FROM slice_check_plans")
 
+
+
+def test_a_request_for_a_later_dump_builds_nothing_from_an_older_one(conn, dump_node):
+    """`min_version`: the requester holds an answer and wants one of that dump
+    or a later — an older one, built or kept, is `missing` and costs no build."""
+    def ask(min_version):
+        return q.serve_slices(conn, ["Sigur Rós"], KEY.sign, PUB, "", OWN_CERT, PUB, min_version)
+    assert ask("20261102-000000") == {"v": q.PROTOCOL_VERSION, "slices": {}, "missing": ["Sigur Rós"]}
+    assert dump_node == []
+    assert ask(VERSION)["slices"]["Sigur Rós"]["dump_version"] == VERSION and dump_node == ["Sigur Rós"]
+    assert ask("20261102-000000")["missing"] == ["Sigur Rós"]           # the kept one no more
+    assert list(ask("20261001-000000")["slices"]) == ["Sigur Rós"] and len(dump_node) == 1
+
+
+@pytest.mark.parametrize("version", ["", "soon", 5, ["20261101-000000"], {}, "20261101-000000\n", "20261101"])
+def test_a_version_that_is_none_is_a_malformed_request(conn, dump_node, version):
+    with pytest.raises(ValueError):
+        q.serve_slices(conn, ["Sigur Rós"], KEY.sign, PUB, "", OWN_CERT, PUB, version)
+    assert dump_node == []

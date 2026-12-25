@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 from xml.etree import ElementTree as ET
@@ -858,13 +859,17 @@ def proxy(monkeypatch, tmp_path):
     p._httpd.server_close()
 
 
+_READ_COVERS = CanonicalQueue.read_covers
+
+
 @pytest.fixture
 def renderers(monkeypatch):
     """Fake renderers on the test's stage (playback_clocks.stage: one a
     test, its clock the one a fake HQPlayer's fixture installed where the
-    test has both)."""
+    test has both). No library is behind their queues."""
     started = []
     stage = playback_clocks.stage(monkeypatch)
+    monkeypatch.setattr(CanonicalQueue, "read_covers", lambda self, items=None: None)
 
     def make(**kw) -> FakeRenderer:
         r = FakeRenderer(stage=stage, **kw).start()
@@ -879,7 +884,7 @@ def renderers(monkeypatch):
 def quality(monkeypatch):
     """output.stream_quality as the backend reads it (no database here)."""
     value = {"q": "lossless"}
-    monkeypatch.setattr(DlnaBackend, "_quality", staticmethod(lambda: value["q"]))
+    monkeypatch.setattr(dlna_backend, "stream_quality", lambda: value["q"])
     return value
 
 
@@ -955,6 +960,60 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
     return QueueItem(track_id=track_id, media_file_id=None, source={"kind": "proxy", "token": tok},
                      title=f"Stream {n}", artist="Artist", album="Album", duration_seconds=seconds,
                      cover_url=cover_url, preview=True, provider="test")
+
+
+@pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
+@pytest.mark.parametrize("preload", [True, False])
+def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,
+                                                                  monkeypatch, preload, picture):
+    """Every connection in use: the pool refuses at once. The renderer was
+    handed no next track, for want of a cover."""
+    import db_pool
+    from psycopg2.pool import PoolError
+    r = renderers(sink=AK_CONNECT_SINK)
+    if not preload:
+        r.faults["SetNextAVTransportURI"] = [602] * 50
+    monkeypatch.setattr(CanonicalQueue, "read_covers", _READ_COVERS)
+    refused = []
+
+    def getconn():
+        refused.append(1)
+        raise PoolError("connection pool exhausted")
+    monkeypatch.setattr(db_pool, "_get_pool", lambda: SimpleNamespace(getconn=getconn))
+    items = [track(tmp_path, k, seconds=12.0) for k in (1, 2)]
+    for it in items:
+        it.cover_id = str(uuid.uuid4())
+        if picture == "handed out before":
+            proxy.register_blob(it.cover_id, b"\xff\xd8", "image/jpeg")
+    _on_renderer(manager, r, items)
+    plays_until(r, lambda: _shown(manager) == "Track 1", what="the first track playing")
+    _plays_next(r, manager, "Track 2")
+    assert refused
+    assert ("albumArtURI" in r.meta) == (picture == "handed out before")
+
+
+@pytest.mark.parametrize("preload", [True, False])
+def test_the_next_track_is_played_where_the_database_refuses_the_quality(tmp_path, proxy, renderers, manager,
+                                                                         monkeypatch, preload):
+    """Read of the shared pool for every track handed over: with every
+    connection in use the renderer was handed no next one."""
+    import routers.settings as settings_router
+    from psycopg2.pool import PoolError
+    r = renderers(sink=AK_CONNECT_SINK)
+    if not preload:
+        r.faults["SetNextAVTransportURI"] = [602] * 50
+    read, refused = settings_router._read, []
+
+    def busy(key):
+        if key != "output.stream_quality":
+            return read(key)
+        refused.append(key)
+        raise PoolError("connection pool exhausted")
+    monkeypatch.setattr(settings_router, "_read", busy)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in (1, 2)])
+    plays_until(r, lambda: _shown(manager) == "Track 1", what="the first track playing")
+    _plays_next(r, manager, "Track 2")
+    assert refused
 
 
 def _hosts(xml: str) -> set:
@@ -2368,7 +2427,7 @@ def test_a_seeded_slot_starts_the_local_engine_at_its_second(tmp_path):
     engine = Engine(q, statuses.append, None, False)
     started = []
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
-    engine._handle(Command("seed", index=2, seconds=33.0))
+    engine._handle(Command("seed", index=2, item=q.item_at(2), seconds=33.0))
     st = statuses[-1]
     assert (st.state, st.queue_index, st.position, st.length) == ("paused", 2, 33.0, 40.0)
     engine._handle(Command("play"))
@@ -2718,7 +2777,7 @@ def test_a_spot_carried_at_its_first_second_is_held_as_any_other(tmp_path, proxy
     assert (n.last.state, n.last.position, n.last.queue_index) == ("paused", 0.0, 1)
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=0.0))
+    engine._handle(Command("seed", index=1, item=q.item_at(1), seconds=0.0))
     assert (statuses[-1].state, statuses[-1].position) == ("paused", 0.0)
 
 
@@ -2732,7 +2791,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     q.replace([waiting])
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=20.0))
+    engine._handle(Command("seed", index=1, item=waiting, seconds=20.0))
     engine._handle(Command("play"))
     assert (statuses[-1].state, statuses[-1].position) == ("loading", 20.0)
     engine._handle(Command("seek", seconds=25.0))
@@ -2748,7 +2807,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     engine._handle(Command("play"))
     assert statuses[-1].state == "loading"
     engine._handle(Command("pause"))
-    assert (statuses[-1].state, engine._parked) == ("paused", None)
+    assert (statuses[-1].state, statuses[-1].position) == ("paused", 25.0)
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
     engine._handle(Command("slot_ready", index=1))
     assert started == [(1, 25.0)]
@@ -4049,6 +4108,12 @@ def test_an_edit_while_the_second_of_two_slots_plays_stays_on_it(tmp_path, proxy
     assert n.last.queue_index == 2
 
 
+def _skip(n) -> Optional[str]:
+    """What the status says of the tracks walked past — an event, no error."""
+    assert not ("skipped" in n.last.extra and "error" in n.last.extra)
+    return (n.last.extra.get("skipped") or {}).get("text")
+
+
 @pytest.mark.parametrize("action", ["SetAVTransportURI", "Play"])
 def test_a_next_track_the_renderer_refuses_is_walked_past_and_said(tmp_path, proxy, renderers, nodes, quality, action):
     """It stood "loading" for good, with no word. No listen of it, and no skip:
@@ -4056,7 +4121,7 @@ def test_a_next_track_the_renderer_refuses_is_walked_past_and_said(tmp_path, pro
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
     r.faults[action] = [714]
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=14, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
     assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
     plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
     assert n.last.queue_index == 3
@@ -4070,16 +4135,16 @@ def test_a_tail_the_renderer_refuses_ends_the_queue_with_a_word(tmp_path, proxy,
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=refused + 1)
     r.faults["SetAVTransportURI"] = [704] * 20
     before = len(r.called("SetAVTransportURI"))
-    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=12, what="the word")
+    plays_until(r, lambda: n.last.state == "stopped" and _skip(n), seconds=12, what="the word")
     assert len(r.called("SetAVTransportURI")) - before == asked
     assert n.last.queue_index == stands
-    assert n.last.extra["error"] == {1: "“Track 2” doesn't play here — skipped",
+    assert _skip(n) == {1: "“Track 2” doesn't play here — skipped",
                                      3: "3 tracks don't play here — skipped"}.get(asked, "too many unplayable tracks")
     r.faults["SetAVTransportURI"] = []
     last = _file(r)
     assert n.backend.play()
     plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
-    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+    assert r.uri == last and n.last.queue_index == stands and not {"error", "skipped"} & set(n.last.extra)
 
 
 @pytest.mark.parametrize("code", [705, 402])
@@ -4101,7 +4166,7 @@ def test_a_walk_that_ends_at_a_slot_waiting_for_its_stream_is_said(tmp_path, pro
     q.item_at(3).play = {"kind": "pending"}
     r.faults["SetAVTransportURI"] = [716]
     plays_until(r, lambda: n.last.queue_index == 3, seconds=12, what="the wait")
-    assert (n.last.state, n.last.extra["error"]) == ("loading", "“Track 2” doesn't play here — skipped")
+    assert (n.last.state, _skip(n)) == ("loading", "“Track 2” doesn't play here — skipped")
 
 
 def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy, renderers, nodes, quality):
@@ -4113,7 +4178,7 @@ def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy,
     r.faults["SetAVTransportURI"] = [716]
     n.backend.slot_ready(2, waits)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=8, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 # -- a track the renderer takes and then reports an error on (B-610 b) -----------
@@ -4134,7 +4199,7 @@ def test_a_next_track_the_renderer_reports_an_error_on_is_walked_past_and_said(
     r.notifying = events
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3 and n.last.position >= 1, seconds=30,
                 what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
     if first != "PLAYING":
         assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}     # no listen, no skip
     plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
@@ -4166,13 +4231,13 @@ def test_a_tail_the_renderer_reports_errors_on_ends_the_queue_with_a_word(
     again the one it stands on."""
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=max(failing))
     r.fails = _cannot_open(*failing, first=first)
-    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=60, what="the word")
-    assert (n.last.queue_index, n.last.extra["error"]) == (stands, word)
+    plays_until(r, lambda: n.last.state == "stopped" and _skip(n), seconds=60, what="the word")
+    assert (n.last.queue_index, _skip(n)) == (stands, word)
     last = _file(r)
     r.fails = lambda meta: None
     assert n.backend.play()
     plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
-    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+    assert r.uri == last and n.last.queue_index == stands and not {"error", "skipped"} & set(n.last.extra)
 
 
 @pytest.mark.parametrize("events", [True, False])
@@ -4203,7 +4268,7 @@ def test_a_track_moved_on_to_gaplessly_that_cannot_open_is_walked_past(
     assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
     # With no event the poll reads slot 1 over, and loads slot 2 itself
     assert len(r.called("SetAVTransportURI")) == (2 if events else 3)
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 def test_a_refusal_and_an_error_after_it_are_one_run(tmp_path, proxy, renderers, nodes, quality):
@@ -4211,7 +4276,7 @@ def test_a_refusal_and_an_error_after_it_are_one_run(tmp_path, proxy, renderers,
     r.faults["SetAVTransportURI"] = [716]
     r.fails = _cannot_open(3)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 4, seconds=25, what="slot 4 playing")
-    assert n.last.extra["error"] == "2 tracks don't play here — skipped"
+    assert _skip(n) == "2 tracks don't play here — skipped"
 
 
 def test_an_error_kept_from_the_track_before_is_no_word_of_this_one(tmp_path, proxy, renderers, nodes, quality):
@@ -4222,7 +4287,7 @@ def test_an_error_kept_from_the_track_before_is_no_word_of_this_one(tmp_path, pr
     broken, slow = _cannot_open(2), _cannot_open(3, heals=9.0)
     r.fails = lambda meta: slow(meta) if slow(meta) is not None else broken(meta)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=40, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 def test_play_again_on_a_renderer_that_keeps_its_error_waits_for_the_track(
@@ -4245,10 +4310,10 @@ def test_a_refused_track_with_nothing_playable_after_it_stays_stopped(tmp_path, 
     q.item_at(3).play = {"kind": "unplayable", "reason": "no provider has it"}
     r.fails = _cannot_open(2)
     plays_until(r, lambda: n.last.state == "stopped", seconds=20, what="the stop")
-    word = n.last.extra["error"]
+    said = n.last.extra["skipped"]
     asyncio.run_coroutine_threadsafe(n.backend._handle_state_change(), n.backend._loop).result(5)
     r.stage.rest()
-    assert (n.last.state, n.last.extra.get("error")) == ("stopped", word) and "skipped" in word
+    assert (n.last.state, n.last.extra.get("skipped")) == ("stopped", said) and _skip(n) == said["text"]
 
 
 @pytest.mark.parametrize("events", [True, False])
@@ -4443,3 +4508,329 @@ def test_a_stop_while_a_refusal_is_on_its_way_ends_the_walk(tmp_path, proxy, ren
     r.stage.rest()
     assert len(r.called("SetAVTransportURI")) == before + 1
     assert (n.last.state, n.last.queue_index) == ("stopped", 2)
+
+
+# -- the playing track removed from the queue (B-633 b) ----------------------------
+
+
+def _playing_out(tmp_path, renderers, manager, *, tracks: int = 5, slot: int = 2, seconds: float = 30.0,
+                 preload: bool = True, events: bool = True, **knobs) -> FakeRenderer:
+    """Slot `slot` of a queue plays, its next one armed at the renderer where
+    it takes one (`preload`), and the person removes it from the queue."""
+    r = renderers(sink=AK_CONNECT_SINK, **knobs)
+    if not preload:
+        r.faults["SetNextAVTransportURI"] = [602] * 50
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=seconds) for k in range(1, tracks + 1)])
+    if slot > 1:
+        assert manager.backend().select(slot)
+    plays_until(r, lambda: _shown(manager) == f"Track {slot}" and manager.latest_status["position"] >= 3,
+                what=f"slot {slot} playing")
+    if preload and slot < tracks:
+        wait_for(lambda: f">Track {slot + 1}<" in r.next_meta, what="the next armed")
+    r.stage.rest()
+    r.notifying = events
+    assert manager.remove(slot)
+    r.stage.rest()
+    return r
+
+
+def _shown(manager) -> Optional[str]:
+    """The track the status says plays."""
+    st = manager.latest_status
+    return st["song"] if st.get("state") == "playing" else None
+
+
+def _plays_next(r: FakeRenderer, manager, title: Optional[str], seconds: int = 45) -> None:
+    """`title` is what the renderer plays after what it plays now, and what
+    the status says of it; None: it stops there."""
+    now = r.meta
+    plays_until(r, lambda: r.meta != now or r.state == "STOPPED", seconds=seconds, what="the track's end")
+    if title is None:
+        plays_until(r, lambda: manager.latest_status["state"] == "stopped", seconds=5, what="the stop said")
+        assert r.state == "STOPPED" and r.meta == now
+        return
+    plays_until(r, lambda: r.state == "PLAYING", seconds=5, what="the next track")
+    assert f">{title}<" in r.meta, r.meta
+    plays_until(r, lambda: _shown(manager) == title and manager.latest_status["position"] >= 1, seconds=5,
+                what=f"{title} said")
+    slot = manager.queue.item_at(manager.latest_status["track_index"])
+    assert slot is not None and slot.title == title
+
+
+@pytest.mark.parametrize("events", [True, False])
+@pytest.mark.parametrize("preload", [True, False])
+def test_the_track_that_took_the_place_of_a_removed_playing_one_is_the_next(
+        tmp_path, proxy, renderers, manager, quality, preload, events):
+    """It was skipped, and the one after it played: its number named the
+    follower, and the node counted on from it. The renderer held the wrong
+    next too, where it takes one."""
+    r = _playing_out(tmp_path, renderers, manager, tracks=4, seconds=12.0, preload=preload, events=events)
+    if preload:
+        assert ">Track 3<" in r.next_meta
+    assert ">Track 2<" in r.meta and r.state == "PLAYING"           # its stream plays out
+    _plays_next(r, manager, "Track 3")
+    _plays_next(r, manager, "Track 4")
+    _plays_next(r, manager, None)
+
+
+def test_a_removed_track_that_plays_out_is_the_one_listened_to(tmp_path, proxy, renderers, manager, quality, heard):
+    """Its listen ended at the removal, a skip, and the seconds left of it went
+    to the track that took its place: a listen, and a scrobble, of a track
+    that had not played."""
+    listened, lastfm = heard
+    r = _playing_out(tmp_path, renderers, manager, tracks=3)
+    st = manager.latest_status
+    assert (st["song"], st["track_index"], st["plays_out_after"], st["length"]) == ("Track 2", 0, 1, 30.0)
+    _plays_next(r, manager, "Track 3")
+    assert tracker.written(10)
+    [(track_id, pct)] = [(t[-1], pct) for t, pct in listened if t[-1] != "1"]
+    assert track_id == "2" and pct >= 95        # to its end, by the last second read of it
+    assert [t for m, t in lastfm if m == "scrobble"] == ["Track 2"]
+
+
+def _reordered(monkeypatch, manager, *slots: int) -> None:
+    """The queue sheet's drag, by the route it asks."""
+    from routers import player
+    monkeypatch.setattr(player, "manager", manager)
+    order = [manager.queue.item_at(n).track_id for n in slots]
+    assert player.reorder(player.ReorderRequest(order=order))["ok"]
+
+
+@pytest.mark.parametrize("preload", [True, False])
+@pytest.mark.parametrize("edit, follows", [
+    ("the track before it goes", ["Track 3", "Track 4"]),
+    ("the track after it goes", ["Track 4", "Track 5"]),
+    ("play next", ["Track 9", "Track 3"]),
+    ("a new order", ["Track 5", "Track 4"]),
+    ("the track before it goes to the end", ["Track 3", "Track 4"]),
+    ("a radio starts", ["Track 9", None]),
+])
+def test_an_edit_while_a_removed_track_plays_out_counts_from_its_place(
+        tmp_path, proxy, renderers, manager, quality, monkeypatch, edit, follows, preload):
+    """It stands behind the last of the tracks that were before it, as on
+    HQPlayer, and in a new order where the fewest of them change their side:
+    what that place is followed by plays next."""
+    r = _playing_out(tmp_path, renderers, manager, preload=preload)
+    if edit == "the track before it goes":
+        assert manager.remove(1)
+    elif edit == "the track after it goes":
+        assert manager.remove(2)
+    elif edit == "play next":
+        assert manager.append([track(tmp_path, 9, seconds=30.0)], position="next") == 1
+    elif edit == "a new order":
+        _reordered(monkeypatch, manager, 1, 4, 3, 2)
+    elif edit == "the track before it goes to the end":
+        _reordered(monkeypatch, manager, 2, 3, 4, 1)
+    else:
+        manager.clear_for_radio(lambda: None, station=lambda: None)
+        assert manager.append([track(tmp_path, 9, seconds=30.0)]) == 1
+    r.stage.rest()
+    assert ">Track 2<" in r.meta and r.state == "PLAYING"
+    for title in follows:
+        _plays_next(r, manager, title)
+
+
+@pytest.mark.parametrize("word, plays", [("next", "Track 3"), ("previous", "Track 1")])
+def test_a_step_while_a_removed_track_plays_out_goes_to_its_neighbour(
+        tmp_path, proxy, renderers, manager, quality, word, plays):
+    r = _playing_out(tmp_path, renderers, manager)
+    assert getattr(manager.backend(), word)()
+    plays_until(r, lambda: _shown(manager) == plays and f">{plays}<" in r.meta, seconds=6, what=f"{plays} playing")
+    assert manager.queue.item_at(manager.latest_status["track_index"]).title == plays
+
+
+def test_a_removed_track_paused_goes_on_and_stopped_is_over(tmp_path, proxy, renderers, manager, quality):
+    """Play after a Stop started it over, under the name of the track that
+    took its place."""
+    r = _playing_out(tmp_path, renderers, manager)
+    b = manager.backend()
+    assert b.pause()
+    wait_for(lambda: manager.latest_status["state"] == "paused", what="paused")
+    assert (manager.latest_status["song"], manager.latest_status["track_index"]) == ("Track 2", 0)
+    assert b.play()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=5, what="it goes on")
+    assert b.stop()
+    r.stage.rest()
+    st = manager.latest_status
+    assert (st["state"], st["song"], st["track_index"], st["position"]) == ("stopped", "Track 3", 2, 0.0)
+    assert b.play()
+    plays_until(r, lambda: _shown(manager) == "Track 3", seconds=6, what="what took its place")
+    assert ">Track 3<" in r.meta
+    _plays_next(r, manager, "Track 4")
+
+
+def test_the_last_track_removed_as_it_plays_ends_the_queue_and_one_added_goes_on(
+        tmp_path, proxy, renderers, manager, quality):
+    r = _playing_out(tmp_path, renderers, manager, tracks=2, seconds=12.0)
+    assert not r.next_meta
+    assert manager.backend().next() is None and manager.latest_status["at_end"]
+    _plays_next(r, manager, None)
+    assert manager.append([track(tmp_path, 9, seconds=12.0)]) == 1
+    r.stage.rest()
+    assert manager.backend().play()
+    plays_until(r, lambda: _shown(manager) == "Track 9", seconds=6, what="the one added")
+    assert manager.latest_status["track_index"] == 2
+
+
+def test_an_armed_next_removed_too_late_plays_out_in_its_turn(tmp_path, proxy, renderers, manager, quality):
+    """The renderer moves on to it before the node's word that takes it back
+    has landed: it is said as what it is, and what took its place is next."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 5)])
+    _playing_at(manager, r, 3)
+    wait_for(lambda: ">Track 2<" in r.next_meta, what="the next armed")
+    r.stage.rest()
+    release = r.hold("SetNextAVTransportURI")
+    assert manager.remove(2)
+    plays_until(r, lambda: ">Track 2<" in r.meta, seconds=12, what="the boundary")
+    release()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=5, what="it is said")
+    assert manager.latest_status["plays_out_after"] == 1
+    _plays_next(r, manager, "Track 3")
+
+
+def test_an_armed_next_is_taken_back_before_the_new_ones_stream_is_waited_for(
+        tmp_path, proxy, renderers, manager, quality, monkeypatch):
+    """The wait is a fetch's, or a transcode's: a track's end inside it played
+    the removed one."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 5)])
+    _playing_at(manager, r, 3)
+    wait_for(lambda: ">Track 2<" in r.next_meta, what="the next armed")
+    r.stage.rest()
+    made, serves = threading.Event(), MediaProxy.materialize_file
+    monkeypatch.setattr(MediaProxy, "materialize_file",
+                        lambda self, *a, **kw: made.wait(20) and serves(self, *a, **kw))
+    assert manager.remove(2)
+    wait_for(lambda: not r.next_uri, what="the removed one taken back")
+    made.set()
+    wait_for(lambda: ">Track 3<" in r.next_meta, what="its follower armed")
+    _plays_next(r, manager, "Track 3")
+
+
+def test_a_next_moved_on_to_just_before_it_is_taken_back_is_followed(tmp_path, proxy, renderers, manager, quality):
+    """The renderer's word of it had not come: what the node held of it went
+    with the word that took it back, and its own track was a stranger's."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 5)])
+    _playing_at(manager, r, 3)
+    wait_for(lambda: ">Track 2<" in r.next_meta, what="the next armed")
+    r.stage.rest()
+    r.notifying = False
+    taken_back, read = r.hold("SetNextAVTransportURI"), r.hold("GetPositionInfo")
+    assert manager.remove(2)
+    plays_until(r, lambda: ">Track 2<" in r.meta, seconds=12, what="the boundary")
+    taken_back()
+    wait_for(lambda: "SetNextAVTransportURI" in r.answered[-1:], what="the word taken")
+    read()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=5, what="it is said")
+    assert manager.latest_status["plays_out_after"] == 1
+    assert len(r.called("SetAVTransportURI")) == 1
+    _plays_next(r, manager, "Track 3")
+
+
+def test_a_next_whose_answer_never_comes_is_followed(tmp_path, proxy, renderers, manager, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    r.slow["SetNextAVTransportURI"], r.acts_first = 3600.0, {"SetNextAVTransportURI"}
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 4)])
+    wait_for(lambda: ">Track 2<" in r.next_meta, what="the next armed")
+    # The node's window for an answer is its HTTP client's, and that is of the real clock
+    wait_for(lambda: manager.backend()._preload_task.done(), timeout=15, what="the word's end")
+    r.slow.clear()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=15, what="the next track")
+    assert len(r.called("SetAVTransportURI")) == 1
+    _plays_next(r, manager, "Track 3")
+
+
+def test_a_new_queue_not_played_starts_from_its_head(tmp_path, proxy, renderers, manager, quality):
+    """Play took the number the last queue stood at, or the track it had loaded."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=30.0) for k in range(1, 5)])
+    assert manager.backend().select(3)
+    _playing_at(manager, r, 2)
+    manager.replace_queue([track(tmp_path, k, seconds=30.0) for k in range(5, 9)], play=False)
+    wait_for(lambda: manager.latest_status["state"] == "stopped", what="the stop")
+    r.stage.rest()
+    assert manager.latest_status["track_index"] == 1
+    assert manager.backend().play()
+    plays_until(r, lambda: _shown(manager) == "Track 5", seconds=6, what="its first track")
+    assert ">Track 5<" in r.meta
+    _plays_next(r, manager, "Track 6", seconds=35)
+
+
+def test_the_bytes_kept_are_those_around_a_removed_track_that_plays_out(
+        tmp_path, proxy, renderers, manager, quality, monkeypatch):
+    """The media proxy's budget counts from the slot shown, and there is none."""
+    windows = []
+    r = _playing_out(tmp_path, renderers, manager, slot=4)
+    monkeypatch.setattr(manager, "_maintain_preview_window", lambda idx, start=None: windows.append(idx))
+    r.stage.reads(1)
+    r.stage.rest()
+    assert manager.latest_status["plays_out_after"] == 3 and windows[-1] == 4
+
+
+def test_a_track_removed_as_it_is_handed_over_is_followed_by_what_took_its_place(
+        tmp_path, proxy, renderers, manager, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 5)])
+    _playing_at(manager, r, 1)
+    release = r.hold("SetAVTransportURI")
+    before = len(r.called("SetAVTransportURI"))
+    assert manager.backend().select(2)
+    wait_for(lambda: len(r.called("SetAVTransportURI")) > before, what="the hand-over")
+    assert manager.remove(2)
+    release()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=6, what="it plays out")
+    _plays_next(r, manager, "Track 3")
+
+
+def test_a_seek_in_a_removed_opus_stream_loads_it_again_and_not_its_follower(
+        tmp_path, proxy, renderers, manager, quality, monkeypatch):
+    monkeypatch.setattr(transcode, "opus_path_for_file", lambda path, q, ss=0.0: path)
+    quality["q"] = "opus_96"
+    r = renderers(sink=PHONE_SINK, reports=lambda uri, didl: (didl or 40.0) - FakeRenderer.offset(uri))
+    manager.store["output.dlna_opus_seek"] = {r.udn.lower(): False}
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=30.0 + k) for k in range(1, 5)])
+    _playing_at(manager, r, 3)
+    assert manager.remove(1)
+    assert manager.backend().seek(20)
+    wait_for(lambda: "ss=20" in r.uri and r.state == "PLAYING", what="reloaded at 20")
+    plays_until(r, lambda: _shown(manager) and manager.latest_status["position"] >= 21.5, seconds=5, what="playing on")
+    assert ">Track 1<" in r.meta and _shown(manager) == "Track 1"
+    assert manager.latest_status["length"] == 31.0
+    _plays_next(r, manager, "Track 2")
+
+
+def test_a_seek_once_stopped_on_a_removed_opus_stream_starts_what_took_its_place(
+        tmp_path, proxy, renderers, manager, quality, monkeypatch):
+    monkeypatch.setattr(transcode, "opus_path_for_file", lambda path, q, ss=0.0: path)
+    quality["q"] = "opus_96"
+    r = renderers(sink=PHONE_SINK, reports=lambda uri, didl: (didl or 40.0) - FakeRenderer.offset(uri))
+    manager.store["output.dlna_opus_seek"] = {r.udn.lower(): False}
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=30.0 + k) for k in range(1, 5)])
+    _playing_at(manager, r, 3)
+    assert manager.remove(1)
+    assert manager.backend().stop()
+    r.stage.rest()
+    assert manager.backend().seek(20)
+    plays_until(r, lambda: _shown(manager) == "Track 2" and manager.latest_status["position"] >= 21, seconds=6,
+                what="playing from there")
+    assert ">Track 2<" in r.meta and "ss=20" in r.uri
+
+
+@pytest.mark.parametrize("how", ["it stops answering", "another app takes it"])
+def test_the_spot_a_removed_track_leaves_is_what_took_its_place(tmp_path, proxy, renderers, manager, quality,
+                                                               heard, how):
+    """Lost, or taken, under it: Play started the track that took its place
+    at the second the removed one had reached."""
+    listened, _lastfm = heard
+    r = _playing_out(tmp_path, renderers, manager)
+    if how == "it stops answering":
+        r.stop_answering()
+    else:
+        r.taken_by_another("playing")
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=6, what="the spot")
+    st = manager.latest_status
+    assert (st["song"], st["resume"]) == ("Track 3", {"index": 2, "position": 0.0})
+    assert tracker.written(10)
+    assert listened[-1][0].endswith("02") and 10 <= listened[-1][1] <= 40

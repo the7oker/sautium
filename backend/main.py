@@ -34,8 +34,8 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import (db_query, db_query_one, diag_record, hear_the_launcher, id_batches, listen_stopped,
-                     stop_hearing_the_launcher, transaction)
+from db_pool import (Pages, db_query, db_query_one, diag_record, end_waits, hear_the_launcher, id_batches,
+                     in_health_lane, listen_stopped, room_to_wait, stop_hearing_the_launcher, transaction)
 import csp
 import device_auth
 import lastfm_auth
@@ -963,6 +963,7 @@ async def lifespan(app: FastAPI):
         logger.warning("P2P_USERNAME / P2P_PASSWORD are read by nothing since this release: the node's "
                        "identity is its identity folder's. Remove them from .env")
     logger.info(f"Starting {running_line()}")
+    room_to_wait()
 
     # The database is a precondition, not a step to log around: the process
     # that launched uvicorn waited for postgres first (Docker: entrypoint.py;
@@ -1128,13 +1129,14 @@ async def lifespan(app: FastAPI):
     on_algo_released("artist_kin", artist_kin.kin.wake)
     # Whose photos the pictures in the library's folders are, and which
     # namesake a row shows, are derived again on the library's word (a scan's
-    # end, files removed, the listener's connect) and a canon run's end
-    # (artist_photo.recheck); a dump load's end calls it itself
+    # end, files removed, the listener's connect) and the end of a canon run
+    # that wrote something (artist_photo.recheck); a dump load's end calls it
+    # itself
     import artist_photo
     import library_counts
     library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED,
                              picks=library_counts.files_word)
-    on_algo_released("artist_photo", artist_photo.recheck)
+    on_algo_released("artist_photo", artist_photo.recheck, wrote=True)
     # The list of artist pictures on Wikimedia Commons, where this release
     # pins another than the node holds
     import commons
@@ -1677,6 +1679,9 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    # Whoever stands in line for a connection is let go, and nobody new
+    # stands: a thread that waited would hold this stop
+    end_waits()
     library_watch.stop()
     # Every HQPlayer link first (playback.hqp_link): what waits on HQPlayer
     # — a build's held answer, background work waiting it out, a Stop an
@@ -1964,11 +1969,12 @@ async def health_check() -> Dict[str, Any]:
             database = f"error: {str(e)}"
         return database, hardware_profile.resolve().models, library_root.paths(), mb_dump_version()
 
-    # Database check — through the pool and off the loop, with all this
-    # answer takes from the database: the launcher and LAN discovery probe
-    # this endpoint, and a fresh connection opened inline stalled every other
-    # request for as long as it took.
-    database, models, folders, mb_dump = await asyncio.to_thread(asked)
+    # Database check — off the loop, with all this answer takes from the
+    # database: the launcher and LAN discovery probe this endpoint, and a
+    # fresh connection opened inline stalled every other request for as long
+    # as it took. On a thread and a connection of its own: what it says of the
+    # database is never that others stand in line for one.
+    database, models, folders, mb_dump = await in_health_lane(asked)
     health_status["checks"]["database"] = database
     if database != "ok":
         health_status["status"] = "degraded"
@@ -2373,16 +2379,13 @@ def _merge_scopes(into: Dict[str, bool], scopes: Dict[str, bool]) -> None:
 
 
 def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = False,
-                 reread: bool = False, explicit: bool = True, by_person: bool = False,
-                 removal: Optional[Dict[str, Any]] = None) -> bool:
+                 reread: bool = False, explicit: bool = True, by_person: bool = False) -> bool:
     """Queue a scan. `scopes` maps folders (stored paths) to whether each is
     walked whole; None is every folder of the library. `explicit` is a
     person's or the start's: the canon then takes albums still arriving
     (canon.content.arriving_albums). `by_person`: a person asked for it now
     (Scan, a folder added) — it runs while HQPlayer plays here, where the
     watcher's and the start's wait for the stop (LISTEN-YIELD-1 Q6).
-    `removal`: the outcome of the removal that asks for this round — the
-    round's own outcome holds it, or its figures would be gone in a second.
     Returns True when it waits behind a running job, which takes it when
     done."""
     global _scan_pending, _scan_thread
@@ -2397,7 +2400,6 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
         p["reread"] = p["reread"] or reread
         p["explicit"] = p["explicit"] or explicit
         p["by_person"] = p["by_person"] or by_person
-        p["removal"] = p["removal"] or removal
         _scan_pending = p
         if _scan_state["running"]:
             return True
@@ -2690,9 +2692,6 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # fetch from Last.fm. A Docker node has no listener: harmless.
             if result.get("added"):
                 db_execute("NOTIFY sautium_sync_request")
-        if req["removal"]:
-            result.update({k: v for k, v in req["removal"].items() if k != "said"})
-            state["progress"] = f"{req['removal']['said']}. {state['progress']}"
         state["result"] = result
         return result
     except LibraryUnreachable as e:
@@ -2701,6 +2700,12 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         state["result"] = {"error": str(e)}
         return None
     finally:
+        if req["removal"] and state["result"] is not None:      # not one that failed: _scan_loop's words
+            said, outcome = req["removal"]
+            state["progress"] = f"{said.rstrip('.')}. {state['progress']}"
+            state["result"] = {**outcome, **state["result"]}
+            if "prune" in outcome:      # a Rescan's own figures beside the removal's: the page says its refusal
+                state["result"]["prune"] = {**outcome["prune"], **state["result"]["prune"]}
         if replaces_plan:
             with _scan_lock:
                 state["prune_plan"] = plan
@@ -2738,7 +2743,6 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
     from routers.settings import notify_library_subscribers
     state = _scan_state
     again = None
-    removal: Dict[str, Any] = {}        # its outcome, for the round it asks after itself
 
     def progress(msg):
         state["progress"] = msg
@@ -2767,8 +2771,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
                 plan["file_ids"], plan["counts"], plan["uncut_ids"], progress_cb=progress,
                 cancel_check=lambda: state["cancel_requested"],
                 # queued behind this job, which starts it at its end
-                read_again=lambda folders: request_scan(dict.fromkeys(folders, False), by_person=True,
-                                                        removal=removal),
+                read_again=lambda folders: request_scan(dict.fromkeys(folders, False), by_person=True),
             )
         # The result names the plan it answers: the page that said yes says
         # a refusal (`prune.refused`) once
@@ -2790,7 +2793,6 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
             state["progress"] = (f"Forgotten — {stats['pruned']} file(s) removed from the library"
                                  if plan["kind"] == "folder" else
                                  f"Removal complete — {stats['pruned']} file(s) removed")
-            removal.update(state["result"], said=state["progress"])
         logger.info(f"Prune results: {stats}")
     except Exception as e:
         if folder is not None:
@@ -2803,6 +2805,12 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         with _scan_lock:
             state["prune_plan"] = again
             state["running"] = False
+            if _scan_pending is not None and not (again and _scan_pending["prune"]):
+                # A round waits — the one this removal asked for, or the
+                # watcher's — and takes the screen in a moment: its outcome
+                # holds this one, or nobody reads what was removed. Not a
+                # question asked again, before a Rescan: it asks its own
+                _scan_pending["removal"] = (state["progress"], state["result"])
         notify_library_subscribers()
         _announce_done()
         resume_scans()
@@ -3085,12 +3093,14 @@ def _wake_ai_canon(keys) -> None:
 
 
 def _wake_shelves(artist_ids) -> None:
-    """The artists whose discography's answers have come: an imported
-    history's go on in the scrobble canon, which asked before discovery does;
-    the rest in the background DB steps."""
+    """The artists whose discography's answers have come: a person's go on at
+    once (his page waits for them), an imported history's in the scrobble
+    canon, which asked before discovery does; the rest in the background DB
+    steps."""
     import background_enrichment
+    import discography
     from canon import scrobbles
-    if set(artist_ids) - set(scrobbles.shelves_answered(artist_ids)):
+    if set(artist_ids) - set(scrobbles.shelves_answered(artist_ids)) - set(discography.go_on(artist_ids)):
         background_enrichment.wake_db_steps("MusicBrainz answers")
 
 
@@ -3724,6 +3734,8 @@ async def no_cache_static(request, call_next):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return response
 
+
+app.add_middleware(Pages)
 
 # The port's door — the Host, the whitelist, the request signature, and the
 # bounds a body is read within (backend/auth_hmac.py). Added last, so it runs

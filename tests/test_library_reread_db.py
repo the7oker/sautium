@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ if str(BACKEND) not in sys.path:
 psycopg2 = pytest.importorskip("psycopg2")
 FLAC = pytest.importorskip("mutagen.flac").FLAC
 
+import library_root  # noqa: E402
 import scanner  # noqa: E402
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
 from tests.test_album_titles_db import old_node  # noqa: E402,F401
@@ -67,6 +69,13 @@ def _tag(path: Path, keep_mtime=False, **tags):
 
 def _scan(**kw):
     return scanner.LibraryScanner().scan_and_import(**kw)
+
+
+def _started() -> str:
+    """The library's one folder, its row written as a start writes it."""
+    library_root.apply()
+    (folder,) = library_root.paths()
+    return folder
 
 
 def _rows(cur):
@@ -512,6 +521,27 @@ def test_a_copy_retagged_out_of_an_album_musicbrainz_wrote_leaves_its_tracklist(
     assert _album_rows(cur) == [("LP", 0, [1, 2]), ("LP (fixed)", 1, [])]
 
 
+def test_a_copy_retagged_onto_a_listed_album_is_of_its_record(cur, library, template):
+    """The canon's word on the copy, a group with no tracklist yet, was on the
+    tags it had: the album its new ones name keeps its own record."""
+    _clean(cur)
+    files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i) for i in (1, 2)]
+    _scan()
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
+    listed, group = str(album_uuid("Listed", "Aurora")), str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, release_year) VALUES (%s, 'Listed', %s, 1973)", (listed, group))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists", (listed,))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) "
+                "SELECT %s, track_id, 1, track_number + 4 FROM media_files", (listed,))
+    for f in files:
+        _tag(f, album="Listed")
+    _scan()
+    assert _album_rows(cur) == [("Listed", 1, [5, 6])]
+    cur.execute("SELECT al.musicbrainz_id::text, al.release_year, ar.name FROM albums al "
+                "JOIN album_artists aa ON aa.album_id = al.id JOIN artists ar ON ar.id = aa.artist_id")
+    assert cur.fetchall() == [(group, 1973, "Aurora")]
+
+
 def test_a_reread_and_a_retag_leave_a_copy_where_it_entered(cur, library, template):
     """A copy enters the library once, at the scan round that made its row
     (album_variants.entered_at): a file read again in place and an album
@@ -630,9 +660,10 @@ def test_a_scan_hands_in_the_pictures_and_opens_no_music_again(cur, library, tem
     from database import get_db_context
     _clean(cur)
     cur.execute("DELETE FROM library_pictures")
+    folder = _started()
     _flac(template, library / "Sade" / "Promise" / "01.flac", "Maureen", "Sade", "Promise")
     assert _scan()["added"] == 1
-    assert not scanner.reread_due()                 # its pictures are handed in, though it has none
+    assert not scanner.reread_due(folder)          # its pictures are handed in, though it has none
     photo = library / "Sade" / "Sade.jpg"
     photo.write_bytes(b"any bytes: no scan opens it")
     sleeve = library / "Sade" / "Promise" / "cover.jpg"
@@ -696,14 +727,15 @@ def test_two_samplers_the_key_of_before_made_one_are_read_again(cur, library, te
         for n, a in enumerate(names, 1):
             _flac(template, library / "Збірки" / f"{album} {n}.flac", f"Пісня {a}", a, album,
                   albumartist="Various Artists", track=n)
+    folder = _started()
     with old_node():
         _scan()
     assert _shelf(cur) == {"Збірки": (None, [1, 2, 3, 4, 5])}
     cur.execute("UPDATE albums SET user_rating = 5")
-    assert not scanner.reread_due()
+    assert not scanner.reread_due(folder)
     st = album_titles.run()
-    assert (st["files"], st["reread"]) == (0, 5) and scanner.reread_due()
+    assert (st["files"], st["reread"]) == (0, 5) and scanner.reread_due(folder)
     assert album_titles.run()["reread"] == 5            # until the walk, and it moves nothing
     assert _scan()["reread"] == 5
     assert _shelf(cur) == {"Зимова збірка": (None, [1, 2]), "Літня збірка": (5.0, [1, 2, 3])}
-    assert album_titles.run()["reread"] == 0 and not scanner.reread_due()
+    assert album_titles.run()["reread"] == 0 and not scanner.reread_due(folder)

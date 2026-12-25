@@ -41,8 +41,8 @@ import time
 from typing import Dict, Optional, Tuple
 
 from desktop import db_init, tls_trust
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, discard_other_versions, disk_room,
-                         download_resumable, noop as _noop, rebuild_indexes, table_stats,
+from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
+                         disk_room, download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
 
 logger = logging.getLogger("lb_dump_load")
@@ -364,8 +364,7 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
         "lb_artist_new_pkey": "ALTER TABLE lb_artist_new ADD PRIMARY KEY (artist_mbid)",
     }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}), hold)
 
-    with conn.cursor() as cur:
-        cur.execute("BEGIN")
+    with change_place(conn, progress_cb) as cur:
         cur.execute("DROP TABLE lb_recording")
         cur.execute("ALTER TABLE lb_recording_new RENAME TO lb_recording")
         cur.execute("ALTER INDEX lb_recording_new_pkey RENAME TO lb_recording_pkey")
@@ -375,7 +374,6 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
         cur.execute("ALTER INDEX lb_artist_new_pkey RENAME TO lb_artist_pkey")
         # The dropped tables took the assistant's grants with them.
         db_init.grant_assistant_reads(cur)
-        cur.execute("COMMIT")
 
 
 def stream_load(version: str, progress_cb: ProgressCb = _noop,
@@ -413,14 +411,13 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
 
 # ── orchestrator ─────────────────────────────────────────────────────────────
 
-def _mark_loaded(version: str) -> None:
-    """One statement: the completion marker, and the slice ledgers cleared —
+def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
+    """One transaction: the completion marker, and the slice ledgers cleared —
     a node that holds the whole dump has nothing to ask for, and its cached
     blobs are at an old version (rebuilt lazily by the slice server)."""
     from db_pool import get_conn
     with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("BEGIN")
+        with change_place(conn, progress_cb) as cur:
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (DB_VERSION_KEY, json.dumps(version)))
@@ -430,7 +427,6 @@ def _mark_loaded(version: str) -> None:
             # The marker ends the "looking for a statistics node" notice
             # (routers/settings._notices_state): wake the channel that shows it.
             cur.execute("NOTIFY sautium_notices")
-            cur.execute("COMMIT")
 
 
 def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
@@ -449,7 +445,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         return {"version": version, "loaded": True, "up_to_date": True}
     path = download(version, url, progress_cb, hold)  # resumes a partial; complete → 416, instant
     kept = stream_load(version, progress_cb, hold)
-    _mark_loaded(version)
+    _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
     try:
@@ -516,7 +512,8 @@ def delete_dump() -> Dict:
     """Remove the local statistics: TRUNCATE the lb_* tables, the marker and
     the archives. The reverse of the wizard's opt-in. The slice ledgers go
     too — the node is a slice node again and its cycle refills what its
-    artists need (NOTIFY sautium_lb_pending wakes it)."""
+    artists need (NOTIFY sautium_lb_pending wakes it). Refused while a backup
+    is made (dump_common.empty_tables)."""
     from db_pool import db_execute, get_conn
     freed = stats().get("size_bytes", 0)
     with get_conn() as conn:
@@ -525,14 +522,13 @@ def delete_dump() -> Dict:
             if not cur.fetchone()[0]:
                 raise RuntimeError("a dump load is running")
             try:
-                cur.execute("BEGIN")
-                cur.execute("TRUNCATE lb_recording, lb_artist, lb_slice_blobs")
-                cur.execute("DELETE FROM lb_slice_fetches")
-                cur.execute("DELETE FROM lb_slice_requests")
-                cur.execute("DELETE FROM user_settings WHERE key = %s", (DB_VERSION_KEY,))
-                cur.execute("COMMIT")
+                with empty_tables(conn) as cur:
+                    cur.execute("TRUNCATE lb_recording, lb_artist, lb_slice_blobs")
+                    cur.execute("DELETE FROM lb_slice_fetches")
+                    cur.execute("DELETE FROM lb_slice_requests")
+                    cur.execute("DELETE FROM user_settings WHERE key = %s", (DB_VERSION_KEY,))
             finally:
-                cur.execute("SELECT pg_advisory_unlock(%s)", (LB_LOAD_LOCK_KEY,))
+                unlock_all(conn)
     for name in os.listdir(_DATA) if os.path.isdir(_DATA) else []:
         if name.endswith(".tar.zst"):
             try:

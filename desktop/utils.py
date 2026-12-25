@@ -160,6 +160,12 @@ def get_npm_executable() -> Optional[Path]:
     return None
 
 
+# A process for every page that asks after the agents: as many at once as the
+# backend's threads let through before the requests that wait for the database
+# had threads of their own (db_pool.WEB_THREADS)
+_version_looks = threading.BoundedSemaphore(40)
+
+
 def detect_node_version() -> Optional[Tuple[int, int, int]]:
     """Return (major, minor, patch) from `node --version`, or None."""
     node = get_node_executable()
@@ -172,7 +178,8 @@ def detect_node_version() -> Optional[Tuple[int, int, int]]:
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        result = subprocess.run([str(node), "--version"], **kwargs)
+        with _version_looks:
+            result = subprocess.run([str(node), "--version"], **kwargs)
     except Exception as e:
         logger.debug(f"node --version failed: {e}")
         return None
@@ -574,22 +581,6 @@ def detect_hardware_profile() -> HardwareProfile:
                            ml_available)
 
 
-def find_available_port(preferred: int) -> int:
-    """
-    Find an available TCP port, starting with the preferred one.
-
-    Returns the preferred port if available, otherwise finds the next free one.
-    """
-    for port in range(preferred, preferred + 100):
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind(("127.0.0.1", port))
-                return port
-        except OSError:
-            continue
-    raise RuntimeError(f"No available port found near {preferred}")
-
-
 _TAILSCALE_BINARIES = (
     r"C:\Program Files\Tailscale\tailscale.exe",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -968,19 +959,46 @@ def _windows_console_events(heard, stop_now) -> None:
 
 
 PORT_ADVICE = "Close it, or choose another port in Settings & Tools."
+NOT_A_PORT = "A port is a number from 1 to 65535."
 
 
-def port_refusal(port: int, host: str) -> Optional[str]:
-    """Why a server about to listen on `host`:`port` could not, None where it
-    could: the bind it is about to make, made here."""
+def read_port(typed: str) -> int:
+    """The port a person typed, ValueError where it is none."""
+    port = int(typed)
+    if not 1 <= port <= 65535:
+        raise ValueError(NOT_A_PORT)
+    return port
+
+
+def _bind_error(port: int, host: str) -> Optional[OSError]:
+    """The bind a server about to listen on `host`:`port` makes, made here:
+    the machine's refusal, None where it takes it."""
     with socket.socket() as probe:
         if sys.platform != "win32":
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # as asyncio's server
         try:
             probe.bind((host, port))
         except OSError as e:
-            logger.error(f"Port {port} cannot be bound: {e!r}")
-            if e.errno == errno.EADDRINUSE:
-                return f"Port {port} is used by another program. {PORT_ADVICE}"
-            return f"Port {port} cannot be used ({e.strerror}). Choose another port in Settings & Tools."
+            return e
     return None
+
+
+def port_refusal(port: int, host: str) -> Optional[str]:
+    """Why a server about to listen on `host`:`port` could not, None where it
+    could."""
+    e = _bind_error(port, host)
+    if e is None:
+        return None
+    logger.error(f"Port {port} cannot be bound: {e!r}")
+    if e.errno == errno.EADDRINUSE:
+        return f"Port {port} is used by another program. {PORT_ADVICE}"
+    return f"Port {port} cannot be used ({e.strerror}). Choose another port in Settings & Tools."
+
+
+def free_port(preferred: int, host: str, beside: set) -> int:
+    """`preferred` where a server can listen on it at `host`, else the first
+    port above it that takes one and is not in `beside`. A thousand are asked:
+    Windows keeps ranges of a hundred back, several in a row. `preferred`
+    where all are refused: the server's own start says why."""
+    ports = range(preferred, min(preferred + 1000, 65536))
+    return next((p for p in ports if p not in beside and _bind_error(p, host) is None), preferred)

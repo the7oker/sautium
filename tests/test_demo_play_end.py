@@ -12,6 +12,8 @@ throwaway database."""
 
 import sys
 import threading
+import time
+import types
 import uuid
 from pathlib import Path
 
@@ -29,8 +31,10 @@ import psycopg2.pool  # noqa: E402
 
 from test_hqp_backend import (_attach, _item, _polls, _queue_stays_in_memory, _wait,  # noqa: E402,F401
                               fake, listens)
+from test_reach_db import _Rewriting, _waiting_on_a_lock  # noqa: E402
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
+from playback import substitute, tracker  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
 from streaming import demo  # noqa: E402
@@ -82,7 +86,6 @@ def node(fake, listens, scratch_dsn, monkeypatch):
     import db_pool
     import routers.player as player
     from playback import manager as manager_mod
-    from playback import substitute
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
@@ -110,6 +113,7 @@ def node(fake, listens, scratch_dsn, monkeypatch):
     monkeypatch.setattr(player, "_refused_code", lambda tid: None)
     monkeypatch.setattr(hl.BuildWatch, "after", 0.3)
     monkeypatch.setattr(demo, "_watch", None)
+    monkeypatch.setattr(demo, "_owed", {})
     monkeypatch.setattr(proxy, "link_admissible", demo.link_admissible)
     mgr = PlaybackManager()
     monkeypatch.setattr(manager_mod, "manager", mgr)
@@ -305,3 +309,448 @@ def test_a_stream_the_playhead_moves_past_unfetched_reads_nothing_to_come(node, 
     _polls(fake, 3)
     assert t[0] not in prov.fetches, prov.fetches
 
+
+# -- the database away (POOL-QUEUE-1) --------------------------------------------
+
+AWAY = [psycopg2.OperationalError("server closed the connection unexpectedly"),
+        psycopg2.pool.PoolError("connection pool exhausted")]
+
+
+def test_a_listen_the_database_did_not_take_is_spent_all_the_same(node, fake, monkeypatch, caplog):
+    """The write refused once was never made again: the track streamed in
+    full a second time. It counts from the moment it is heard out, and its
+    row is written when the database is back — or behind the next one's."""
+    t, cur, taken = node["tracks"], node["cur"], demo.transaction
+
+    def away(*_a, **_kw):
+        raise AWAY[0]
+    monkeypatch.setattr(demo, "transaction", away)
+    demo.mark_consumed(t[0], "youtube")
+    assert demo.consumed(t) == {t[0]}               # at once
+    assert tracker.written(5) and "1 spent demo listen(s) not in the ledger yet" in caplog.text
+    cur.execute("SELECT count(*) FROM demo_plays")
+    assert cur.fetchone() == (0,)
+    monkeypatch.setattr(demo, "transaction", taken)
+    demo.write_what_is_owed()
+    assert tracker.written(5)
+    cur.execute("SELECT track_id::text, provider FROM demo_plays")
+    assert cur.fetchall() == [(t[0], "youtube")]
+    assert demo._owed == {} and demo.consumed(t) == {t[0]}
+
+    monkeypatch.setattr(demo, "transaction", away)
+    demo.mark_consumed(t[1], "youtube")
+    assert tracker.written(5)
+    monkeypatch.setattr(demo, "transaction", taken)
+    demo.mark_consumed(t[2], "youtube")
+    assert tracker.written(5) and demo._owed == {} and demo.consumed(t) == set(t)
+
+
+def _ledger(node) -> list:
+    node["cur"].execute("SELECT track_id::text, provider FROM demo_plays")
+    return node["cur"].fetchall()
+
+
+def _asks(node, tid) -> bool:
+    """The proxy's gate for a slot that knows its track by `tid`."""
+    return demo.link_admissible(node["prov"], TrackQuery(
+        artist="Artist", title="t", album="Album", duration=300.0, track_id=tid))
+
+
+@pytest.fixture(params=["a rename", "a merge", "a rename and a merge"])
+def rewritten(request, node, scratch_dsn):
+    """(the id a streamed slot keeps, what has the canon take the track to
+    another id, the id it has then)"""
+    t, minted = node["tracks"], str(uuid.uuid4())
+    hops = {"a rename": [minted], "a merge": [t[2]], "a rename and a merge": [minted, t[2]]}[request.param]
+
+    def rewrite():
+        for old, new in zip([t[0], *hops], hops):
+            _Rewriting(scratch_dsn, old, new).commit()
+    return t[0], rewrite, hops[-1]
+
+
+def test_a_listen_of_a_track_renamed_before_its_row_is_written_is_spent_under_both_ids(
+        node, rewritten, monkeypatch, caplog):
+    """The queue's slot keeps the id it was streamed by, and the canon gave
+    the track another before the row was written: the foreign key refused
+    the old id, the debt was dropped, and the track streamed in full again."""
+    old, rewrite, new = rewritten
+    taken = demo.transaction
+
+    def away(*_a, **_kw):
+        raise AWAY[0]
+    monkeypatch.setattr(demo, "transaction", away)
+    demo.mark_consumed(old, "youtube")
+    assert tracker.written(5)
+    rewrite()
+    other = node["tracks"][1]
+    assert _ledger(node) == [] and demo.consumed([old, new, other]) == {old, new}
+    assert not _asks(node, old) and not _asks(node, new)
+    monkeypatch.setattr(demo, "transaction", taken)
+    demo.write_what_is_owed()
+    assert tracker.written(5)
+    assert _ledger(node) == [(new, "youtube")] and demo._owed == {}
+    assert demo.consumed([old, new, other]) == {old, new}
+
+
+def test_a_track_renamed_after_its_listen_does_not_stream_for_the_slot_that_played_it(node, rewritten):
+    """Previous back onto the slot, which knows the track by the id it had."""
+    old, rewrite, new = rewritten
+    demo.mark_consumed(old, "youtube")
+    assert tracker.written(5) and _ledger(node) == [(old, "youtube")]
+    rewrite()
+    assert _ledger(node) == [(new, "youtube")]
+    assert not _asks(node, old) and not _asks(node, new)
+    assert demo.consumed([old, node["tracks"][1]]) == {old}
+
+
+def test_previous_back_onto_a_slot_whose_track_was_renamed_streams_nothing_again(node, fake, scratch_dsn):
+    """The whole road: the track heard out at slot 2, renamed while slot 3
+    plays, its slot tapped once more."""
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False)
+    t, prov, proxy = node["tracks"], node["prov"], node["proxy"]
+    assert _wait(lambda: mgr._latest_status.get("track_index") == 3
+                 and mgr._latest_status.get("state") == "playing", 20.0), seen
+    tok = mgr.queue.item_at(2).opener()["token"]
+    assert _wait(lambda: proxy._peek(tok).audio is None, 5.0) and tracker.written(5)
+    _Rewriting(scratch_dsn, t[1], str(uuid.uuid4())).commit()
+    b.select(2)
+    assert _wait(lambda: _row(mgr, 2) == {**_row(mgr, 2), "state": "failed", "reason": "heard"}, 10.0), _row(mgr, 2)
+    assert mgr.queue.item_at(2).track_id == t[1] and prov.fetches == {t[1]: 1}
+
+
+def test_a_listen_spent_under_a_merge_in_flight_is_written_to_the_track_it_leaves(node, scratch_dsn):
+    """Written between the merge's move of the ledger and its commit, the row
+    went with the track the merge removes."""
+    old, new = node["tracks"][0], node["tracks"][2]
+    merge = _Rewriting(scratch_dsn, old, new)
+    demo.mark_consumed(old, "youtube")
+    assert _waiting_on_a_lock(node)
+    merge.commit()
+    assert tracker.written(5)
+    assert _ledger(node) == [(new, "youtube")] and demo.consumed([old, new]) == {old, new}
+
+
+def test_a_spent_listen_with_no_track_left_to_name_counts_while_the_node_runs(node, caplog):
+    """The ledger is of tracks and cannot hold it; the slot that played it may
+    still ask. The id is made of the track's names, so the same track may be
+    there again: the next write puts its row down."""
+    gone = str(uuid.uuid4())
+    demo.mark_consumed(gone, "youtube")
+    assert tracker.written(5)
+    assert _ledger(node) == [] and "is not in the ledger" in caplog.text
+    assert not _asks(node, gone) and _asks(node, node["tracks"][0])
+    node["cur"].execute("INSERT INTO tracks (id, title) VALUES (%s, 'Stream')", (gone,))
+    demo.mark_consumed(node["tracks"][0], "youtube")
+    assert tracker.written(5) and demo._owed == {}
+    assert sorted(_ledger(node)) == sorted((t, "youtube") for t in (gone, node["tracks"][0]))
+
+
+def _stops(mgr, within: float = 6.0) -> float:
+    """The node's stop as it lets the player go, its output gone already
+    (main._stop_playback), and how long it took."""
+    began = time.monotonic()
+    mgr.persist_owed()
+    tracker.stop(within)
+    return time.monotonic() - began
+
+
+def test_what_is_still_owed_is_tried_once_more_at_the_stop(node, monkeypatch, caplog):
+    """The database is back and nobody has said so yet, the files listener
+    between two of its tries: the debt went with the process, and the track
+    streamed in full once more after the start."""
+    mgr, t, taken, tried = node["mgr"], node["tracks"], demo.transaction, []
+
+    def away(*_a, **_kw):
+        tried.append(1)
+        raise AWAY[0]
+    monkeypatch.setattr(demo, "transaction", away)
+    for track in t[:2]:
+        demo.mark_consumed(track, "youtube")
+        assert tracker.written(5)
+    known = len(tried)
+    assert _stops(mgr) < 1 and len(tried) == known + 1 and _ledger(node) == []      # away still: tried once
+    monkeypatch.setattr(demo, "transaction", taken)
+    assert _stops(mgr) < 5
+    assert sorted(_ledger(node)) == sorted((track, "youtube") for track in t[:2]) and demo._owed == {}
+    assert "not written within the stop's bound" not in caplog.text
+
+
+def test_a_database_that_neither_answers_nor_refuses_holds_the_stop_no_longer_than_its_bound(node, monkeypatch, caplog):
+    held, taken = threading.Event(), demo.transaction
+
+    def hangs(*a, **kw):
+        assert held.wait(10)
+        return taken(*a, **kw)
+    monkeypatch.setitem(demo._owed, node["tracks"][0], "youtube")
+    monkeypatch.setattr(demo, "transaction", hangs)
+    try:
+        assert 0.3 <= _stops(node["mgr"], 0.3) < 1.3
+        assert "1 other write(s)" in caplog.text and "a spent demo listen" in caplog.text
+    finally:
+        held.set()
+        assert tracker.written(10)
+
+
+def test_the_files_listeners_connect_writes_what_is_owed(node, monkeypatch):
+    from playback import manager as manager_mod
+    t = node["tracks"]
+    monkeypatch.setitem(demo._owed, t[0], "youtube")
+    monkeypatch.setattr(manager_mod.manager, "rebind_files", lambda: None)
+    assert manager_mod._files_listener.on_connect is manager_mod._files_heard
+    manager_mod._files_heard()
+    assert tracker.written(5) and demo._owed == {} and demo.consumed(t) == {t[0]}
+
+
+def _no_answer(monkeypatch, where, told=None):
+    """The ledger that admits a fetch (`gate`), or the look for the slot's
+    links before it (`resolve`), meets no database — once the event `told` is
+    set, where given. Returns who asked, and what makes it answer again."""
+    import routers.player as player
+    module, name = {"gate": (demo, "db_query"), "resolve": (player, "_resolve_waterfall")}[where]
+    asked, answers = [], getattr(module, name)
+
+    def away(*_):
+        assert told is None or told.wait(10)
+        asked.append(threading.current_thread().name)
+        raise AWAY[where == "gate"]
+    monkeypatch.setattr(module, name, away)
+    return asked, lambda: monkeypatch.setattr(module, name, answers)
+
+
+TO_COME = {"kind": "pending", "unanswered": True}
+
+
+@pytest.mark.parametrize("where", ["gate", "resolve"])
+def test_a_slot_ahead_that_got_no_answer_comes_at_the_queues_next_look(node, fake, monkeypatch, where):
+    """The ledger not read said "couldn't be fetched" of a track nobody asked
+    for, and a resolve that broke was made anew at every tick. Nothing is
+    fetched past the gate; the slot is to come, no tick asks about it, and
+    the queue's next move does."""
+    mgr, prov, t = node["mgr"], node["prov"], node["tracks"]
+    asked, answers = _no_answer(monkeypatch, where)
+    b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _item("E:/Music/NW/02.flac", 2), _streamed(t[1], 3)])
+    assert b.select(1)
+    assert _wait(lambda: mgr._latest_status.get("position", 0) > 0, 10.0)
+    mgr.lane.look()
+    assert _wait(lambda: mgr.queue.item_at(3).play == TO_COME, 5.0)
+    assert prov.fetches == {} and _row(mgr, 3)["state"] == "waiting", _row(mgr, 3)
+    known = len(asked)
+    _polls(fake, 4)
+    mgr.lane.maintain()
+    assert len(asked) == known and mgr.queue.item_at(3).play == TO_COME
+    answers()
+    assert b.select(2)                              # the playhead moves
+    assert _wait(lambda: _row(mgr, 3)["state"] == "ready", 10.0), _row(mgr, 3)
+    assert prov.fetches == {t[1]: 1}
+
+
+@pytest.mark.parametrize("where", ["gate", "resolve"])
+def test_hqplayer_reaches_a_slot_that_got_no_answer_and_plays_it(node, fake, monkeypatch, where):
+    """The track before it ends: HQPlayer's playlist ends there too, its own
+    slot moves nowhere — the start that then waits for the stream asks."""
+    mgr, prov, t = node["mgr"], node["prov"], node["tracks"]
+    asked, answers = _no_answer(monkeypatch, where)
+    b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)])
+    assert b.select(1)
+    assert _wait(lambda: mgr._latest_status.get("position", 0) > 0, 10.0)
+    assert _wait(lambda: mgr.queue.item_at(2).play == TO_COME, 5.0)
+    answers()
+    with fake._lock:
+        fake.position = fake.length - 3
+    assert _wait(lambda: mgr._latest_status.get("track_index") == 2
+                 and mgr._latest_status.get("state") == "playing", 30.0), mgr._latest_status
+    assert prov.fetches == {t[1]: 1}
+
+
+@pytest.mark.parametrize("where", ["gate", "resolve"])
+def test_hqplayers_answer_to_a_failed_slot_asks_nobody_again(node, fake, monkeypatch, where):
+    """The slot a start waits on fails, HQPlayer's playlist takes a step past
+    it, and a step's end looks at the queue: with a database that is there and
+    refuses, the slot was asked about by its own echo, round and round. A
+    press on it asks again, wherever the failures took the playhead."""
+    mgr, t = node["mgr"], node["tracks"]
+    asked, answers = _no_answer(monkeypatch, where)
+    b = node["attach"]([_streamed(t[0], 1), _streamed(t[1], 2)])
+    mgr.before_start(b, 1)
+    b.select(1)
+    assert _wait(lambda: (_row(mgr, 1) or {}).get("state") == "failed", 10.0), mgr.slots_message()
+    _polls(fake, 6)
+    known = len(asked)
+    assert known <= 8, known
+    _polls(fake, 6)
+    assert len(asked) == known, (known, len(asked))
+    answers()
+    mgr.before_start(b, 1)
+    b.select(1)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing", 30.0), mgr._latest_status
+
+
+class _Browser:
+    """The browser output with a tab, which sends no word while its element
+    waits at the address it was given (`answered`): nothing sounds."""
+
+    def __init__(self, node, monkeypatch, items):
+        import media_urls
+        import routers.settings as settings_router
+        from playback.browser_backend import BrowserBackend
+        from test_browser_output import Tab
+        monkeypatch.setattr(settings_router, "_read", lambda key: None)
+        monkeypatch.setattr(media_urls, "signed_media_url", lambda kind, ident, q=None: f"/m/{kind}/{ident}")
+        self.mgr, self.told = node["mgr"], threading.Event()
+        mgr = self.mgr
+        monkeypatch.setattr(mgr, "_schedule_persist", lambda: None)
+        mgr.queue.replace(items)
+        self.b = mgr._active = BrowserBackend(emit=mgr._on_backend_status, queue=mgr.queue)
+        self.b.start()
+        mgr._reresolve(self.b)
+        self.tab = Tab(types.SimpleNamespace(b=self.b)).attach()
+
+    def press(self, slot):
+        """`told` once the tab has its load: a database that refuses at once
+        may answer before the start stands."""
+        self.told.clear()
+        self.mgr.before_start(self.b, slot)
+        self.b.select(slot)
+        self.told.set()
+
+    def answered(self, slot, then=lambda: None):
+        """What the element's request for `slot`'s stream comes to, `then`
+        done while it is held; where nothing comes the tab says so."""
+        import asyncio
+        track = self.mgr.queue.item_at(slot).track_id
+
+        async def request():
+            held = asyncio.ensure_future(self.b.stream_of(track))
+            await asyncio.sleep(0.01)
+            await asyncio.to_thread(then)
+            return await asyncio.wait_for(held, 10)
+        url = asyncio.run(request())
+        if url is None:
+            load = [d for d in self.tab.told if d["cmd"] == "load"][-1]
+            next_ = self.tab.post("failed", slot, 0.0, media=load["media"])
+            self.tab.told += [next_["directive"]] if next_ else []
+        return url
+
+    def says(self):
+        st = self.mgr.latest_status
+        return st.get("state"), st.get("track_index")
+
+
+@pytest.fixture
+def browser(node, monkeypatch):
+    made = []
+
+    def make(items):
+        made.append(_Browser(node, monkeypatch, items))
+        return made[-1]
+    yield make
+    for one in made:
+        one.b._cancel_grace()
+
+
+@pytest.mark.parametrize("where", ["gate", "resolve"])
+def test_a_start_whose_stream_got_no_answer_from_a_database_that_is_there_fails(node, browser, monkeypatch, where):
+    """No reconnect to come and no tick of a silent tab: the start read
+    "loading" for good. It is said, as any fetch that failed, and the
+    person's next press asks again."""
+    mgr, t = node["mgr"], node["tracks"]
+    one = browser([_streamed(t[0], 1)])
+    asked, answers = _no_answer(monkeypatch, where, one.told)
+    one.press(1)
+    assert one.answered(1) is None
+    assert _row(mgr, 1)["state"] == "failed" and one.says()[0] == "stopped", mgr.latest_status
+    assert mgr.latest_status["error"], mgr.latest_status
+    known = len(asked)
+    mgr.lane.maintain()
+    assert len(asked) == known
+    answers()
+    one.press(1)
+    assert one.answered(1) and one.says() == ("loading", 1), mgr.latest_status
+    assert _row(mgr, 1)["state"] == "ready" and node["prov"].fetches == {t[0]: 1}
+
+
+def test_a_queue_of_streams_with_no_answer_ends(node, browser, monkeypatch):
+    """Each slot the failed start moves on to is asked about once, and the
+    queue comes to its end: no start left waiting."""
+    mgr, t = node["mgr"], node["tracks"]
+    one = browser([_streamed(t[0], 1), _streamed(t[1], 2)])
+    asked, _ = _no_answer(monkeypatch, "gate", one.told)
+    one.press(1)
+    assert one.answered(1) is None and one.says() == ("loading", 2)
+    assert one.answered(2) is None and one.says()[0] == "stopped"
+    assert [_row(mgr, n)["state"] for n in (1, 2)] == ["failed", "failed"] and node["prov"].fetches == {}
+    assert len(asked) <= 4
+
+
+@pytest.mark.parametrize("where", ["gate", "resolve"])
+def test_a_start_waits_for_a_database_that_is_away_and_goes_when_it_is_back(node, browser, monkeypatch, where):
+    """The files listener's connection is lost, so its return is the event:
+    the start waits for it, asked about not once meanwhile."""
+    from playback import manager as manager_mod
+    mgr, t = node["mgr"], node["tracks"]
+    monkeypatch.setattr(manager_mod._files_listener, "_down", True)
+    one = browser([_streamed(t[0], 1), _streamed(t[1], 2)])
+    asked, answers = _no_answer(monkeypatch, where, one.told)
+    one.press(1)
+
+    def back():
+        assert _wait(lambda: mgr.queue.item_at(1).play == TO_COME, 5.0), mgr.queue.item_at(1).play
+        assert one.says() == ("loading", 1), mgr.latest_status
+        known = len(asked)
+        for _ in range(3):
+            mgr.lane.maintain()
+        assert len(asked) == known and one.says() == ("loading", 1)
+        answers()
+        manager_mod._files_listener._down = False
+        manager_mod._files_heard()
+    assert one.answered(1, back)
+    assert one.says() == ("loading", 1) and _row(mgr, 1)["state"] == "ready"
+    assert _wait(lambda: _row(mgr, 2)["state"] == "ready", 10.0) and node["prov"].fetches == {t[0]: 1, t[1]: 1}
+
+
+def test_an_outputs_read_of_a_landed_stream_asks_the_ledger_again_and_no_tick_does(node, fake, monkeypatch):
+    """Its bytes dropped, their fetch met no database: each read of the
+    output's was refused with that old answer till the queue was looked at.
+    The failure told is no look, nor does a tick ask."""
+    mgr, prov, t, proxy = node["mgr"], node["prov"], node["tracks"], node["proxy"]
+    looks, look = [], mgr.lane.look
+    monkeypatch.setattr(mgr.lane, "look", lambda *a, **kw: (look(*a, **kw), looks.append(a)))
+    b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)])
+    looks.clear()
+    assert b.select(1)
+    assert _wait(lambda: (_row(mgr, 2) or {}).get("state") == "ready", 10.0)
+    assert _wait(lambda: len(looks) == 2, 10.0)     # the first plays, the second is in HQPlayer's list
+    asked, answers = _no_answer(monkeypatch, "gate")
+    token = mgr.queue.item_at(2).play["token"]
+    assert proxy.enforce_budget(set(), [], 0) > 0
+    assert proxy.wait_ready(token, 5).error
+    for _ in range(3):
+        known = len(asked)
+        assert proxy.wait_ready(token, 5, front=True).error and len(asked) == known + 1
+        _polls(fake, 4)
+        mgr.lane.maintain()
+        assert len(asked) == known + 1 and _row(mgr, 2)["state"] == "waiting", _row(mgr, 2)
+    answers()
+    assert proxy.wait_ready(token, 5, front=True).audio is not None
+    assert _wait(lambda: _row(mgr, 2)["state"] == "ready", 5.0) and prov.fetches == {t[1]: 2}
+
+
+def test_a_stream_fetched_again_with_no_answer_is_to_come_too(node, fake, monkeypatch):
+    """Its bytes dropped by the budget, the ledger away as they are fetched
+    again: its row read failed for good, whatever the queue did after."""
+    mgr, prov, t, proxy = node["mgr"], node["prov"], node["tracks"], node["proxy"]
+    b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)])
+    assert b.select(1)
+    assert _wait(lambda: (_row(mgr, 2) or {}).get("state") == "ready", 10.0)
+    asked, answers = _no_answer(monkeypatch, "gate")
+    assert proxy.enforce_budget(set(), [], 0) > 0
+    mgr.lane.look()
+    assert _wait(lambda: asked, 5.0) and _wait(lambda: _row(mgr, 2)["state"] == "waiting", 5.0), _row(mgr, 2)
+    known = len(asked)
+    mgr.lane.maintain()
+    assert len(asked) == known
+    answers()
+    mgr.lane.look()
+    assert _wait(lambda: _row(mgr, 2)["state"] == "ready", 10.0), _row(mgr, 2)
+    assert prov.fetches == {t[1]: 2}

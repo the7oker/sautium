@@ -187,7 +187,7 @@ class Peer:
         return {"v": version, "slices": {k: self.entries[k] for k in keys if k in self.entries},
                 "missing": [k for k in keys if k not in self.entries]}
 
-    def mb_slice(self, names: list) -> dict:
+    def mb_slice(self, names: list, min_version: Optional[str] = None) -> dict:
         return self._answer(names, mb_slice_queries.PROTOCOL_VERSION)
 
     def lb_slice(self, artist_mbids: list, min_version: Optional[str] = None) -> dict:

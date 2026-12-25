@@ -1069,7 +1069,8 @@ def test_the_screen_says_what_in_the_machine_stands_against_the_databases():
 def test_a_databases_row_says_a_load_that_was_cut():
     """H5 of PRECHECK-1: an update the computer's end cut left the row at
     "loaded", its old version and no word."""
-    fns = _block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpBlockHTML(family, d, w) {")
+    fns = (_block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpFailed(d) {")
+           + _block("function _dumpBlockHTML(family, d, w) {"))
     run = {"running": True, "progress": "Loading database… 12%", "pct": 12}
     cases = [{"loaded": True, "cut": False, "update": {}},
              {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},

@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
 import dump_common
+from desktop.node_backup import BACKUP_WAIT
 from desktop.p2p.load_meter import Window
 
 logger = logging.getLogger("dump_job")
@@ -160,6 +161,11 @@ class DumpJob:
     def progress(self, update: Dict) -> None:
         """Loader callback → human progress line + numeric pct (None =
         indeterminate) for the bar + SSE wake."""
+        if "backup_first" in update:
+            self._paused(update["backup_first"])
+            if update["backup_first"]:
+                self._said(BACKUP_WAIT)
+            return
         phase = update.get("phase")
         pct = None
         text = None
@@ -203,11 +209,11 @@ class DumpJob:
 
     def start(self, force: bool = False, until: Optional[float] = None) -> None:
         """Queue the job. Refuses synchronously — the assistant must not report
-        "started" — when the disk budget says no (surfaced in the state so
-        the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running: that first, for the
-        room the running one takes is no shortage. Not on the disk's word
-        where a load that failed left tables without their indexes: the
+        "started" — when the disk budget says no (in the state too, for every
+        page that shows the row) or when a job of this family is already
+        queued/running: that first, for the room the running one takes is no
+        shortage. Not on the disk's word where a load that failed left tables
+        without their indexes: the
         job builds those first (`pre_load`), which needs little of it, and
         asks before it loads (run). ``until``: the end of the night's window
         a nightly check queued it in — it begins only before then (a
@@ -314,7 +320,8 @@ class DumpJob:
         self._notify()
 
     def _paused(self, held: bool) -> None:
-        """The job waits at an item boundary: its phase stays —
+        """The job waits at an item boundary, or a loaded table for a
+        backup: its phase stays —
         load_active() is still True, as for the whole job once it began (in
         the load the tables may be half one version; before it, the readers'
         deferral is the job's as it always was) —, the row says why it does

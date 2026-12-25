@@ -10,6 +10,8 @@ All queries use the schema:
   tracks → embeddings (via track_id)
   tracks → audio_features (via track_id)
 """
+import re
+from typing import NamedTuple, Optional
 
 # ---------------------------------------------------------------------------
 # Which rip plays when a caller names the music, not a file
@@ -95,21 +97,28 @@ def loose_artist(album: str) -> str:
 NO_COVER = "00000000-0000-0000-0000-000000000000"
 
 
+def album_cover(album: str, copy: str = "NULL") -> str:
+    """SQL expression: the covers(id) most files of the album `album` (an
+    albums.id expression) wear, those of the copy `copy` (an album_variants.id)
+    first. NULL where they have none, and for an artist's loose tracks, which
+    share no sleeve (loose_artist)."""
+    return (f"(SELECT scf.cover_id FROM album_variants scv JOIN media_files scf ON scf.album_variant_id = scv.id "
+            f"JOIN albums sca ON sca.id = scv.album_id AND NOT sca.loose "
+            f"WHERE scv.album_id = {album} AND scf.cover_id <> '{NO_COVER}' "
+            f"GROUP BY scf.cover_id ORDER BY count(*) FILTER (WHERE scv.id = {copy}) DESC, count(*) DESC, "
+            f"scf.cover_id LIMIT 1)")
+
+
 def shown_cover(mf: str = "mf", av: str = "av", bare: str = "FALSE") -> str:
     """SQL expression: the covers(id) a media_files row aliased `mf`, joined to
     its copy `av`, is shown with: its own, and where its disk has none — a
     damaged file, one nobody gave a picture — the one its album's other files
-    wear, most of them, its own copy's first. It is read here each time and
+    wear (album_cover), its own copy's first. It is read here each time and
     never stored on the file: it follows them. NO_COVER where they have none
-    either, and for an artist's loose tracks, which share no sleeve
-    (loose_artist). `bare`: when a NULL, a file still to look for, is one its
-    disk gave nothing for."""
-    return (f"CASE WHEN {mf}.cover_id = '{NO_COVER}' OR ({mf}.cover_id IS NULL AND {bare}) THEN COALESCE(("
-            f"SELECT scf.cover_id FROM album_variants scv JOIN media_files scf ON scf.album_variant_id = scv.id "
-            f"JOIN albums sca ON sca.id = scv.album_id AND NOT sca.loose "
-            f"WHERE scv.album_id = {av}.album_id AND scf.cover_id <> '{NO_COVER}' "
-            f"GROUP BY scf.cover_id ORDER BY count(*) FILTER (WHERE scv.id = {av}.id) DESC, count(*) DESC, "
-            f"scf.cover_id LIMIT 1), {mf}.cover_id) ELSE {mf}.cover_id END")
+    either. `bare`: when a NULL, a file still to look for, is one its disk
+    gave nothing for."""
+    return (f"CASE WHEN {mf}.cover_id = '{NO_COVER}' OR ({mf}.cover_id IS NULL AND {bare}) "
+            f"THEN COALESCE({album_cover(f'{av}.album_id', f'{av}.id')}, {mf}.cover_id) ELSE {mf}.cover_id END")
 
 
 def owned_rank(alias: str, style: str = "psycopg") -> str:
@@ -313,6 +322,303 @@ def word_retrieve(q: str, col: str, style: str = "sqlalchemy") -> str:
 
 
 # ---------------------------------------------------------------------------
+# What a person typed, against a name and against a title
+# ---------------------------------------------------------------------------
+# One rule for Discovery and the assistant (SEARCH-WORDS-1, 2026-12-25).
+#
+# A title is longer than a name and there are ten times as many, so its words
+# are looked for as they are and not by the names' `<<%`, whose index scan
+# hands back every title that shares some of a word's trigrams: on 3.4 M
+# titles "moon" took 27 ms against 320, "the" 0.25 s against 1.2. What that
+# gives up is a misspelt word inside a long title. The words side by side
+# weigh a prefix's 0.85, as a whole word of a name does; every word, each
+# somewhere in the title, less.
+WORDS_APART = 0.7
+_WORDS_MAX = 12     # of a longer query, its first twelve
+
+# "rem", "bb king", "acdc" for R.E.M., B.B. King and AC/DC, whose Latin forms
+# are "r e m", "b b king" and "ac dc" — and "r.e.m." for REM: the letters of a
+# short word apart, and typed initials together. "pink", "asap" for P!nk and
+# A$AP, "p nk" and "a ap": a sign written for a letter is a space in the Latin
+# form, which finds the name, and the name itself says it was that sign. Each
+# is looked for as the words it would be in the index (a pattern that lets a
+# space stand anywhere took 60-120 ms of "you" and "in the end", these a few).
+# A name takes few words; a longer query would find little by either.
+_SPELT_WORDS = 3
+_SIGN_FOR = {"i": "[i!¡]", "s": "[s$]"}
+
+# Han, kana and Hangul are read by syllables that many words share: 愛 is "ai",
+# and so are the beginnings of Aida and Aime.
+_BY_SOUND = re.compile("[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
+
+# The Latin form drops the sign of "Rain & Snow", as it drops a "+": no word of
+# the title answers a typed "and". So it is a word a title may lack, while
+# another tells one, and between two words it is read both ways. English alone:
+# "und" and "et" would each have to be named here.
+_AND_BETWEEN = re.compile(r"(?<=\S) and(?= \S)")
+
+
+class SearchTooLong(Exception):
+    """The database ended a search at its limit (database.search_session, the
+    assistant's login). Said to the assistant as it stands: an empty list
+    would read as nothing found."""
+
+    def __str__(self) -> str:
+        return ("the search took too long and was ended, so what it would have found is not known. "
+                "Name an artist, an album or a longer phrase")
+
+
+def _spellings(words: list[str]) -> list[str]:
+    """The Latin forms of a name spelt with its letters apart, or together."""
+    if not words or len(words) > _SPELT_WORDS:
+        return []
+    typed = " ".join(words)
+    short = 4 if len(words) == 1 else 3
+    out = [" ".join(" ".join(w) if len(w) <= short else w for w in words),
+           re.sub(r"\b(\w) (?=\w\b)", r"\1", typed)]
+    if len(typed) == 4 and len(words) == 1:
+        out.append(f"{typed[:2]} {typed[2:]}")
+    elif [len(w) for w in words] == [2, 2]:
+        out.append("".join(words))
+    return [w for w in dict.fromkeys(out) if w != typed]
+
+
+def _signs(words: list[str]) -> tuple[list[str], str]:
+    """The Latin forms of a name with a sign for its every i, its every s or
+    both, and the pattern of the name itself."""
+    typed = " ".join(words)
+    if not words or len(words) > _SPELT_WORDS:
+        return [], ""
+    forms = [" ".join(re.sub(f"[{letters}]", " ", typed).split()) for letters in ("i", "s", "is")]
+    # a trigram to look for: three letters together, or two that begin a word
+    forms = [f for f in dict.fromkeys(forms) if f != typed and re.search(r"\w{3}| \w{2}", f)]
+    return forms, "".join(_SIGN_FOR.get(c, "[^[:alnum:]]+" if c == " " else c) for c in typed)
+
+
+# "metallica one", "adele hello": a title and its artist, each word held by one
+# or the other, in any order. The artists come first, being few — for each word
+# the names that hold it, those holding more of the words and then the shortest
+# ahead ("john williams", of the 5 000 Johns) — and their titles are read for
+# the rest. Of two words or more, and only where neither holds them all: a
+# title that does is found by itself, and an artist's name alone brings none of
+# his titles ("the beatles" is no question about their every song). An artist is
+# looked for by the words that tell one: 20 000 names hold a "the".
+_HALVES_WORDS = 8
+_NO_ONES = frozenset("a an and at by for from in of on or the to with".split())
+_HALVES_ARTISTS = 200
+_HALVES = {"albums": ("album_artists", "album_id"), "tracks": ("track_artists", "track_id")}
+
+
+class Match(NamedTuple):
+    score: str       # 0..1
+    retrieve: str    # what an index serves
+    order: str       # the score, cheap enough for a common word's 350 000 titles
+    whole: str       # it is named so: it holds every word typed whole (Typed._joined:
+                     # side by side) or begins with what was typed, and by its own
+                     # letters where the reading is of sounds (_BY_SOUND)
+
+
+class Typed:
+    """`q` as it was typed and `ql`, its Latin form (transliterate.latinize:
+    [a-z0-9] and single spaces) — None where it has none ("!!!", "÷"), and it
+    is then the name or the title itself or nothing. The clauses bind
+    `params`, each name beginning with `key`; `style` 'psycopg' writes them for
+    a string psycopg2 formats."""
+
+    def __init__(self, q: str, ql: Optional[str], key: str = "", style: str = "sqlalchemy"):
+        self.ql, self._key, self._psycopg = ql, key, style == "psycopg"
+        # The likeness is of a text's set of trigrams, each found for every row it
+        # is read beside: a word said over adds nothing to it but its letters
+        self.params = {f"{key}q": q, f"{key}q_once": " ".join(dict.fromkeys(q.split()))}
+        words = list(dict.fromkeys(ql.split()))[:_WORDS_MAX] if ql else []
+        # Asked for side by side alone: one word said over ("no no" is no title
+        # with a "no"), and one typed word that reads as several, as those of a
+        # script without spaces do (aoi is "qing i")
+        self._joined = len(words) < 2 or len(re.findall(r"\w+", q)) < 2
+        if any(w not in _NO_ONES for w in words):
+            words = [w for w in words if w != "and"]
+        # The longest first: of the titles another arm brings, most lack it
+        self._words = sorted(words, key=len, reverse=True)
+        self._by_sound = bool(_BY_SOUND.search(q))
+        if not ql:
+            return
+        self.params[f"{key}ql_once"] = " ".join(dict.fromkeys(ql.split()))
+        # As it was typed, and with a sign for its "and"
+        said = {"": ql, "_and": _AND_BETWEEN.sub("", ql)}
+        self._said = ("", "_and") if said["_and"] != ql else ("",)
+        for form in self._said:
+            self.params |= {f"{key}ql{form}": said[form], f"{key}pfx{form}": said[form] + "%"}
+        for slot, words in [*((f"p{form}", said[form]) for form in self._said), *enumerate(self._words)]:
+            self.params[f"{key}in{slot}"] = f"%{words}%"
+            self.params[f"{key}w{slot}"] = f"(^| ){words}( |$)"
+        # Of what was typed in Latin letters: a reading (qing tian) is no initials
+        typed = ql.split() if q.isascii() else []
+        self._spelt = _spellings(typed)
+        self._signs, signed = _signs(typed)
+        for i, form in enumerate(self._spelt):
+            self.params |= {f"{key}spelt{i}": form, f"{key}inspelt{i}": f"%{form}%",
+                            # not a stretch of a longer spelling: "in" in P.I.N.O.
+                            f"{key}wspelt{i}": f"(^|[a-z0-9]{{2}} ){form}( [a-z0-9]{{2}}|$)"}
+        for i, form in enumerate(self._signs):
+            self.params[f"{key}insigns{i}"] = f"%{form}%"
+        if self._signs:
+            self.params |= {f"{key}signed": f"^{signed}$",
+                            f"{key}wsigned": f"(^|[^[:alnum:]]){signed}([^[:alnum:]]|$)"}
+
+    def _p(self, name: str) -> str:
+        return f"%({self._key}{name})s" if self._psycopg else f":{self._key}{name}"
+
+    def _itself(self, col: str) -> Match:
+        same = f"{col} = {self._p('q')}"
+        score = f"CASE WHEN {same} THEN 1.0 ELSE 0 END"
+        return Match(score, f"({same})", score, f"({same})")
+
+    def _holds(self, latin: str, *slots) -> str:
+        """The whole words of each slot in `latin`: a word's, or the phrase's
+        ('p'). The spaces are spelled out: pg_trgm reads no trigram from `\\m`
+        and `\\M`, and a word of two letters then scans the table. The LIKEs
+        beside the patterns find nothing of their own: they are read first, at
+        a fifth of the price, on every row the trigrams bring for another arm."""
+        return " AND ".join([f"{latin} LIKE {self._p(f'in{s}')}" for s in slots]
+                            + [f"{latin} ~ {self._p(f'w{s}')}" for s in slots])
+
+    def _begins(self, latin: str) -> str:
+        return " OR ".join(f"{latin} LIKE {self._p(f'pfx{form}')}" for form in self._said)
+
+    def _phrase(self, latin: str) -> str:
+        """The words side by side."""
+        return " OR ".join(f"({self._holds(latin, f'p{form}')})" for form in self._said)
+
+    def _every(self, latin: str) -> str:
+        if self._joined:
+            return self._phrase(latin)
+        words = self._holds(latin, *range(len(self._words)))
+        # "on and on", where no other word tells a title, is "On & On" too
+        return f"{words} OR {self._phrase(latin)}" if "and" in self._words else words
+
+    def _named(self, held: str, col: Optional[str]) -> str:
+        if not self._by_sound:
+            return f"({held})"
+        return f"(({held}) AND position({self._p('q')} in {col}) > 0)" if col else "false"
+
+    def name(self, latin: str, col: Optional[str] = None) -> Match:
+        """A name by its Latin form `latin`: its likeness by trigrams, its
+        beginning, a whole word of it, and its letters spelt apart; by the
+        name itself, `col` — an alias has only its reading —, its likeness in
+        its own script and with signs for letters."""
+        p, like = self._p, "%%" if self._psycopg else "%"
+        if not self.ql:
+            # Trigrams too: an assistant's process without the transliterator
+            # reads no Latin form of another script
+            same = self._itself(col or latin)
+            if not any(c.isalnum() for c in self.params[f"{self._key}q"]):
+                return same     # signs have no trigram, and `%` would scan the table for none
+            score = f"GREATEST({same.score}, similarity({col or latin}, {p('q_once')}))"
+            return Match(score, f"({same.retrieve} OR {col or latin} {like} {p('q_once')})", score, same.whole)
+        style = "psycopg" if self._psycopg else "sqlalchemy"
+        scores = [f"similarity({latin}, {p('ql_once')})",
+                  f"CASE WHEN {self._begins(latin)} THEN {WORD_ARM_WEIGHT} ELSE 0 END",
+                  word_arm(p("ql_once"), latin)]
+        found = [f"{latin} {like} {p('ql_once')}", self._begins(latin),
+                 word_retrieve(p("ql_once"), latin, style)]
+        whole = [self._begins(latin), f"({self._every(latin)})"]
+        if len(self._said) > 1:
+            scores.append(f"CASE WHEN {latin} = {p('ql_and')} THEN 1.0 "
+                          f"WHEN {self._phrase(latin)} THEN {WORD_ARM_WEIGHT} ELSE 0 END")
+            found.append(whole[-1])
+        if not self._joined:
+            scores.append(f"CASE WHEN {self._every(latin)} THEN {WORDS_APART} ELSE 0 END")
+        if self._spelt:
+            slots = [f"spelt{i}" for i in range(len(self._spelt))]
+            spelt = " OR ".join(f"({self._holds(latin, slot)})" for slot in slots)
+            scores.append(f"CASE WHEN {latin} IN ({', '.join(map(p, slots))}) THEN 1.0 "
+                          f"WHEN {spelt} THEN {WORD_ARM_WEIGHT} ELSE 0 END")
+            found.append(spelt)
+            whole.append(spelt)
+        if col:
+            scores.append(f"similarity({col}, {p('q_once')})")
+            found.append(f"{col} {like} {p('q_once')}")
+            if self._signs:
+                held = " OR ".join(f"{latin} LIKE {p(f'insigns{i}')}" for i in range(len(self._signs)))
+                signed = f"({held}) AND {col} ~ '[!¡$]' AND {col} ~* "
+                scores.append(f"CASE WHEN {signed}{p('signed')} THEN 1.0 "
+                              f"WHEN {signed}{p('wsigned')} THEN {WORD_ARM_WEIGHT} ELSE 0 END")
+                found.append(f"({signed}{p('wsigned')})")
+                whole.append(found[-1])
+        score = f"GREATEST({', '.join(scores)})"
+        return Match(score, f"({' OR '.join(found)})", score, self._named(" OR ".join(whole), col))
+
+    def title(self, latin: str, col: str) -> Match:
+        """A title by its Latin form `latin`: its likeness by trigrams, for
+        what is misspelt, and its words."""
+        if not self.ql:
+            return self._itself(col)
+        p, like = self._p, "%%" if self._psycopg else "%"
+        every = self._every(latin)
+        apart = f"WHEN {every} THEN {WORDS_APART} " if not self._joined else ""
+        tier = (f"CASE WHEN {latin} IN ({', '.join(p(f'ql{form}') for form in self._said)}) THEN 1.0 "
+                f"WHEN {self._begins(latin)} OR {self._phrase(latin)} THEN {WORD_ARM_WEIGHT} "
+                f"{apart}ELSE 0 END")
+        by_words = f"{self._begins(latin)} OR ({every})"
+        alike = f"{latin} {like} {p('ql_once')}"
+        likeness = f"similarity({latin}, {p('ql_once')})"
+        score = f"GREATEST({likeness}, {tier})"
+        named = self._named(by_words, col)
+        # A title twice as long is not likelier than its words say, unless it is
+        # them over again (Love Love Love), so a common word's titles are cut
+        # without reading their likeness
+        over = f"{latin} LIKE {p('pfx')} AND btrim(replace({latin}, {p('ql')}, '')) = ''"
+        if len(self.ql) < 3:
+            # Of two letters the likeness finds nothing the words do not, at
+            # a second a query on 3.4 M titles
+            return Match(score, f"({by_words})", f"CASE WHEN {over} THEN 1.0 ELSE {tier} END", named)
+        # (the arm that brings the most rows is asked of them first: one common
+        # word's titles, or what is like a phrase)
+        found = [by_words, alike] if len(self._words) == 1 else [alike, by_words]
+        return Match(score, f"({' OR '.join(found)})",
+                     f"CASE WHEN length({latin}) > {2 * len(self.ql)} "
+                     f"THEN CASE WHEN {over} THEN 1.0 ELSE COALESCE(NULLIF({tier}, 0), {likeness}) END "
+                     f"ELSE {score} END", named)
+
+    def halves(self, table: str, row: str) -> Optional[Match]:
+        """A row of `table` (albums, tracks) by its title and its primary
+        artist's name together; None where there is nothing to halve. An
+        artist's name is matched in the title's stead, so the row is not
+        named by what was typed (`whole` is never true)."""
+        if not self.ql or self._joined or not 2 <= len(self._words) <= _HALVES_WORDS:
+            return None
+        link, col = _HALVES[table]
+        slots = range(len(self._words))
+        tell = [i for i in slots if self._words[i] not in _NO_ONES] or slots
+
+        def named(i) -> str:
+            others = " + ".join(f"(hn.name_latin LIKE {self._p(f'in{j}')})::int" for j in slots if j != i)
+            return (f"(SELECT hn.id FROM artists hn WHERE {self._holds('hn.name_latin', i)} "
+                    f"ORDER BY {others} DESC, length(hn.name_latin), hn.name_latin, hn.id "
+                    f"LIMIT {_HALVES_ARTISTS})")
+
+        def shared(title: str) -> str:
+            each = " AND ".join(f"(ha.name_latin ~ {self._p(f'w{i}')} OR {title} ~ {self._p(f'w{i}')})"
+                                for i in slots)
+            return f"{each} AND NOT ({self._every('ha.name_latin')}) AND NOT ({self._every(title)})"
+
+        score = (f"COALESCE((SELECT max(GREATEST({WORDS_APART}, "
+                 f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql_once')}))) "
+                 f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
+                 f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
+        # An array, which is read once whatever the row is joined with: as an IN
+        # it is a join of its own, and the planner made the set anew for every
+        # owned track ("for you", 295 s of a library's 38 000)
+        found = (f"{row}.id = ANY(ARRAY(SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
+                 f"JOIN artists ha ON ha.id = hn.id "
+                 f"JOIN {link} hl ON hl.artist_id = ha.id AND hl.role = 'primary' "
+                 f"JOIN {table} ht ON ht.id = hl.{col} "
+                 f"WHERE {shared('ht.title_latin')}))")
+        return Match(score, found, score, "false")
+
+
+# ---------------------------------------------------------------------------
 # Human engagement gate
 # ---------------------------------------------------------------------------
 # Anything that fans out per artist — one Last.fm call each — must be gated on
@@ -415,6 +721,16 @@ ARTIST_OWNED_SET = """SELECT ta.artist_id FROM owned_files f
                       JOIN album_variants cav ON cav.album_id = ac.album_id
                       JOIN owned_files f ON f.album_variant_id = cav.id
                      WHERE ac.artist_id IS NOT NULL"""
+
+# The owned albums and tracks as ids to join by, where a search's order asks it
+# of every row it finds: the query's workers do a join, and a guard in the first
+# sort key takes the parallel plan away (3.4 M tracks: "you" 236 ms, 559 with
+# the guard, 339 with the join where the old order then took 348). An artist's
+# is no list to join (100 ms to build): ARTIST_OWNED, of the few found.
+OWNED_IDS = {
+    "album": "SELECT DISTINCT album_id AS id FROM album_variants",
+    "track": "SELECT DISTINCT track_id AS id FROM owned_files",
+}
 
 # A credit (track_credits) is no performing credit: the composer of an owned
 # file is owned — no phantom (ARTIST_OWNED) — while every engagement gate

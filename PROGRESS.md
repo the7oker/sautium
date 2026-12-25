@@ -535,7 +535,80 @@ implementation details live in the code, DB and git history.
   does not rise. The threshold stays 0.6: a one-letter near surname passes
   ("reichl" 0.63 for "reich"), as do the typos a person types (0.69–0.71).
   The arm costs up to 33 ms on that layer (45 → 78 ms for "the") and
-  up to 0.3 s on all of MusicBrainz's 2.68 M names.
+  up to 0.3 s on all of MusicBrainz's 2.68 M names. (Since 2026-12-25 an
+  owned "Johann Sebastian Bach" is first for "bach": the next entry.)
+- **A title is found by any whole word of it, and what he owns goes first
+  (2026-12-25, SEARCH-WORDS-1).** Until then a title was looked for by its
+  beginning and its trigrams alone, so "moon" did not find *The Dark Side of
+  the Moon* and "metallica one" found nothing. One rule for Discovery and the
+  assistant, `sql_queries.Typed`; no column and no index was added.
+  - *A title's words are looked for as they are*, `LIKE '%moon%'` beside
+    `~ '(^| )moon( |$)'` on the trigram index there was: 27 ms for "moon" on
+    3.4 M titles where the names' `<<%` took 320, 171–340 ms for "the"
+    against 0.9–1.2 s. The spaces are spelled out because pg_trgm takes no
+    trigram from `\m` and `\M` (a two-letter word then scanned the table).
+    The words side by side score a beginning's 0.85, every word somewhere in
+    the title 0.7, and in a name too ("the band" finds an owned "… Zager
+    Band"). One word said over ("no no") is asked for as it was said. Under
+    three letters the likeness is not asked: it found nothing the words did
+    not, at up to a second. Not found: a misspelt word inside a long title, and
+    a last word half typed.
+  - *The order*: what he owns AND what is named so — by whole words, or
+    beginning with what was typed — comes before anything he does not own, an
+    exact name or title included (`discovery_engine._mine`); then the score,
+    ownership breaking its ties. By the thing's own name only: what is found
+    by its tracks' titles passes nothing, nor does what only sounds like Han,
+    kana or Hangul (愛 is read "ai", as Aida begins). With only his own shown
+    the score alone orders, as before. Where he owns 500 titles or more by one
+    word ("love", "the") the list ends before an exact title he does not own: a
+    word of its artist brings it.
+  - *A container's lift no longer adds to its own name* (the better of the two
+    counts): added, "Radar Men from the Moon", who have a track "Moon", stood
+    over the artist Moon. The dominance cut is made over every candidate before
+    the page is taken: made after, a dropped row ahead of a kept one would leave
+    the page short, and the list would end there.
+  - *A title and its artist share the words* ("adele hello", "hello adele"):
+    each word in the title or in its primary artist's name, for two to eight
+    words, where neither holds them all (an artist's name alone brings none of
+    his titles). The names come first, 200 for each word that tells one ("the"
+    does not), those holding more of the words and the shortest ahead. Not for
+    one word typed without a space in a script that has none (周杰倫晴天).
+    10–110 ms, up to 0.4 s for three words every classical name holds.
+    What they share is read once, as an array (2026-12-25, SEARCH-WORDS-2):
+    as an `IN (SELECT …)` it was a join like any other, which the planner,
+    expecting 200 owned tracks where there were 38 317, made anew beside each:
+    the assistant's "for you" took 295 s, and takes 0.4.
+  - *A second term of the assistant's search starts from the tracks found*
+    (2026-12-25): their albums, genres and composers are looked at. Asked the
+    other way round every album named so was gone through for every track:
+    "love" on an album of "the" ran over 20 s, and takes 0.5.
+  - *A typed "and" is a word a title may lack* (2026-12-25, SEARCH-WORDS-2):
+    the Latin form has nothing for the sign of "Rain & Snow" or "Bread +
+    Butter", so a part of such a title typed with "and" found nothing. Between
+    two words it is read both ways, and beside a word that tells a title it is
+    not asked for; alone, or in "on and on" and "and the", it is a word as any
+    other. English alone: "und" and "et" would each need naming in a list.
+  - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
+    and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
+    few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.
+    Decided against: initials inside a title ("sos" for "S.O.S."), 10–350 ms
+    on the tracks for little.
+  - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
+    took the parallel plan away ("you" 236 → 559 ms). An artist's is a guard,
+    so the names are found before it is asked (2026-12-25, SEARCH-WORDS-2):
+    2.5 s of "orchestra" with a composer, among what he does not own too, are
+    0.3.
+  - *A word said over is likened once, and a search ends at 30 s* (2026-12-25,
+    SEARCH-WORDS-2). The likeness is of a text's set of trigrams, so 255
+    letters of "a a a …" say what "a" says, and cost each of a million titles
+    the reading of all of them: 16 s, now 3. What runs over 30 s, the limit of
+    the assistant's own login, the database ends (`database.search_session`,
+    of Discovery and of an API provider's `search_tracks`): the page says the
+    search did not answer, the assistant reads that it was ended, never an
+    empty list.
+- **An empty answer of one node is not the last word (2026-12-25).** A
+  MusicBrainz search over the network asks a second node when the first found
+  nothing, within the five seconds the first had (`mb_discovery.remote_search`).
 
 ### Audio analysis
 
@@ -2653,11 +2726,45 @@ mechanism.
   an encode, a fetch: six on a machine with the cores, as many as a browser
   asks with, four on a small board), the archive is asked on the loop with
   nothing held, and many tiles of one album are one look. The writer of
-  finished listens has a lane too: psycopg2's pool refuses at once when it is
-  full, and a listen that ended then was lost.
+  finished listens has a lane too: the shared pool refused at once when it was
+  full (until 2026-12-25), and a listen that ended then was lost.
 - **An `<img>` asks nobody outside for a photo.** Its address takes no
   signature, so it has the owner's own pictures read and no more; Wikimedia is
   asked for the artists a page names in a signed request.
+
+### A database connection is waited for (2026-12-25, POOL-QUEUE-1)
+
+- **One queue for everybody is worse than none for the music.** With a plain
+  first-come line in front of the pool nobody was refused, and a pause took up
+  to 7.8 s: it stood behind twenty pages that waited for one table, for a
+  connection and for one of FastAPI's forty threads. So the line is the
+  pages' alone, and there is a thread for each that waits beside the player's
+  forty.
+- **Who holds passes, whoever's thread it is.** A `yield` dependency's session
+  is opened on one thread and closed on another, so what is held is counted
+  with the request, which all its threads share, and never with a thread.
+- **The refusal stays a 500.** A 503 on a player's route is read by the page
+  as "the output is gone".
+- **A pool that keeps connections must notice they died.** A database
+  restarted in a second left the shared pool's eight dead ones: eight reads
+  failed one after another, minutes later. One found dead now takes all that
+  rest with it.
+- **A gate that got no answer says nothing of the track.** The demo ledger
+  not read is no spent listen, and a look for a slot's links that broke is no
+  "not found": the slot is to come, and is asked about at the queue's next
+  look — it or the playhead moves, Play is pressed, the database is back —,
+  never at a tick, nor by the echo of its own failure: what has failed waits
+  for the press or the return. A landed stream whose bytes the budget dropped
+  is asked about by an output's own read as well, once a read (B-643: read
+  again it was refused with the old answer, the database back for long).
+  **"To come" is said only where an event is promised:** the
+  slot a start waits on waits for the files listener's return, and with that
+  connection up it reads "couldn't be fetched", or a silent browser tab stood
+  at "loading" for good; the next press asks again. A listen spent while it was away counts from that moment
+  and is written when it answers, tried once more at an ordinary stop
+  (B-643); the database away then still, or a process that died, loses that
+  row, and the track may stream once more. One of a track that is gone has no
+  row to have, and counts while the process runs.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 
@@ -2738,8 +2845,9 @@ Valerii's call, track level only.
   gate disagree. The `.sha256` is verified before anything reads the
   archive and fails closed (§ "A dump archive resumes only into its own
   version").
-- **Versioned from the start.** The MB slice family has no staleness: a
-  ledger row is never re-asked. Here `dump_version` rides in every ledger
+- **Versioned from the start.** The MB slice family had no staleness until
+  2026-12-25: a matched name was never re-asked (now, once an event has
+  outrun its answer: P2P_NETWORK § E). Here `dump_version` rides in every ledger
   and data row, a request carries `min_version` (the newest any reachable
   source advertised in `/health`), imports move a row forward only, and a
   row older than the newest is re-asked — a signed zero-match included.
@@ -5128,11 +5236,16 @@ finished callback, and nothing watched the count of frames it took.
   launcher installs no package and no DLL of its own at run time — every one
   comes from the requirements the bootstrap installs.
 - **Bulk COPY into indexed tables is the slow path.** The MB dump loader
-  drops every index + PK/UNIQUE constraint before each table's COPY and
-  rebuilds after (sorted build ≫ per-row maintenance; the trigram GINs are
-  the worst offenders). The drop, TRUNCATE and COPY share one transaction,
-  so `wal_level=minimal` (set in docker-compose + launcher db_init) skips
-  WAL for the bulk write and a failed COPY rolls back with the indexes; a
+  copies each table without its indexes + PK/UNIQUE constraints and builds
+  them after (sorted build ≫ per-row maintenance; the trigram GINs are
+  the worst offenders). Since 2026-12-25 it copies into a table made in the
+  same transaction, so `wal_level=minimal` (set in docker-compose + launcher
+  db_init) skips WAL for the bulk write, and gives it the old one's place in a
+  short transaction after: a failed COPY leaves the old table with its
+  indexes, and a reader waits for the change of place alone: the TRUNCATE it did before held a person's Play
+  for the whole COPY (B-626). A key is built on the new table before it takes
+  the place, so a table is changed once and never stands without its key; the
+  change of place waits for a backup under way (B-645, `docs/design/BACKUP.md`). A
   DDL snapshot next to the archive makes a crash during the rebuild
   recoverable. Rebuild sets `maintenance_work_mem=1GB` +
   `max_parallel_maintenance_workers=4` per statement via SET LOCAL.

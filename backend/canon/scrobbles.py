@@ -55,11 +55,14 @@ import re
 import threading
 from collections import Counter, defaultdict
 from datetime import datetime
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from psycopg2.extras import RealDictCursor, execute_values
 
 import mb_answers
+from canon import algo_pass
 from db_pool import db_execute, db_query, db_query_one, transaction
 from discography import _MB_SOURCE_COVERS_SQL
 from play_stats import LISTENS_LOCK_KEY, SAME_LISTEN_S, refresh_play_stats, same_listen
@@ -69,6 +72,9 @@ from uuid_utils import artist_uuid, track_uuid
 logger = logging.getLogger(__name__)
 
 _BIND_CHUNK = 2000        # waiting scrobbles read and bound per transaction
+# The bytes of an artist and a title pending_scrobbles' key holds: an index
+# row is 2,704 at most, the listen's time and the row's own frame among them.
+_KEY_BYTES = 2600
 _RESOLVE_PER_PASS = 200   # artist names decided per pass
 _MINT_PER_PASS = 25       # discographies minted per pass
 # Titles that name a place on a record rather than a song — evidence from them
@@ -89,6 +95,13 @@ _ANNOTATION = re.compile(
     r"\s*[\(\[]\s*as\s+(?:originally\s+)?(?:performed|made\s+famous)\s+by\s[^\)\]]*[\)\]]\s*$"
     r"|\s*(?:[-–—]\s*|\(\s*)(?:19|20)\d\d\s*\)?\s*$",
     re.IGNORECASE)
+# Where a store says the song was heard: "(From the Motion Picture …)".
+_FROM = re.compile(r"\s*[\(\[]\s*from\s[^\)\]]*[\)\]]", re.IGNORECASE)
+# How alike two titles are for one to be the other misspelt or a word longer,
+# where an MBID already names the song (_one_song). Of 812 listens of a real
+# history whose MBID MusicBrainz knows, 13 (ten songs) named their song under
+# a title the forms miss, none another song; those compared so score 0.87 up.
+_ALIKE = 0.85
 # The key a title is compared by: lowered, unaccented, apostrophes dropped,
 # every other run of non-alphanumerics one space — "Don’t Go" is "dont go",
 # "Ma dernière" is "ma derniere". Computed in SQL on both sides: PostgreSQL's
@@ -360,6 +373,15 @@ def _commit_binds(cur, binds: List[Row]) -> List[datetime]:
     return [r["started_at"] for r in rows]
 
 
+def _keyed(artist: str, title: str) -> Tuple[str, str]:
+    """A listen's names as the waiting room's key holds them (_KEY_BYTES):
+    whole wherever the two fit, else each cut to half of it. A function of the
+    names alone, so the listen read again is the row that waits."""
+    if len(artist.encode()) + len(title.encode()) <= _KEY_BYTES:
+        return artist, title
+    return tuple(v.encode()[:_KEY_BYTES // 2].decode(errors="ignore").rstrip() for v in (artist, title))
+
+
 def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
     """One page of an import's scrobbles into the waiting room, under
     `source` — their names, then the scrobbles no record here already holds
@@ -370,7 +392,10 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
     service has none). Called under the listens lock; returns the name keys
     that received scrobbles."""
     from lastfm_history import name_key
-    keyed = [dict(i, name_key=name_key(i["artist"])) for i in items]
+    keyed = []
+    for i in items:
+        artist, title = _keyed(i["artist"], i["title"])
+        keyed.append(dict(i, artist=artist, title=title, name_key=name_key(artist)))
     names = sorted({i["name_key"] for i in keyed})
     if not names:
         return []
@@ -794,6 +819,7 @@ def names_due(limit: int = _RESOLVE_PER_PASS) -> Dict[str, datetime]:
          LIMIT %(lim)s""", {"lim": limit})}
 
 
+@algo_pass()
 def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
                   names: Optional[Dict[str, datetime]] = None) -> Row:
     """Stage B for `names` (names_due when None). With `create` off (the phantom
@@ -817,9 +843,10 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
         # The canon lock per name, not per pass: it is also the dump lock
         # the mint and the discography step probe, and held for a whole
         # batch it read to them as a dump reload for tens of seconds.
-        with algo_canon() as ok:
-            if not ok:
+        with algo_canon() as run:
+            if not run:
                 break
+            run.wrote = False
             stats["decided"] += 1
             read_as, lacking = credits.names(e["credits"].most_common(1)[0][0])
             if lacking:
@@ -844,6 +871,7 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
                     asks.flush()
                     waiting.add(nk)
                     continue
+            run.wrote = gid is not None and gid not in anchored
             artist_id = _anchor(gid) if gid else None
         if artist_id is None:
             stats["undecided"] += 1
@@ -996,22 +1024,54 @@ def _named(names: List[Row], artist_name: str) -> List[Row]:
     return out
 
 
+def _pointed(row: Row, n: Row) -> bool:
+    """The service's MBID for the listen names this catalogue row: Last.fm's
+    a track, ListenBrainz's a recording."""
+    return ((row["track_mbid"] is not None and n["track_gid"] == row["track_mbid"])
+            or (row["recording_mbid"] is not None and n["recording"] == row["recording_mbid"]))
+
+
+@lru_cache(maxsize=4096)
+def _one_song(heard: str, named: str) -> bool:
+    """Whether the title of a listen can be a spelling of `named`, the title
+    MusicBrainz has for what the listen's MBID names: any form of one a form
+    of the other; or both name the same take, mix and numbers and are alike —
+    a slip, a word more — or stand in scripts that say nothing of each other.
+    Asked only of a row an MBID names: alikeness alone places nothing."""
+    from canon.content import _MIX_WORDS
+    from streaming.video_title import TAKES, _scripts, words
+
+    def keys(titles: Iterable[str]) -> Set[str]:
+        return {k for k in (" ".join(words(t)) for t in titles) if k}
+
+    def apart(ws: Tuple[str, ...]) -> Set[str]:
+        return {w for w in ws if w in TAKES or w[0].isdigit() or re.fullmatch(_MIX_WORDS, w)}
+
+    if keys(_title_variants(_FROM.sub("", heard))) & keys(_title_variants(_FROM.sub("", named))):
+        return True
+    mine, theirs = words(heard), words(named)
+    if not mine or not theirs:                      # a title of signs: "!!!"
+        return heard.strip() == named.strip()
+    if apart(mine) != apart(theirs):
+        return False
+    if _scripts("".join(mine)).isdisjoint(_scripts("".join(theirs))):
+        return True
+    return SequenceMatcher(None, " ".join(mine), " ".join(theirs)).ratio() >= _ALIKE
+
+
 def _ranked(row: Row, forms: List[str], names: List[Row]) -> List[Row]:
     """The catalogue rows that are one scrobble's song, its title keys `forms`:
-    the row its track or recording MBID points at first (found among the
-    artist's own credits alone, _catalogue), then the most precise form, the
-    artist's own credits before guest spots."""
+    the row its MBID names first (_pointed), then the most precise form, the
+    artist's own credits before guest spots; last the row its MBID names under
+    a title the forms do not know, where it can be the same song's
+    (_one_song). An MBID is a hint, never an anchor: a wrong one binds or
+    mints no other song."""
     ranked = []
     for n in names:
-        # Last.fm's track MBID ranks its row first; ListenBrainz's recording
-        # MBID only a row whose title is the listen's — a client's wrong MBID
-        # never binds or mints another song (as stage A′ refuses it)
-        if ((row["track_mbid"] and n["track_gid"] == row["track_mbid"])
-                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"]
-                    and n["n"] in forms)):
-            rank = -1
-        elif n["n"] in forms:
-            rank = forms.index(n["n"])
+        if n["n"] in forms:
+            rank = -1 if _pointed(row, n) else forms.index(n["n"])
+        elif _pointed(row, n) and _one_song(row["title"], n["name"]):
+            rank = len(forms)
         else:
             continue
         ranked.append(((rank, not n["head"], n["recording"], n["name"]), n))
@@ -1060,8 +1120,9 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
                     lengths: Dict[str, Row], answers: Dict[str, Row], artist_name: str,
                     mbids: Set[str]) -> Tuple[Optional[str], Optional[Row], Optional[str]]:
     """_pick re-made on MusicBrainz's answers: a recording counts only when
-    MusicBrainz credits it to the artist under one of the scrobble's forms; a
-    local track bound to it counts only when it is MusicBrainz's recording by
+    MusicBrainz credits it to the artist under one of the scrobble's forms, or,
+    where the scrobble's MBID names it, under a title that can be the same
+    song's; a local track bound to it counts only when it is MusicBrainz's recording by
     title and length (a binding a peer or a slice wrote names no more than
     that), and its own track is named by MusicBrainz's title. What decides is
     asked first and nothing after it: the recordings a track here carries,
@@ -1075,9 +1136,10 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
         return [t for t in track_ids
                 if lengths.get(t) and _seconds(lengths[t], row["album"])]
 
-    def confirmed(info: Row) -> Optional[Row]:
+    def confirmed(n: Row, info: Row) -> Optional[Row]:
         data = info["data"]
-        return data if (data and info["key"] in forms
+        return data if (data and (info["key"] in forms
+                                  or _pointed(row, n) and _one_song(row["title"], data["title"]))
                         and confirm.credited(data["credit"], mbids)) else None
 
     def track_of(n: Row, info: Row, data: Row) -> Optional[str]:
@@ -1093,7 +1155,7 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
         info = answers.get(n["recording"])
         if info is None:
             return None, None, n["recording"]
-        data = confirmed(info)
+        data = confirmed(n, info)
         track_id = data and track_of(n, info, data)
         if track_id:
             return track_id, None, None
@@ -1104,7 +1166,7 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
         info = answers.get(n["recording"])
         if info is None:
             return None, None, n["recording"]
-        data = confirmed(info)
+        data = confirmed(n, info)
         if data is None:
             continue
         track_id = track_of(n, info, data)
@@ -1491,7 +1553,7 @@ def gap_report() -> Row:
     `wait_no_recording`: the title names no recording of the artist;
     `wait_guest_spot`: the artist does not head the credit; `wait_no_length`:
     MB has no length for it."""
-    from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
+    from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
     scrobbles: Counter = Counter()
     groups: Dict[str, Set[str]] = defaultdict(set)
     other_kinds: Counter = Counter()
@@ -1550,9 +1612,10 @@ def gap_report() -> Row:
                     continue
                 forms_of = set(keys[r["title"]])
                 mine = [c for c in carriers
-                        if c["n"] in forms_of or (r["track_mbid"] and c["track_gid"] == r["track_mbid"])]
-                shelf = [c for c in mine if c["primary_type"] in _ALLOWED_PRIMARY
-                         and not set(c["secondary"]) & _DISQUALIFYING_SECONDARY]
+                        if c["n"] in forms_of or (r["track_mbid"] and c["track_gid"] == r["track_mbid"]
+                                                  and _one_song(r["title"], c["n"]))]
+                shelf = [c for c in mine if c["primary_type"] in SHELF_PRIMARY
+                         and not set(c["secondary"]) & SHELF_NOT_SECONDARY]
                 if shelf:
                     kind = ("edition_lacks_track" if any(c["rg"] in here for c in shelf)
                             else "album_not_minted")

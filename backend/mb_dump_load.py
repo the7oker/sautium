@@ -13,13 +13,15 @@ tarball ONCE through ``lbzip2``/``bzip2`` and pipe each needed member's TSV
 STRAIGHT into ``COPY mb_x FROM STDIN`` over a normal psycopg2 connection. Peak
 disk is just the archive; peak memory is one COPY buffer. Works in-process in
 both the Docker backend and the desktop launcher (both reach Postgres over the
-network), and as a CLI. Idempotent: ``TRUNCATE`` + reload per table.
+network), and as a CLI. Idempotent: every table is made anew.
 
-FAST load path: indexes + PK/UNIQUE constraints are dropped before each
-table's COPY and rebuilt right after (see the index drop/rebuild section). The
-drop, TRUNCATE and COPY share one transaction, so ``wal_level=minimal`` skips
-WAL for the bulk write and a failed COPY rolls back to the old rows with their
-indexes. A load the end of its process cuts — the machine switched off — is
+FAST load path: each table is copied into a new one without indexes or
+PK/UNIQUE constraints, given its keys there, and takes the old one's place;
+the plain indexes are built right after (see the index section). The new table
+and its COPY share one transaction, so ``wal_level=minimal`` skips WAL for the
+bulk write; a failed COPY leaves the old rows with their indexes, and whoever
+reads the table meanwhile reads the old one whole. The change of place waits
+for a backup under way (dump_common.change_place). A load the end of its process cuts — the machine switched off — is
 finished at the next start (dump_job.finish_cut): the indexes it had not built
 are built from the DDL snapshot persisted next to the archive (mend_indexes),
 before any wait, and the whole load runs again from the archives, which stay
@@ -43,10 +45,10 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
-from desktop import tls_trust
+from desktop import db_init, tls_trust
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
-from dump_common import (ProgressCb, ProgressReader, collect_index_ddl, discard_other_versions,
-                         NO_HOLD, Hold, disk_room, download_resumable, drop_indexes, live_index_ddl,
+from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
+                         NO_HOLD, Hold, disk_room, download_resumable, empty_tables, is_key, live_index_ddl,
                          noop as _noop, rebuild_indexes, saved_index_ddl, unlock_all, verify_sha256)
 
 logger = logging.getLogger("mb_dump_load")
@@ -372,8 +374,8 @@ def _verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> 
 # ── streaming load ───────────────────────────────────────────────────────────
 
 # Cross-process "reload in flight" signal, a readers-writer lock: stream_load
-# (and delete_dump) hold this advisory lock EXCLUSIVE for the whole
-# TRUNCATE+COPY; everything that reads or adds to mb_* — canon runs, the
+# (and delete_dump) hold this advisory lock EXCLUSIVE for the whole pass;
+# everything that reads or adds to mb_* — canon runs, the
 # discography reconcile's probe, slice import and slice serving — takes it
 # SHARED and backs off while the loader holds it (half-loaded mb_* tables would
 # read as an empty discography and strip phantom shelves). Readers never
@@ -394,8 +396,8 @@ def _ensure_schema(cur, tables) -> None:
 # COPY into indexed tables maintains every index row-by-row — on this dump
 # that is ~7 GB of btree+GIN (mb_track alone: 3.2 GB across 4 indexes, and the
 # trigram GINs on mb_artist/mb_release_group are the worst per-row cost).
-# Dropping indexes + PK/UNIQUE constraints first and rebuilding after the COPY
-# replaces incremental maintenance with sorted bottom-up builds (parallel on
+# Copying into a table without them and building after the COPY replaces
+# incremental maintenance with sorted bottom-up builds (parallel on
 # PG18, GIN included) — several times faster end-to-end and yields compact
 # indexes. Readers seq-scan meanwhile; the advisory lock already serializes
 # every mb_* writer (slice imports block on it, reconcile skips).
@@ -469,11 +471,17 @@ def mend_indexes(progress_cb: ProgressCb = _noop) -> None:
                     def _on_frac(frac, _i=i, _t=table):
                         progress_cb({"phase": "indexing", "table": _t,
                                      "pct": min(99, round((_i + frac) / len(lost) * 100))})
-                    rebuild_indexes(conn, ddl, _on_frac)
+                    rebuild_indexes(conn, ddl, _on_frac, live=progress_cb)
             finally:
                 unlock_all(conn)
         # The live catalogs hold them all again: a load to come reads them there
         os.remove(_saved_ddl_path(archive))
+
+
+def _beside(table: str, name: str, statement: str) -> str:
+    """A key's DDL for `{table}_loading`, under a name that is free while the
+    table it replaces holds the key's own."""
+    return re.sub(rf"\b({name}|{table})\b", r"\1_loading", statement)
 
 
 def stream_load(archive: str, version: str,
@@ -492,7 +500,9 @@ def stream_load(archive: str, version: str,
     load, and releasing it between tables would show them a dump half one
     version and half the next. Never between a table's COPY and its last
     index: a wait there lasts as long as the quiet hours, and a machine
-    switched off in it left the table without them. Returns
+    switched off in it left the table without them. A backup under way is
+    waited for there, before the change of place: the old table stands whole
+    until then. Returns
     ``{table: load_order}``."""
     from db_pool import get_conn
     path = _dump_path(archive, version)
@@ -546,25 +556,44 @@ def stream_load(archive: str, version: str,
                     if keep:
                         reader = _FilteredReader(reader, keep)
                     with conn.cursor() as cur:
-                        # One transaction for the drop, TRUNCATE and COPY:
-                        # under wal_level=minimal the COPY then skips WAL
-                        # entirely, readers never see a half-loaded table, and
-                        # a failed COPY rolls back to the old rows WITH their
-                        # indexes. Dropped outside it, a failed COPY left the
-                        # live table unindexed until a later load got past it.
+                        # Copied beside the live table, which is locked for
+                        # the change of place alone: a TRUNCATE held
+                        # everyone who reads it — a person's Play asks for an
+                        # artist's other names — for the whole COPY (B-626).
+                        # Made in the COPY's own transaction, so that
+                        # wal_level=minimal skips WAL entirely; committed
+                        # before the change of place, since that commit puts
+                        # the whole table on the disk. A load cut before the
+                        # change of place leaves it to the next.
                         cur.execute("BEGIN")
-                        drop_indexes(cur, table, ddl[table])
-                        cur.execute(f"TRUNCATE {table}")
-                        cur.copy_expert(f"COPY {table} FROM STDIN", reader)
+                        cur.execute(f"DROP TABLE IF EXISTS {table}_loading")
+                        cur.execute(f"CREATE TABLE {table}_loading "
+                                    f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
+                        cur.copy_expert(f"COPY {table}_loading FROM STDIN", reader)
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,
                                     reader.kept, reader.seen)
-                    def _on_frac(frac, _w=w, _c=cum_w, _t=table):
-                        part = _COPY_FRAC + (1 - _COPY_FRAC) * min(frac, 1.0)
+                    keys = {name: stmt for name, stmt in ddl[table].items() if is_key(stmt)}
+                    plain = {name: stmt for name, stmt in ddl[table].items() if name not in keys}
+
+                    def _on_frac(built, _w=w, _c=cum_w, _t=table, _n=len(ddl[table]) or 1):
+                        part = _COPY_FRAC + (1 - _COPY_FRAC) * min(built / _n, 1.0)
                         progress_cb({"phase": "indexing", "table": _t,
                                      "pct": min(99, round((_c + _w * part) * 100))})
-                    rebuild_indexes(conn, ddl[table], _on_frac)
+                    # The keys before the change of place: a constraint wants
+                    # its table alone too, and there is one such moment for a
+                    # table's readers, one wait for a backup
+                    rebuild_indexes(conn, {name: _beside(table, name, stmt) for name, stmt in keys.items()},
+                                    lambda frac: _on_frac(frac * len(keys)))
+                    with change_place(conn, progress_cb) as cur:
+                        cur.execute(f"DROP TABLE {table}")
+                        cur.execute(f"ALTER TABLE {table}_loading RENAME TO {table}")
+                        for name in keys:
+                            cur.execute(f"ALTER TABLE {table} RENAME CONSTRAINT {name}_loading TO {name}")
+                        # The table dropped takes the assistant's grant along
+                        db_init.grant_assistant_read(cur, table)
+                    rebuild_indexes(conn, plain, lambda frac: _on_frac(len(keys) + frac * len(plain)))
                     cum_w += w
                     counts[table] = len(counts) + 1
                     progress_cb({"phase": "loading", "table": table,
@@ -905,17 +934,17 @@ def load_genre_list(progress_cb: ProgressCb = _noop) -> int:
     that's all the genre filter needs (tag.name ∈ genre.name). Idempotent."""
     import musicbrainz
     from psycopg2.extras import execute_values
-    from db_pool import get_conn
+    from db_pool import transaction
     # Through the one client: its pace, its User-Agent and its failure kinds,
     # beside every other question this node asks MusicBrainz.
     names = musicbrainz.genre_names()
-    with get_conn() as conn:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute("TRUNCATE mb_genre")
-            execute_values(cur, "INSERT INTO mb_genre (name) VALUES %s",
-                           [(n,) for n in names])
-            cur.execute("ANALYZE mb_genre")
+    with transaction() as cur:
+        # Not a TRUNCATE, which would wait for a backup under way with every
+        # reader of the list behind it
+        cur.execute("DELETE FROM mb_genre")
+        execute_values(cur, "INSERT INTO mb_genre (name) VALUES %s",
+                       [(n,) for n in names])
+        cur.execute("ANALYZE mb_genre")
     logger.info("loaded %d genres from MB", len(names))
     progress_cb({"phase": "genres", "count": len(names)})
     return len(names)
@@ -933,7 +962,7 @@ def stats() -> Dict:
     rows = db_query("""
         SELECT c.relname,
                GREATEST(c.reltuples, 0)::bigint AS est_rows,
-               pg_total_relation_size(c.oid) AS bytes
+               coalesce(pg_total_relation_size(c.oid), 0) AS bytes
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)
     """, {"t": [t for t, _ in TABLES]})
@@ -1023,7 +1052,8 @@ def delete_dump() -> Dict:
     Sliced facts imported from peers live in the same tables and go with
     them; mb_slice_fetches is cleared too, so those names re-open for
     fetching instead of staying closed against data that is gone. Held
-    under the loader's advisory lock — never mid-load."""
+    under the loader's advisory lock — never mid-load — and refused while a
+    backup is made (dump_common.empty_tables)."""
     import shutil
 
     from db_pool import db_execute, get_conn
@@ -1034,13 +1064,15 @@ def delete_dump() -> Dict:
             if not cur.fetchone()[0]:
                 raise RuntimeError("a dump load is running")
             try:
-                cur.execute("TRUNCATE " + ", ".join(t for t, _ in TABLES))
-                cur.execute("DELETE FROM mb_slice_fetches")
-                cur.execute("DELETE FROM mb_slice_blobs")
-                cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
-                            (["musicbrainz.db_version", LOADING_KEY],))
+                with empty_tables(conn) as cur:
+                    cur.execute("DROP TABLE IF EXISTS " + ", ".join(f"{t}_loading" for t, _ in TABLES))
+                    cur.execute("TRUNCATE " + ", ".join(t for t, _ in TABLES))
+                    cur.execute("DELETE FROM mb_slice_fetches")
+                    cur.execute("DELETE FROM mb_slice_blobs")
+                    cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
+                                (["musicbrainz.db_version", LOADING_KEY],))
             finally:
-                cur.execute("SELECT pg_advisory_unlock(%s)", (MB_LOAD_LOCK_KEY,))
+                unlock_all(conn)
     # What a load that was cut took from the tables: peers' slices land in
     # them from here on
     mend_indexes()
