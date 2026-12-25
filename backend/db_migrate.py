@@ -315,7 +315,8 @@ was called after the disc a scan read first ("X (CD2)"), and a scan opens a
 file that changed alone, so nothing would name such an album again. The rule
 and its one writer are the scan's (scanner.name_by_discs): the album is
 re-keyed, and what names it follows. It asks the owned albums with no release
-group that no person and no other node decided anything of (_DISC_NAMED_SQL).
+group that no person and no other node decided anything of (_DISC_NAMED_SQL),
+and leaves one whose discs' tags share no name as it is called.
 Rows the owner sees change their name, so it is his yes for this named step.
 `IDENTITY_RULE` stays 2: only which title an album's files give it changed.
 
@@ -2219,7 +2220,8 @@ _DISC_NAMED_SQL = """
 
 def _name_disc_sets(conn) -> dict:
     """disc_names_v1 (DISC-NAME-1, B-648): the albums called after one of
-    their discs, under the title the discs' tags share. A part of the albums
+    their discs, under the title the discs' tags share; one whose tags share
+    none stays: another disc's title is no better a name. A part of the albums
     a transaction, so a run cut short goes on at the next start with those
     still to be named. Idempotent: an album called by its files' tags is not
     due."""
@@ -2236,7 +2238,7 @@ def _name_disc_sets(conn) -> dict:
     for part in id_batches(albums):
         with get_db_context() as db:
             lock_credits(db)
-            out["named"] += name_by_discs(db, part)
+            out["named"] += name_by_discs(db, part, shared_only=True)
             db.commit()
     return out
 

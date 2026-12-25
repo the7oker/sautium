@@ -549,6 +549,17 @@ def test_the_step_leaves_an_album_someone_decided_on(cur, shelf, before, said):
     assert _cards(cur) == _one_card("Harbour (CD1)", "CD1", "CD2")
 
 
+def test_the_step_leaves_an_album_whose_tags_share_no_name(cur, shelf, before):
+    """The first of its discs' titles is another disc's name, no better."""
+    for root, tags in (("Harbour", ("Harbour (Deluxe) CD1", "Harbour CD2")), (BAND, ("Disc 1", "Disc 2"))):
+        for n in (2, 1):
+            _import(_disc(f"{shelf}/{root}", n, tags[n - 1]))
+    before()
+    called = {**_one_card("Harbour CD2", "CD1", "CD2"), **_one_card("Disc 2", "CD1", "CD2")}
+    assert _cards(cur) == called
+    assert _step(cur) == {"asked": 2, "named": 0} and _cards(cur) == called
+
+
 def test_a_step_cut_short_goes_on_at_the_next_start(cur, shelf, before, monkeypatch):
     import db_migrate
     import db_pool
@@ -558,8 +569,8 @@ def test_a_step_cut_short_goes_on_at_the_next_start(cur, shelf, before, monkeypa
     monkeypatch.setattr(db_pool, "ID_BATCH", 1)
     real, left = scanner.name_by_discs, iter([1, 1])
 
-    def cut(db, albums, *a):
-        n = real(db, albums, *a)
+    def cut(*a, **k):
+        n = real(*a, **k)
         next(left)                                                      # the third is named, and not committed
         return n
     monkeypatch.setattr(scanner, "name_by_discs", cut)
