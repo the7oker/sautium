@@ -2770,7 +2770,8 @@ class HqpBackend(PlayerBackend):
         playlist behind the entry it reads is made the queue's again from
         that entry on, as a tail repair does; stopped, it takes the queue
         afresh, resting where it rested — the spot, else the slot it stood
-        on. The entry it reads, or one before it, cannot be replaced where it
+        on — unless a start is on its way into it (_start_on_its_way), which
+        that hand-over would drop. The entry it reads, or one before it, cannot be replaced where it
         stands, nor can any on a playlist that is no mirror: the next
         hand-over that reads the playlist takes it again (_reshaped), and a
         start parked on the stream goes as a play press, which hands HQPlayer
@@ -2806,6 +2807,10 @@ class HqpBackend(PlayerBackend):
                     self._drifted("HQPlayer holds an entry Sautium did not put there")
                     self._reshaped.add(token)
                     press = True
+                    return
+                if self._start_on_its_way():
+                    self._reshaped.add(token)
+                    press = True            # that start hands the queue over itself
                     return
                 spot = self._spot_at()
                 rests = (playing[1] if playing is not None and not playing[2] else None)

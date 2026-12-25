@@ -8986,6 +8986,33 @@ def test_a_refetch_in_another_shape_while_stopped_keeps_where_hqplayer_rested(fa
         b.shutdown()
 
 
+def test_a_tap_that_waits_for_a_refetch_in_another_shape_plays_on_a_stopped_hqplayer(fake, monkeypatch):
+    """HQPlayer rests stopped; a tap waits for the bytes of its stream, and
+    they come back in another shape: HQPlayer is to take that entry again. The
+    tap's own start hands it the queue: taken afresh before, the queue was
+    newer than the tap and dropped it."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4, lane=True)
+    proxy = streaming_service.get_proxy()
+    try:
+        assert _wait(lambda: proxy._peek(toks[4]).audio is not None)       # the window's refetch
+        assert b.stop()
+        _stopped(mgr, fake)
+        prov.go.clear()
+        prov.data = b"fLaC" + b"\x01" * 2000
+        proxy.enforce_budget({toks[2], toks[3]}, [toks[4]], 0)             # slot 4's bytes dropped again
+        n = len(fake.commands)
+        assert b.select(4, "stream-4")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        prov.go.set()
+        assert _wait(lambda: fake.track == 4 and fake.state == int(PlaybackState.PLAYING)), (
+            fake.track, fake.state)
+        sent = _edits_sent(fake, n)
+        assert sent.count("PlaylistAdd") == 4, sent     # the queue once
+    finally:
+        prov.go.set()
+        b.shutdown()
+
+
 def test_a_refetch_in_another_shape_on_a_tail_mirror_is_handed_again(fake, monkeypatch):
     """On a tail mirror, as in step: an entry behind the one HQPlayer reads
     whose stream came back in another shape is handed to it again."""
