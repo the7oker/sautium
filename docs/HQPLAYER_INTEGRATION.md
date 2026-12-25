@@ -1121,8 +1121,12 @@ comes after the control port answers again — so neither can end the wait.
     made in HQPlayer's own window that keeps the number of entries and the
     place of the one playing — two others swapped, one removed and one added
     — is not seen by the count: until the canary's next read (up to 30 s) a
-    removal or a new order here goes by the queue's places, and a tap until
-    the next tick reads any such edit. A rebuild, of a playing, a paused or a
+    removal or a new order here goes by the queue's places. A tap goes by them
+    too: after an edit there that changes the count, until the next tick
+    reads it, and on a stopped HQPlayer, which counts nothing, until the
+    canary's read — up to 30 s in which the tap may start the entry put at its
+    track's place (left as of 2026-12-25: closing it costs one PlaylistGet
+    before the sound at every tap and every Play from a stop). A rebuild, of a playing, a paused or a
     stopped HQPlayer (the last two since 2026-12-25),
     checks the entry it was planned on in the playlist HQPlayer holds, its
     ways in as they were handed (`_Layout.kept`), never in the one it is

@@ -9001,8 +9001,8 @@ class HqpBackend(PlayerBackend):
     def _unread(self, h: HQPlayerClient, now, entry: Optional[Entry], layout: _Layout) -> Optional[Callable]:
         """None while HQPlayer, as `now` finds it, still reads `entry` of
         `layout` — playing or paused on it, by what its entry names
-        (_entry_read); any entry of it where the plan stands on a slot it does
-        not hold (None) — or rests stopped on `layout` as it was handed,
+        (_entry_read); never where the plan stood on a slot it does not hold
+        (None) — or rests stopped on `layout` as it was handed,
         listed: a stopped HQPlayer's Status counts no entries (Desktop says 0,
         whatever its playlist holds); else what settles the mirror once
         the sequence is over: lost where HQPlayer moved on, opens an entry,
@@ -9013,7 +9013,7 @@ class HqpBackend(PlayerBackend):
             return self._as_handed(h, now, layout)[1]
         if now.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             reads, settle = self._entry_read(h, now, layout)
-            if settle is not None or entry is None or reads == entry:
+            if settle is not None or reads == entry:
                 return settle
         return lambda: self.lose_mirror("HQPlayer does not read the slot a new order was planned on")
 

@@ -6193,8 +6193,7 @@ def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_
         mgr.queue.append([_item("E:/Music/A/04.flac", 4)])
         with fake._lock:
             fake.playlist = ["file:///E:/Music/A/01.flac", "file:///E:/Music/X/09.flac",
-                             "file:///E:/Music/A/02.flac", "file:///E:/Music/X/10.flac",
-                             "file:///E:/Music/A/03.flac"]
+                             "file:///E:/Music/A/02.flac", "file:///E:/Music/A/03.flac"]
             fake.track, fake.state, fake.position = 3, PLAYING, 10.0
         b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
         assert _wait(lambda: fake.playlist == [

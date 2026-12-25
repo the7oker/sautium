@@ -13741,7 +13741,8 @@ def test_no_edit_by_place_removes_an_entry_put_in_hqplayers_own_window(
     assert _edits_sent(fake) == [] and fake.playlist == left, (fake.playlist, _edits_sent(fake))
     if edit != "play next" or state == "playing":
         assert [it.track_id for it in mgr.queue.snapshot()] == queue
-    _left_alone(mgr, b, fake, left, mirror=b._mirror)
+    assert b._mirror == "drift"
+    _left_alone(mgr, b, fake, left)
 
 
 def test_an_entry_put_in_hqplayers_own_window_is_read_at_the_next_tick(fake, output, monkeypatch):
@@ -13948,6 +13949,34 @@ def test_a_rebuild_clears_no_entry_put_in_hqplayers_own_window(fake, output, mon
     if state == "stopped":                          # a pause only resumes, repaired behind
         assert _wait(lambda: fake.playlist == [_A.format(i) for i in (3, 1, 2)]
                      and fake.state == int(PlaybackState.PLAYING), timeout=10), fake.playlist
+
+
+def test_a_new_order_planned_at_a_gap_never_stops_what_hqplayer_began_to_play(fake, output, monkeypatch):
+    """HQPlayer rests stopped with the spot on a slot it does not hold, a file
+    it refused, and a new order is planned there: a rebuild. Before that goes
+    the person starts a track in HQPlayer's own window. It plays on, and the
+    new order is the queue's."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.refuse.add("A/04")
+    assert mgr.append([_item(f"E:/Music/A/0{i}.flac", i) for i in (4, 5)]) == 2
+    assert b.stop()
+    _stopped(mgr, fake)
+    b._set_spot(mgr.queue.item_at(4), 0)
+    assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 4, "position": 0}), mgr._latest_status
+    _unpolled(b)
+    apply = mgr.apply_reorder
+
+    def played_there_first(plan):
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 0.0
+        return apply(plan)
+    monkeypatch.setattr(mgr, "apply_reorder", played_there_first)
+    fake.commands.clear()
+    order = ["track-4", "track-1", "track-2", "track-3", "track-5"]
+    player_router.reorder(player_router.ReorderRequest(order=order))
+    assert _edits_sent(fake) == [] and fake.state == int(PlaybackState.PLAYING), _edits_sent(fake)
+    assert [it.track_id for it in mgr.queue.snapshot()] == order
 
 
 def test_a_count_hqplayer_keeps_giving_wrong_is_read_once(fake, output, monkeypatch):
