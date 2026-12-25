@@ -969,7 +969,6 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
                      cover_url=cover_url, preview=True, provider="test")
 
 
-@pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
 @pytest.mark.parametrize("waits", ["a load's read", "what a Seek showed"])
 def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy, renderers, nodes, quality,
                                                                 monkeypatch, stored, waits):
@@ -1014,6 +1013,7 @@ def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy,
         assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
 
 
+@pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
 @pytest.mark.parametrize("preload", [True, False])
 def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,
                                                                   monkeypatch, preload, picture):
