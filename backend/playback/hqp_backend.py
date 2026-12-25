@@ -130,6 +130,9 @@ class _DspChange:
         # (queue item, second, queue generation) HQPlayer played when the
         # change began: where it resumes if the change leaves it stopped
         self.spot: Optional[tuple] = None
+        # The backend that resume is a start of, still to be carried out while
+        # the change lasts (HqpBackend._carry)
+        self.resumes: Optional["HqpBackend"] = None
         self.n: Optional[int] = None
         self.applied: Dict[str, Any] = {}
         self.failed: Dict[str, str] = {}
@@ -160,6 +163,8 @@ class _DspChange:
         try:
             self._carry_out()
         finally:
+            if self.resumes is not None:
+                self.resumes._carried()
             self.finished.set()
 
     def _carry_out(self) -> None:
@@ -179,7 +184,11 @@ class _DspChange:
                 hqp_benchmark.left_by_person(link.host, link.port, "a DSP change came first")
                 hqp_ab.left_by_person(link.host, link.port)
                 hqp = link.client
-                self.spot = self._spot_of(hqp.get_status())
+                backend = link.attached
+                self.spot = self._spot_of(backend, hqp.get_status())
+                if self.spot is not None:
+                    self.resumes = backend
+                    backend._carry()
                 try:
                     for knob in DSP_KNOBS:
                         try:
@@ -306,15 +315,14 @@ class _DspChange:
                 return None
         return one
 
-    def _spot_of(self, status) -> Optional[tuple]:
+    def _spot_of(self, backend: Optional["HqpBackend"], status) -> Optional[tuple]:
         """What HQPlayer plays as the change begins, read in its command
         sequence — a slot of the queue as it is now, named by what its entry
         is (_playing) — with its second and the queue's generation; None
         while it plays nothing of the queue, the output driving it is
-        another, or it plays only because a queue mutation holds the
-        person's Pause or Stop (halt_owed): no resume over it."""
+        another than `backend`, or it plays only because a queue mutation
+        holds the person's Pause or Stop (halt_owed): no resume over it."""
         from playback.manager import manager
-        backend = self.link.attached
         if (status is None or status.state != PlaybackState.PLAYING
                 or backend is None or manager.active is not backend
                 or backend.halt_owed()):
@@ -1536,9 +1544,11 @@ class HqpBackend(PlayerBackend):
         # next), a play press takes it on, or HQPlayer came back with a
         # playlist of another's: a Play is no word on a list made after it.
         # One owner at a time: a press under way, else the mutations whose
-        # words and starts are still to be carried out (_carrying, under
-        # _press_lock: queue_start and the threads it leaves), else the
-        # reconverge (_follow_queue asks). Under _mirror_lock
+        # words and starts are still to be carried out, or a DSP change's
+        # resume (_carrying, under _press_lock: queue_start, the threads it
+        # leaves, _DspChange), else a start on its way into a stopped HQPlayer
+        # (_start_on_its_way), else the reconverge (_follow_queue asks).
+        # Under _mirror_lock
         self._reconverge_due: Optional[str] = None
         self._carrying = 0
         self._left_to_carry = False     # a reconverge left it to them: their end asks for it (_carried)
@@ -3147,11 +3157,12 @@ class HqpBackend(PlayerBackend):
     def _follow_queue(self) -> None:
         """_reconverge's step, under the queue lock. A play press under way
         takes the queue to HQPlayer itself — one a new queue overtook takes
-        none — and so may the words a mutation held, or a start it owes, once
-        they are carried out (_carrying): a hand-back in between is a rebuild
-        newer than they are, which drops them (B-528). It stays due, for
-        their end to ask for; so it does where HQPlayer did not say what it
-        holds, or a stop is under way."""
+        none — and so may the words a mutation held, a start it owes, or the
+        resume of a DSP change that stops HQPlayer, once they are carried out
+        (_carrying): a hand-back in between is a rebuild newer than they are,
+        which drops them (B-528). It stays due, for their end to ask for; so
+        it does where HQPlayer did not say what it holds, a stop is under way
+        or a start is (_start_on_its_way): the poller's reads see that end."""
         with self._press_lock:
             pressed = self._live(self._pressed) is not None
             carried = self._left_to_carry = not pressed and self._carrying > 0
@@ -3166,7 +3177,8 @@ class HqpBackend(PlayerBackend):
 
         def read(h: HQPlayerClient) -> tuple:
             status = h.get_status()
-            if status is None or not status.state.known or status.state == PlaybackState.STOPREQ:
+            if (status is None or not status.state.known or status.state == PlaybackState.STOPREQ
+                    or (status.state == PlaybackState.STOPPED and self._start_on_its_way())):
                 return None, None       # nor asked into the silence: its gate would refuse it
             playlist = h.get_playlist()
             return status, (playlist if h.last_error is None else None)
@@ -5345,10 +5357,16 @@ class HqpBackend(PlayerBackend):
             if carries:
                 self._carried()
 
+    def _carry(self) -> None:
+        """A start or words still to be carried out (_carrying), till _carried."""
+        with self._press_lock:
+            self._carrying += 1
+
     def _carried(self) -> None:
-        """The words and the start one mutation left are carried out, or
-        dropped (_carrying): the hand-back a reconverge left to them is asked
-        for, where none of them took it on."""
+        """The words and the start one mutation left, or a DSP change's
+        resume, are carried out, or dropped (_carrying): the hand-back a
+        reconverge left to them is asked for, where none of them took it
+        on."""
         with self._press_lock:
             self._carrying -= 1
             asks = self._left_to_carry and self._carrying == 0
@@ -5360,8 +5378,7 @@ class HqpBackend(PlayerBackend):
     def _carry_later(self, carry: Callable[[], Any]) -> None:
         """A start or words a build holds off, sent once it is done, on a
         thread of their own: still to be carried out till then (_carrying)."""
-        with self._press_lock:
-            self._carrying += 1
+        self._carry()
 
         def run() -> None:
             try:
@@ -5716,7 +5733,9 @@ class HqpBackend(PlayerBackend):
         """An answer on the link's client. Sent by an intent, it is a step of
         that intent's attempt (superseded or not); from anywhere else a stop,
         a pause, a DSP change or a replaced playlist HQPlayer took means the
-        owner moved on — one it refused changed nothing. A Seek HQPlayer took
+        owner moved on — one it refused changed nothing, and a DSP change
+        before the attempt's start went is waited out: the start goes behind
+        it, watched still (since 2026-12-25). A Seek HQPlayer took
         sets the position's clock (_clocked), and where the attempt watched
         reads its position from (diag.Attempt.sought)."""
         mine = getattr(self._local, "attempt", None)
@@ -5751,6 +5770,8 @@ class HqpBackend(PlayerBackend):
             att.sought(outcome)
             return
         a = outcome.attributes
+        if att.t0 is None and outcome.command in _TAKES:
+            return              # a DSP change its start, still to go, waits out (_start_after_build)
         if (outcome.command in diag.OWNER_COMMANDS
                 or (outcome.command == "PlaylistAdd" and a.get("clear") == "1")
                 or (outcome.command == "PlaylistRemove"
@@ -6314,6 +6335,18 @@ class HqpBackend(PlayerBackend):
             return bool(pressed)
         att = self._attempt
         return att is not None and att.under_way() and not self._taken()
+
+    def _start_on_its_way(self) -> bool:
+        """Is a start on its way into an HQPlayer read stopped just now? One
+        that waits for its stream (_parked_now), one under way — the node's
+        own, HQPlayer building it stopped on no entry, or HQPlayer's own
+        advance between two tracks (_start_under_way) — or that advance not
+        told from the end of the music yet: the poller has not read the stop.
+        The queue taken afresh now would stop it, or drop it as the older
+        word (B-528)."""
+        before = self._before
+        return (self._parked_now() is not None or self._start_under_way()
+                or before is None or before[0].state != PlaybackState.STOPPED)
 
     def _start_is_this_play(self, n: Optional[int]) -> bool:
         """A Play numbered `n` (None: a held one carried out), its turn come:

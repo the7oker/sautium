@@ -14810,6 +14810,123 @@ def test_what_a_build_holds_off_after_a_rebuild_goes_before_a_hand_back(fake, ou
         fake.playlist, b._mirror, fake.state, seen)
 
 
+def test_a_new_albums_start_hqplayer_still_builds_is_not_stopped_by_a_hand_back(fake, output, monkeypatch):
+    """An album is played while HQPlayer still opens its last file, the answer
+    owed. Its Play goes, and HQPlayer builds the start, answering, stopped on
+    no entry; then it answers that add, and the hand-back comes due. The
+    start on its way is not stopped for it: the album plays, and what is
+    missing is put behind."""
+    mgr, b = output
+    go = fake.probe_holds["B/03"] = threading.Event()
+    monkeypatch.setattr(b._link.client, "timeout", 0.4)
+    fake.cuda_polls = 6
+    assert mgr.replace_queue(_b_album() + [_item("E:/Music/B/04.flac", 14)], play=True)[0] == 4
+    monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
+    assert b._link.owed is not None
+    n = len(fake.commands)
+    go.set()
+    want = [f"file:///E:/Music/B/0{i}.flac" for i in (1, 2, 3, 4)]
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=30), (b._mirror, fake.playlist)
+    assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 1)
+
+
+def test_a_start_that_waited_out_a_filters_build_is_not_stopped_by_a_hand_back(fake, output, monkeypatch):
+    """A new order owes its start when the person changes the filter: the
+    start waits out that build and goes. HQPlayer builds it stopped on no
+    entry, answering, with a track missed meanwhile to be handed back: that
+    waits till the start sounds — a filter change made before a start went
+    ends no watch of it."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    begin, once = b.queue_start, []
+
+    def as_a_build_begins():
+        if threading.current_thread().name != "hqp-reconverge" and not once:
+            once.append(1)
+            fake.build("SetFilter", 2.0)
+            assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+            fake.cuda_polls = 3
+            b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+            with fake._lock:
+                fake.playlist.pop()
+        return begin()
+    monkeypatch.setattr(b, "queue_start", as_a_build_begins)
+    n = len(fake.commands)
+    player_router.reorder(player_router.ReorderRequest(order=["track-2", "track-1", "track-3"]))
+    want = [_A.format(i) for i in (2, 1, 3)]
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step"
+                 and fake.state == int(PlaybackState.PLAYING), timeout=30), (fake.playlist, b._mirror, fake.state)
+    assert _edits_sent(fake, n) == ["Stop"] + ["PlaylistAdd"] * 4, _edits_sent(fake, n)
+
+
+@pytest.mark.parametrize("seen", ["as it stops", "by the hand-back first", "as a slow file is taken"])
+def test_a_hand_back_between_two_tracks_never_stops_the_music(fake, output, monkeypatch, seen):
+    """HQPlayer is to get back a track it missed, and stops on no entry
+    between two tracks — the tail of one, the build of the next: the hand-back
+    comes due as the poller reads that stop, meets it before any tick has
+    told it, or was owed a slow file HQPlayer takes just then. The music goes
+    on, and the track missed is put behind it."""
+    mgr, b = output
+    assert _read_on(fake, lambda: (mgr._latest_status.get("position") or 0) >= 1, limit=10)
+    fake.advance_polls = 5
+    want = [_A.format(i) for i in (1, 2, 3, 4)]
+    if seen == "as a slow file is taken":
+        go = _an_add_owed(fake, mgr, b, monkeypatch, "slow")
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+        want.insert(3, "file:///E:/Music/S/slow.flac")
+        fake.length = int(fake.position) + 3
+        assert _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED), limit=8)
+        n = len(fake.commands)
+        go.set()
+    else:
+        fake.length = int(fake.position) + 3
+        assert _read_on(fake, lambda: b._before[0].length == fake.length, limit=5), b._before
+        _unpolled(b)
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+        n = len(fake.commands)
+        if seen == "as it stops":
+            fake.end_now()
+        else:
+            follow, ended = b._follow_queue, []
+
+            def as_the_track_ends():
+                if not ended:
+                    ended.append(1)
+                    fake.end_now()
+                return follow()
+            monkeypatch.setattr(b, "_follow_queue", as_the_track_ends)
+        _polled(b)
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=40), (b._mirror, fake.playlist)
+    assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+
+
+def test_the_music_a_filter_change_stopped_goes_on_before_a_hand_back(fake, output, monkeypatch):
+    """HQPlayer is to get back a track it missed; the person changes the
+    filter, and HQPlayer stops for its build. The hand-back finds it stopped
+    before the change has the music go on: a rebuild then would drop that
+    resume as the older word. It waits for it."""
+    mgr, b = output
+    _unpolled(b)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    looked = _followed(b, monkeypatch)
+    resume = b.resume_after_rebuild
+
+    def after_the_hand_back(*a, **kw):
+        assert looked.wait(10)
+        return resume(*a, **kw)
+    monkeypatch.setattr(b, "resume_after_rebuild", after_the_hand_back)
+    fake.build("SetFilter", 2.0, stops=True)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    _polled(b)
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)] and b._mirror == "step"
+                 and fake.state == int(PlaybackState.PLAYING), timeout=30), (
+        fake.playlist, b._mirror, fake.state)
+
+
 def test_a_rebuild_checks_the_entry_read_in_the_playlist_hqplayer_holds_not_the_one_it_hands(
         fake, output, monkeypatch):
     """HQPlayer's Status names no URI (HQPlayer 5): its place says which

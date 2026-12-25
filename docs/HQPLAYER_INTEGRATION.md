@@ -1004,8 +1004,12 @@ comes after the control port answers again — so neither can end the wait.
     time (since 2026-12-25, B-649, B-528): a play press under way; else the
     words and the start of the queue mutation that lost the mirror, until they
     are carried out — a hand-back in between was a rebuild newer than they
-    were, and dropped a Play made while a radio's clear was on its way — else
-    the reconverge, which leaves it to either and is asked for at their end.
+    were, and dropped a Play made while a radio's clear was on its way — or
+    the resume of a DSP change that stopped HQPlayer; else, on a stopped
+    HQPlayer, a start on its way — a tap that waits for its stream, a start
+    HQPlayer builds stopped on no entry, its own advance between two tracks:
+    the queue taken afresh sent a Stop into each — else
+    the reconverge, which leaves it to any of them and is asked for at their end.
     It stays due until the queue is handed over (HQPlayer refusing that
     hand-over ends it: the next Play; so does a fault of the node's own, a URI
     it cannot make), a press takes it on, or the playlist
@@ -2640,7 +2644,9 @@ proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
 expected entry is in it and whose entry it plays. A stop, a pause, a DSP change
 or a replaced playlist sent through the HQPlayer's link (the
-Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's,
+Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's
+— but a DSP change made before its start went, whose build that start waits
+out and goes behind, watched still (since 2026-12-25) —
 and so does a DSP change made anywhere — it shows in the status, and a stop
 HQPlayer makes for its build (6.2.3 on Windows did; 6.2.4 plays on) is that
 change, not a failure. A Stop from HQPlayer's own window or another
@@ -2840,7 +2846,8 @@ holds, or a newer word that superseded its start, leaves none. It is worked
 out as each status is said, never kept with the status it rides on — a
 silence says the last status again, and the start may have ended since — so
 it ends with the start and with every other end of the attempt: its verdict,
-a Pause or a Stop, another intent, a DSP change (as HQPlayer answers it),
+a Pause or a Stop, another intent, a DSP change once the start went (as
+HQPlayer answers it),
 the output switched, HQPlayer gone (said again as soon as the attempt closes
 on a read HQPlayer did not answer, never only at the five misses that say it
 disconnected). A queue edit while HQPlayer is stopped keeps it on the
