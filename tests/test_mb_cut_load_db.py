@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import math
-import re
 import subprocess
 import sys
 import tarfile
@@ -159,7 +158,7 @@ def _frozen(node) -> bool:
     """Every page of every table the loader made is frozen (COPY … WITH (FREEZE)): what the index build
     after it marks on a page goes into the log, the page whole."""
     node.cur.execute("SELECT relname, relpages, relallfrozen FROM pg_class WHERE oid = ANY(%s::regclass[])",
-                     [t for t, _ in mb.TABLES])
+                     ([t for t, _ in mb.TABLES],))
     rows = node.cur.fetchall()
     assert len(rows) == 3 and all(pages > 0 for _, pages, _ in rows)
     return all(pages == frozen for _, pages, frozen in rows)
@@ -324,11 +323,13 @@ def test_the_log_takes_no_loaded_table_whole(node, monkeypatch):
     assert table > 18_000_000 and logged < table / 4
 
 
-@pytest.mark.parametrize("reads", ["a session", "pg_dump"])
-def test_a_reader_from_before_the_load_sees_the_new_table_whole(node, scratch_dsn, reads):
+def test_a_reader_from_before_the_load_sees_the_new_table_whole_or_none_of_it(node, scratch_dsn):
     """Its snapshot is older than the rows, which are frozen: it never saw
     the old table, and the new one's name is given only to all of it. Not
-    frozen, they were none to it: an empty table."""
+    frozen, they were none to it: an empty table. A pg_dump on that snapshot
+    looks for the old table by its number and stops with an error, frozen or
+    not; one that holds the tables already keeps the change of place waiting
+    (test_backup_beside_a_load_db)."""
     import psycopg2
     reader = psycopg2.connect(scratch_dsn)
     reader.set_session(isolation_level="REPEATABLE READ")
@@ -338,14 +339,11 @@ def test_a_reader_from_before_the_load_sees_the_new_table_whole(node, scratch_ds
             snapshot = cur.fetchone()[0]
             node.publish(NEW)
             mb.stream_load("mbdump", NEW)
-            if reads == "a session":
-                cur.execute("SELECT name FROM mb_artist")
-                names = [name for name, in cur.fetchall()]
-            else:
-                dumped = subprocess.run(["pg_dump", "--data-only", "-t", "mb_artist", f"--snapshot={snapshot}",
-                                         scratch_dsn], capture_output=True, text=True, check=True).stdout
-                names = re.findall(r"Artist \d+ of [\d-]+", dumped)
-        assert sorted(names) == sorted(f"Artist {n} of {NEW}" for n in range(1, ROWS + 1))
+            cur.execute("SELECT name FROM mb_artist")
+            assert sorted(name for name, in cur.fetchall()) == sorted(f"Artist {n} of {NEW}" for n in range(1, ROWS + 1))
+            dump = subprocess.run(["pg_dump", "--data-only", "-t", "mb_artist", f"--snapshot={snapshot}", scratch_dsn],
+                                  capture_output=True, text=True)
+            assert dump.returncode != 0 and "Artist " not in dump.stdout
     finally:
         reader.close()
 
