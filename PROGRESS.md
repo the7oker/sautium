@@ -1317,7 +1317,9 @@ implementation details live in the code, DB and git history.
   at all, the canary judging a Status read before two removals landed. Now
   the entry is placed by its URI in the playlist read in the same sequence
   (`_entry_in`; a tail edit lists it, one PlaylistGet more; in step none
-  while the place and the URI agree, and where they disagree the playlist
+  while the place and the URI agree — and, since 2026-12-25, B-649, the
+  Status counts as many entries as the node handed over, which it does not
+  while stopped — and where they disagree the playlist
   listed decides — an edit made in HQPlayer's own window and not read yet
   leaves nothing edited by place and gets the canary's verdict, drift, as a
   play next's listed playlist does: `_entry_read`), the place only the

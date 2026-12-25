@@ -159,7 +159,8 @@ no internet access ("not authenticated and no internet access").
     on Desktop 6.2.3 playing a local file at DSD256 (2026-10-02): `output_fill`
     0.98–1.0 and `process_speed` 2.3–3.0, `input_fill` **-1** — a file HQPlayer
     opens itself has no input buffer; `tracks_total` - the playlist's
-    length, `active_mode` / `active_filter` / `active_shaper` / `active_rate` -
+    length, 0 while stopped whatever it holds (Desktop 6.1.1 to 6.3.3, read
+    2026-10-11 to 2026-10-21), `active_mode` / `active_filter` / `active_shaper` / `active_rate` -
     what the engine runs right now, by name (read since 2026-10-02 for the
     playback trace; `active_mode` rides the player status since 2026-10-07,
     for the peak meter's SDM arc, and since 2026-10-22, in SDM mode, what the
@@ -980,7 +981,11 @@ comes after the control port answers again — so neither can end the wait.
     removals and new orders are the queue's alone, and once HQPlayer answers
     again it gets the queue back, once per loss (`HqpBackend._reconverge`):
     playing or paused on an entry of ours, what lies behind that entry is
-    replaced by remove-after / re-append, the sound never stopped; stopped,
+    replaced by remove-after / re-append, the sound never stopped — unless an
+    entry the node never gave HQPlayer is among it (put there in HQPlayer's
+    own window, by another controller; since 2026-12-25, B-649: until then it
+    was removed): the playlist is left as it is, drifted, and the next Play
+    takes HQPlayer back; stopped,
     it takes the queue afresh; playing or paused on an entry not ours, or on
     a file queued at more than one slot it holds (no verdict which one it
     reads), it stays lost — stopped there it takes the queue afresh, at no
@@ -1034,9 +1039,12 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer's playlist by the URI its Status names, the place the Status
     gives only the tie-break between two of the same (`_entry_in`, since
     2026-12-19, B-502): a removal or a new order lists the playlist in its
-    own sequence for it where the Status names a URI — one PlaylistGet more
+    own sequence for it — one PlaylistGet more
     each, asked as any request of the sequence is, behind a build the link
-    waits out — a play next already did. Until then the place alone placed it, and a Status that
+    waits out — a play next already did. What the playlist holds behind that
+    entry must be the queue behind the slot (since 2026-12-25, B-649): an
+    entry put there in HQPlayer's own window has nothing edited by a place —
+    the edit is the queue's, the playlist drifted. Until then the place alone placed it, and a Status that
     still gave the place from before a removal ahead of the entry (the
     answers in transit's shape) put the edit one entry further on. A play next whose anchor HQPlayer
     moved past since the status it came from goes behind what HQPlayer
@@ -1086,15 +1094,26 @@ comes after the control port answers again — so neither can end the wait.
     the place alone had it remove the entry there, another controller's
     playing one among them) — removes nothing, the mirror lost. In step a removal and a new order take no request more
     while the slot the Status's place gives is the one its URI names, or it
-    names none (HQPlayer 5); where the two disagree — that lag, or an edit
-    made in HQPlayer's own window no tick has read yet — they list
+    names none (HQPlayer 5), and it counts as many entries as the node handed
+    over (since 2026-12-25, B-649: an entry put behind the one playing in
+    HQPlayer's own window moved every place after it, the place and the URI
+    agreeing still, and a removal here took that entry out); where they
+    disagree — that lag, or an edit
+    made in HQPlayer's own window no tick has read yet — and on a stopped
+    HQPlayer, whose Status counts nothing, they list
     HQPlayer's playlist in the same sequence: still the queue's, the entry
     the URI names there is the one read; another, nothing is edited by a
     place (it would land on another entry, the one playing among them), the
     edit is the queue's, and the playlist listed gets the canary's verdict —
     an edit made elsewhere drifts, never undone behind the entry read by a
     reconverge (`_entry_read`). A play next in step judges the playlist it
-    lists the same way before it counts a place from the queue's. A rebuild
+    lists the same way before it counts a place from the queue's. An edit
+    made in HQPlayer's own window that keeps the number of entries and the
+    place of the one playing — two others swapped, one removed and one added
+    — is not seen by the count: until the canary's next read (up to 30 s) a
+    removal or a new order here goes by the queue's places, and a tap until
+    the next tick reads any such edit. A rebuild, of a playing, a paused or a
+    stopped HQPlayer (the last two since 2026-12-25),
     checks the entry it was planned on in the playlist HQPlayer holds, its
     ways in as they were handed (`_Layout.kept`), never in the one it is
     about to hand. The reconverge's repair lists the playlist again with its
@@ -1132,7 +1151,8 @@ comes after the control port answers again — so neither can end the wait.
     the canary does (since 2026-10-13): another controller's, or one that is
     no longer the queue, is drifted before a tap can select into it — and so
     does the poller's first answer that reads an entry not ours while the
-    mirror is in step (once per entry and queue version), and the first
+    mirror is in step, or (since 2026-12-25) counts another number of entries
+    than the node handed over (once per entry, count and queue version), and the first
     whose take moved (its `track_serial` past the tick before's) with no
     command of the node's sent since that makes HQPlayer take an entry — a
     start, a DSP setting it may rebuild the transport for (since
@@ -1145,7 +1165,8 @@ comes after the control port answers again — so neither can end the wait.
     onto may be one another controller put behind ours (a Roon that keeps its link, above).
   - **The play press** on a playlist that is no mirror: Play on a pause of
     an entry of ours only resumes (the tail behind the entry read is
-    repaired as above); Play from a stop, a tap, Next or Previous while it
+    repaired as above, what another put there taken out: a person's Play);
+    Play from a stop, a tap, Next or Previous while it
     plays — and a Play or a tap while another controller holds HQPlayer,
     its entry playing or paused at the last tick, whatever the canary last
     said (since 2026-11-01: never HQPlayer's own Play, nor a resume of that
