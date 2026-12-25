@@ -35,6 +35,7 @@ from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
 from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm
+from canon.genres import materialize_album_genres, materialize_artists_genres
 from canon.occurrence import TRACK_LENGTH_FIT_S
 from canon.match import (SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, match_whole_gids, _name_exact_gids,
                          _own_spellings, names_nobody, part_mbids, registered_whole, respelt_whole)
@@ -2623,7 +2624,8 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                          exc_info=True)
     if st["bound"] and not dry_run:
         # The groups it bound keep one row of this node's own each: a phantom
-        # of the group minted under another key folds into the album (B-519)
+        # of the group minted under another key folds into the album (B-519);
+        # and MusicBrainz's genres of them
         try:
             with SessionLocal() as db:
                 st["folded"] = fold_group_rows(db, [r[0] for r in db.execute(_sql(
@@ -2631,9 +2633,10 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                     "AND musicbrainz_id IS NOT NULL AND mb_match_confidence IS DISTINCT FROM 'ai'"),
                     {"ids": sorted({r["album_id"] for r in todo})})])["pairs"]
                 db.commit()
+            materialize_album_genres(sorted({r["album_id"] for r in todo}))
         except Exception:
             st["failed"] += 1
-            logger.error("album residue: the bound groups' rows failed to fold", exc_info=True)
+            logger.error("album residue: the bound groups' rows or genres failed", exc_info=True)
     st["abstained"] = dict(st["abstained"])
     logger.info("distill_album_residue: %s",
                 {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})
@@ -3707,8 +3710,9 @@ def _settle(p: _Pass, copies: list) -> None:
 
 
 def _editions(p: _Pass, artists: list, attach: bool = False) -> None:
-    """The editions of the artists' albums. One whose editions fail costs its
-    artists another pass."""
+    """The editions of the artists' albums, then MusicBrainz's genres of the
+    groups their albums hold by now. One whose editions fail costs its artists
+    another pass, as the genres do."""
     lost = apply_editions(dry_run=False, artist_ids=artists, waiting=p.waiting, take_arriving=p.take_arriving,
                           attach=attach)["failed"]
     if lost:
@@ -3716,6 +3720,12 @@ def _editions(p: _Pass, artists: list, attach: bool = False) -> None:
             SELECT DISTINCT artist_id::text AS id FROM album_artists
              WHERE role = 'primary' AND album_id = ANY(%(lost)s::uuid[]) AND artist_id = ANY(%(ids)s::uuid[])""",
             {"lost": lost, "ids": artists}))
+    try:
+        materialize_artists_genres(artists)
+    except Exception as e:
+        p.st["errors"] += 1
+        p.failed.update(artists)
+        logger.error("canon: the MusicBrainz genres of a batch's albums failed: %s", e)
 
 
 def _name_batch(p: _Pass, done: list) -> None:

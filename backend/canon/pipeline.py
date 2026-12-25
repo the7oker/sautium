@@ -6,8 +6,9 @@ phantoms via genre overlap (`phantom.canonize_phantom_similars`) — in one pass
 
 It is a behavior-preserving COMPOSITION of the existing per-purpose runners, not
 a reimplementation: each runner keeps its own watermark/idempotence. Genre
-materialization is wired at its two natural seams (discography mints phantom
-albums → `genres.materialize_album_genres`; dump reload → `refresh_album_mb_genres`),
+materialization is wired where a group is written (discography mints phantom
+albums and the content canon gives an owned album its group →
+`genres.materialize_album_genres`; dump reload → `refresh_album_mb_genres`),
 so the pass itself does not re-run a genre sweep.
 """
 import logging

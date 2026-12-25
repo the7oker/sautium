@@ -821,3 +821,90 @@ def test_a_merge_of_two_rows_that_name_files_is_due_where_one_was(node, source, 
             db.commit()
         cur.execute("SELECT name, to_char(last_mb_sync, 'YYYY-MM-DD') FROM artists")
         assert cur.fetchall() == [("Nova", right)]
+
+
+def test_an_album_has_its_groups_genres_with_its_group(node, monkeypatch):
+    """CANON-LOWS-1 (B-641, S6): MusicBrainz's genres came with a dump's load
+    and with a minted album alone, so an album recognised the day after had
+    none until the next load. Behind every step that writes groups each owned
+    album has its own group's genres and no other's, whichever tier gave it."""
+    from canon import content
+    from normalize_genres import normalize_genre_name
+    genres = ("Ambient", "Blues", "Country", "Disco", "Dub", "Folk", "Funk", "Gospel", "House", "Jazz", "Metal",
+              "Opera", "Punk", "Reggae", "Rock", "Ska", "Soul", "Techno", "Trance", "Waltz")
+
+    def wrong(cur) -> list:
+        cur.execute("""
+            SELECT al.title, g.name, ARRAY(SELECT x.name FROM album_genres ag JOIN genres x ON x.id = ag.genre_id
+                                            WHERE ag.album_id = al.id AND ag.source = 'mb')
+              FROM albums al LEFT JOIN mb_release_group rg ON rg.gid = al.musicbrainz_id
+              LEFT JOIN mb_release_group_tag rgt ON rgt.release_group = rg.id LEFT JOIN mb_genre g ON g.id = rgt.tag
+             WHERE EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)""")
+        return [r for r in cur.fetchall() if r[2] != ([normalize_genre_name(r[1])] if r[1] else [])]
+
+    tiers = {"overlap_verified": 0, "positional": 0, "residue": 0}
+    with node.cursor() as cur:
+        for seed in range(4):
+            files = World(cur, seed).files()
+            empty(cur)
+            cur.execute("TRUNCATE mb_genre, mb_tag, mb_release_group_tag, genres CASCADE")
+            cur.execute("""INSERT INTO mb_genre (id, name) SELECT n, lower(name)
+                             FROM unnest(%s::text[]) WITH ORDINALITY AS g(name, n)""", (list(genres),))
+            cur.execute("INSERT INTO mb_tag (id, name) SELECT id, name FROM mb_genre")
+            cur.execute("""INSERT INTO mb_release_group_tag (release_group, tag, count)
+                           SELECT id, row_number() OVER (ORDER BY id), 3 FROM mb_release_group""")
+            bring(files)
+            for _ in range(4):
+                assert content.canonicalize_pending()["errors"] == 0
+                assert wrong(cur) == [], ("canon", seed)
+                tiers["residue"] += content.distill_album_residue(dry_run=False)["bound"]
+                assert wrong(cur) == [], ("residue", seed)
+            cur.execute("SELECT mb_match_confidence::text, count(*) FROM albums "
+                        "WHERE mb_match_confidence IS NOT NULL GROUP BY 1")
+            for tier, n in cur.fetchall():
+                tiers[tier] += n
+    assert all(tiers.values()), tiers
+
+
+def test_the_genres_of_a_group_an_album_no_longer_holds_go(node):
+    """What the targeted form leaves is what a reload would; an album another
+    author gave keeps his genres, and one whose group is not here its own."""
+    from canon.genres import materialize_album_genres, refresh_album_mb_genres
+    from uuid_utils import genre_uuid
+    with node.cursor() as cur:
+        empty(cur)
+        cur.execute("TRUNCATE mb_genre, mb_tag, mb_release_group, mb_release_group_tag, genres CASCADE")
+        cur.execute("INSERT INTO mb_genre (id, name) VALUES (1, 'jazz'), (2, 'rock')")
+        cur.execute("INSERT INTO mb_tag (id, name) VALUES (1, 'jazz'), (2, 'rock')")
+        s = Slice(cur)
+        credit = s.credit((s.artist(mb_fakes.gid("Nova"), "Nova"), "Nova"))
+        rock, bare = (s.release_group(mb_fakes.gid(t), t, credit) for t in ("Rock", "Bare"))
+        cur.execute("INSERT INTO mb_release_group_tag (release_group, tag, count) VALUES (%s, 2, 4), (%s, 1, 0)",
+                    (rock, bare))
+        cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'Jazz')", (str(genre_uuid("Jazz")),))
+        albums = {}
+        for name, group, conf, imported in (("moved", "Rock", None, False), ("to a bare one", "Bare", None, False),
+                                            ("another author's", "Rock", None, True), ("not here", "Away", None, False),
+                                            ("judged", "Rock", "ai", False)):
+            albums[name] = str(uuid.uuid4())
+            cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence, imported) "
+                        "VALUES (%s, %s, %s, %s, %s)", (albums[name], name, mb_fakes.gid(group), conf, imported))
+            if name != "judged":
+                cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES "
+                            "(%s, %s, 'mb', 9), (%s, %s, 'filetag', 1)",
+                            (albums[name], str(genre_uuid("Jazz")), albums[name], str(genre_uuid("Jazz"))))
+
+        def held(source):
+            cur.execute("SELECT al.title, x.name, ag.count FROM album_genres ag JOIN albums al ON al.id = ag.album_id "
+                        "JOIN genres x ON x.id = ag.genre_id WHERE ag.source = %s ORDER BY 1, 2", (source,))
+            return cur.fetchall()
+        tagged = held("filetag")
+        assert materialize_album_genres(albums.values()) == 2
+        assert held("mb") == [("another author's", "Jazz", 9), ("another author's", "Rock", 4),
+                              ("moved", "Rock", 4), ("not here", "Jazz", 9)]
+        assert materialize_album_genres(albums.values()) == 0
+        assert held("filetag") == tagged
+        cur.execute("DELETE FROM albums WHERE title IN ('another author''s', 'not here')")
+        left = held("mb")
+        refresh_album_mb_genres()
+        assert held("mb") == left
