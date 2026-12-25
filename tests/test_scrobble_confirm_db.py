@@ -896,3 +896,70 @@ def test_the_names_rows_are_taken_in_their_order_by_every_writer(node, scratch_d
     finally:
         holder.close()
         thread.join(10)
+
+
+def _pointed(cur, minutes, title, song, source) -> None:
+    """A waiting listen of `title` whose service hung an MBID of `song` on it:
+    Last.fm a track's, ListenBrainz a recording's."""
+    _wait(cur, minutes, title)
+    hint, gid = {"lastfm": ("track_mbid", "t.gid"), "listenbrainz": ("recording_mbid", "r.gid")}[source]
+    cur.execute(f"""UPDATE pending_scrobbles p SET source = %s, {hint} = {gid}
+                      FROM mb_recording r JOIN mb_track t ON t.recording = r.id
+                     WHERE r.name = %s AND p.title = %s""", (source, song, title))
+    assert cur.rowcount == 1
+
+
+def _placed(conn, artist, dump) -> tuple:
+    """(the titles of the tracks the listens are on, the titles that wait)
+    once everything MusicBrainz was asked is answered."""
+    from canon import scrobbles
+    for _ in range(4):
+        scrobbles.bind_catalogue([artist])
+        if dump or not drain():
+            break
+    with conn.cursor() as cur:
+        cur.execute("SELECT lower(t.title) FROM listening_history h JOIN tracks t ON t.id = h.track_id ORDER BY h.started_at")
+        placed = [r[0] for r in cur.fetchall()]
+        cur.execute("SELECT title FROM pending_scrobbles ORDER BY played_at")
+        return placed, [r[0] for r in cur.fetchall()]
+
+
+@pytest.mark.parametrize("dump", [True, False])
+@pytest.mark.parametrize("source", ["lastfm", "listenbrainz"])
+def test_an_mbid_never_puts_a_listen_on_another_song(node, dump, source):
+    """A song's MBID on a listen of another: the listen goes where its title
+    says, and waits where the artist's catalogue has no such title — also
+    where the title is another take or another part of the MBID's."""
+    conn, fake = node
+    _musicbrainz_has_sade(fake)
+    with conn.cursor() as cur:
+        if dump:
+            _with_the_dump(cur)
+        _pointed(cur, 0, "Smooth Operator", "Kiss of Life", source)
+        _pointed(cur, 10, "Is It a Crime", "Kiss of Life", source)
+        _pointed(cur, 20, "Kiss of Life (Live)", "Kiss of Life", source)
+        _pointed(cur, 30, "Kiss of Life, Part 2", "Kiss of Life", source)
+        artist = _resolved_artist(cur)
+
+    assert _placed(conn, artist, dump) == (
+        ["smooth operator"], ["Is It a Crime", "Kiss of Life (Live)", "Kiss of Life, Part 2"])
+
+
+@pytest.mark.parametrize("dump", [True, False])
+@pytest.mark.parametrize("source", ["lastfm", "listenbrainz"])
+@pytest.mark.parametrize("heard", ["Kis Of Life", "A Kiss of Life", "Kiss of Life (From the Motion Picture \"Somewhere\")",
+                                   "Поцелуй жизни"])
+def test_an_mbid_places_its_song_heard_under_a_title_of_its_own(node, dump, source, heard):
+    """The song the MBID names, under a title the canon's forms do not know: a
+    slip, a word more, a store's note, another script. Without the MBID no
+    such title is placed."""
+    conn, fake = node
+    _musicbrainz_has_sade(fake)
+    with conn.cursor() as cur:
+        if dump:
+            _with_the_dump(cur)
+        _pointed(cur, 0, heard, "Kiss of Life", source)
+        _wait(cur, 10, heard)
+        artist = _resolved_artist(cur)
+
+    assert _placed(conn, artist, dump) == (["kiss of life"], [heard])

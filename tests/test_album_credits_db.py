@@ -200,7 +200,7 @@ def test_the_header_writes_the_groups_credit_and_a_credited_artist_on_no_track_i
     assert node.cur.fetchone()[0] is True
     shelf = get_artist(morrow_id, sort="release_year", mbid=None)["albums"]
     assert [(a["title"], a["is_primary"]) for a in shelf] == [("Salt Flats", True)]
-    assert get_artist(morrow_id, sort="release_year", mbid=None)["discography_pending"] is False
+    assert get_artist(morrow_id, sort="release_year", mbid=None)["discography_pending"] is None
     # idempotent: the same facts write nothing
     assert _derive(album) == 0
 

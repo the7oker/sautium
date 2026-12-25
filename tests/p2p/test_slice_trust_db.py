@@ -633,8 +633,8 @@ def test_an_author_s_clash_wins_are_bounded_a_day(conn):
     few times a day, not once per row."""
     author, other = pub(_key()), pub(_key())
     with slice_rebuild.atomic(conn):
-        wins = [slice_checks._win_allowed(conn, author) for _ in range(slice_checks.CLASH_WINS_A_DAY + 1)]
-        assert slice_checks._win_allowed(conn, other)
+        wins = [slice_checks.win_allowed(conn, author) for _ in range(slice_checks.CLASH_WINS_A_DAY + 1)]
+        assert slice_checks.win_allowed(conn, other)
     assert wins == [True] * slice_checks.CLASH_WINS_A_DAY + [False]
 
 

@@ -19,7 +19,7 @@ import unit is the artist slice anyway — the UI scope says "Artist or
 album".
 
 Release groups are pre-filtered to what the canon pipeline will actually
-materialize (_ALLOWED_PRIMARY minus _DISQUALIFYING_SECONDARY) so search
+materialize (SHELF_PRIMARY minus SHELF_NOT_SECONDARY) so search
 never shows a click-dead compilation/live row it would then refuse to mint.
 
 P2P search for dump-less nodes was originally DEFERRED over dump-node load
@@ -353,12 +353,12 @@ def search(q: str, limit: int = 20) -> dict:
     name similarity then by discography size / release count (the only
     popularity proxy the dump carries — the real Sade has 80 release
     groups, the Valencian punk namesake has 0)."""
-    from discography import _ALLOWED_PRIMARY, _DISQUALIFYING_SECONDARY
+    from desktop.p2p.mb_slice_queries import SHELF_NOT_SECONDARY, SHELF_PRIMARY
     begins = re.sub(r"([\\%_])", r"\\\1", q) + "%"
     artists = db_query(_ARTIST_SQL, {"q": q, "begins": begins, "limit": limit})
     albums = db_query(_RG_SQL, {"q": q, "begins": begins, "limit": limit,
-                                "allowed": sorted(_ALLOWED_PRIMARY),
-                                "disq": sorted(_DISQUALIFYING_SECONDARY)})
+                                "allowed": sorted(SHELF_PRIMARY),
+                                "disq": sorted(SHELF_NOT_SECONDARY)})
     return {
         "artists": [{
             "gid": r["gid"],
@@ -483,7 +483,8 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     On a dump-less node the clicked artist's rows are acquired first via
     the P2P slice protocol (artist_name is the slice key — the protocol
     speaks names, and its closed-world answer delivers every namesake, so
-    the clicked gid lands with them). The search result and the slice are
+    the clicked gid lands with them), and his own slice where MusicBrainz's
+    name for him has none yet: a guest's bare row is no slice of his. The search result and the slice are
     then only a nomination: MusicBrainz is asked for the gid (the person
     waits a few seconds), and the artist is minted under MusicBrainz's own
     name; a merged gid mints its target.
@@ -530,6 +531,13 @@ def mint(artist_gid: str, rg_gid: Optional[str] = None,
     if not _names_artist(asked, data):
         return {"status": "unknown_artist"}
     name = data["name"]
+    from discography import _mb_source_covers
+    if not _mb_source_covers(name) and remote_sources():
+        # His row alone says nothing of his records: it came with a slice of
+        # somebody he shares a credit with, or of another name of his. His own
+        # is asked for now; where no node gives it the name waits in the pool,
+        # and his page says so.
+        _fetch_remote_slice(name)
 
     link = db_query_one(
         "SELECT artist_id::text AS aid FROM artist_mbids WHERE mbid = %(g)s::uuid",

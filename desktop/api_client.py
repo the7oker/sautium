@@ -864,12 +864,18 @@ class BackendAPIClient:
         """Artist candidates for `q` from a peer that holds the full MB dump."""
         return self._get_json("/api/mb/search?" + urllib.parse.urlencode({"q": q}))
 
-    def mb_slice(self, names: list[str]) -> Optional[dict]:
-        """Fetch raw mb_* rows for artist names from a dump-holding peer.
-        Long timeout: a batch of prolific namesakes is a large payload."""
+    def mb_slice(self, names: list[str], min_version: Optional[str] = None) -> Optional[dict]:
+        """Fetch raw mb_* rows for artist names from a peer that holds the dump
+        or re-serves slices. ``min_version``: only answers from that dump or a
+        later one (a peer older than 0.3.22 ignores it, so the caller judges
+        what comes). Long timeout: a batch of prolific namesakes is a large
+        payload."""
+        body = {"names": names}
+        if min_version is not None:
+            body["min_version"] = min_version
         return self._post_json(
             "/api/mb/slice",
-            body={"names": names},
+            body=body,
             timeout=600,
         )
 

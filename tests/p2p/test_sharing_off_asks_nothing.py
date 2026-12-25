@@ -249,7 +249,7 @@ def test_the_mb_cycle_turned_off_mid_run_sends_no_further_batch(monkeypatch):
     async def find_sources():
         return [(api, "ef" * 32)]
 
-    async def isolated(client, node, batch, avoid):
+    async def isolated(client, node, batch, avoid, need):
         asked.append(list(batch))
         sharing[0] = False
         return {"names": len(batch), "missing": []}
@@ -272,7 +272,7 @@ def test_after_a_rate_limit_s_wait_the_mb_stream_asks_again_only_while_sharing_i
     async def find_sources():
         return [(api, "ef" * 32)]
 
-    async def isolated(client, node, batch, avoid):
+    async def isolated(client, node, batch, avoid, need):
         asked.append(list(batch))
         sharing[0] = False                # turned off while the window is waited out
         return {"error": "rate limited", "retry_after": 1}
@@ -370,7 +370,7 @@ def test_a_run_that_filled_its_cap_streams_on_whatever_waits(monkeypatch):
     async def find_sources():
         return [(api, "ef" * 32)]
 
-    async def isolated(client, node, batch, avoid):
+    async def isolated(client, node, batch, avoid, need):
         return {"names": len(batch), "missing": []}
 
     cycle.find_sources, cycle._isolated = find_sources, isolated
@@ -396,7 +396,7 @@ def test_one_source_is_asked_at_the_stream_s_pace_across_runs(monkeypatch):
     async def find_sources():
         return [(api, "ef" * 32)]
 
-    async def isolated(client, node, batch, avoid):
+    async def isolated(client, node, batch, avoid, need):
         asked_at.append(time.monotonic())
         sizes.append(list(batch))
         return {"names": len(batch), "missing": []}

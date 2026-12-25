@@ -704,7 +704,9 @@ class SyncServer:
     async def handle_health(self, request: web.Request) -> web.Response:
         """Health check endpoint. `mb_slices` is the replica inventory size —
         a dump-less node with verified blobs is a partial slice source, and
-        requesters try those BEFORE dump nodes to spread the load.
+        requesters try those BEFORE dump nodes to spread the load —,
+        `mb_slices_version` the newest dump among those blobs: a requester
+        whose answers an event outran asks here only for what is later.
         `birth_cert` is this node's certificate, never its proof: a peer that
         dials it records the sighting (desktop/p2p/witness.py), and the
         Worker publishes every certificate anyway."""
@@ -720,7 +722,7 @@ class SyncServer:
                                and cert["pubkey"].lower() == self.node_id.lower() else None),
                 "capabilities": sync_queries.CAPABILITIES, "holdings": None,
             })
-        mb_slices, lb_dump, (lb_slices, lb_version) = \
+        (mb_slices, mb_version), lb_dump, (lb_slices, lb_version) = \
             await asyncio.get_event_loop().run_in_executor(None, self._slice_counts)
         return self._json_response(request, {
             "status": "ok",
@@ -731,6 +733,7 @@ class SyncServer:
                            and cert["pubkey"].lower() == self.node_id.lower() else None),
             "mb_dump": self.mb_dump_version(),
             "mb_slices": mb_slices,
+            "mb_slices_version": mb_version,
             # The ListenBrainz family: the dump version this node serves
             # from, its re-serve inventory and the newest version in it —
             # a requester picks sources AND learns "newest known" from these.
@@ -747,22 +750,21 @@ class SyncServer:
         """What /health reports of the slices — read on an executor thread:
         each is a query (cached 60 s), and one waiting on a lock must never
         hold the event loop every other peer request runs on."""
-        return self._slice_blob_total(), self.lb_dump_version(), self._lb_inventory()
+        return self._mb_inventory(), self.lb_dump_version(), self._lb_inventory()
 
-    def _slice_blob_total(self) -> int:
-        """The blobs this node may pass on (checked, or checkable when asked),
-        cached 60 s — /health is probed often and the number only needs to say
-        "worth asking"."""
+    def _mb_inventory(self) -> tuple:
+        """The blobs this node may pass on (checked, or checkable when asked)
+        and the newest version among them, cached 60 s — /health is probed
+        often and the pair only needs to say "worth asking"."""
         now = time.time()
-        if now - getattr(self, "_slice_count_at", 0) > 60:
+        if now - getattr(self, "_mb_inventory_at", 0) > 60:
             try:
                 with self._db() as conn:
-                    self._slice_count = \
-                        mb_slice_queries.count_slice_blobs(conn, self.node_id)
+                    self._mb_inv = mb_slice_queries.slice_inventory(conn, self.node_id)
             except Exception:
-                self._slice_count = 0
-            self._slice_count_at = now
-        return getattr(self, "_slice_count", 0)
+                self._mb_inv = (0, None)
+            self._mb_inventory_at = now
+        return getattr(self, "_mb_inv", (0, None))
 
     def _own_slice_cert(self) -> Optional[tuple]:
         """This node's certificate and, for `pow`, its proof — what an entry of
@@ -1061,9 +1063,10 @@ class SyncServer:
         mb_slice_blobs only) answers only the blobs it checked against
         MusicBrainz in the last 30 days (desktop/p2p/slice_checks.servable)
         and lists the rest in `missing` — no 404: partially useful is
-        useful, and the requester takes misses to the next candidate. Blobs
-        carry the ORIGINAL author's signature either way. A signer this node
-        penalized is refused with the evidence."""
+        useful, and the requester takes misses to the next candidate;
+        ``min_version`` keeps an answer it has already from coming again.
+        Blobs carry the ORIGINAL author's signature either way. A signer this
+        node penalized is refused with the evidence."""
 
         if not self._serving_enabled():
             return self._json_response(
@@ -1089,7 +1092,7 @@ class SyncServer:
         try:
             return await self._answer(request, mb_slice_queries.serve_slices,
                                       names, sign_fn, author, request.remote or "",
-                                      self._own_slice_cert(), self.node_id)
+                                      self._own_slice_cert(), self.node_id, body.get("min_version"))
         except ValueError as e:
             return self._json_response(request, {"error": str(e)}, status=400)
         except mb_slice_queries.DumpBusy:

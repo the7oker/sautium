@@ -7071,11 +7071,12 @@
             <span class="chev">${ALBUMS_SORT_CHEV_SVG}</span>
           </button>
         </div>`;
-    // A bare card on a dump-less node: the slice for this name has not
-    // landed, so the shelf is empty for a reason the card can state. Updated
-    // in place as the notice moves (sautium:notices-changed).
-    const pendingHtml = (d.discography_pending && !albumsList.length && !(d.new_albums || []).length)
-      ? `<p class="card-note" data-discography-pending>${discographyPendingText()}</p>` : '';
+    // A bare card on a dump-less node: the shelf is empty for a reason the
+    // card can state — the slice for this name has not landed, or its albums
+    // wait for MusicBrainz's answers. Updated in place as the notice moves
+    // (sautium:notices-changed) and as the shelf comes (followShelf).
+    const pendingHtml = albumsList.length ? ''
+      : `<div data-discography-note>${(d.new_albums || []).length ? '' : discographyNoteHtml(d.discography_pending)}</div>`;
     // Albums / Missing / Popular / Similar are identical in both layouts; each
     // hides when empty (the backend already nulls bio off the dominant and
     // empties similar off any non-external namesake).
@@ -7273,35 +7274,73 @@
       () => navigate(`${currentRoute || 'home'}/artist/${artistId}`));
 
     // Fetch-on-view: if this artist's new-album data is stale (>1 day or
-    // never synced), reconcile it against the local MB dump in the
-    // background and patch the shelf in place — no "Loading…" flash, no
-    // full re-render.
-    if (d.new_albums_stale) {
-      fetch('/api/artists/' + encodeURIComponent(artistId) + '/sync-discography'
-            + '?sort=' + encodeURIComponent(d.albums_sort || 'release_year'),
-            { method: 'POST' })
-        .then(r => r.ok ? r.json() : null)
-        .then(res => {
-          if (!res || !res.new_albums) return;
-          const sec = screen.querySelector('[data-new-albums]');
-          const scroll = screen.querySelector('[data-new-albums-scroll]');
-          if (!sec || !scroll) return;
-          if (!res.new_albums.length) { sec.style.display = 'none'; return; }
-          scroll.innerHTML = res.new_albums.map(newAlbumTileHtml).join('');
-          sec.style.display = '';
-          // Wire only the freshly-built phantom tiles — re-running the full
-          // wireDetailHandlers would double-bind every other handler. They
-          // navigate to the album detail page (Listen/Buy live there now).
-          scroll.querySelectorAll('[data-album-id]').forEach(el => {
-            el.addEventListener('click', e => {
-              e.stopPropagation();
-              const id = el.getAttribute('data-album-id');
-              if (id) navigateToEntity('album', id);
-            });
-          });
-        })
-        .catch(() => {});
-    }
+    // never synced) or still on its way, the node derives what it can, and
+    // the shelf is patched in place — no "Loading…" flash, no full re-render.
+    if (d.new_albums_stale || d.discography_pending) followShelf(screen, artistId, d.albums_sort, newAlbumTileHtml);
+  }
+
+  function discographyNoteHtml(waits) {
+    if (waits === 'network') return `<p class="card-note" data-discography-pending>${discographyPendingText()}</p>`;
+    return waits ? '<p class="card-note">Discography is on its way.</p>' : '';
+  }
+
+  /* An artist's missing albums while his page is open: asked of the node now,
+     and again at each word of his (`artist`: a run of his discography ended)
+     for as long as they wait — for another node's slice or MusicBrainz's
+     answers (`discography_pending`). One ask at a time: a word that comes
+     during one is taken after it. The page listens before it asks, so an end
+     that came while its payload was on its way is in the first answer. */
+  function followShelf(screen, artistId, sort, tileHtml) {
+    let asking = false, said = false, waits = true;
+    const detach = () => {
+      window.removeEventListener('sautium:artist-changed', onWord);
+      window.removeEventListener('sautium:route', onRoute);
+    };
+    const onRoute = () => { if (!document.contains(screen)) detach(); };
+    const onWord = e => { if (pageSaid(e.detail, artistId)) ask(); };
+    const ask = async () => {
+      said = true;
+      if (asking) return;
+      asking = true;
+      while (said && waits && document.contains(screen)) {
+        said = false;
+        try {
+          const r = await fetch('/api/artists/' + encodeURIComponent(artistId) + '/sync-discography'
+            + '?sort=' + encodeURIComponent(sort || 'release_year'), { method: 'POST' });
+          const shelf = r.ok ? await r.json() : null;
+          if (shelf && document.contains(screen)) {
+            waits = shelf.discography_pending;
+            paintShelf(screen, shelf, tileHtml);
+          }
+        } catch (_) {}            // the node is away: its stream's next opening asks again
+      }
+      asking = false;
+      if (!waits) detach();
+    };
+    window.addEventListener('sautium:artist-changed', onWord);
+    window.addEventListener('sautium:route', onRoute);
+    ask();
+  }
+
+  function paintShelf(screen, shelf, tileHtml) {
+    const note = screen.querySelector('[data-discography-note]');
+    if (note) note.innerHTML = shelf.new_albums.length ? '' : discographyNoteHtml(shelf.discography_pending);
+    const sec = screen.querySelector('[data-new-albums]');
+    const scroll = screen.querySelector('[data-new-albums-scroll]');
+    if (!sec || !scroll) return;
+    if (!shelf.new_albums.length) { sec.style.display = 'none'; return; }
+    scroll.innerHTML = shelf.new_albums.map(tileHtml).join('');
+    sec.style.display = '';
+    // Wire only the freshly-built phantom tiles — re-running the full
+    // wireDetailHandlers would double-bind every other handler. They
+    // navigate to the album detail page (Listen/Buy live there now).
+    scroll.querySelectorAll('[data-album-id]').forEach(el => {
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        const id = el.getAttribute('data-album-id');
+        if (id) navigateToEntity('album', id);
+      });
+    });
   }
 
   function openAlbumsSortPicker(currentSort, onPick) {

@@ -8,6 +8,7 @@ mint. On a real PostgreSQL built from the migrations, MusicBrainz faked —
 skipped without a cluster."""
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -155,6 +156,135 @@ def test_an_artist_no_node_gave_the_rows_of_is_a_retry_not_unknown(node, monkeyp
     assert mb_discovery.mint(G, artist_name="Sade", asked_name="Sade") == {
         "status": "rate_limited", "retry_after": wait}
     assert _artists(conn) == []
+
+
+def _a_guest(conn, fake, monkeypatch, gives: bool = True) -> list:
+    """The artist G is here as a guest on another's record alone; a peer holds
+    his own slice, and `gives` it or not. Returns the names it is asked for."""
+    import mb_discovery
+    songs = [(f"Song {w}", 200) for w in ("ash", "bay", "cob", "dew", "elm")]
+    host = "6b2e0000-0000-4000-8000-000000000003"
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE mb_slice_fetches, albums, artists CASCADE")
+        s = Slice(cur)
+        mb_fakes.record(s, s.credit((s.artist(host, "Queen"), "Queen"), (s.artist(G, "David Bowie"), "David Bowie")),
+                        "Under Pressure", [("Under Pressure", 248)], primary="Single")
+        cur.execute("INSERT INTO mb_slice_fetches (name_key, dump_version, matched_ids) VALUES ('queen', 'v', 1)")
+    cr = mb_fakes.credit(("David Bowie", G))
+    fake.artist(G, "David Bowie")
+    group = fake.release_group(mb_fakes.gid("group Low"), "Low", cr, first_release_date="1977")
+    fake.release(mb_fakes.gid("release Low"), "Low", group, cr,
+                 [{"title": t, "length": n * 1000, "recording": mb_fakes.gid(f"Low/{t}")} for t, n in songs])
+    asked = []
+
+    def fetch(name):
+        asked.append(name)
+        if not gives:
+            return {"ok": False, "retry_after": None}
+        with conn.cursor() as cur:
+            s = Slice(cur)
+            cur.execute("SELECT id FROM mb_artist WHERE gid = %s", (G,))
+            mb_fakes.record(s, s.credit((cur.fetchone()[0], "David Bowie")), "Low", songs, key="Low")
+            cur.execute("INSERT INTO mb_slice_fetches (name_key, dump_version, matched_ids) "
+                        "VALUES (lower(%s), 'v', 1)", (name,))
+        return {"ok": True}
+    monkeypatch.setattr(mb_discovery, "remote_sources", lambda kind=None: [{"url": "", "kind": "dump", "node": ""}])
+    monkeypatch.setattr(mb_discovery, "_fetch_remote_slice", fetch)
+    return asked
+
+
+def test_a_click_on_an_artist_here_only_as_a_guest_asks_for_his_own_slice(node, monkeypatch):
+    conn, fake = node
+    import mb_discovery
+    asked = _a_guest(conn, fake, monkeypatch)
+    out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert asked == ["David Bowie"]
+    while out["status"] == "waiting" and drain():
+        out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert (out["status"], asked) == ("success", ["David Bowie"])
+    with conn.cursor() as cur:
+        cur.execute("SELECT title FROM albums")
+        assert cur.fetchall() == [("Low",)]
+
+
+def test_a_click_opens_the_page_of_a_guest_whose_slice_no_node_gives(node, monkeypatch):
+    conn, fake = node
+    import mb_discovery
+    asked = _a_guest(conn, fake, monkeypatch, gives=False)
+    out = mb_discovery.mint(G, artist_name="David Bowie")
+    assert asked == ["David Bowie"] and out["status"] == "no_source" and out["artist_id"]
+    with conn.cursor() as cur:
+        assert "david bowie" in _pool(cur)
+
+
+def _page(artist_id: str) -> tuple:
+    from routers.artists import get_artist
+    page = get_artist(artist_id, sort="release_year", mbid=None)
+    return page["discography_pending"], [a["title"] for a in page["new_albums"]]
+
+
+def test_an_opened_page_waits_for_musicbrainz_and_is_told_the_end(node, monkeypatch):
+    """The slice is here and MusicBrainz is asked about each album: the page
+    says its albums are on their way, and the answers bring them and the word
+    to the page at once — not at the bulk step's turn, which takes every
+    canonized artist in its own order and waits for the music."""
+    import background_enrichment
+    import mb_answers
+    import mb_discovery
+    import routers.artists as artists
+    conn, fake = node
+    monkeypatch.chdir(REPO / "backend")
+    import main
+    steps, told = [], threading.Event()
+    ids = []
+    monkeypatch.setattr(background_enrichment, "wake_db_steps", steps.append)
+    monkeypatch.setattr(mb_answers, "_wakers", {"discography": main._wake_shelves})
+    monkeypatch.setattr(artists, "wake_artist_clients", lambda said: (ids.extend(said), told.set()))
+    _a_guest(conn, fake, monkeypatch)
+    out = mb_discovery.mint(G, artist_name="David Bowie")
+
+    assert out["status"] == "waiting"
+    assert _page(out["artist_id"]) == ("musicbrainz", [])
+    for _ in range(4):                 # his list, then the release of his album
+        drain()
+        if told.wait(5):
+            break
+    assert ids == [out["artist_id"]] and steps == []
+    assert _page(out["artist_id"]) == (None, ["Low"])
+
+
+def test_an_ask_that_derives_nothing_says_no_word_to_the_page_that_asked(node, monkeypatch):
+    """The page asks again at every word of his while his albums wait: a run
+    that ends where it began is no end to tell it."""
+    import routers.artists as artists
+    conn, _fake = node
+    said = []
+    monkeypatch.setattr(artists, "wake_artist_clients", said.extend)
+    aid = "6b2e0000-0000-4000-8000-000000000009"
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Nobody Asked For')", (aid,))
+    assert artists.sync_discography(aid, sort="release_year")["status"] == "not_canonized"
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO artist_mbids (artist_id, mbid, confidence) VALUES (%s, %s, 'name_exact')", (aid, G))
+    assert artists.sync_discography(aid, sort="release_year")["status"] == "no_source"
+    assert said == []
+
+
+def test_a_page_no_node_gave_the_slice_of_waits_for_the_network(node, monkeypatch):
+    conn, fake = node
+    import mb_discovery
+    from routers.artists import sync_discography
+    _a_guest(conn, fake, monkeypatch, gives=False)
+    artist = mb_discovery.mint(G, artist_name="David Bowie")["artist_id"]
+    assert _page(artist) == ("network", [])
+    assert sync_discography(artist, sort="release_year") == {
+        "new_albums": [], "new_albums_sort": "release_year", "synced": False,
+        "status": "no_source", "discography_pending": "network"}
+
+
+def _pool(cur) -> list:
+    from desktop.p2p.mb_slice_queries import pending_slice_names
+    return pending_slice_names(cur.connection)
 
 
 @pytest.fixture

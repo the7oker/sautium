@@ -3093,12 +3093,14 @@ def _wake_ai_canon(keys) -> None:
 
 
 def _wake_shelves(artist_ids) -> None:
-    """The artists whose discography's answers have come: an imported
-    history's go on in the scrobble canon, which asked before discovery does;
-    the rest in the background DB steps."""
+    """The artists whose discography's answers have come: a person's go on at
+    once (his page waits for them), an imported history's in the scrobble
+    canon, which asked before discovery does; the rest in the background DB
+    steps."""
     import background_enrichment
+    import discography
     from canon import scrobbles
-    if set(artist_ids) - set(scrobbles.shelves_answered(artist_ids)):
+    if set(artist_ids) - set(scrobbles.shelves_answered(artist_ids)) - set(discography.go_on(artist_ids)):
         background_enrichment.wake_db_steps("MusicBrainz answers")
 
 
