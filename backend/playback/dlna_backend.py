@@ -2078,13 +2078,16 @@ class DlnaBackend(PlayerBackend):
             return None
         return facts.get(udn_key(self._renderer.get("udn")))
 
-    async def _as_chosen(self, start_at: float) -> tuple[str, Optional[bool]]:
-        """What a load reads of the database: the quality the owner chose
-        and, for a start mid-track, whether the renderer seeks an Opus stream
-        itself. On a thread: read on the loop, a database that kept one read
-        waiting held the pause, the volume and the position with it (B-642)."""
+    async def _as_chosen(self, item: Optional[QueueItem], start_at: float) -> tuple[str, Optional[bool]]:
+        """What a load of `item` reads of the database: the quality the owner
+        chose and, for a start mid-track in an Opus stream, whether the
+        renderer seeks one itself. On a thread: read on the loop, a database
+        that kept one read waiting held the pause, the volume and the position
+        with it (B-642)."""
         def read():
-            return stream_quality(), self._opus_seeks() if start_at > 0 else None
+            quality = stream_quality()
+            mid_opus = item is not None and start_at > 0 and "q=opus" in (self._url_for(item, quality) or "")
+            return quality, self._opus_seeks() if mid_opus else None
         async with self._fact_lock:
             return await asyncio.to_thread(read)
 
@@ -2884,7 +2887,7 @@ class DlnaBackend(PlayerBackend):
         # Read before the first slot is looked at, and it alone: the queue may
         # change meanwhile, and the slot asked for follows its track
         asked = None if again else self._queue.item_at(index)
-        quality, seeks_opus = await self._as_chosen(start_at)
+        quality, seeks_opus = await self._as_chosen(asked, start_at)
         if self._halts != halts:
             return True
         if asked is not None:
