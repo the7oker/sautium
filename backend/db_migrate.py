@@ -316,7 +316,8 @@ file that changed alone, so nothing would name such an album again. The rule
 and its one writer are the scan's (scanner.name_by_discs): the album is
 re-keyed, and what names it follows. It asks the owned albums with no release
 group that no person and no other node decided anything of (_DISC_NAMED_SQL),
-and leaves one whose discs' tags share no name as it is called.
+and leaves as it is called one whose discs' tags share no name, and one whose
+new name a card has already, whoever's: the step moves no file to a card.
 Rows the owner sees change their name, so it is his yes for this named step.
 `IDENTITY_RULE` stays 2: only which title an album's files give it changed.
 
@@ -2236,27 +2237,24 @@ _DISC_NAMED_SQL = """
 
 def _name_disc_sets(conn) -> dict:
     """disc_names_v1 (DISC-NAME-1, B-648): the albums called after one of
-    their discs, under the title the discs' tags share; one whose tags share
-    none stays: another disc's title is no better a name. A part of the albums
-    a transaction, so a run cut short goes on at the next start with those
-    still to be named. Idempotent: an album called by its files' tags is not
-    due."""
+    their discs, under the title the discs' tags share, where that name is
+    free (scanner.name_by_discs, ``shared_only``). One transaction, for the
+    names are given by what stood before any was: a run cut short leaves
+    nothing, and the next start gives the same ones. Idempotent: an album
+    called by its files' tags is not due."""
     from credits import lock_credits
     from database import get_db_context
-    from db_pool import id_batches
     from scanner import name_by_discs
 
     with conn.cursor() as cur:
         cur.execute(_DISC_NAMED_SQL)
         albums = [r[0] for r in cur.fetchall()]
     conn.commit()
-    out = {"asked": len(albums), "named": 0}
-    for part in id_batches(albums):
-        with get_db_context() as db:
-            lock_credits(db)
-            out["named"] += name_by_discs(db, part, shared_only=True)
-            db.commit()
-    return out
+    with get_db_context() as db:
+        lock_credits(db)
+        named = name_by_discs(db, albums, shared_only=True)
+        db.commit()
+    return {"asked": len(albums), "named": named}
 
 
 def _replay_whole_names(conn) -> dict:
