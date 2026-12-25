@@ -1365,7 +1365,8 @@ comes after the control port answers again — so neither can end the wait.
   request, only then: still holding what it took, the rest follows behind;
   without it, HQPlayer restarted, and the hand-over ends as one it answered
   nothing of — the mirror lost, the queue handed back at its next answer, a
-  new queue refused as before its first track, no start by a place. So does
+  new queue refused as before its first track, no start by a place — a
+  rebuild leaves its place to the next Play (_set_spot). So does
   the second part of a play press's, the tracks added while it went. A
   restart whose rest HQPlayer refuses, none taken to look for, is read at the
   poller's first answer, at an attach too. Before,

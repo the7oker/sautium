@@ -14096,6 +14096,36 @@ def test_a_press_a_restart_falls_into_starts_no_track_by_a_place_that_moved(fake
     assert set(played) <= {want[1]}, played
 
 
+@pytest.mark.parametrize("state", ["paused", "playing"])
+@pytest.mark.parametrize("after", [1, 3])
+def test_a_new_order_a_restart_cuts_keeps_the_place(fake, output, monkeypatch, state, after):
+    """HQPlayer rests paused in the third track of four, or plays it, and gets
+    a new order as a whole: it restarts amid that. It gets the queue back,
+    stopped, and the next Play goes on in that track at the second it was at
+    — not from the top of the queue."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    assert b.select(3, "track-3") and _named(mgr, "track-3")
+    assert _read_on(fake, lambda: (mgr._latest_status.get("position") or 0) >= 4, limit=20)
+    if state == "paused":
+        assert b.pause()
+        assert _wait(lambda: mgr._latest_status.get("state") == "paused")
+    second = int(mgr._latest_status["position"])
+    _restarts_amid(fake, monkeypatch, after)
+    player_router.reorder(player_router.ReorderRequest(order=["track-2", "track-4", "track-1", "track-3"]))
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (2, 4, 1, 3)] and b._mirror == "step",
+                 timeout=60), (b._mirror, fake.playlist)
+    _settled(fake)
+    slot, at = b._spot_at() or (None, None)
+    assert slot == 4 and second <= at <= second + 2 and fake.state == int(PlaybackState.STOPPED), b._spot_at()
+    n = len(fake.commands)
+    assert b.play()
+    _settled(fake)
+    assert ("Seek", {"position": str(at)}) in fake.commands[n:], fake.commands[n:]
+    assert fake.track == 4 and fake.state == int(PlaybackState.PLAYING)
+
+
 def test_a_connection_lost_amid_a_hand_over_goes_on_where_hqplayer_kept_what_it_took(
         fake, output, monkeypatch):
     """The connection ends after the first track of a new queue and HQPlayer

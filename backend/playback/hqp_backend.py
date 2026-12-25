@@ -8510,13 +8510,14 @@ class HqpBackend(PlayerBackend):
             took = {id(it) for it, t in zip(layout.handed, taken) if t}
             begin = next((it for it in from_target if id(it) in took), None)
             at = position if begin is target else 0
-            if begin is None or unsent < len(uris):
-                pass        # nothing of ours to start at, or HQPlayer stopped answering
-            elif resume:
+            if resume and begin is not None and unsent == len(uris):
                 self._owe_start(att, self._link.item("start", n),
                                 lambda it: self._start_item(begin, at, it),
                                 spot=(begin, at), patient=patient)
             else:
+                # Not resumed; or no start by a place goes: HQPlayer took
+                # nothing from the target on, stopped answering, or restarted
+                # amid it. Its Stop went, and the place is kept here alone
                 self._set_spot(target, position)
         self.poke()
         if not self._took(layout.handed, taken, unsent, what):
