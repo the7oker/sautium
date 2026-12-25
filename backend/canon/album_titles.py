@@ -32,7 +32,7 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from sqlalchemy import text
 
@@ -44,8 +44,8 @@ from db_pool import db_query, id_batches
 from discography import release_match_key
 from models import Album
 from release_groups import names_edition
-from scanner import (LOCAL_FILES, FileSink, _disc_names_due, _own_assignment, bound_files, derive_filetag_genres,
-                     move_albums, name_by_discs, read_again)
+from scanner import (LOCAL_FILES, FileSink, _albums_of, _disc_names_due, _own_assignment, bound_files,
+                     derive_filetag_genres, move_albums, name_by_discs, read_again)
 from uuid_utils import album_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -434,8 +434,7 @@ def _with_no_card_to_go_to(db, leaving: List[Leaving]) -> Dict[int, Set[str]]:
             going = {v: files for v, files in going.items() if v not in untitled}
             for v in _unnameable(going):
                 del going[v]
-            touched: Set[str] = set()
-            move_albums(going, sink, touched, db, apart=sorted(going))
+            _moved, _copies, touched = _to_their_albums(db, sink, going, sorted(going))
             # by a file: the copy itself may be one with another of its folder now
             now = {r.id: r for r in db.execute(text(f"""
                 SELECT f.id, av.id AS copy, av.album_id::text AS album FROM {sink.files_table} f
@@ -613,6 +612,19 @@ _YEARS_SQL = """
                AND al.release_year IN (SELECT year FROM y WHERE y.album_id <> al.id AND y.year IS NOT NULL))"""
 
 
+def _to_their_albums(db, sink: FileSink, moves: Moves, apart: Iterable[int]) -> Tuple[int, Set[int], Set[str]]:
+    """The copies to the albums of their titles (scanner.move_albums), for the
+    move and for its trial (_with_no_card_to_go_to): how many files moved, the
+    copies they are in now, and the albums whose names scanner.name_by_discs is
+    to be asked. One that had its copy's title already is of them: nothing
+    moves there, and its discs may share another name."""
+    touched = _albums_of(db, moves)
+    moved = move_albums(moves, sink, touched, db, apart)
+    copies = set(db.execute(text(f"SELECT DISTINCT album_variant_id FROM {sink.files_table} WHERE id = ANY(:f)"),
+                            {"f": [f for files in moves.values() for f, *_ in files]}).scalars()) | set(moves)
+    return moved, copies, touched | _albums_of(db, copies)
+
+
 def _move(sink: FileSink, moves: Moves, st: dict, apart=(), numbers=(), retitled=None, db=None) -> None:
     """The moves and what follows them, in one transaction: the name of a copy
     another group's files keep (`retitled`), the numbers the
@@ -632,8 +644,6 @@ def _move(sink: FileSink, moves: Moves, st: dict, apart=(), numbers=(), retitled
         numbers = [n for n in numbers if n[0] not in {f for f, *_r in moves[v]}]
         moves = {k: files for k, files in moves.items() if k != v}
     retitled = {v: name for v, name in (retitled or {}).items() if v in moves}
-    albums_of = "SELECT DISTINCT album_id::text FROM album_variants WHERE id = ANY(:v)"
-    touched: Set[str] = set(db.execute(text(albums_of), {"v": list(moves)}).scalars())
     if numbers:
         db.execute(text(f"""UPDATE {sink.files_table} SET track_number = coalesce(CAST(:n AS int), track_number),
                                    disc_number = coalesce(CAST(:d AS int), disc_number) WHERE id = :id"""),
@@ -641,12 +651,9 @@ def _move(sink: FileSink, moves: Moves, st: dict, apart=(), numbers=(), retitled
     if retitled:
         db.execute(text("UPDATE album_variants SET raw_title = :t, raw_artist = :c WHERE id = :v"),
                    [{"v": v, "t": t, "c": c} for v, (t, c) in retitled.items()])
-    st["files"] += move_albums(moves, sink, touched, db, apart)
-    moved = [f for files in moves.values() for f, *_ in files]
-    variants = set(db.execute(text(f"SELECT DISTINCT album_variant_id FROM {sink.files_table} WHERE id = ANY(:f)"),
-                              {"f": moved}).scalars()) | set(moves)
-    touched |= set(db.execute(text(albums_of), {"v": sorted(variants)}).scalars())
-    _sessions_follow(db, sink, moved, sorted(touched))
+    moved, variants, touched = _to_their_albums(db, sink, moves, apart)
+    st["files"] += moved
+    _sessions_follow(db, sink, [f for files in moves.values() for f, *_ in files], sorted(touched))
     db.execute(text(_YEARS_SQL.format(files=sink.files_table)), {"a": sorted(touched)})
     derive_filetag_genres(db, touched)
     name_by_discs(db, touched, touched)

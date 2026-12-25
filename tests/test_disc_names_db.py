@@ -670,6 +670,24 @@ def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, she
     assert _cards(cur)["Harbour"][0] == str(album_uuid("Harbour", BAND))
 
 
+@pytest.mark.parametrize("how", ["two folders", "one folder"])
+def test_a_set_that_is_called_after_its_first_disc_stays_off_that_card_too(cur, shelf, how):
+    """It has the title of its copy's tag, so giving it back moves nothing; the
+    name its discs share is asked all the same."""
+    _import(*SETS[how][0](shelf))
+    copies = _misled(cur)
+    tag = copies[0]["title"]
+    copies = [{**c, "album": str(album_uuid(tag, BAND))} for c in copies]
+    cur.execute("UPDATE albums SET id = %s, title = %s, user_rating = 5", (copies[0]["album"], tag))
+    _card_beside(cur, shelf, "listed")
+    before = _stands(cur)
+    _give_back(copies)
+    assert _stands(cur) == before
+    cur.execute("DELETE FROM albums WHERE title = 'Harbour'")
+    _give_back(copies)
+    assert set(_on_cards(cur).values()) == {"Harbour"}
+
+
 def test_a_set_given_its_title_back_is_not_put_on_the_card_of_one_of_its_discs(cur, shelf):
     """The name the discs share is free, and on the way to it the first would
     join another copy of that disc, an album of its own."""
