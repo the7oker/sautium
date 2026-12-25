@@ -696,8 +696,8 @@ def _fetch_release(name: str, oid: str, cwd: Optional[str]) -> bool:
 
 
 def _forget_releases_but(kept: set, cwd: Optional[str]) -> None:
-    """Drop our refs of releases this survey did not fetch (gone from origin,
-    no longer verifying, below the installed one): HEAD keeps what it needs."""
+    """Drop our refs of releases that are none here: gone from origin, no
+    longer verifying, below the installed one."""
     listing = _git_cmd(["for-each-ref", "--format=%(refname)", RELEASE_REFS], cwd)
     stale = [ref for ref in listing.stdout.split() if ref[len(RELEASE_REFS):] not in kept]
     if stale:
@@ -929,8 +929,10 @@ def _judge(signers: List[release_verify.Signer], head: Optional[str], cwd: Optio
     if forks:
         found.fork = forks[-1][1:]
     if forget:
+        # The installed one's says what this node runs (head_release)
         _forget_releases_but({link.release.name for link in chain.links[1:]} |
-                             {release.name for release in chain.rewrites}, cwd)
+                             {release.name for release in chain.rewrites} |
+                             ({found.installed.name} if found.installed else set()), cwd)
     for _, name, _, other, _ in chain.forks:
         logger.warning(f"release tags {name} and {other} fork: nothing above what both continue is taken "
                        "until one of them is gone from origin")

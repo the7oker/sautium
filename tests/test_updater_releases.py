@@ -725,6 +725,23 @@ def test_a_release_that_verifies_is_fetched_with_its_history(world):
     assert _has(world.managed, f"{tip}^{{tree}}")
 
 
+def test_the_installed_release_keeps_its_name(world, monkeypatch):
+    """The next check dropped it, and every launcher's node said a commit
+    where its version belongs (until 2026-12-26)."""
+    old = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", old)
+    world.update()
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))        # what the running tree states
+    for _ in range(2):
+        assert world.check().offered.name == "v0.3.0"
+        assert updater.head_release(world.managed) == "v0.2.0"
+    world.update()
+    world.check()
+    assert git(world.managed, "for-each-ref", "--format=%(refname)", updater.RELEASE_REFS) == \
+        f"{updater.RELEASE_REFS}v0.3.0"
+
+
 def test_a_deleted_tag_leaves_with_its_release(world):
     tip = world.commit("v2\n")
     world.tag("v0.2.0", tip)

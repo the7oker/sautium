@@ -1889,6 +1889,10 @@ proxy, a long path, a first start with no network.
   nobody answers for (`http.schannelCheckRevoke=best-effort`), as every other
   client of the node does: an antivirus or an office that reads TLS signs such
   ones. Either is enough to leave a first start with the copy.
+- **A launcher's node says its release, not a commit.** Each check for updates
+  dropped the ref of the release it is on, which `updater.head_release` reads:
+  from the second start after an update on, the start line, the diagnostics, a
+  backup's manifest and a scrobble named "commit f2d70b01a2c4".
 
 ### CLI agent sign-in without a console (2026-09-09)
 
