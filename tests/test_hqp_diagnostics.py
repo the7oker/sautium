@@ -40,6 +40,16 @@ def fresh():
     diag._run_key = None
 
 
+@pytest.fixture(autouse=True)
+def no_follower_left():
+    """A log's follower wakes the poller as its last act, and its test goes
+    on at that: the next one's advance found it alive and was not followed."""
+    yield
+    if diag._follower is not None:
+        diag._follower.stop()
+        assert _wait(lambda: not diag._follower.alive())
+
+
 # -- the verdict ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", TRACES, ids=lambda p: p.stem)
