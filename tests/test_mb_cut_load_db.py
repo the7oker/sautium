@@ -10,11 +10,13 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import sys
 import tarfile
 import time
 import types
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -151,7 +153,18 @@ def _ended(job, seconds=30.0):
     return not job.state["running"]
 
 
+def _frozen(node) -> bool:
+    """Every page of every table the loader made is frozen (COPY … WITH (FREEZE)): what the index build
+    after it marks on a page goes into the log, the page whole."""
+    node.cur.execute("SELECT relname, relpages, relallfrozen FROM pg_class WHERE oid = ANY(%s::regclass[])",
+                     [t for t, _ in mb.TABLES])
+    rows = node.cur.fetchall()
+    assert len(rows) == 3 and all(pages > 0 for _, pages, _ in rows)
+    return all(pages == frozen for _, pages, frozen in rows)
+
+
 def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
+    assert _frozen(node)                                        # the first load's, over empty tables
     node.cut_at("mb_artist")
     assert len(node.indexes()["mb_artist"]) < len(node.whole["mb_artist"])
     assert mb.stats()["cut"] and mb.stats()["loaded"]
@@ -161,7 +174,7 @@ def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
     assert _ended(job) and job.state["error"] is None and job.state["finishes_cut"]
     assert node.indexes() == node.whole
     assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
-    assert mb.loaded_version() == NEW and not mb.stats()["cut"]
+    assert mb.loaded_version() == NEW and not mb.stats()["cut"] and _frozen(node)
     assert not list(node.data.glob("*.tar.bz2")) and not list(node.data.glob("indexes_*"))
     # and the next start finds nothing to do
     job.finish_cut()
@@ -237,7 +250,7 @@ def test_a_first_load_that_was_cut_is_finished_too(node, job):
     node.cut_at("mb_artist")
     assert not mb.stats()["loaded"]
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"]
+    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"] and _frozen(node)
 
 
 def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch):
@@ -279,9 +292,84 @@ def test_a_load_cut_before_the_change_of_place_leaves_the_old_table_whole(node, 
     assert node.one("SELECT count(*) FROM pg_class WHERE relname IN ('mb_area_loading', 'mb_area_pkey_loading')") == 2
     assert node.indexes() == node.whole and _keys(node) == keys and not mb.indexes_lost()
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW and _frozen(node)
     assert node.indexes() == node.whole and _keys(node) == keys
     assert node.one(r"SELECT count(*) FROM pg_class WHERE relname LIKE '%%\_loading%%'") == 0
+
+
+def test_the_log_takes_no_loaded_table_whole(node, monkeypatch):
+    """What disk_budget leaves out: the log's own growth. A page written since
+    the last checkpoint is not logged again, so one falls between the COPY and
+    the index build here, as several do in a load of gigabytes."""
+    assert node.one("SHOW data_checksums") == "on"
+    row = "\t".join(["{n}", "\\N", "Area {n}", "1", "0", *["\\N"] * 7, "f", "x" * 900]) + "\n"
+    text = "".join(row.format(n=n) for n in range(20_000)).encode()
+    with tarfile.open(node.data / f"mbdump-{NEW}.tar.bz2", "w:bz2") as tar:
+        info = tarfile.TarInfo("mbdump/area")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    before = []
+
+    def build(*asked):
+        if not before:
+            node.cur.execute("CHECKPOINT")
+            before.append(node.one("SELECT pg_current_wal_insert_lsn()"))
+        return dump_common.rebuild_indexes(*asked)
+    monkeypatch.setattr(mb, "rebuild_indexes", build)
+    mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
+    logged = node.one("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), %s)::bigint", before[0])
+    table = node.one("SELECT pg_relation_size('mb_area')")
+    assert table > 18_000_000 and logged < table / 4
+
+
+@pytest.mark.parametrize("reads", ["a session", "pg_dump"])
+def test_a_reader_from_before_the_load_sees_the_new_table_whole(node, scratch_dsn, reads):
+    """Its snapshot is older than the rows, which are frozen: it never saw
+    the old table, and the new one's name is given only to all of it. Not
+    frozen, they were none to it: an empty table."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    try:
+        with reader.cursor() as cur:
+            cur.execute("SELECT pg_export_snapshot()")
+            snapshot = cur.fetchone()[0]
+            node.publish(NEW)
+            mb.stream_load("mbdump", NEW)
+            if reads == "a session":
+                cur.execute("SELECT name FROM mb_artist")
+                names = [name for name, in cur.fetchall()]
+            else:
+                dumped = subprocess.run(["pg_dump", "--data-only", "-t", "mb_artist", f"--snapshot={snapshot}",
+                                         scratch_dsn], capture_output=True, text=True, check=True).stdout
+                names = re.findall(r"Artist \d+ of [\d-]+", dumped)
+        assert sorted(names) == sorted(f"Artist {n} of {NEW}" for n in range(1, ROWS + 1))
+    finally:
+        reader.close()
+
+
+def test_a_reader_of_the_old_table_keeps_it_to_its_end(node, scratch_dsn):
+    """It holds the table; the change of place waits for it."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    old = "SELECT count(*), count(*) FILTER (WHERE name LIKE %s) FROM mb_artist"
+    node.publish(NEW)
+    with ThreadPoolExecutor(1) as other, reader.cursor() as cur:
+        try:
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS)
+            load = other.submit(mb.stream_load, "mbdump", NEW)
+            deadline = time.monotonic() + 30
+            while (not node.one("SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                                reader.info.backend_pid) and time.monotonic() < deadline):
+                time.sleep(0.02)
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS) and not load.done()
+        finally:
+            reader.close()
+        load.result(30)
+    assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
 
 
 @pytest.mark.parametrize("saved", ["ALTER TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY (id)",

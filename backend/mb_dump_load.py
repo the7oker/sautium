@@ -19,9 +19,12 @@ FAST load path: each table is copied into a new one without indexes or
 PK/UNIQUE constraints, given its keys there, and takes the old one's place;
 the plain indexes are built right after (see the index section). The new table
 and its COPY share one transaction, so ``wal_level=minimal`` skips WAL for the
-bulk write; a failed COPY leaves the old rows with their indexes, and whoever
-reads the table meanwhile reads the old one whole. The change of place waits
-for a backup under way (dump_common.change_place). A load the end of its process cuts — the machine switched off — is
+bulk write and the rows are written FROZEN, as a VACUUM would leave them: the
+first to read them, an index build, else marks each page, and under page
+checksums a marked page goes into the log whole — the tables' own size once
+more beside them. A failed COPY leaves the old rows with their indexes, and
+whoever reads the table meanwhile reads the old one whole. The change of place
+waits for a backup under way (dump_common.change_place). A load the end of its process cuts — the machine switched off — is
 finished at the next start (dump_job.finish_cut): the indexes it had not built
 are built from the DDL snapshot persisted next to the archive (mend_indexes),
 before any wait, and the whole load runs again from the archives, which stay
@@ -560,16 +563,20 @@ def stream_load(archive: str, version: str,
                         # the change of place alone: a TRUNCATE held
                         # everyone who reads it — a person's Play asks for an
                         # artist's other names — for the whole COPY (B-626).
-                        # Made in the COPY's own transaction, so that
-                        # wal_level=minimal skips WAL entirely; committed
-                        # before the change of place, since that commit puts
-                        # the whole table on the disk. A load cut before the
-                        # change of place leaves it to the next.
+                        # Made in the COPY's own transaction: only there does
+                        # wal_level=minimal skip the log and FREEZE hold.
+                        # Frozen rows are every session's at once, one's with
+                        # an older snapshot too, and none sees a part of them:
+                        # the live name is this table's only after the COPY's
+                        # commit, under a lock whoever read the old one keeps
+                        # from it. Committed before the change of place, since
+                        # that commit puts the whole table on the disk. A load
+                        # cut before the change of place leaves it to the next.
                         cur.execute("BEGIN")
                         cur.execute(f"DROP TABLE IF EXISTS {table}_loading")
                         cur.execute(f"CREATE TABLE {table}_loading "
                                     f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
-                        cur.copy_expert(f"COPY {table}_loading FROM STDIN", reader)
+                        cur.copy_expert(f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader)
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,
