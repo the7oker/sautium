@@ -1680,14 +1680,18 @@ class PlaybackManager:
                 with backend.mutation() if backend is not None else nullcontext():
                     yield backend
         except BaseException as e:
-            said = backend.queue_start() if backend is not None else None
+            try:
+                said = backend.queue_start() if backend is not None else None
+            finally:
+                self._lane_follows()
             if said:
                 e._said = said
             raise
-        finally:
+        try:
             self._lane_follows()
-        if backend is not None:
-            backend.queue_start()
+        finally:
+            if backend is not None:
+                backend.queue_start()       # always: it ends what the mutation left to carry out
         self._end_follows()
 
     def _end_follows(self) -> None:

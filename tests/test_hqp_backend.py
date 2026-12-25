@@ -14168,6 +14168,27 @@ def test_a_stream_landed_in_another_shape_takes_no_entry_of_theirs(fake, monkeyp
         b.shutdown()
 
 
+def test_a_mutation_whose_end_fails_holds_off_no_later_hand_back(fake, output, monkeypatch):
+    """What follows a committed removal — the fetch lane's look at the queue —
+    fails once. The removal is over all the same: the next loss's hand-back
+    waits for none of its words."""
+    mgr, b = output
+    look, failed = mgr.lane.look, []
+
+    def fails_once(*a, **kw):
+        if not failed:
+            failed.append(1)
+            raise RuntimeError("the lane failed")
+        return look(*a, **kw)
+    monkeypatch.setattr(mgr.lane, "look", fails_once)
+    with pytest.raises(RuntimeError):
+        mgr.remove(3, "track-3")
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 4)], timeout=10), (
+        b._mirror, b._reconverge_due, fake.playlist)
+
+
 def test_a_restart_amid_the_attachs_hand_over_is_read_though_the_rest_is_refused(fake, monkeypatch):
     """HQPlayer restarts after the first track of the attach's hand-over, and
     refuses the rest: its share is not mounted yet. Nothing it takes says that
