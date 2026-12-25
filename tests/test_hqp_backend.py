@@ -485,6 +485,12 @@ class FakeHqp:
             self._swap = (max(self._swap[0], until + self.swap_s), self._swap[1])
         self.silences.append((until - seconds, until))
 
+    def end_silence(self, seconds: float = 0.0) -> None:
+        """The silence it is in, a build's among them, ends `seconds` from now."""
+        with self._order:
+            self._silent_until = self.clock.monotonic() + seconds
+            self._order.notify_all()
+
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
         self.wire.append((self.clock.monotonic(), conn, what, command))

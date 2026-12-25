@@ -1709,11 +1709,12 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
     with _a_world(fake, fake_b, monkeypatch) as world:
         _lost_for_good(world)
         link = world.mgr.active._link
-        fake.build("SetFilter", 1.5, answer="last")
+        fake.build("SetFilter", 300.0, answer="last")       # until the test ends it, on any host
         threading.Thread(target=lambda: hb.change_dsp({"filter": "f57", "filter1x": "f57"}),
                          daemon=True).start()
         assert _wait(lambda: (link.build.state or {}).get("unfinished"), timeout=5)
         fake.service["Status"] = 0.15           # heard a little after the silence
+        fake.end_silence(0.35)
         m = len(world.log)
         world.settle(full=True)
         if late:
@@ -1827,7 +1828,8 @@ def test_a_link_closed_while_hqplayer_built_is_nobodys(fake, fake_b, listens, mo
     with _a_world(fake, fake_b, monkeypatch) as world:
         a = world.mgr.active._link
         world.settings_router.put_output_prefs(world.settings_router.OutputPrefs(type="browser"))
-        fake.build("SetFilter", 1.5, answer="last")
+        _limit(monkeypatch, 600.0)
+        fake.build("SetFilter", 300.0, answer="last")       # until the test ends it, on any host
         threading.Thread(target=lambda: hb.change_dsp({"filter": "f57", "filter1x": "f57"}),
                          daemon=True).start()
         assert _wait(lambda: a.build.building() is not None, timeout=3)
@@ -1836,7 +1838,7 @@ def test_a_link_closed_while_hqplayer_built_is_nobodys(fake, fake_b, listens, mo
                      and world.mgr.active._link.port == fake_b.port
                      and len(fake_b.playlist) == 4, timeout=5)
         assert a.state == "closed" and a.build.building() is not None
-        assert _wait(lambda: fake._silent_until <= time.monotonic(), timeout=5)
+        fake.end_silence()
         t0 = time.monotonic()
         world.settle(full=True)
         assert time.monotonic() - t0 < 5.0 and not world.violations, world.violations
