@@ -50,6 +50,8 @@ FORMS = [("Harbour Disc 1", "Harbour Disc 2"), ("Harbour [CD1]", "Harbour [CD2]"
     (["Harbour [Mono] (CD1)", "Harbour [Mono] (CD2)"], "Harbour [Mono]"),
     (["Harbour (CD1) [Mono]", "Harbour (CD2) [Mono]"], "Harbour [Mono]"),
     (["Harbour (Limited Edition CD1)", "Harbour (Limited Edition CD2)"], "Harbour (Limited Edition)"),
+    (["Harbour (Live CD1 Night)", "Harbour (Live CD2 Day)"], "Harbour (Live)"),
+    (["Harbour (Takes Vol. 1)", "Harbour (Takes Vol. 2)"], "Harbour (Takes)"),
     (["Harbour Disc 1 of 2", "Harbour Disc 2 of 2"], "Harbour"),
     (["Гавань (Диск 1)", "Гавань (Диск 2)"], "Гавань"),
     (["Harbour Disc One", "Harbour Disc Two"], "Harbour"),
@@ -537,6 +539,7 @@ def test_the_step_names_what_a_first_scan_would(cur, shelf, before, caplog):
 @pytest.mark.parametrize("said", [
     "UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'",
     "UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'ai'",
+    "UPDATE albums SET musicbrainz_id = gen_random_uuid()",
     "UPDATE albums SET mb_match_confidence = 'user'",
     "UPDATE albums SET imported = true",
     "INSERT INTO ai_album_refusals (album_id, mbid) SELECT id, gen_random_uuid() FROM albums",
