@@ -146,6 +146,9 @@ level — typically `EXISTS`).
   (add genre, …). The engine must provide a **stable secondary tiebreak**
   so order is sane before narrowing (as built: owned first, then the target's
   own order — § "Combination").
+- **What he owns and is NAMED by what was typed goes first** (since
+  2026-12-25, SEARCH-WORDS-1): under `all`, a names search puts it before
+  anything he does not own, an exact name included (§ "Combination").
 
 ## Cross-script search (transliteration)
 
@@ -241,11 +244,19 @@ sources, so calibrating is strictly better.
     tool_rel = GREATEST(norm over the tool's relevance sources)   # OR within a tool
     final    = Σ_tools  weight_t × tool_rel_t                      # sum across tools
        WHERE  Π(gates)=1  AND  each relevance raw ≥ its floor
-       ORDER BY final DESC, final_uncapped DESC, is_owned DESC, <tail>, id
+       ORDER BY mine DESC, final DESC, final_uncapped DESC, is_owned DESC, <tail>, id
+       -- mine: a names search under corpus=all, the row owned and its own name
+       --   or title holding every word typed, or beginning with it (Source.whole)
        -- <tail>: the atom (a track for names, sound, lyrics and the seed; an
        --   artist for bio) by its name; a level above it by its matched
        --   children's count, then its own order: an artist by its tracks, a
        --   genre by its albums, an album newest first, then title
+
+`mine` is a key and no score (`discovery_engine._mine`, since 2026-12-25): the
+dominance cut divides by the best score of all, wherever its row stands, and a
+container's lift from its tracks' titles never sets it. Each retrieve branch cuts
+its top K in the same order. On a level above the atom a tool that reads both the
+row's name and its tracks' titles takes the better of the two, never their sum.
 
 The ceiling makes ties: every match past it is 1.0 (the bio source's [0.47, 0.57]
 held 145 artists at 1.0 for "singer" on a library's copy of 2026-11-30, B-269).

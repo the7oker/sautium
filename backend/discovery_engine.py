@@ -29,9 +29,8 @@ from typing import Any, Callable, Optional
 import artist_kin
 import track_similarity
 import zero_shot
-from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, QUALITY_GATE, YEAR_GATE,
-                         best_rip_order, loose_artist, owned_rank, word_arm, word_retrieve,
-                         quality_params, year_params)
+from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
+                         Typed, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
 from uuid_utils import artist_uuid
 
 _VA_ID = str(artist_uuid("Various Artists"))
@@ -149,6 +148,8 @@ class Source:
                                # For sources whose score_sql is expensive (seed's chamfer): order
                                # the branch by something cheap instead of computing the score for
                                # every member row.
+    whole: str = ""            # boolean: the row is NAMED by what was typed, whole words or a
+                               # beginning. What the person owns goes first by it (_mine).
     knn: str = ""              # HNSW-served distance ORDER expr (e.g. "es.vector <=> CAST(:q AS vector)"):
                                # the retrieve branch becomes inner-KNN-first — a bare
                                # `ORDER BY vector <=> q LIMIT n` uses the index, the wrapped
@@ -230,69 +231,89 @@ _SEED_KIN_PRED = f"""EXISTS (
 # artist's. The partial index on albums.loose keeps the arm to those few.
 _LOOSE_NAMED = (
     "(SELECT max(GREATEST(similarity(lar.name_latin || ' ' || al.title_latin, :ql), "
-    "CASE WHEN lar.name_latin || ' ' || al.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END)) "
+    "CASE WHEN lar.name_latin || ' ' || al.title_latin LIKE :pfx THEN 0.85 ELSE 0 END)) "
     "FROM album_artists laa JOIN artists lar ON lar.id = laa.artist_id "
     "WHERE laa.album_id = al.id AND laa.role = 'primary')")
 
 
-TOOLS: dict[str, Tool] = {
-    # SCOPED text search (2026-07-18): the old mega-tool blended lexical +
-    # three vector channels on every keystroke — expensive (3 GPU encodes +
-    # segment KNN for a plain artist-name query) and unexplainable ("sade"
-    # pulled sad-lyrics tracks via BGE). The UI's "Search in" scope now maps
-    # q to exactly ONE relevance tool: text (names & titles, the default),
-    # bio, sound, or lyrics.
-    "text": Tool("text", sources=(
-        # Trigram retrieve predicates use the GIN-indexed `%` operator (its
-        # pg_trgm.similarity_threshold default 0.3 == these sources' floor) +
-        # prefix LIKE — `similarity(col,q) >= x` can't use the index and
-        # seq-scans 3M-row joins under corpus=all (proven: shm blowup).
-        # The whole-word arm (CREDITS-1, 2026-11-18): a surname inside a long
-        # full name falls under the trigram floor — the name's many trigrams
-        # dilute the few it shares with the query ("bach" ~ "johann sebastian
-        # bach" 0.23, "mozart" ~ "wolfgang amadeus mozart" 0.29). pg_trgm's
-        # strict word similarity scores whole words 1.0 and word fragments low
-        # ("offenbach" 0.25, "bachman" 0.44, "bacharach" 0.56); `<<%` admits
-        # it at WORD_ARM_MIN on the same GIN index,
-        # and its score equals a prefix's 0.85, below an exact name's 1.0.
-        Source("artist_name", "artists",
-               "GREATEST(similarity(a.name_latin,:ql), "
-               "CASE WHEN a.name_latin LIKE :qlpfx THEN 0.85 ELSE 0 END, "
-               f"{word_arm(':ql', 'a.name_latin')}, "
-               "similarity(a.name,:q))",     # original-script exact match too
-               targets=("artist",), floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(a.name_latin % :ql OR a.name_latin LIKE :qlpfx "
-                        f"OR {word_retrieve(':ql', 'a.name_latin')} OR a.name % :q)"),
-        Source("artist_alias", "artist_name_aliases",   # 0b: CJK cutlet + human file-tag readings
-               "GREATEST(similarity(ana.alias_latin,:ql), "
-               "CASE WHEN ana.alias_latin LIKE :qlpfx THEN 0.85 ELSE 0 END, "
-               f"{word_arm(':ql', 'ana.alias_latin')})",
-               targets=("artist",), floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(ana.alias_latin % :ql OR ana.alias_latin LIKE :qlpfx "
-                        f"OR {word_retrieve(':ql', 'ana.alias_latin')})"),
-        Source("album_title", "albums",
-               "GREATEST(similarity(al.title_latin,:ql), "
-               "CASE WHEN al.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END, "
-               f"CASE WHEN al.loose THEN {_LOOSE_NAMED} END)",
-               targets=("album",), floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(al.title_latin % :ql OR al.title_latin LIKE :qlpfx "
-                        f"OR (al.loose AND {_LOOSE_NAMED} >= 0.3))"),
+def _typed(q: str) -> Typed:
+    from transliterate import latinize
+    return Typed(q, (latinize(q) or "")[:255] or None)
+
+
+def _text_tool(q: str) -> Tool:
+    """The names & titles search of one query: what a name and a title answer
+    it with is sql_queries.Typed, an arm a word.
+
+    SCOPED text search (2026-07-18): the old mega-tool blended lexical +
+    three vector channels on every keystroke — expensive (3 GPU encodes +
+    segment KNN for a plain artist-name query) and unexplainable ("sade"
+    pulled sad-lyrics tracks via BGE). The UI's "Search in" scope now maps
+    q to exactly ONE relevance tool: text (names & titles, the default),
+    bio, sound, or lyrics.
+
+    Trigram retrieve predicates use the GIN-indexed `%` operator (its
+    pg_trgm.similarity_threshold default 0.3 == these sources' floor) +
+    prefix LIKE — `similarity(col,q) >= x` can't use the index and
+    seq-scans 3M-row joins under corpus=all (proven: shm blowup).
+    The whole-word arm of a name (CREDITS-1, 2026-11-18): a surname inside a
+    long full name falls under the trigram floor — the name's many trigrams
+    dilute the few it shares with the query ("bach" ~ "johann sebastian
+    bach" 0.23, "mozart" ~ "wolfgang amadeus mozart" 0.29). pg_trgm's
+    strict word similarity scores whole words 1.0 and word fragments low
+    ("offenbach" 0.25, "bachman" 0.44, "bacharach" 0.56); `<<%` admits
+    it at WORD_ARM_MIN on the same GIN index,
+    and its score equals a prefix's 0.85, below an exact name's 1.0."""
+    typed = _typed(q)
+    artist = typed.name("a.name_latin", "a.name")
+    album = typed.title("al.title_latin", "al.title")
+    track = typed.title("t.title_latin", "t.title")
+    sources = [
+        Source("artist_name", "artists", artist.score,
+               targets=("artist",), floor=0.3, ceil=1.0, weight=1.0, retrieve=artist.retrieve,
+               whole=artist.whole),
         # album/artist in targets = the lexical CONTAINER lift: "Casanova" surfaces
         # Zorya (the album that HAS the track) and Floex. Genre stays out — "genres
         # having a track with this name" is noise. Containers ride the MAX channel
-        # (s_lex), not the shrunk average: one exact-titled track IS full proof.
-        Source("track_title", "tracks",
-               "GREATEST(similarity(t.title_latin,:ql), "
-               "CASE WHEN t.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END)",
+        # (s_name), not the shrunk average: one exact-titled track IS full proof.
+        Source("track_title", "tracks", track.score,
                targets=("track", "album", "artist"), floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(t.title_latin % :ql OR t.title_latin LIKE :qlpfx)"),
+               retrieve=track.retrieve, retrieve_order=f"{track.order} DESC", whole=track.whole)]
+    if not typed.ql:
+        return Tool("text", sources=(*sources, Source(
+            "album_title", "albums", album.score,
+            targets=("album",), floor=0.3, ceil=1.0, weight=1.0, retrieve=album.retrieve,
+            whole=album.whole)))
+    alias = typed.name("ana.alias_latin")
+    loose = f"CASE WHEN al.loose THEN {_LOOSE_NAMED} END"
+    # A title and its artist, a word from each: it lifts what holds the track,
+    # as the title alone does.
+    for key, table, row, targets in (("track_halves", "tracks", "t", ("track", "album", "artist")),
+                                     ("album_halves", "albums", "al", ("album",))):
+        halves = typed.halves(table, row)
+        if halves:
+            sources.append(Source(key, table, halves.score, targets=targets,
+                                  floor=0.3, ceil=1.0, weight=1.0, retrieve=halves.retrieve))
+    return Tool("text", sources=(
+        *sources,
+        Source("artist_alias", "artist_name_aliases",   # 0b: CJK cutlet + human file-tag readings
+               alias.score,
+               targets=("artist",), floor=0.3, ceil=1.0, weight=1.0, retrieve=alias.retrieve,
+               whole=alias.whole),
+        Source("album_title", "albums", f"GREATEST({album.score}, {loose})",
+               targets=("album",), floor=0.3, ceil=1.0, weight=1.0,
+               retrieve=f"({album.retrieve} OR (al.loose AND {_LOOSE_NAMED} >= 0.3))",
+               retrieve_order=f"GREATEST({album.order}, {loose}) DESC", whole=album.whole),
         # Genre lexical identity — "Trip-Hop" typed as a name lands here.
         Source("genre_name", "genres",
                "GREATEST(similarity(g.name,:ql), "
-               "CASE WHEN lower(g.name) LIKE :qlpfx THEN 0.85 ELSE 0 END)",
+               "CASE WHEN lower(g.name) LIKE :pfx THEN 0.85 ELSE 0 END)",
                targets=("genre",), level="genre", floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(g.name % :ql OR lower(g.name) LIKE :qlpfx)"),
-    )),
+               retrieve="(g.name % :ql OR lower(g.name) LIKE :pfx)"),
+    ))
+
+
+TOOLS: dict[str, Tool] = {
     # "Artist bios · AI" scope: describe an artist in words. Floor/ceil
     # calibrated 2026-07-02 (probe: floor ≈ corpus p90, ceil ≈ top-10 mean —
     # the old 0.85 ceil sat above the source's best producible score, top1 .59).
@@ -546,7 +567,8 @@ def _lateral_relevance(src: Source, entity: EntityDef, corpus: str) -> tuple[str
     computed once. Returns (lateral_join_sql, score_ref, uncapped_ref)."""
     frm, corr = _subquery_from(_route(src.table, entity, corpus))
     alias = f"{src.key}_j"
-    join = (f"LEFT JOIN LATERAL (SELECT MAX({_uncapped_expr(src)}) AS u "
+    named = f", bool_or({src.whole}) AS named" if src.whole else ""
+    join = (f"LEFT JOIN LATERAL (SELECT MAX({_uncapped_expr(src)}) AS u{named} "
             f"FROM {frm} WHERE {corr}) {alias} ON true")
     return join, f"LEAST(1.0, COALESCE({alias}.u, 0))", f"COALESCE({alias}.u, 0)"
 
@@ -570,9 +592,10 @@ _OWNED_GUARD = {
 # the uncapped score first, _uncapped_expr, and this tail takes what is left.)
 # Ownership is the only signal that survives the saturation (owned_files names the
 # owned rows, 37k of 3M) and it is the right one: at equal relevance a lossless file
-# you own beats an MB-dump stub you cannot play. It stays a TIE-BREAK, never a score
-# term — as score it would let a weak owned match outrank a strong phantom one and
-# would skew _DOMINANCE_CUT's ratio. The pk tail makes the order TOTAL, without which
+# you own beats an MB-dump stub you cannot play. It is never a score term — as score it
+# would let a weak owned match outrank a strong phantom one and would skew
+# _DOMINANCE_CUT's ratio; what is owned AND named so goes ahead of the score by a key
+# of its own (_mine). The pk tail makes the order TOTAL, without which
 # OFFSET pages duplicate and skip rows.
 #
 # This MUST also tail the retrieve branches, not just the final sort: they cut their
@@ -587,6 +610,20 @@ def _tie_break(entity: EntityDef) -> str:
     """The same keys against `entity`'s own table, for the scopes that project no
     is_owned/name column of their own (the retrieve branches)."""
     return f"({_OWNED_GUARD[entity.key]}) DESC, {entity.name_col}, {entity.pk}"
+
+
+def _mine(entity: EntityDef, corpus: str, whole: list) -> str:
+    """The key ahead of the score, where what he owns stands beside what he
+    does not: a thing he owns that its OWN name or title answers with (`whole`,
+    the sources' predicates) comes before anything he does not own, one named
+    exactly so included — a search is first a search of his own music, and who
+    wants the other adds a word of its artist (SEARCH-WORDS-1, 2026-12-25). By
+    the name alone: an artist or an album found by its tracks'
+    titles passes nothing by it. The score, and with it the dominance cut,
+    knows nothing of this."""
+    if corpus != "all" or not whole:
+        return "false"
+    return f"((({' OR '.join(whole)}) AND ({_OWNED_GUARD[entity.key]})) IS TRUE)"
 
 
 def _corpus_clause(entity: EntityDef, corpus: str) -> Optional[str]:
@@ -681,8 +718,9 @@ def build(active: dict, query: dict, corpus: str = "all", limit: int = 20,
     `offset` pages the target list. Depth is bounded by RETRIEVE_K: every relevance
     branch retrieves its own top-K, so nothing past K candidates per source exists to
     page into — a page that comes back short IS the end of the list."""
-    tools = [TOOLS[k] for k in active
-             if k in TOOLS and active.get(k) not in (None, "", "any", [])]
+    tools = [_text_tool(str(v)[:255]) if k == "text" else TOOLS[k]
+             for k, v in active.items()
+             if (k == "text" or k in TOOLS) and v not in (None, "", "any", [])]
     if not tools:
         return {}
     atom_lvl = min((_level(s) for t in tools for s in t.sources),
@@ -703,8 +741,9 @@ def build(active: dict, query: dict, corpus: str = "all", limit: int = 20,
 
 
 def _retrieve_branch(src: Source, entity: EntityDef, corpus: str, gates: list, K: int) -> str:
-    """One relevance source → SELECT the target pk, top-K via the source's own index,
-    gates + corpus pushed down so the top-K is already filtered. same-table: WHERE
+    """One relevance source → SELECT the target pk and whether it is `mine`
+    (_mine), top-K via the source's own index, gates + corpus pushed down so the
+    top-K is already filtered. same-table: WHERE
     floor ORDER BY score. Bridged: join the source in along the route path and order
     by its score (HNSW for vectors, trigram for names).
 
@@ -747,7 +786,7 @@ def _retrieve_branch(src: Source, entity: EntityDef, corpus: str, gates: list, K
             tbl = path[i - 1][0]
             frm += f" JOIN {tbl} {_ALIAS[tbl]} ON {path[i][1]}"
         frm += f" JOIN {entity.table} ON {path[0][1]}"
-        return (f"SELECT {entity.pk} AS id FROM {frm} WHERE ({src.score_sql}) >= {src.floor} "
+        return (f"SELECT {entity.pk} AS id, false AS mine FROM {frm} WHERE ({src.score_sql}) >= {src.floor} "
                 f"ORDER BY ({src.score_sql}) DESC, {_tie_break(entity)} LIMIT {K}")
     conds.append(src.retrieve or f"({src.score_sql}) >= {src.floor}")
     if src.table == et:
@@ -756,8 +795,21 @@ def _retrieve_branch(src: Source, entity: EntityDef, corpus: str, gates: list, K
         path = _route(src.table, entity, corpus)
         frm = entity.table + " " + " ".join(f"JOIN {t} {_ALIAS[t]} ON {js}" for t, js in path)
     order = src.retrieve_order or f"({src.score_sql}) DESC"
-    return (f"SELECT {entity.pk} AS id FROM {frm} WHERE {' AND '.join(conds)} "
+    where, tail = " AND ".join(conds), f"{entity.name_col}, {entity.pk} LIMIT {K}"
+    best = (f"SELECT {entity.pk} AS id, false AS mine FROM {frm} WHERE {where} "
             f"ORDER BY {order}, {_tie_break(entity)} LIMIT {K}")
+    if corpus != "all" or not src.whole:
+        return best
+    if entity.key == "artist":
+        # Who is owned takes 100 ms to list (OWNED_IDS): it is asked of the few
+        # named so, in a branch of their own.
+        named = " AND ".join([*conds[:-1], src.whole, f"({_OWNED_GUARD[entity.key]})"])
+        return (f"(SELECT {entity.pk} AS id, true AS mine FROM {frm} WHERE {named} "
+                f"ORDER BY {order}, {tail}) UNION ALL ({best})")
+    return (f"SELECT {entity.pk} AS id, (own.id IS NOT NULL AND ({src.whole})) IS TRUE AS mine "
+            f"FROM {frm} LEFT JOIN ({OWNED_IDS[entity.key]}) own ON own.id = {entity.pk} "
+            f"WHERE {where} "
+            f"ORDER BY mine DESC, {order}, (own.id IS NOT NULL) DESC, {tail}")
 
 
 def _matched_core(atom, tools, active, corpus, K=RETRIEVE_K, up_level=None):
@@ -772,10 +824,13 @@ def _matched_core(atom, tools, active, corpus, K=RETRIEVE_K, up_level=None):
     their own matched) — and include only the atom sources that DECLARE that level
     in targets. up_terms = characteristic (model-backed: clap/lyrics) → shrunk-AVG
     roll-up; lex_terms = lexical containment (trigram) → MAX roll-up, because one
-    exact-titled track proves the container fully. None (atom target) → no up
-    channels at all. Each term is a pair: (the capped score, the uncapped one —
-    _uncapped_expr, what orders a tie the capped one makes). Returns (gates,
-    branches, at_terms, up_terms, lex_terms, lateral)."""
+    exact-titled track proves the container fully; name_terms = the containment
+    of a tool that reads up_level's own names too (text: an album's title and
+    its tracks'), MAX as well, kept apart for _build_higher to OR with the
+    name. None (atom target) → no up channels at all. Each term is a pair: (the
+    capped score, the uncapped one — _uncapped_expr, what orders a tie the
+    capped one makes). Returns (gates, branches, at_terms, up_terms, lex_terms,
+    name_terms, lateral)."""
     et = atom.table.split()[0]
     gates = [src.score_sql if src.table == et else _exists_gate(src, atom, corpus)
              for tool in tools for src in tool.sources if src.is_gate]
@@ -783,8 +838,10 @@ def _matched_core(atom, tools, active, corpus, K=RETRIEVE_K, up_level=None):
     at_terms: list[tuple] = []
     up_terms: list[tuple] = []
     lex_terms: list[tuple] = []
+    name_terms: list[tuple] = []
     lateral: list[str] = []
     for tool in tools:
+        contained = name_terms if any(_names(s, up_level) for s in tool.sources) else lex_terms
         at_norms: list[tuple] = []
         up_norms: list[tuple] = []
         lex_norms: list[tuple] = []
@@ -805,10 +862,22 @@ def _matched_core(atom, tools, active, corpus, K=RETRIEVE_K, up_level=None):
             if up_level and up_level in src.targets:
                 (up_norms if src.model else lex_norms).append(term)
             branches.append(_retrieve_branch(src, atom, corpus, gates, K))
-        for terms, norms in ((at_terms, at_norms), (up_terms, up_norms), (lex_terms, lex_norms)):
+        for terms, norms in ((at_terms, at_norms), (up_terms, up_norms), (contained, lex_norms)):
             if norms:
                 terms.append(_greatest(norms))
-    return gates, branches, at_terms, up_terms, lex_terms, lateral
+    return gates, branches, at_terms, up_terms, lex_terms, name_terms, lateral
+
+
+def _names(src: Source, level: Optional[str]) -> bool:
+    """Whether the source scores the rows of `level` themselves."""
+    return not src.is_gate and _level(src) == level and level in src.targets
+
+
+def _wholes(tools, entity: EntityDef) -> list:
+    """Each source's `whole` against `entity`'s row: its own table's, or what
+    the source's lateral found."""
+    return [src.whole if src.table == entity.table.split()[0] else f"{src.key}_j.named"
+            for tool in tools for src in tool.sources if src.whole and _names(src, entity.key)]
 
 
 def _greatest(terms: list) -> tuple:
@@ -826,9 +895,10 @@ def _relevance_requested(tools) -> bool:
     return any(not s.is_gate for t in tools for s in t.sources)
 
 
-def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, lateral, corpus):
-    """(matched-body, ctes-prefix). matched exposes (id, s_at, s_up, s_lex, u_up,
-    u_lex) at the atom level, u_* the two roll-up channels uncapped — NULL where
+def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, name_terms,
+                 lateral, corpus):
+    """(matched-body, ctes-prefix). matched exposes (id, s_at, s_up, s_lex, s_name,
+    u_up, u_lex) at the atom level, u_* two roll-up channels uncapped — NULL where
     no source of the query ties at its ceiling (_ties_at_ceiling). Browse (no
     relevance branches) → every gate-matching atom, NULL
     scores (roll-ups then rank by count). Relevance REQUESTED but every source
@@ -836,13 +906,13 @@ def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, la
     lyrics-only query must answer nothing + warming, not the catalog A-Z). A channel
     with no eligible source for this build's up_level → constant 0 so its roll-up
     pulls in nothing (a title-only query rolling to GENRE: track_title doesn't
-    declare genre, so the genre build sees s_lex = 0)."""
+    declare genre, so the genre build sees s_name = 0)."""
     cg = _corpus_clause(atom, corpus)
     filt = list(gates) + ([cg] if cg else [])
     where = (" WHERE " + " AND ".join(filt)) if filt else ""
     if not branches:
         none = ("NULL::float AS s_at, NULL::float AS s_up, NULL::float AS s_lex, "
-                "NULL::float AS u_up, NULL::float AS u_lex")
+                "NULL::float AS s_name, NULL::float AS u_up, NULL::float AS u_lex")
         if _relevance_requested(tools):
             return f"SELECT {atom.pk} AS id, {none} FROM {atom.table} WHERE false", ""
         return f"SELECT {atom.pk} AS id, {none} FROM {atom.table}{where}", ""
@@ -851,7 +921,8 @@ def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, la
     u_lex = _total(lex_terms, True) if ties else "NULL::float"
     cand = " UNION ".join(f"({b})" for b in branches)
     body = (f"SELECT {atom.pk} AS id, ({_total(at_terms)}) AS s_at, ({_total(up_terms)}) AS s_up, "
-            f"({_total(lex_terms)}) AS s_lex, ({u_up}) AS u_up, ({u_lex}) AS u_lex "
+            f"({_total(lex_terms)}) AS s_lex, ({_total(name_terms)}) AS s_name, "
+            f"({u_up}) AS u_up, ({u_lex}) AS u_lex "
             f"FROM (SELECT DISTINCT id FROM cand) c JOIN {atom.table} ON {atom.pk}=c.id "
             f"{' '.join(lateral)}{where}")
     return body, f"cand AS ({cand}), "
@@ -864,7 +935,7 @@ def _build_atom(atom, tools, active, corpus, limit, offset):
     where no source caps), before _TIE_BREAK.
     `scored` is un-paged, so the dominance cut always divides by the GLOBAL max —
     OFFSET applies after it and can't rebase the bar on the page's own leader."""
-    gates, branches, at_terms, _, _, lateral = _matched_core(atom, tools, active, corpus)
+    gates, branches, at_terms, _, _, _, lateral = _matched_core(atom, tools, active, corpus)
     cg = _corpus_clause(atom, corpus)
     filt = list(gates) + ([cg] if cg else [])
     where = (" WHERE " + " AND ".join(filt)) if filt else ""
@@ -881,14 +952,15 @@ def _build_atom(atom, tools, active, corpus, limit, offset):
         return sql, _bind_params(tools, active)
     uncapped = _total(at_terms, True) if _ties_at_ceiling(tools) else "NULL::float"
     cand = " UNION ".join(f"({b})" for b in branches)
+    mine = _mine(atom, corpus, _wholes(tools, atom))
     sql = (f"WITH cand AS ({cand}), "
            f"scored AS (SELECT {atom.pk} AS id, {atom.name_col} AS name, "
-           f"({_total(at_terms)}) AS score, ({uncapped}) AS uncapped{atom.surface} "
+           f"({_total(at_terms)}) AS score, ({uncapped}) AS uncapped, {mine} AS mine{atom.surface} "
            f"FROM (SELECT DISTINCT id FROM cand) c JOIN {atom.table} ON {atom.pk}=c.id "
            f"{' '.join(lateral)}{where}) "
            f"SELECT * FROM scored "
            f"WHERE score >= {_DOMINANCE_CUT} * (SELECT MAX(score) FROM scored) "
-           f"ORDER BY score DESC, uncapped DESC NULLS LAST, {_TIE_BREAK}, id {page}")
+           f"ORDER BY mine DESC, score DESC, uncapped DESC NULLS LAST, {_TIE_BREAK}, id {page}")
     return sql, _bind_params(tools, active)
 
 
@@ -910,29 +982,33 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     """Higher target = three channels, by evidence type. Characteristic roll-up:
     shrunk AVG of the matched atoms' s_up (clap/lyrics) — 'the artists whose
     catalogue SOUNDS like this' (Sade for romantic-sax). Lexical containment
-    roll-up: MAX of s_lex (track_title on album/artist targets) — 'the album/artist
-    that HAS the track you typed' (Casanova → Zorya, Floex); MAX, not the shrunk
-    AVG, because one exact-titled track proves containment fully — under the shrink
-    a container capped at 0.125 and died to the dominance cut whenever a namesake
-    identity leader existed. Own-level: relevance sources whose targets include L
+    roll-up: MAX of s_lex, and of s_name (track_title on album/artist targets) —
+    'the album/artist that HAS the track you typed' (Casanova → Zorya, Floex); MAX,
+    not the shrunk AVG, because one exact-titled track proves containment fully —
+    under the shrink a container capped at 0.125 and died to the dominance cut
+    whenever a namesake identity leader existed. s_name is the same tool's words
+    found in a title instead of the name, so it is OR'd with the name (GREATEST,
+    as a tool's sources are) and never added to it: added, "Radar Men from the
+    Moon", who has a track named "Moon", outranked the artist Moon (SEARCH-WORDS-1).
+    Own-level: relevance sources whose targets include L
     (artist name/alias/bio on an artist target) scored on the L row directly —
     identity matches, including track-less phantom stubs the roll-up can't reach.
     Gates of level ≥ L re-apply on the L row itself (Gender:Female means the ARTIST
     list holds only females, not males who share a matched track). ORDER by combined
     score, then the same combination uncapped (a tie the ceiling made), then
     matched-atom COUNT (browse mode: most matching atoms)."""
-    gates_a, branches_a, at_terms, up_terms, lex_terms, lat_a = _matched_core(
+    gates_a, branches_a, at_terms, up_terms, lex_terms, name_terms, lat_a = _matched_core(
         atom, tools, active, corpus, up_level=L.key)
-    if branches_a and not up_terms and not lex_terms:
+    if branches_a and not up_terms and not lex_terms and not name_terms:
         # No atom source of the query declares L (track_title rolls up to album
         # and artist, never to genre): every matched atom would score s_up =
-        # s_lex = 0, which rolled keeps none of — so the atoms are not
+        # s_lex = s_name = 0, which rolled keeps none of — so the atoms are not
         # retrieved at all (the genre target re-ran the whole track search).
         body, ctes = (f"SELECT {atom.pk} AS id, 0.0::float AS s_up, 0.0::float AS s_lex, "
-                      f"NULL::float AS u_up, NULL::float AS u_lex FROM {atom.table} WHERE false"), ""
+                      f"0.0::float AS s_name, NULL::float AS u_up, NULL::float AS u_lex FROM {atom.table} WHERE false"), ""
     else:
         body, ctes = _matched_sql(atom, tools, gates_a, branches_a, at_terms, up_terms,
-                                  lex_terms, lat_a, corpus)
+                                  lex_terms, name_terms, lat_a, corpus)
     link = _agg_link(atom, L, corpus)
     Lt = L.table.split()[0]
     Lrank = _LEVEL_RANK[L.key]
@@ -954,7 +1030,7 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     for tool in tools:
         norms: list[tuple] = []
         for src in tool.sources:
-            if src.is_gate or _level(src) != L.key or L.key not in src.targets:
+            if not _names(src, L.key):
                 continue
             if src.model and not _source_ready(src, active):
                 continue
@@ -966,6 +1042,7 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
             norms.append((f"{src.weight} * {norm}", f"{src.weight} * {uncapped}"))
             own_branches.append(_retrieve_branch(src, L, corpus, gates_L, K))
         if norms:
+            norms.append((f"{_ROLLUP_W} * COALESCE(r.name, 0)",) * 2)
             own_terms.append(_greatest(norms))
 
     # Strict conjunction: with a below-L gate active (sax, minor…) an L row must own
@@ -974,10 +1051,14 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     if any(_LEVEL_RANK[_level(s)] < Lrank for s in gate_srcs):
         own_branches = []
 
-    cand = "SELECT lid FROM rolled"
+    # Whose name says so is known where its branch looked, asked again only
+    # where no branch may name a candidate.
+    cand = "SELECT lid, false AS mine FROM rolled"
+    mine = _mine(L, corpus, _wholes(tools, L))
     if own_branches:
-        cand += " UNION " + " UNION ".join(
-            f"SELECT id AS lid FROM ({b}) ob{i}" for i, b in enumerate(own_branches))
+        cand += " UNION ALL " + " UNION ALL ".join(
+            f"SELECT id, mine FROM ({b}) ob{i}" for i, b in enumerate(own_branches))
+        mine = "cd.mine"
     rollup = (f"{_ROLLUP_W} * GREATEST(COALESCE(r.s, 0), COALESCE(r.lex, 0))",
               f"{_ROLLUP_W} * GREATEST(COALESCE(r.us, 0), COALESCE(r.ulex, 0))")
     relevance = bool(at_terms or own_terms)
@@ -1018,25 +1099,26 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     owned_L = _OWNED_GUARD[L.key]
     tail = f"{L.default_order}, {L.pk}"
     pool = int(limit) + int(offset)
-    order_slim = f"2 DESC NULLS LAST, 3 DESC NULLS LAST, ({owned_L}) DESC, pre.n DESC NULLS LAST, {tail}"
-    order_out = (f"slim.score DESC NULLS LAST, slim.uncapped DESC NULLS LAST, is_owned DESC, "
+    order_slim = (f"pre.mine DESC, pre.score DESC NULLS LAST, pre.uncapped DESC NULLS LAST, "
+                  f"({owned_L}) DESC, pre.n DESC NULLS LAST, {tail}")
+    order_out = (f"slim.mine DESC, slim.score DESC NULLS LAST, slim.uncapped DESC NULLS LAST, is_owned DESC, "
                  f"slim.n DESC NULLS LAST, {tail}")
     sql = (f"WITH {ctes}matched AS MATERIALIZED ({body}), "
            f"rolled AS (SELECT lk.lid AS lid, "
            f"SUM(m.s_up) / (COUNT(*) FILTER (WHERE m.s_up > 0) + 3.0) AS s, "
-           f"MAX(m.s_lex) AS lex, "
+           f"MAX(m.s_lex) AS lex, MAX(m.s_name) AS name, "
            f"SUM(m.u_up) / (COUNT(*) FILTER (WHERE m.s_up > 0) + 3.0) AS us, "
            f"MAX(m.u_lex) AS ulex, COUNT(*) AS n "
            f"FROM matched m {link} "
-           f"WHERE m.s_up > 0 OR m.s_lex > 0 OR m.s_up IS NULL GROUP BY lk.lid), "
-           f"pre AS (SELECT s0.*, rank() OVER (ORDER BY s0.score DESC NULLS LAST, "
-           f"s0.uncapped DESC NULLS LAST) AS rk "
-           f"FROM (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n "
-           f"FROM (SELECT DISTINCT lid FROM ({cand}) c0) cd "
+           f"WHERE m.s_up > 0 OR m.s_lex > 0 OR m.s_name > 0 OR m.s_up IS NULL GROUP BY lk.lid), "
+           f"pre AS (SELECT s0.*, MAX(s0.score) OVER () AS top, "
+           f"rank() OVER (ORDER BY s0.mine DESC, s0.score DESC NULLS LAST, s0.uncapped DESC NULLS LAST) AS rk "
+           f"FROM (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n, {mine} AS mine "
+           f"FROM (SELECT lid, bool_or(mine) AS mine FROM ({cand}) c0 GROUP BY lid) cd "
            f"JOIN {L.table} ON {L.pk} = cd.lid "
            f"LEFT JOIN rolled r ON r.lid = {L.pk} "
            f"{' '.join(own_lat)}{where}) s0), "
-           f"slim AS (SELECT pre.id, pre.score, pre.uncapped, pre.n "
+           f"slim AS (SELECT pre.id, pre.score, pre.uncapped, pre.n, pre.mine, pre.top "
            f"FROM pre JOIN {L.table} ON {L.pk} = pre.id "
            f"WHERE pre.rk <= {pool} "
            f"ORDER BY {order_slim} "
@@ -1044,7 +1126,7 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
            f"SELECT {L.pk} AS id, {L.name_col} AS name, slim.score{L.surface} "
            f"FROM slim JOIN {L.table} ON {L.pk} = slim.id "
            f"WHERE slim.score IS NULL "
-           f"OR slim.score >= {_DOMINANCE_CUT} * (SELECT MAX(score) FROM slim) "
+           f"OR slim.score >= {_DOMINANCE_CUT} * slim.top "
            f"ORDER BY {order_out} "
            f"LIMIT {int(limit)} OFFSET {int(offset)}")
     return sql, _bind_params(tools, active)
@@ -1198,8 +1280,6 @@ def _to_english(q: str) -> str:
 def _bind_params(tools, active: dict) -> dict:
     """Translate active tool values into SQL params. TODO(step 3+): bpm ranges,
     corpus. Vector params (qvec/qclap) are encoded once per text query."""
-    from transliterate import latinize
-
     p: dict = {}
     for tool in tools:
         v = active.get(tool.key)
@@ -1207,10 +1287,7 @@ def _bind_params(tools, active: dict) -> dict:
             continue
         if tool.key == "text":
             # Lexical scope only since the search-scope split — no vector params.
-            q = str(v)[:255]
-            ql = (latinize(q) or q)[:255]
-            p["q"] = q
-            p["ql"], p["qlpfx"] = ql, ql + "%"
+            p.update(_typed(str(v)[:255]).params)
         elif tool.key == "bio":
             if _model_ready("enrichment"):
                 p["qvec"] = _encode_bge(str(v)[:255])   # BGE-M3, multilingual

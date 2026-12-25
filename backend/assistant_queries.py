@@ -14,61 +14,60 @@ the id of a FILE and appears only where a file is the subject.
 """
 
 import json
+import re
 import uuid as _uuid
 
 import outside_text
 from ensemble_instruments import present_instruments
 from hqplayer_client import format_time
-from sql_queries import ARTIST_OWNED, best_rip_order, owned_rank, word_arm, word_retrieve
+from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, Typed, best_rip_order, owned_rank
 
 # Lexical candidate sources, each behind its trigram GIN index (`%` — a bare
-# `similarity(col, q) > x` cannot use one and seq-scans 3M rows).
-#
-# A name matches as Discovery's names source does: trigrams, a prefix, and
-# the whole-word arm (sql_queries.word_arm — "Mozart" finds Wolfgang
-# Amadeus Mozart, whose many trigrams dilute the query's under the floor).
-# A whole word ties a prefix, and what the person owns breaks the tie: the
-# cut at 25 must not keep phantom names that merely start with the query
-# over the owned artist (CREDITS-1 Q13).
-def _name_match(p: str) -> str:
-    """The artists a name matches, under the params `{p}_q` (the name),
-    `{p}_ql` (its latin form) and `{p}_pfx` (that form and '%')."""
-    q, ql, pfx = f"%({p}_q)s", f"%({p}_ql)s", f"%({p}_pfx)s"
+# `similarity(col, q) > x` cannot use one and seq-scans 3M rows). A name and a
+# title match as in Discovery (sql_queries.Typed), and in its order: what the
+# person owns and what is named so by whole words (`mine`) before anything he
+# does not own, then the score, ownership breaking its ties (CREDITS-1 Q13).
+# Asked for his own alone (`owned_only`), the cut is made among his own.
+def _matched(m: Match, table: str, row: str, name: str, owned: str, limit: int, join: str = "") -> str:
     return f"""
-    SELECT a.id, GREATEST(similarity(a.name_latin, {ql}),
-                          CASE WHEN a.name_latin LIKE {pfx} THEN 0.85 ELSE 0 END,
-                          {word_arm(ql, 'a.name_latin')},
-                          similarity(a.name, {q})) AS s
-    FROM artists a
-    WHERE a.name_latin %% {ql} OR a.name_latin LIKE {pfx}
-       OR {word_retrieve(ql, 'a.name_latin', style='psycopg')} OR a.name %% {q}
-    ORDER BY s DESC, {ARTIST_OWNED} DESC, a.name LIMIT 25"""
+    SELECT {row}.id, {m.score} AS s,
+           (NOT %(owned_only)s AND {m.whole} AND {owned}) IS TRUE AS mine
+    FROM {table} {row} {join}
+    WHERE {m.retrieve} AND (NOT %(owned_only)s OR {owned})
+    ORDER BY mine DESC, {m.order} DESC, ({owned}) DESC, {row}.{name}, {row}.id
+    LIMIT {limit}"""
 
 
-_ART_MATCH = _name_match("a")
-_CMP_MATCH = _name_match("c")
+def _titled(m: Match, kind: str, row: str, limit: int) -> str:
+    return _matched(m, f"{kind}s", row, "title", "own.id IS NOT NULL", limit,
+                    f"LEFT JOIN ({OWNED_IDS[kind]}) own ON own.id = {row}.id")
 
-_ALB_MATCH = """
-    SELECT al.id, GREATEST(similarity(al.title_latin, %(b_ql)s),
-                           CASE WHEN al.title_latin LIKE %(b_pfx)s THEN 0.85 ELSE 0 END) AS s
-    FROM albums al
-    WHERE al.title_latin %% %(b_ql)s OR al.title_latin LIKE %(b_pfx)s
-    ORDER BY s DESC LIMIT 25"""
 
-_TRK_MATCH = """
-    SELECT t.id, GREATEST(similarity(t.title_latin, %(t_ql)s),
-                          CASE WHEN t.title_latin LIKE %(t_pfx)s THEN 0.85 ELSE 0 END) AS s
-    FROM tracks t
-    WHERE t.title_latin %% %(t_ql)s OR t.title_latin LIKE %(t_pfx)s
-    ORDER BY s DESC LIMIT 300"""
+def _artist_match(typed: Typed) -> str:
+    return _matched(typed.name("a.name_latin", "a.name"), "artists", "a", "name", ARTIST_OWNED, 25)
+
+
+def _album_match(typed: Typed) -> str:
+    return _titled(typed.title("al.title_latin", "al.title"), "album", "al", 25)
+
+
+def _track_match(typed: Typed) -> str:
+    return _titled(typed.title("t.title_latin", "t.title"), "track", "t", 300)
+
+
+def _halves_match(typed: Typed) -> str | None:
+    """The tracks whose title and artist hold the words between them."""
+    halves = typed.halves("tracks", "t")
+    return halves and _titled(halves, "track", "t", 100)
+
 
 # Tracks OF a matched album, both layers: an owned album reaches them through its
 # files (here or at the HQPlayer — owned_files), a not-owned one through its
 # MusicBrainz tracklist.
 _ALB_TRACKS = """
-    SELECT atr.track_id, alb.s FROM alb JOIN album_tracks atr ON atr.album_id = alb.id
+    SELECT atr.track_id, alb.s, alb.mine FROM alb JOIN album_tracks atr ON atr.album_id = alb.id
     UNION ALL
-    SELECT f.track_id, alb.s FROM alb
+    SELECT f.track_id, alb.s, alb.mine FROM alb
       JOIN album_variants av ON av.album_id = alb.id
       JOIN owned_files f ON f.album_variant_id = av.id"""
 
@@ -414,52 +413,52 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
             else "album" if album else "genre")
 
     if query:
-        params["a_q"] = params["t_q"] = query[:255]
-        params["a_ql"] = params["t_ql"] = _latin(query)
-        params["a_pfx"] = params["a_ql"] + "%"
-        params["t_pfx"] = params["t_ql"] + "%"
-        params["b_ql"], params["b_pfx"] = params["t_ql"], params["t_pfx"]
-        ctes += [f"art AS ({_ART_MATCH})", f"alb AS ({_ALB_MATCH})", f"trk AS ({_TRK_MATCH})"]
-        cand += ["SELECT id AS track_id, s FROM trk",
-                 "SELECT ta.track_id, art.s FROM art "
+        typed = _typed(query, "t_")
+        params |= typed.params
+        ctes += [f"art AS ({_artist_match(typed)})", f"alb AS ({_album_match(typed)})",
+                 f"trk AS ({_track_match(typed)})"]
+        cand += ["SELECT id AS track_id, s, mine FROM trk",
+                 "SELECT ta.track_id, art.s, art.mine FROM art "
                  "JOIN track_artists ta ON ta.artist_id = art.id AND ta.role = 'primary'",
                  _ALB_TRACKS]
+        halves = _halves_match(typed)
+        if halves:
+            ctes.append(f"hlv AS ({halves})")
+            cand.append("SELECT id, s, mine FROM hlv")
 
     if artist:
-        params["a_q"], params["a_ql"] = artist[:255], _latin(artist)
-        params["a_pfx"] = params["a_ql"] + "%"
+        typed = _typed(artist, "a_")
+        params |= typed.params
         if seed == "artist":
-            ctes.append(f"art AS ({_ART_MATCH})")
-            cand.append("SELECT ta.track_id, art.s FROM art "
+            ctes.append(f"art AS ({_artist_match(typed)})")
+            cand.append("SELECT ta.track_id, art.s, art.mine FROM art "
                         "JOIN track_artists ta ON ta.artist_id = art.id AND ta.role = 'primary'")
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                 WHERE ta.track_id = best.track_id AND ta.role = 'primary'
-                  AND (a.name_latin %% %(a_ql)s OR a.name_latin LIKE %(a_pfx)s
-                       OR {word_retrieve('%(a_ql)s', 'a.name_latin', style='psycopg')}
-                       OR a.name %% %(a_q)s))""")
+                  AND {typed.name("a.name_latin", "a.name").retrieve})""")
 
     if composer:
-        params["c_q"], params["c_ql"] = composer[:255], _latin(composer)
-        params["c_pfx"] = params["c_ql"] + "%"
+        typed = _typed(composer, "c_")
+        params |= typed.params
         if seed == "composer":
-            ctes.append(f"cmp AS ({_CMP_MATCH})")
-            cand.append("SELECT tc.track_id, cmp.s FROM cmp "
+            ctes.append(f"cmp AS ({_artist_match(typed)})")
+            cand.append("SELECT tc.track_id, cmp.s, cmp.mine FROM cmp "
                         "JOIN track_credits tc ON tc.artist_id = cmp.id AND tc.role = 'composer'")
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM track_credits tc
                 WHERE tc.track_id = best.track_id AND tc.role = 'composer'
-                  AND tc.artist_id IN (SELECT id FROM ({_CMP_MATCH}) cm))""")
+                  AND tc.artist_id IN (SELECT id FROM ({_artist_match(typed)}) cm))""")
 
     if album:
-        params["b_ql"] = _latin(album)
-        params["b_pfx"] = params["b_ql"] + "%"
+        typed = _typed(album, "b_")
+        params |= typed.params
         if seed == "album":
-            ctes.append(f"alb AS ({_ALB_MATCH})")
+            ctes.append(f"alb AS ({_album_match(typed)})")
             cand.append(_ALB_TRACKS)
         else:
-            filters.append("""EXISTS (SELECT 1 FROM albums al
-                WHERE (al.title_latin %% %(b_ql)s OR al.title_latin LIKE %(b_pfx)s)
+            filters.append(f"""EXISTS (SELECT 1 FROM albums al
+                WHERE {typed.title("al.title_latin", "al.title").retrieve}
                   AND (EXISTS (SELECT 1 FROM album_tracks atr
                                WHERE atr.album_id = al.id AND atr.track_id = best.track_id)
                     OR EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f
@@ -471,7 +470,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         genre_albums = """SELECT ag.album_id FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
                           WHERE g.name ILIKE %(genre_like)s"""
         if seed == "genre":
-            ctes.append(f"alb AS (SELECT album_id AS id, 0.5::float AS s "
+            ctes.append(f"alb AS (SELECT album_id AS id, 0.5::float AS s, false AS mine "
                         f"FROM ({genre_albums}) ga LIMIT 200)")
             cand.append(_ALB_TRACKS)
         else:
@@ -487,7 +486,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         WITH {', '.join(ctes)},
         cand AS ({' UNION ALL '.join(cand)}),
         best AS (
-            SELECT cand.track_id, MAX(cand.s) AS score,
+            SELECT cand.track_id, MAX(cand.s) AS score, bool_or(cand.mine) AS mine,
                    EXISTS (SELECT 1 FROM owned_files f
                            WHERE f.track_id = cand.track_id) AS is_owned
             FROM cand GROUP BY cand.track_id
@@ -495,7 +494,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         top AS (
             SELECT * FROM best
             WHERE (NOT %(owned_only)s OR is_owned){where_extra}
-            ORDER BY score DESC, is_owned DESC
+            ORDER BY (mine AND is_owned) DESC, score DESC, is_owned DESC
             LIMIT %(pool)s
         )
         SELECT t.id::text AS track_id, t.title, top.is_owned,
@@ -512,7 +511,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         JOIN tracks t ON t.id = top.track_id
         {_OWN_LATERAL}
         {_PH_LATERAL}
-        ORDER BY top.score DESC, top.is_owned DESC, artist, album
+        ORDER BY (top.mine AND top.is_owned) DESC, top.score DESC, top.is_owned DESC, artist, album
         LIMIT %(limit)s
     """
     return q(sql, params)
@@ -762,13 +761,15 @@ def queued_not_playing(detail) -> str | None:
     return None
 
 
-def _latin(q: str) -> str:
-    """Query-side half of the symmetric normalization that fills name_latin /
-    title_latin. Imported lazily: the MCP surface can run in an environment
-    without anyascii, where an ASCII query still matches and a Cyrillic one
-    falls back to the original-script arms (artists.name)."""
+def _typed(q: str, key: str) -> Typed:
+    """`q` as Discovery reads it, its clauses' parameters beginning with
+    `key`. The transliterator is imported lazily: the MCP surface can run in
+    an environment without anyascii, where an ASCII query still matches and
+    one in another script is looked for in its own (artists.name)."""
+    q = q.strip()[:255]
     try:
         from transliterate import latinize
+        ql = latinize(q)
     except ImportError:
-        return q.lower()[:255]
-    return (latinize(q) or q)[:255]
+        ql = " ".join(re.findall("[a-z0-9]+", q.lower().replace("'", "")))
+    return Typed(q, (ql or "")[:255] or None, key, "psycopg")
