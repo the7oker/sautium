@@ -34,6 +34,8 @@ import sys
 import threading
 from typing import Callable, Dict, Optional, Set
 
+import file_stat
+
 logger = logging.getLogger(__name__)
 
 WATCHING, NO_EVENTS, UNREACHABLE, NOT_SET = "watching", "no_events", "unreachable", "not_set"
@@ -334,7 +336,7 @@ class _ReadDirectoryChanges:
             # gone: a folder's rows are judged under it, a file's in its folder
             self.on_dirty(path, True)
             self.on_dirty(parent, False)
-        elif os.path.isdir(path):
+        elif os.path.isdir(file_stat.openable(path)):
             self.on_dirty(path, True)        # a folder added is named alone (M3)
         elif _watched(path):
             self.on_dirty(parent, False)

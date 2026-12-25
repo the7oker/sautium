@@ -10,6 +10,8 @@ from typing import Optional
 from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+import file_stat
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
@@ -255,6 +257,7 @@ class Settings(BaseSettings):
         Docker: /music/Blues/track.flac → E:/Music/Blues/track.flac
         Launcher: E:\\Music\\Blues\\track.flac → E:/Music/Blues/track.flac
         """
+        scanner_path = file_stat.spelled(scanner_path)
         host = self.music_host_path
         if not host or host == self.music_library_path:
             return scanner_path.replace("\\", "/")
@@ -269,11 +272,12 @@ class Settings(BaseSettings):
         """Translate a DB-stored native path back to a local path for file access.
 
         Docker: E:/Music/Blues/track.flac → /music/Blues/track.flac
-        Launcher: E:/Music/Blues/track.flac → E:/Music/Blues/track.flac (no-op)
+        Launcher: E:/Music/Blues/track.flac → itself, a long one on Windows
+        in the form it opens (file_stat.openable)
         """
         host = self.music_host_path
         if not host or host == self.music_library_path:
-            return db_path
+            return file_stat.openable(db_path)
         host = host.rstrip("/\\")
         lib = self.music_library_path.rstrip("/\\")
         if db_path.startswith(host):

@@ -2560,12 +2560,12 @@ class LibraryScanner:
         cue_files: List[Path] = []
         unread: List[str] = []
 
-        def stat_entry(entry) -> bool:
+        def stat_entry(entry, path: str) -> bool:
             if stats is None:
                 return True
             try:
-                stats[entry.path] = (file_stat.stat_of(entry.path) if sys.platform == "win32"
-                                     else file_stat.from_posix(entry.stat()))
+                stats[path] = (file_stat.stat_of(path) if sys.platform == "win32"
+                               else file_stat.from_posix(entry.stat()))
             except FileNotFoundError:
                 return False        # gone between the listing and its stat
             return True
@@ -2605,7 +2605,7 @@ class LibraryScanner:
                         if hidden_name(entry.name):
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            subfolders.append(entry.path)
+                            subfolders.append(file_stat.openable(entry.path))
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
                             picture = pictures is not None and folder_pictures.candidate(entry.name)
@@ -2613,31 +2613,32 @@ class LibraryScanner:
                             if (suffix not in AUDIO_EXTENSIONS and suffix != ".cue" and not picture
                                     and not other):
                                 continue
-                            if entry.is_symlink() and not link_admitted(entry.path):
-                                logger.warning(f"Not scanned: {left_out.storable(entry.path)} is a link that "
+                            path = file_stat.openable(entry.path)
+                            if entry.is_symlink() and not link_admitted(path):
+                                logger.warning(f"Not scanned: {left_out.storable(path)} is a link that "
                                                "leaves the folders this node reads")
                                 continue
                             if other:
-                                here_not_taken[entry.path] = left_out.FORMAT
-                            elif suffix == ".fla" and not_flac(entry.path):
+                                here_not_taken[path] = left_out.FORMAT
+                            elif suffix == ".fla" and not_flac(path):
                                 # judged by its content: one still being
                                 # copied is told by its stat (keep_left_out)
-                                if stat_entry(entry):
-                                    here_not_taken[entry.path] = left_out.FORMAT
+                                if stat_entry(entry, path):
+                                    here_not_taken[path] = left_out.FORMAT
                             elif suffix in AUDIO_EXTENSIONS:
-                                if left_out.storable(entry.path) != entry.path:
-                                    here_not_taken[entry.path] = left_out.NAME
-                                elif stat_entry(entry):
-                                    here_audio.append(Path(entry.path))
+                                if left_out.storable(path) != path:
+                                    here_not_taken[path] = left_out.NAME
+                                elif stat_entry(entry, path):
+                                    here_audio.append(Path(path))
                             elif suffix == ".cue":
-                                if stat_entry(entry):
-                                    here_cues.append(Path(entry.path))
+                                if stat_entry(entry, path):
+                                    here_cues.append(Path(path))
                             else:
                                 try:
                                     st = entry.stat()
                                 except FileNotFoundError:
                                     continue
-                                here_pictures[entry.path] = folder_pictures.Seen(st.st_size, st.st_mtime_ns)
+                                here_pictures[path] = folder_pictures.Seen(st.st_size, st.st_mtime_ns)
             except OSError as err:
                 # A folder known in part is left out whole, with all beneath
                 # it: the cue it could not see would turn its image into one
@@ -3241,18 +3242,25 @@ def _sheet_waits(audio_files: Sequence[Path], unread: Sequence[Path],
     album's tracks and their analysis). One held as no slices waits for an
     unread sheet that is named after it, or that it stands alone with. No
     sheet of either kind in the folder: it waits for none."""
-    unread_in: Dict[Path, List[Path]] = {}
-    empty_in: Dict[Path, List[Path]] = {}
+    def folder(path: Path) -> str:
+        """Its folder as the library spells it: of two files in one, the
+        longer name alone may be walked in Windows' extended form."""
+        return settings.translate_to_host_path(str(path.parent))
+
+    unread_in: Dict[str, List[Path]] = {}
+    empty_in: Dict[str, List[Path]] = {}
     for cues, by_folder in ((unread, unread_in), (empty, empty_in)):
         for cue in cues:
-            by_folder.setdefault(cue.parent, []).append(cue)
-    beside = Counter(fp.parent for fp in audio_files if fp.parent in unread_in)
+            by_folder.setdefault(folder(cue), []).append(cue)
+    beside = Counter(f for f in map(folder, audio_files) if f in unread_in) if unread_in else Counter()
 
     def waits(fp: Path, sliced: bool) -> List[Path]:
-        here = unread_in.get(fp.parent, [])
+        if not unread_in and not empty_in:
+            return []
+        here = unread_in.get(folder(fp), [])
         if sliced:
-            return here + empty_in.get(fp.parent, [])
-        return [cue for cue in here if beside[fp.parent] == 1 or cue_sheet.named_after(cue, fp)]
+            return here + empty_in.get(folder(fp), [])
+        return [cue for cue in here if beside[folder(fp)] == 1 or cue_sheet.named_after(cue, fp)]
     return waits
 
 
@@ -3768,7 +3776,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         if parts not in listings:
             kinds: Optional[Dict[str, str]] = {}
             try:
-                with os.scandir(os.path.join(*parts)) as it:
+                with os.scandir(file_stat.openable(os.path.join(*parts))) as it:
                     for entry in it:
                         kinds[entry.name] = ("dir" if entry.is_dir(follow_symlinks=False)
                                              else "file" if entry.is_file() else "other")
@@ -3802,7 +3810,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         if image.parent not in sheets:
             kinds = listing(image.parent.parts) or {}
             sheets[image.parent] = cue_sheet.build_cue_map(
-                [image.parent / name for name, kind in kinds.items()
+                [Path(file_stat.openable(str(image.parent / name))) for name, kind in kinds.items()
                  if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], is_audio)
         said = sheets[image.parent]
         return (bool(said.empty) and not said.unread and str(image) not in said.images

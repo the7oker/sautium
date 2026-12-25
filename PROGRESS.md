@@ -1848,6 +1848,19 @@ proxy, a long path, a first start with no network.
   is then ASCII too: the old answer came in the machine's code page, which the
   UTF-8 connection refused in the middle of a restore. Where neither name can
   be had the start says so before it downloads.
+- **A path past 259 characters is opened in Windows' extended form**
+  (`file_stat.openable`, `\\?\E:\…`), unless an administrator switched long
+  paths on for the machine, which a program may not count on. The walk lists such a
+  file (the limit is the opener's) and could not stat it: it was taken for one
+  gone between the two and left out with no word, while a folder past the
+  limit was said as unread. Box sets of classical music reach it: of five
+  files made so, one came in (Windows, a Python with its long-path manifest
+  taken out). The form comes from the walk and from
+  `settings.translate_to_local_path`, which every reader of a library's file
+  asks already, so mutagen, soundfile, ffmpeg and fpcalc take it with no word
+  of their own, and the catalogue keeps the path as a person writes it.
+  HQPlayer is given that plain path: whether it opens one so long is its own
+  affair, not seen yet.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
