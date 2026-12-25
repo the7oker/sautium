@@ -308,6 +308,60 @@ def test_a_second_rip_of_a_disc_lists_no_song_twice(shelf):
     s.stays()
 
 
+def test_what_the_step_may_not_break(shelf):
+    """A shelf of every kind of change at once: every file has a card, and its
+    page the file's song, but for a second rip's; a row known elsewhere keeps
+    its id; what the owner gave is there, on the songs it was given for; and
+    the next passes change nothing."""
+    s = shelf
+    live = [(t, sec + 40) for t, sec in DAWN[:4]] + DEMOS[:3]
+    tide = s.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", STUDIO, NIGHT))
+    light = s.group("Lighthouse", ("Lighthouse", DAWN, live))
+    s.group("Night Boat", ("Night Boat", NIGHT))
+    s.copy("Tidewater", STUDIO, "Tidewater (Alt)", tide)
+    s.copy("Tidewater (Night Sessions) (CD1)", STUDIO, "Tidewater", tide)
+    s.copy("Tidewater (Night Sessions) (CD2)", NIGHT, "Tidewater (Alt 2)", tide)
+    s.copy("Tidewater - Night Boat", NIGHT, "Tidewater (Night Boat)", tide)
+    s.copy("Kitchen Tapes", DEMOS, "Tidewater (Alt 3)", tide, tier=None)
+    s.copy("Lighthouse", DAWN, "Lighthouse", light)
+    s.copy("Live from the Quay", live, "Lighthouse (Live from the Quay)", light)
+    s.copy("Lighthouse [Vinyl]", DAWN, "Lighthouse (Alt)", light)
+    tags = sorted(s.titles())
+    lives = {tag: s.live(tag) for tag in tags}
+    rated = {tag: s.life(tag)["rating"] for tag in tags}
+    s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (s.album("Lighthouse"),))
+
+    def kept():
+        s.cur.execute("""
+            SELECT (SELECT count(*) FROM listening_sessions) AS sessions, (SELECT count(*) FROM listening_history) AS listens,
+                   (SELECT count(*) FROM session_tracks WHERE media_file_id IS NOT NULL AND album_id IS NOT NULL) AS slots,
+                   (SELECT array_agg(album_id::text) FROM seed_picks) AS known,
+                   (SELECT count(*) FROM media_files f LEFT JOIN album_variants v ON v.id = f.album_variant_id
+                     WHERE v.album_id IS NULL) AS homeless,
+                   (SELECT count(*) FROM albums al WHERE user_rating IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)) AS rated_nothing""")
+        return dict(s.cur.fetchone())
+
+    def shown():
+        """{a tag: the songs of its files its card's page has}"""
+        s.cur.execute("""SELECT f.raw_album AS tag, t.title, f.duration_seconds::int AS sec
+                           FROM media_files f JOIN tracks t ON t.id = f.track_id""")
+        files = s.cur.fetchall()
+        pages = {tag: {(title, sec) for _d, _n, title, sec in s.page(tag)} for tag in tags}
+        return {tag: {(f["title"], f["sec"]) for f in files if f["tag"] == tag} & pages[tag] for tag in tags}
+    were, had = shown(), kept()
+    s.step()
+    assert shown() == were and kept() == had | {"rated_nothing": 0} and s.astray() == []
+    cards = {tag: s.album(tag) for tag in tags}
+    assert len(set(cards.values())) < len(tags)
+    for album in set(cards.values()):
+        on = [tag for tag in tags if cards[tag] == album]
+        assert s.life(on[0])["rating"] in {rated[tag] for tag in on}
+        assert {e for tag in on for e in s.life(tag)["evenings"]} == {f"evening {lives[tag]}" for tag in on}
+    s.stays()
+    assert shown() == were and kept() == had | {"rated_nothing": 0}
+
+
 def test_a_card_of_two_records_parts(editions):
     """Its life stays with most of its songs; an evening's slots go with the files."""
     s = editions
