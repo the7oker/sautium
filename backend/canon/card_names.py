@@ -365,9 +365,9 @@ def _one_edition(a: _Copies, b: _Copies) -> bool:
 
 def _one_album(a: Sequence[Copy], b: Sequence[Copy]) -> float:
     """How far the copies of one key are one album, where no group says it:
-    wholly by one tag, or as discs of one set; else as their songs are one
-    list. "Kitchen Tapes (Deluxe Edition)" may be another evening."""
-    if any(normalize(x.tag) == normalize(y.tag) or _discs_of_one(x, y) for x in a for y in b):
+    wholly by one tag, else as their songs are one list. "Kitchen Tapes
+    (Deluxe Edition)" may be another evening."""
+    if any(normalize(x.tag) == normalize(y.tag) for x in a for y in b):
         return 1.0
     return _alike(_Copies(a), _Copies(b))
 
@@ -1141,12 +1141,6 @@ def is_of_the_group(db, album: str, group: str) -> bool:
         return False
     weights = _weights(db, groups)
     return (weights.cover(copies, group) or 0) >= _HALF or weights.is_edition(copies, group)
-
-
-def is_of_another_title(db, album: str, group: str) -> bool:
-    """An album by its tag another of the artist's groups, by its songs too."""
-    copies, groups = _copies(db, [album]), _groups(db, [group])
-    return bool(copies and groups) and _weights(db, groups).of_another_title(copies, group)
 
 
 def _weights(db, groups: Dict[str, Group]) -> _Weights:

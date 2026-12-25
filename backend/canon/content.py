@@ -2379,8 +2379,7 @@ def _attach_to_group(db, album_id: str, dry_run: bool, st: dict, rel_cache: dict
                                  WHERE album_id = :a AND role = 'primary' ORDER BY artist_id LIMIT 1"""),
                         {"a": album_id}).scalar()
     variants = _variant_fingerprints(album_id)
-    if (not group or artist is None or not variants or _another_version([v["raw_title"] for v in variants], rg)
-            or card_names.is_of_another_title(db, album_id, rg)):
+    if not group or artist is None or not variants or _another_version([v["raw_title"] for v in variants], rg):
         return
     if confirm.required():
         asks = mb_answers.Asks("owned_artist", artist, mb_answers.PRIORITY_OWNED)
