@@ -149,6 +149,7 @@ def old_node(monkeypatch):
                                                       album_titles.old_group_key(t, c)[1]))
         m.setattr(album_identity, "_DIR_DISC_RE", OLD_DISC_FOLDER)
         m.setattr(content, "names_edition", album_titles.old_names_edition)
+        m.setattr(content, "_another_version", lambda titles, rg: False)     # nor did it ask (2026-12-25)
         m.setattr(content, "base_title", album_titles.old_title_key)
         for mod in (discography, release_groups):
             m.setattr(mod, "release_match_key", album_titles.old_title_key)
@@ -514,12 +515,13 @@ def test_an_album_musicbrainz_does_not_know_keeps_its_name(cur, known, other):
 
 
 def test_an_edition_still_joins_its_album(cur):
-    """The rule the key serves: "Берег (Live)" that MusicBrainz does not know
-    is an edition of "Берег"."""
+    """The rule the key serves: "Берег (Mono)" that MusicBrainz does not know
+    is an edition of "Берег". "Берег (Live)" is a concert, and none."""
     grp = _mb(cur, BAND, {"Берег": KNOWN})
-    _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN) + _album(f"/music/{BAND}/Берег (Live)", "Берег (Live)", UNKNOWN))
+    _scan([f for tag, songs in (("Берег", KNOWN), ("Берег (Mono)", UNKNOWN), ("Берег (Live)", [f"{s} знову" for s in UNKNOWN]))
+           for f in _album(f"/music/{BAND}/{tag}", tag, songs)])
     _canon()
-    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Live)": grp["Берег"]}
+    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Mono)": grp["Берег"], "Берег (Live)": None}
 
 
 def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):

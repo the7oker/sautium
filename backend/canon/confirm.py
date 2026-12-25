@@ -274,7 +274,8 @@ def recording_premise(track_id: str, rec: dict, artist_mbids: Iterable[str]) -> 
     "wide-dur" tier, canon.content._CASCADE — the widest that times a match):
     an equal title once folded within its exact band, a trigram match at its
     threshold within its fuzzy band, wherever both lengths are known, and no
-    version named on one side alone (canon.versions)."""
+    version named on one side alone (canon.versions) — by a file: a track with
+    none here is titled by MusicBrainz, or by a listen."""
     from canon import versions
     from canon.content import _CASCADE, _TRACK_STRIP, _norm
     if not credited(rec["credit"], artist_mbids):
@@ -297,7 +298,7 @@ def recording_premise(track_id: str, rec: dict, artist_mbids: Iterable[str]) -> 
               FROM (SELECT CAST(%(title)s AS text) AS title) v)
         SELECT (({owned} = {theirs} AND {within.format('%(exact)s')})
                 OR (similarity({owned}, {theirs}) >= %(sim)s AND {within.format('%(fuzzy)s')}))
-               AND {versions.same('t', 'r', 'abs(%(len)s::int / 1000.0 - t.dur)')} AS ok
+               AND (t.dur IS NULL OR {versions.same('t', 'r', 'abs(%(len)s::int / 1000.0 - t.dur)')}) AS ok
           FROM t, r""", {"t": track_id, "rec": rec["mbid"], "title": rec["title"], "len": rec["length_ms"],
                          "strip": _TRACK_STRIP, "sim": sim, "exact": exact_tol, "fuzzy": fuzzy_tol})
     return bool(row and row["ok"])

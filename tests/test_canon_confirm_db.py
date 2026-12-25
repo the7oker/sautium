@@ -698,10 +698,9 @@ def test_a_recording_with_the_owned_title_is_one_within_the_cascades_wide_band(n
         lib.album("Pet Sounds", [("God Only Knows", 175)])
         cur.execute("SELECT id::text FROM tracks")
         track = cur.fetchone()[0]
-    rec = {"title": "God Only Knows", "length_ms": 195000, "credit": [{"artist": band}]}
+    rec = {"mbid": mbid(), "title": "God Only Knows", "length_ms": 195000, "credit": [{"artist": band}]}
     assert confirm.recording_premise(track, rec, [band]) is True
-    fuzzy = {"title": "God Only Know", "length_ms": 195000, "credit": [{"artist": band}]}
-    assert confirm.recording_premise(track, fuzzy, [band]) is False
+    assert confirm.recording_premise(track, {**rec, "title": "God Only Know"}, [band]) is False
 
 
 def test_a_woken_run_judges_only_the_collisions_of_the_artists_it_woke(node, mb):

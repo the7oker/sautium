@@ -41,7 +41,7 @@ from sqlalchemy import text
 
 import mb_answers
 from album_identity import group_key
-from canon import confirm
+from canon import confirm, versions
 from canon.album_titles import _minted, _move, copies_of, give_own_titles
 from canon.content import (_CASCADE, _GROUP_TRACKS_SQL, _RESIDUE_FIT_SHARE, _TRACK_STRIP, WAKE_OWNED_SQL, _group_fit,
                            _norm)
@@ -107,7 +107,7 @@ _ALIKE_BLIND = f"""
                             FROM unnest(m.name || s.aliases) x) k
      WHERE lower(a.name) <> lower(m.name) AND (k.unseen OR a.name ~ %(letter)s) AND k.blind >= %(search)s::real
        AND NOT EXISTS (SELECT 1 FROM artist_mbids x
-                        WHERE x.artist_id = a.id AND x.mbid = m.gid AND x.confidence <> 'overlap_verified')
+                        WHERE x.artist_id = a.id AND x.mbid = m.gid AND x.confidence NOT IN ('overlap_verified', 'name_fuzzy'))
      ORDER BY 1, 3"""
 
 
@@ -251,8 +251,10 @@ _BARE_COPIES = f"""
      ORDER BY al.id, av.id"""
 _OF_THE_GROUP = f"""
     WITH o AS (SELECT t.title, {_norm('t.title')} AS ntitle, title_numbers(t.title) AS nums,
-                      f.duration_seconds::float AS dur
-                 FROM owned_files f JOIN tracks t ON t.id = f.track_id WHERE f.album_variant_id = %(v)s),
+                      f.duration_seconds::float AS dur, {versions.of_file()}
+                 FROM owned_files f JOIN tracks t ON t.id = f.track_id
+                 JOIN album_variants av ON av.id = f.album_variant_id JOIN albums a ON a.id = av.album_id
+                WHERE f.album_variant_id = %(v)s),
          g AS ({_GROUP_TRACKS_SQL.format(rg="%(rg)s")})
     SELECT EXISTS (SELECT 1 FROM g) AS known,
            EXISTS (SELECT 1 FROM g WHERE nt ~ %(letter)s)
