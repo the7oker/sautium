@@ -1437,9 +1437,16 @@ concert plays the studio album's songs under their plain titles, and until
 then it took that album's group, its title and its recordings. A song more
 than 10 s off its recording speaks against the group: under a name somewhat
 alike (trigram 0.30: a transliteration, a pressing's own title) fewer than
-half of the songs the group covers may be so far; under one unlike it fewer
-than a third, and no more than half of them may be songs MusicBrainz has no
-length of. A name that is the album's (`_bare`: edition, disc, year, a
+half of the songs the group covers may be so far, unless two fifths of them,
+three at the least, are within 2 s of a release's tracks and have the same
+numbers there (`placed`): MusicBrainz has the lengths of a bonus disc wrong,
+and the rest of the record says what it is. Lengths alone do not say it, for
+two best-ofs share takes, nor the order alone, for two evenings of a tour
+share that: of 3,043 pairs of an artist's records with names alike and half
+their songs far apart, a third of the songs near lets 66 in, half of them in
+order 831, both together at two fifths one. Under a name unlike the album's
+fewer than a third may be far, and no more than half of them may be songs
+MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, a
 series' prefix and the artist's name before either aside) needs no lengths: a
 vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
 its group.
@@ -1452,7 +1459,14 @@ group holds its songs by their titles, none does by the gate above (a bootleg
 MusicBrainz files under the group is asked too) and the cascade has no other
 group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
 names, with its listens and sessions, its artists are due again, and the log
-has a line for each. Asked is only a group of the cascade's own
+has a line for each. Where a card of that title stands already, his or the
+discography's, it stays as it is, and the log says so: a record of the same
+name is another record. A card the step itself gives up is free: the albums of
+one wrong group go in one transaction, the group off first, so one best-of on
+two cards by two spellings of its artist finds both its titles; of two under
+different groups that would have one title the first has it
+(`album_titles.leaving_in_turn`, for `trigram_letters_v1` and
+`album_titles_v1` too). Asked is only a group of the cascade's own
 (`overlap_verified`): none a person, the AI canon, another node, the
 positional tier or a seed pick stands behind. An edition by its name stays,
 and so does a copy whose tag has a disc's number, which would name the whole

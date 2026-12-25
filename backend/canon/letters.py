@@ -17,7 +17,7 @@ was nothing like "Океан Ельзи", and "Дача (live)" was the same tit
               place and length on an album whose other songs are right;
   groups      a copy with no recording left, no title that names its album's
               release group and no file that is a track of it leaves the
-              group and takes its own title back;
+              group and takes its own title back, unless another card has it;
   artists     an MBID of such a pair goes, and one the search only guessed
               that no recording or group of the artist's says now;
   the rest    what was missed is the canon's own to find: the artists it
@@ -41,7 +41,7 @@ from sqlalchemy import text
 
 import mb_answers
 from canon import confirm, versions
-from canon.album_titles import leave, who_leaves
+from canon.album_titles import leave, leaving_in_turn
 from canon.content import (_CASCADE, _GROUP_TRACKS_SQL, _RESIDUE_FIT_SHARE, _TRACK_STRIP, WAKE_OWNED_SQL, _group_fit,
                            _norm)
 from canon.identity import AUTHORED_ELSEWHERE
@@ -266,7 +266,7 @@ _OF_THE_GROUP = f"""
 
 
 def _false_groups(st: dict, gates: dict) -> None:
-    leaving: Dict[str, List[dict]] = defaultdict(list)
+    misnamed: List[dict] = []
     for r in db_query(_BARE_COPIES, gates):
         if not r["misled"]:
             if names_edition(r["title"], r["grp"]):
@@ -274,12 +274,10 @@ def _false_groups(st: dict, gates: dict) -> None:
             said = db_query(_OF_THE_GROUP, {**_GATES, "v": r["v"], "rg": r["rg"]})[0]
             if not said["known"] or not said["unseen"] or said["theirs"]:
                 continue
-        leaving[r["album"]].append(r)
+        misnamed.append(r)
     moved = {"files": 0, "tracks_settled": 0, "albums": set()}
-    for album, copies in leaving.items():
-        held, stay, copies = who_leaves(album, copies)
-        if not copies:
-            continue
+    for leaving in leaving_in_turn(misnamed):
+        copies = [r for _album, _held, _whole, going in leaving for r in going]
         with get_db_context() as db:
             # the folder rule has the last word on where they go: a copy the
             # canon had lifted out of an artist's loose tracks is one of them
@@ -288,9 +286,10 @@ def _false_groups(st: dict, gates: dict) -> None:
             read_again(db)
             st["artists_woken"] += db.execute(text(
                 WAKE_OWNED_SQL + f" AND ar.id IN ({_PRIMARY_OF} f.album_variant_id IN "
-                "(SELECT id FROM album_variants WHERE album_id = CAST(:a AS uuid)))"), {"a": album}).rowcount
+                "(SELECT id FROM album_variants WHERE album_id = ANY(CAST(:a AS uuid[]))))"),
+                {"a": [album for album, *_ in leaving]}).rowcount
             db.commit()
-        leave(album, copies, held, stay, moved)
+        leave(leaving, moved)
         st["albums_renamed"] += len(copies)
 
 

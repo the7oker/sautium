@@ -15,7 +15,8 @@ cascade gives a group is left to it: that group again, or a better one, which
 it puts in its place itself. The copy goes to the album its files' tags name,
 as canon.letters' copies do; the others of the album stay with the group. What
 it is then is the canon's to say: its artists are due again, the recordings of
-its files with them.
+its files with them. Where a card of that title stands, another record's of
+the same name, it stays as it is (canon.album_titles.leaving_in_turn).
 
 Only a group of the cascade's own is asked: none a person, the AI canon,
 another node, the positional pass or a pick of the seed's gave. Two are left
@@ -25,21 +26,20 @@ the editions step would give the same group again; and a tag with a disc's
 number, which would name an album of several discs by one of them.
 
 It reads the MusicBrainz rows of this node alone, so a node fed by slices
-weighs what it holds, and it touches no file. Each album's artists are woken
-before its copies leave it, so a run cut short finds the album again at the
-next start; one put right is no longer asked.
+weighs what it holds, and it touches no file. The albums of one wrong group
+are put right in one transaction, their artists woken before it, so a run cut
+short finds the rest at the next start; one put right is no longer asked.
 """
 
 import logging
-from collections import defaultdict
-from typing import Dict, List
+from typing import List
 
 from sqlalchemy import text
 
 import mb_backend as mb
 from album_identity import _DISC_TAIL_RE
 from canon import confirm
-from canon.album_titles import leave, who_leaves
+from canon.album_titles import leave, leaving_in_turn
 from canon.content import WAKE_OWNED_SQL, _another_version, group_of_a_copy
 from canon.identity import AUTHORED_ELSEWHERE
 from database import get_db_context
@@ -74,7 +74,7 @@ _COPIES_SQL = f"""
 _WAKE = text(WAKE_OWNED_SQL + """ AND ar.id IN (
     SELECT ta.artist_id FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
       JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-     WHERE av.album_id = CAST(:a AS uuid))""")
+     WHERE av.album_id = ANY(CAST(:a AS uuid[])))""")
 
 
 def _releases(c: dict) -> List[dict]:
@@ -82,7 +82,8 @@ def _releases(c: dict) -> List[dict]:
     likeliest first: the first that bears the copy out ends the question."""
     group = {"title": c["grp"], "primary_type": c["type"], "secondary_types": c["kinds"]}
     return [{"title": r["name"], "group": group,
-             "tracks": [{"title": t["title"], "length_ms": t["length_ms"], "recording": t["recording_mbid"]}
+             "tracks": [{"title": t["title"], "length_ms": t["length_ms"], "recording": t["recording_mbid"],
+                         "position": t["position"]}
                         for t in r["tracks"]]}
             for r in sorted(mb.fetch_release_tracklists(c["rg"]), key=lambda r: abs(len(r["tracks"]) - c["songs"]))]
 
@@ -100,21 +101,14 @@ def run() -> dict:
     """The step, once per node (db_migrate)."""
     copies = db_query(_COPIES_SQL)
     st = {"copies_asked": len(copies), "albums_renamed": 0, "artists_woken": 0}
-    leaving: Dict[str, List[dict]] = defaultdict(list)
-    for c in copies:
-        if _misnamed(c):
-            leaving[c["album"]].append(c)
     moved = {"files": 0, "tracks_settled": 0, "albums": set()}
-    for album, going in leaving.items():
-        held, stay, going = who_leaves(album, going)
-        if not going:
-            continue
+    for leaving in leaving_in_turn([c for c in copies if _misnamed(c)]):
         with get_db_context() as db:
-            st["artists_woken"] += db.execute(_WAKE, {"a": album}).rowcount
+            st["artists_woken"] += db.execute(_WAKE, {"a": [album for album, *_ in leaving]}).rowcount
             db.commit()
-        leave(album, going, held, stay, moved)
-        st["albums_renamed"] += 1
-        for c in going:
+        leave(leaving, moved)
+        st["albums_renamed"] += len(leaving)
+        for c in (c for _album, _held, _whole, going in leaving for c in going):
             logger.info("misnamed_albums_v1: %s: %r has its own title again, not %r: its songs are not that record's "
                         "by their lengths or takes", c["credit"], c["title"], c["shown"])
     return {**st, "files": moved["files"], "tracks_settled": moved["tracks_settled"]}

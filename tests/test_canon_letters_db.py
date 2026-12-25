@@ -725,6 +725,23 @@ def test_the_copy_the_album_is_right_for_keeps_it(node, title):
     assert now["/music/Кино/Дача (live)/01.flac"][3:] == (None, "Дача (live)")
 
 
+@pytest.mark.parametrize("beside", (True, False), ids=("the group's copy beside", "alone"))
+def test_an_album_whose_title_another_card_has_stays_where_it_is(node, beside):
+    """What MusicBrainz lists under that title is another record of his."""
+    from canon import letters
+    mine = album_uuid("Дача (live)", "Кино")
+    node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", UNKNOWN)] + [("Завод (live)", KNOWN)] * beside)
+    _write(node.dsn, f"INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                     f"VALUES ('{mine}', 'Дача (live)', gen_random_uuid(), 'phantom')")
+    node.give_letters()
+    assert letters.run()["albums_renamed"] == 0
+    assert _decided(node.dsn)["/music/Кино/Дача (live)/01.flac"] == ("Кино", None, None, "Завод (live)", "Завод (live)")
+    assert _write(node.dsn, f"SELECT 1 FROM album_variants WHERE album_id = '{mine}'") == 0
+    _write(node.dsn, f"DELETE FROM albums WHERE id = '{mine}'")
+    assert letters.run()["albums_renamed"] == 1
+    assert _decided(node.dsn)["/music/Кино/Дача (live)/01.flac"][3:] == (None, "Дача (live)")
+
+
 def test_an_album_one_right_recording_vouches_for_keeps_its_group(node):
     from canon import letters
     song = ("Звезда по имени Солнце (live)", 233)

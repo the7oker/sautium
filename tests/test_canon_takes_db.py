@@ -61,12 +61,13 @@ class Node:
             self._credits[names] = self.mb.credit(*[(self._credits[n], n) for n in names])
         return self._credits[names]
 
-    def bring(self, artist: str, album: str, songs, year: int = 2004, album_artist: str = None, tagged: bool = True) -> None:
+    def bring(self, artist: str, album: str, songs, year: int = 2004, album_artist: str = None, tagged: bool = True,
+              folder: str = None) -> None:
         """A folder of files, scanned. A song: (title, seconds) or (title, seconds, its own artist). Not
-        `tagged`: loose files under the artist's name, no album and no number in them."""
+        `tagged`: loose files under the artist's name, no album and no number in them. `folder`: not the album's name."""
         import scanner
         from config import settings
-        root = f"{settings.music_library_path}/{artist}" + (f"/{album}" if tagged else "")
+        root = f"{settings.music_library_path}/{artist}" + (f"/{folder or album}" if tagged else "")
         scanner.import_metadata([(root, {
             "file_path": f"{root}/{n:02d}.flac", "title": s[0], "artist": s[2] if len(s) > 2 else artist,
             "album_artist": album_artist or artist, "album": album if tagged else None, "year": year, "date": str(year), "track_number": n if tagged else None, "disc_number": 1,
@@ -296,6 +297,56 @@ def test_a_group_of_an_unlike_name_needs_lengths_at_all(node, name, tag, group):
     node.bring(BAND, tag, STUDIO)
     node.canon()
     assert node.albums()[tag][1] == group
+
+
+SINGS = "…Sings Oak Assembly - Tidewater - Nora's Version"
+
+
+def _sung_again(node) -> None:
+    """A dozen songs, the same "In the Mix" and with no voice: three discs, the second's lengths copied from the first."""
+    plain = [(f"{t} (Nora)", 180 + 7 * i) for i, t in enumerate((
+        "Harbour Lights at Morning", "Wheat Under a Tin Roof", "Nobody Took the Night Bus", "Kingfisher", "Salt and Low Water",
+        "Every Window Facing East", "Seven Gulls", "Overture for a Ferry", "Dancing on the Quay", "My Father's Bicycle",
+        "Telephone from Bergen", "Until the Frost"))]
+    mixed = [(t.replace(")", ", In the Mix)"), sec) for t, sec in plain]
+    c = node.by("Nora Lind")
+    record(node.mb, c, SINGS, plain)
+    node.cur.execute("SELECT id FROM mb_release WHERE gid = %s", (gid(f"release {SINGS}"),))
+    release = node.cur.fetchone()["id"]
+    for disc, songs in ((2, mixed), (3, [(t.replace(")", ", Instrumental)"), sec - 40) for t, sec in plain])):
+        node.mb.disc(release, disc, None, c, [(t, sec * 1000, gid(f"{disc}/{t}")) for t, sec in songs])
+    node.bring("Nora Lind", "... Sings Oak Assembly: Tidewater", off(plain, *(1, 0, 2, -1) * 3)
+               + off(mixed, 21, 34, 101, 27, 45, 38, 62, 25, 77, 30, 52, 41))
+
+
+def test_a_group_half_of_whose_lengths_are_wrong_is_known_by_the_other_half(node):
+    """Twelve songs of one release in its order, each of its length, are that release, whatever MusicBrainz has of
+    the twelve after them: for the cascade, for the same gate on MusicBrainz's answer, and for the step."""
+    from canon import confirm, content, misnamed
+    from db_pool import db_query
+    _sung_again(node)
+    node.canon()
+    copy, = db_query(misnamed._COPIES_SQL)
+    asked = (copy["artist"], copy["name"], copy["album"], copy["v"], copy["title"])
+    assert content.group_of_a_copy(*asked) == gid(f"group {SINGS}")
+    assert [confirm._weigh(copy["album"], copy["artist"], rel, copy["v"])["borne_out"]
+            for rel in misnamed._releases(copy)] == [True]
+    (_title, group, bound), = node.albums().values()
+    assert group == SINGS and bound >= 12
+    node.whole_pass()
+    before = node.albums()
+    assert _step(node)["albums_renamed"] == 0 and node.albums() == before
+
+
+@pytest.mark.parametrize("songs", (
+    off(CONCERT, 1, 0, -1, 24, 31, -28, 15, 40, 22, 19),                    # the same evening's order, three alike by chance
+    [off(CONCERT, 1)[i] for i in (7, 3, 9, 0)] + off([CONCERT[i] for i in (1, 2, 4, 5, 6, 8)], 33),  # four takes at other places
+    off(CONCERT, 25)), ids=("another evening", "another best-of", "other takes"))
+def test_a_record_of_a_like_name_needs_its_songs_at_their_lengths_and_places(node, songs):
+    record(node.mb, node.by(BAND), "Live at Harbour Hall, Oslo", CONCERT)
+    node.bring(BAND, "Live at Harbour Hall, Bergen", songs)
+    node.canon()
+    assert node.albums()["Live at Harbour Hall, Bergen"][1] is None
 
 
 @pytest.mark.parametrize("tag, songs", (
@@ -917,6 +968,215 @@ def test_an_album_the_canon_finds_its_own_group_for_is_the_canons(node):
     assert _step(node)["albums_renamed"] == 0 and node.albums()[tag][0] == BAND
     node.whole_pass()
     assert node.albums()[tag] == ("Ultimate Oak", "Ultimate Oak", 10)
+
+
+REELS = [(f"Reel {w}", 150 + 13 * i) for i, w in enumerate("Ash Elm Oak Yew Fir Bay Fig Box Ivy Rue".split())]
+
+
+def _cards(node) -> dict:
+    """{a copy's folder: (its card's title, group)}"""
+    node.cur.execute("""SELECT av.directory_path AS d, al.title, g.name AS grp FROM album_variants av
+                          JOIN albums al ON al.id = av.album_id LEFT JOIN mb_release_group g ON g.gid = al.musicbrainz_id""")
+    return {r["d"].split(f"/{BAND}/")[1]: (r["title"], r["grp"]) for r in node.cur.fetchall()}
+
+
+def _card_of(title: str, credit: str = BAND) -> str:
+    from uuid_utils import album_uuid
+    return str(album_uuid(title, credit))
+
+
+def _another_record(node, title: str, how: str) -> None:
+    """Another record of the band's by that title: ten other songs, listed, sent by another node or his."""
+    group = record(node.mb, node.by(BAND), title, REELS)
+    if how == "his":
+        node.bring(BAND, title, REELS, 1999, folder="the real one")
+        node.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' WHERE id = %s",
+                         (group, _card_of(title)))
+        return
+    node.cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence, imported) VALUES (%s, %s, %s, %s, %s)",
+                     (_card_of(title), title, group, "phantom" if how == "listed" else "overlap_verified", how != "listed"))
+    node.cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists WHERE name = %s",
+                     (_card_of(title), BAND))
+
+
+@pytest.mark.parametrize("how", ("listed", "another node's", "his"))
+@pytest.mark.parametrize("build", (_under_the_concert, _under_the_first_album), ids=("the group's copy beside", "alone"))
+def test_a_card_that_stands_is_not_joined(node, build, how, caplog):
+    """A record of the same name is another record: the album would have its group, its cover and its places."""
+    tag = build(node)
+    _another_record(node, tag, how)
+    _lived_with(node)
+    before, life = _cards(node), _life(node)
+    assert before[tag][0] != tag
+    with caplog.at_level("INFO"):
+        st = _step(node)
+    assert (st["albums_renamed"], st["artists_woken"]) == (0, 0) and (_cards(node), _life(node)) == (before, life)
+    said = [r.getMessage() for r in caplog.records if r.name == "canon.album_titles"]
+    assert len(said) == 1 and said[0].startswith(f"{BAND}: '{tag}' stays in the album ")
+    if how != "his":
+        node.cur.execute("DELETE FROM albums WHERE id = %s", (_card_of(tag),))
+        assert _step(node)["albums_renamed"] == 1 and _cards(node)[tag][0] == tag
+
+
+def test_a_disc_does_not_follow_another_onto_a_card_of_a_third_name(node):
+    """The folder rule puts a disc with its sibling, which stands on another record's card."""
+    record(node.mb, node.by(BAND), LIVE, CONCERT)
+    node.bring(BAND, "Greatest Hits", STUDIO, folder="Hits/CD1")
+    _of_before(node, "Greatest Hits", LIVE)
+    record(node.mb, node.by(BAND), "Low Water", REELS)
+    node.bring(BAND, "Low Water", REELS, folder="Hits/CD2")
+    node.cur.execute("UPDATE album_variants SET raw_title = 'Greatest Hits'")
+    before = _cards(node)
+    assert before["Hits/CD1"][0] == LIVE and before["Hits/CD2"][0] == "Low Water"
+    assert _step(node)["albums_renamed"] == 0 and _cards(node) == before
+
+
+def test_an_album_goes_whole_only_where_each_copy_has_a_card_to_go_to(node):
+    """The row is by its id the best-of's, so the concert's own copy would leave it too: for a card that is another's."""
+    record(node.mb, node.by(BAND), LIVE, CONCERT)
+    node.bring(BAND, LIVE, CONCERT, 2011)
+    _of_before(node, LIVE, LIVE)
+    node.bring(BAND, "Ultimate Oak", STUDIO)
+    _of_before(node, "Ultimate Oak", LIVE)
+    node.cur.execute("UPDATE albums SET id = %s, title = 'Ultimate Oak' WHERE id = %s", (_card_of("Ultimate Oak"), _card_of(LIVE)))
+    node.cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (_card_of(LIVE), LIVE))
+    before = _cards(node)
+    assert _step(node)["albums_renamed"] == 0 and _cards(node) == before
+    node.cur.execute("DELETE FROM albums WHERE id = %s", (_card_of(LIVE),))
+    assert _step(node)["albums_renamed"] == 1
+    assert {f: c[0] for f, c in _cards(node).items()} == {LIVE: LIVE, "Ultimate Oak": "Ultimate Oak"}
+
+
+def _in_starts(node, cut: bool) -> int:
+    """The step to its end, or stopped after each group's albums that leave and begun again. Returns how many left."""
+    from canon import misnamed
+    if not cut:
+        return _step(node)["albums_renamed"]
+    real, left = misnamed.leave, []
+
+    def once(leaving, *a):
+        real(leaving, *a)
+        left.extend(leaving)
+        raise RuntimeError("the node stopped")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(misnamed, "leave", once)
+        for _ in range(5):
+            try:
+                _step(node)
+                return len(left)
+            except RuntimeError:
+                pass
+    raise AssertionError("the step does not end")
+
+
+@pytest.mark.parametrize("cut", (False, True), ids=("whole", "cut after each"))
+def test_of_two_that_would_have_one_title_the_first_has_it(node, cut):
+    """Two best-ofs of one name, each under a concert: two records till now, and not one of two copies by the step."""
+    for concert, songs, folder in ((LIVE, CONCERT, "Hits 2012"), ("Under a Red Sky", CONCERT_2, "Hits 2015")):
+        record(node.mb, node.by(BAND), concert, songs)
+        node.bring(BAND, folder, STUDIO)
+        _of_before(node, folder, concert)
+    node.cur.execute("UPDATE album_variants SET raw_title = 'Greatest Hits'")
+    before = _cards(node)
+    first, second = sorted(before, key=lambda f: gid(f"group {before[f][1]}"))
+    assert _in_starts(node, cut) == 1
+    then = {first: ("Greatest Hits", None), second: before[second]}
+    assert _cards(node) == then and _step(node)["albums_renamed"] == 0
+    node.canon()
+    node.whole_pass()
+    assert _cards(node) == then
+
+
+@pytest.mark.parametrize("cut", (False, True), ids=("whole", "cut after each"))
+def test_two_copies_of_one_album_leave_it_as_one(node, cut):
+    record(node.mb, node.by(BAND), LIVE, CONCERT)
+    node.bring(BAND, "Greatest Hits", STUDIO)
+    node.bring(BAND, "Greatest Hits", off(STUDIO, .4), folder="Greatest Hits [LP]")
+    _of_before(node, "Greatest Hits", LIVE)
+    assert {c[0] for c in _cards(node).values()} == {LIVE}
+    assert _in_starts(node, cut) == 1
+    assert _cards(node) == dict.fromkeys(("Greatest Hits", "Greatest Hits [LP]"), ("Greatest Hits", None))
+
+
+@pytest.mark.parametrize("cut", (False, True), ids=("whole", "cut after each"))
+def test_a_title_another_album_gives_up_in_the_run_is_free(node, cut):
+    """One by its id "Greatest Hits" is not that record either; the other is asked first, and both have their own titles."""
+    concert = next(t for t in (LIVE, "Under a Red Sky", "Low Water", "Rope", "Quay")
+                   if gid(f"group {t}") < gid("group Greatest Hits"))
+    record(node.mb, node.by(BAND), concert, off(REELS, 31))
+    node.bring(BAND, "Greatest Hits", REELS)
+    _of_before(node, "Greatest Hits", concert)
+    record(node.mb, node.by(BAND), "Greatest Hits", CONCERT)
+    node.bring(BAND, "Ultimate Oak", STUDIO)
+    _of_before(node, "Ultimate Oak", "Greatest Hits")
+    assert _cards(node) == {"Greatest Hits": (concert,) * 2, "Ultimate Oak": ("Greatest Hits",) * 2}
+    assert _in_starts(node, cut) == 2
+    assert _cards(node) == {t: (t, None) for t in ("Greatest Hits", "Ultimate Oak")}
+
+
+TWO_CARDS = {   # {case: (the second folder's credit, on the concert's card or each on the other's, whose id is less)}
+    "two spellings": ("The Oak Assembly", "the concert's", True), "two spellings, the other order": ("The Oak Assembly", "the concert's", False),
+    "one spelling": (BAND, "the concert's", True), "one spelling, the other order": (BAND, "the concert's", False),
+    "each on the other's": ("The Oak Assembly", "the other's", True)}
+
+
+def _on_two_cards(node, credit: str, where: str, less: bool) -> dict:
+    """One best-of in two folders, on two cards, both wrongly of the concert's group: the first folder's is the
+    concert's by its id, or the second folder's; the second's is by its id the first's. Returns what a scan would make."""
+    concert = next(t for t in (LIVE, "Under a Red Sky", "Low Water", "Rope", "Quay", "Fen")
+                   if (_card_of(t) < _card_of("Greatest Hits")) is less)
+    group = record(node.mb, node.by(BAND), concert, CONCERT)
+    node.bring(BAND, "Greatest Hits", STUDIO, folder="Hits 2012")
+    _of_before(node, "Greatest Hits", concert)
+    node.bring(BAND, "Greatest Hits", off(STUDIO, .4), album_artist=credit, folder="Hits 2015")
+    cur = node.cur
+    cur.execute("UPDATE albums SET id = %s, musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' WHERE id = %s",
+                (_card_of("Greatest Hits"), group, _card_of("Greatest Hits", credit)))
+    if where == "the other's":
+        cur.execute("UPDATE albums SET id = %s, title = 'Greatest Hits' WHERE id = %s",
+                    (_card_of("Greatest Hits", credit), _card_of(concert)))
+    assert len({c[0] for c in _ids(node).values()}) == 2 and {c[1] for c in _cards(node).values()} == {concert}
+    return {"Hits 2012": (_card_of("Greatest Hits"), "Greatest Hits"), "Hits 2015": (_card_of("Greatest Hits", credit), "Greatest Hits")}
+
+
+def _ids(node) -> dict:
+    """{a copy's folder: (its card's id, title)}"""
+    node.cur.execute("SELECT av.directory_path AS d, al.id::text AS id, al.title FROM album_variants av JOIN albums al ON al.id = av.album_id")
+    return {r["d"].rsplit("/", 1)[1]: (r["id"], r["title"]) for r in node.cur.fetchall()}
+
+
+@pytest.mark.parametrize("cut", (None, "canon.misnamed.leave", "canon.album_titles._ungroup", "canon.album_titles._move",
+                                 "canon.occurrence.settle_copies"),
+                         ids=("whole", "before they leave", "at the groups", "between the groups and the moves", "at its end"))
+@pytest.mark.parametrize("case", TWO_CARDS)
+def test_a_card_the_step_empties_is_free(node, case, cut):
+    """The first goes to the card the second leaves, or is on by right of its tag: both have their own title again, on
+    the cards a scan of the two folders would make."""
+    import importlib
+    then = _on_two_cards(node, *TWO_CARDS[case])
+    _lived_with(node)
+    before, life = _ids(node), _life(node)
+    if cut:
+        def stop(*_a, **_k):
+            raise RuntimeError("the node stopped")
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(cut, stop)
+            with pytest.raises(RuntimeError):
+                _step(node)
+        assert _ids(node) == before
+    assert _step(node)["albums_renamed"] == 2
+    assert _ids(node) == then and {c[1] for c in _cards(node).values()} == {None}
+    assert _life(node)[1:] == life[1:] and _step(node)["albums_renamed"] == 0
+    node.canon()
+    node.whole_pass()
+    assert {c[1] for c in _ids(node).values()} == {"Greatest Hits"} and {c[1] for c in _cards(node).values()} == {None}
+
+
+def test_a_card_whose_own_copy_cannot_leave_is_not_free(node):
+    _on_two_cards(node, *TWO_CARDS["two spellings"])
+    node.cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Greatest Hits')", (_card_of("Greatest Hits", "The Oak Assembly"),))
+    before = _ids(node)
+    assert _step(node)["albums_renamed"] == 0 and _ids(node) == before
 
 
 def test_a_bootleg_of_the_group_is_the_group(node):
