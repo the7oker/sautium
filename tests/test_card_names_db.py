@@ -406,6 +406,42 @@ def test_a_record_another_node_gave_keeps_its_name(editions):
     s.stays()
 
 
+@pytest.mark.parametrize("known", ["the seed", "another node"])
+def test_a_row_known_elsewhere_by_its_id_keeps_it_when_its_copies_move(shelf, known):
+    """The name it has is another copy's, which comes to it."""
+    s = shelf
+    tide = s.group("Tidewater", ("Tidewater", STUDIO), ("Tidewater (Night Sessions)", NIGHT))
+    s.copy("Tidewater (Night Sessions)", NIGHT, "aside", tide)
+    s.copy("Tidewater", STUDIO, "Tidewater (Alt)", tide)
+    s.card("Tidewater (Night Sessions)", "Tidewater", tide)
+    row = s.album("Tidewater (Night Sessions)")
+    if known == "the seed":
+        s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (row,))
+    else:
+        s.cur.execute("UPDATE albums SET imported = TRUE WHERE id = %s", (row,))
+    n = s.live("Tidewater")
+    s.step()
+    assert s.titles() == {t: t for t in ("Tidewater", "Tidewater (Night Sessions)")}
+    assert s.album("Tidewater") == row == str(album_uuid("Tidewater", BAND))
+    assert s.life("Tidewater")["evenings"] == [f"evening {n}"] and s.astray() == []
+    if known == "the seed":
+        s.cur.execute("SELECT album_id::text AS a FROM seed_picks")
+        assert [r["a"] for r in s.cur.fetchall()] == [row]
+    s.stays()
+
+
+def test_a_row_known_elsewhere_keeps_the_name_it_has(shelf):
+    """His one edition would be called as its group: the row stays what it is."""
+    s = shelf
+    tide = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Tidewater", STUDIO, "Tidewater (Remaster)", tide)
+    row = s.album("Tidewater")
+    s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (row,))
+    s.step()
+    assert s.titles() == {"Tidewater": "Tidewater (Remaster)"} and s.album("Tidewater") == row
+    s.stays()
+
+
 def test_a_listed_record_of_another_group_gives_his_card_its_name(editions):
     s = editions
     other = s.group("Tidewater", ("Tidewater", DAWN), comment="another", kind="EP")

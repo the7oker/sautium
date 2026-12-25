@@ -125,7 +125,7 @@ class Group:
     kind: Optional[str] = None                  # Album, EP, Single, …
     year: Optional[int] = None                  # of its first release
     releases: List[Release] = field(default_factory=list)
-    # A row of it another node gave, or the seed's pick: known elsewhere by its id
+    # A row of its name another node gave, or the seed's pick: known elsewhere by its id
     known: bool = False
 
     def __post_init__(self) -> None:
@@ -148,8 +148,8 @@ class Card:
                                 # arriving, or MusicBrainz's answers do not bear its group out
     artist: str = ""
     credit: str = ""
-    # its id is known elsewhere, and stays while its name does: a seed pick's,
-    # or one of a row another node gave
+    # its id is known elsewhere, and the row stays under its name whatever
+    # becomes of its copies: a seed pick's, or one of a row another node gave
     given: bool = False
     slots: Tuple[Song, ...] = ()    # MusicBrainz's tracklist on it
     weighed: bool = field(init=False)
@@ -876,10 +876,14 @@ def _name(records: List[_Record], fixed: List[Card], held: Dict[str, List[Copy]]
 _BY_ARTIST = """(SELECT aa.artist_id FROM album_artists aa
                   WHERE aa.album_id = al.id AND aa.role = 'primary' ORDER BY aa.artist_id LIMIT 1)"""
 
+# Its id is known elsewhere: another node gave the row, or the seed picked it
+_GIVEN_SQL = (f"({AUTHORED_ELSEWHERE.format(a='al')}"
+              " OR EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = al.id))")
+
 _CARDS_SQL = f"""
     SELECT al.id::text AS id, al.title, al.musicbrainz_id::text AS grp, al.mb_match_confidence::text AS tier,
            ar.id::text AS artist, ar.name AS credit,
-           {AUTHORED_ELSEWHERE.format(a='al')} OR EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = al.id) AS given
+           {_GIVEN_SQL} AS given
       FROM albums al JOIN artists ar ON ar.id = {_BY_ARTIST}
      WHERE NOT al.loose AND ar.id = ANY(CAST(:artists AS uuid[]))
        AND EXISTS (SELECT 1 FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
@@ -913,10 +917,7 @@ _SLOTS_SQL = """
 
 _GROUPS_SQL = f"""
     SELECT g.gid::text AS mbid, g.name, g.comment, pt.name AS kind,
-           EXISTS (SELECT 1 FROM albums al LEFT JOIN seed_picks sp ON sp.album_id = al.id
-                    WHERE al.musicbrainz_id = g.gid AND (sp.album_id IS NOT NULL
-                          OR {AUTHORED_ELSEWHERE.format(a='al')}
-                             AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id))) AS known
+           ARRAY(SELECT al.title FROM albums al WHERE al.musicbrainz_id = g.gid AND {_GIVEN_SQL}) AS given
       FROM mb_release_group g LEFT JOIN mb_release_group_primary_type pt ON pt.id = g.type
      WHERE g.gid = ANY(CAST(:groups AS uuid[])) AND g.name <> ''"""
 
@@ -961,7 +962,8 @@ def _groups(db, mbids: Iterable[str]) -> Dict[str, Group]:
         for g in db.execute(text(_GROUPS_SQL), {"groups": part}).mappings():
             mine = releases[g["mbid"]]
             out[g["mbid"]] = Group(g["mbid"], g["name"], g["comment"], g["kind"],
-                                   min((r.year for r in mine if r.year), default=None), mine, g["known"])
+                                   min((r.year for r in mine if r.year), default=None), mine,
+                                   normalize(g["name"]) in map(normalize, g["given"]))
     return out
 
 
@@ -1047,8 +1049,7 @@ _DEALERS_SQL = f"""
 # The rows that stand where a card is to go
 _STANDING_SQL = f"""
     SELECT al.id::text AS id, al.musicbrainz_id::text AS grp, al.loose, {_BY_ARTIST}::text AS artist,
-           EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id) AS held,
-           {AUTHORED_ELSEWHERE.format(a='al')} AS given
+           EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id) AS held, {_GIVEN_SQL} AS given
       FROM albums al WHERE al.id = ANY(CAST(:ids AS uuid[]))"""
 
 
@@ -1091,33 +1092,38 @@ class _Change:
 
 def _changes(dealt: List[Edition], cards: Sequence[Card], weights: _Weights, rekeyed: Set[str]) -> List[_Change]:
     """Which row each edition goes on as: of those its copies are on, the one
-    most of its songs are on, so that a rating stays with what was rated; one
-    whose name is known elsewhere, with that name. A card that keeps its name
-    letter for letter keeps its id, made with another's credit though it be,
-    unless another card is to have that id (`rekeyed`)."""
+    most of its songs are on, so that a rating stays with what was rated. A row
+    whose id is known elsewhere keeps it, and its name: it is of the edition
+    dealt that name, whichever cards the copies are on, else of an edition of
+    its group that has copies of it, else a record without a copy. Another card
+    that keeps its name letter for letter keeps its id, made with another's
+    credit though it be, unless another card is to have that id (`rekeyed`)."""
     by_id = {c.id: c for c in cards}
     artist, credit = cards[0].artist, cards[0].credit
 
     def its(e: Edition, card: Optional[Card]) -> Tuple[str, str]:
         if e.card is not None and e.card.stays:
             return e.card.id, e.card.title
-        if card is not None:
-            if card.given and normalize(card.title) == normalize(e.name):
-                return card.id, card.title
-            if card.title == e.name and card.id not in rekeyed:
-                return card.id, card.title
+        if card is not None and (card.given or card.title == e.name and card.id not in rekeyed):
+            return card.id, card.title
         return str(album_uuid(e.name, credit)), e.name
     songs: Counter = Counter()
     for i, e in enumerate(dealt):
         for c in e.copies:
             songs[c.album, i] += len(c.songs)
     row_of: Dict[int, Card] = {}
-    placed: Dict[str, int] = {}
+    named = {(normalize(e.name), e.group): i for i, e in enumerate(dealt)}
+    for c in cards:
+        i = named.get((normalize(c.title), c.group))
+        if c.given and i is not None:
+            row_of.setdefault(i, c)
+    placed = {c.id for c in row_of.values()}
     for album, i in sorted(songs, key=lambda k: (
-            not (by_id[k[0]].given and normalize(by_id[k[0]].title) == normalize(dealt[k[1]].name)),
             -songs[k], str(album_uuid(dealt[k[1]].name, credit)) != k[0], k)):
-        if album not in placed and i not in row_of:
-            placed[album], row_of[i] = i, by_id[album]
+        if album not in placed and i not in row_of and (
+                not by_id[album].given or by_id[album].group == dealt[i].group):
+            placed.add(album)
+            row_of[i] = by_id[album]
     out = []
     for i, e in enumerate(dealt):
         card = row_of.get(i)
@@ -1125,7 +1131,7 @@ def _changes(dealt: List[Edition], cards: Sequence[Card], weights: _Weights, rek
         out.append(_Change(e, artist, credit, card, title, new, e.group,
                            [c for c in e.copies if card is None or c.album != card.id],
                            discs=disc_numbers(e.copies, e.group, weights)))
-    for album in sorted({a for a, _i in songs} - placed.keys()):
+    for album in sorted(a for a in {a for a, _i in songs} - placed if not by_id[a].given):
         most = max((i for a, i in songs if a == album), key=lambda i: (songs[album, i], -i))
         out[most].emptied.append(by_id[album])
     return out
