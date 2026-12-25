@@ -5250,7 +5250,10 @@ finished callback, and nothing watched the count of frames it took.
   them after (sorted build ≫ per-row maintenance; the trigram GINs are
   the worst offenders). Since 2026-12-25 it copies into a table made in the
   same transaction, so `wal_level=minimal` (set in docker-compose + launcher
-  db_init) skips WAL for the bulk write, and gives it the old one's place in a
+  db_init) skips WAL for the bulk write — and, `WITH (FREEZE)`, for what
+  followed it: the first index build marked every page of a table as read, and
+  under PG18's page checksums each marked page went into the log whole, the
+  tables' 16 GB once more — and gives it the old one's place in a
   short transaction after: a failed COPY leaves the old table with its
   indexes, and a reader waits for the change of place alone: the TRUNCATE it did before held a person's Play
   for the whole COPY (B-626). A key is built on the new table before it takes

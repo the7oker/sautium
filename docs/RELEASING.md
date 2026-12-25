@@ -228,6 +228,25 @@ the Linux side can reach (on WSL that needs `usbipd`):
    changed since the last release needs its package locks made again first
    (below, "The package locks"): `tests/test_locks.py` fails on a lock older
    than its files.
+
+   The offline databases' sizes are measured again when the date in
+   `desktop/dump_sizes.py` is older than three months, on a node that holds
+   both, and corrected there and in the texts `tests/test_dump_sizes.py`
+   names:
+
+       SELECT left(relname, 2) AS dump,
+              round(sum(pg_total_relation_size(oid)) / 1e9, 2) AS tables,
+              round(max(pg_table_size(oid)) / 1e9, 2) AS twice,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_release_group') AS albums,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_recording') AS recordings,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_artist') AS artists
+         FROM pg_class
+        WHERE relkind = 'r' AND (relname LIKE 'mb\_%' OR relname LIKE 'lb\_%')
+        GROUP BY 1;
+
+   The archives' sizes are the mirrors' listings', the spool's the load's own
+   log lines ("spooled …"). ListenBrainz's two tables are both built beside
+   the old ones, so its `twice` is its `tables`.
 2. The agent CLIs the release carries (`backend/agents/`):
 
        python scripts/agent_pins.py check
@@ -1113,9 +1132,9 @@ re-downloads every asset over the public URL and verifies it.
    `macos-pg-<N>` (§ The macOS PostgreSQL asset). Node.js is downloaded
    from nodejs.org when an AI agent is picked.
 4. The setup wizard creates the account and the database. Its MusicBrainz
-   catalogue step is pre-ticked when the disk has room (~21 GB in the
-   background) — untick it for a quick trial. Finishing the wizard starts the
-   backend with its core packages from the release's lock; the AI models and
+   catalogue step is pre-ticked when the disk has room (~42 GB while it
+   installs in the background) — untick it for a quick trial. Finishing the
+   wizard starts the backend with its core packages from the release's lock; the AI models and
    the stack that runs them install in the background and are taken without
    a restart (HARDWARE-TIERS § 7). An Intel Mac runs as Nano: no model stack
    is built for it. macOS 14 is the floor (PyTorch's, the owner's D10 of

@@ -2222,9 +2222,10 @@ older blob is no answer here, and as a replica it says no version, so it is not
 asked. Its own requests carry none and are answered as they were.
 
 **A "Music catalogue" wizard step** with the box pre-ticked when the disk has
-room for the load (~33 GB: the 7.5 GB archive, ~21.5 GB of tables, the
-voice members' ~1.5 GB spool while it streams, a margin;
-the ListenBrainz statistics are a second box, ~32 GB while they install):
+room for the load (~42 GB: the 8.4 GB archive and ~26 GB of tables with half a
+year's growth, the link members' ~2.6 GB spool while it streams, a margin —
+`desktop/dump_sizes.py`, measured 2026-12-25;
+the ListenBrainz statistics are a second box, ~37 GB while they install):
 the case stated plainly (discographies beyond the
 shelf → streaming and recommendations; exact identity → search, radio,
 duplicates; canonization → what peers can exchange analysis about at all), the

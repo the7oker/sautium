@@ -7,7 +7,7 @@ guard are family-agnostic; only the loader module, the settings prefix and
 the post-load hook differ.
 
 Jobs run ONE AT A TIME on a single worker thread: the wizard can tick both
-downloads, and two bulk loads on one volume (7 GB + 21 GB archives, index
+downloads, and two bulk loads on one volume (8 GB + 25 GB archives, index
 builds fighting for maintenance memory) is the failure mode, not a feature.
 The second job waits in the queue and the Library block says "Queued…".
 
@@ -107,8 +107,8 @@ class Music(dump_common.Hold):
 
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
-    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``
-    and ``delete_dump()`` — the contract both loaders implement."""
+    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``,
+    ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
 
@@ -359,6 +359,8 @@ class DumpJob:
             update = dict(self.state)
         return {
             "loaded":          bool(st.get("loaded")),
+            # What it takes of the disk, for the words beside its button
+            "size":            self.loader.SIZES.said(),
             "catalogue":       st.get("catalogue") or {},
             # Reference tables added since this dump landed — Update fetches
             # just those (mb_dump_load.download_and_load). Empty for LB.

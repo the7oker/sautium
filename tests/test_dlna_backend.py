@@ -969,6 +969,83 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
                      cover_url=cover_url, preview=True, provider="test")
 
 
+@pytest.mark.parametrize("waits", ["a load's read", "what a Seek showed"])
+def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy, renderers, nodes, quality,
+                                                                monkeypatch, stored, waits):
+    """B-642: a table another session holds locked. The load that reads it
+    waits, on a thread of its own; the renderer is paused and turned down
+    meanwhile. The read stood on the output's one loop, with every word to
+    the renderer behind it. An edit of the queue in that wait moves the slot
+    asked for with its track."""
+    import routers.settings as settings_router
+    held, freed = threading.Event(), threading.Event()
+
+    def locked(run):
+        def wait(*asked):
+            held.set()
+            assert freed.wait(60)
+            return run(*asked)
+        return wait
+    r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes)
+    try:
+        if waits == "a load's read":
+            n.queue.insert_after(0, [track(tmp_path, 2, seconds=90.0), track(tmp_path, 3, seconds=90.0)])
+            n.backend.queue_changed("insert")
+            monkeypatch.setattr(dlna_backend, "stream_quality", locked(lambda: "opus_96"))
+            assert n.backend.select(2)
+        else:
+            monkeypatch.setattr(settings_router, "_write", locked(settings_router._write))
+            r.faults["Seek"] = [710]
+            assert n.backend.seek(40)
+        assert held.wait(10)
+        asked = time.monotonic()
+        assert n.backend.pause() and n.backend.set_volume(0.3)
+        assert time.monotonic() - asked < 5 and r.called("Pause") and r.called("SetVolume")
+        if waits == "a load's read":
+            n.queue.remove(1)
+            n.backend.queue_changed("remove")
+    finally:
+        freed.set()
+    if waits == "a load's read":
+        wait_for(lambda: ">Track 3<" in r.meta and n.last.queue_index == 1, what="the track asked for")
+    else:
+        wait_for(lambda: "ss=40" in r.uri, what="the stream again from 40")
+        assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
+
+
+@pytest.mark.parametrize("word,state", [("seek", "loading"), ("pause", "paused"), ("stop", "stopped")])
+def test_a_slot_that_waits_for_its_stream_asks_the_database_nothing(tmp_path, renderers, nodes, quality, monkeypatch,
+                                                                     word, state):
+    """The quality is read once a slot is the load's, in the wait a load has
+    anyway: a play that only waits for its stream is parked in none. Read
+    before, a Seek said on the slot meanwhile was lost, and the wait went on
+    after a Pause or a Stop."""
+    waiting = track(tmp_path, 1, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q = CanonicalQueue()
+    q.replace([waiting])
+    n = nodes(q, renderers(sink=PHONE_SINK))
+    held, freed = threading.Event(), threading.Event()
+
+    def locked():
+        held.set()
+        assert freed.wait(60)
+        return "lossless"
+    monkeypatch.setattr(dlna_backend, "stream_quality", locked)
+    n.backend.resume_at(1, 12.0)
+    sent = _commands_sent(monkeypatch)
+    try:
+        assert n.backend.play() and n.backend.play()
+        _through(sent)
+        assert n.last.state == "loading"
+        assert n.backend.seek(14) if word == "seek" else getattr(n.backend, word)()
+        _through(sent)
+        assert n.last.state == state and n.last.position == (14 if word == "seek" else 12)
+        assert (n.backend._parked is None) == (word != "seek") and not held.is_set()
+    finally:
+        freed.set()
+
+
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
 @pytest.mark.parametrize("preload", [True, False])
 def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,

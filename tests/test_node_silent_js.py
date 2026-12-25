@@ -580,7 +580,7 @@ DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _fun
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
-              " fmtNum = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
+              " fmtNum = String, fmtCompact = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
               " let wake = null; const libraryWake = { on: f => { wake = f; return { abort() {} }; } };"
               " let dumps = null; const _fetchDumps = async () => dumps;"]
 
@@ -591,7 +591,7 @@ def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(ord
     sends the Library's word and answers 507 (dump_job.start). The page drew
     its button again and said nothing."""
     out = _page(r"""async () => {
-      const block = u => ({ loaded: false, auto_update: false, update: u });
+      const block = u => ({ loaded: false, auto_update: false, update: u, size: { catalogue: {} } });
       const state = u => ({ musicbrainz: block(u), window: {} });
       dumps = state({ running: false, progress: '', error: null });
       const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);

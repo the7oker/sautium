@@ -36,6 +36,7 @@ if str(BACKEND) not in sys.path:
 
 import dump_job  # noqa: E402
 from config import settings  # noqa: E402
+from desktop import dump_sizes  # noqa: E402
 from desktop.p2p import load_meter  # noqa: E402
 
 WAIT = 5.0
@@ -263,6 +264,8 @@ class _Loader(types.ModuleType):
     """A loader as the job sees it, the mirror a stand-in: ``latest`` its
     newest version, ``loaded`` this node's."""
 
+    SIZES = dump_sizes.MUSICBRAINZ
+
     def __init__(self, name, latest, loaded):
         super().__init__(name)
         self.latest, self.loaded, self.loads = latest, loaded, []
@@ -367,7 +370,7 @@ def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothin
     in "Nightly check", once a window, before the mirror is asked for more
     than its version."""
     loader = _Loader("_night_loader_no_room", latest="v2", loaded="v1")
-    loader.disk_budget = lambda: {"can_fit": False, "required_gb": 18.2, "free_gb": 14.0}
+    loader.disk_budget = lambda: {"can_fit": False, "required_gb": 21, "free_gb": 14.0}
     asked = []
     loader.latest_version = lambda: asked.append(1) or "v2"
     job, store = _job(monkeypatch, loader)
@@ -379,7 +382,7 @@ def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothin
     assert len(asked) == 1 and loader.loads == [] and not job.state["running"]
     assert store["test.last_check"]["outcome"] == "no_room"
     row = job.section()
-    assert row["update"]["error"] == "insufficient disk: needs ~18.2 GB, 14.0 GB free"
+    assert row["update"]["error"] == "insufficient disk: needs ~21 GB, 14.0 GB free"
     assert row["last_check"]["outcome"] == "no_room" and row["loaded"] and not row["cut"]
 
 

@@ -5474,7 +5474,7 @@ def test_c_an_earlier_attachments_uri_the_renderer_moves_to_while_the_node_plays
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1 and n.last.position >= 3,
                 what="slot 1 playing")
     wait_for(lambda: r.next_uri, timeout=5, what="slot 2 armed")
-    earlier = n.backend._url_for(q.item_at(3))
+    earlier = n.backend._url_for(q.item_at(3), "lossless")
     assert earlier not in n.backend._handed
     r.uri, r.meta, r.state = earlier, "", "PLAYING"
     r.plays_from(0.0)

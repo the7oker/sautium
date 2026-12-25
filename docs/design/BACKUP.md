@@ -33,7 +33,7 @@ three products sharing one file toolkit.
 
 - Sautium is not a cloud backup client. It writes files; where they go
   (external disk, restic/Kopia, object storage) is the user's choice.
-- No backup of the MusicBrainz layer (`mb_*`, 22 GB) or the ListenBrainz
+- No backup of the MusicBrainz layer (`mb_*`, 26 GB) or the ListenBrainz
   statistics layer (`lb_*`): both are re-loadable from their dumps or
   refilled by P2P slices, and the same on every node.
 - No backup of re-creatable state: model cache, transcode cache, TLS

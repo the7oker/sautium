@@ -4,7 +4,7 @@ replaced Last.fm's per-track counts on 2026-09-20 (Last.fm's terms kept those
 node-local; ListenBrainz data is CC0, so this layer travels between nodes as
 signed per-artist slices, desktop/p2p/lb_slice_queries.py).
 
-What the dump is: ``listenbrainz-statistics-dump-<ts>.tar.zst`` (~22 GB) under
+What the dump is: ``listenbrainz-statistics-dump-<ts>.tar.zst`` (~25 GB) under
 ``fullexport/listenbrainz-dump-<id>-<ts>-full/``, twice a month. Inside,
 ``lbdump/statistics/{stat}_{range}.jsonl`` — one JSON document per LB USER
 and stat, its ``data`` array being that user's TOP 1000 recordings / artists.
@@ -40,7 +40,7 @@ import tarfile
 import time
 from typing import Dict, Optional, Tuple
 
-from desktop import db_init, tls_trust
+from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
                          disk_room, download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
@@ -51,17 +51,13 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _DATA = os.environ.get("LB_DUMP_DIR") or os.path.normpath(os.path.join(_HERE, "..", "data", "lbdump"))
 
 # Runtime disk gate (agent quote + update precondition). Measured on the
-# master, 2026-09-20, dump 20260915-000002: archive 21.8 GB; staging 5.0 GB
-# (29.6 M artist rows + 39.1 M recording rows from 84 850 users); loaded
-# tables 0.85 GB (4.9 M recordings + 0.67 M artists). The archive, the
+# master, 2026-09-20, dump 20260915-000002: staging 5.0 GB (29.6 M artist
+# rows + 39.1 M recording rows from 84 850 users). The archive, the
 # staging tables and BOTH generations of the tables coexist at peak (the
 # swap keeps the old ones until the new ones are indexed), on ONE volume in
 # every shipped layout. Wall time: 17 min download at ~24 MB/s, 3 min
 # checksum, 7 min stage + aggregate + swap.
-ARCHIVE_GB = 22.0
-STAGING_GB = 6.0
-TABLES_GB = 2.0
-MARGIN_GB = 2.0
+SIZES = dump_sizes.LISTENBRAINZ
 
 from desktop.p2p.published import LB_FULLEXPORT as _FULLEXPORT, USER_AGENT as _LB_UA  # noqa: E402
 from desktop.p2p.published import parse_directory, parse_listing  # noqa: E402,F401 — one parser
@@ -148,7 +144,7 @@ def loaded_version() -> Optional[str]:
 def expected_sha256(url: str) -> str:
     """The mirror's SHA-256 for the archive at ``url``. Fail closed: no
     checksum, no load — a mirror blip here costs a retry, a silently
-    truncated 21 GB archive would cost a corrupt statistics layer."""
+    truncated 25 GB archive would cost a corrupt statistics layer."""
     import httpx
     r = httpx.get(url + ".sha256", headers=_HEADERS, timeout=30.0, follow_redirects=True,
                   verify=tls_trust.context())
@@ -165,7 +161,7 @@ def download(version: str, url: str, progress_cb: ProgressCb = _noop,
     mirror's .sha256 before anything reads it. A mismatch deletes the file:
     the next attempt must start over, never resume into a corrupt archive."""
     path = _archive_path(version)
-    expected = expected_sha256(url)   # before the 21 GB, not after
+    expected = expected_sha256(url)   # before the 25 GB, not after
     discard_other_versions(_DATA, _ANY_VERSION, path)
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
                        headers=_HEADERS, hold=hold)
@@ -495,13 +491,13 @@ def disk_budget() -> Dict:
                     have_archive += os.path.getsize(os.path.join(_DATA, name)) / 1e9
                 except OSError:
                     pass
-    download_gb = max(0.0, ARCHIVE_GB - have_archive)
+    download_gb = max(0.0, SIZES.archive - have_archive)
     if download_gb < 0.3:
-        download_gb = 0.0   # ARCHIVE_GB is nominal; a complete archive reads as "nothing left"
-    required_gb = download_gb + STAGING_GB + TABLES_GB + MARGIN_GB
+        download_gb = 0.0   # measured on one dump; a complete archive reads as "nothing left"
+    required_gb = SIZES.needs(download_gb, SIZES.tables)
     return {
         "download_gb": round(download_gb, 1),
-        "required_gb": round(required_gb, 1),
+        "required_gb": required_gb,
         "free_gb": round(free_gb, 1),
         "kept_gb": round(kept_gb, 1),
         "can_fit": free_gb >= required_gb,

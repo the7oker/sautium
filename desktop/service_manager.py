@@ -1,10 +1,9 @@
 """
 Service lifecycle manager for Sautium desktop launcher.
 
-Manages three processes:
+Manages two processes:
 1. PostgreSQL (pg_ctl)
 2. FastAPI backend (uvicorn)
-3. Playback tracker (optional, if HQPlayer enabled)
 """
 
 import json
@@ -177,7 +176,7 @@ class ServiceManager:
 
     @property
     def ports(self) -> dict:
-        return self.config.get("ports", {"postgres": 5432, "web": 8000, "tracker": 8765})
+        return self.config.get("ports", {"postgres": 5432, "web": 8000})
 
     # ================================================================
     # PostgreSQL
@@ -921,28 +920,13 @@ class ServiceManager:
         return "(no log available)"
 
     # ================================================================
-    # Playback Tracker
-    # ================================================================
-
-    def start_tracker(self, progress_cb: Optional[Callable] = None) -> bool:
-        """No-op. Play tracking (listening_history + local_play_stats + Last.fm
-        scrobbling) now runs inside the backend's own status poller
-        (backend/routers/player.py), source-agnostic over owned and streamed
-        phantom tracks — there is no separate tracker process anymore. Kept as a
-        lifecycle hook so the launcher/updater start sequence is unchanged."""
-        return True
-
-    def stop_tracker(self) -> None:
-        """No-op — tracking lives in the backend process (see start_tracker)."""
-
-    # ================================================================
     # Aggregate operations
     # ================================================================
 
     def start_all(self, progress_cb: Optional[Callable] = None) -> bool:
-        """Start all services in order: PostgreSQL -> backend -> tracker. The
-        backend that comes up holds off the host's idle sleep for as long as
-        it runs — a suspended host is an offline node (_backend_up)."""
+        """Start both services in order: PostgreSQL -> backend. The backend
+        that comes up holds off the host's idle sleep for as long as it
+        runs — a suspended host is an offline node (_backend_up)."""
         with self._starting:
             failure = self._start_postgres(progress_cb)
             if failure is not None:
@@ -950,8 +934,6 @@ class ServiceManager:
                     self._backend_state(False, "Failed to start services", failure)
                 return False
             if not self.start_backend(progress_cb):
-                return False
-            if not self.start_tracker(progress_cb):
                 return False
             if progress_cb:
                 progress_cb("All services running!")
@@ -961,7 +943,6 @@ class ServiceManager:
         """Stop all services in reverse order."""
         from desktop.utils import keep_awake
         keep_awake(False)
-        self.stop_tracker()
         self.stop_backend()
         self.stop_postgres()
 
@@ -995,29 +976,16 @@ class ServiceManager:
             self._closed = False
 
     def restart(self, progress_cb: Optional[Callable] = None) -> bool:
-        """The services on the settings just saved: the backend and tracker
-        again, PostgreSQL kept as it runs — and the whole start where it does
-        not run at the settings' port: the port was changed, or its server
-        could not start on the one before. A start under way ends first."""
+        """The services on the settings just saved: the backend again,
+        PostgreSQL kept as it runs — and the whole start where it does not
+        run at the settings' port: the port was changed, or its server could
+        not start on the one before. A start under way ends first."""
         from desktop.db_init import running_port
         with self._starting:
-            self.stop_tracker()
             self.stop_backend()
             if running_port() != self.ports["postgres"]:
                 return self.start_all(progress_cb)
-            return self.start_backend(progress_cb) and self.start_tracker(progress_cb)
-
-    def get_status(self) -> dict:
-        """Get status of all services."""
-        from desktop.db_init import is_postgres_running
-
-        backend_up = self.backend_proc is not None and self.backend_proc.poll() is None
-        return {
-            "postgres": is_postgres_running(),
-            "backend": backend_up,
-            # Tracking is part of the backend poller now — it's up iff backend is.
-            "tracker": backend_up,
-        }
+            return self.start_backend(progress_cb)
 
     # ================================================================
     # Helpers

@@ -860,6 +860,9 @@ class DlnaBackend(PlayerBackend):
         # (the UI shows a transition spinner on the tapped track).
         self._loading = False
         self._load_lock = asyncio.Lock()
+        # What a Seek showed of the renderer is written, and read by a load,
+        # in the order it was seen (_remember_opus_seek, _as_chosen)
+        self._fact_lock = asyncio.Lock()
         # Let go by the manager (release, shutdown): from then on nothing of
         # this instance reaches the renderer (_Requester), and nothing it
         # still hears is said or acted on
@@ -1124,7 +1127,7 @@ class DlnaBackend(PlayerBackend):
                 # each time (reachable)
                 logger.info("another device answers at %s now, not %s — forgotten for it", loc, self.label)
                 others.append(loc)
-                forget_renderer_location(self._renderer["udn"], loc)
+                await asyncio.to_thread(forget_renderer_location, self._renderer["udn"], loc)
                 self._renderer = {**self._renderer, "locations": [
                     known_loc for known_loc in self._renderer.get("locations") or [] if known_loc != loc]}
         finally:
@@ -1156,7 +1159,7 @@ class DlnaBackend(PlayerBackend):
             self._renderer = {**self._renderer, "location": location}
             self._peer_host = urlparse(location).hostname
             from routers.player import note_renderer_location
-            note_renderer_location(self._renderer["udn"], location)
+            await asyncio.to_thread(note_renderer_location, self._renderer["udn"], location)
             logger.info("renderer %s answered at %s instead", self.label, location)
         # The shared server is every instance's: never handed this one's way
         # in, which refuses all once this instance is let go
@@ -2075,11 +2078,38 @@ class DlnaBackend(PlayerBackend):
             return None
         return facts.get(udn_key(self._renderer.get("udn")))
 
+    async def _as_chosen(self, item: QueueItem, start_at: float) -> tuple[Optional[str], float]:
+        """`item`'s URL in the quality the owner chose, and the second its
+        stream begins at. An Opus stream starts at `start_at` (re-encoded from
+        there, ?ss=) — but a renderer known to seek one itself starts it from
+        the top and is sought (N-7): its own player keeps the track's scale.
+        Read on a thread: on the loop, a database that kept one read waiting
+        held the pause, the volume and the position with it (B-642)."""
+        def read():
+            url = self._url_for(item, stream_quality())
+            if url is None or start_at <= 0 or "q=opus" not in url or self._opus_seeks() is True:
+                return url, 0.0
+            return f"{url}&ss={int(start_at)}", start_at
+        async with self._fact_lock:
+            return await asyncio.to_thread(read)
+
     def _remember_opus_seek(self, seeks: bool) -> None:
         """What a Seek in an Opus stream showed of this renderer, kept per
         UDN: a stored fact, never a guess from its name. The phone seeks
         one in 57–74 ms; a DAP that maps no time to VBR Opus bytes plays on
-        where it was and reports no position there."""
+        where it was and reports no position there. Written beside what the
+        loop does next, which waits for no database."""
+        async def _kept():
+            async with self._fact_lock:
+                try:
+                    await asyncio.to_thread(self._keep_opus_seek, seeks)
+                except NO_ANSWER as e:
+                    logger.warning("that '%s' %s an Opus stream itself is not remembered, the database did "
+                                   "not answer — its next Seek shows it again: %s", self.label,
+                                   "seeks" if seeks else "does not seek", str(e).strip())
+        asyncio.ensure_future(_kept(), loop=self._loop)
+
+    def _keep_opus_seek(self, seeks: bool) -> None:
         from routers.player import udn_key
         from routers.settings import _read, _write
         facts = dict(_read("output.dlna_opus_seek") or {})
@@ -2482,18 +2512,16 @@ class DlnaBackend(PlayerBackend):
 
     # -- queue walking -----------------------------------------------------------
 
-    def _url_for(self, item: QueueItem, *, quality: Optional[str] = None) -> Optional[str]:
+    def _url_for(self, item: QueueItem, quality: str) -> Optional[str]:
         from streaming import service as streaming_service
         # What THIS output opens (QueueItem.play, playback.substitute): a rip
         # here, or the stream standing in for a copy held elsewhere.
         src = item.opener()
         host = media_host(self._peer_host)
-        # Snapshot the global quality setting into the URL — the proxy
+        # `quality`, the global setting, goes into the URL — the proxy
         # transcodes to Opus for the remote/bandwidth tiers. HQPlayer's own
         # _url_for equivalent never appends this, so its previews (same
         # /preview route) stay lossless.
-        if quality is None:
-            quality = stream_quality()
         if src["kind"] == "file":
             proxy = streaming_service.ensure_proxy()
             path = settings.translate_to_local_path(src["path"])
@@ -2869,11 +2897,14 @@ class DlnaBackend(PlayerBackend):
                 # playlist holds entries this library has no media_files row
                 # for, so no token can be minted and no renderer but
                 # HQPlayer itself can be handed them.
+                why = None
+                if walked.event is None and index > first:
+                    why = await asyncio.to_thread(self._unplayable_reason, first, index - first)
+                    if self._halts != halts:
+                        return True
                 self._out_over()
-                if walked.event is not None:
-                    self._error = None
-                elif index > first:
-                    self._error = self._unplayable_reason(first, index - first)
+                if walked.event is not None or why is not None:
+                    self._error = why
                 if self._taking_back:
                     self._restore_spot()    # nothing of ours handed: the takeover's spot, as it stands
                 self._emit_now("stopped")
@@ -2886,7 +2917,9 @@ class DlnaBackend(PlayerBackend):
             # `again` (a seek) carries the currently-playing stream's
             # URL, already including ?ss — keeping the format the track was
             # dispatched in even if the global quality has since changed.
-            url = again[1] if again else self._url_for(item)
+            # Any other's is made once the slot is adopted (_as_chosen): that
+            # it has one is all that is asked here, in no wait
+            url = again[1] if again else self._url_for(item, "lossless")
             if url is None and play and (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the play
                 # waits on the slot and starts when it lands (slot_ready), as
@@ -2938,16 +2971,6 @@ class DlnaBackend(PlayerBackend):
                 logger.warning("DLNA: skipping slot %d, its stream still to come", index)
                 index, ss, again, start_at = index + 1, 0.0, None, 0.0
                 continue
-            if start_at > 0 and "q=opus" in url and self._opus_seeks() is not True:
-                # The Opus stream starts there — but a renderer known to seek
-                # one itself starts it from the top and is sought (N-7): its
-                # own player keeps the track's scale
-                ss, start_at = start_at, 0.0
-            if ss > 0 and not again:
-                # Server-side seek: re-encode the track from the offset (the
-                # media route honors ?ss). Only Opus URLs (which carry ?q)
-                # take this path, so the "&" join is always right.
-                url += ("&" if "?" in url else "?") + f"ss={int(ss)}"
             # A track change is seconds of SOAP + renderer buffering: adopt
             # the new slot and report `loading` FIRST, so the UI shows the
             # tapped track with a transition spinner instead of either lying
@@ -2974,6 +2997,15 @@ class DlnaBackend(PlayerBackend):
                 self._resubscribe_task = asyncio.ensure_future(self._resubscribe(), loop=self._loop)
             if self._preload_task is not None:
                 self._preload_task.cancel()   # its "next" is not this load's next
+            if not again:
+                url, ss = await self._as_chosen(item, start_at)
+                if self._halts != halts:
+                    return True
+                if url is None:
+                    index = self._place()[0]    # its way in went meanwhile: the slot is looked at again
+                    continue
+                if ss > 0:
+                    self._pos_offset, start_at = ss, 0.0
             mime = await self._serve_ready(item, url, front=True)
             if self._halts != halts:
                 return True
@@ -3112,8 +3144,9 @@ class DlnaBackend(PlayerBackend):
         that is the next no more is taken back before the new one's stream is
         waited for: that wait is as long as a fetch or a transcode, and a
         track's end inside it would play what the queue let go."""
+        quality = await asyncio.to_thread(stream_quality)
         nxt = self._queue.item_at(self._place()[0] + 1)
-        url = self._url_for(nxt) if nxt is not None else None
+        url = self._url_for(nxt, quality) if nxt is not None else None
         if url is not None and url == self._current_url:
             # The same file again: its URI named says nothing of which of the
             # two plays. Loaded at this one's end
@@ -3162,9 +3195,9 @@ class DlnaBackend(PlayerBackend):
         edits)."""
         if not url:
             return []
-        base, quality = url.split("?")[0], stream_quality()
+        base = url.split("?")[0]
         return [i for i, it in enumerate(self._queue.snapshot(), start=1)
-                if (self._url_for(it, quality=quality) or "").split("?")[0] == base]
+                if (self._url_for(it, "lossless") or "").split("?")[0] == base]
 
     def _advanced_to_next(self, url: str, *, restart_poll: bool) -> None:
         """Renderer moved to `url`, a next it was armed with, by itself. The slot is

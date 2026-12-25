@@ -903,11 +903,11 @@ def mb_dump_status() -> str:
 
 @mcp.tool()
 def mb_dump_download(confirm: bool = False) -> str:
-    """Start the background MusicBrainz dump download+load (~7 GB download,
-    ~30 GB disk total, tens of minutes). Fire-and-forget: returns immediately —
-    NEVER wait for completion in the same reply; progress lives in More →
-    Offline databases, or via mb_dump_status. Call ONLY with
-    confirm=true, ONLY after the
+    """Start the background MusicBrainz dump download+load (~8.4 GB download,
+    ~42 GB free disk during the install, ~26 GB kept, tens of minutes).
+    Fire-and-forget: returns immediately — NEVER wait for completion in the
+    same reply; progress lives in More → Offline databases, or via
+    mb_dump_status. Call ONLY with confirm=true, ONLY after the
     user explicitly agreed in this conversation to the quoted size, and never
     when the disk budget said can_fit=false (the backend refuses then anyway)
     or named an obstacle.
@@ -963,8 +963,8 @@ def lb_dump_status() -> str:
 
 @mcp.tool()
 def lb_dump_download(confirm: bool = False) -> str:
-    """Start the background ListenBrainz statistics download+load (~22 GB
-    download, ~32 GB free disk during the install, ~1 GB kept, about half an
+    """Start the background ListenBrainz statistics download+load (~25 GB
+    download, ~37 GB free disk during the install, ~1 GB kept, about half an
     hour on a fast line). Fire-and-forget: returns immediately — NEVER wait for
     completion in the same reply; progress lives in More → Offline
     databases, or via lb_dump_status. Call

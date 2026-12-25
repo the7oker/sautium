@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from desktop import dump_sizes  # noqa: E402
 from desktop.build_common import (  # noqa: E402
     APP_NAME, BUILD_DIR, DIST_DIR, VERSION, run, stage_payload, unpack_runtime,
 )
@@ -183,8 +184,8 @@ FIRST_LAUNCH_NOTE = """Sautium — first launch on macOS
    cannot be reached.
 
 4. A short wizard asks for your account, whether you want an AI assistant,
-   and whether to download the music catalogue: about 7.5 GB to download,
-   33 GB free while it installs. It downloads in the background. Untick it
+   and whether to download the music catalogue: about {archive_gb} GB to download,
+   {needs_gb} GB free while it installs. It downloads in the background. Untick it
    if you just want to look around; you can download it later. PostgreSQL
    and the Python runtime then download, and the database is made.
 
@@ -214,7 +215,8 @@ def make_dmg(app: Path, arch: str, adhoc: bool) -> Path:
     stage.mkdir(parents=True)
     shutil.copytree(app, stage / app.name, symlinks=True)
     (stage / "Applications").symlink_to("/Applications")
-    note = FIRST_LAUNCH_NOTE.format(gatekeeper=GATEKEEPER_STEP if adhoc else "\n")
+    note = FIRST_LAUNCH_NOTE.format(gatekeeper=GATEKEEPER_STEP if adhoc else "\n",
+                                    **dump_sizes.MUSICBRAINZ.said())
     (stage / "First launch.txt").write_text(note, encoding="utf-8")
 
     dmg = DIST_DIR / f"{APP_NAME}-{VERSION}-{arch}.dmg"

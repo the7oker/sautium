@@ -408,6 +408,37 @@ def test_a_stop_lets_the_line_go(pool, closed):
     _at_rest(pool) if not closed else None
 
 
+def test_a_stop_lets_sqlalchemys_line_go(scratch_dsn, monkeypatch):
+    """B-642: who waited in the engine's own queue waited out its 30 s."""
+    from sqlalchemy.exc import TimeoutError as Refused
+
+    import database
+    engine = database.make_engine(scratch_dsn, pool_size=1, max_overflow=1, pool_timeout=db_pool.WAIT_S)
+    monkeypatch.setattr(database, "engine", engine)
+    held, errors = [engine.connect(), engine.connect()], []
+
+    def asks():
+        try:
+            engine.connect().close()
+        except Refused as e:
+            errors.append(e)
+    waiters = [threading.Thread(target=asks) for _ in range(3)]
+    for one in waiters:
+        one.start()
+    _until(lambda: len(engine.pool._pool.not_empty._waiters) == 3)
+    database.end_waits()
+    for one in waiters:
+        one.join(5)
+        assert not one.is_alive()
+    asks()                                          # nobody new waits
+    assert len(errors) == 4
+    held.pop().close()
+    engine.connect().close()                        # what is free is given still
+    held.pop().close()
+    assert engine.pool.checkedout() == 0
+    engine.dispose()
+
+
 def test_a_new_pool_after_a_close_waits_again(pool, scratch_dsn, monkeypatch):
     from urllib.parse import urlsplit
 
@@ -457,8 +488,15 @@ def test_a_session_opened_on_one_thread_and_closed_on_another_is_counted_once(po
     app = FastAPI()
     inside = []
 
+    def session():
+        db = database.SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
     @app.get("/kept")
-    def kept(db=Depends(database.get_db)):
+    def kept(db=Depends(session)):
         db.execute(text("SELECT 1"))
         inside.append(len(db_pool._page.get().holds))
         with db_pool.get_conn():
@@ -704,10 +742,10 @@ def test_the_node_makes_room_as_it_starts_and_lets_the_line_go_as_it_stops():
     calls = [_last(n.func) for n in _own(lifespan.node) if isinstance(n, ast.Call)]
     lines = {_last(n.func): n.lineno for n in _own(lifespan.node) if isinstance(n, ast.Call)}
     served = next(n.lineno for n in _own(lifespan.node) if isinstance(n, ast.Yield))
-    assert calls.count("room_to_wait") == calls.count("end_waits") == 1
-    assert lines["room_to_wait"] < served < lines["end_waits"]
-    assert lines["end_waits"] == min(n.lineno for n in _own(lifespan.node)
-                                     if isinstance(n, ast.Call) and n.lineno > served)
+    assert calls.count("room_to_wait") == 1 and lines["room_to_wait"] < served
+    stops = sorted((n for n in _own(lifespan.node) if isinstance(n, ast.Call) and n.lineno > served),
+                   key=lambda n: n.lineno)
+    assert [ast.unparse(n) for n in stops[:2]] == ["end_waits()", "database.end_waits()"]
 
 
 def test_strangers_are_heard_while_the_owners_line_is_full_and_take_nothing_of_it(node, monkeypatch):  # noqa: F811

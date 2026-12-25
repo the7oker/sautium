@@ -94,7 +94,7 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   Last.fm answered; deterministic identity (Argon2id → Ed25519); E2E
   encrypted chat (NaCl Box); relays for nodes behind hostile NAT, carry
   (push-seeding analysis nobody asked for yet), and signed MusicBrainz /
-  ListenBrainz slices instead of every node holding a 21 GB dump. See
+  ListenBrainz slices instead of every node holding a 26 GB dump. See
   `P2P_NETWORK.md`.
 - **Desktop launcher** — CustomTkinter app that manages the backend, P2P
   layer and account; ships as a Windows installer and a macOS bundle, both
@@ -193,7 +193,7 @@ plays.
 
 The tier is detected automatically. On Windows and macOS the app opens after
 its core (under 1 GB, a few minutes); the AI models and the stack that runs them, ~3–9 GB by
-machine, then install in the background (none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
+machine, then install in the background (none on a Nano node); the optional MusicBrainz catalogue adds ~26 GB (not
 offered under 8 GB of memory, or with the database on a memory card or a USB stick). On Windows and macOS a computer
 with under 8 GB of memory is set up with the AI models off; you can turn them on later in More › This machine.
 Audio analysis and sound search stay off on an Intel Mac. Library, player, streaming and text search work.

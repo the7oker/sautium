@@ -23037,21 +23037,19 @@
       key: 'musicbrainz',
       label: 'MusicBrainz database',
       // The pitch names what the catalogue buys. Loaded → the dump's own
-      // numbers; not loaded → MusicBrainz's order of magnitude, since the local
-      // tables are empty and cannot sell themselves.
+      // numbers; not loaded → those of a whole one, as last measured, since
+      // the local tables are empty and cannot sell themselves.
       pitch: (d) => {
-        const cat = d.catalogue || {};
+        const cat = d.loaded ? d.catalogue : d.size.catalogue;
         return d.loaded
           ? `<b>${fmtCompact(cat.albums)} albums</b> and <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> sit next to your library — every discography browsable, and streamable on tap.`
-          : `Puts <b>4M albums</b> and <b>39M recordings</b> by <b>2.9M artists</b> next to your library — every discography browsable, and streamable on tap.`;
+          : `Puts <b>${fmtCompact(cat.albums)} albums</b> and <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> next to your library — every discography browsable, and streamable on tap.`;
       },
       // The price, shown in both states: a benefit with the cost hidden is a
-      // sales pitch. Real figures, not the ~11 GB / ~4 GB this line used to
-      // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21.5 + SPOOL_GB
-      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB; an update
-      // asks for SWAP_GB 7 in the tables' place. Under-promising it invites
-      // a 7.5 GB download onto a volume that cannot finish.
-      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards. A later update needs ~18 GB free while it runs.',
+      // sales pitch. The node's numbers (desktop/dump_sizes.py), the free
+      // room the one its own gate asks for: less said here invites a download
+      // onto a volume that cannot finish.
+      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23067,10 +23065,7 @@
           ? `Listening counts for <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> — what ranks Popular tracks and the Popularity sort. Open data (CC0), served to other nodes as they need it.`
           : `Listening counts from ListenBrainz for tens of millions of recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
       },
-      // lb_dump_load ships ARCHIVE_GB 22 + STAGING_GB 6 + TABLES_GB 2 +
-      // MARGIN_GB 2, measured on the master 2026-09-20: archive 21.8 GB,
-      // loaded tables 0.85 GB.
-      cost: 'Optional · ~1 GB in the database once loaded, plus ~22 GB of free space for the download while it installs — the archive is deleted afterwards.',
+      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23186,7 +23181,7 @@
       <div class="profile-group-label">${copy.label}</div>
       <div class="form-group">
         <div class="mb-pitch">${copy.pitch(d)}</div>
-        <div class="form-row stacked"><div class="row-stack-sub">${copy.cost}</div></div>
+        <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
         <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
@@ -23257,13 +23252,14 @@
   }
 
   // Why this machine is not offered the databases (dump_common.obstacle):
-  // its memory, or the medium under its database.
-  function dumpsObstacleWords(o) {
+  // its memory, or the medium under its database. `size`: the MusicBrainz
+  // one's (desktop/dump_sizes.py).
+  function dumpsObstacleWords(o, size) {
     const [why, what] = o.kind === 'memory'
       ? [`it has ${o.ram_gb} GB of memory`, 'a machine with under 8 GB of memory']
       : [`its database is on ${o.medium}`, o.medium];
-    return `Not offered on this machine: ${why}. The MusicBrainz catalogue alone is a 7.5 GB download that takes `
-      + `about 21 GB in the database and hours to load — more than ${what} can carry. This node settles artist and `
+    return `Not offered on this machine: ${why}. The MusicBrainz catalogue alone is ${/^8/.test(size.archive_gb) ? 'an' : 'a'} ${size.archive_gb} GB download that takes `
+      + `about ${size.kept_gb} GB in the database and hours to load — more than ${what} can carry. This node settles artist and `
       + 'album names, and listening statistics, from other Sautium nodes\' answers instead.';
   }
 
@@ -23376,7 +23372,7 @@
     if (!dumpsOffered(data)) {
       paintBody(body, `
           <div class="form-group">
-            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(dumpsObstacleWords(data.obstacle))}</div></div>
+            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(dumpsObstacleWords(data.obstacle, data.musicbrainz.size))}</div></div>
           </div>`);
       return;
     }

@@ -9,12 +9,14 @@ no mirror is asked: what asks one fails the test."""
 import hashlib
 import io
 import json
-import re
+import math
+import subprocess
 import sys
 import tarfile
 import time
 import types
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -26,6 +28,7 @@ if str(BACKEND) not in sys.path:
 
 import dump_common  # noqa: E402
 import dump_job  # noqa: E402
+from desktop import dump_sizes  # noqa: E402
 
 mb = pytest.importorskip("mb_dump_load")
 
@@ -151,7 +154,18 @@ def _ended(job, seconds=30.0):
     return not job.state["running"]
 
 
+def _frozen(node) -> bool:
+    """Every page of every table the loader made is frozen (COPY … WITH (FREEZE)): what the index build
+    after it marks on a page goes into the log, the page whole."""
+    node.cur.execute("SELECT relname, relpages, relallfrozen FROM pg_class WHERE oid = ANY(%s::regclass[])",
+                     ([t for t, _ in mb.TABLES],))
+    rows = node.cur.fetchall()
+    assert len(rows) == 3 and all(pages > 0 for _, pages, _ in rows)
+    return all(pages == frozen for _, pages, frozen in rows)
+
+
 def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
+    assert _frozen(node)                                        # the first load's, over empty tables
     node.cut_at("mb_artist")
     assert len(node.indexes()["mb_artist"]) < len(node.whole["mb_artist"])
     assert mb.stats()["cut"] and mb.stats()["loaded"]
@@ -161,7 +175,7 @@ def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
     assert _ended(job) and job.state["error"] is None and job.state["finishes_cut"]
     assert node.indexes() == node.whole
     assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
-    assert mb.loaded_version() == NEW and not mb.stats()["cut"]
+    assert mb.loaded_version() == NEW and not mb.stats()["cut"] and _frozen(node)
     assert not list(node.data.glob("*.tar.bz2")) and not list(node.data.glob("indexes_*"))
     # and the next start finds nothing to do
     job.finish_cut()
@@ -237,7 +251,7 @@ def test_a_first_load_that_was_cut_is_finished_too(node, job):
     node.cut_at("mb_artist")
     assert not mb.stats()["loaded"]
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"]
+    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"] and _frozen(node)
 
 
 def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch):
@@ -279,9 +293,83 @@ def test_a_load_cut_before_the_change_of_place_leaves_the_old_table_whole(node, 
     assert node.one("SELECT count(*) FROM pg_class WHERE relname IN ('mb_area_loading', 'mb_area_pkey_loading')") == 2
     assert node.indexes() == node.whole and _keys(node) == keys and not mb.indexes_lost()
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW and _frozen(node)
     assert node.indexes() == node.whole and _keys(node) == keys
     assert node.one(r"SELECT count(*) FROM pg_class WHERE relname LIKE '%%\_loading%%'") == 0
+
+
+def test_the_log_takes_no_loaded_table_whole(node, monkeypatch):
+    """What disk_budget leaves out: the log's own growth. A page written since
+    the last checkpoint is not logged again, so one falls between the COPY and
+    the index build here, as several do in a load of gigabytes."""
+    assert node.one("SHOW data_checksums") == "on"
+    row = "\t".join(["{n}", "\\N", "Area {n}", "1", "0", *["\\N"] * 7, "f", "x" * 900]) + "\n"
+    text = "".join(row.format(n=n) for n in range(20_000)).encode()
+    with tarfile.open(node.data / f"mbdump-{NEW}.tar.bz2", "w:bz2") as tar:
+        info = tarfile.TarInfo("mbdump/area")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    before = []
+
+    def build(*asked):
+        if not before:
+            node.cur.execute("CHECKPOINT")
+            before.append(node.one("SELECT pg_current_wal_insert_lsn()"))
+        return dump_common.rebuild_indexes(*asked)
+    monkeypatch.setattr(mb, "rebuild_indexes", build)
+    mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
+    logged = node.one("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), %s)::bigint", before[0])
+    table = node.one("SELECT pg_relation_size('mb_area')")
+    assert table > 18_000_000 and logged < table / 4
+
+
+def test_a_reader_from_before_the_load_sees_the_new_table_whole_or_none_of_it(node, scratch_dsn):
+    """Its snapshot is older than the rows, which are frozen: it never saw
+    the old table, and the new one's name is given only to all of it. Not
+    frozen, they were none to it: an empty table. A pg_dump on that snapshot
+    looks for the old table by its number and stops with an error, frozen or
+    not; one that holds the tables already keeps the change of place waiting
+    (test_backup_beside_a_load_db)."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    try:
+        with reader.cursor() as cur:
+            cur.execute("SELECT pg_export_snapshot()")
+            snapshot = cur.fetchone()[0]
+            node.publish(NEW)
+            mb.stream_load("mbdump", NEW)
+            cur.execute("SELECT name FROM mb_artist")
+            assert sorted(name for name, in cur.fetchall()) == sorted(f"Artist {n} of {NEW}" for n in range(1, ROWS + 1))
+            dump = subprocess.run(["pg_dump", "--data-only", "-t", "mb_artist", f"--snapshot={snapshot}", scratch_dsn],
+                                  capture_output=True, text=True)
+            assert dump.returncode != 0 and "Artist " not in dump.stdout
+    finally:
+        reader.close()
+
+
+def test_a_reader_of_the_old_table_keeps_it_to_its_end(node, scratch_dsn):
+    """It holds the table; the change of place waits for it."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    old = "SELECT count(*), count(*) FILTER (WHERE name LIKE %s) FROM mb_artist"
+    node.publish(NEW)
+    with ThreadPoolExecutor(1) as other, reader.cursor() as cur:
+        try:
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS)
+            load = other.submit(mb.stream_load, "mbdump", NEW)
+            deadline = time.monotonic() + 30
+            while (not node.one("SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                                reader.info.backend_pid) and time.monotonic() < deadline):
+                time.sleep(0.02)
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS) and not load.done()
+        finally:
+            reader.close()
+        load.result(30)
+    assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
 
 
 @pytest.mark.parametrize("saved", ["ALTER TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY (id)",
@@ -332,10 +420,10 @@ def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_lo
 # ── the disk ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("whole,held,needs", [
-    (True, 21.5, 7.0), (True, 24.0, 7.0),
-    (True, 19.0, 9.5),              # an older dump: what the new one is larger by, and the table twice
+    (True, 26.0, 6.9), (True, 28.0, 6.9),
+    (True, 23.5, 9.4),              # an older dump: what the new one is larger by, and the table twice
     # a first load, and one that was cut: its tables are replaced before the others come
-    (False, 0.0, 21.5), (False, 3.0, 18.5), (False, 12.0, 9.5), (False, 18.0, 7.0)])
+    (False, 0.0, 26.0), (False, 3.0, 23.0), (False, 16.0, 10.0), (False, 22.0, 6.9)])
 def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
                                                                    needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
@@ -345,17 +433,5 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
-    fixed = mb.ARCHIVE_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert mb.disk_budget()["required_gb"] == pytest.approx(fixed + needs, abs=0.11)
-
-
-def test_the_cost_line_names_what_the_loader_asks_for():
-    """Offline databases' line under MusicBrainz: the archive, the loaded
-    tables, and the free space an update asks for (disk_budget, the tables
-    held)."""
-    js = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
-    cost = re.search(r"const DUMP_FAMILIES = \{\n    mb: \{.*?\n      cost: '([^']*)'", js, re.S).group(1)
-    tables, archive, update = (float(x) for x in re.findall(r"~([\d.]+) GB", cost))
-    assert tables == int(mb.TABLES_GB) and archive == mb.ARCHIVE_GB
-    assert update == mb.ARCHIVE_GB + mb.SWAP_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert cost.endswith("A later update needs ~18 GB free while it runs.")
+    grows, stays = (dump_sizes.MUSICBRAINZ.archive + needs) * dump_sizes.GROWTH, dump_sizes.MUSICBRAINZ.working
+    assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

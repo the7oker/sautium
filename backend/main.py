@@ -1679,9 +1679,11 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    import database
     # Whoever stands in line for a connection is let go, and nobody new
-    # stands: a thread that waited would hold this stop
+    # stands, in either pool: a thread that waited would hold this stop
     end_waits()
+    database.end_waits()
     library_watch.stop()
     # Every HQPlayer link first (playback.hqp_link): what waits on HQPlayer
     # — a build's held answer, background work waiting it out, a Stop an

@@ -188,4 +188,4 @@ def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatc
 def test_disk_budget_shape():
     b = L.disk_budget()
     assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "can_fit"}
-    assert b["required_gb"] >= L.STAGING_GB + L.TABLES_GB + L.MARGIN_GB
+    assert b["required_gb"] >= L.SIZES.tables + L.SIZES.working

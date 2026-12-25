@@ -145,7 +145,7 @@ def saved(app, monkeypatch):
     monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(start=target))
     monkeypatch.setattr(app, "ui_call", lambda fn: fn())
     monkeypatch.setattr(app, "_mend_tree", lambda: False)
-    app.config = {**app.config, "ports": {"web": 18000, "postgres": 15432, "tracker": 8765}}
+    app.config = {**app.config, "ports": {"web": 18000, "postgres": 15432}}
     did = []
     app.p2p_manager = types.SimpleNamespace(stop=lambda: did.append(("p2p stops", app.config["ports"]["postgres"])))
     monkeypatch.setattr(app.service_manager, "restart", lambda progress_cb: did.append(
@@ -156,7 +156,6 @@ def saved(app, monkeypatch):
         dialog = app._settings_dialog
         dialog._pg_port_var.set(str(ports.get("postgres", 15432)))
         dialog._web_port_var.set(str(ports.get("web", 18000)))
-        dialog._tracker_port_var.set(str(ports.get("tracker", 8765)))
         dialog._rows["backup"].running = running
         dialog._save()
         app.update_idletasks()
@@ -185,8 +184,8 @@ def test_a_save_that_did_not_start_the_node_leaves_the_settings_open_to_another(
     assert app._progress_text.cget("text") == "Port 15999 is used" and app._btn_settings.cget("state") == "normal"
 
 
-@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("tracker", "99999"),
-                                          ("postgres", ""), ("web", "18000a")])
+@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("postgres", ""),
+                                          ("web", "18000a")])
 def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field, typed):
     """A number no server can listen on stopped the database and then failed
     to start it; a word was passed over, and the window closed as if saved."""
@@ -197,6 +196,20 @@ def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field
     assert saved.did == [] and not get_config_path().exists()
     assert app.config["ports"] == dialog.config["ports"] == before
     dialog.destroy()
+
+
+def test_the_ports_asked_for_are_those_a_server_listens_on(app, saved):
+    """"Tracker" stood beside them until 2026-12-25: its port was nobody's.
+    A settings file from then names it, is read as before and saved on."""
+    app.config["ports"]["tracker"] = "8765a"
+    app._open_settings()
+    _settle(app)
+    shown = [text for text in _texts(app._settings_dialog) if text.endswith(":")]
+    app._settings_dialog.destroy()
+    assert shown[:2] == ["PostgreSQL:", "Web Server:"] and not any("rack" in text for text in shown)
+    saved.save(web=18001)
+    assert saved.did == [("services", 15432)]
+    assert app.config["ports"] == {"web": 18001, "postgres": 15432, "tracker": "8765a"}
 
 
 def test_the_database_does_not_move_under_a_backup(app, saved):

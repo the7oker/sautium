@@ -2,7 +2,7 @@
 MusicBrainz-scope Discovery: search the local MB dump and mint a chosen
 artist into phantom entities.
 
-The dump (optional, ~19GB) holds the whole catalog — 2.9M artists, 4.4M
+The dump (optional, ~26 GB) holds the whole catalog — 3.0M artists, 4.7M
 release groups — so a user can search BEYOND their library and stream what
 they find (the built-in YouTube provider needs a title + duration, which
 only materialized phantom entities carry; a lossless provider is not
@@ -14,7 +14,7 @@ user lands on the entity they clicked and streams it.
 Search reuses the canon-era trigram/lower indexes on mb_artist /
 mb_artist_alias / mb_release_group — fuzzy matching costs nothing extra
 (typo "radiohed" finds Radiohead; the alias arm finds "On a Friday").
-mb_recording (39M) is deliberately NOT searched: no name index, and the
+mb_recording (41M) is deliberately NOT searched: no name index, and the
 import unit is the artist slice anyway — the UI scope says "Artist or
 album".
 

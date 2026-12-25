@@ -36,9 +36,9 @@ services:
     # PG_SHARED_BUFFERS=128MB PG_EFFECTIVE_CACHE_SIZE=2GB.
     # wal_level=minimal: single-node appliance, no replication/PITR consumers —
     # lets the MB-dump loader's COPY into a table made in its txn skip WAL.
-    # max_wal_size=4GB: at the stock 1GB a 21GB dump load (or an embeddings
-    # backfill) checkpoints every ~1GB written — constant dirty-page flushing
-    # and re-inflated full_page_writes.
+    # max_wal_size=4GB: at the stock 1GB an embeddings backfill checkpoints
+    # every ~1GB written — constant dirty-page flushing and re-inflated
+    # full_page_writes.
     # jit=off: the app's queries are index probes and small reranks, and the
     # cost estimate that switches JIT on follows the data, not the work — the
     # Last.fm history import pushed the Home Recommendations query over it,
