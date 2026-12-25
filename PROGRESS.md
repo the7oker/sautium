@@ -1827,6 +1827,28 @@ The short version of the hard-learned lessons:
   firewall command were run by hand (2026-12-23), and no launcher and no
   installer with any of this ran on a Windows or a Mac before the release.
 
+### The machine of the person who installs it (2026-12-26, INSTALL-2)
+
+What a checkout on the maintainer's machines never met: an account's name, a
+proxy, a long path, a first start with no network.
+
+- **PostgreSQL's programs on Windows get ASCII folder names alone**
+  (`desktop/pg_path.py`). They are narrow programs: a path reaches them in the
+  machine's code page. Run on Windows with code page 1251 and PostgreSQL 18.7:
+  under a Greek or Japanese user folder initdb did not find its own programs,
+  and under a Cyrillic one, whose letters the page has, it stopped on
+  `invalid byte sequence for encoding "UTF8"` all the same, since it hands the
+  server the path of its share folder as the text of an SQL statement. Programs
+  and data both lie under the user's folder, so no Windows account whose
+  folder has a letter past ASCII could be set up, and it was said only after the
+  downloads. The names they get are the short ones NTFS keeps
+  (`C:\Users\7D52~1`), or, on a volume that keeps none (`fsutil
+  8dot3name query` says), a junction to the data folder in a
+  folder of ProgramData this account alone may write. `SHOW data_directory`
+  is then ASCII too: the old answer came in the machine's code page, which the
+  UTF-8 connection refused in the middle of a restore. Where neither name can
+  be had the start says so before it downloads.
+
 ### CLI agent sign-in without a console (2026-09-09)
 
 - **The console was the only interactive thing about either login.** Both
