@@ -676,13 +676,6 @@ class Engine:
         if self._ring is None or self._state == "stopped":
             return
 
-        # Pending rate switch: wait (non-blocking — we re-check every tick)
-        # for the ring to drain, then reopen at the new rate.
-        if self._pending_switch is not None:
-            if self._state == "playing" and self._ring.available_read() == 0:
-                self._start_at(self._pending_switch)
-            return
-
         # Current decode finished → queue up the next track.
         if (self._state == "playing"
                 and self._ffmpeg is not None and self._ffmpeg.poll() is not None):
@@ -691,9 +684,19 @@ class Engine:
             self._ffmpeg = None
             self._line_up_next()
 
+        # Read before the walk: what drained the ring is walked, however short
+        # the track it began and ended with
+        drained = self._ring.available_read() == 0
         self._walk_boundaries()
 
-        if self._ring.closed and self._ring.available_read() == 0:
+        # Pending rate switch: wait (non-blocking — we re-check every tick)
+        # for the ring to drain, then reopen at the new rate.
+        if self._pending_switch is not None:
+            if self._state == "playing" and drained:
+                self._start_at(self._pending_switch)
+            return
+
+        if self._ring.closed and drained:
             self._teardown_pipeline()
             self._set_state("stopped", skipped=self._skipped)       # what _line_up_next walked past
 

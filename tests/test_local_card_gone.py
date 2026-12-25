@@ -159,7 +159,7 @@ class Rig:
 
     def __init__(self, monkeypatch, device_id):
         self.audio = Audio(SPEAKERS, DAC)
-        self.now, self.rates, self.said = 1000.0, {}, []
+        self.now, self.rates, self.lengths, self.said = 1000.0, {}, {}, []
         monkeypatch.setattr(engine_mod, "sd", self.audio)
         monkeypatch.setattr(devices, "sd", self.audio)
         monkeypatch.setattr(devices, "_reinit_survives_elsewhere", lambda: True)
@@ -186,11 +186,13 @@ class Rig:
         self.mgr._on_backend_status(backend, status)
 
     def _decode(self, src, rate, channels, seek_to, **_kw):
-        """What is left of the track, as much of it as the ring takes."""
-        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None, kill=lambda: None)
+        """What is left of the track, as much of it as the ring takes; one of
+        `lengths` whole, and its decoder is done."""
+        whole = self.lengths.get(src)
+        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None if whole is None else 0, kill=lambda: None)
         self.e._pump_stop.clear()
         with self.e._written_lock:
-            self.e._written_frames += self.e._ring.write(np.ones((8 * RATE, channels), dtype=np.int32),
+            self.e._written_frames += self.e._ring.write(np.ones((int((whole or 8) * rate), channels), dtype=np.int32),
                                                          self.e._pump_stop)
 
     def tick(self, n=1, plays=0.0):
@@ -260,6 +262,31 @@ def _gone(rig, slot, at):
     assert rig.at() == ("stopped", slot, at)
     assert rig.st["resume"] == {"index": slot, "position": pytest.approx(at)}
     assert rig.st["output_event"]["kind"] == "gone" and "error" not in rig.st
+
+
+# -- a track shorter than what is buffered -------------------------------------------
+
+@pytest.mark.parametrize("follows", ["at another rate", "a stream still to come"])
+def test_a_short_track_before_one_that_waits_for_the_ring_is_shown_and_counted(rig, settle, follows):
+    """It was in the ring whole, and the track after it parked, before it began:
+    it sounded under the name of the one before, whose time ran past its end."""
+    for n, seconds in ((1, 3.0), (2, 4.0)):
+        rig.lengths[f"/music/{n}.flac"] = rig.items[n - 1].duration_seconds = seconds
+    if follows == "at another rate":
+        rig.rates["/music/3.flac"] = 2 * RATE
+    else:
+        rig.items[2].play = {"kind": "pending"}
+    said = []
+    rig.mgr.subscribe_status(lambda st, _item: said.append((st["track_index"], st["position"], st["length"])))
+    rig.e.post("select", index=1, seconds=0.0)
+    rig.tick()
+    assert rig.e._pending_switch == 3
+    rig.tick(12, plays=0.25)
+    assert rig.at() == ("playing", 2, 0.0) and settle() == [("t1", 3)]
+    rig.tick(16, plays=0.25)
+    assert rig.at()[:2] == ("playing" if follows == "at another rate" else "loading", 3)
+    assert settle() == [("t2", 4)]
+    assert all(position <= length for _slot, position, length in said)
 
 
 # -- the ways a card goes ------------------------------------------------------------
