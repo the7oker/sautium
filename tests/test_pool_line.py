@@ -754,11 +754,13 @@ def test_strangers_are_heard_while_the_owners_line_is_full_and_take_nothing_of_i
 
 # -- what forty threads bounded by the way ---------------------------------------
 
-def test_a_searchs_encodes_are_forty_at_once_at_most():
+def test_a_searchs_encodes_are_two_to_four_at_once_by_the_cores():
     import discovery_engine
+    from desktop.machine_tier import usable_cores
+    places = max(2, min(4, usable_cores() // 2))
     seen = []
     discovery_engine._bounded(lambda words: seen.append(discovery_engine._encodes._value))("rain")
-    assert seen == [39] and discovery_engine._encodes._value == 40
+    assert seen == [places - 1] and discovery_engine._encodes._value == places
     for encode in ("_encode_bge", "_encode_clap", "_encode_lyrics", "_to_english"):
         assert hasattr(getattr(discovery_engine, encode), "__wrapped__"), encode
 
