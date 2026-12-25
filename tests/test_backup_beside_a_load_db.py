@@ -13,6 +13,7 @@ join and a lock_timeout have a limit so that a red test ends.
 """
 
 import io
+import os
 import subprocess
 import sys
 import tarfile
@@ -30,13 +31,14 @@ if str(BACKEND) not in sys.path:
 
 psycopg2 = pytest.importorskip("psycopg2")
 import psycopg2.extensions  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 mb = pytest.importorskip("mb_dump_load")
 lb = pytest.importorskip("lb_dump_load")
 import db_pool  # noqa: E402
 import dump_job  # noqa: E402
 import musicbrainz  # noqa: E402
-from desktop import db_init, node_backup as nb  # noqa: E402
+from desktop import db_init, node_backup as nb, node_identity as ni  # noqa: E402
 
 VERSION = "20261225-000000"
 SEED = bytes(range(32))
@@ -134,8 +136,8 @@ class Node:
 
     def backup(self, **kw):
         """A backup on its way, standing."""
-        job = Job(lambda: nb.create_backup(self.out, target=self.target, seed=SEED, username="made-up",
-                                           wait_ok=self._wait_ok, progress=self._progress, **kw))
+        kw = {"wait_ok": self._wait_ok, "progress": self._progress, **kw}
+        job = Job(lambda: nb.create_backup(self.out, target=self.target, seed=SEED, username="made-up", **kw))
         assert _until(lambda: self.stands.is_set() or not job.is_alive(), "the backup's stand")
         assert job.is_alive(), job.error
         if self.stand_at == "dumping":
@@ -170,15 +172,17 @@ class Node:
         self.cur.execute("SELECT name FROM mb_artist")
         return [name for (name,) in self.cur.fetchall()]
 
-    def sessions(self):
-        return self.one("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                        "AND backend_type = 'client backend' AND pid <> pg_backend_pid()")
+    def others(self):
+        """The sessions of this database but the test's own, by their names."""
+        return self.one("SELECT coalesce(array_agg(application_name), '{}') FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND backend_type = 'client backend' "
+                        "AND pid <> pg_backend_pid()")
 
     def close(self):
         self.go.set()
         self.cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                          "WHERE datname = current_database() AND pid <> pg_backend_pid()")
-        _until(lambda: not self.sessions(), "every session's end")
+        _until(lambda: not self.others(), "every session's end")
         db_pool.close_pool()
         self.cur.execute("DELETE FROM mb_artist; DELETE FROM mb_genre; DELETE FROM lb_recording; DELETE FROM lb_artist")
         self.cur.execute("DELETE FROM user_settings WHERE key LIKE 'made.up.%'")
@@ -270,7 +274,7 @@ def test_a_backup_the_music_holds_from_its_start_holds_nobody(node):
     """The weekly one waits an evening through before it takes anything."""
     node.stand_at = "start"
     backup = node.backup()
-    assert not node.said and not node.sessions()
+    assert not node.said and not node.others()
     load = node.load()
     _ended(load)
     assert backup.is_alive() and node.names() == [NEW]
@@ -403,7 +407,130 @@ def test_a_loads_own_tables_are_no_part_of_a_backup(node):
         line for line in listed.splitlines() if "_loading" in line or "lb_stage_" in line or "_new" in line]
 
 
+# ── Cancel ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def held(node):
+    """A session that keeps a table to itself and will not let it go: no load
+    of ours, which would ask first."""
+    conn = psycopg2.connect(node.dsn, application_name="the-holder")
+
+    def hold(table="mb_artist"):
+        conn.cursor().execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+    hold.release = conn.close
+    yield hold
+    conn.close()
+
+
+def _cancelled(node, backup):
+    """It ended as a cancelled one, with the holder still there: nothing of it
+    in the database, on the disk or among the processes."""
+    backup.join(LIMIT)
+    assert not backup.is_alive(), "the Cancel did not end it"
+    assert isinstance(backup.error, nb.Cancelled), backup.error
+    assert node.others() == ["the-holder"]
+    assert not node.out.exists() or not list(node.out.iterdir())
+
+
+def test_a_cancel_ends_a_pg_dump_that_waits_for_a_table(node, held):
+    cancel = nb.CancelToken()
+    backup = node.backup(cancel=cancel)
+    held()
+    node.go.set()
+    _until(node.waiting, "pg_dump's wait")
+    cancel.request()
+    _cancelled(node, backup)
+
+
+def test_a_cancel_ends_a_count_that_waits_for_a_table(node, held):
+    held("user_settings")
+    cancel = nb.CancelToken()
+    node.go.set()
+    backup = Job(lambda: nb.create_backup(node.out, target=node.target, seed=SEED, username="made-up", cancel=cancel))
+    _until(node.waiting, "the count's wait")
+    cancel.request()
+    _cancelled(node, backup)
+
+
+def test_a_cancel_ends_the_wait_for_a_change_of_place(node):
+    changing = psycopg2.connect(node.dsn, application_name="the-holder")
+    with changing.cursor() as cur:
+        nb.take_tables(cur)
+        cancel = nb.CancelToken()
+        backup = Job(lambda: nb.create_backup(node.out, target=node.target, seed=SEED, username="made-up",
+                                              cancel=cancel))
+        _until(node.waiting, "the backup's wait")
+        cancel.request()
+        _cancelled(node, backup)
+    changing.close()
+
+
+def test_a_backup_that_fails_leaves_no_session_of_its_pg_dump(node, held):
+    """With no Cancel: the disk full, or the weekly one giving its place to a
+    person's."""
+    def wait_ok():
+        node._wait_ok()
+        if node.said and node._asks == 2:
+            _until(node.waiting, "pg_dump's wait")
+            raise OSError(28, "No space left on device")
+    backup = node.backup(wait_ok=wait_ok)
+    held()
+    node.go.set()
+    backup.join(LIMIT)
+    assert isinstance(backup.error, OSError) and node.others() == ["the-holder"]
+
+
 # ── the node's stop ──────────────────────────────────────────────────────────
+
+NODE = r"""
+import sys, time, types
+pages = types.ModuleType("routers.settings")            # the Library's streams, which nobody reads here
+pages.notify_library_subscribers = lambda: None
+pages._tell_library_streams = lambda what: None
+sys.modules["routers.settings"] = pages
+import backup_job
+assert backup_job.start()
+while backup_job._state["phase"] != "dumping":
+    assert backup_job._state["running"], backup_job._state
+    time.sleep(0.02)
+print("dumping", flush=True)
+sys.stdin.readline()                                    # the node's stop
+"""
+
+
+@pytest.mark.parametrize("end", ["stopped", "killed"])
+def test_the_nodes_end_ends_its_backup_and_whatever_that_waits_for(node, held, tmp_path, end):
+    """The Web UI's job, its own CLI and pg_dump. Stopped, the node waits for
+    it: in a container its end is every process's, killed as it stands."""
+    key = ni.key_from_seed(SEED)
+    folder = tmp_path / "identity"
+    ni.write_account(folder, ni.new_account("made-up", "", source="form", anonymous=True))
+    (folder / "node_ed25519.key").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ni.write_info(folder, {"node_id": "ab" * 32, "public_key_hex": ni.public_hex(key), "username": "made-up",
+                           "invite_code": "made-up#0000-0000-0000"})
+    # What pg_dump alone asks for: the count reads the node's own schema
+    node.cur.execute("CREATE SCHEMA made_up; CREATE TABLE made_up.held (n int)")
+    try:
+        held("made_up.held")
+        env = {**os.environ, "POSTGRES_DB": node.target.dbname, "P2P_IDENTITY_DIR": str(folder),
+               "BACKUP_DIR": str(node.out), "DATA_DIR": str(tmp_path), "PYTHONPATH": f"{BACKEND}:{BACKEND.parent}"}
+        parent = subprocess.Popen([sys.executable, "-c", NODE], cwd=BACKEND, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        assert parent.stdout.readline() == "dumping\n"
+        _until(node.waiting, "pg_dump's wait")
+        if end == "stopped":
+            parent.communicate("\n", timeout=LIMIT)
+            assert parent.returncode == 0
+        else:
+            parent.kill()
+            parent.communicate(timeout=LIMIT)
+            _until(lambda: node.others() == ["the-holder"], "the backup's end")
+        assert node.others() == ["the-holder"] and not list(node.out.iterdir())
+    finally:
+        held.release()
+        node.cur.execute("DROP SCHEMA made_up CASCADE")
+
 
 def test_a_stop_of_the_node_ends_a_loads_wait_for_a_backup(node):
     """Another program's backup: the node stops, and its load's wait would

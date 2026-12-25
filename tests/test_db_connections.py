@@ -42,7 +42,7 @@ HOLDERS = {
     # The jobs of a person or of the week, one of each kind at a time
     # (launcher._run_cli): a backup, a merge, an export and its plan, an import
     ("backend/backup.py", "PlaybackHold.__init__"): ("backend", 2),   # the job's, and the one that takes its place
-    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 5),   # a backup's snapshot and its pg_dump; the others
+    ("desktop/node_backup.py", "PgTarget.connect"): ("backend", 6),   # a backup's snapshot, its pg_dump and its Cancel; the others
     ("backend/share.py", "plan_import"): ("backend", 1),
     ("backend/share.py", "apply_import"): ("backend", 1),
     ("backend/seed_import.py", "load_again"): ("backend", 1),

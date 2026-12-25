@@ -723,6 +723,14 @@ from the sketch above, each for a reason found while building:
   poll, and a backend that dies takes the lock with it, so no stale flag
   can ever hang a backup. A cancel aborts a blocked wait by cancelling the
   statement. pg_dump keeps its snapshot across the pause.
+- **A Cancel ends the backup whatever it waits for** (since 2026-12-25,
+  B-645). `node_backup.CancelToken` holds the flag the writer reads between
+  blocks and the calls that end the step under way: `pg_dump` is killed, and
+  the job's sessions in the database — the snapshot's and `pg_dump`'s, which
+  carry a name of that one job — are ended there, for a client killed while
+  its session waits for a lock leaves the session waiting. The node's stop is
+  the same Cancel, and waits for the job's end (`backup_job`), as the
+  launcher's does for the jobs it runs.
 - **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
   again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where

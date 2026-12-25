@@ -448,27 +448,13 @@ class PlaybackHold:
             pass
 
 
-class CancelToken:
-    """Request-from-anywhere cancellation: sets the flag the writer loop
-    checks between reads and aborts a wait blocked on the playback lock."""
-
-    def __init__(self):
-        self.event = threading.Event()
-        self._hold: Optional[PlaybackHold] = None
-
-    def request(self) -> None:
-        self.event.set()
-        if self._hold is not None:
-            self._hold.cancel()
-
-
 # ---------------------------------------------------------------------------
 # Create — the one entry every caller goes through
 # ---------------------------------------------------------------------------
 
 def create(*, out_dir: Optional[Path] = None,
            progress: Optional[nb.ProgressFn] = None,
-           cancel: Optional[CancelToken] = None,
+           cancel: Optional[nb.CancelToken] = None,
            beside_music: bool = False) -> dict:
     """Write this node's backup, keyed on its own seed — an anonymous
     account's too (SEC-S5 §16: its identity file opens it on another
@@ -485,7 +471,7 @@ def create(*, out_dir: Optional[Path] = None,
     from p2p_identity import load_signing_key
 
     progress = progress or (lambda *_a, **_k: None)
-    cancel = cancel or CancelToken()
+    cancel = cancel or nb.CancelToken()
     seed = nb.live_seed(load_signing_key(settings), identity_dir(), to="back up")
     ident = node()
     if ident is None:
@@ -500,7 +486,7 @@ def create(*, out_dir: Optional[Path] = None,
 
     # A Cancel ends the wait for a weekly maker to give way, and a wait for
     # the person's backup that took this one's place
-    cancel._hold = hold
+    cancel.add(hold.cancel)
     try:
         took_place = hold.sole_maker(person=beside_music)
         hold.say_making()
@@ -515,7 +501,7 @@ def create(*, out_dir: Optional[Path] = None,
                     identity_dir=identity_dir(),
                     app_commit=version["commit"], app_build=version["build"],
                     machine=this_machine(),
-                    progress=progress, cancel=cancel.event, wait_ok=wait_ok)
+                    progress=progress, cancel=cancel, wait_ok=wait_ok)
                 return {**result, "took_place": True} if took_place else result
             except _GaveWay:
                 if cancel.event.is_set():
@@ -529,7 +515,7 @@ def create(*, out_dir: Optional[Path] = None,
             logger.info("the backup that took this one's place ended with no file: this one is made")
             _room(out)              # the sole maker again: what that one left is a dead job's
     finally:
-        cancel._hold = None
+        cancel.remove(hold.cancel)
         hold.close()
 
 
@@ -712,7 +698,7 @@ class JsonProgress:
         self._emit({"phase": "cancelled"})
 
 
-def watch_stdin_for_cancel(token: CancelToken, stream=None) -> threading.Thread:
+def watch_stdin_for_cancel(token: nb.CancelToken, stream=None) -> threading.Thread:
     """`--cancel-on-stdin`: a line saying `cancel` — or the end of the stream,
     which is the parent going away — cancels the job. Off by default: the
     weekly task's stdin is /dev/null and must not count as a cancel."""
@@ -728,7 +714,7 @@ def watch_stdin_for_cancel(token: CancelToken, stream=None) -> threading.Thread:
 
 def _cmd_create(args) -> int:
     printer = JsonProgress() if args.progress_json else HumanProgress()
-    token = CancelToken()
+    token = nb.CancelToken()
     if args.cancel_on_stdin:
         watch_stdin_for_cancel(token)
     out = Path(args.out) if args.out else None
@@ -745,7 +731,7 @@ def _cmd_create(args) -> int:
     return 0
 
 
-def _told(printer, token: CancelToken, act: str, path: Path, run: Callable, *also):
+def _told(printer, token: nb.CancelToken, act: str, path: Path, run: Callable, *also):
     """What `run()` gives; None where it ended otherwise and the printer has
     said it: cancelled, or why it failed (node_backup.said_failure). `also`:
     what else ends it with words of its own."""
@@ -835,7 +821,7 @@ def _share_exporter() -> tuple:
 def _cmd_export(args) -> int:
     import share
     printer = JsonProgress() if args.progress_json else HumanProgress()
-    token = CancelToken()
+    token = nb.CancelToken()
     out = Path(args.out) if args.out else Path(settings.export_dir)
 
     def count() -> dict:
@@ -885,7 +871,7 @@ def _cmd_export(args) -> int:
 def _cmd_import(args) -> int:
     import share
     printer = JsonProgress() if args.progress_json else HumanProgress()
-    token = CancelToken()
+    token = nb.CancelToken()
     if args.cancel_on_stdin:
         watch_stdin_for_cancel(token)
     path = Path(args.file)
@@ -948,7 +934,7 @@ def _cmd_merge(args) -> int:
     from desktop.node_identity import previous_identities
     path = Path(args.file)
     printer = JsonProgress() if args.progress_json else HumanProgress()
-    token = CancelToken()
+    token = nb.CancelToken()
     if args.cancel_on_stdin:
         watch_stdin_for_cancel(token)
     idir = identity_dir()

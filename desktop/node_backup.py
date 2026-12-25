@@ -254,6 +254,36 @@ class Cancelled(BackupError):
     pass
 
 
+class CancelToken:
+    """A Cancel, asked for on any thread: the flag a job looks at between its
+    steps, and the calls that end the step it waits in."""
+
+    def __init__(self):
+        self.event = threading.Event()
+        self._lock = threading.Lock()
+        self._ends: List[Callable[[], None]] = []
+
+    def request(self) -> None:
+        with self._lock:
+            self.event.set()
+            for end in self._ends:
+                end()
+
+    def add(self, end: Callable[[], None]) -> None:
+        """`end()` is called at the Cancel, now where it came before. It says
+        its own failure and raises none."""
+        with self._lock:
+            self._ends.append(end)
+            if self.event.is_set():
+                end()
+
+    def remove(self, end: Callable[[], None]) -> None:
+        """No call of `end` runs once this returns: what it would end may bear
+        another's number by then."""
+        with self._lock:
+            self._ends.remove(end)
+
+
 # ---------------------------------------------------------------------------
 # A backup and whoever changes a table's place
 # ---------------------------------------------------------------------------
@@ -762,6 +792,24 @@ def said_failure(e: Exception, act: str, path: Path) -> str:
     return str(e)
 
 
+def _end_sessions(target: PgTarget, app: str) -> None:
+    """End the database sessions that call themselves `app`, whatever they
+    wait for. A client killed is not enough: the server finds it gone when it
+    next has something to say to it, and a session that waits for a lock has
+    nothing to say until it is given, then holds it. Ended, not cancelled: a
+    cancel that comes between two statements is dropped."""
+    try:
+        conn = target.connect()
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = %s",
+                            (app,))
+        finally:
+            conn.close()
+    except psycopg2.Error as e:
+        logger.warning("the backup's sessions are left to end by themselves: %s", str(e).strip())
+
+
 def _spawn_kwargs(low_priority: bool) -> dict:
     kw: dict = {}
     if sys.platform == "win32":
@@ -963,7 +1011,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
                   app_commit: Optional[str] = None, app_build: Optional[str] = None,
                   machine: Optional[dict] = None,
                   progress: Optional[ProgressFn] = None,
-                  cancel: Optional[threading.Event] = None,
+                  cancel: Optional[CancelToken] = None,
                   wait_ok: Optional[Callable[[], None]] = None,
                   chunk_size: int = CHUNK_SIZE) -> dict:
     """Write `<out_dir>/sautium-backup-<node>-<date>.sbk`, keyed on the
@@ -973,14 +1021,15 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     `pg_dump --snapshot`), so a restore can be checked against them exactly
     even while the node keeps writing. `wait_ok()` is called before anything
     is held here and before every read, and blocks while the caller wants the
-    job paused (the load meter's playback hold); `cancel` ends the job and
-    removes the partial file.
+    job paused (the load meter's playback hold); `cancel` ends the job, its
+    pg_dump and its sessions whatever they wait for, and removes the partial
+    file.
     `machine` is the machine it is made on (machine_facts), which a restore
     compares with its own.
 
     Returns {"path", "size", "sha256", "manifest"}."""
     progress = progress or (lambda *_a, **_k: None)
-    cancel = cancel or threading.Event()
+    cancel = cancel or CancelToken()
     wait_ok = wait_ok or (lambda: None)
     pubkey = seed_pubkey(seed)
     wait_ok()
@@ -989,14 +1038,24 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     part_path = final_path.with_name(final_path.name[:-len(FILE_SUFFIX)] + PART_SUFFIX)
 
     def check_cancel() -> None:
-        if cancel.is_set():
+        if cancel.event.is_set():
             raise Cancelled("backup cancelled")
 
+    def end() -> None:
+        if proc is not None:
+            proc.kill()
+        _end_sessions(target, app)
+
     progress("counting")
-    conn = target.connect()
-    proc = None
+    app = f"sautium-backup-{os.urandom(8).hex()}"
+    conn = proc = None
     stderr = tempfile.TemporaryFile()
+    cancel.add(end)
     try:
+        check_cancel()
+        conn = target.connect(application_name=app)
+        # Again: a Cancel that came as it connected found no session to end
+        check_cancel()
         # The session's, and before the snapshot: a table whose place changed
         # after it would be read as empty, or not be there for pg_dump
         conn.autocommit = True
@@ -1047,7 +1106,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
             wait_ok()
             check_cancel()
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr,
-                                    env=target.tool_env(), **_spawn_kwargs(True))
+                                    env={**target.tool_env(), "PGAPPNAME": app}, **_spawn_kwargs(True))
             writer.start_member(DB_MEMBER)
             last_report = time.monotonic()
             while True:
@@ -1061,6 +1120,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
                 if now - last_report >= 0.5:
                     last_report = now
                     progress("dumping", bytes=writer.plaintext_bytes)
+            check_cancel()
             rc = proc.wait()
             if rc != 0:
                 raise BackupError(f"pg_dump failed (exit {rc}): {_stderr_tail(stderr)}")
@@ -1075,17 +1135,18 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
             fp.flush()
             os.fsync(fp.fileno())
         os.replace(part_path, final_path)
-    except BaseException:
+    except BaseException as e:
         if proc is not None and proc.poll() is None:
-            proc.kill()
+            end()
             proc.wait()
         part_path.unlink(missing_ok=True)
+        if cancel.event.is_set() and isinstance(e, psycopg2.Error):
+            raise Cancelled("backup cancelled") from e
         raise
     finally:
+        cancel.remove(end)
         stderr.close()
-        try:
-            conn.rollback()
-        finally:
+        if conn is not None:
             conn.close()
     logger.info("backup written: %s (%d bytes, dump %d bytes)", final_path,
                 summary["size"], dump["size"])
