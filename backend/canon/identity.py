@@ -511,7 +511,7 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     two or more identities — TITLE's values joined, CANON-CLASSICAL-DESIGN
     §1.4): every file goes as one that keeps others goes, the last one too,
     so no walk order decides which movement inherits the whole work; and its
-    own listens go with it. `occurrence` is the file's place among its
+    own listens and evenings go with it. `occurrence` is the file's place among its
     copy's positions of that title (canon.occurrence): a second movement
     titled as the first moves so too. Returns the track the file is on."""
     from transliterate import latinize
@@ -560,6 +560,12 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
             from play_stats import refresh_play_stats
             with db.connection().connection.cursor() as cur:
                 refresh_play_stats(cur, [old_track, new])
+        db.execute(text("UPDATE session_tracks SET track_id = :new "
+                        "WHERE media_file_id = :mf AND track_id = :old"),
+                   {"new": new, "mf": media_file_id, "old": old_track})
+        db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
+                        "WHERE seed_media_file_id = :mf AND seed_track_id = :old"),
+                   {"new": new, "mf": media_file_id, "old": old_track})
     db.execute(text("""DELETE FROM track_artists
                         WHERE track_id = :t AND role = 'primary' AND artist_id <> :a"""),
                {"t": new, "a": artist})

@@ -263,6 +263,23 @@ def test_two_discs_under_two_names_are_one_card(shelf, one_folder):
     s.stays()
 
 
+def test_an_evening_goes_with_a_song_that_is_the_second_of_its_title_now(shelf):
+    """The discs' folders lie side by side: one card makes them one copy, and
+    a title both have is told apart (tracks.occurrence)."""
+    s = shelf
+    box = s.group("Lighthouse", ("Lighthouse", NIGHT, DAWN + NIGHT[:1]))
+    for tag, songs in (("Lighthouse", NIGHT), ("Lighthouse (Sunrise)", DAWN + [(NIGHT[0][0], 300)])):
+        s.node.bring(s.band, tag, songs, folder=f"Lighthouse/CD{1 + (songs is not NIGHT)}")
+        s.card(tag, tag, box)
+        s.live(tag)
+    s.step()
+    assert s.album("Lighthouse") == s.album("Lighthouse (Sunrise)")
+    s.cur.execute("SELECT count(DISTINCT track_id) AS n FROM media_files WHERE raw_artist = %s", (s.band,))
+    assert s.cur.fetchone()["n"] == len(NIGHT) + len(DAWN) + 1
+    assert s.astray() == []
+    s.stays()
+
+
 def test_two_discs_of_the_same_songs_are_listed_whole(shelf):
     """An album and a concert of it, a disc each of one set: their songs have
     the same titles, so each is one track in two takes."""
