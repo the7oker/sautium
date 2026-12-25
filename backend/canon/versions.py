@@ -46,19 +46,24 @@ def _set_apart(word: str) -> str:
             rf"|{_NO_WORD}\s*({word})\s*($|{_NO_WORD})|^\W*({word})\W*$")
 
 
+# Each kind with letters it cannot be claimed without
 _CLAIMS = (
-    (_LIVE, r"\mlive (at|from)\M|\mlive @|(^|" + _NO_WORD + r"\s*)live (in|on) [[:alnum:]]|\mlive,? [''’]?\d\d+\M"
+    (_LIVE, ("live", "concert"),
+            r"\mlive (at|from)\M|\mlive @|(^|" + _NO_WORD + r"\s*)live (in|on) [[:alnum:]]|\mlive,? [''’]?\d\d+\M"
             r"|\mlive (album|versions?|recordings?|sessions?|concert|performance|bootleg|edition|set)\M"
             r"|^\W*live\s*" + _NO_WORD + "|" + _NO_VERB + r"\mlive\W*$|" + _set_apart("live")
             + r"|\min concert\M|" + _NO_CONCERTO + r"(\s+(in|at|from|[12]\d\d\d)\M|\s*($|" + _NO_WORD + "))"),
-    (_DEMO, r"\mdemos\M|\mdemo\W*$|\mdemo (versions?|tapes?|recordings?|sessions?|mix|album|cd|ep)\M|\mdemo,? [''’]?\d+\M|"
+    (_DEMO, ("demo",),
+            r"\mdemos\M|\mdemo\W*$|\mdemo (versions?|tapes?|recordings?|sessions?|mix|album|cd|ep)\M|\mdemo,? [''’]?\d+\M|"
             + _set_apart("demos?")),
-    (_ACOUSTIC, r"\macoustic( album)?\W*$|\macoustic (versions?|sessions?|mix|edit|edition|recordings?)\M|"
+    (_ACOUSTIC, ("acoustic",),
+                r"\macoustic( album)?\W*$|\macoustic (versions?|sessions?|mix|edit|edition|recordings?)\M|"
                 + _set_apart("acoustic")),
-    (_NO_VOICE, r"\mkaraoke\M|\minstrumentals\M|\minstrumental (versions?|mix|edit|edition|album|cd|disc)\M|"
+    (_NO_VOICE, ("karaoke", "instrumental"),
+                r"\mkaraoke\M|\minstrumentals\M|\minstrumental (versions?|mix|edit|edition|album|cd|disc)\M|"
                 + _set_apart("instrumentals?")),
-    (_VOICE_ALONE, r"\m" + _A_CAPPELLA + r" (versions?|mix|edit)\M|" + _set_apart(_A_CAPPELLA)),
-    (_UNPLUGGED, r"\munplugged\M"),
+    (_VOICE_ALONE, ("cap",), r"\m" + _A_CAPPELLA + r" (versions?|mix|edit)\M|" + _set_apart(_A_CAPPELLA)),
+    (_UNPLUGGED, ("unplugged",), r"\munplugged\M"),
 )
 _SAYS = (
     (_LIVE, "live|unplugged|concerts?|sessions?|broadcast|festival"),
@@ -78,19 +83,37 @@ _IN_PART = (r"\m(incl\w*|with|plus|bonus|b-sides?|rarities|rare|outtakes|remix(e
             rf"|\m({ANY})\s*([/&+]|and\M)|([/&+]|\mand)\s*({ANY})\M")
 
 
-def _bits(text: str, kinds) -> str:
-    return " | ".join(f"CASE WHEN lower({text}) ~ '{pattern}' THEN {bit} ELSE 0 END" for bit, pattern in kinds)
+def _bits(kinds) -> str:
+    return " | ".join(f"CASE WHEN {test} THEN {bit} ELSE 0 END" for bit, test in kinds)
 
 
-def says(text: str) -> str:
-    """The versions `text` has a word of, as bits."""
-    return (rf"(CASE WHEN lower({text}) ~ '\m({_SAID})\M' THEN "
-            + _bits(text, [(bit, rf"\m({words})\M") for bit, words in _SAYS]) + " ELSE 0 END)")
+def _has(text: str, words: str) -> str:
+    return rf"lower({text}) ~ '\m({words})\M'"
+
+
+def _holds(text: str, stems) -> str:
+    """Whether `text` holds the letters of any of `stems`: a quarter of a
+    pattern's cost, so it goes before one. A LIKE reads two % as one: the
+    statements that take parameters need them doubled, the others may."""
+    likes = ", ".join(f"'%%{stem}%%'" for stem in stems)
+    return f"lower({text}) LIKE ANY (ARRAY[{likes}])"
+
+
+def says(text: str, claimed: str = None) -> str:
+    """The versions `text` has a word of, as bits. Of those in `claimed`
+    alone, where the statement is given the files' claims: a parameter, so the
+    planner drops the kinds nobody asks about."""
+    if claimed:
+        return "(" + _bits((bit, f"{claimed} & {bit} <> 0 AND {_has(text, words)}") for bit, words in _SAYS) + ")"
+    return f"(CASE WHEN {_has(text, _SAID)} THEN " + _bits((bit, _has(text, words)) for bit, words in _SAYS) + " ELSE 0 END)"
 
 
 def claims(text: str) -> str:
     """The versions `text` surely names, as bits."""
-    return rf"(CASE WHEN lower({text}) ~ '\m({ANY})\M' THEN {_bits(text, _CLAIMS)} ELSE 0 END)"
+    stems = [stem for _bit, stems, _pattern in _CLAIMS for stem in stems]
+    return (f"(CASE WHEN {_holds(text, stems)} AND {_has(text, ANY)} THEN "
+            + _bits((bit, f"{_holds(text, stems)} AND lower({text}) ~ '{pattern}'") for bit, stems, pattern in _CLAIMS)
+            + " ELSE 0 END)")
 
 
 def album_claims(tag: str) -> str:
@@ -129,9 +152,9 @@ def mostly(claims_of_tracks: str) -> str:
     return f"percentile_disc(0.25) WITHIN GROUP (ORDER BY {claims_of_tracks})"
 
 
-def release_says(release: str = "rl", group: str = "g") -> str:
-    """What a release of a group says of all it holds."""
-    return f"""(SELECT {says('told.words')} FROM (
+def release_says(release: str = "rl", group: str = "g", claimed: str = None) -> str:
+    """What a release of a group says of all it holds (of `claimed` alone: says)."""
+    return f"""(SELECT {says('told.words', claimed)} FROM (
         SELECT concat_ws(' ', {release}.name, {release}.comment, {group}.name, {group}.comment, (
                    SELECT string_agg(st.name, ' ') FROM mb_release_group_secondary_type_join j
                      JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
