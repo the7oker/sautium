@@ -10647,20 +10647,26 @@ def test_a_builds_end_is_never_lost(how, why):
     already waiting returns as soon as the end is told — with why, when the
     build did not end with HQPlayer's answer."""
     watch = hl.BuildWatch(_QuietLink())
+    waits = []                                       # each wait of the watch, and whether it was told
+    wait = watch._changed.wait
+
+    def counted(timeout=None):
+        waits.append(None)
+        waits[-1] = wait(timeout)
+        return waits[-1]
+    watch._changed.wait = counted
     watch.begin("SetFilter", {})(how)
-    t0 = time.monotonic()
     gave_up = watch.wait_out()
-    assert time.monotonic() - t0 < 0.1
+    assert waits == []
     assert (gave_up is None) if why is None else (str(gave_up) == why and gave_up.failed)
     end = watch.begin("SetFilter", {})
     got = []
     t = threading.Thread(target=lambda: got.append(watch.wait_out()), daemon=True)
     t.start()
-    playback_clocks.passes(0.3)
-    t0 = time.monotonic()
+    assert _wait(lambda: waits == [None])
     end(how)
-    t.join(2)
-    assert len(got) == 1 and time.monotonic() - t0 < 0.5
+    t.join(30)
+    assert len(got) == 1 and waits == [True]         # one wait, ended by the build's end
     assert (got[0] is None) if why is None else str(got[0]) == why
 
 
@@ -12320,10 +12326,12 @@ def test_a_double_play_during_a_rebuild_is_one_rebuild_and_one_start(fake, outpu
     mgr, b = output
     _lost_and_stopped(mgr, b, fake)
     fake.commands.clear()
-    t0 = time.monotonic()
-    assert b.play()
-    assert time.monotonic() - t0 < 0.5               # answered at once, "rebuilding"
-    assert b.play()
+    release = fake.hold("PlaylistAdd")               # the rebuild ends no sooner than this lets it
+    try:
+        assert b.play()                              # answered at once, "rebuilding"
+        assert b.play()
+    finally:
+        release()
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=10)
     playback_clocks.passes(0.5)
     clears = [a for c, a in fake.commands if c == "PlaylistAdd" and a.get("clear") == "1"]
@@ -14107,14 +14115,14 @@ def test_a_close_ends_a_connect_whose_name_the_resolver_holds(monkeypatch, any_a
     def held_lookup(host, *args, **kwargs):
         if host == "hqplayer.local":
             resolving.set()
-            release.wait(10)
+            release.wait(60)
             raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")
         return lookup(host, *args, **kwargs)
 
     def held_connect(sock, address):
         if address[0] == "hqplayer.local":           # a name looked up inside the connect
             resolving.set()
-            release.wait(10)
+            release.wait(60)
             return errno.EHOSTUNREACH
         return connect_ex(sock, address)
     monkeypatch.setattr(socket, "getaddrinfo", held_lookup)
@@ -14133,10 +14141,9 @@ def test_a_close_ends_a_connect_whose_name_the_resolver_holds(monkeypatch, any_a
     t.start()
     try:
         assert resolving.wait(2)
-        t0 = time.monotonic()
         link.close("the node is stopping")
-        t.join(1.5)
-        assert not t.is_alive() and time.monotonic() - t0 < 0.5
+        t.join(30)
+        assert not t.is_alive()                      # the name is looked up still: `release` lets it go
         assert isinstance(out.get("error"), hl.Dropped), out
         assert link.client.losses == 0
     finally:
