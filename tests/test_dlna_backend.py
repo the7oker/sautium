@@ -2368,7 +2368,7 @@ def test_a_seeded_slot_starts_the_local_engine_at_its_second(tmp_path):
     engine = Engine(q, statuses.append, None, False)
     started = []
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
-    engine._handle(Command("seed", index=2, seconds=33.0))
+    engine._handle(Command("seed", index=2, item=q.item_at(2), seconds=33.0))
     st = statuses[-1]
     assert (st.state, st.queue_index, st.position, st.length) == ("paused", 2, 33.0, 40.0)
     engine._handle(Command("play"))
@@ -2718,7 +2718,7 @@ def test_a_spot_carried_at_its_first_second_is_held_as_any_other(tmp_path, proxy
     assert (n.last.state, n.last.position, n.last.queue_index) == ("paused", 0.0, 1)
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=0.0))
+    engine._handle(Command("seed", index=1, item=q.item_at(1), seconds=0.0))
     assert (statuses[-1].state, statuses[-1].position) == ("paused", 0.0)
 
 
@@ -2732,7 +2732,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     q.replace([waiting])
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=20.0))
+    engine._handle(Command("seed", index=1, item=waiting, seconds=20.0))
     engine._handle(Command("play"))
     assert (statuses[-1].state, statuses[-1].position) == ("loading", 20.0)
     engine._handle(Command("seek", seconds=25.0))
@@ -2748,7 +2748,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     engine._handle(Command("play"))
     assert statuses[-1].state == "loading"
     engine._handle(Command("pause"))
-    assert (statuses[-1].state, engine._parked) == ("paused", None)
+    assert (statuses[-1].state, statuses[-1].position) == ("paused", 25.0)
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
     engine._handle(Command("slot_ready", index=1))
     assert started == [(1, 25.0)]

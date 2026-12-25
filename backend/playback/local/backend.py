@@ -58,11 +58,12 @@ class LocalBackend(PlayerBackend):
     # -- transport ---------------------------------------------------------
 
     def resume_at(self, index: int, position: float = 0.0) -> None:
-        if self._queue.item_at(index) is None:
+        item = self._queue.item_at(index)
+        if item is None:
             return
         # Pre-play seed, in the engine's own order: its play command starts
-        # from the slot, at the second
-        self._engine.post("seed", index=index, seconds=position)
+        # the slot, at the second
+        self._engine.post("seed", index=index, item=item, seconds=position)
 
     def slot_ready(self, index: int, item=None) -> None:
         self._engine.post("slot_ready", index=index)
@@ -133,5 +134,6 @@ class LocalBackend(PlayerBackend):
                 self._engine.post("select", index=1)
             else:
                 self._engine.post("stop")
+                self._engine.post("resync")     # Play starts this queue at its head
         else:
             self._engine.post("resync")

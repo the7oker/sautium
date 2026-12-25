@@ -583,6 +583,117 @@ def test_the_last_track_removed_while_its_spot_is_held_leaves_play_a_slot(rig):
     assert rig.at() == ("playing", 3, 1.0)
 
 
+def _switched(rig):
+    """Another output's spot, taken over as it stood paused."""
+    rig.b.resume_at(3, 30.0)
+    rig.tick()
+
+
+def _waits(rig):
+    """A start on a slot whose stream is on its way."""
+    rig.items[2].play = {"kind": "pending"}
+    rig.e.post("select", index=3, seconds=30.0)
+    rig.tick()
+
+
+def _wait_paused(rig):
+    _waits(rig)
+    rig.e.post("pause")
+    rig.tick()
+
+
+def _paused(rig):
+    rig.play(slot=3, at=30.0, seconds=0)
+    rig.e.post("pause")
+    rig.tick()
+
+
+def _card_went(rig):
+    rig.play(slot=3, at=30.0, seconds=0)
+    rig.audio.unplug(DAC)
+    rig.tick()
+    rig.audio.plug(DAC)
+
+
+HELD = pytest.mark.parametrize("hold", [_switched, _waits, _wait_paused, _paused, _card_went],
+                               ids=lambda f: f.__name__.strip("_"))
+
+
+def _on(rig):
+    """The slot the output says, its track and the second."""
+    state, slot, at = rig.at()
+    item = rig.mgr.queue.item_at(slot)
+    return state, slot, item and item.title, at
+
+
+def _play(rig):
+    for it in rig.items:
+        it.play = None              # every stream has landed by now
+    rig.e.post("play")
+    rig.tick()
+    return _on(rig)
+
+
+@HELD
+@pytest.mark.parametrize("heard", [True, False], ids=["the loop looked", "play came first"])
+def test_a_spot_follows_its_track_however_it_came_to_be_held(rig, hold, heard):
+    """Only a lost card's did, and a start's that waited: after a switch, or a
+    Pause of the wait, a row swiped away above it made Play start the next
+    track at this one's second."""
+    hold(rig)
+    held = rig.st["state"]
+    assert _on(rig) == (held, 3, "T3", 30.0)
+    rig.mgr.queue.remove(1)
+    if heard:
+        rig.e.post("resync")
+        rig.tick()
+        assert _on(rig) == (held, 2, "T3", 30.0) and rig.st["length"] == LENGTH
+    assert _play(rig) == ("playing", 2, "T3", 30.0)
+
+
+@HELD
+@pytest.mark.parametrize("edits", [(3,), (3, 1), (1, 2)], ids=["it", "it, then one above", "one above, then it"])
+@pytest.mark.parametrize("together", [True, False])
+def test_a_spot_goes_with_its_track_and_play_starts_what_took_its_place(rig, hold, edits, together):
+    hold(rig)
+    for slot in edits:
+        rig.mgr.queue.remove(slot)
+        if not together:
+            rig.e.post("resync")
+            rig.tick()
+    if together:
+        rig.e.post("resync")
+        rig.tick()
+    slot = 4 - len(edits)
+    assert _on(rig) == ("stopped", slot, "T4", 0.0) and "resume" not in rig.st
+    rig.tick(4)
+    assert _on(rig) == ("stopped", slot, "T4", 0.0)        # and sounds at his Play alone
+    assert _play(rig) == ("playing", slot, "T4", 0.0)
+
+
+@HELD
+def test_a_spot_goes_with_the_queue_it_was_in(rig, hold):
+    """A new queue put together without playing is started at its head."""
+    hold(rig)
+    fresh = [QueueItem(track_id=f"n{n}", media_file_id=10 + n, title=f"N{n}", duration_seconds=LENGTH,
+                       source={"kind": "file", "path": f"/music/n{n}.flac", "format": "FLAC"}) for n in range(1, 5)]
+    rig.mgr.queue.replace(fresh)
+    rig.b.queue_changed("replace")
+    rig.tick()
+    assert _on(rig) == ("stopped", 1, "N1", 0.0)
+    assert _play(rig) == ("playing", 1, "N1", 0.0)
+
+
+def test_a_track_stopped_at_and_removed_leaves_play_what_took_its_place(rig):
+    rig.play(slot=4)
+    rig.e.post("stop")
+    rig.mgr.queue.remove(4)
+    rig.e.post("resync")
+    rig.tick()
+    assert _on(rig) == ("stopped", 3, "T3", 0.0)
+    assert _play(rig) == ("playing", 3, "T3", 0.0)
+
+
 # -- the listen ------------------------------------------------------------------------------
 
 def test_a_lost_card_and_the_play_after_it_are_one_listen(rig, settle):
