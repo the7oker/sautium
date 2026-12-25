@@ -110,8 +110,8 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      applies. The files' re-read under the new reader
      needs no step: a row an older reader read less of (scanner._READ_BY_OLDER,
      under TAGS_READ_REV) is a changed file to the next scan, and on a mount
-     that sends no events the watcher's start queues one until a whole walk has
-     read the library under it (library_watch.start, scanner.TAGS_READ_KEY). The composer read
+     that sends no events the watcher's start queues one until a walk of the
+     whole folder has read it under it (library_watch.start, scanner.reread_due). The composer read
      (CREDITS-1 step 2b, 2026-11-21: TAGS_READ_REV 2; a placeholder none
      and a comma list its writers, 2026-11-22: 3) reaches every node the
      same way, and an HQPlayer's library by its own revision

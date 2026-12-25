@@ -67,9 +67,11 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     cur.execute("TRUNCATE listening_history, artist_photos, artist_photo_refusals, library_pictures, "
                 "commons_pictures, commons_licences CASCADE")
     cur.execute("DELETE FROM covers WHERE id <> '00000000-0000-0000-0000-000000000000'")
-    cur.execute("DELETE FROM user_settings WHERE key IN ('commons.list', 'library.pictures_seen_rev')")
+    cur.execute("DELETE FROM user_settings WHERE key = 'commons.list'")
     cur.root = tmp_path / "music"
     cur.root.mkdir()
+    cur.execute("DELETE FROM library_folders")
+    cur.execute("INSERT INTO library_folders (path) VALUES (%s)", (str(cur.root),))
     monkeypatch.setattr(settings, "music_library_path", str(cur.root))
     monkeypatch.setattr(settings, "music_host_path", str(cur.root))
     monkeypatch.setattr(covers_route, "_PHOTO_MIN_INTERVAL", 0.0)
@@ -120,7 +122,7 @@ def _walk(cur, *scopes, unread=()):
     scopes = list(scopes) or [(str(cur.root), True)]
     s.find_audio_files(scopes=scopes, pictures=met, gone=gone)
     with get_db_context() as db:
-        stats = folder_pictures.saw(db, met, scopes, unread, whole=True)
+        stats = folder_pictures.saw(db, met, scopes, unread, whole=[str(cur.root)])
     artist_photo.recheck()
     return stats
 
@@ -366,7 +368,7 @@ def test_derivations_on_two_threads_and_a_walk_between_them_take_turns(node, mon
 
     def walk(seen):
         with get_db_context() as db:
-            folder_pictures.saw(db, seen, [(str(node.root), True)], (), whole=True)
+            folder_pictures.saw(db, seen, [(str(node.root), True)], (), whole=[str(node.root)])
     walk(met)
     with caplog.at_level(logging.INFO, logger="artist_photo"):
         threads = [threading.Thread(target=artist_photo.recheck) for _ in range(3)]
@@ -424,12 +426,11 @@ def test_the_walk_meets_pictures_and_opens_none(node):
 
 
 def test_a_library_no_walk_has_handed_its_pictures_in_owes_one(node):
-    from scanner import TAGS_READ_KEY, TAGS_READ_REV, reread_due
-    node.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (TAGS_READ_KEY, str(TAGS_READ_REV)))
-    assert reread_due()                         # the update's first start
+    from scanner import TAGS_READ_REV, reread_due
+    node.execute("UPDATE library_folders SET tags_read_rev = %s", (TAGS_READ_REV,))
+    assert reread_due(str(node.root))           # the update's first start
     _walk(node)
-    assert not reread_due()
+    assert not reread_due(str(node.root))
 
 
 # ── Commons ──────────────────────────────────────────────────────────────────

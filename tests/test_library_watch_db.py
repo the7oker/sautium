@@ -58,25 +58,30 @@ def test_the_mount_says_whether_events_come():
 def test_a_bind_of_docker_desktop_is_not_watched(library, monkeypatch, cur):
     """Nothing is watched there, and nothing is queued — but the library's
     re-read under a newer reader (scanner.TAGS_READ_REV) and the first look
-    at its pictures (folder_pictures), until a whole walk has done them, which
-    no event would ever start (CANON-CLASSICAL, PHOTO-FREE-2)."""
+    at its pictures (folder_pictures), until a walk of it whole has done them,
+    which no event would ever start (CANON-CLASSICAL, PHOTO-FREE-2). A start
+    writes the folder's row before its watch looks (library_root.apply): with
+    none there would be nothing to be due."""
     import folder_pictures
+    import library_root
     asked = []
     monkeypatch.setattr(library_watch, "mount_kind", lambda root: "9p")
+    library_watch.start(lambda scopes, **kw: asked.append(scopes))
+    library_watch.stop()
+    assert asked == []                               # no row: no folder of the library's
+    library_root.apply()
     library_watch.start(lambda scopes, **kw: asked.append(scopes))
     try:
         assert library_watch.state() == {_folder(): {"state": library_watch.NO_EVENTS, "why": "9p"}}
         assert asked == [{_folder(): True}]          # no whole walk under this reader yet
     finally:
         library_watch.stop()
-    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)",
-                (scanner.TAGS_READ_KEY, str(scanner.TAGS_READ_REV)))
+    cur.execute("UPDATE library_folders SET tags_read_rev = %s", (scanner.TAGS_READ_REV,))
     asked.clear()
     library_watch.start(lambda scopes, **kw: asked.append(scopes))
     library_watch.stop()
     assert asked == [{_folder(): True}]              # its pictures are owed still: once, at the update
-    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)",
-                (folder_pictures.SEEN_KEY, str(folder_pictures.SEEN_REV)))
+    cur.execute("UPDATE library_folders SET pictures_seen_rev = %s", (folder_pictures.SEEN_REV,))
     asked.clear()
     library_watch.start(lambda scopes, **kw: asked.append(scopes))
     try:

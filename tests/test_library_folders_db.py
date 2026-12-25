@@ -27,9 +27,13 @@ if str(BACKEND) not in sys.path:
 pytest.importorskip("psycopg2")
 settings_router = pytest.importorskip("routers.settings")
 
+import covers  # noqa: E402
+import folder_pictures  # noqa: E402
 import library_root  # noqa: E402
 import scanner  # noqa: E402
 from config import settings  # noqa: E402
+from database import get_db_context  # noqa: E402
+from tests.test_artist_photo_db import picture  # noqa: E402
 from tests.test_library_reread_db import _flac, template  # noqa: E402,F401
 from tests.test_scan_unreachable import (_answer, _job_ended, _post_import, _wait_until, cur, heard,  # noqa: E402,F401
                                          main_module)
@@ -446,3 +450,129 @@ def test_a_folders_rescan_walks_it_alone_and_asks_only_its_removals(cur, disks, 
     with pytest.raises(HTTPException) as no:
         asyncio.run(settings_router.trigger_scan(prune=True, folder_id=10 ** 6))
     assert no.value.status_code == 404
+
+
+# ─── The walk a start owes where no file event comes (B-628) ──────────────
+
+
+@pytest.fixture
+def starts(disks, main_module, monkeypatch):
+    """A node's start on disks that send no events (a NAS, Docker Desktop's
+    bind): what its watch asked to be walked, by folder, once the queue has
+    done it."""
+    import library_watch
+    monkeypatch.setattr(library_watch, "mount_kind", lambda root: "cifs")
+    walked = []
+    scan = scanner.LibraryScanner.scan_and_import
+
+    def walk(self, *a, scopes=None, **kw):
+        out = scan(self, *a, scopes=scopes, **kw)
+        walked.extend(s for s, _recursive in self.last_scopes)
+        return out
+    monkeypatch.setattr(scanner.LibraryScanner, "scan_and_import", walk)
+
+    def start():
+        names = {f["path"]: name for name, f in disks.folders.items()}
+        walked.clear()
+        library_watch.start(main_module.request_scan)
+        library_watch.stop()
+        assert _job_ended(main_module)
+        return sorted(names[p] for p in walked)
+    return start
+
+
+def _updated(cur):
+    """The node as an update that reads the library anew leaves it."""
+    cur.execute("UPDATE library_folders SET tags_read_rev = NULL, pictures_seen_rev = NULL")
+
+
+def test_a_library_of_two_folders_is_walked_once_and_not_at_every_start(cur, disks, starts):
+    """The first folder's round begins before the second is asked for: no
+    round was ever of the whole library, and only one wrote that it was read."""
+    _updated(cur)
+    assert starts() == ["A", "B"]
+    assert starts() == []
+
+
+def test_a_folder_that_is_away_stays_due_and_makes_no_other_walk(cur, disks, starts):
+    _updated(cur)
+    disks.pull("B")
+    assert starts() == ["A"]
+    assert starts() == []
+    disks.plug("B")
+    assert starts() == ["B"]
+    assert starts() == []
+
+
+def test_a_folder_that_leaves_during_its_walk_is_due_still(cur, disks, starts, monkeypatch):
+    _updated(cur)
+    find = scanner.LibraryScanner.find_audio_files
+
+    def cut(self, *a, scopes, **kw):
+        found = find(self, *a, scopes=scopes, **kw)
+        if any(s == disks.folders["B"]["path"] for s, _r in scopes):
+            disks.pull("B")
+        return found
+    with monkeypatch.context() as m:
+        m.setattr(scanner.LibraryScanner, "find_audio_files", cut)
+        assert starts() == ["A", "B"]
+    disks.plug("B")
+    assert starts() == ["B"]
+    assert starts() == []
+
+
+def test_a_folders_first_walk_keeps_the_pictures_it_doubts_and_no_other_folders(cur, disks):
+    """One round over a folder whose sleeves are listed and one whose are not:
+    what the first took off its files stayed, worn by nothing, for good."""
+    folder = {n: f"{disks.folders[n]['path']}/{album}/" for n, album in
+              (("A", "Aurora/First Light"), ("B", "HO/Night Walks"))}
+    with get_db_context() as db:
+        worn = {n: str(covers.ingest_cover(db, picture(n), "external", folder[n] + "cover.jpg")) for n in folder}
+        db.commit()
+    for n in folder:
+        cur.execute("UPDATE media_files SET cover_id = %s WHERE starts_with(file_path, %s)", (worn[n], folder[n]))
+        assert cur.rowcount
+    cur.execute("INSERT INTO library_pictures (path, bytes, mtime_ns) VALUES (%s, 1, 1)", (folder["A"] + "cover.jpg",))
+    cur.execute("UPDATE library_folders SET pictures_seen_rev = CASE WHEN path = %s THEN %s END",
+                (disks.folders["A"]["path"], folder_pictures.SEEN_REV))
+    whole = [f["path"] for f in disks.folders.values()]
+    with get_db_context() as db:
+        folder_pictures.saw(db, {}, [(p, True) for p in whole], [], whole=whole)     # both sleeves gone
+        db.commit()
+    cur.execute("SELECT count(*) FROM media_files WHERE cover_id = ANY(%s::uuid[])", (list(worn.values()),))
+    assert cur.fetchone() == (0,)
+    cur.execute("SELECT id::text FROM covers WHERE id = ANY(%s::uuid[])", (list(worn.values()),))
+    assert cur.fetchall() == [(worn["B"],)]
+
+
+def test_a_folder_that_joins_is_the_one_walked(cur, disks, starts, template):
+    """Its row is new: no number of the library's says anything of it."""
+    assert starts() == []
+    _flac(template, disks.a / "More" / "HO" / "Reorchestrations" / "01.flac", "Flight", "Hidden Orchestra",
+          "Reorchestrations", track=1)
+    added = library_root.add(str(disks.a / "More"))["folder"]
+    disks.folders["A2"] = added
+    assert starts() == ["A2"]
+    assert starts() == []
+
+
+def test_a_canon_step_that_wants_files_read_anew_makes_every_folder_due(cur, disks, starts):
+    with get_db_context() as db:
+        scanner.read_again(db)
+        db.commit()
+    assert starts() == ["A", "B"]
+    assert starts() == []
+
+
+def test_only_the_folder_with_something_an_older_reader_left_is_walked(cur, disks, starts):
+    """One reader on: a folder whose files the older one read as well is not
+    walked for another's."""
+    cur.execute("UPDATE library_folders SET tags_read_rev = 2")
+    assert starts() == []
+    cur.execute("UPDATE media_files SET tags_read_rev = 2 WHERE file_path LIKE '%/Night Walks/%'")
+    assert starts() == ["B"]
+    cur.execute("UPDATE library_folders SET tags_read_rev = 2")
+    cur.execute("INSERT INTO library_left_out (folder, name, reason, since) VALUES (%s, 'a.tta', 'no_title', now())",
+                (disks.folders["A"]["path"],))
+    assert starts() == ["A"]
+    assert starts() == []
