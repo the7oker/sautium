@@ -840,10 +840,51 @@ def carriers(conn, held: Iterable[str]) -> Dict[str, set]:
         # One pass over what is kept, however many are looked for: a false
         # answer may clash in tens of thousands of rows
         cur.execute("""SELECT u.mbid::text, b.name_key FROM mb_slice_blobs b CROSS JOIN LATERAL unnest(b.mbids) AS u(mbid)
-                        WHERE NOT (b.suspect AND b.contested) AND u.mbid = ANY(%s::uuid[])""", (sorted(held),))
+                        WHERE NOT (b.suspect AND b.contested) AND b.mbids && %(held)s::uuid[]
+                          AND u.mbid = ANY(%(held)s::uuid[])""", {"held": sorted(held)})
         for mbid, name_key in cur.fetchall():
             out.setdefault(mbid, set()).add(name_key)
     return out
+
+
+def of_unkept(conn, held: Iterable[str]) -> set:
+    """Of the MBIDs held, those whose row an answer in force may have brought
+    that is not kept to say so (it was too large): of a name's artists and
+    their groups, all that a slice carries with them (get_slice_one) — the
+    groups' releases and the recordings on them, the recordings credited to
+    the artists, whom a credit names beside them and a band's members."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            WITH h AS MATERIALIZED (SELECT DISTINCT mbid FROM unnest(%s::uuid[]) AS u(mbid)),
+            his AS MATERIALIZED (
+                SELECT i.subject_artists, i.subject_groups FROM mb_slice_fetches f
+                  JOIN slice_index i ON i.family = 'mb' AND i.key = f.name_key AND i.payload_sha256 = f.payload_sha256
+                 WHERE NOT f.void AND f.matched_ids > 0
+                   AND NOT EXISTS (SELECT 1 FROM mb_slice_blobs b WHERE b.name_key = f.name_key)),
+            a AS MATERIALIZED (
+                SELECT DISTINCT x.id FROM his CROSS JOIN LATERAL unnest(his.subject_artists) AS s(mbid)
+                  JOIN mb_artist x ON x.gid = s.mbid),
+            g AS MATERIALIZED (
+                SELECT DISTINCT r.id FROM his CROSS JOIN LATERAL unnest(his.subject_groups) AS s(mbid)
+                  JOIN mb_release_group r ON r.gid = s.mbid)
+            SELECT h.mbid::text FROM h JOIN mb_release_group r ON r.gid = h.mbid JOIN g USING (id)
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_release l ON l.gid = h.mbid JOIN g ON g.id = l.release_group
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_recording c ON c.gid = h.mbid JOIN mb_track t ON t.recording = c.id
+              JOIN mb_medium m ON m.id = t.medium JOIN mb_release l ON l.id = m.release JOIN g ON g.id = l.release_group
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_recording c ON c.gid = h.mbid
+              JOIN mb_artist_credit_name n ON n.artist_credit = c.artist_credit JOIN a ON a.id = n.artist
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN a USING (id)
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN mb_artist_credit_name n ON n.artist = x.id
+              JOIN mb_artist_credit_name o ON o.artist_credit = n.artist_credit JOIN a ON a.id = o.artist
+             UNION
+            SELECT h.mbid::text FROM h JOIN mb_artist x ON x.gid = h.mbid JOIN mb_l_artist_artist l ON l.entity0 = x.id
+              JOIN a ON a.id = l.entity1""", (sorted(held),))
+        return {r[0] for r in cur.fetchall()}
 
 
 def _lose_held(conn, row: tuple, key: str) -> None:

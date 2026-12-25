@@ -51,7 +51,7 @@ the whole handshake — see sync_walk).
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 import psycopg2
@@ -81,10 +81,6 @@ FIRST_RUN_DELAY = 120                # let the first sync walk spend the peers' 
 # (measured 2026-11-14: 50 names every 120 s had 30 of each built).
 PACKET_NAMES = 25
 PACKET_GAP = 60.0
-# How long after the dump it needs an outdated name whose answers were refused
-# stays open for a source that did not answer for it: one that never does would
-# have the others asked again at every run.
-UNHEARD_DAYS = 7
 
 
 def _connect(dsn: str):
@@ -113,11 +109,10 @@ def pending_names(dsn: str, limit: int) -> list:
 
 def outdated_names(dsn: str, says: dict, limit: int) -> tuple:
     """(the answered names an event has outrun and one of the sources answers
-    better — mb_slice_queries.outdated_names —, each with the first dump the
-    sources hold that its event asks for: a request names a dump, never the
-    day of what happened here; source → the dump it answers from). `says`:
-    what each source's /health says it is — a version past what MetaBrainz has
-    published is a falsification, not news, and anything else is no version."""
+    better, each with what its event asks for — mb_slice_queries.outdated_names
+    —; source → the dump it answers from). `says`: what each source's /health
+    says it is — a version past what MetaBrainz has published is a
+    falsification, not news, and anything else is no version."""
     from desktop.p2p import slice_checks
     if limit <= 0 or not any(says.values()):
         return {}, {}
@@ -125,8 +120,7 @@ def outdated_names(dsn: str, says: dict, limit: int) -> tuple:
     try:
         bound = slice_checks.version_bound(conn, "mb")
         holds = {node: v for node, v in says.items() if slice_checks.version_ok(v, bound)}
-        needs = mb_slice_queries.outdated_names(conn, max(holds.values(), default=None), limit)
-        return {n: min(v for v in holds.values() if v >= need) for n, need in needs.items()}, holds
+        return mb_slice_queries.outdated_names(conn, max(holds.values(), default=None), limit), holds
     finally:
         conn.close()
 
@@ -239,6 +233,10 @@ class MbSliceCycle:
         self._asked_at: dict[str, float] = {}   # source -> when this node last asked it
         self._says: dict[str, object] = {}      # source -> the dump its /health says it answers from
         self._dumps: set[str] = set()           # the sources that say they hold a dump
+        # An outdated name whose answers were refused → what its event asks
+        # for, and source → the dump of its refused answer: that source is asked
+        # no more about this event, while another is still to be heard on it
+        self._refused: dict[str, tuple[str, dict[str, str]]] = {}
 
     # ------------------------------------------------------------ lifecycle
 
@@ -418,8 +416,15 @@ class MbSliceCycle:
         # names: held while HQPlayer plays on this machine (LISTEN-YIELD-1)
         await load_meter.listening.hold_async()
         pending = await loop.run_in_executor(None, pending_names, self.db_dsn, PENDING_PER_CYCLE)
-        outdated, holds = await loop.run_in_executor(
+        needs, holds = await loop.run_in_executor(
             None, outdated_names, self.db_dsn, self._says, PENDING_PER_CYCLE - len(pending))
+        # The first dump the sources hold that the event asks for: a request
+        # names a dump, never the day of what happened here
+        outdated = {x: min(v for v in holds.values() if v >= need) for x, need in needs.items()}
+        for x, need in needs.items():
+            if self._refused.get(x, ("",))[0] != need:
+                self._refused[x] = need, {}
+        refused = {x: self._refused[x][1] for x in needs}
         if not pending and not outdated:
             await self._publish(pending=0, served=0, unserved=0, reason="idle", sources=len(peers))
             return {}
@@ -434,9 +439,8 @@ class MbSliceCycle:
         logger.info(f"MB slice: {len(pending)} pending names, {len(outdated)} outdated, "
                     f"{len(peers)} source(s) (replicas first)")
         total = {"names": 0, "matched": 0, "rows_inserted": 0}
-        declined: dict[str, str] = {}
         waiting: set[str] = set()          # an answer waits for MusicBrainz's word
-        unheard: set[str] = set()          # a source did not answer for them
+        heard: dict[str, set[str]] = {}    # source -> the names it answered for
         imported_any = False
         last_client = None
         remaining = list(names)
@@ -451,7 +455,7 @@ class MbSliceCycle:
             last = n == len(peers) - 1
             held_back = [x for x in remaining
                          if not last and reopened.get(x) == str(node).lower()
-                         or x in outdated and outdated[x] > holds.get(node, "")]
+                         or x in outdated and (outdated[x] > holds.get(node, "") or node in refused[x])]
             asked = [x for x in remaining if x not in held_back]
             avoid = {} if last else {x: reopened[x] for x in asked if x in reopened}
             api.session_deadline = time.monotonic() + PEER_SESSION_S
@@ -459,7 +463,7 @@ class MbSliceCycle:
             leftovers: list[str] = list(held_back)
             waited = False
             requests = _requests(asked, outdated)
-            answered: set[str] = set()
+            answered = heard[node] = set()
 
             def rest(k: int) -> list:
                 return [x for _need, b in requests[k:] for x in b]
@@ -536,9 +540,10 @@ class MbSliceCycle:
                 for k in total:
                     total[k] += stats.get(k, 0)
                 leftovers.extend(stats.get("missing") or [])
-                declined.update({x: max(v, declined.get(x, "")) for x, v in (stats.get("declined") or {}).items()})
+                for x, version in (stats.get("declined") or {}).items():
+                    if x in refused:
+                        refused[x][node] = version
                 waiting.update(stats.get("waiting") or [])
-            unheard.update(set(asked) - answered)
             if imported_any and last_client is not client:
                 if last_client is not None:
                     last_client.close()
@@ -548,15 +553,19 @@ class MbSliceCycle:
             remaining = leftovers
         if remaining:
             logger.info(f"MB slice: {len(remaining)} name(s) not served this cycle — they stay pending")
-        # What every source said of a name may not take the held answer's place:
-        # it is closed for that dump. One a source's answer waits for is asked
-        # again, whatever the others said, and so is one that a source did not
-        # answer for, a week long.
-        lately = f"{datetime.now(timezone.utc) - timedelta(days=UNHEARD_DAYS):%Y%m%d}"
-        closed = {x: declined[x] for x in remaining if x in declined and x not in waiting
-                  and not (x in unheard and outdated.get(x, "") >= lately)}
+        # What every source that holds the dump said of a name may not take the
+        # held answer's place: it is closed for that dump. One a source's answer
+        # waits for is asked again, whatever the others said, and so is one that
+        # a source has not answered for: of that source alone.
+        closed = {x: max(refused[x].values()) for x in remaining
+                  if refused.get(x) and x not in waiting
+                  and all(node in refused[x] or x in heard.get(node, ())
+                          for _api, node in peers if holds.get(node, "") >= outdated[x])}
         if closed:
             await loop.run_in_executor(None, close_outdated, self.db_dsn, closed)
+        for x in needs:
+            if x in closed or x not in remaining:
+                del self._refused[x]
         if imported_any and last_client is not None:
             await loop.run_in_executor(None, last_client.finalize)
             await loop.run_in_executor(None, self._after_import)

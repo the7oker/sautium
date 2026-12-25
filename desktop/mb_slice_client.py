@@ -75,6 +75,9 @@ _NAMED = ("mb_artist", "mb_release_group")
 # them all without a question — a forger's rows are no reason for MusicBrainz's
 # questions, nor for a rebuild's.
 CLASHES_ASKED = 3
+# Of an answer that won those against the held one, the clashes asked about at
+# once: each is a question or two, and the name waits a run for every such lot.
+_CLASHES_AT_ONCE = 25
 
 # The column kinds of the slice tables (001_initial.sql), what a cell must be
 # before it reaches SQL: an MBID in its canonical form, a string PostgreSQL
@@ -802,7 +805,7 @@ _LOST = """
                                   SELECT x.name FROM mbws_artist_aliases x WHERE x.artist = m.mbid) his
                      JOIN unnest(%(names)s::text[]) AS v(name)
                        ON lower(his.name) = lower(v.name) OR f_unaccent(his.name) = f_unaccent(v.name)) AS named) n),
-    credited AS (
+    credited AS MATERIALIZED (
         SELECT artist_credit, artist FROM (
             SELECT k.artist_credit, ma.gid AS artist, row_number() OVER (PARTITION BY k.artist_credit) AS n
               FROM (SELECT DISTINCT r.artist_credit FROM mb_release_group r WHERE r.gid = ANY(%(groups)s::uuid[])) k
@@ -909,10 +912,13 @@ def _clashing(conn, held: _Held, tables: Dict[str, list], blob_gz: bytes,
               won: List[Clash]) -> Optional[Tuple[str, list]]:
     """(why, the questions that tell) while an answer's clashes with the rows
     here do not let it take the held one's place, None once they do — won, each
-    of them, into `won`. The first CLASHES_ASKED are judged by themselves, and
-    after them any whose held row a kept blob carries that has not lost to one
-    of these: what carries a false row loses whole, and nothing else does; a
-    row no kept blob carries goes with the rebuild a win asks for."""
+    of them, into `won`. Each is judged by itself but, after the first
+    CLASHES_ASKED, one whose held row stays with no answer: every kept blob
+    that carries it has lost to one of these — what carries a false row loses
+    whole — or none does, and it goes with the rebuild a win asks for. An
+    answer in force too large to be kept (slice_checks.of_unkept) loses
+    nothing unjudged: a false row in the place of one of its own would keep
+    it out when it comes again."""
     from desktop.p2p import slice_checks
     found = _drawn(held, clashes(conn, tables))
     if not found:
@@ -923,9 +929,12 @@ def _clashing(conn, held: _Held, tables: Dict[str, list], blob_gz: bytes,
     need: list = []
     lose: Set[str] = set()
     waiting = 0
-    carriers = slice_checks.carriers(conn, {c[2] for c in found}) if len(found) > CLASHES_ASKED else {}
+    carriers, unkept = {}, set()
+    if len(found) > CLASHES_ASKED:
+        rows = {c[2] for c in found}
+        carriers, unkept = slice_checks.carriers(conn, rows), slice_checks.of_unkept(conn, rows)
     for n, clash in enumerate(found):
-        if n >= CLASHES_ASKED and carriers.get(clash[2], set()) <= lose:
+        if n >= CLASHES_ASKED and clash[2] not in unkept and carriers.get(clash[2], set()) <= lose:
             continue
         word = slice_checks.clash_verdict(conn, clash, need)
         if word == "lost":
@@ -935,7 +944,7 @@ def _clashing(conn, held: _Held, tables: Dict[str, list], blob_gz: bytes,
             lose |= carriers.get(clash[2], set())
             continue
         waiting += 1
-        if waiting == CLASHES_ASKED:
+        if waiting == (CLASHES_ASKED if len(won) < CLASHES_ASKED else _CLASHES_AT_ONCE):
             break
     return (why, need) if need else None
 
@@ -986,15 +995,21 @@ def _lacks(conn, nk: str, held: _Held, core: dict, rows: Dict[str, list]) -> Opt
             # release, says nothing of this place.
             left_out = stay[group, release] - has
             with conn.cursor() as cur:
-                cur.execute("""SELECT count(DISTINCT t.recording) FROM mbws_tracks t
-                                 JOIN mbws_releases r ON r.mbid = t.release
-                                WHERE t.release = %(r)s::uuid AND t.recording = ANY(%(left_out)s::uuid[])
-                                  AND (r.release_group = %(g)s::uuid OR r.release_group IN (
-                                       SELECT w.target FROM mbws_answers w
-                                        WHERE w.kind = 'release_group' AND w.mbid = %(g)s::uuid))""",
-                            {"r": word[1] or release, "left_out": sorted(left_out), "g": group})
-                if 2 * cur.fetchone()[0] > len(left_out):
-                    return why, []
+                cur.execute("""SELECT r.release_group::text, count(DISTINCT t.recording)
+                                 FROM mbws_tracks t JOIN mbws_releases r ON r.mbid = t.release
+                                WHERE t.release = %s::uuid AND t.recording = ANY(%s::uuid[]) GROUP BY 1""",
+                            (word[1] or release, sorted(left_out)))
+                its_group, on_it = cur.fetchone() or (group, 0)
+            if 2 * on_it <= len(left_out):
+                continue
+            if its_group != group:
+                merged = mb_asks.answer(conn, "release_group", group)
+                if merged is None:
+                    need.append(("release_group", group))
+                    continue
+                if merged[1] != its_group:
+                    continue
+            return why, []
     return (why, need) if need else None
 
 
