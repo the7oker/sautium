@@ -5,7 +5,9 @@ Resolution order for a single media_file:
   1. the picture embedded in the file (FLAC PICTURE type 3, ID3's APIC, MP4's
      covr) — preferred source
   2. a sleeve in its folder (cover > folder > front > ...)
-  3. the Cover Art Archive's front of the album's release group, where the
+  3. what the album's other files wear (sql_queries.shown_cover), read at each
+     showing and never kept as this file's
+  4. the Cover Art Archive's front of the album's release group, where the
      canon bound one
 
 Each source is hashed (BLAKE2b-256) for dedup, resized to 1024px WebP q=85 and
@@ -65,11 +67,11 @@ from caa import CAA_FRONT_URL
 from config import settings
 from db_pool import db_query_one
 from desktop import tls_trust
-from sql_queries import HERE
+from sql_queries import HERE, NO_COVER, shown_cover
 from uuid_utils import NAMESPACE
 
 
-SENTINEL_COVER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+SENTINEL_COVER_ID = uuid.UUID(NO_COVER)
 
 logger = logging.getLogger(__name__)
 
@@ -534,7 +536,7 @@ async def fetch_art(source: str, url: str, quiet: bool = False,
 
 class Standing(NamedTuple):
     """What a file wears now."""
-    cover_id: Optional[str]     # None: to look for; the sentinel: its disk has none
+    cover_id: Optional[str]     # None: to look for; the sentinel: neither its disk nor its album has one
     etag: Optional[str]         # its picture's
     copy: int                   # the album's copy it is of (album_variants)
     here: bool                  # it opens now (sql_queries.HERE)
@@ -545,17 +547,20 @@ class Standing(NamedTuple):
 _GROUP = "al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai'"
 
 
-def standing(media_file_id: int, gone: Sequence[str]) -> Optional[Standing]:
-    """What the file wears, None for no such file. `gone`: the folders this
-    node knows unreachable (scanner.gone_prefixes)."""
+def standing(media_file_id: int, gone: Sequence[str], looked: bool = False) -> Optional[Standing]:
+    """What the file wears (sql_queries.shown_cover), None for no such file.
+    `gone`: the folders this node knows unreachable (scanner.gone_prefixes).
+    `looked`: its disk was asked and gave nothing, so what its album's other
+    files wear stands in, kept or not."""
     row = db_query_one(f"""
-        SELECT mf.cover_id::text, left(encode(c.content_hash, 'hex'), 16) AS etag, mf.album_variant_id AS copy,
+        SELECT w.cover_id::text, left(encode(c.content_hash, 'hex'), 16) AS etag, mf.album_variant_id AS copy,
                {HERE} AS here, CASE WHEN {_GROUP} THEN al.musicbrainz_id::text END AS "group"
           FROM media_files mf
           JOIN album_variants av ON av.id = mf.album_variant_id
           JOIN albums al ON al.id = av.album_id
-          LEFT JOIN covers c ON c.id = mf.cover_id
-         WHERE mf.id = %(id)s""", {"id": media_file_id, "gone": list(gone)})
+         CROSS JOIN LATERAL (SELECT {shown_cover(bare='%(looked)s')} AS cover_id) w
+          LEFT JOIN covers c ON c.id = w.cover_id
+         WHERE mf.id = %(id)s""", {"id": media_file_id, "gone": list(gone), "looked": looked})
     return Standing(**row) if row else None
 
 

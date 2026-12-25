@@ -7,9 +7,10 @@ Routes:
                                           — what the file wears now: the
                                             cover it is known by, else one
                                             looked for on its disk
-                                            (covers.look_on_disk), else the
-                                            Cover Art Archive's front of its
-                                            album.
+                                            (covers.look_on_disk), else what
+                                            its album's other files wear, else
+                                            the Cover Art Archive's front of
+                                            its album.
   GET /api/covers/photo/{artist_id}      — the photo an artist wears
                                             (artist_photo). One this node has
                                             still to read from the owner's
@@ -298,9 +299,9 @@ def _worn(cover_id: str, seen: Optional[str] = None, etag: Optional[str] = None)
     return answer
 
 
-def _standing_sync(media_file_id: int, seen: Optional[str]):
+def _standing_sync(media_file_id: int, seen: Optional[str], looked: bool = False):
     """(what the file wears, the answer where that is a picture that is here)."""
-    now = standing(media_file_id, gone_prefixes())
+    now = standing(media_file_id, gone_prefixes(), looked)
     if now is None or now.cover_id in (None, str(SENTINEL_COVER_ID)):
         return now, None
     return now, _worn(now.cover_id, seen, now.etag)
@@ -368,9 +369,9 @@ async def _front(group: str) -> Tuple[int, Optional[str]]:
 async def get_cover_by_media(media_file_id: int, request: Request = None):
     """What the file wears. A cover known answers in one read. Else its disk
     is looked at — for the whole copy of its album, once however many tiles
-    ask — and where the disk has none, the archive's front of the album is
-    asked for. Nothing known now (the disk is away, the archive does not
-    answer) is a deferred 404, and nothing is kept."""
+    ask — and where that gives none, the album's other files are, and then the
+    archive's front of the album is asked for. Nothing known now (the disk is
+    away, the archive does not answer) is a deferred 404, and nothing is kept."""
     seen = request.headers.get("if-none-match") if request is not None else None
     now, answer = await in_covers_lane(_standing_sync, media_file_id, seen)
     if now is None:
@@ -383,6 +384,10 @@ async def get_cover_by_media(media_file_id: int, request: Request = None):
             cover_id = await _looked_for(media_file_id, now.copy)
         except Exception as e:      # said in the log by the look itself
             raise HTTPException(status_code=500, detail="cover resolution failed") from e
+    if now.cover_id is None and cover_id in (None, str(SENTINEL_COVER_ID)):
+        _now, answer = await in_covers_lane(_standing_sync, media_file_id, seen, True)
+        if answer is not None:
+            return answer
     if not cover_id:
         return _defer_cover()
     if cover_id == str(SENTINEL_COVER_ID):

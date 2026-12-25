@@ -1965,8 +1965,12 @@ that cannot be read now — away, stalled, one file of it — says nothing, and
 nothing is kept (`NotNow`); until then it was read as "none", for good. Where a
 better source could not be read and the next one could, that one is shown and
 not kept. `media_files.cover_id` is NULL while it is to look for, and the
-sentinel where the disk has none: only then is the archive asked, at each
-showing, a miss known for a day.
+sentinel where the disk has none. Such a file (a damaged one, one nobody gave a
+picture) is shown with what its album's other files wear
+(`sql_queries.shown_cover`, since 2026-12-25, B-606): read at each showing,
+never stored on it, so it follows them; an artist's loose tracks share none.
+Where they have none either the archive is asked, at each showing, a miss known
+for a day.
 
 The cover follows its disk. A file whose stat moved is to look for again as
 the scan reads it (`scanner._REREAD_SQL`); so are the files of a folder whose

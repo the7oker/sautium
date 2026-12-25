@@ -258,6 +258,101 @@ def test_a_picture_that_does_not_decode_gives_way_to_the_next(node):
     assert worn(node) == [cover_of(good)] * 2
 
 
+# ── a track whose disk has none is shown with its album's ────────────────────
+
+def served(media_file_id, **headers):
+    """The status, and whose picture it is (its ETag names it)."""
+    answer = show(media_file_id, **headers)
+    return answer.status_code, answer.headers.get("etag")
+
+
+def etag(data: bytes) -> str:
+    return f'"{hashlib.blake2b(data, digest_size=32).hexdigest()[:16]}"'
+
+
+def test_a_damaged_track_is_shown_with_what_its_album_wears_and_follows_it(node):
+    red, blue = picture("red"), picture("blue")
+    folder = node.album("LP", red, tracks=3)
+    _scan()
+    node.cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid()")
+    (folder / "02.flac").write_bytes(b"fLaC" + b"\0" * 40)
+    damaged = files(node)[1]
+    assert served(damaged) == (200, etag(red))                  # by the look it asked for itself
+    assert worn(node) == [cover_of(red), NONE, cover_of(red)]   # and nothing is kept as its own
+    assert served(damaged, if_none_match=etag(red)) == (304, etag(red))
+    assert node.asked == []                                     # the archive has nothing to add
+
+    for n in ("01", "03"):
+        embed(folder / f"{n}.flac", blue)
+    node.cur.execute("UPDATE media_files SET cover_id = NULL WHERE cover_id <> %s", (NONE,))
+    assert show(files(node)[0]).status_code == 200
+    assert served(damaged) == (200, etag(blue))
+
+
+def test_the_queue_and_a_session_s_card_show_a_damaged_track_with_its_album_s_cover(node):
+    from playback import queue, sessions
+    node.album("LP", picture("red"))
+    node.album("Bare")
+    _scan()
+    for mf in files(node):
+        show(mf)
+    assert worn(node, "LP") == [cover_of(picture("red")), cover_of(picture("red"))]
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE id = %s", (NONE, files(node, "LP")[0]))
+    for folder, shown in (("LP", cover_of(picture("red"))), ("Bare", NONE)):
+        first = files(node, folder)[0]
+        assert [i.cover_id for i in queue.items_for_media_ids([first])] == [shown]
+        from psycopg2.extras import RealDictCursor
+        with node.cur.connection.cursor(cursor_factory=RealDictCursor) as cur:
+            assert sessions._cover_for_track(cur, None, first) == (shown, None)
+
+
+def test_the_picture_most_of_its_own_copy_wears_comes_first(node):
+    one, two, other = picture("one"), picture("two"), picture("the other copy's")
+    node.album("LP", two, one, one, None, tracks=4)
+    _scan()
+    node.cur.execute("SELECT id, album_variant_id FROM media_files ORDER BY file_path")
+    rows = node.cur.fetchall()
+    # another copy of it, all five files with one picture
+    node.album("Else", other, tracks=5)
+    _scan()
+    node.cur.execute("""UPDATE album_variants SET album_id = (SELECT album_id FROM album_variants WHERE id = %s)""",
+                     (rows[0][1],))
+    for mf in files(node):
+        show(mf)
+    assert worn(node, "LP")[3] == NONE and served(rows[3][0]) == (200, etag(one))
+    node.cur.execute("UPDATE media_files SET cover_id = %s WHERE album_variant_id = %s", (NONE, rows[0][1]))
+    assert served(rows[3][0]) == (200, etag(other))             # its own copy has none at all
+
+
+def test_loose_tracks_share_no_sleeve(node):
+    node.album("LP", picture("a single's"), None)
+    _scan()
+    node.cur.execute("UPDATE albums SET loose = TRUE")
+    first, second = files(node)
+    assert served(first)[0] == 200 and served(second) == (404, None)
+
+
+def test_a_track_that_cannot_be_read_now_is_shown_with_its_album_s_and_asked_again(node, monkeypatch, tmp_path):
+    red, own = picture("red"), picture("its own")
+    folder = node.album("LP", red, own)
+    _scan()
+    first, second = files(node)
+    real = covers.extract_embedded_cover
+
+    def stalls(path):
+        if path.name == "02.flac":
+            raise covers.NotNow("02.flac") from OSError(errno.EIO, "Input/output error")
+        return real(path)
+    with monkeypatch.context() as m:
+        m.setattr(covers, "extract_embedded_cover", stalls)
+        assert served(first) == served(second) == (200, etag(red))
+        assert worn(node) == [cover_of(red), None]
+    shutil.move(node.root, tmp_path / "unplugged")
+    assert served(second) == (200, etag(red))
+    shutil.move(tmp_path / "unplugged", node.root)
+    assert served(second) == (200, etag(own)) and worn(node) == [cover_of(red), cover_of(own)]
+
+
 # ── the cover follows its disk ───────────────────────────────────────────────
 
 def test_a_sleeve_that_comes_changes_and_goes_is_followed(node):
