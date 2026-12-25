@@ -662,6 +662,33 @@ def test_a_start_waits_for_a_database_that_is_away_and_goes_when_it_is_back(node
     assert _wait(lambda: _row(mgr, 2)["state"] == "ready", 10.0) and node["prov"].fetches == {t[0]: 1, t[1]: 1}
 
 
+def test_an_outputs_read_of_a_landed_stream_asks_the_ledger_again_and_no_tick_does(node, fake, monkeypatch):
+    """Its bytes dropped, their fetch met no database: each read of the
+    output's was refused with that old answer till the queue was looked at.
+    The failure told is no look, nor does a tick ask."""
+    mgr, prov, t, proxy = node["mgr"], node["prov"], node["tracks"], node["proxy"]
+    looks, look = [], mgr.lane.look
+    monkeypatch.setattr(mgr.lane, "look", lambda *a, **kw: (look(*a, **kw), looks.append(a)))
+    b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)])
+    looks.clear()
+    assert b.select(1)
+    assert _wait(lambda: (_row(mgr, 2) or {}).get("state") == "ready", 10.0)
+    assert _wait(lambda: len(looks) == 2, 10.0)     # the first plays, the second is in HQPlayer's list
+    asked, answers = _no_answer(monkeypatch, "gate")
+    token = mgr.queue.item_at(2).play["token"]
+    assert proxy.enforce_budget(set(), [], 0) > 0
+    assert proxy.wait_ready(token, 5).error
+    for _ in range(3):
+        known = len(asked)
+        assert proxy.wait_ready(token, 5, front=True).error and len(asked) == known + 1
+        _polls(fake, 4)
+        mgr.lane.maintain()
+        assert len(asked) == known + 1 and _row(mgr, 2)["state"] == "waiting", _row(mgr, 2)
+    answers()
+    assert proxy.wait_ready(token, 5, front=True).audio is not None
+    assert _wait(lambda: _row(mgr, 2)["state"] == "ready", 5.0) and prov.fetches == {t[1]: 2}
+
+
 def test_a_stream_fetched_again_with_no_answer_is_to_come_too(node, fake, monkeypatch):
     """Its bytes dropped by the budget, the ledger away as they are fetched
     again: its row read failed for good, whatever the queue did after."""

@@ -258,8 +258,7 @@ class _Entry:
     refusals: list = field(default_factory=list)
     code: Optional[str] = None
     # A link was not asked for its gate had no answer (link_admissible met the
-    # database away): no bytes say nothing of the track then, and the queue's
-    # next look asks again (ask_again)
+    # database away): no bytes say nothing of the track then (gave_no_answer)
     unanswered: bool = False
     cancelled: bool = False
     # Its bytes dropped as its one full demo listen ended (drop_audio): a
@@ -267,6 +266,13 @@ class _Entry:
     # play or by a consumer's demand, never again for the slot that played
     # it (playback.substitute.Lane.pick)
     spent: bool = False
+
+    @property
+    def gave_no_answer(self) -> bool:
+        """Its fetch is over with no bytes, and a gate of its links had no
+        answer: the queue's next look asks again (ask_again), and so does the
+        next read of an output, once a read (_ensure_ready)."""
+        return self.unanswered and self.audio is None and self.ready.is_set()
 
 
 # A fetch's progress is told in tenths: a row's line, never a repaint a second
@@ -540,8 +546,10 @@ class MediaProxy:
     def bytes_away(self, token: str) -> bool:
         """Whether the stream `token` names is out of RAM and comes back with
         a fetch — the budget dropped its bytes, or they are on their way or
-        not asked for yet. Not one whose fetch failed (its GET answers at
-        once, with the error), nor one in hand or unknown here."""
+        not asked for yet. Not one whose fetch failed, for want of an answer
+        too: nothing fetches it until it is read or looked at, and a start that
+        waited for its bytes would read "loading" for good. Nor one in hand or
+        unknown here."""
         with self._lock:
             e = self._entries.get(token)
             return e is not None and e.audio is None and e.error is None
@@ -573,9 +581,9 @@ class MediaProxy:
             e = self._entries.get(token)
             if e is None:
                 return None
+            if e.gave_no_answer:
+                return "waiting", None, None
             if e.ready.is_set():
-                if e.unanswered and e.audio is None:
-                    return "waiting", None, None
                 return ("ready", None, None) if e.audio is not None else ("failed", None, e.code)
             if e._claimed:
                 return "buffering", e.progress, None
@@ -600,7 +608,7 @@ class MediaProxy:
         to be fetched as one whose bytes the budget dropped."""
         with self._lock:
             for e in self._entries.values():
-                if e.unanswered and e.ready.is_set() and e.audio is None:
+                if e.gave_no_answer:
                     self._evict(e)
 
     def cancel(self, token: str) -> bool:
@@ -1311,8 +1319,13 @@ class MediaProxy:
                       front: bool = False) -> _Entry:
         with self._lock:
             e = self._entries.get(token)
-        if e is None:
-            raise KeyError(token)
+            if e is None:
+                raise KeyError(token)
+            # Asked again by the read itself, one asking a read: a failure
+            # told asks for nothing, so an output that reads on against a
+            # database that refuses asks no more often than it reads
+            if e.gave_no_answer:
+                self._evict(e)
         if not e._claimed:
             self._submit(token, front=front)
         asked = time.monotonic()
