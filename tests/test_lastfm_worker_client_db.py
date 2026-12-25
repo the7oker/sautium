@@ -153,9 +153,14 @@ def _connect(harness) -> str:
     return lastfm_auth.callback(callback.rsplit("/", 1)[1], harness.token())
 
 
-def _day(days: int = 0) -> datetime:
-    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    return today + timedelta(days=days)
+def _today() -> datetime:
+    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _days_on(began: datetime, days: int) -> set:
+    """The midnight `days` after the UTC day of a call made since `began` —
+    two of them, where a midnight fell since."""
+    return {began + timedelta(days=days), _today() + timedelta(days=days)}
 
 
 # -- the connection ---------------------------------------------------------------------
@@ -185,7 +190,7 @@ def test_a_token_lastfm_never_granted_is_its_verdict_on_the_page(node, harness):
 # -- the lookups ------------------------------------------------------------------------
 
 def test_an_artist_and_a_genre_come_shaped_and_counted_in_the_nodes_share(node, harness):
-    svc = lastfm.LastFmService(lastfm.PERSON)
+    svc, began = lastfm.LastFmService(lastfm.PERSON), _today()
     artist = svc.get_artist_info("Cocteau Twins", lastfm.ARTIST_PARTS)
     assert artist["stats"] == {"listeners": 123456, "playcount": 7890123}
     assert "Read more on Last.fm" in artist["bio"]["summary"]
@@ -199,7 +204,7 @@ def test_an_artist_and_a_genre_come_shaped_and_counted_in_the_nodes_share(node, 
     ((spent, share, renews_at, frees_at),) = _rows(
         node, "SELECT spent, share, renews_at, frees_at FROM lastfm_shares WHERE lane = 'lookup'")
     # the word holds until this key's count, begun today, ends with its 32 days
-    assert spent == 5 and share > spent and renews_at == _day(32) and frees_at is None
+    assert spent == 5 and share > spent and renews_at in _days_on(began, 32) and frees_at is None
     assert lastfm.budget_left(lastfm.PERSON) == share - 5
 
     asked = len(harness.calls("artist.getInfo"))
@@ -216,11 +221,11 @@ def test_a_persons_lookup_is_a_persons_at_the_worker_and_kept_until_its_word(nod
     def classes() -> list:
         return httpx.get(harness.url + "/__harness/classes", timeout=10).json()
 
-    before = len(classes())
+    before, began = len(classes()), _today()
     person = lastfm.LastFmService(lastfm.PAGE).get_artist_info("Slowdive", ("info",))
     background = lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Ride", ("info",))
     assert classes()[before:] == ["person", "background"]
-    assert person["expires"]["info"] == background["expires"]["info"] == _day(30)
+    assert {person["expires"]["info"], background["expires"]["info"]} <= _days_on(began, 30)
 
 
 def test_a_node_whose_certificate_the_worker_does_not_trust_is_refused(node, harness, monkeypatch):
@@ -243,18 +248,19 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named(node, monkeypatch
         cert = small.certify(pubkey)
         monkeypatch.setattr(lastfm, "WORKER_URL", small.url)
         monkeypatch.setattr(lastfm, "_identity", lambda: (cert, key.sign))
-        svc = lastfm.LastFmService(lastfm.PERSON)
+        svc, began = lastfm.LastFmService(lastfm.PERSON), _today()
         svc.get_artist_info("Lush", ("info",))
         svc.get_artist_info("Ride", ("info",))
         with pytest.raises(lastfm.BudgetSpent) as refused:
             svc.get_artist_info("Chapterhouse", ("info",))
-        assert refused.value.frees_at == _day(32)
+        frees_at = refused.value.frees_at
+        assert frees_at in _days_on(began, 32)
         assert [c["artist"] for c in small.calls("artist.getInfo")] == ["Lush", "Ride"]
     assert _rows(node, "SELECT spent, share, renews_at, frees_at FROM lastfm_shares WHERE lane = 'lookup'") == [
-        (2, 2, _day(32), _day(32))]
+        (2, 2, frees_at, frees_at)]
     assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
-    assert lastfm.share() == {"spent": 2, "share": 2, "background_share": 1, "frees_at": _day(32).isoformat(),
-                              "refusal": "share", "renews_at": _day(32).isoformat(), "moves_at": None,
+    assert lastfm.share() == {"spent": 2, "share": 2, "background_share": 1, "frees_at": frees_at.isoformat(),
+                              "refusal": "share", "renews_at": frees_at.isoformat(), "moves_at": None,
                               "background_spent": True, "spent_all": True}
 
 
