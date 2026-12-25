@@ -30,9 +30,10 @@ value ever signed into a slice and the only "loaded here" truth (the MB
 loader's file + key pair is what let its signed version and its serve gate
 disagree). The archive name carries the version for download resume.
 
-A load the end of its process cuts is finished at the next start, as the
-MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
-runs again from the archive, which stays on the disk until it is done. Its
+A load the end of its process cuts is finished at the next start where its
+archive is on the disk, as the MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
+runs again from the archive, which stays on the disk until it is done, or is no
+good (dump_common.refusing). Its
 record (LOADING_KEY) says nothing of the tables in use, which stood whole all
 the while.
 """
@@ -44,13 +45,15 @@ import os
 import re
 import tarfile
 import time
+from contextlib import nullcontext
 from typing import Dict, Optional, Tuple
 
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
-                         unlock_all, verified)
+from dump_common import (NO_HOLD, BadArchive, Hold, ProgressCb, ProgressReader, change_place, copy_rows,
+                         discard_other_versions, download_resumable, empty_tables, load_lock, noop as _noop,
+                         reading, rebuild_indexes, record_load, refusing, standing, table_stats, unlock_all,
+                         verified)
 
 logger = logging.getLogger("lb_dump_load")
 
@@ -97,6 +100,9 @@ DB_VERSION_KEY = "listenbrainz.db_version"
 # A load begun and not ended: {"version", "sha256" of its archive, "held", what
 # the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
 LOADING_KEY = "listenbrainz.load_under_way"
+# The version whose archive was no good (dump_common.refusing), until a load
+# ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
+REFUSED_KEY = "listenbrainz.refused"
 
 
 # What a load fills before its tables take the old ones' places (_stage, _aggregate)
@@ -176,9 +182,11 @@ def download(version: str, url: str, expected: str, progress_cb: ProgressCb = _n
     ``expected``, the mirror's .sha256, before anything reads it."""
     path = _archive_path(version)
     discard_other_versions(_DATA, _ANY_VERSION, path)
+    resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the mirror
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
                        headers=_HEADERS, hold=hold)
-    return verified(path, expected, progress_cb, hold)
+    with nullcontext() if resumed else refusing(REFUSED_KEY, version, path):
+        return verified(path, expected, progress_cb, hold)
 
 
 # ── the JSONL → COPY reader ──────────────────────────────────────────────────
@@ -291,7 +299,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
         # useful members end and the phase flips to aggregating.
         progress_cb({"phase": "loading", "pct": min(99, round(n / size * 100)) if size else 0})
 
-    with open(path, "rb") as raw:
+    with open(path, "rb") as raw, reading(path, zstandard.ZstdError):
         reader = ProgressReader(raw, _on_bytes)
         with zstandard.ZstdDecompressor().stream_reader(reader, read_across_frames=True) as z:
             with tarfile.open(fileobj=z, mode="r|") as tar:
@@ -308,7 +316,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
                     while not rows.ended:
                         hold()
                         with conn.cursor() as cur:
-                            cur.copy_expert(f"COPY {table} FROM STDIN", rows)
+                            copy_rows(cur, f"COPY {table} FROM STDIN", rows, path)
                         rows.next_batch()
                     kept[name] = rows.kept
                     logger.info("%s: %d users, %d of %d items kept in %.0fs", name,
@@ -317,23 +325,32 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
                         break
     missing = [m for m in _MEMBERS if m not in kept]
     if missing:
-        raise RuntimeError(f"archive lacks {missing}")
+        raise BadArchive(f"archive lacks {missing}")
     return kept
+
+
+def _key(table: str, column: str) -> str:
+    """The key of a new table as live_index_ddl has one: its index, then the
+    constraint on it. The column is NOT NULL as the old table's is (LIKE)."""
+    return (f"CREATE UNIQUE INDEX {table}_pkey ON {table} USING btree ({column}); "
+            f"ALTER TABLE {table} ADD CONSTRAINT {table}_pkey PRIMARY KEY USING INDEX {table}_pkey")
 
 
 def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
     """Two GROUP BYs into fresh tables, each its own transaction (``hold``
     asked before each, and before each index build), indexed, then swapped
-    in for the old ones in one short transaction. ``min(artist_mbids)``: the
+    in for the old ones in one short transaction. A DROP is no part of a
+    GROUP BY's: it would keep who asks what the dropped table takes waiting
+    to its commit. ``min(artist_mbids)``: the
     credit array is a property of the recording's MBID mapping, identical in
     every user's document — any one of them is the one. The fresh tables are
     no reader's until the swap, so a pause between them shows nobody half."""
     progress_cb({"phase": "aggregating"})
     hold()
     with conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS lb_recording_new, lb_artist_new")
         cur.execute("BEGIN")
         cur.execute("SET LOCAL work_mem = '1GB'")
-        cur.execute("DROP TABLE IF EXISTS lb_recording_new, lb_artist_new")
         cur.execute("CREATE TABLE lb_recording_new "
                     "(LIKE lb_recording INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
         cur.execute("""
@@ -354,14 +371,14 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
             SELECT artist_mbid, SUM(listen_count), COUNT(*)::int, %s
               FROM lb_stage_artist
              GROUP BY artist_mbid""", (version,))
-        cur.execute("DROP TABLE lb_stage_recording, lb_stage_artist")
         cur.execute("COMMIT")
+        cur.execute("DROP TABLE lb_stage_recording, lb_stage_artist")
 
     rebuild_indexes(conn, {
-        "lb_recording_new_pkey": "ALTER TABLE lb_recording_new ADD PRIMARY KEY (recording_mbid)",
+        "lb_recording_new_pkey": _key("lb_recording_new", "recording_mbid"),
         "idx_lb_recording_artists_new": "CREATE INDEX idx_lb_recording_artists_new "
                                         "ON lb_recording_new USING gin (artist_mbids)",
-        "lb_artist_new_pkey": "ALTER TABLE lb_artist_new ADD PRIMARY KEY (artist_mbid)",
+        "lb_artist_new_pkey": _key("lb_artist_new", "artist_mbid"),
     }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}), hold)
 
     with change_place(conn, progress_cb) as cur:
@@ -377,11 +394,12 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
 
 
 def stream_load(version: str, progress_cb: ProgressCb = _noop,
-                hold: Hold = NO_HOLD) -> Dict[str, int]:
-    """Stage + aggregate + swap under the loader's advisory lock; ANALYZE
-    after. ``hold`` is asked between statements, under the lock: the slice
-    server answers 503 while it is held, as for the whole load. Returns the
-    kept-item counts per member."""
+                hold: Hold = NO_HOLD, locked: bool = False) -> Dict[str, int]:
+    """Stage + aggregate + swap under the loader's advisory lock (``locked``:
+    the caller has it, a whole load's load_lock); ANALYZE after. ``hold`` is
+    asked between statements, under the lock: the slice server answers 503
+    while it is held, as for the whole load. Returns the kept-item counts per
+    member."""
     from db_pool import get_conn
     path = _archive_path(version)
     if not os.path.exists(path):
@@ -392,7 +410,8 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
             _ensure_schema(cur)
             # Session-level lock on a POOLED connection — released explicitly
             # (unlock_all in the finally), never on connection close.
-            cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
+            if not locked:
+                cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
         try:
             kept = _stage(conn, path, progress_cb, hold)
             _aggregate(conn, version, progress_cb, hold)
@@ -419,17 +438,23 @@ def load_cut() -> Optional[Dict]:
     return row["value"] if row else None
 
 
+def cut_on_disk() -> Optional[Dict]:
+    """load_cut, where its archive is on the disk: it is finished with no
+    network asked."""
+    cut = load_cut()
+    return cut if cut and os.path.exists(_archive_path(cut["version"])) else None
+
+
 def cut_short() -> bool:
-    """Whether a load was cut by the end of its process: asked at the
-    backend's start, before one can run. Its working tables say it too — of
-    one cut before the record was kept."""
+    """Whether a load was cut by the end of its process. Its working tables
+    say it too — of one cut before the record was kept."""
     return load_cut() is not None or to_mend()
 
 
 def to_mend() -> bool:
     """Whether a load left the database something to put right (mend): one
     that was cut, or that failed in a process that lives on."""
-    return bool(table_stats(_WORKING))
+    return bool(standing(_WORKING))
 
 
 def mend(progress_cb: ProgressCb = _noop) -> None:
@@ -449,7 +474,7 @@ def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (DB_VERSION_KEY, json.dumps(version)))
-            cur.execute("DELETE FROM user_settings WHERE key = %s", (LOADING_KEY,))
+            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([LOADING_KEY, REFUSED_KEY],))
             cur.execute("DELETE FROM lb_slice_fetches")
             cur.execute("DELETE FROM lb_slice_requests")
             cur.execute("TRUNCATE lb_slice_blobs")
@@ -463,12 +488,13 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     """Full update: newest complete dump, download if needed, stage +
     aggregate + swap, stamp the marker; ``hold`` is where it gives way to the
     music. A load that was cut is finished first, from the archive it left on
-    the disk where it is whole, the network not asked (as mb_dump_load's).
+    the disk where it is whole, the network not asked (as mb_dump_load's); one
+    whose version another process loaded meanwhile is not loaded again.
     Returns ``{version, loaded, up_to_date}``."""
     from db_pool import db_execute
     progress_cb({"phase": "checking"})
-    cut = load_cut()
-    if cut and os.path.exists(_archive_path(cut["version"])):
+    cut = cut_on_disk()
+    if cut:
         version, expected = cut["version"], cut["sha256"]
         path = verified(_archive_path(version), expected, progress_cb, hold)
     else:
@@ -476,23 +502,34 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         if not latest:
             raise RuntimeError("could not reach the ListenBrainz mirror")
         version, url = latest
-        if not force and not cut and loaded_version() == version and stats()["loaded"]:
+        if not force and loaded_version() == version and stats()["loaded"]:
+            # The record of a newer one that was cut, its archive gone from
+            # here and from the mirror: the tables in use were never touched
+            db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
             progress_cb({"phase": "done", "version": version})
             return {"version": version, "loaded": True, "up_to_date": True}
         expected = expected_sha256(url)   # before the 25 GB, not after
         path = download(version, url, expected, progress_cb, hold)  # resumes a partial; complete → 416, instant
-    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
-               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-               {"k": LOADING_KEY, "v": json.dumps({"version": version, "sha256": expected,
-                                                   "held": stats()["begun_bytes"]})})
-    kept = stream_load(version, progress_cb, hold)
-    _mark_loaded(version, progress_cb)
+    with load_lock(LB_LOAD_LOCK_KEY) as take_lock:
+        take_lock()
+        held = stats()
+        meanwhile = not force and held["loaded"] and held["version"] == version and load_cut() is None
+        if not meanwhile:
+            record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
+            # The tables in use were never touched: a load of a bad archive is
+            # over, not one to finish
+            with refusing(REFUSED_KEY, version, path, LOADING_KEY):
+                kept = stream_load(version, progress_cb, hold, locked=True)
+            _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
     try:
         os.remove(path)
     except OSError:
         pass
+    if meanwhile:
+        progress_cb({"phase": "done", "version": version})
+        return {"version": version, "loaded": True, "up_to_date": True}
     # The peer surface re-reads the marker; the launcher's P2PManager announces
     # the lbdump capability; the Offline databases block shows the version.
     db_execute("NOTIFY sautium_lb_sources")
@@ -505,8 +542,9 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
 def stats() -> Dict:
     """reltuples estimates + on-disk size + loaded version. No count(*) scans.
     ``loaded`` needs the marker too: a slice node's lb_recording has rows
-    (its artists' slices) and no dump."""
-    by, working = table_stats(TABLES), table_stats(_WORKING)
+    (its artists' slices) and no dump. Read at each tick of a load: what the
+    load fills beside its tables is asked nothing here (working_bytes)."""
+    by = table_stats(TABLES)
     version = loaded_version()
     recordings = by.get("lb_recording", {}).get("est_rows", 0)
     size, cut = sum(v["bytes"] for v in by.values()), load_cut()
@@ -519,11 +557,9 @@ def stats() -> Dict:
         # A load begun and not ended, or what one left on the disk: where none
         # runs now it was cut. Not of an update, whose old tables stand whole:
         # the page's words for that one are of a catalogue of two versions
-        "cut": not loaded and bool(cut or working or dump_common.bytes_of(_DATA, _ARCHIVES)),
-        # What size_bytes was as the last load that has not ended began, and
-        # what its working tables take beside it (disk_budget)
+        "cut": not loaded and bool(cut or to_mend() or dump_common.bytes_of(_DATA, _ARCHIVES)),
+        # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
-        "working_bytes": sum(v["bytes"] for v in working.values()),
         "tables": len(by),
         "catalogue": {
             "recordings": recordings,
@@ -532,10 +568,14 @@ def stats() -> Dict:
     }
 
 
+def working_bytes() -> int:
+    """What a load's working tables take beside the ones in use."""
+    return sum(t["bytes"] for t in table_stats(_WORKING).values())
+
+
 def to_write() -> Tuple[int, int]:
     """What a load queued or running has still to add (dump_common.to_write)."""
-    held = stats()
-    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), held["size_bytes"] + held["working_bytes"])
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), stats()["size_bytes"] + working_bytes())
 
 
 def disk_budget(*ahead) -> Dict:
@@ -543,7 +583,7 @@ def disk_budget(*ahead) -> Dict:
     staging + the new tables, built beside the old ones until the swap."""
     held = stats()
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
 
 
 def delete_dump() -> Dict:
@@ -566,7 +606,7 @@ def delete_dump() -> Dict:
                     cur.execute("DELETE FROM lb_slice_fetches")
                     cur.execute("DELETE FROM lb_slice_requests")
                     cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
-                                ([DB_VERSION_KEY, LOADING_KEY],))
+                                ([DB_VERSION_KEY, LOADING_KEY, REFUSED_KEY],))
             finally:
                 unlock_all(conn)
     for name in os.listdir(_DATA) if os.path.isdir(_DATA) else []:

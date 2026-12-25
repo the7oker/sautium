@@ -9,7 +9,9 @@ byte of the archives and of the tables here stands for some ten thousand, so
 that the whole of each family is as large as desktop/dump_sizes.py says, and
 the disk has the room the load asks for, to the byte."""
 
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -24,6 +26,13 @@ import dump_job  # noqa: E402
 mb, lb = cut_db.mb, lb_db.lb
 GB = 10 ** 9
 OTHERS = GB // 2                # what the rest of the machine writes while the load runs: under its spare
+
+
+def until(holds, seconds=20.0):
+    deadline = time.monotonic() + seconds
+    while not holds() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return holds()
 
 
 class Steps(dump_common.Hold):
@@ -67,7 +76,7 @@ def musicbrainz(node, monkeypatch):  # noqa: F811
 
     def parked():
         """What a killed process leaves of the members it had parked."""
-        (node.data / "spool_mb_l_artist_url.tsv").write_bytes(b"1\t2\n" * 50_000)
+        (node.data / mb._spool_names()[0].replace("*", "mb_l_artist_url")).write_bytes(b"1\t2\n" * 50_000)
     return types.SimpleNamespace(loader=mb, family="musicbrainz", node=node, data=node.data, publish=publish,
                                  empty=empty, parked=parked, tables="mb\\_%", old=OLD, new=NEW, largest="mb_artist")
 
@@ -184,7 +193,7 @@ def test_a_load_let_in_once_is_let_in_again_wherever_it_was_cut(load, first):
         assert _ended(load.job) and load.job.state["error"] is None, (cut, load.job.state)
         held = load.loader.stats()
         assert load.loader.loaded_version() == load.new and held["loaded"], cut
-        assert not held["cut"] and not held["working_bytes"], cut
+        assert not held["cut"] and not load.loader.working_bytes(), cut
         over = (load.steps.peak - load.disk["size"]) / GB
         assert over <= 0, f"cut at step {cut} of {steps}: what finished it wrote {over:.1f} GB more than there is"
         # Cut after its last word is written, it has its archive left to remove: the next version's does it
@@ -214,7 +223,7 @@ def test_a_running_loads_working_tables_are_its_own(node, scratch_dsn):  # noqa:
         with other.cursor() as cur:
             cur.execute("SELECT pg_advisory_lock(%s)", (mb.MB_LOAD_LOCK_KEY,))
         node.cur.execute("CREATE TABLE mb_artist_loading (LIKE mb_artist)")
-        spool = node.data / "spool_mb_l_artist_url.tsv"
+        spool = node.data / mb._spool_names()[0].replace("*", "mb_l_artist_url")
         spool.write_text("1\t2\n")
         mb.mend()
         assert node.one("SELECT to_regclass('mb_artist_loading')") is not None and spool.exists()
@@ -224,3 +233,89 @@ def test_a_running_loads_working_tables_are_its_own(node, scratch_dsn):  # noqa:
     node.cur.execute("SELECT pg_advisory_lock_shared(%s)", (mb.MB_LOAD_LOCK_KEY,))
     mb.mend()
     assert node.one("SELECT to_regclass('mb_artist_loading')") is None and not spool.exists()
+
+
+@pytest.mark.parametrize("load,table", [("musicbrainz", "mb_artist_loading"), ("listenbrainz", "lb_stage_recording")])
+def test_the_nodes_stop_ends_the_clearing_of_a_table_someone_reads(request, load, table, scratch_dsn):
+    """A pg_dump by hand reads every table there is, a working one too."""
+    import db_pool
+    import psycopg2
+    f = request.getfixturevalue(load)
+    f.node.cur.execute(f"CREATE TABLE {table} (n int)")
+    reader = psycopg2.connect(scratch_dsn)
+    try:
+        reader.cursor().execute(f"LOCK TABLE {table} IN ACCESS SHARE MODE")
+        with ThreadPoolExecutor(1) as other:
+            mend = other.submit(f.loader.mend)
+            assert until(lambda: f.node.one("SELECT count(*) FROM pg_locks WHERE NOT granted "
+                                            "AND relation = to_regclass(%s)", table))
+            try:
+                db_pool.end_waits()
+                with pytest.raises(psycopg2.Error):
+                    mend.result(10)
+            finally:
+                reader.close()
+    finally:
+        reader.close()
+        f.node.cur.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+WORKING = pytest.mark.parametrize("load,table,key", [
+    ("musicbrainz", "mb_artist_loading", "mb_artist_pkey_loading"),
+    ("listenbrainz", "lb_recording_new", "lb_recording_new_pkey")])
+
+
+@WORKING
+def test_the_row_asks_a_working_table_nothing(request, load, table, key, scratch_dsn):
+    """The page reads the row at each tick of a load. It asked for the size of what the load fills, and waited
+    with a connection of the pool's in hand for whoever had that table to himself."""
+    import psycopg2
+    f = request.getfixturevalue(load)
+    f.node.cur.execute(f"CREATE TABLE {table} (n int)")
+    load = psycopg2.connect(scratch_dsn)
+    try:
+        load.cursor().execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+        with ThreadPoolExecutor(2) as page:
+            asked = [page.submit(f.loader.stats), page.submit(f.loader.to_mend)]
+            try:
+                assert "cut" in asked[0].result(10) and asked[1].result(10)
+            finally:
+                load.close()
+    finally:
+        load.close()
+        f.node.cur.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+@WORKING
+def test_nobody_waits_for_a_key_to_be_built(request, load, table, key):
+    """Its index is built and committed, under a lock that lets a size be read; the constraint, which has the
+    table to itself, finds it on the disk. The server itself stops at the end of each of the two."""
+    f = request.getfixturevalue(load)
+    f.publish(f.new)
+    sql, step = f.node.cur.execute, 4242
+    waits = lambda n: until(lambda: f.node.one(  # noqa: E731
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = %s AND objid = %s AND NOT granted",
+        step, n))
+    sql("CREATE SEQUENCE steps_of_a_key")
+    sql(f"""CREATE FUNCTION at_a_step() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
+              IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
+                          WHERE object_identity IN ('public.{table}', 'public.{key}'))
+              THEN PERFORM pg_advisory_xact_lock_shared({step}, nextval('steps_of_a_key')::int); END IF; END $$""")
+    sql("CREATE EVENT TRIGGER at_a_step ON ddl_command_end WHEN TAG IN ('CREATE INDEX', 'ALTER TABLE') "
+        "EXECUTE FUNCTION at_a_step()")
+    sql("SELECT pg_advisory_lock(%s, 1), pg_advisory_lock(%s, 2)", (step, step))
+    try:
+        with ThreadPoolExecutor(2) as other:
+            running = other.submit(f.loader.download_and_load)
+            try:
+                assert waits(1)
+                assert other.submit(f.loader.working_bytes).result(10) > 0
+                sql("SELECT pg_advisory_unlock(%s, 1)", (step,))
+                assert waits(2) and f.node.one("SELECT to_regclass(%s)", key) is not None
+            finally:
+                sql("SELECT pg_advisory_unlock_all()")
+            assert running.result(60)["loaded"]
+    finally:
+        sql("DROP EVENT TRIGGER at_a_step")
+        sql("DROP FUNCTION at_a_step")
+        sql("DROP SEQUENCE steps_of_a_key")

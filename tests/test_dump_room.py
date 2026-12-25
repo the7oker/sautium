@@ -24,14 +24,21 @@ import dump_common  # noqa: E402
 import dump_job  # noqa: E402
 
 GB = 10 ** 9
-NOTHING = {"loaded": False, "size_bytes": 0, "begun_bytes": 0, "working_bytes": 0}
+NOTHING = {"loaded": False, "size_bytes": 0, "begun_bytes": 0}
 FAMILIES = pytest.mark.parametrize("loader,family", [(mb, "musicbrainz"), (lb, "listenbrainz")],
                                    ids=["musicbrainz", "listenbrainz"])
 
 
+def _holds_nothing(monkeypatch, loader):
+    monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+    monkeypatch.setattr(loader, "working_bytes", lambda: 0)
+    if loader is mb:
+        monkeypatch.setattr(mb, "_spool_names", lambda: ("spool_*.tsv",))
+
+
 def _job(monkeypatch, loader, family):
     """The family's job on a node that holds nothing of it, and what it queued."""
-    monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+    _holds_nothing(monkeypatch, loader)
     monkeypatch.setattr(loader, "to_mend", lambda: False)
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     job = dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
@@ -135,7 +142,7 @@ def test_one_disk_is_asked_for_both(monkeypatch, disks):
 def test_the_models_still_to_come_are_kept_from_their_own_disk(monkeypatch, disks, tmp_path):
     """A launcher's model stack is written beside the application, as the
     archives are; a database on another disk loses nothing to it."""
-    monkeypatch.setattr(mb, "stats", lambda: NOTHING)
+    _holds_nothing(monkeypatch, mb)
     monkeypatch.setattr("ml_stack.to_write", lambda: 13 * GB)
     disks.update(archive=20 * GB, database=35 * GB)
     budget = mb.disk_budget()
@@ -154,7 +161,7 @@ def line(monkeypatch):
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     jobs = []
     for loader, family in ((mb, "musicbrainz"), (lb, "listenbrainz")):
-        monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+        _holds_nothing(monkeypatch, loader)
         monkeypatch.setattr(loader, "to_mend", lambda: False)
         jobs.append(dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
                                      notify=lambda: None))
@@ -182,6 +189,37 @@ def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, t
     assert statistics.disk_budget()["kept_gb"] == 4.8
     statistics.start()
     assert dump_job._line == [catalogue, statistics]
+
+
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_a_starts_job_that_only_mends_keeps_no_room_from_the_other(monkeypatch, disks, line, on_disk):
+    """It writes nothing: 32.1 GB were kept from the statistics for a catalogue nobody was loading."""
+    catalogue, statistics = line
+    disks.update(archive=60 * GB, database=60 * GB)
+    monkeypatch.setattr(mb, "to_mend", lambda: True)
+    monkeypatch.setattr(mb, "cut_on_disk", lambda: {"version": "20261215-000000"} if on_disk else None)
+    catalogue.finish_cut()
+    assert catalogue.state["running"] and statistics.disk_budget()["can_fit"] is not on_disk
+    catalogue.start()                                       # asked for: it is to download, and takes its room
+    assert not statistics.disk_budget()["can_fit"]
+
+
+def test_the_archive_that_goes_before_the_second_begins_is_its_room(monkeypatch, disks, line):
+    """60 GB were free: 24.9 are the statistics' archive, which goes as their load ends. The catalogue was
+    refused for its 42."""
+    catalogue, statistics = line
+    disks.update(archive=60 * GB, database=60 * GB)
+    statistics.start()
+    archive = Path(lb._DATA) / "listenbrainz-statistics-dump-20261215-000000.tar.zst"
+    archive.parent.mkdir()
+    with open(archive, "wb") as f:
+        f.truncate(int(24.9 * GB))
+    disks.update(archive=int(35.1 * GB), database=int(35.1 * GB))
+    budget = catalogue.disk_budget()
+    assert (budget["free_gb"], budget["kept_gb"], budget["kept_for"]) == (58.9, 0, [])
+    catalogue.start()
+    monkeypatch.setattr("ml_stack.to_write", lambda: 20 * GB)
+    assert catalogue.disk_budget()["kept_for"] == ["models"] and catalogue.disk_budget()["free_gb"] == 38.9
 
 
 def test_the_firsts_tables_are_kept_on_the_disk_they_go_to(monkeypatch, disks, line):
@@ -272,9 +310,28 @@ def test_a_measurement_that_fails_is_unknown_and_said(monkeypatch, tmp_path, cap
         maintenance_db = "postgres"
 
         def connect(self, dbname, admin):
-            raise psycopg2.OperationalError("no such role")
+            raise psycopg2.OperationalError("sorry, too many clients already")
     monkeypatch.setattr("backup.pg_target", Server)
-    assert dump_common.free_in_database() is None and "no such role" in caplog.text
+    with pytest.raises(dump_common.NoDatabase, match="the database gives no connection: sorry, too many clients"):
+        dump_common.free_in_database()
+
+
+def test_a_server_that_gives_no_connection_lets_no_load_onto_a_full_disk(monkeypatch, disks):
+    """Read as a disk that does not say, it left one with 15 GB free to a load of 42: the archive's part alone
+    was asked, as where the database is on another."""
+    from fastapi import HTTPException
+    from routers import settings
+    job, queued = _job(monkeypatch, mb, "musicbrainz")
+    disks["archive"] = 15 * GB
+
+    def none():
+        raise dump_common.NoDatabase("the database gives no connection: sorry")
+    monkeypatch.setattr(dump_common, "free_in_database", none)
+    for asked in (lambda: settings._dump_update(job, False), lambda: settings._dump_status(job)):
+        with pytest.raises(HTTPException) as said:
+            asked()
+        assert said.value.status_code == 503 and "gives no connection" in said.value.detail
+    assert not queued and job.state["error"] == "the database gives no connection: sorry"
 
 
 def test_the_database_says_what_is_free_where_it_keeps_its_data(scratch_dsn, monkeypatch):

@@ -188,7 +188,7 @@ def test_a_failed_copy_keeps_the_old_rows_and_their_indexes(pool, tmp_path, monk
     # Three fields of mb_area's fourteen: the COPY fails on the first row.
     _archive(tmp_path, [("area", b"3\t\\N\tFrance\n")])
 
-    with pytest.raises(psycopg2.Error):
+    with pytest.raises(mb.BadArchive, match="missing data for column"):
         mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
 
     cur.execute("SELECT id, name FROM mb_area ORDER BY id")
@@ -273,7 +273,6 @@ def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_
 
 
 def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
-    import psycopg2
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     # The link member precedes url, as in the real core archive, so it is
     # spooled; the url row is a field short, so the url COPY fails after it.
@@ -282,10 +281,10 @@ def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
         ("url", b"1\t\\N\thttps://jonhopkins.bandcamp.com/\t0\n"),
     ])
 
-    with pytest.raises(psycopg2.Error):
+    with pytest.raises(mb.BadArchive, match="missing data for column"):
         mb.stream_load("mbdump", NEW,
                        tables=[("mb_url", "url"), ("mb_l_artist_url", "l_artist_url")])
-    assert not (tmp_path / "spool_mb_l_artist_url.tsv").exists()
+    assert not list(tmp_path.glob("spool_*"))
 
 
 def test_the_voice_tables_load_from_an_archive_that_streams_them_before_link(pool, tmp_path, monkeypatch):

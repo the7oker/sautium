@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import tarfile
 import threading
 import time
 from contextlib import contextmanager
@@ -83,18 +84,24 @@ def free_beside(folder: str) -> Optional[int]:
         return None
 
 
+class NoDatabase(RuntimeError):
+    """The server gave no connection to ask it by."""
+
+
 def free_in_database() -> Optional[int]:
     """The bytes free where PostgreSQL keeps its data, asked as a restore asks
     it (node_backup.free_where_kept): in Docker it is a volume, on another
-    disk than the checkout's folders may be. None: it does not say."""
+    disk than the checkout's folders may be. None: a server that answers does
+    not say. One that gives no connection says nothing of its disk, and is an
+    error: read as a disk that does not say, it would let a load onto a full
+    one."""
     import backup
     import psycopg2
     target = backup.pg_target()
     try:
         conn = target.connect(target.maintenance_db, admin=True)
     except psycopg2.Error as e:
-        logger.warning("the free space where the database is kept is not known: %s", str(e).strip())
-        return None
+        raise NoDatabase(f"the database gives no connection: {str(e).strip().splitlines()[0]}") from e
     try:
         return node_backup.free_where_kept(conn)
     finally:
@@ -126,11 +133,12 @@ def to_write(sizes: Dump, data_dir: str, files: Tuple[str, ...], in_database: in
 def _kept_from(room: int, where: Optional[str], ahead: Tuple[Tuple[str, Tuple[int, int]], ...]) -> Dict[str, int]:
     """Of the `room` free on a disk, what others on their way in are to take
     before a load begins, by whose it is: the models, and the loads that run
-    before it. `where`: the disk, as disk_budget names it."""
+    before it. Less than nothing for one that gives back more, its archive.
+    `where`: the disk, as disk_budget names it."""
     kept = {"models": _models_to_write(room)}
     for family, (beside, within) in ahead:
         kept[family] = {None: beside + within, "archive": beside, "database": within}[where]
-    return {whose: rest for whose, rest in kept.items() if rest > 0}
+    return kept
 
 
 def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int,
@@ -147,10 +155,11 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     spare again, which is there for what others wrote meanwhile. So a load
     that was let in once is let in again on the same disk, wherever it was cut.
 
-    What others are to take before it begins is taken off what is free:
-    `kept_gb`, `kept_for` whom — the AI models being installed, and the loads
-    `ahead` of it (a family and its loader's to_write). Each priced the disk
-    alone, and the later met it full, hours in.
+    What others are to take before it begins is taken off what is free, and
+    what they are to give back is added to it: the AI models being installed,
+    and the loads `ahead` of it (a family and its loader's to_write). Each
+    priced the disk alone, and the later met it full, hours in. `kept_gb` is
+    what is taken, `kept_for` whom.
 
     Of a disk that does not say what it has free nothing is asked, as by a
     restore: `unknown` names it, and `free_gb` is None where neither says."""
@@ -173,7 +182,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
         if room is not None:
             kept = _kept_from(room, where, ahead)
             left = max(0, room - sum(kept.values()))
-            said.append((left - need, where, need, left, kept))
+            said.append((left - need, where, need, left, {whose: rest for whose, rest in kept.items() if rest > 0}))
     _spare, where, need, room, kept = (min(said, key=lambda disk: disk[0]) if said
                                        else (0, None, sum(needs), None, {}))
     return {
@@ -386,7 +395,7 @@ def verify_sha256(path: str, expected_hex: str,
     """Fail closed: a mismatch raises, the caller decides about the file."""
     got = sha256_file(path, on_bytes, hold)
     if got != expected_hex.strip().lower():
-        raise RuntimeError(f"checksum mismatch for {os.path.basename(path)}: "
+        raise BadArchive(f"checksum mismatch for {os.path.basename(path)}: "
                            f"expected {expected_hex}, got {got}")
 
 
@@ -399,10 +408,81 @@ def verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> s
         verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
             {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
             hold=hold)
-    except RuntimeError:
+    except BadArchive:
         os.remove(path)
         raise
     return path
+
+
+# ── an archive that is no good ───────────────────────────────────────────────
+
+class BadArchive(RuntimeError):
+    """The archive's own fault, not the machine's: its bytes are not the
+    mirror's, they are no archive, it lacks a member, or its rows are none of
+    the table's. A full disk, one that cannot be read and a database that went
+    away are no fault of its."""
+
+
+@contextmanager
+def refusing(refused_key: str, version: str, path: str, *gone: str):
+    """A bad archive of `version` is removed, for the next load to take the
+    mirror's newest: kept, it would fail each load to come, and nothing but
+    Delete would end that. `refused_key` keeps which version it was, so that a
+    night's check does not fetch it anew each night (DumpJob.nightly_check);
+    the settings `gone` go with it."""
+    from db_pool import transaction
+    try:
+        yield
+    except BadArchive:
+        Path(path).unlink(missing_ok=True)
+        with transaction() as cur:
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (refused_key, json.dumps(version)))
+            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+        raise
+
+
+@contextmanager
+def reading(path: str, *broken: type):
+    """The archive at `path` read as one: the stream that breaks in it is its
+    fault. `broken`: the errors its compression has of its own; bz2's is an
+    OSError the system gave no number."""
+    try:
+        yield
+    except (tarfile.TarError, EOFError, OSError, *broken) as e:
+        if isinstance(e, OSError) and e.errno is not None:
+            raise
+        raise BadArchive(f"{os.path.basename(path)} cannot be read: {e}") from e
+
+
+class _Rows:
+    """A COPY's source that keeps its own error: psycopg2 makes one of the
+    server's of it."""
+
+    def __init__(self, fh):
+        self._fh, self.failed = fh, None
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._fh.read(size)
+        except Exception as e:
+            self.failed = e
+            raise
+
+
+def copy_rows(cur, statement: str, rows, path: str) -> None:
+    """COPY from the archive at `path`, under `reading`. Rows the parser or
+    the server cannot take are the archive's fault."""
+    import psycopg2
+    source = _Rows(rows)
+    try:
+        cur.copy_expert(statement, source)
+    except psycopg2.Error as e:
+        fault = source.failed or e
+        if not isinstance(fault, (ValueError, LookupError, TypeError, AttributeError,
+                                  psycopg2.DataError, psycopg2.IntegrityError)):
+            raise fault
+        raise BadArchive(f"{os.path.basename(path)} cannot be read: {(str(fault) or repr(fault)).splitlines()[0]}") from fault
 
 
 # ── a table's change of place ────────────────────────────────────────────────
@@ -570,14 +650,19 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                     live: Optional[ProgressCb] = None) -> None:
     """Each build in its own transaction: SET LOCAL scopes the memory/parallel
     bump to the statement, and a write-free transaction is what allows the
-    parallel (leader+workers) build path at all. ``on_frac`` gets the
+    parallel (leader+workers) build path at all. A key (live_index_ddl's form)
+    of a table nobody reads yet is attached in one of its own after its index's:
+    it has its table alone to its commit, and the commit of an index puts all
+    of it on the disk. ``on_frac`` gets the
     rebuild fraction [0..1], fed between indexes AND (via the watcher)
     inside each multi-minute build; ``hold`` is asked before each build,
     outside its transaction: for tables nobody reads yet alone — one in use
     is never left without its indexes for as long as an evening's listen or
     the quiet hours last. ``live``: the tables are in use, so a key, whose
     constraint wants its table alone, is built as a change of place is made,
-    and this hears it wait. ``conn`` must be in autocommit mode."""
+    and this hears it wait; both in one there, for the index left alone would
+    pass for the key it has the name of. ``conn`` must be in autocommit
+    mode."""
     n = len(ddl)
     if not n:
         return
@@ -592,10 +677,11 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                                    args=(pid, i, n, on_frac, stop), daemon=True)
         watcher.start()
         try:
-            with (change_place(conn, live) if live and is_key(stmt) else _in_transaction(conn)) as cur:
-                cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
-                cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
-                cur.execute(stmt)
+            for step in [stmt] if live else stmt.split("; "):
+                with (change_place(conn, live) if live and is_key(step) else _in_transaction(conn)) as cur:
+                    cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
+                    cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
+                    cur.execute(step)
         finally:
             stop.set()
             watcher.join()
@@ -617,7 +703,44 @@ def unlock_all(conn) -> None:
         cur.execute("SELECT pg_advisory_unlock_all()")
 
 
-# ── a cut load's working tables ──────────────────────────────────────────────
+@contextmanager
+def load_lock(lock_key: int):
+    """`lock_key`, a loader's, held exclusive from the first COPY of a load
+    until its completion marker is written: `hold()` takes it, the block's end
+    releases it. A rebuild of the slice catalogue that waited on it then finds
+    the marker and leaves the dump alone (desktop/p2p/slice_rebuild.rebuild),
+    instead of truncating it between the COPY and the marker; and another
+    process's load of the same version finds it loaded."""
+    from db_pool import get_conn
+    with get_conn() as conn:
+        held = []
+
+        def hold() -> None:
+            if not held:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
+                held.append(True)
+        try:
+            yield hold
+        finally:
+            unlock_all(conn)
+
+
+# ── a cut load ───────────────────────────────────────────────────────────────
+
+def record_load(key: str, version: str, sums, held: int, paths) -> None:
+    """A load begins, under its lock, and says so: what is found at `key`
+    where none runs is a load that was cut. Not one whose archives, `paths`,
+    another process's load took while this one waited for the lock: nothing
+    could finish it."""
+    from db_pool import db_execute
+    for path in paths:
+        if not os.path.exists(path):
+            raise RuntimeError(f"dump not found: {path}")
+    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
+               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+               {"k": key, "v": json.dumps({"version": version, "sha256": sums, "held": held})})
+
 
 def begun_with(held: int, loaded: bool, cut: Optional[Dict]) -> int:
     """The bytes a load's tables took as it began: `held`, what they take
@@ -634,22 +757,34 @@ def drop_working(lock_key: int, tables, parked=()) -> None:
     gone before the disk is asked for the next: gigabytes no page shows. Not
     while a load runs in another process, whose they are then: its lock,
     `lock_key`, is asked for as the readers of the tables hold it, shared, and
-    never waited for."""
-    from db_pool import get_conn
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
-        if not cur.fetchone()[0]:
-            return
+    never waited for. A pg_dump by hand reads these tables too: the wait for
+    it ends with the node, as a change of place's does."""
+    from db_pool import ends_with_node, get_conn
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
+            if not cur.fetchone()[0]:
+                return
         try:
             for path in parked:
-                os.remove(path)
+                Path(path).unlink(missing_ok=True)
             left = table_stats(tables)
             if left:
-                cur.execute("DROP TABLE " + ", ".join(left))
+                with ends_with_node(conn), conn.cursor() as cur:
+                    cur.execute("DROP TABLE IF EXISTS " + ", ".join(left))
                 logger.warning("dropped what a load that was cut left: %s (%.1f GB)", ", ".join(sorted(left)),
                                sum(t["bytes"] for t in left.values()) / 1e9)
         finally:
-            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (lock_key,))
+            unlock_all(conn)
+
+
+def standing(tables) -> list:
+    """Which of `tables` there are. By the catalog alone: a size is asked of
+    the table, and waits for whoever has it to himself or stands in line to."""
+    from db_pool import db_query
+    return [r["relname"] for r in db_query(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)", {"t": list(tables)})]
 
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:

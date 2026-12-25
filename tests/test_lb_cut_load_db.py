@@ -21,7 +21,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 import dump_job  # noqa: E402
-from tests.test_mb_cut_load_db import Cut, _ended  # noqa: E402
+from tests.test_mb_cut_load_db import BY, ByHand, Cut, _asked, _ended, _refused  # noqa: E402
 
 lb = pytest.importorskip("lb_dump_load")
 zstandard = pytest.importorskip("zstandard")
@@ -109,7 +109,7 @@ def job(statistics, monkeypatch):
 
 
 def _nothing_left(node) -> bool:
-    return (not list(node.data.iterdir()) and not lb.stats()["working_bytes"] and lb.load_cut() is None
+    return (not list(node.data.iterdir()) and not lb.working_bytes() and lb.load_cut() is None
             and not lb.cut_short())
 
 
@@ -144,28 +144,105 @@ def test_a_cut_load_of_before_the_record_is_told_by_its_working_tables(statistic
     statistics.cut_at("_aggregate")
     statistics.cur.execute("DELETE FROM user_settings WHERE key = 'listenbrainz.load_under_way'")
     assert job.section()["cut"]
-    statistics.publish(NEW)                                 # it asks for the newest version
+    job.finish_cut()                                        # puts right what it left, and asks no mirror
+    assert _ended(job) and job.state["error"] is None and not lb.cut_short()
+    assert job.section()["cut"]                             # its archive, for Download or Delete
+    statistics.publish(NEW)
+    assert _asked(job, "Update") and lb.loaded_version() == NEW and _nothing_left(statistics)
+
+
+def test_a_start_downloads_nothing_for_a_table_an_older_load_left(statistics, job, monkeypatch):
+    """0.3.21's update that failed for the disk, the automatic update off: the first start of the next release
+    fetched 25 GB."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    monkeypatch.setattr(lb, "latest_version", lambda: 1 / 0)
+    statistics.cur.execute("CREATE TABLE lb_stage_recording (n int)")
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
+    assert _ended(job) and job.state["error"] is None and _nothing_left(statistics) and lb.loaded_version() == OLD
 
 
-def test_a_cut_load_whose_archive_is_gone_or_spoiled_takes_the_newest_version(statistics, job):
+@BY
+@pytest.mark.parametrize("newest", [NEWER, OLD], ids=["a newer one", "the one held"])
+def test_a_cut_update_whose_archive_is_gone_is_finished_when_asked_for(statistics, job, by, newest):
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.cut_at("change_place")
+    Path(lb._archive_path(NEW)).unlink()
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and lb.load_cut() and not lb.to_mend()
+    job.finish_cut()
+    assert not job.state["running"]
+    statistics.publish(newest)
+    assert _asked(job, by) and lb.loaded_version() == newest and lb.stats()["loaded"]
+    # The older one held is the mirror's newest: these tables were never touched, and Update says so
+    assert (by, newest) == ("the night", OLD) or lb.load_cut() is None
+
+
+def test_a_cut_load_whose_archive_is_spoiled_takes_the_newest_version_when_asked(statistics, job):
     statistics.cut_at("_aggregate")
     archive = Path(lb._archive_path(NEW))
     archive.write_bytes(archive.read_bytes()[:-20])
     job.finish_cut()
     assert _ended(job) and "checksum mismatch" in job.state["error"]
-    assert not archive.exists() and job.section()["cut"]    # the next one fetches it
-    statistics.publish(NEWER)
+    assert not archive.exists() and job.section()["cut"]
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER and _nothing_left(statistics)
+    assert _ended(job) and job.section()["cut"]             # no start fetches it
+    statistics.publish(NEWER)
+    assert _asked(job, "Update") and lb.loaded_version() == NEWER and _nothing_left(statistics)
+
+
+@pytest.mark.parametrize("bad", ["a member missing", "a listener short", "a broken stream", "no archive"])
+def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(statistics, job, monkeypatch, bad):
+    """Its checksum is the mirror's. The older statistics are whole, so nothing is left to finish."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.publish(NEW)
+    path = Path(lb._archive_path(NEW))
+    text = zstandard.ZstdDecompressor().decompress(path.read_bytes())
+    path.write_bytes({"a member missing": lambda: zstandard.compress(text.replace(b"recordings_all", b"recordings_not")),
+                      "a listener short": lambda: zstandard.compress(text.replace(b'{"user_id": 3', b'{"user_id" 33')),
+                      "a broken stream": lambda: path.read_bytes()[:200] + bytes(200),
+                      "no archive": lambda: b"<html>Not found</html>"}[bad]())
+    monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
+    job.start()
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
+    assert lb.loaded_version() == OLD and lb.load_cut() is None and lb.stats()["loaded"]
+    statistics.publish(NEWER)
+    job.start()
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER
+    assert _nothing_left(statistics) and _refused(statistics) is None
+
+
+@pytest.mark.parametrize("place", ["lb_dump_load.rebuild_indexes", "lb_dump_load._mark_loaded"],
+                         ids=["at a table", "past the last"])
+def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(statistics, job, monkeypatch, place):
+    statistics.publish(NEW)
+    loads = []
+    monkeypatch.setattr(lb, "stream_load", lambda *a, load=lb.stream_load, **k: (loads.append(a), load(*a, **k))[1])
+    by_hand = ByHand(monkeypatch, lb, place)
+    job.finish_cut()
+    by_hand.ends_beside(job, statistics)
+    assert job.state["error"] is None and len(loads) == 1
+    assert lb.loaded_version() == NEW and _nothing_left(statistics)
+
+
+def test_an_archive_another_load_took_leaves_no_record(statistics, job, monkeypatch):
+    """A load by hand of another version began meanwhile: it removes what is not its own."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.publish(NEW)
+    monkeypatch.setattr(lb, "verified", lambda path, *a: Path(path).unlink() or path)
+    job.start()
+    assert _ended(job) and "dump not found" in job.state["error"]
+    assert lb.load_cut() is None and lb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("cut", ["in the load", "in the download"])
 def test_delete_takes_all_a_cut_load_left(statistics, job, cut):
     if cut == "in the load":
         statistics.cut_at("rebuild_indexes")
-        assert lb.stats()["working_bytes"]
+        assert lb.working_bytes()
     else:
         Path(lb._archive_path(NEW)).write_bytes(b"x" * 1000)
     assert job.section()["cut"]                             # so the page offers it
