@@ -1481,9 +1481,13 @@ every song under it, in the copy's album tag ("Live at …", "… Demos",
 "Live and Let Die", "Demolition", "Demos & Rarities", a concerto spelt "Piano
 Concert in A minor", nor the name of the band Live before its album's);
 MusicBrainz in the recording's name and comment, the track's, and the names,
-comments and types of the discs, releases and groups it stands on. Where
-MusicBrainz calls three in four of a release's songs one ("Harbour (live)"
-all down a concert) and the copy's tag is that release's name or its group's,
+comments and types of the discs, releases and groups it stands on. Of a whole
+catalogue (`_recs`) that word is read for the versions the files asked claim
+alone: the artist's own files, in the residue and the AI canon's album tier
+every file of the albums asked (`_load_recs`, since 2026-12-25,
+RESIDUE-TIME-1). Where MusicBrainz calls three in four of a release's songs
+one ("Harbour (live)" all down a concert) and the copy's tag is that release's
+name or its group's,
 the copy says it too (`_called`): the tag need not. A file within 2 s of the
 recording is that take though MusicBrainz says nothing, except for an
 instrumental, a karaoke or an a cappella, which last as long as the song. The

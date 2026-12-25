@@ -247,7 +247,17 @@ SELECT rec, track, 'overlap_verified', %(mv)s FROM held_by
           IS DISTINCT FROM (EXCLUDED.track_id, EXCLUDED.confidence, EXCLUDED.matcher_version)"""
 
 
+def _numbers(col: str) -> str:
+    """title_numbers of a title that can hold one: a digit, or a movement's
+    numeral with its point. Seven in eight hold neither, and over an artist's
+    whole catalogue the function costs what all else of a row does."""
+    return f"CASE WHEN lower({col}) ~ '[0-9]|[ivx]\\.' THEN title_numbers({col}) ELSE ARRAY[]::text[] END"
+
+
 # Materialise the candidate artist(s)' recordings into a session temp table once.
+# What MusicBrainz says is read of the versions the files claim alone (_load_recs):
+# nothing else of `says` is ever weighed (versions.same), and most files claim none.
+_CLAIMED = "%(claimed)s"
 _RECS_SQL = f"""
 CREATE TEMP TABLE _recs AS
 WITH cand AS (SELECT id, gid FROM mb_artist WHERE gid = ANY(%(cands)s::uuid[])),
@@ -257,8 +267,8 @@ cand_credit AS (
 ),
 named AS (
 SELECT rec.id, rec.gid::text AS rec_mbid, cc.artist_mbid,
-       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums, {_mix('rec.name')} AS mix,
-       {versions.says("concat_ws(' ', rec.name, rec.comment)")} AS says, {versions.claims('rec.name')} AS claims
+       {_norm('rec.name')} AS rname, rec.length, {_numbers('rec.name')} AS nums, {_mix('rec.name')} AS mix,
+       {versions.says("concat_ws(' ', rec.name, rec.comment)", _CLAIMED)} AS says, {versions.claims('rec.name')} AS claims
 FROM mb_recording rec JOIN cand_credit cc ON cc.artist_credit = rec.artist_credit
 UNION
 -- per-release TRACK variants: identity stays the recording, only the matchable
@@ -272,8 +282,8 @@ UNION
 -- holds it (CANON-COST-2 §2.3: Nonesuch's "Music for 18 Musicians", its
 -- tracks credited to Steve Reich, its recordings to Steve Reich and Musicians)
 SELECT rec.id, rec.gid::text, cc.artist_mbid,
-       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name), {_mix('mt.name')},
-       {versions.says("concat_ws(' ', rec.name, rec.comment, mt.name)")}, {versions.claims('mt.name')}
+       {_norm('mt.name')}, coalesce(mt.length, rec.length), {_numbers('mt.name')}, {_mix('mt.name')},
+       {versions.says("concat_ws(' ', rec.name, rec.comment, mt.name)", _CLAIMED)}, {versions.claims('mt.name')}
 FROM mb_track mt
 JOIN cand_credit cc ON cc.artist_credit = mt.artist_credit
 JOIN mb_recording rec ON rec.id = mt.recording
@@ -281,34 +291,38 @@ WHERE {_norm('mt.name')} <> {_norm('rec.name')}
    OR (mt.length IS NOT NULL AND (rec.length IS NULL OR abs(mt.length - rec.length) >= 1000))
    OR NOT EXISTS (SELECT 1 FROM cand_credit c2 WHERE c2.artist_credit = rec.artist_credit)
 ),
-on_release AS (   -- what the releases they stand on say of them, for an artist whose files name a version
-    SELECT DISTINCT mt.recording, md.release, {versions.says("concat_ws(' ', mt.name, md.name)")} AS says
-      FROM (SELECT DISTINCT id FROM named) n JOIN mb_track mt ON mt.recording = n.id JOIN mb_medium md ON md.id = mt.medium
-     WHERE %(versions)s
+on_release AS (   -- what the releases they stand on say of them, where a file claims a version their own names leave out
+    SELECT DISTINCT mt.recording, md.release, {versions.says("concat_ws(' ', mt.name, md.name)", _CLAIMED)} AS says
+      FROM (SELECT DISTINCT id FROM named WHERE says <> {_CLAIMED}) n
+      JOIN mb_track mt ON mt.recording = n.id JOIN mb_medium md ON md.id = mt.medium
+     WHERE {_CLAIMED} <> 0
+),
+releases AS MATERIALIZED (   -- each read once, not for every recording on it
+    SELECT rl.id, {versions.release_says(claimed=_CLAIMED)} AS says
+      FROM (SELECT DISTINCT release FROM on_release) d
+      JOIN mb_release rl ON rl.id = d.release JOIN mb_release_group g ON g.id = rl.release_group
 ),
 heard AS (
     SELECT o.recording, bit_or(o.says | w.says) AS says
-      FROM on_release o
-      JOIN (SELECT rl.id, {versions.release_says()} AS says
-              FROM (SELECT DISTINCT release FROM on_release) d
-              JOIN mb_release rl ON rl.id = d.release JOIN mb_release_group g ON g.id = rl.release_group) w ON w.id = o.release
+      FROM on_release o JOIN releases w ON w.id = o.release
      GROUP BY o.recording
 )
 SELECT n.id, n.rec_mbid, n.artist_mbid, n.rname, n.length, n.nums, n.mix, n.claims, n.says | coalesce(h.says, 0) AS says
   FROM named n LEFT JOIN heard h ON h.recording = n.id
 """
 
-# Whether any of the artist's files names a version (canon.versions): for the
-# most of artists none does, and what the releases say is not read.
-_NAMES_VERSIONS_SQL = f"""
-SELECT 1 FROM track_artists ta
-  JOIN tracks t ON t.id = ta.track_id
-  JOIN owned_files f ON f.track_id = t.id
-  JOIN album_variants av ON av.id = f.album_variant_id
-  JOIN albums a ON a.id = av.album_id
- WHERE ta.artist_id = %(artist)s::uuid AND ta.role = 'primary'
-   AND ({versions.claims('t.title')} | {versions.album_claims('coalesce(av.raw_title, a.title)')}) <> 0
- LIMIT 1"""
+# The versions the files asked claim (canon.versions), as bits
+_CLAIMED_SQL = f"""
+SELECT coalesce(bit_or(x.claims), 0) AS bits
+  FROM (SELECT {versions.of_file()}
+          FROM owned_files f
+          JOIN tracks t ON t.id = f.track_id
+          JOIN album_variants av ON av.id = f.album_variant_id
+          JOIN albums a ON a.id = av.album_id
+         WHERE {{asked}}) x"""
+_CLAIMED_BY_HIS = _CLAIMED_SQL.format(asked="f.track_id IN (SELECT ta.track_id FROM track_artists ta "
+                                            "WHERE ta.artist_id = %(artist)s::uuid AND ta.role = 'primary')")
+_CLAIMED_ON_ALBUMS = _CLAIMED_SQL.format(asked="a.id = ANY(%(albums)s::uuid[])")
 
 
 # What a copy's songs are called on the releases of its own name (versions.mostly)
@@ -319,28 +333,32 @@ _CALLED_SQL = f"""
 INSERT INTO _called
 WITH tag AS (
     SELECT DISTINCT v.variant, f_unaccent({_norm('v.name')}) AS name
-      FROM unnest(%(variants)s::int[], %(names)s::text[]) AS v(variant, name))
+      FROM unnest(%(variants)s::int[], %(names)s::text[]) AS v(variant, name)),
+rel AS MATERIALIZED (   -- each name folded once, not for every tag
+    SELECT rl.id, f_unaccent({_norm('rl.name')}) AS name, f_unaccent({_norm('g.name')}) AS group_name
+      FROM mb_release rl JOIN mb_release_group g ON g.id = rl.release_group
+     WHERE rl.id = ANY(%(releases)s::int[]) AND (rl.status IS NULL OR rl.status NOT IN (3, 4)))
 SELECT x.variant, bit_or(x.bits)
   FROM (SELECT tag.variant, {versions.mostly(versions.claims('mt.name'))} AS bits
-          FROM mb_release rl
-          JOIN mb_release_group g ON g.id = rl.release_group
-          JOIN tag ON tag.name IN (f_unaccent({_norm('rl.name')}), f_unaccent({_norm('g.name')}))
-          JOIN mb_medium md ON md.release = rl.id
+          FROM rel
+          JOIN tag ON tag.name IN (rel.name, rel.group_name)
+          JOIN mb_medium md ON md.release = rel.id
           JOIN mb_track mt ON mt.medium = md.id
-         WHERE rl.id = ANY(%(releases)s::int[]) AND (rl.status IS NULL OR rl.status NOT IN (3, 4))
-         GROUP BY tag.variant, rl.id) x
+         GROUP BY tag.variant, rel.id) x
  WHERE x.bits <> 0 GROUP BY x.variant"""
 
 
-def _load_recs(cur, cands: list, artist_id) -> None:
-    """The candidates' recordings (_recs) for the artist's files, indexed, and
-    what the releases his copies are named after call their songs (_called).
-    _recs in one statement: rows updated before the indexes are built leave
-    them out of use for the rest of the transaction."""
-    cur.execute(_NAMES_VERSIONS_SQL, {"artist": str(artist_id)})
-    named = cur.fetchone() is not None
+def _load_recs(cur, cands: list, artist_id, albums: Optional[list] = None) -> None:
+    """The candidates' recordings (_recs) for the artist's files, or, asked for
+    some `albums` alone, for every file of theirs, indexed, and what the
+    releases his copies are named after call their songs (_called). _recs in
+    one statement: rows updated before the indexes are built leave them out of
+    use for the rest of the transaction."""
+    asked = {"artist": str(artist_id), "albums": albums}
+    cur.execute(_CLAIMED_BY_HIS if albums is None else _CLAIMED_ON_ALBUMS, asked)
+    claimed = cur.fetchone()["bits"]
     cur.execute(_RECS_DROP)
-    cur.execute(_RECS_SQL, {"cands": cands, "versions": named})
+    cur.execute(_RECS_SQL, {"cands": cands, "claimed": claimed})
     cur.execute("CREATE INDEX ON _recs (rname)")                       # exact (=)
     cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")  # fuzzy (%)
     cur.execute(_CALLED_TABLE)
@@ -353,7 +371,8 @@ def _load_recs(cur, cands: list, artist_id) -> None:
     cur.execute("""SELECT DISTINCT av.id AS variant, coalesce(av.raw_title, a.title) AS tag
                      FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                      JOIN album_variants av ON av.id = f.album_variant_id JOIN albums a ON a.id = av.album_id
-                    WHERE ta.artist_id = %s::uuid AND ta.role = 'primary'""", (str(artist_id),))
+                    WHERE ta.artist_id = %(artist)s::uuid AND ta.role = 'primary'
+                      AND (%(albums)s::uuid[] IS NULL OR a.id = ANY(%(albums)s::uuid[]))""", asked)
     names = [(r["variant"], n) for r in cur.fetchall() if r["tag"] for n in {r["tag"], base_title(r["tag"])}]
     cur.execute(_CALLED_SQL, {"variants": [v for v, _n in names], "names": [n for _v, n in names], "releases": releases})
 
@@ -3062,7 +3081,7 @@ def residue_tables(cur, aid: str, mbids: list, albums: list) -> tuple:
     weighs, and the candidates the AI canon's album tier is shown and held
     to (canon.ai_album)."""
     residue_drop(cur)
-    _load_recs(cur, mbids, aid)
+    _load_recs(cur, mbids, aid, [a["album_id"] for a in albums])
     cur.execute("ANALYZE _recs")
     cur.execute("CREATE TEMP TABLE _rtitle (album_id text PRIMARY KEY, atitle text, abase text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _rtitle VALUES %s",
