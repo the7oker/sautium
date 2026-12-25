@@ -14059,6 +14059,42 @@ def test_a_queue_left_short_behind_an_entry_of_theirs_and_the_play_that_takes_it
         fake.playlist, b._mirror, fake.track)
 
 
+@pytest.mark.parametrize("case", ["a file queued twice", "the restart found before the next add"])
+def test_a_press_a_restart_falls_into_starts_no_track_by_a_place_that_moved(fake, output, monkeypatch, case):
+    """HQPlayer restarts after the first track a tap's hand-over gave it. The
+    second of a file queued twice, taken by the new run, does not stand for
+    the first; and where another read found the connection ended before the
+    batch went on, the first track is counted to the run that took it. Either
+    way the tap's place is another track's in what is left."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    if case == "a file queued twice":
+        mgr.queue.replace([_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 1, 2)])
+    want = [_A.format(i) for i in ((1, 1, 2) if case == "a file queued twice" else (1, 2, 3))]
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    adds, real, played = [], HQPlayerClient.playlist_add, []
+
+    def added(self, uri, **kw):
+        took = real(self, uri, **kw)
+        adds.append(uri)
+        if len(adds) == 1:
+            fake.restart()
+            if case != "a file queued twice":
+                self.get_status()                   # finds it, as a read of the poller's would
+        return took
+    monkeypatch.setattr(HQPlayerClient, "playlist_add", added)
+    sounds = fake._took
+
+    def took(*a, **kw):
+        sounds(*a, **kw)
+        played.append(fake.playlist[fake.track - 1] if 1 <= fake.track <= len(fake.playlist) else None)
+    monkeypatch.setattr(fake, "_took", took)
+    assert b.select(2)
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=20), (b._mirror, fake.playlist)
+    _settled(fake)
+    assert set(played) <= {want[1]}, played
+
+
 def test_a_connection_lost_amid_a_hand_over_goes_on_where_hqplayer_kept_what_it_took(
         fake, output, monkeypatch):
     """The connection ends after the first track of a new queue and HQPlayer
