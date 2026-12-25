@@ -542,8 +542,11 @@ def stream_load(archive: str, version: str,
     until then. ``anew``: the first load of a node without the dump was cut,
     and each table is emptied of what that one brought before its rows come
     again: twice at once, the largest does not fit the disk the load was let
-    onto, and nobody's whole catalogue is taken away. Returns
-    ``{table: load_order}``."""
+    onto, and nobody's whole catalogue is taken away. It stays empty until its
+    own load is in, a wait for a backup included, or for good where that never
+    is; so the ledger of the slices taken from peers goes in the transaction
+    that empties it, and they are asked again for what it had of them.
+    Returns ``{table: load_order}``."""
     from db_pool import get_conn
     path = _dump_path(archive, version)
     if not os.path.exists(path):
@@ -597,6 +600,7 @@ def stream_load(archive: str, version: str,
                     if anew:
                         with change_place(conn, progress_cb) as cur:
                             cur.execute(f"TRUNCATE {table}")
+                            cur.execute("DELETE FROM mb_slice_fetches")
                     with conn.cursor() as cur:
                         # Copied beside the live table, which is locked for
                         # the change of place alone: a TRUNCATE held

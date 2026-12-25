@@ -404,6 +404,31 @@ def test_a_first_load_that_was_cut_is_finished_too(node, job):
     assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"] and _frozen(node)
 
 
+def test_a_table_emptied_for_its_load_is_asked_of_the_peers_again(node, monkeypatch):
+    """A first load on a node of peers' slices, cut, and cut again in a table it had emptied: the ledger went on
+    saying that the peers had answered for rows that were gone."""
+    node.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+    node.cur.execute("TRUNCATE mb_area, mb_artist, mb_tag, mb_slice_fetches")
+    node.cur.execute("INSERT INTO mb_artist (id, name) VALUES (7, 'A peer told of them')")
+    node.cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES ('a peer told of them', 1)")
+
+    def held():
+        return node.one("SELECT count(*) FROM mb_artist") > 0, node.one("SELECT count(*) FROM mb_slice_fetches")
+    node.cut_at("mb_artist", built=0)
+    assert held() == (True, 1)                                  # the first empties nothing
+
+    def copy(cur, statement, *a, real=mb.copy_rows):
+        if "mb_artist_loading" in statement:
+            raise Cut()
+        real(cur, statement, *a)
+    monkeypatch.setattr(mb, "copy_rows", copy)
+    with pytest.raises(Cut):
+        mb.download_and_load()
+    assert held() == (False, 0)
+    mb.mend()
+    assert node.indexes() == node.whole                         # the module's database, as the next test takes it
+
+
 @BY
 def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch, by):
     """Mended, nothing of it would say that the catalogue holds two versions, and its marker says one: the start
