@@ -446,6 +446,19 @@ def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
     ns.playing = psycopg2.connect(scratch_dsn)
     ns.playing.autocommit = True
     ns.playing.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+
+    def waiting() -> bool:
+        with ns.playing.cursor() as cur:
+            cur.execute(backup_mod._WAITING_MAKER_SQL, {"making": backup_mod.MAKING_LOCK_KEY,
+                                                        "playback": backup_mod.PLAYBACK_LOCK_KEY})
+            return cur.fetchone() is not None
+
+    def weekly_waits() -> None:
+        """The weekly one waits for the music as a person's backup sees it —
+        in the server, a moment after it says "paused"."""
+        assert ns.paused.wait(15)
+        _wait_for(waiting)
+    ns.weekly_waits = weekly_waits
     yield ns
     ns.person_reads.set()
     ns.playing.close()
@@ -460,7 +473,7 @@ def test_a_persons_backup_takes_the_place_of_the_weekly_one_waiting_for_the_musi
     names it (and uploads the newest file). Both results say so."""
     m = two_makers
     weekly = m.start("weekly")
-    assert m.paused.wait(15)
+    m.weekly_waits()
     assert m.files() == ["weekly.sbk.part"]
     person = m.start("person", beside_music=True)
     _wait_for(lambda: m.files() == ["person.sbk.part"])          # the weekly one gave way
@@ -481,7 +494,7 @@ def test_the_weekly_backup_is_made_after_all_when_the_one_in_its_place_ends_with
     m = two_makers
     m.person_fails.append(True)
     weekly = m.start("weekly")
-    assert m.paused.wait(15)
+    m.weekly_waits()
     person = m.start("person", beside_music=True)
     _wait_for(lambda: m.files() == ["person.sbk.part"])
     m.paused.clear()
@@ -499,7 +512,7 @@ def test_a_second_persons_backup_is_refused_while_one_takes_the_weekly_ones_plac
         backup_mod, two_makers):
     m = two_makers
     m.start("weekly")
-    assert m.paused.wait(15)
+    m.weekly_waits()
     m.start("person", beside_music=True)
     _wait_for(lambda: m.files() == ["person.sbk.part"])
     with pytest.raises(backup_mod.nb.Refused, match="another backup of this node is being made"):
