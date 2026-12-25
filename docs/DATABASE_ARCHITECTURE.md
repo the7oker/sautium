@@ -126,8 +126,12 @@ and stops at the first that can be its track; its waits end by the
 answer or the slice that comes, never by another pass. No entity is ever
 named after a service's strings or MBIDs, which are hints: a ListenBrainz
 recording MBID places a listen only on a track here that already carries
-that recording and whose title is the listen's (stage A′), and ranks first
-only inside the resolved artist's catalogue. Sautium's own plays come back
+that recording and whose title is the listen's (stage A′); inside the
+resolved artist's catalogue either service's MBID ranks its row first where
+the title is the listen's, and last where the title is one the canon's forms
+do not know but can be the same song's (a slip, a word more, another script;
+never another take or part: `scrobbles._one_song`, 2026-12-25) — else it
+says nothing. Sautium's own plays come back
 from both (it scrobbles to Last.fm and, with the person's switch, submits
 to ListenBrainz — `backend/listenbrainz_submit.py`, an outbox sent on
 events; a listen names an artist's MBID only where the artist holds one,
