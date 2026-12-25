@@ -29,7 +29,7 @@ from db_pool import (
     get_conn as _get_conn,
 )
 from play_stats import listen_track_sql
-from sql_queries import live_spans, shown_cover, song_order
+from sql_queries import live_spans, shown_cover, song_order, song_place
 from playback import tracker
 
 logger = logging.getLogger(__name__)
@@ -496,11 +496,11 @@ def _snapshot_slots_for(cur, active: dict,
         # an artist's loose tracks in their page's order, A–Z (SINGLES-1)
         cur.execute(f"""
             SELECT track_id, media_file_id FROM (
-                SELECT DISTINCT ON (mf.track_id) mf.track_id::text AS track_id, mf.id AS media_file_id,
+                SELECT DISTINCT ON ({song_place('mf')}) mf.track_id::text AS track_id, mf.id AS media_file_id,
                        mf.disc, mf.disc_number, mf.track_number
                   FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
                  WHERE av.album_id = %(al)s::uuid
-                 ORDER BY mf.track_id, (av.absent_since IS NOT NULL), mf.id) f
+                 ORDER BY {song_place('mf')}, (av.absent_since IS NOT NULL), mf.id) f
              JOIN tracks t ON t.id = f.track_id::uuid
              ORDER BY {song_order('f', 't.title', '(SELECT loose FROM albums WHERE id = %(al)s::uuid)')}, track_id
             """, {"al": album_id})

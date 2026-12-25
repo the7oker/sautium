@@ -212,6 +212,28 @@ def test_play_tracks_from_a_track_queues_the_album_and_starts_there(node):
     assert _session(node) == ("album", node["owned"], node["tracks"][2])
 
 
+def test_a_song_of_two_discs_starts_at_the_row_it_was_tapped_on(node):
+    """One track in two takes: its second row, whichever way the page asks."""
+    player, mgr, cur = node["player"], node["mgr"], node["cur"]
+    last = node["files"][-1]
+    cur.execute("UPDATE media_files SET disc = CASE WHEN id = %s THEN 2 ELSE 1 END, track_id = CASE WHEN id = %s "
+                "THEN %s ELSE track_id END", (last, last, node["tracks"][0]))
+    want = node["tracks"][:3] + node["tracks"][:1]
+    start = {"start_track_id": node["tracks"][0], "start_nth": 1}
+    player.play_tracks(player.PlayTracksRequest(track_ids=node["files"], origin="album",
+                                                origin_album_id=node["owned"], **start))
+    assert [it.track_id for it in mgr.queue.snapshot()] == want and node["out"].starts[-1] == (4, 0.0)
+    player.play_entities(player.QueueEntitiesRequest(
+        items=[player.EntityRef(kind="album", id=node["owned"])], **start))
+    assert [it.track_id for it in mgr.queue.snapshot()] == want and node["out"].starts[-1] == (4, 0.0)
+    # the disc's file went between the page and the tap: the place that is left
+    _written(node)
+    cur.execute("UPDATE media_files SET track_id = %s WHERE id = %s", (node["tracks"][3], last))
+    player.play_entities(player.QueueEntitiesRequest(
+        items=[player.EntityRef(kind="album", id=node["owned"])], **start))
+    assert node["out"].starts[-1] == (1, 0.0)
+
+
 def test_play_entities_from_a_track_queues_the_album_and_starts_there(node):
     player, mgr = node["player"], node["mgr"]
     player.play_entities(player.QueueEntitiesRequest(

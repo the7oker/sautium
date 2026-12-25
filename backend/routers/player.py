@@ -45,7 +45,7 @@ from playback.queue import resolved_durations as _resolved_durations
 from playback.sessions import _SESSION_ORIGINS
 from serving import EventStream
 from sql_queries import (ALBUM_FILES, HERE, TAG_WEIGHT, TRACK_FILES, best_rip_order, here, not_here_why, owned_rank,
-                         rip_quality, song_order)
+                         rip_quality, song_order, song_place)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +124,9 @@ class PlayTracksRequest(BaseModel):
     # "From here": the track (uuid) of the list the play starts at, the rest
     # of the list around it in the queue (B-156); None = the first
     start_track_id: Optional[str] = None
+    # … and which of that track's places in the list, from 0: a song of two
+    # discs is one track
+    start_nth: int = Field(0, ge=0)
 
 class QueueTracksRequest(BaseModel):
     track_ids: list[int]
@@ -142,8 +145,9 @@ class QueueEntitiesRequest(BaseModel):
     # streamed slots alike, goes there at once
     position: str = "end"
     # play-entities only: "from here" — the track (uuid) of the list the play
-    # starts at (B-156); None = the first
+    # starts at (B-156); None = the first. `start_nth` as PlayTracksRequest's
     start_track_id: Optional[str] = None
+    start_nth: int = Field(0, ge=0)
 
 class SessionStart(BaseModel):
     position: int           # the slot's session_tracks.position
@@ -2547,16 +2551,17 @@ def _nothing_streams(left: list) -> HTTPException:
     return HTTPException(status_code=404, detail="Nothing in that list streams here")
 
 
-def _start_index(tids: list, start_track_id: Optional[str]) -> Optional[int]:
+def _start_index(tids: list, req) -> Optional[int]:
     """Where in the request's own tracks (`tids`, in its order) a "from
-    here" starts — the first place of that track — or None for no start; a
+    here" starts — `start_nth` of the places of `start_track_id`, the last
+    one where a file that went left it fewer — or None for no start; a
     track the request does not hold is the caller's error (400)."""
-    if start_track_id is None:
+    if req.start_track_id is None:
         return None
-    try:
-        return tids.index(start_track_id)
-    except ValueError:
+    places = [i for i, t in enumerate(tids) if t == req.start_track_id]
+    if not places:
         raise HTTPException(status_code=400, detail="start_track_id is not in that list")
+    return places[min(req.start_nth, len(places) - 1)]
 
 
 def _start_item(items: list, tids: list, at: int):
@@ -3438,8 +3443,9 @@ class PlayPhantomAlbumRequest(BaseModel):
     album_id: str             # UUID of a phantom (not-owned) album
     position: str = "end"     # queue endpoint only: 'next' | 'end'
     # play endpoint only: "from here" — the track (uuid) the play starts at
-    # (B-156); None = the first
+    # (B-156); None = the first. `start_nth` as PlayTracksRequest's
     start_track_id: Optional[str] = None
+    start_nth: int = Field(0, ge=0)
 
 
 def _output_refusal(e: Exception) -> tuple[int, str]:
@@ -3562,7 +3568,7 @@ def play_phantom_album(req: PlayPhantomAlbumRequest):
     if not queries:
         raise HTTPException(status_code=404, detail="Phantom album not found or has no tracklist")
     tids = [q.track_id for q in queries]
-    at = _start_index(tids, req.start_track_id)
+    at = _start_index(tids, req)
     items, left = _streamed_items(queries)
     if not items:
         # Nothing on it streams here, as the node already knows: the queue
@@ -3723,7 +3729,7 @@ def _not_here(why: str, album: Optional[str] = None) -> HTTPException:
 
 def _album_rows(album_id: str) -> list[dict]:
     """The album's tracks in play order for the ACTIVE output: one row per
-    track, its best copy — the copy at the HQPlayer that is the output first
+    song of a disc (sql_queries.song_place), its best copy — the copy at the HQPlayer that is the output first
     (it plays that natively), then the local rips; a second variant must
     neither duplicate the tracklist nor win over a better one. A copy at
     another HQPlayer is left out: this output cannot open it, and an album
@@ -3736,7 +3742,7 @@ def _album_rows(album_id: str) -> list[dict]:
         SELECT CASE WHEN here THEN id END AS id, location, track_id, %(id)s AS album_id,
                title, track_number, artist, album, why
         FROM (
-            SELECT DISTINCT ON (f.track_id)
+            SELECT DISTINCT ON ({song_place('f')})
                    f.id, f.location::text AS location, f.track_id::text AS track_id,
                    f.disc, f.disc_number, f.track_number, t.title, al.loose,
                    a.name AS artist, al.title AS album, f.here, {not_here_why('f')} AS why
@@ -3747,7 +3753,7 @@ def _album_rows(album_id: str) -> list[dict]:
             JOIN albums al ON al.id = %(id)s::uuid
             WHERE f.location = 'local'
                OR f.hqp_endpoint_id = %(hqp_id)s
-            ORDER BY f.track_id, {owned_rank('f')}, (f.absent_since IS NOT NULL),
+            ORDER BY {song_place('f')}, {owned_rank('f')}, (f.absent_since IS NOT NULL),
                      {best_rip_order('f')}
         ) picked
         ORDER BY {song_order('picked', 'title', 'loose')}
@@ -4058,7 +4064,7 @@ def play_entities(req: QueueEntitiesRequest):
     segments, missing, gone, tids = _entity_segments(req.items)
     if not segments:
         raise HTTPException(status_code=404, detail="Nothing playable in that list")
-    at = _start_index(tids, req.start_track_id)
+    at = _start_index(tids, req)
     owned = sum(len(p) for k, p in segments if k == "owned")
     phantom = sum(len(p) for k, p in segments if k == "phantom")
     if phantom:
@@ -4357,7 +4363,7 @@ def play_tracks(req: PlayTracksRequest):
     rows = _file_rows(req.track_ids)
     if not rows:
         raise HTTPException(status_code=404, detail="No tracks found")
-    at = _start_index([r["track_id"] for r in rows], req.start_track_id)
+    at = _start_index([r["track_id"] for r in rows], req)
 
     try:
         left: list = []

@@ -258,6 +258,24 @@ def song_disc(file: str) -> str:
     return f"COALESCE({file}.disc, {file}.disc_number)"
 
 
+def song_place(file: str) -> str:
+    """What a list of an album has one row for, as DISTINCT ON terms: a song on
+    a disc. A concert's CD and its DVD are the same songs, each one track, and
+    where a card holds both the canon says the disc of every file of it
+    (card_names.disc_numbers); it says none where a second row would be the
+    same song of another rip."""
+    return f"{file}.track_id, {file}.disc"
+
+
+def song_count(album: str) -> str:
+    """How many rows the list of an owned album has."""
+    return f"""(SELECT count(DISTINCT ({song_place('sc')}))::int
+                  FROM (SELECT track_id, disc, album_variant_id FROM media_files UNION ALL
+                        SELECT track_id, disc, album_variant_id FROM hqp_library_files) sc
+                  JOIN album_variants scv ON scv.id = sc.album_variant_id
+                 WHERE scv.album_id = {album})"""
+
+
 def song_order(file: str, title: str, loose: str) -> str:
     """ORDER BY terms of an album's songs, one file `file` of ALBUM_FILES for
     each: what the page lists is what plays, and what a session keeps. An

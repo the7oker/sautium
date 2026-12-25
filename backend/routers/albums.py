@@ -28,15 +28,15 @@ from genre_queries import album_genre_chips
 from playback import substitute
 from playback.manager import active_hqp_endpoint
 from sql_queries import (ALBUM_FILES, ARTIST_LATIN, ARTIST_OWNED, album_away, best_rip_order, loose_artist,
-                         not_here_why, owned_rank, rip_quality, song_disc, song_order)
+                         not_here_why, owned_rank, rip_quality, song_disc, song_order, song_place)
 
 
 router = APIRouter(prefix="/api/albums", tags=["albums"])
 
-# One file per track of an owned album: the pinned variant's, else the track's
-# best copy across every variant — from both places files live (a local rip,
-# a copy in an HQPlayer's library), the copy the active output plays natively
-# first (owned_rank). The header (quality, duration, which variant
+# One file per song of an owned album (sql_queries.song_place): the pinned
+# variant's, else the song's best copy across every variant — from both places
+# files live (a local rip, a copy in an HQPlayer's library), the copy the
+# active output plays natively first (owned_rank). The header (quality, duration, which variant
 # is showing) and the tracklist all read THIS pick, so the badge and the
 # variant pill can never describe another file than the one a row plays.
 # `here`: the picked file opens now (sql_queries.HERE) — a track none of
@@ -44,13 +44,13 @@ router = APIRouter(prefix="/api/albums", tags=["albums"])
 # quality: "your copy"), one on a folder that does not answer before one a
 # Rescan set away, and `why` names which.
 _PICKED_FILES = f"""
-    SELECT DISTINCT ON (f.track_id)
+    SELECT DISTINCT ON ({song_place('f')})
            f.id, f.location, f.track_id, f.album_variant_id, f.is_lossless,
            f.sample_rate, f.bit_depth, f.duration_seconds,
            f.disc, f.disc_number, f.track_number, f.raw_album, f.here, {not_here_why('f')} AS why
     FROM ({ALBUM_FILES}) f
     WHERE (%(vid)s::int IS NULL OR f.album_variant_id = %(vid)s::int)
-    ORDER BY f.track_id, {owned_rank('f')}, (f.absent_since IS NOT NULL), {best_rip_order('f')}
+    ORDER BY {song_place('f')}, {owned_rank('f')}, (f.absent_since IS NOT NULL), {best_rip_order('f')}
 """
 
 

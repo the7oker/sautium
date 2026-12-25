@@ -42,15 +42,17 @@ class Shelf:
         self.n = 0
 
     def group(self, title, *releases, comment=None, kind="Album") -> str:
-        """MusicBrainz's group of these releases: (title, disc, disc, …)."""
+        """MusicBrainz's group of these releases: (title, disc, disc, …); a
+        song on a second disc of one is another take."""
         mb, credit = self.node.mb, self.node.by(self.band)
         group = gid(f"group {self.band} {title} {comment}")
         row = mb.release_group(group, title, credit, kind)
         self.cur.execute("UPDATE mb_release_group SET comment = %s WHERE id = %s", (comment, row))
         for name, *discs in releases:
-            release = None
+            release, had = None, set()
             for n, songs in enumerate(discs, 1):
-                listed = [(t, sec * 1000, gid(f"{group}/{name}/{t}")) for t, sec in songs]
+                listed = [(t, sec * 1000, gid(f"{group}/{name}/{t}" + (f"/{n}" if t in had else ""))) for t, sec in songs]
+                had |= {t for t, _sec in songs}
                 if release is None:
                     release = mb.release(gid(f"release {group} {name}"), name, row, credit, listed)
                 else:
@@ -151,6 +153,21 @@ class Shelf:
         """Which card each file is on, and its disc of it."""
         return [(r["file"], r["copy"], r["album"], r["title"], r["musicbrainz_id"], r["disc"]) for r in self.rows()]
 
+    def page(self, tag) -> list:
+        """The page of a tag's card, (disc, number, title, seconds), which is
+        what plays and what an evening of it keeps."""
+        from entity_hydration import hydrate_albums
+        from playback import sessions
+        from routers import albums, player
+        album = self.album(tag)
+        shown = albums.get_album(album, variant_id=None)["tracks"]
+        ids = [t["media_file_id"] for t in shown]
+        assert [r["id"] for r in player._album_rows(album)] == ids
+        played = {"id": 0, "origin": "album", "title": "", "origin_album_id": album, "seed_track_id": None}
+        assert [mid for _t, mid, _a in sessions._snapshot_slots_for(self.cur, played, [])] == ids
+        assert hydrate_albums([album])[0]["track_count"] == len(ids)
+        return [(t["disc_number"], t["track_number"], t["title"], int(t["duration"])) for t in shown]
+
     def stays(self) -> None:
         """A whole pass keeps the names, a second step and pass every row."""
         placed = self.placed()
@@ -243,6 +260,33 @@ def test_two_discs_under_two_names_are_one_card(shelf, one_folder):
     s.cur.execute("SELECT title FROM tracks t JOIN unnest(%s::uuid[]) WITH ORDINALITY o(id, n) ON o.id = t.id ORDER BY o.n",
                   ([x[0] for x in slots],))
     assert [r["title"] for r in s.cur.fetchall()] == order
+    s.stays()
+
+
+def test_two_discs_of_the_same_songs_are_listed_whole(shelf):
+    """An album and a concert of it, a disc each of one set: their songs have
+    the same titles, so each is one track in two takes."""
+    s = shelf
+    live = [(t, sec + 40) for t, sec in STUDIO[:4]] + NIGHT[:5]
+    box = s.group("Lighthouse", ("Lighthouse", STUDIO, live))
+    s.copy("Lighthouse", STUDIO, "Lighthouse", box)
+    s.copy("Live from the Quay", live, "Lighthouse (Live from the Quay)", box)
+    album, concert = s.page("Lighthouse"), s.page("Live from the Quay")
+    s.step()
+    assert s.album("Lighthouse") == s.album("Live from the Quay")
+    assert s.page("Lighthouse") == album + [(2, n, title, sec) for _d, n, title, sec in concert]
+    s.stays()
+
+
+def test_a_second_rip_of_a_disc_lists_no_song_twice(shelf):
+    """One of them in a box's folder, "CD 04": no disc of the album's own."""
+    s = shelf
+    group = s.group("Lighthouse", ("Lighthouse", NIGHT))
+    s.node.bring(BAND, "Lighthouse", NIGHT[:7], folder="The Works/CD 04 - Lighthouse")
+    s.node.bring(BAND, "Lighthouse", NIGHT, folder="Lighthouse")
+    s.card("Lighthouse", "Lighthouse", group)
+    s.step()
+    assert s.page("Lighthouse") == [(1, n, title, sec) for n, (title, sec) in enumerate(NIGHT, 1)]
     s.stays()
 
 

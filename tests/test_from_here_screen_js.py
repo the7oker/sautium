@@ -42,15 +42,15 @@ const tracks = [{ track_id: 'a', media_file_id: 1 }, { track_id: 'b', media_file
 const held = [{ track_id: 'a', media_file_id: 1 }, { track_id: 'b', media_file_id: null, location: 'hqplayer' }];
 const page = { albumId: 'ALB', tracks, playOrigin: 'album', originAlbumId: 'ALB' };
 playAllRequest(page, null);
-playAllRequest(page, 'b');
-playAllRequest({ ...page, byAlbum: true }, 'c');
-playAllRequest({ ...page, tracks: held }, 'b');
+playAllRequest(page, { start_track_id: 'b' });
+playAllRequest({ ...page, byAlbum: true }, { start_track_id: 'c' });
+playAllRequest({ ...page, tracks: held }, { start_track_id: 'b' });
 console.log(JSON.stringify(sent));
 """
 
 
 def test_from_here_is_play_all_of_the_same_page_with_the_rows_track():
-    sent = _node(PLAY_ALL % {"fn": _function("playAllRequest(ctx, startTrackId)")})
+    sent = _node(PLAY_ALL % {"fn": _function("playAllRequest(ctx, at)")})
     base = {"track_ids": [1, 2, 3], "origin": "album", "origin_album_id": "ALB"}
     assert sent == [
         ["/api/player/play-tracks", base],                                    # Play all
@@ -62,6 +62,23 @@ def test_from_here_is_play_all_of_the_same_page_with_the_rows_track():
         ["/api/player/play-entities", {"items": [{"kind": "album", "id": "ALB"}],
                                        "start_track_id": "b"}],
     ]
+
+
+START_AT = r"""
+'use strict';
+%(fn)s
+const row = tid => ({ getAttribute: () => tid });
+const rows = [row('a'), row('b'), row('a'), row('a')];
+const screen = { querySelectorAll: () => rows };
+console.log(JSON.stringify(rows.map(r => startAt(screen, r))));
+"""
+
+
+def test_a_row_is_its_track_and_which_of_its_tracks_rows_it_is():
+    """A song of two discs is one track, and has a row on each."""
+    assert _node(START_AT % {"fn": _function("startAt(screen, row)")}) == [
+        {"start_track_id": "a"}, {"start_track_id": "b"},
+        {"start_track_id": "a", "start_nth": 1}, {"start_track_id": "a", "start_nth": 2}]
 
 
 def test_the_button_is_on_the_album_pages_bars_alone_with_its_name():
