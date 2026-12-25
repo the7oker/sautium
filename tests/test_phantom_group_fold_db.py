@@ -21,6 +21,10 @@ gave, a seed pick, or one the AI canon grouped; its artist links never land
 on an owned album, and a slot of a recording the keeper holds brings its
 track along.
 
+Since CANON-LOWS-1 (B-641, S3) two groups that only share a title are never
+mixed where an artist's merge brings both to one id, and an album another
+artist's name keys keeps its id when this one is renamed.
+
 On a real PostgreSQL — the module's scratch database, the pool and the
 SQLAlchemy sessions pointed at it (test_copy_removal_db's fixtures).
 """
@@ -519,6 +523,234 @@ def test_a_merge_keeps_one_rows_group_with_its_own_confidence(cur, library, same
     pair = {"target": (groups["target"], None if target == "an author's" else target),
             "other": (groups["other"], other)}[kept]
     assert tuple(cur.fetchone().values()) == pair
+
+
+# (one group or two, the target's confidence, the other's, whether they are two
+# records that only share a title)
+@pytest.mark.parametrize("same, target, other, apart", [
+    (False, "overlap_verified", None, True),    # his Live, and the listed one another record of his
+    (False, None, None, True),
+    (False, None, "positional", True),
+    (False, "ai", None, False),                 # a judgment is no evidence of two records
+    (False, "positional", "ai", False),
+    (True, "overlap_verified", None, False),
+    (None, None, "overlap_verified", False),    # a target with no group is any record of the title
+])
+def test_two_records_of_one_title_meeting_in_one_id_are_not_mixed(cur, library, same, target, other, apart):
+    """CANON-LOWS-1 (B-641, S3): "Live" of two groups under one name. The row
+    that stays keeps its own slots, artists, genres and year, never the free
+    places of the other's; what is the owner's — a session, a refusal, a
+    rating, a listen — follows either way."""
+    from canon.identity import _update_album_uuid
+    from database import session_on
+    b, b_tracks = _mint(cur, str(uuid.uuid4()))
+    a, a_tracks = _mint(cur, str(uuid.uuid4()), artist_name="Haruomi Hosono",
+                        titles=["One", "Two", "Three", "Four", "Five"])
+    cur.execute("UPDATE albums SET musicbrainz_id = CASE WHEN %s THEN (SELECT musicbrainz_id FROM albums WHERE id = %s) "
+                "WHEN %s IS NULL THEN NULL ELSE musicbrainz_id END, mb_match_confidence = %s WHERE id = %s",
+                (bool(same), a, same, target, b))
+    cur.execute("UPDATE albums SET mb_match_confidence = %s, release_year = 1973, user_rating = 4 WHERE id = %s",
+                (other, a))
+    genre = str(uuid.uuid4())
+    cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'city pop')", (genre,))
+    cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES (%s, %s, 'mb', 3)", (a, genre))
+    cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (a, str(uuid.uuid4())))
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id) VALUES ('album', %s)", (a,))
+    _listen(cur, a_tracks[4])
+    db = session_on(cur.connection)
+    try:
+        _update_album_uuid(db, a, b)
+    finally:
+        cur.connection.commit()
+        db.close()
+    cur.execute("SELECT track_id::text AS t FROM album_tracks WHERE album_id = %s ORDER BY position", (b,))
+    assert [r["t"] for r in cur.fetchall()] == b_tracks + ([] if apart else a_tracks[3:])
+    cur.execute("SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id "
+                "WHERE aa.album_id = %s ORDER BY 1", (b,))
+    assert [r["name"] for r in cur.fetchall()] == ["Hosono Haruomi"] if apart else ["Haruomi Hosono", "Hosono Haruomi"]
+    cur.execute("SELECT release_year, user_rating::float AS rating, "
+                "(SELECT count(*) FROM album_genres WHERE album_id = al.id) AS genres, "
+                "(SELECT count(*) FROM ai_album_refusals WHERE album_id = al.id) AS refusals, "
+                "(SELECT count(*) FROM listening_sessions WHERE origin_album_id = al.id) AS sessions "
+                "FROM albums al WHERE id = %s", (b,))
+    assert tuple(cur.fetchone().values()) == ((None, 4.0, 0, 1, 1) if apart else (1973, 4.0, 1, 1, 1))
+    # the other record's tracks nothing holds went with its slots; the heard one stays
+    cur.execute("SELECT id::text AS t FROM tracks WHERE id = ANY(%s::uuid[])", (a_tracks,))
+    assert {r["t"] for r in cur.fetchall()} == ({a_tracks[4]} if apart else set(a_tracks))
+
+
+def _by_merge(db, source, name):
+    from canon.identity import recanonicalize_artist
+    recanonicalize_artist(db, source, name)
+
+
+def _by_split(db, source, name):
+    from sqlalchemy import text
+    from canon.split import normalize_compound_artist
+    was = db.execute(text("SELECT name FROM artists WHERE id = :a"), {"a": source}).scalar()
+    normalize_compound_artist(db, source, was, [name, "Cid"])
+
+
+def _by_cleaning(db, source, name):
+    from canon.migrations import _clean_all_artist_names
+    _clean_all_artist_names(db)
+
+
+def _record(cur, album) -> dict:
+    """What an album's row says of its record."""
+    cur.execute("""
+        SELECT title, title_latin, release_year, label, catalog_number, total_tracks, cover_url, imported,
+               musicbrainz_id::text AS mbid, mb_match_confidence::text AS confidence,
+               ARRAY(SELECT s.disc || '.' || s.position || ' ' || t.title FROM album_tracks s
+                       JOIN tracks t ON t.id = s.track_id WHERE s.album_id = al.id ORDER BY s.disc, s.position) AS slots,
+               ARRAY(SELECT ar.name || ' ' || aa.role FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                      WHERE aa.album_id = al.id ORDER BY 1) AS artists,
+               ARRAY(SELECT g.name FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
+                      WHERE ag.album_id = al.id AND ag.source = 'mb' ORDER BY 1) AS genres,
+               ARRAY(SELECT d.summary FROM album_descriptions d WHERE d.album_id = al.id ORDER BY 1) AS descriptions
+          FROM albums al WHERE id = %s""", (album,))
+    return dict(cur.fetchone())
+
+
+def _two_records(cur) -> tuple:
+    """Two rows of one title, each with all it may say: "his" three songs and
+    bound, the listed record's five, bound by nobody."""
+    his, his_tracks = _mint(cur, str(uuid.uuid4()))
+    listed, listed_tracks = _mint(cur, str(uuid.uuid4()), artist_name="Haruomi Hosono",
+                                  titles=["Uno", "Due", "Tre", "Quattro", "Cinque"])
+    for album, title, year, genre, confidence in ((his, "Hosono House", 1973, "city pop", "overlap_verified"),
+                                                  (listed, "HOSONO HOUSE", 2019, "electronic", None)):
+        cur.execute("UPDATE albums SET title = %s, title_latin = %s, release_year = %s, label = %s, total_tracks = %s, "
+                    "catalog_number = %s, cover_url = 'https://covers/' || musicbrainz_id, mb_match_confidence = %s "
+                    "WHERE id = %s", (title, title, year, f"Label {year}", year % 10, f"No. {year}", confidence, album))
+        cur.execute("INSERT INTO genres (id, name) VALUES (gen_random_uuid(), %s) RETURNING id", (genre,))
+        cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES (%s, %s, 'mb', 3)",
+                    (album, cur.fetchone()["id"]))
+        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'lastfm', %s)",
+                    (album, f"Of {year}"))
+    return (his, his_tracks), (listed, listed_tracks)
+
+
+@pytest.mark.parametrize("his_goes", (True, False), ids=("into the listed row", "the listed row into it"))
+@pytest.mark.parametrize("copies, word, kept", [
+    (("his",), None, "his"),                    # matched to his copy, whichever row the merge deletes
+    (("his", "listed"), None, "target"),
+    ((), None, "target"),
+    (("his",), "an author's", "target"),        # another author's row is as it came
+    (("his",), "the tags'", "target"),          # his copy says another title now
+])
+def test_of_two_records_the_one_with_the_copies_stays_whichever_row_goes(cur, library, copies, word, kept, his_goes):
+    """CANON-LOWS-1 (B-641, S3): one record stays, whole — slots, artists,
+    genres, year, cover, title and group — never one's group over the other's
+    copies (B-640, S2)."""
+    from canon.identity import _update_album_uuid
+    from database import session_on
+    rows = dict(zip(("his", "listed"), _two_records(cur)))
+    for who in copies:
+        cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s)", (rows[who][0], f"/m/{who}"))
+    old, new = ("his", "listed") if his_goes else ("listed", "his")
+    if word == "an author's":
+        cur.execute("UPDATE albums SET imported = true WHERE id = %s", (rows[new][0],))
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id) VALUES ('album', %s)", (rows[old][0],))
+    stays = new if kept == "target" else kept
+    before = _record(cur, rows[stays][0])
+    db = session_on(cur.connection)
+    try:
+        _update_album_uuid(db, rows[old][0], rows[new][0], retagged=word == "the tags'")
+    finally:
+        cur.connection.commit()
+        db.close()
+    assert _record(cur, rows[new][0]) == before
+    cur.execute("SELECT id::text AS id, (SELECT count(*) FROM album_variants WHERE album_id = al.id) AS copies, "
+                "(SELECT count(*) FROM listening_sessions WHERE origin_album_id = al.id) AS sessions FROM albums al")
+    assert [tuple(r.values()) for r in cur.fetchall()] == [(rows[new][0], len(copies), 1)]
+    cur.execute("SELECT id::text AS t FROM tracks")
+    assert {r["t"] for r in cur.fetchall()} == set(rows[stays][1])
+
+
+@pytest.mark.parametrize("was, by", (("Bob K", _by_merge), ("Bob Kay & Various Artists", _by_cleaning)),
+                         ids=("merge", "cleaning"))
+@pytest.mark.parametrize("his", ("the old name", "the right one"))
+def test_an_artists_two_rows_meet_and_his_copys_record_stays(cur, library, was, by, his):
+    """The album his files are of stands under either of his two names, and a
+    listed one of the title under the other."""
+    import database
+    from uuid_utils import album_uuid, artist_uuid
+    want = None
+    for name, owned in ((was, his == "the old name"), ("Bob Kay", his != "the old name")):
+        artist, album = str(artist_uuid(name)), str(album_uuid("Live", name))
+        songs = ("Mine 1", "Mine 2") if owned else ("Theirs 1", "Theirs 2", "Theirs 3")
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, name))
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence, release_year) VALUES "
+                    "(%s, 'Live', %s, %s, %s)", (album, str(uuid.uuid4()), "overlap_verified" if owned else None,
+                                                 1973 if owned else 2019))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')", (album, artist))
+        for n, song in enumerate(songs, 1):
+            track = str(track_uuid(song, name))
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, song))
+            cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (track, artist))
+            cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) VALUES (%s, %s, 1, %s)",
+                        (album, track, n))
+        if owned:
+            cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/m/live')", (album,))
+            want = {**_record(cur, album), "artists": ["Bob Kay primary"]}
+    with database.SessionLocal() as db:
+        by(db, str(artist_uuid(was)), "Bob Kay")
+        db.commit()
+    cur.execute("SELECT id::text AS id FROM albums")
+    assert [r["id"] for r in cur.fetchall()] == [str(album_uuid("Live", "Bob Kay"))]
+    assert _record(cur, str(album_uuid("Live", "Bob Kay"))) == want
+    cur.execute("SELECT count(*) AS n FROM tracks WHERE title LIKE 'Theirs%'")
+    assert cur.fetchone()["n"] == 0
+
+
+# ── an album two artists share, when one of them is renamed (CANON-LOWS-1) ──
+
+@pytest.mark.parametrize("there", (True, False), ids=("the name has a row", "it has none"))
+@pytest.mark.parametrize("was, by", (("Bob K", _by_merge), ("Bob Kay feat. Cid", _by_split),
+                                     ("Bob Kay & Various Artists", _by_cleaning)),
+                         ids=("merge", "split", "cleaning"))
+def test_an_album_keyed_by_another_artist_keeps_its_id_when_this_one_is_renamed(cur, library, was, by, there):
+    """Ann and Bob's "Live" is keyed by Ann, whose shelf listed it; Bob's own
+    "Live" is another record. His row takes his right name: the albums his name
+    made take the new one's ids, theirs stays theirs with all it holds."""
+    import database
+    from uuid_utils import album_uuid, artist_uuid
+
+    def artist(name):
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (str(artist_uuid(name)), name))
+        return str(artist_uuid(name))
+
+    def album(title, key, *by):
+        aid = str(album_uuid(title, key))
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, %s, %s)", (aid, title, str(uuid.uuid4())))
+        for a in by:
+            cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')", (aid, a))
+        for n in (1, 2):
+            tid = str(track_uuid(f"{title} {n}", key))
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING", (tid, f"{title} {n}"))
+            cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary') "
+                        "ON CONFLICT DO NOTHING", (tid, by[0]))
+            cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) VALUES (%s, %s, 1, %s)", (aid, tid, n))
+        return aid
+
+    ann, bob = artist("Ann"), artist(was)
+    shared = album("Live", "Ann", ann, bob)
+    album("Harbour", was, bob)
+    if there:
+        album("Live", "Bob Kay", artist("Bob Kay"))
+    with database.SessionLocal() as db:
+        by(db, bob, "Bob Kay")
+        db.commit()
+    cur.execute("""SELECT al.id::text AS id, al.title, (SELECT count(*) FROM album_tracks s WHERE s.album_id = al.id) AS slots,
+                          ARRAY(SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                                 WHERE aa.album_id = al.id AND aa.role = 'primary' ORDER BY 1) AS by
+                     FROM albums al""")
+    want = {shared: ("Live", 2, ["Ann", "Bob Kay"]), str(album_uuid("Harbour", "Bob Kay")): ("Harbour", 2, ["Bob Kay"])}
+    if there:
+        want[str(album_uuid("Live", "Bob Kay"))] = ("Live", 2, ["Bob Kay"])
+    assert {r["id"]: (r["title"], r["slots"], r["by"]) for r in cur.fetchall()} == want
 
 
 def test_a_row_the_ai_canon_grouped_is_never_the_groups_phantom(cur, library):

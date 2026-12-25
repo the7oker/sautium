@@ -14,11 +14,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from desktop.p2p.mb_slice_queries import JOINING_WORDS, names_around
-from uuid_utils import artist_uuid, track_uuid, album_uuid
+from uuid_utils import artist_uuid, track_uuid
 from canon.identity import (
     _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
-    names_a_file, recanonicalize_artist,
+    names_a_file, recanonicalize_artist, rekeyed_album,
 )
 from canon.match import registered_whole
 
@@ -204,8 +204,7 @@ def normalize_compound_artist(
     """), {"aid": compound_str}).fetchall()
 
     for old_album_str, title, loose in albums:
-        new_album_id = album_uuid(title, primary_name, loose)
-        new_album_str = str(new_album_id)
+        new_album_str = rekeyed_album(old_album_str, title, loose, compound_name, primary_name)
 
         will_merge = (
             old_album_str != new_album_str

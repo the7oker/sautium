@@ -19,8 +19,8 @@ from provenance import MATERIAL_RANK_SQL
 from canon.identity import (
     _SEAL_NULL, _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
-    delete_orphan_tracks, recanonicalize_artist, repoint_credits, repoint_photo_choices,
-    repoint_track_artists,
+    delete_orphan_tracks, recanonicalize_artist, rekeyed_album, repoint_credits,
+    repoint_photo_choices, repoint_track_artists,
 )
 from canon.split import detect_compound_type, normalize_compound_artist
 from credits import lock_credits
@@ -83,7 +83,7 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
                     WHERE aa.artist_id = :aid AND aa.role = 'primary'
                 """), {"aid": artist_id}).fetchall()
                 for old_album_id, title, loose in albums:
-                    new_album_id_str = str(album_uuid(title, cleaned, loose))
+                    new_album_id_str = rekeyed_album(old_album_id, title, loose, name, cleaned)
                     _update_album_uuid(db, old_album_id, new_album_id_str)
                     albums_updated += 1
 
@@ -133,7 +133,7 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
                     WHERE aa.artist_id = :aid AND aa.role = 'primary'
                 """), {"aid": artist_id}).fetchall()
                 for old_album_id, title, loose in albums:
-                    new_album_id_str = str(album_uuid(title, cleaned, loose))
+                    new_album_id_str = rekeyed_album(old_album_id, title, loose, name, cleaned)
                     _update_album_uuid(db, old_album_id, new_album_id_str)
                     albums_updated += 1
 
