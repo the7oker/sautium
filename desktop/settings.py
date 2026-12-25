@@ -392,17 +392,24 @@ class SettingsDialog(ctk.CTkToplevel):
 
     def _save(self):
         """Persist port changes and notify the parent launcher (which restarts
-        the backend); the dialog closes so the progress line is in view."""
+        the services on them); the dialog closes so the progress line is in
+        view. Another port for the database restarts it too, under no backup,
+        export or import at work on it."""
+        from desktop.backup_task import WAIT_FOR_JOB
         before = self.config["ports"]
         try:
-            self.config["ports"] = {
+            ports = {
                 **before,
                 "postgres": int(self._pg_port_var.get()),
                 "web": int(self._web_port_var.get()),
                 "tracker": int(self._tracker_port_var.get()),
             }
         except ValueError:
-            pass
+            ports = before
+        if ports["postgres"] != before["postgres"] and any(row.running for row in self._rows.values()):
+            self._save_error.configure(text=WAIT_FOR_JOB)
+            return
+        self.config["ports"] = ports
 
         try:
             save_config(self.config)

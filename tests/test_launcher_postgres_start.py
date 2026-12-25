@@ -5,7 +5,9 @@ A database that cannot be set up stops the start with its reason: migration
 server is waited for until it takes connections, whoever started it: one that
 crashed and is recovering runs, and answers every login "not yet" (57P03) —
 never a reason a person is shown. Whether it is ours that runs is one rule
-(db_init._running_postmaster), asked at every place that asks. The server here is a stand-in on
+(db_init._running_postmaster), asked at every place that asks. The settings'
+port is where it runs: one that runs at another moves there, and a new node's
+is one that is free (Q1 of PRECHECK-2). The server here is a stand-in on
 loopback that speaks the start of PostgreSQL's protocol. On Windows,
 pgvector's own download comes before any of it (FIRST-RUN-1)."""
 
@@ -22,7 +24,7 @@ import psutil
 import psycopg2
 import pytest
 
-from desktop import db_init, node_backup
+from desktop import config_manager, db_init, node_backup, utils
 from desktop.service_manager import ServiceManager
 
 SSL_REQUEST, GSSENC_REQUEST = 80877103, 80877104
@@ -106,6 +108,7 @@ def start(tmp_path, monkeypatch):
     monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: True)
     monkeypatch.setattr(db_init, "_running_postmaster", lambda data_dir: Postmaster())
     monkeypatch.setattr(db_init, "await_closing", lambda progress_cb=None: None)
     monkeypatch.setattr(db_init, "settle_password", lambda config, port: None)
@@ -116,6 +119,7 @@ def start(tmp_path, monkeypatch):
 
     def run(server: StandInServer, progress: list):
         servers.append(server)
+        monkeypatch.setattr(db_init, "running_port", lambda: server.port)
         sm = ServiceManager({"ports": {"web": 18999, "postgres": server.port}, "postgres_password": "pw"})
         run.managers.append(sm)
         return sm._start_postgres(progress.append)
@@ -256,7 +260,8 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
     monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     reached = []
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: reached.append("cluster"))
-    monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: True)
+    monkeypatch.setattr(db_init, "start_postgres", lambda port: True)
     monkeypatch.setattr(db_init, "wait_until_accepting", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "settle_password", lambda config, port: None)
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: reached.append("database"))
@@ -355,6 +360,7 @@ def test_a_port_another_program_holds_is_said_by_its_number(data, monkeypatch):
     2026-12-23)."""
     for step in ("ensure_postgres", "initialize_cluster"):
         monkeypatch.setattr(db_init, step, lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: True)
     stranger = StandInServer(not_yet=0)
     try:
         sm = ServiceManager({"ports": {"web": 18999, "postgres": stranger.port}})
@@ -430,3 +436,214 @@ def test_a_slow_stop_is_an_answer_never_an_exception(monkeypatch, tmp_path):
     assert db_init.stop_postgres() is False
     assert "(no answer in 120 s)" in db_init._stop_on_data_dir(tmp_path)
     assert len(asked) == 2 and all(60 < waits < limit for waits, limit in asked)
+
+
+# -- the port it runs at -----------------------------------------------------------------
+
+# pg_ctl with a server behind it: `start` leaves a process and its
+# postmaster.pid, at the port asked for; `stop` ends it
+_PG_CTL = """
+import os, re, subprocess, sys, time
+words = sys.argv[1:]
+data = words[words.index("-D") + 1]
+pid_file = os.path.join(data, "postmaster.pid")
+with open({called!r}, "a") as f:
+    print(*words, file=f)
+if words[0] == "stop":
+    os.kill(int(open(pid_file).readline()), 9)
+    os.unlink(pid_file)
+else:
+    server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "-D", data])
+    port = re.search(r"-p (\\d+)", words[words.index("-o") + 1]).group(1)
+    with open(pid_file, "w") as f:
+        f.write("\\n".join([str(server.pid), data, str(int(time.time())), port, "", "127.0.0.1", "  1 2", "ready", ""]))
+"""
+
+
+@pytest.fixture
+def standing(data, monkeypatch):
+    """A node that stands, its server a process pg_ctl started: (its service
+    manager, what the backend was started on, what the window was told)."""
+    program = data.parent / "pg_ctl.py"
+    program.write_text(_PG_CTL.format(called=str(data.parent / "called")))
+    (data.parent / "bin" / "pg_ctl").write_text(f'#!/bin/sh\nexec {sys.executable} {program} "$@"\n')
+    for step in ("ensure_postgres", "initialize_cluster", "settle_password", "settle_engine", "create_database"):
+        monkeypatch.setattr(db_init, step, lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: True)
+    monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
+    asked, started, told = [], [], []
+    monkeypatch.setattr(db_init, "wait_until_accepting",
+                        lambda port, progress_cb: asked.append(port) or port == db_init.running_port())
+    monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
+    monkeypatch.setattr(ServiceManager, "start_backend",
+                        lambda self, cb=None: started.append((self.ports["postgres"], db_init.running_port())) or True)
+    sm = ServiceManager({"ports": {"web": 18999, "postgres": _free_port()}, "postgres_password": "pw"})
+    sm.on_backend_state = lambda up, status, detail: told.append((up, detail))
+    yield sm, started, told
+    db_init.stop_postgres()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a script")
+def test_a_port_changed_on_a_node_that_runs_moves_the_database_there(standing, data):
+    """Save restarted the backend alone, on a port where no database was; and
+    Try Again then found the server on its data folder, still at the old port,
+    and waited 31 s at the new one, every time until Sautium was quit (until
+    2026-12-25)."""
+    sm, started, told = standing
+    first = sm.ports["postgres"]
+    assert sm.start_all() and db_init.running_port() == first and _called(data) == ["start"]
+
+    assert sm.restart() and _called(data) == ["start"]               # the web port's change: the server stays
+    new = _free_port()
+    sm.config = {**sm.config, "ports": {**sm.ports, "postgres": new}}
+    assert sm.restart()
+    assert db_init.running_port() == new and _called(data) == ["start", "stop", "start"]
+
+    again = _free_port()
+    sm.config = {**sm.config, "ports": {**sm.ports, "postgres": again}}
+    assert sm.start_all() and db_init.running_port() == again         # Try Again's own way
+    assert started == [(first, first), (first, first), (new, new), (again, again)] and told == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a script")
+def test_the_advice_of_a_taken_port_is_followed_by_save(standing, data, monkeypatch):
+    """No server runs, its port another program's: another port and Save, and
+    the database starts — before, "The database does not answer"."""
+    sm, started, told = standing
+    start = db_init.start_postgres
+    stranger = StandInServer(not_yet=0)
+    try:
+        monkeypatch.setattr(db_init, "start_postgres", lambda port: port != stranger.port and start(port))
+        sm.config = {**sm.config, "ports": {**sm.ports, "postgres": stranger.port}}
+        said = f"Port {stranger.port} is used by another program. Close it, or choose another port in Settings & Tools."
+        assert sm.start_all() is False and told == [(False, said)] and started == []
+        assert sm.restart() is False and told == [(False, said)] * 2         # Save with the port as it was
+        new = _free_port()
+        sm.config = {**sm.config, "ports": {**sm.ports, "postgres": new}}
+        assert sm.restart() and db_init.running_port() == new and started == [(new, new)]
+    finally:
+        stranger.close()
+
+
+def test_settings_saved_under_a_start_wait_for_its_end(monkeypatch):
+    """Two starts beside each other, the second moving the first one's
+    server away: the first said "down" of a node that was up."""
+    sm = ServiceManager({"ports": {"web": 18999, "postgres": 15999}, "postgres_password": "pw"})
+    entered, let, order = threading.Event(), threading.Event(), []
+
+    def recovering(progress_cb):
+        order.append(("in", sm.ports["postgres"]))
+        entered.set()
+        assert let.wait(10)
+        order.append("out")
+    monkeypatch.setattr(sm, "_start_postgres", recovering)
+    monkeypatch.setattr(sm, "start_backend", lambda cb=None: True)
+    monkeypatch.setattr(sm, "stop_backend", lambda: order.append("stop"))
+    monkeypatch.setattr(db_init, "running_port", lambda: 15999)
+    first = threading.Thread(target=sm.start_all)
+    first.start()
+    assert entered.wait(10)
+    sm.config = {**sm.config, "ports": {**sm.ports, "postgres": 16001}}
+    second = threading.Thread(target=sm.restart)
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and order == [("in", 15999)]
+    let.set()
+    for thread in (first, second):
+        thread.join(10)
+    assert order == [("in", 15999), "out", "stop", ("in", 16001), "out"]
+
+
+# -- a new node's ports ------------------------------------------------------------------
+
+@pytest.fixture
+def taken():
+    """Ports another program listens on: `taken(host)` gives one, with the
+    next one free."""
+    held = []
+
+    def take(host):
+        for _ in range(50):
+            s = socket.create_server((host, 0))
+            held.append(s)
+            port = s.getsockname()[1]
+            if port < 65000 and utils._bind_error(port + 1, "0.0.0.0") is None:
+                return port
+        raise AssertionError("no port with a free one after it")
+    yield take
+    for s in held:
+        s.close()
+
+
+@pytest.fixture
+def new_node(tmp_path, monkeypatch):
+    """A launcher's folders, empty, and its settings as a first run has them."""
+    for name in ("XDG_CONFIG_HOME", "APPDATA", "XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    return config_manager.load_config()
+
+
+def test_a_new_node_takes_ports_that_are_free_and_keeps_them(new_node, taken):
+    """A second account of one computer: each of the first one's servers holds
+    a port that every install begins with."""
+    held = {"postgres": taken("127.0.0.1"), "web": taken("0.0.0.0"), "media": taken("0.0.0.0")}
+    new_node["ports"].update(held, gena=held["media"] + 1)
+    db_init.settle_ports(new_node)
+    ports = new_node["ports"]
+    assert (ports["postgres"], ports["web"]) == (held["postgres"] + 1, held["web"] + 1)
+    assert ports["gena"] == held["media"] + 1 and ports["media"] > ports["gena"]          # two servers, two ports
+    assert config_manager.load_config()["ports"] == ports
+    before = config_manager.get_config_path().stat().st_mtime_ns
+    db_init.settle_ports(new_node)
+    assert new_node["ports"] == ports and config_manager.get_config_path().stat().st_mtime_ns == before
+
+
+def test_a_port_none_can_be_had_for_stays_and_its_start_says_why(new_node, monkeypatch):
+    monkeypatch.setattr(utils, "_bind_error", lambda port, host: OSError(13, "Permission denied"))
+    before = dict(new_node["ports"])
+    db_init.settle_ports(new_node)
+    assert new_node["ports"] == before
+
+
+@pytest.mark.parametrize("runs", [False, True], ids=["nothing runs", "a cut set-up's server runs"])
+def test_the_set_up_starts_the_database_at_a_free_port(new_node, taken, monkeypatch, runs):
+    """It named a port and Settings & Tools, which its window has not (until
+    2026-12-25). A server of a set-up cut short is ours at its port."""
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    monkeypatch.setattr(db_init, "IS_MACOS", False)
+    for step in ("initialize_cluster", "await_closing", "settle_password", "settle_engine", "create_database",
+                 "run_migrations"):
+        monkeypatch.setattr(db_init, step, lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "is_postgres_running", lambda: runs)
+    monkeypatch.setattr(db_init, "wait_until_accepting", lambda port, progress_cb: True)
+    started = []
+    monkeypatch.setattr(db_init, "start_postgres", lambda port: started.append(port) or len(started) < 2)
+    port = new_node["ports"]["postgres"] = taken("127.0.0.1")
+    db_init.full_init(new_node)
+    assert started == [port if runs else port + 1]
+    with pytest.raises(RuntimeError) as said:
+        db_init.full_init(new_node)
+    assert str(said.value) == "PostgreSQL did not start"
+
+
+@pytest.mark.parametrize("made", [False, True], ids=["makes its cluster", "a node that stands"])
+def test_a_start_moves_the_ports_only_of_a_node_it_makes(new_node, taken, monkeypatch, made):
+    """The set-up closed before its database was made: the next start makes
+    the node. A node that stands keeps its ports, and its refusal's words."""
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda: None)
+    monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: made)
+    started = []
+    monkeypatch.setattr(db_init, "start_postgres", lambda port: started.append(port))
+    port = new_node["ports"]["postgres"] = taken("127.0.0.1")
+    said = ServiceManager(new_node)._start_postgres(None)
+    assert started == [port if made else port + 1]
+    assert said == (f"Port {port} is used by another program. Close it, or choose another port in Settings & Tools."
+                    if made else "PostgreSQL did not start")

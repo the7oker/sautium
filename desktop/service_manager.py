@@ -161,6 +161,10 @@ class ServiceManager:
         # close() took it — and close() stops it — or finds _closed set.
         self._lifecycle = threading.Lock()
         self._closed = False
+        # One start of the services at a time: settings saved while one is
+        # under way (a recovering database takes minutes) start them after it,
+        # never beside it. A quit does not wait for it (close)
+        self._starting = threading.RLock()
         # What stopped listening in this process (its P2PManager's loops),
         # told to every backend it starts (B-390)
         from desktop.backend_serve import LoopsStopped
@@ -184,15 +188,14 @@ class ServiceManager:
 
     def _start_postgres(self, progress_cb: Optional[Callable]) -> Optional[str]:
         """None once PostgreSQL is up and migrated, otherwise why not."""
-        from desktop.config_manager import LOOPBACK
+        from desktop.config_manager import LOOPBACK, SettingsError
         from desktop.db_init import (
-            start_postgres, is_postgres_running, run_migrations,
+            start_postgres, running_port, run_migrations,
             get_pg_bin_dir, ensure_postgres, initialize_cluster, moving_from_homebrew,
             create_database, ensure_pgvector_windows, await_closing, wait_until_accepting, settle_engine,
-            settle_password,
+            settle_password, cluster_made, settle_ports,
         )
 
-        port = self.ports.get("postgres", 5432)
         password = self.config.get("postgres_password", "changeme")
 
         # The binaries of this release's pin (one path for both OSes: a
@@ -219,22 +222,26 @@ class ServiceManager:
                 logger.error("PostgreSQL not found. Install it manually.")
                 return "PostgreSQL is not installed"
 
+        new = not cluster_made()
         failure = initialize_cluster(password, progress_cb=progress_cb, notes=self.start_notes)
         if failure is not None:
             return failure
+        if new:
+            try:
+                settle_ports(self.config)
+            except SettingsError as e:
+                return str(e)
+        port = self.ports["postgres"]
 
         await_closing(progress_cb)
         with self._lifecycle:
             if self._closed:
                 logger.info("PostgreSQL not started: the launcher is quitting")
                 return "The launcher is quitting"
-            if is_postgres_running():
-                logger.info("PostgreSQL already running")
-            else:
-                if progress_cb:
-                    progress_cb("Starting PostgreSQL...")
-                if not start_postgres(port=port):
-                    return port_refusal(port, LOOPBACK) or "PostgreSQL did not start"
+            if progress_cb and running_port() != port:
+                progress_cb("Starting PostgreSQL...")
+            if not start_postgres(port=port):
+                return port_refusal(port, LOOPBACK) or "PostgreSQL did not start"
         # Running is not yet taking connections: a server that crashed answers
         # "not yet" (57P03) while it recovers. Not under the lifecycle lock:
         # it spawns nothing, and close() ends the wait by stopping the server.
@@ -935,18 +942,19 @@ class ServiceManager:
         """Start all services in order: PostgreSQL -> backend -> tracker. The
         backend that comes up holds off the host's idle sleep for as long as
         it runs — a suspended host is an offline node (_backend_up)."""
-        failure = self._start_postgres(progress_cb)
-        if failure is not None:
-            if not self._closed:
-                self._backend_state(False, "Failed to start services", failure)
-            return False
-        if not self.start_backend(progress_cb):
-            return False
-        if not self.start_tracker(progress_cb):
-            return False
-        if progress_cb:
-            progress_cb("All services running!")
-        return True
+        with self._starting:
+            failure = self._start_postgres(progress_cb)
+            if failure is not None:
+                if not self._closed:
+                    self._backend_state(False, "Failed to start services", failure)
+                return False
+            if not self.start_backend(progress_cb):
+                return False
+            if not self.start_tracker(progress_cb):
+                return False
+            if progress_cb:
+                progress_cb("All services running!")
+            return True
 
     def stop_all(self) -> None:
         """Stop all services in reverse order."""
@@ -985,15 +993,18 @@ class ServiceManager:
         with self._lifecycle:
             self._closed = False
 
-    def restart_backend_and_tracker(self, progress_cb: Optional[Callable] = None) -> bool:
-        """Restart backend and tracker (keep PostgreSQL running)."""
-        self.stop_tracker()
-        self.stop_backend()
-        if not self.start_backend(progress_cb):
-            return False
-        if not self.start_tracker(progress_cb):
-            return False
-        return True
+    def restart(self, progress_cb: Optional[Callable] = None) -> bool:
+        """The services on the settings just saved: the backend and tracker
+        again, PostgreSQL kept as it runs — and the whole start where it does
+        not run at the settings' port: the port was changed, or its server
+        could not start on the one before. A start under way ends first."""
+        from desktop.db_init import running_port
+        with self._starting:
+            self.stop_tracker()
+            self.stop_backend()
+            if running_port() != self.ports["postgres"]:
+                return self.start_all(progress_cb)
+            return self.start_backend(progress_cb) and self.start_tracker(progress_cb)
 
     def get_status(self) -> dict:
         """Get status of all services."""
