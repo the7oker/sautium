@@ -76,7 +76,7 @@ def main() -> int:
         headers={"X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce, "X-Sautium-Body-Sha256": digest,
                  "X-Sautium-Sig": signature})
     try:
-        with proxies.opener().open(request, timeout=10) as response:
+        with proxies.BACKEND.open(request, timeout=10) as response:
             code = json.loads(response.read(65536))["code"]
     except urllib.error.HTTPError as e:
         print(f"The node gave no pairing code ({e.code}): {e.read(400).decode('utf-8', 'replace')}",

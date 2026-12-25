@@ -9,11 +9,12 @@ assistant's tools had no backend either (until 2026-12-26).
 
 So the rule: an address of this machine or of its network (`near`) never goes
 through a proxy, one on the internet goes as the system says. urllib's
-clients take `opener`; an httpx or a requests one, which decides once for
-every address, is told by `trust_env`: False where it asks near addresses
-alone, `not near(...)` where the address is the owner's word. aiohttp reads no
-proxy by itself, and git the environment's alone: the updater tells it
-(`for_child`). `tests/test_proxies.py` holds every client in the tree to it.
+clients take `opener`, those of the node's own backend `BACKEND`; an httpx or
+a requests one, which decides once for every address, is told by `trust_env`:
+False where it asks near addresses alone, `not near(...)` where the address is
+the owner's word. aiohttp reads no proxy by itself, and git the environment's
+alone: the updater tells it (`for_child`). `tests/test_proxies.py` holds every
+client in the tree to it.
 """
 
 import ipaddress
@@ -53,6 +54,20 @@ def opener(*handlers) -> urllib.request.OpenerDirector:
     """urllib's opener with that rule and `handlers` (an HTTPSHandler with
     the client's context)."""
     return urllib.request.build_opener(SystemProxies(), *handlers)
+
+
+def _plain_http() -> urllib.request.OpenerDirector:
+    made = urllib.request.OpenerDirector()
+    for handler in (urllib.request.HTTPHandler, urllib.request.HTTPDefaultErrorHandler,
+                    urllib.request.HTTPRedirectHandler, urllib.request.HTTPErrorProcessor):
+        made.add_handler(handler())
+    return made
+
+
+# The node's own backend is asked by one opener a process, past every proxy
+# and with no TLS handler: `opener` makes one with each call's, and its context
+# reads the machine's certificate store (39 ms a call on Windows, 2026-12-25)
+BACKEND = _plain_http()
 
 
 def for_child(url: str) -> dict:

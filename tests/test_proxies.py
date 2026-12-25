@@ -111,7 +111,14 @@ def _module(folder: str, name: str):
     return module
 
 
-def test_the_launcher_reads_its_own_backend(server, proxy):
+def _asks_with_no_tls(monkeypatch):
+    """A TLS handler of its own at each call read the machine's certificates
+    each time, 39 ms on Windows (Python 3.12, 2026-12-25)."""
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "__init__", lambda *a, **k: pytest.fail("a TLS handler is made"))
+
+
+def test_the_launcher_reads_its_own_backend(server, proxy, monkeypatch):
+    _asks_with_no_tls(monkeypatch)
     client = api_client.BackendAPIClient(server.url, secret=b"s" * 32)
     assert client.get_health() == {"path": "/health"}
     stream = client.stream("/stream")
@@ -161,7 +168,9 @@ def test_the_command_line_the_ports_own_look_and_hqplayers_log_go_past_it(server
     (tmp_path / ".api_secret").write_text("s" * 32)
     monkeypatch.setattr(auth_hmac, "secret_path", lambda: tmp_path / ".api_secret")
     monkeypatch.setenv("UVICORN_PORT", str(server.port))
-    assert cli._backend("GET", "/scan/status") == {"path": "/scan/status"}
+    with monkeypatch.context() as during:
+        _asks_with_no_tls(during)
+        assert cli._backend("GET", "/scan/status") == {"path": "/scan/status"}
     assert hqp_diagnostics._read_web(f"{server.url}/log") == ['{"path": "/log"}']
     assert upnp_service.answers_as_peer_surface(server.port) is False       # plain HTTP: no peer surface
     assert proxy.asked == []
@@ -237,7 +246,7 @@ def _past_proxies(handler, aliases) -> bool:
 
 def _keeps_the_rule(kind: str, name: str, call: ast.Call, function, aliases) -> bool:
     if kind == "urllib":
-        return (name in ("desktop.proxies.opener", "desktop.api_client._peer_opener",
+        return (name in ("desktop.proxies.opener", "desktop.proxies.BACKEND.open", "desktop.api_client._peer_opener",
                          "urllib.request.HTTPSHandler")               # an opener's part, no client
                 or name == "urllib.request.build_opener" and any(_past_proxies(a, aliases) for a in call.args))
     if kind == "httpx":

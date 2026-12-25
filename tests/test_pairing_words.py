@@ -11,7 +11,6 @@ import importlib.util
 import json
 import re
 import sys
-import types
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -43,10 +42,9 @@ def test_every_pairing_surface_holds_the_same_words():
 
 
 def test_python_m_pairing_says_it_under_the_qr(tmp_path, monkeypatch, capsys):
-    import urllib.request
-
     import device_links
     from config import settings
+    from desktop import proxies
     (tmp_path / ".api_secret").write_bytes(b"s" * 32)
     monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
     code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345"
@@ -60,8 +58,7 @@ def test_python_m_pairing_says_it_under_the_qr(tmp_path, monkeypatch, capsys):
 
         def read(self, n):
             return json.dumps({"code": code}).encode()
-    monkeypatch.setattr(urllib.request, "build_opener",
-                        lambda *handlers: types.SimpleNamespace(open=lambda request, timeout: Answer()))
+    monkeypatch.setattr(proxies.BACKEND, "open", lambda request, timeout: Answer())
     monkeypatch.setattr(device_links, "_own_addresses", lambda: [{"address": "192.0.2.10", "kind": "lan"}])
     assert pairing.main() == 0
     out = capsys.readouterr().out
