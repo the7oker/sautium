@@ -9,7 +9,7 @@ event-driven — the engine emits on every transition and once per second
 while playing, from its own frame counters.
 
 Audio decoded into the ring ahead of time is taken back when an edit puts
-another track right after the playing one (Engine._drop_overtaken, since
+another track right after the playing one (Engine._take_back, since
 2026-12-25): only what the card has begun to read plays on.
 """
 

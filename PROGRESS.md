@@ -2729,12 +2729,17 @@ mechanism.
   "not found": the slot is to come, and is asked about at the queue's next
   look — it or the playhead moves, Play is pressed, the database is back —,
   never at a tick, nor by the echo of its own failure: what has failed waits
-  for the press or the return. **"To come" is said only where an event is promised:** the
+  for the press or the return. A landed stream whose bytes the budget dropped
+  is asked about by an output's own read as well, once a read (B-643: read
+  again it was refused with the old answer, the database back for long).
+  **"To come" is said only where an event is promised:** the
   slot a start waits on waits for the files listener's return, and with that
   connection up it reads "couldn't be fetched", or a silent browser tab stood
   at "loading" for good; the next press asks again. A listen spent while it was away counts from that moment
-  and is written when it answers; the process ending in between loses that
-  row, and the track may stream once more.
+  and is written when it answers, tried once more at an ordinary stop
+  (B-643); the database away then still, or a process that died, loses that
+  row, and the track may stream once more. One of a track that is gone has no
+  row to have, and counts while the process runs.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 

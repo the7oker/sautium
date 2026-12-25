@@ -2576,7 +2576,9 @@ class PlaybackManager:
 
     def persist_owed(self) -> None:
         """At the node's stop: the persist the debounce still holds is
-        written now — its timer would go with the process."""
+        written now — its timer would go with the process —, and the demo
+        listens the database did not take are handed to the listens' writer
+        once more, which the stop waits for next (tracker.stop)."""
         with self._persist_timer_lock:
             t = self._persist_timer
             owed = t is not None and not t.finished.is_set()
@@ -2584,6 +2586,8 @@ class PlaybackManager:
                 t.cancel()
         if owed:
             self._persist_queue()
+        from streaming import demo
+        demo.write_what_is_owed()
 
     def _persist_queue(self) -> None:
         with self._persist_lock:
@@ -2694,7 +2698,7 @@ def _files_heard() -> None:
     """The files listener is connected: at the backend's start, and each time
     the database is back."""
     from streaming import demo
-    demo.database_answers()
+    demo.write_what_is_owed()
     manager.rebind_files()
     manager.lane.look(failed=True)
 

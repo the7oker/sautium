@@ -33,6 +33,12 @@ up and merged, never synced) and three readers/writers of it:
 
 A listen is counted by position, not by the tracker's high-water mark: a
 seek to the last tenth is a listener who has heard what they came for.
+
+The listen is the track's, whatever id it has: a streamed slot keeps the one it
+was queued with, and the canon may rename or merge the track under it. The row
+is written to the track that id names now, and every question is answered by
+the track the asked id names now, in the ids it was asked with
+(play_stats.track_now_sql, as the history does) — since 2026-12-25 (B-643).
 """
 from __future__ import annotations
 
@@ -40,7 +46,10 @@ import logging
 import threading
 from typing import Iterable, Optional
 
-from db_pool import NO_ANSWER, db_execute, db_query
+from psycopg2.extras import RealDictCursor
+
+from db_pool import NO_ANSWER, db_query, transaction
+from play_stats import hold_track, track_now_sql
 from playback import tracker
 
 from .events import preview_events
@@ -51,24 +60,34 @@ CONSUMED_FRACTION = 0.9
 
 
 _lock = threading.Lock()
-_owed: dict = {}                 # track id → provider: spent, its row not written yet
+# The id its slot knows a track by → provider: spent, its row not written yet
+_owed: dict = {}
 
 
 # ---- the ledger --------------------------------------------------------
 
+# A track is asked about by the id a slot was queued with, a page's by the one
+# it has now, and owed by either: each is read as the track it names now
+_CONSUMED_SQL = f"""
+    SELECT asked.id::text AS id
+      FROM (SELECT a.id, {track_now_sql("a.id")} AS track_id
+              FROM unnest(CAST(%(ids)s AS uuid[])) AS a(id)) asked
+     WHERE asked.track_id IN (SELECT track_id FROM demo_plays)
+        OR asked.track_id IN (SELECT {track_now_sql("o.id")}
+                                FROM unnest(CAST(%(owed)s AS uuid[])) AS o(id))"""
+
+
 def consumed(track_ids: Iterable[str]) -> set:
-    """The track ids among `track_ids` whose demo listen is spent."""
+    """The ids among `track_ids` whose track's demo listen is spent."""
     ids = {str(t) for t in track_ids if t}
     # What is owed first: a row written between the two reads is in the second
     with _lock:
-        owed = ids & _owed.keys()
-    left = sorted(ids - owed)
+        owed = sorted(_owed)
+    known = ids.intersection(owed)
+    left = sorted(ids - known)
     if not left:
-        return owed
-    rows = db_query(
-        "SELECT track_id::text AS track_id FROM demo_plays "
-        "WHERE track_id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": left})
-    return owed | {r["track_id"] for r in rows}
+        return known
+    return known | {r["id"] for r in db_query(_CONSUMED_SQL, {"ids": left, "owed": owed})}
 
 
 def mark_consumed(track_id: str, provider_id: str) -> None:
@@ -80,29 +99,46 @@ def mark_consumed(track_id: str, provider_id: str) -> None:
     preview_events.ping()   # the open album page re-reads availability → the row's heard line
 
 
-def database_answers() -> None:
-    """The database is back (the files listener's connect): what it did not
-    take is written."""
+def write_what_is_owed() -> None:
+    """What the database did not take is tried once more: it is back (the
+    files listener's connect), or the node stops and the debt would go with
+    the process (PlaybackManager.persist_owed)."""
     with _lock:
         owes = bool(_owed)
     if owes:
         tracker.hand_over(_write_owed)
 
 
+_SPENT_TRACK = track_now_sql("%(t)s::uuid")
+
+
 def _write_owed() -> None:
+    """Each row against the track the id names now, as a listen's
+    (play_stats.hold_track): the canon may have renamed or merged it while
+    its slot stood in the queue. One whose track is gone has no row to have,
+    and stays owed: its slot may still ask, and the same track found again
+    has the same id."""
     with _lock:
         owed = list(_owed.items())
     for track_id, provider_id in owed:
         try:
-            db_execute(
-                "INSERT INTO demo_plays (track_id, provider) VALUES (%(t)s::uuid, %(p)s) "
-                "ON CONFLICT (track_id) DO NOTHING", {"t": track_id, "p": provider_id})
+            with transaction(cursor_factory=RealDictCursor) as cur:
+                track = hold_track(cur, _SPENT_TRACK, {"t": track_id})
+                if track is not None:
+                    cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%(t)s::uuid, %(p)s) "
+                                "ON CONFLICT (track_id) DO NOTHING", {"t": track, "p": provider_id})
         except NO_ANSWER as e:
             logger.warning("%d spent demo listen(s) not in the ledger yet, the database did not take them: %s",
                            len(_owed), str(e).strip())
             return
         except Exception:
-            logger.exception("the spent demo listen of track %s has no row: it may stream again", track_id)
+            logger.exception("the spent demo listen of track %s is not in the ledger: "
+                             "it counts until the node stops", track_id)
+            continue
+        if track is None:
+            logger.warning("the spent demo listen of track %s is not in the ledger, the track is gone: "
+                           "it counts until the node stops", track_id)
+            continue
         with _lock:
             del _owed[track_id]
 

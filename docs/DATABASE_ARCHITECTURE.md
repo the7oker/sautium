@@ -1525,7 +1525,11 @@ slot bound to a file and its open listen follow in one step
 track that uuid is now — the rewrite keeps its word in its own
 transaction (`track_rewrites`, read by `play_stats.track_now_sql`), and
 the save locks the track's row as the rewrite does
-(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146). The save
+(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146). The demo
+channel's ledger is written the same way (`play_stats.hold_track`) and asked
+the same way, by the track the slot's uuid is now (`demo.consumed`, since
+2026-12-25, B-643: a track renamed while it stood in the queue streamed in
+full a second time). The save
 is the one writer's of finished listens, which waits out such a rewrite
 itself: the tick that ended the listen hands it over and returns, so no
 output's thread — for DLNA the loop a person's Next or Stop waits on —

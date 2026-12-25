@@ -262,8 +262,11 @@ class Engine:
         self._pending_switch: Optional[int] = None   # queue index awaiting a
         #                                              rate-change stream reopen
         # Frame accounting on the CURRENT stream: (queue_index, start_frame,
-        # length_s, item). The callback's read counter walks these to derive
-        # the playing slot and in-track position.
+        # length_s, item), the playing track's first. The callback's read
+        # counter walks these to derive the playing slot and in-track position.
+        # An entry is known by its place here alone: a track that gave no
+        # frames (a seek to its end, a file cut short) has the start of the
+        # one after it, and an edit may leave two of them one slot number.
         self._boundaries: list[tuple[int, int, float, QueueItem]] = []
         # The queue's slots before the playing track, as they stood at its
         # start or the last edit, and the unplayable ones the line-up passed
@@ -707,22 +710,17 @@ class Engine:
             self._teardown_pipeline()
             self._set_state("stopped")
 
-    def _walk_boundaries(self) -> None:
-        """Consumed frames → current slot + position."""
+    def _walk_boundaries(self, place: int = 0) -> None:
+        """Consumed frames → current slot + position; `place`: an entry the
+        card is known to have begun. What is before the playing one is over."""
         consumed = self._ring.frames_read
-        active = None
-        for b in self._boundaries:
-            if consumed >= b[1]:
-                active = b
-            else:
-                break
-        if active and active[3] is not self._current:
-            # Not by the slot's number: an edit the loop has yet to hear of may
-            # have given it to another
-            self._head += [b[3] for b in self._boundaries if b[1] < active[1]]
-            self._index, _start, self._length, self._current = active
+        while place + 1 < len(self._boundaries) and consumed >= self._boundaries[place + 1][1]:
+            place += 1
+        if place:
+            self._head += [b[3] for b in self._boundaries[:place]]
+            self._boundaries = self._boundaries[place:]
+            self._index, _start, self._length, self._current = self._boundaries[0]
             self._position_offset = 0.0
-            self._boundaries = [b for b in self._boundaries if b[1] >= active[1]]
             self._emit_status()
 
     def _line_up_next(self) -> None:
@@ -800,21 +798,32 @@ class Engine:
         self._renumber()
         if self._ring is not None:
             self._walk_boundaries()     # the card may have gone on since the last tick
-        located = self._queue.index_of(self._current)
-        if located is None:
-            slot = min(self._index, len(self._queue))
-            if self._state == "playing":
-                self._start_at(slot)
-            else:
-                self._teardown_pipeline()
-                self._on(slot, self._queue.item_at(slot))
-                self._set_state("stopped")
-            return
-        self._index = located
-        if located != was:
-            self._emit_status()
-        if self._ring is None or self._drop_overtaken():
-            return
+        while True:
+            located = self._queue.index_of(self._current)
+            if located is None:
+                slot = min(self._index, len(self._queue))
+                if self._state == "playing":
+                    self._start_at(slot)
+                else:
+                    self._teardown_pipeline()
+                    self._on(slot, self._queue.item_at(slot))
+                    self._set_state("stopped")
+                return
+            self._index = located
+            if located != was:
+                self._emit_status()
+            if self._ring is None:
+                return
+            place = self._overtaken()
+            if place is None:
+                break
+            if self._take_back(place):
+                return
+            # The card began that one meanwhile: it, or one behind it, is the
+            # playing track, and the queue is looked at from there. Each look
+            # is at a shorter list than the last, so there is a last one
+            self._walk_boundaries(place)
+            was = self._index
         # End-of-queue reached but items were appended behind it (radio
         # refill, queue-tracks): reopen the tail while the stream is alive, a
         # paused one too: its Play goes on with what the ring holds.
@@ -864,26 +873,28 @@ class Engine:
             slot += 1
         return slot
 
-    def _drop_overtaken(self) -> bool:
-        """What the ring holds behind the playing track, and the queue no
-        longer has right after it — removed, moved, another put between — is
-        taken back, and what follows now decoded there: a track that took a
-        removed one's place was passed over, the one after it played. A card
-        that began to read it meanwhile plays it: it is the playing track, and
-        the queue is looked at from there."""
+    def _overtaken(self) -> Optional[int]:
+        """The place of the first track the ring holds behind the playing one
+        that the queue no longer has right there — removed, moved, another put
+        between."""
         follows = self._index
-        for j, b in enumerate(self._boundaries[1:], 1):
+        for place, b in enumerate(self._boundaries[1:], 1):
             follows = self._past(follows + 1)
             if self._queue.item_at(follows) is not b[3]:
-                break
-        else:
+                return place
+        return None
+
+    def _take_back(self, place: int) -> bool:
+        """The ring is taken back to where the entry at `place` begins, and
+        what follows now decoded there: a track that took a removed one's
+        place was passed over, the one after it played. Not once the card has
+        read some of it."""
+        start = self._boundaries[place][1]
+        if not self._ring.rewind(start, self._pump_stop):
             return False
-        if not self._ring.rewind(b[1], self._pump_stop):
-            self._resync_index()
-            return True
         self._stop_decode()
-        self._boundaries, self._pending_switch = self._boundaries[:j], None
-        self._written_frames = b[1]
+        self._boundaries, self._pending_switch = self._boundaries[:place], None
+        self._written_frames = start
         self._line_up_next()
         return True
 
@@ -927,14 +938,7 @@ class Engine:
     def _position(self) -> float:
         if self._ring is None:
             return self._resume
-        start = None
-        for b in self._boundaries:
-            if b[0] == self._index:
-                start = b[1]
-                break
-        if start is None:
-            return 0.0
-        played = max(0, self._ring.frames_read - start)
+        played = max(0, self._ring.frames_read - self._boundaries[0][1])
         return self._position_offset + played / float(self._stream_rate or 1)
 
     def _set_state(self, state: str, error: Optional[str] = None) -> None:

@@ -48,10 +48,11 @@ LISTENS_LOCK_KEY = 0x6C73746E  # "lstn"
 # canon locks the row of each track it rewrites (canon.identity.lock_listens:
 # a rename, a merge, a file moved to another track) from the start of that
 # change to its commit, the identity migration's bulk rename each row it
-# renames, and the play tracker's save locks the row of the track it writes
-# against — FOR NO KEY UPDATE both, which leaves other writers' foreign keys
-# to the row alone, and keeps two saves of one track one after the other (the
-# second's stats read with the first's listen in them). The listen is written
+# renames, and the play tracker's save and the demo ledger's (streaming.demo)
+# lock the row of the track they write against (hold_track) — FOR NO KEY UPDATE
+# all, which leaves other writers' foreign keys to the row alone, and keeps two
+# saves of one track one after the other (the second's stats read with the
+# first's listen in them). The listen is written
 # before the rewrite — which carries it, like every listen of the track — or
 # after it, against what it left; written inside it, a rename broke the row's
 # foreign key at its commit, and a merge's cascade took a row written after
@@ -90,6 +91,30 @@ def listen_track_sql(file_expr: str, uuid_expr: str) -> str:
     archive's slot (B-146, B-276)."""
     return (f"COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = {file_expr}), "
             f"{track_now_sql(uuid_expr)})")
+
+
+def hold_track(cur, track_sql: str, params: dict) -> Optional[str]:
+    """The track `track_sql` names now (listen_track_sql, track_now_sql), or
+    None, its row locked till the end of the transaction `cur`, a dictionary
+    cursor, is in (TRACK_LISTEN_LOCK_SQL): what a listen is written against."""
+    held = None
+    cur.execute("SAVEPOINT hop")
+    while True:
+        cur.execute(f"SELECT {track_sql}::text AS t", params)
+        track = cur.fetchone()["t"]
+        if track == held:
+            return held
+        # A rewrite that committed between the read and the lock moved the
+        # listen on (a row renamed or merged away is no longer there to
+        # lock), to a track whose next rewrite only that track's row
+        # holds off: its row too, until the read stands under the row
+        # held. The row of a track the read left is let go (the hop's
+        # savepoint rolled back): held, a rewrite that locks the next one
+        # first and then it would wait on the save as the save waits on it
+        if held is not None:
+            cur.execute("ROLLBACK TO SAVEPOINT hop")
+        cur.execute(TRACK_LISTEN_LOCK_SQL, {"t": track})
+        held = track
 
 
 def same_listen(h: str, at: str) -> str:
