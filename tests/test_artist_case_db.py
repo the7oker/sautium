@@ -315,6 +315,79 @@ def test_what_the_owner_said_of_a_name_follows_it(node):
             assert [r[0] for r in cur.fetchall()] == ["Pink Floyd", "The Beatles", "the beatles"], memo
 
 
+@pytest.fixture
+def ai(node, monkeypatch):
+    """The AI canon beside two MusicBrainz artists named Nova, the owner's files
+    tagged "NOVA"; `ai.says(pick, conf, meanwhile)` is what the model answers."""
+    from types import SimpleNamespace
+    import database
+    from canon import ai_canon
+    monkeypatch.setattr(ai_canon, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(ai_canon, "_provider", lambda: SimpleNamespace(name="anthropic", models=lambda: ["m"]))
+    one, other = mbid(), mbid()
+
+    def says(pick, conf, meanwhile=lambda: None):
+        def ask(prompt, model, provider):
+            meanwhile()
+            return [{"n": 1, "pick": pick, "conf": conf, "why": "x"}]
+        monkeypatch.setattr(ai_canon, "_ask", ask)
+
+    with node.cursor() as cur:
+        s = Slice(cur)
+        s.artist(one, "Nova")
+        s.artist(other, "Nova")
+        rip("NOVA", "Demo", SONGS)
+        yield SimpleNamespace(cur=cur, one=one, other=other, says=says, run=ai_canon.ai_canonize, canon=ai_canon)
+
+
+def kept(cur) -> dict:
+    out = {}
+    for what, sql in (("artist", "SELECT name FROM artists"), ("bound", "SELECT mbid::text FROM artist_mbids"),
+                      ("verdict", "SELECT name FROM ai_artist_verdicts"), ("refused", "SELECT name FROM ai_artist_refusals"),
+                      ("memo", "SELECT name || ' ' || kind || ' ' || (approved_at IS NOT NULL)::text "
+                               "FROM ai_artist_abstentions")):
+        cur.execute(sql)
+        out[what] = [r[0] for r in cur.fetchall()]
+    return out
+
+
+def test_the_owners_undo_finds_what_he_applied_under_the_old_capitals(ai):
+    """The toast names the artist as the page drew him; a pass came between."""
+    from canon.content import canonicalize_pending
+    ai.says(ai.one, "med")
+    ai.run()
+    assert [p["name"] for p in ai.canon.not_sure_picks()] == ["NOVA"]
+    assert ai.canon.apply_pick("NOVA", ai.one)["outcome"] == "applied"
+    canonicalize_pending()
+    assert kept(ai.cur) == {"artist": ["Nova"], "bound": [ai.one], "verdict": ["Nova"], "refused": [],
+                            "memo": ["Nova unsure true"]}
+    ai.canon.undo_apply("NOVA", ai.one)
+    assert kept(ai.cur) == {"artist": ["Nova"], "bound": [], "verdict": [], "refused": [],
+                            "memo": ["Nova unsure false"]}
+    assert [p["name"] for p in ai.canon.not_sure_picks()] == ["Nova"]
+    # and his other words, said to the page as it was
+    ai.canon.refuse_pick("NOVA", ai.one)
+    assert (kept(ai.cur)["refused"], kept(ai.cur)["memo"]) == (["Nova"], ["Nova refused false"])
+    ai.canon.undo_refuse("NOVA", ai.one)
+    assert (kept(ai.cur)["refused"], kept(ai.cur)["memo"]) == ([], ["Nova unsure false"])
+    assert ai.canon.apply_pick("NOVA", ai.one)["outcome"] == "applied"
+
+
+def test_what_he_refused_while_the_model_thought_is_not_applied_after_a_pass(ai):
+    from canon.content import canonicalize_pending
+    from uuid_utils import artist_uuid
+    bind(ai.cur, str(artist_uuid("NOVA")), ai.other, "ai")
+
+    def meanwhile():
+        ai.canon.refuse_pick("NOVA", ai.one)
+        assert canonicalize_pending()["capitals"] == 1
+    ai.says(ai.one, "high", meanwhile)
+    assert ai.run()["canonized"] == 0
+    now = kept(ai.cur)
+    assert (now["bound"], now["verdict"], now["refused"]) == ([ai.other], [], ["Nova"])
+    assert [m.split()[0] for m in now["memo"]] == ["Nova"]
+
+
 def test_a_row_a_scan_holds_is_the_next_passs_and_no_pass_waits_for_it(node, scratch_dsn):
     import psycopg2
     from canon.content import canonicalize_pending

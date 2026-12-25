@@ -477,13 +477,16 @@ canon pass (`canonicalize_pending`) over all bound artists, whoever was due,
 which is also what heals a node that was there before, and after the phantom
 layer's own binds. Capitals alone: a name that differs by an accent or a mark
 too stays as it goes above, and an artist nobody bound keeps his tag's form.
-Whose name: the dump's, or on a node fed by slices MusicBrainz's own answer,
-never a peer's row. An artist of several MBIDs keeps a name one of them has;
+Whose name: the dump's, or on a node fed by slices MusicBrainz's own answer
+about the artist, never a peer's row; with no such answer here (nobody asks
+one for a heard credit head, whose recording named him) nothing is written.
+An artist of several MBIDs keeps a name one of them has;
 where every one is his name but for capitals he takes the first by code
 points, and where one is another name, or not known here yet, nothing is
 written, for the row may hold two people. The AI canon's memos of a name
 (`ai_artist_verdicts`, `ai_artist_abstentions`, `ai_artist_refusals`), kept by
-its letters, follow it. What was written down as text before stays as it was:
+its letters, follow it, and the owner's word from a page drawn before finds
+them (`ai_canon._kept_as`). What was written down as text before stays as it was:
 a queued or sent scrobble, a listen's card, the composer a file names.
 
 **Who else is on an owned track is derived from its files**
