@@ -232,6 +232,7 @@ class Engine:
         self._held: Optional[dict] = None
         self._volume: float = 100.0
         self._error: Optional[str] = None
+        self._skipped: Optional[dict] = None    # the tracks walked past (WalkedPast.event)
 
         # audio pipeline (player-loop owned)
         self._stream = None
@@ -388,7 +389,7 @@ class Engine:
         while True:
             item = self._queue.item_at(index)
             if item is None:
-                self._set_state("stopped", error=walked.word)
+                self._set_state("stopped", skipped=walked.event)
                 return
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
@@ -396,7 +397,7 @@ class Engine:
                 # output switch's play skipped every slot only a stream serves
                 self._on(index, item, at=seek_to)
                 self._waits = True
-                self._set_state("loading", error=walked.word)
+                self._set_state("loading", skipped=walked.event)
                 return
             src = self._source_url(item)
             probed = _probe(src) if src else None
@@ -405,7 +406,7 @@ class Engine:
             logger.error("track unplayable, skipping slot %d", index)
             seek_to = 0.0
             if walked.add(item):
-                self._set_state("stopped", error=walked.word)
+                self._set_state("stopped", skipped=walked.event)
                 return
             index += 1
         rate, channels, duration = probed
@@ -425,7 +426,7 @@ class Engine:
         if not self._prefill_and_start():
             return
         self._resume = 0.0
-        self._set_state("playing", error=walked.word)
+        self._set_state("playing", skipped=walked.event)
 
     def _prefill_and_start(self) -> bool:
         """Block (player-loop only) until ~1 s of audio is buffered — or the
@@ -694,7 +695,7 @@ class Engine:
 
         if self._ring.closed and self._ring.available_read() == 0:
             self._teardown_pipeline()
-            self._set_state("stopped", error=self._error)       # what _line_up_next walked past
+            self._set_state("stopped", skipped=self._skipped)       # what _line_up_next walked past
 
     def _walk_boundaries(self) -> None:
         """Consumed frames → current slot + position."""
@@ -719,7 +720,7 @@ class Engine:
         item; same format → gapless append into the live ring, different
         format, or a stream still to come → park a pending switch; end of
         queue → close the ring."""
-        walked, self._error = WalkedPast(), None
+        walked, self._skipped = WalkedPast(), None
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
@@ -737,7 +738,7 @@ class Engine:
                 break
             logger.error("track unplayable, skipping slot %d", index)
             self._passed.append(item)
-            stop, self._error = walked.add(item), walked.word
+            stop, self._skipped = walked.add(item), walked.event
             if stop:
                 self._ring.closed = True
                 return
@@ -918,9 +919,9 @@ class Engine:
         played = max(0, self._ring.frames_read - start)
         return self._position_offset + played / float(self._stream_rate or 1)
 
-    def _set_state(self, state: str, error: Optional[str] = None) -> None:
+    def _set_state(self, state: str, error: Optional[str] = None, skipped: Optional[dict] = None) -> None:
         self._state = state
-        self._error = error
+        self._error, self._skipped = error, skipped
         if state == "stopped":
             self._card = None
         if error:
@@ -931,6 +932,8 @@ class Engine:
         extra = {}
         if self._error:
             extra["error"] = self._error
+        if self._skipped:
+            extra["skipped"] = self._skipped
         if self._underruns:
             extra["underruns"] = self._underruns
         if self._held is not None:

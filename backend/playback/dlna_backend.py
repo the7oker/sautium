@@ -1298,6 +1298,8 @@ class DlnaBackend(PlayerBackend):
         extra = {}
         if self._error:
             extra["error"] = self._error
+        if self._walked.event is not None:
+            extra["skipped"] = self._walked.event
         position, length, index = self._position, self._length, self._index
         item = out_after = None
         if self._gone:
@@ -2208,7 +2210,7 @@ class DlnaBackend(PlayerBackend):
             self._emit_now("stopped")
             return
         full = self._walked.add(self._current_item)
-        self._error = self._walked.word
+        self._error = None
         index = self._place()[0] + 1
         if full or self._queue.item_at(index) is None:
             self._awaiting_play = False
@@ -2724,7 +2726,7 @@ class DlnaBackend(PlayerBackend):
                             raise
                         logger.warning("DLNA: slot %d refused by the renderer (%s)", self._index, _describe(e))
                         if walked.add(item):
-                            self._error = walked.word
+                            self._error = None
                             self._emit_now("stopped")
                             return False
                         index, again = self._place()[0] + 1, None
@@ -2855,8 +2857,8 @@ class DlnaBackend(PlayerBackend):
                 # for, so no token can be minted and no renderer but
                 # HQPlayer itself can be handed them.
                 self._out_over()
-                if walked.word:
-                    self._error = walked.word
+                if walked.event is not None:
+                    self._error = None
                 elif index > first:
                     self._error = self._unplayable_reason(first, index - first)
                 if self._taking_back:
@@ -2901,7 +2903,7 @@ class DlnaBackend(PlayerBackend):
                                             and any(u not in self._handed for u in self._park_uris))
                 self._seek_due = None
                 self._position, self._length = start_at, item.duration_seconds or 0.0
-                self._error = walked.word
+                self._error = None
                 logger.info("DLNA: slot %d waits for its stream", index)
                 # Said before the disarm's round trip: a Stop or a Pause made
                 # meanwhile says its own state last
@@ -2947,7 +2949,7 @@ class DlnaBackend(PlayerBackend):
             self._pos_offset = ss   # 0 for a fresh track; the seek offset otherwise
             self._position = ss or start_at   # so the loading state shows the target
             self._length = item.duration_seconds or 0.0
-            self._error = walked.word   # something in the queue is playable after all
+            self._error = None      # something in the queue is playable after all
             self._awaiting_play = self._opening = False   # a new load supersedes an unconfirmed Play
             self._seek_due = None         # ...and the old load's Seek
             self._seek_missed = None      # ...and what was said of it

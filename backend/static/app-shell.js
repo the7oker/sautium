@@ -8640,22 +8640,32 @@
     el.querySelector('[data-close]').focus();
   }
 
-  const outputEventsMet = new Set();
-  let outputEventFloor = 0;
+  // Is this event of the status news to the page? One that happened during its
+  // connection — an id above the floor the connection opened with
+  // (`event_floor`) — and that it has not met. Each connection's floor is its
+  // own: a backend that came back counting lower (its clock set back) is not
+  // held to the one before it.
+  function newsOnce() {
+    const met = new Set();
+    let floor = 0;
+    return (data, ev) => {
+      if (data.event_floor != null) floor = data.event_floor;
+      const news = !!ev && ev.id > floor && !met.has(ev.id);
+      if (ev) met.add(ev.id);
+      return news;
+    };
+  }
+
+  const outputEventIsNews = newsOnce();
   const outputEventsTold = new Map();  // the events this page told while they ride the status: id → kind
   const outputEventToast = statusToast('player.other_app');
   function onOutputEvent(data) {
     if (!data) return;
-    // Each connection's floor is its own: a backend that came back counting
-    // lower (its clock set back) is not held to the one before it
-    if (data.event_floor != null) outputEventFloor = data.event_floor;
     const ev = data.output_event;
+    const news = outputEventIsNews(data, ev);
     // No event on the status: the toast goes, and whatever comes back (an
     // outage between) is no news — the floor's rule, for a page that told it
     if (!ev) { outputEventToast.end(); outputEventsTold.clear(); return; }
-    // News once: an id above the connection's floor this page has not met.
-    const news = ev.id > outputEventFloor && !outputEventsMet.has(ev.id);
-    outputEventsMet.add(ev.id);
     if (news) outputEventsTold.set(ev.id, ev.kind);
     // An event this page told keeps its words true to the status (the
     // spot's second after a Seek there) and stands again in the toast when
@@ -8691,16 +8701,12 @@
   // the status, playback.manager._slot_failed): its first slots failed with
   // nothing played — said at once, with why, while the queue goes on to the
   // first slot that does; once more when every slot failed. Told once per
-  // page: an id above this connection's floor not met before
-  // (QUEUE-STREAM-DESIGN §7).
-  const streamEventsMet = new Set();
-  let streamEventFloor = 0;
+  // page (QUEUE-STREAM-DESIGN §7).
+  const streamEventIsNews = newsOnce();
   function onStreamEvent(data) {
     if (!data) return;
-    if (data.event_floor != null) streamEventFloor = data.event_floor;
     const ev = data.stream_event;
-    if (!ev || ev.id <= streamEventFloor || streamEventsMet.has(ev.id)) return;
-    streamEventsMet.add(ev.id);
+    if (!streamEventIsNews(data, ev)) return;
     const album = ev.album ? `“${escapeHtml(ev.album)}”` : 'This album';
     const why = escapeHtml(streamReason(ev.reason));
     // A listen spent is nothing wrong: said, not raised as an error
@@ -8712,6 +8718,14 @@
           text: `${why}. Playing from the first track that does.` });
   }
   document.addEventListener('np-update', (e) => onStreamEvent(e.detail));
+
+  // Tracks the output could not play and went on past (`skipped`,
+  // playback.base.WalkedPast): its words stand on the status while the next
+  // track plays, and are told once per page.
+  const skipIsNews = newsOnce();
+  document.addEventListener('np-update', ({ detail: data }) => {
+    if (data && skipIsNews(data, data.skipped)) playerErrorToast(data.skipped.text);
+  });
 
   // A condition the output is in for a while, each a lasting toast of its
   // own while the status says it. One that ends by itself takes no taps and
@@ -8858,16 +8872,20 @@
   // [Play all] on a wedged renderer produced no music and no explanation.
   // The status repeats the error on every emit, so show each distinct text
   // once and re-arm when the backend clears the field (next successful
-  // command / load).
+  // command / load) — not when the link is lost, which is no word of the
+  // backend's.
   let lastPlayerErrorShown = null;
   document.addEventListener('np-update', (e) => {
+    if (e.detail && e.detail.state === 'disconnected') return;
     const err = e.detail && e.detail.error;
     if (!err) { lastPlayerErrorShown = null; return; }
     if (err === lastPlayerErrorShown) return;
     lastPlayerErrorShown = err;
-    notices.toast({ kind: 'error', key: 'player.error', title: 'Playback error',
-                    text: escapeProfileHtml(err) });
+    playerErrorToast(err);
   });
+  function playerErrorToast(words) {
+    notices.toast({ kind: 'error', key: 'player.error', title: 'Playback error', text: escapeProfileHtml(words) });
+  }
 
   // The play attempts whose failure this tab has said: HQPlayer's words in a
   // route's answer (`attempt`) and the attempt's diagnosis say one failure in

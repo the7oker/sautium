@@ -6,6 +6,7 @@ it reached, and the next Play starts there, on that card and no other.
 PortAudio here is a stand-in, and so is the card: no sound device is opened,
 nothing is decoded, and the clock is the test's."""
 
+import html
 import logging
 import subprocess
 import sys
@@ -692,6 +693,37 @@ def test_a_track_stopped_at_and_removed_leaves_play_what_took_its_place(rig):
     rig.tick()
     assert _on(rig) == ("stopped", 3, "T3", 0.0)
     assert _play(rig) == ("playing", 3, "T3", 0.0)
+
+
+# -- a track walked past ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad, words", [((2,), "“T2” doesn't play here — skipped"),
+                                        ((2, 3, 4), "3 tracks don't play here — skipped")])
+def test_a_skip_is_said_once_to_the_pages_that_were_there(rig, monkeypatch, bad, words):
+    """Its words stand on the status with what it led to, the next track
+    playing well: a page told them again after every lost link, and one opened
+    during that track told them too."""
+    from playback.base import new_id
+    from tests.test_output_events_js import NODE, _run
+    if NODE is None:
+        pytest.skip("node not installed")
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(src.rsplit("/", 1)[1][:-5]) in bad
+                        else (RATE, 2, LENGTH))
+    rig.play(slot=1, seconds=1)
+    opens = lambda: {**rig.st, "event_floor": new_id()}
+    first = opens()
+    rig.e.post("select", index=2)
+    rig.tick()
+    said = dict(rig.st)
+    rig.tick(4, plays=0.25 if said["state"] == "playing" else 0)
+    later = dict(rig.st)
+    lost, gone_by = {"state": "disconnected"}, {"pass": 60_000}
+    out = _run({"there": [first, said, later, gone_by, lost, opens(), later, gone_by, lost, opens()],
+                "opened later": [opens(), later]})
+    told = [[html.unescape(t["text"]) for t in step["shown"]] for step in out["there"]]
+    assert told[:4] == [[], [words], [words], []]
+    assert told[4:] == [[]] * 6
+    assert [step["shown"] for step in out["opened later"]] == [[], []]
 
 
 # -- the listen ------------------------------------------------------------------------------

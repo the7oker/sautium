@@ -1455,10 +1455,14 @@ class PlaybackManager:
             # loaded with and reload themselves on mismatch (player.js).
             "ui_build": ui_build(),
         }
-        # Engine failure surface (device open/start failed, unplayable
-        # tracks) — additive; absent when everything is healthy.
+        # Engine failure surface (device open/start failed) — additive;
+        # absent when everything is healthy.
         if s.extra.get("error"):
             new_data["error"] = s.extra["error"]
+        # Tracks an output walked past: an event, told once per page by its id
+        # while its words stand here (playback.base.WalkedPast)
+        if s.extra.get("skipped"):
+            new_data["skipped"] = s.extra["skipped"]
         # The output is playing something that is not ours (HQPlayer's
         # playlist edited in its own GUI, another source): additive, and
         # the slot above is 0 so nothing is tracked against a wrong track.

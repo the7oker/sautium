@@ -91,6 +91,11 @@ _WORD = {1: "“t” doesn't play here — skipped", 2: "2 tracks don't play her
          4: "4 tracks don't play here — skipped", 5: "too many unplayable tracks", 6: "too many unplayable tracks"}
 
 
+def _skip(status) -> str:
+    assert "error" not in status.extra
+    return (status.extra.get("skipped") or {}).get("text")
+
+
 def _engine(monkeypatch, opens: list):
     """An engine over a queue of slots, each opening or not (`opens`), with no
     device and no decoder: what it says, and the slots it decodes."""
@@ -112,14 +117,14 @@ def test_a_queue_that_opens_nowhere_says_so(monkeypatch, bad):
     """Fewer than five files that do not open ended in a plain stop (B-599)."""
     engine, _queue, said, opened = _engine(monkeypatch, [False] * bad)
     engine._handle(engine_mod.Command("select", index=1))
-    assert (said[-1].state, said[-1].extra.get("error")) == ("stopped", _WORD[bad])
+    assert (said[-1].state, _skip(said[-1])) == ("stopped", _WORD[bad])
     assert not opened
 
 
 def test_tracks_walked_past_on_the_way_to_one_that_opens_are_said(monkeypatch):
     engine, _queue, said, opened = _engine(monkeypatch, [False, False, True])
     engine._handle(engine_mod.Command("select", index=1))
-    assert (said[-1].state, said[-1].queue_index, said[-1].extra.get("error")) == ("playing", 3, _WORD[2])
+    assert (said[-1].state, said[-1].queue_index, _skip(said[-1])) == ("playing", 3, _WORD[2])
     assert opened == [3]
 
 
@@ -132,7 +137,7 @@ def test_a_tail_that_does_not_open_says_so_as_the_last_track_ends(monkeypatch, b
     engine._boundaries = [(1, 0, 100.0, queue.item_at(1))]
     engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)
     engine._advance()
-    assert (said[-1].state, said[-1].extra.get("error")) == \
+    assert (said[-1].state, _skip(said[-1])) == \
         ("stopped", _WORD.get(bad))
 
 
