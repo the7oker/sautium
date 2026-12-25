@@ -482,26 +482,23 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
     while the next read was out, and so on, read after read (SUITE-FLAKES-2
     review, M1). The lane looks at its window here only where a mutation ends
     or Play is pressed (a status does too: held off), and a resolve fails
-    only once the read it is to race has read."""
+    only once the read it is to race has read. The start said as failed makes
+    HQPlayer's side take a step, on a thread of its own, and that step's end
+    looks once more: within the first read here, or the second is raced too."""
     from routers import player
     mgr, monkeypatch = node["mgr"], node["monkeypatch"]
     node["attach"](items_for_media_ids(node["files"]))
     assert _wait(lambda: fake.playlist == FILES), fake.playlist
-    lane, ended, let_fail, following = mgr.lane, [], threading.Event(), threading.local()
+    lane, steps, let_fail, following = mgr.lane, [], threading.Event(), threading.local()
     let_fail.set()
-    real_resolve, real_maintain, real_follows = lane._resolve, lane.maintain, mgr._lane_follows
+    real_maintain, real_follows = lane.maintain, mgr._lane_follows
 
     def bug(queries):
         assert let_fail.wait(10)
         raise RuntimeError("a provider's bug")
 
-    def resolve(todo):
-        done = threading.Event()
-        ended.append(done)
-        try:
-            real_resolve(todo)
-        finally:
-            done.set()
+    def all_failed():
+        return not any((it.play or {}).get("resolving") for it in mgr.queue.snapshot())
 
     def maintain():
         if getattr(following, "on", False):
@@ -516,13 +513,14 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
 
     def lane_follows():
         looks(real_follows)
+        if threading.current_thread().name == "hqp-horizon":
+            steps.append(1)
     monkeypatch.setattr(player, "_resolve_waterfall", bug)
-    monkeypatch.setattr(lane, "_resolve", resolve)
     monkeypatch.setattr(lane, "maintain", maintain)
     monkeypatch.setattr(mgr, "_lane_follows", lane_follows)
     node["gone"](True)
-    assert ended and all(done.wait(10) for done in ended)
-    assert _kinds(mgr.queue.snapshot()) == ["unplayable"] + ["pending"] * 3, _kinds(mgr.queue.snapshot())
+    assert _wait(lambda: _kinds(mgr.queue.snapshot()) == ["unplayable"] + ["pending"] * 3 and steps and all_failed()), \
+        _kinds(mgr.queue.snapshot())
 
     real, reads = mgr._read_reach, []
 
@@ -530,10 +528,11 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
         assert len(reads) < 5, f"{len(reads)} reads, each raced by a resolve the one before set off"
         got = real(*args)
         reads.append(got[1][0])
+        before = len(steps)
         if len(reads) == 1:
             looks(lane.look, failed=True)           # Play, pressed while the read is out
         let_fail.set()                  # what is under way fails now, the read made
-        assert all(done.wait(10) for done in ended)
+        assert _wait(lambda: all_failed() and (len(reads) > 1 or len(steps) > before))
         let_fail.clear()
         return got
     monkeypatch.setattr(mgr, "_read_reach", read_reach)
@@ -542,7 +541,7 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
         mgr.reach_changed()
     finally:
         let_fail.set()
-        assert all(done.wait(10) for done in ended)
+    assert _wait(all_failed)
     assert len(reads) == 2, reads
 
 
