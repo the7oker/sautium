@@ -754,6 +754,11 @@ def test_what_holds_the_three_back_is_said_with_its_time_so_far(parking, scratch
     monkeypatch.setattr(host_router, "_STARTED", datetime.now(timezone.utc) - timedelta(minutes=10))
     read = lambda: client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]  # noqa: E731
     assert read()["busy"] is None
+
+    def since() -> int:
+        with conn.cursor() as cur:
+            cur.execute("SELECT floor(extract(epoch FROM now() - asked_at))::int FROM host_requests WHERE verb = 'update'")
+            return cur.fetchone()[0]
     maker = psycopg2.connect(scratch_dsn)
     try:
         with maker.cursor() as cur:
@@ -762,7 +767,9 @@ def test_what_holds_the_three_back_is_said_with_its_time_so_far(parking, scratch
         assert busy["why"] == "backup" and 0 <= busy["since_s"] < 60
         with conn.cursor() as cur:
             cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now() - interval '75 s')")
-        assert read()["busy"] == {"why": "update", "since_s": 75}         # the update wins: it stops the node
+        asked, busy, by = since(), read()["busy"], since()
+        assert set(busy) == {"why", "since_s"} and busy["why"] == "update"        # the update wins: it stops the node
+        assert 75 <= asked <= busy["since_s"] <= by
         with conn.cursor() as cur:
             cur.execute("UPDATE host_requests SET answered_at = now(), outcome = 'done' WHERE verb = 'update'")
         assert read()["busy"]["why"] == "backup"
