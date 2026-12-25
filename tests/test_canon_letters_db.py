@@ -725,12 +725,18 @@ def test_the_copy_the_album_is_right_for_keeps_it(node, title):
     assert now["/music/Кино/Дача (live)/01.flac"][3:] == (None, "Дача (live)")
 
 
-@pytest.mark.parametrize("beside", (True, False), ids=("the group's copy beside", "alone"))
-def test_an_album_whose_title_another_card_has_stays_where_it_is(node, beside):
-    """What MusicBrainz lists under that title is another record of his."""
+@pytest.mark.parametrize("how", ("the group's copy beside", "alone", "two discs of one folder"))
+def test_an_album_whose_title_another_card_has_stays_where_it_is(node, how):
+    """What MusicBrainz lists under that title is another record of his. Two
+    discs of one folder are one copy, tagged by the first: the title is the one
+    the two share."""
     from canon import letters
     mine = album_uuid("Дача (live)", "Кино")
-    node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", UNKNOWN)] + [("Завод (live)", KNOWN)] * beside)
+    node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", UNKNOWN)] + [("Завод (live)", KNOWN)] * (how == "the group's copy beside"))
+    if how == "two discs of one folder":
+        _write(node.dsn, """UPDATE media_files SET disc_number = least(track_number, 2),
+                                   raw_album = 'Дача (live) CD' || least(track_number, 2) WHERE file_path LIKE '%/Дача (live)/%';
+                            UPDATE album_variants SET raw_title = 'Дача (live) CD1' WHERE directory_path LIKE '%/Дача (live)'""")
     _write(node.dsn, f"INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
                      f"VALUES ('{mine}', 'Дача (live)', gen_random_uuid(), 'phantom')")
     node.give_letters()

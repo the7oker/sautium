@@ -292,7 +292,10 @@ part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of th
 part as "CD 2" is among files the folder rule has made one album; it joins
 nothing, and two volumes that are two albums stay two. A name the tags spell
 two ways is one id, spelled as the first by the alphabet. The album is re-keyed and what
-names it follows; where another card has the name already the two are one
+names it follows, all that one walk names at once
+(`canon.identity.rename_albums`, since 2026-12-25, CANON-ROADS-1): two albums
+that trade their marks, or a row that moves on by one, stay as many albums,
+each with its rating and sessions. Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something
@@ -1450,8 +1453,10 @@ order 831, both together at two fifths one. Under a name unlike the album's
 fewer than a third may be far, and no more than half of them may be songs
 MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, a
 series' prefix and the artist's name before either aside) needs no lengths: a
-vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
-its group.
+vinyl rip runs at its own speed; nor does the title of the very release the
+songs are weighed against, whatever its group is called (since 2026-12-25,
+CANON-ROADS-1): MusicBrainz knows the retitle. A regional retitle it has no
+release of has the lengths and keeps its group.
 
 A pass that finds no group for an album takes none away (above), so what the
 canon gave by titles alone before that day would have stayed:
@@ -1461,9 +1466,13 @@ group holds its songs by their titles, none does by the gate above (a bootleg
 MusicBrainz files under the group is asked too) and the cascade has no other
 group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
 names, with its listens and sessions, its artists are due again, and the log
-has a line for each. Where a card of that title stands already, his or the
+has a line for each. Where it would come to a card that stands already, his or the
 discography's, it stays as it is, and the log says so: a record of the same
-name is another record. A card the step itself gives up is free: the albums of
+name is another record. Which card that is the move itself says, made and taken
+back: the one of its own title, and the one of the title the discs it is with
+share (since 2026-12-25, CANON-ROADS-1; before, the name was worked out apart,
+and a set in one folder, one with a copy of another title beside it, or one in
+two albums of the group went to another record's card). A card the step itself gives up is free: the albums of
 one wrong group go in one transaction, the group off first, so one best-of on
 two cards by two spellings of its artist finds both its titles; of two under
 different groups that would have one title the first has it

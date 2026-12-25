@@ -1406,6 +1406,11 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
     retagged: Dict[int, str] = {}   # the copies a file of which has another album tag: the title it gives them
+    # {the name such albums share: its files still to be read}: they take names from one another
+    coming = Counter(group_key(*assignments[md["file_path"]][:2]) for _d, md, row in entries
+                     if (row.raw_album or None) != (md.get("album") or None))
+    between: Set[Tuple[str, str]] = set()       # those of the retagged
+    written = stats["reread"] % 100     # the rows read since the last commit
     vacated: Set[str] = set()       # the tracks a file left
     outworn: Set[str] = set()       # the pictures a file wears no more
 
@@ -1418,6 +1423,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                        {"t": title, "v": copy})
         name_by_discs(db, _albums_of(db, retagged), touched_albums)
         retagged.clear()
+        between.clear()
 
     with get_db_context() as db:
         lock_credits(db)
@@ -1453,11 +1459,13 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 db.execute(text(sql), {"t": sorted(splits)})
             stats["split"] = stats.get("split", 0) + len(splits)
         for dir_path, md, row in entries:
+            title, credit, track_ov, disc_ov = assignments[md["file_path"]]
+            if (row.raw_album or None) != (md.get("album") or None):
+                coming[group_key(title, credit)] -= 1
             if not md.get("title") or not (md.get("artist") or md.get("album_artist")):
                 logger.warning(f"Missing title or artist for {md['file_path']}, its row kept as it was")
                 stats["errors"] += 1
                 continue
-            title, credit, track_ov, disc_ov = assignments[md["file_path"]]
             disc = disc_ov if disc_ov is not None else md.get("disc_number", 1)
             st = md.get("stat")
             try:
@@ -1537,6 +1545,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                     elif ((row.raw_album or None) != (md.get("album") or None)
                           and disc_names(title) & disc_names(row.v_title)):
                         retagged[row.album_variant_id] = title
+                        between.add(group_key(title, credit))
                     if (row.raw_genre or None) != (md.get("genre") or None):
                         touched_albums.add(row.album_id)
                 # the file's composers changed, it moved (a re-home: both tracks
@@ -1554,7 +1563,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 if took_off:
                     outworn.add(took_off)
                 stats["reread"] += 1
-                if stats["reread"] % 100 == 0:
+                written += 1
+                if written >= 100 and not any(coming[name] for name in between):
                     derive_composers(db, derive_due)
                     # a stop after this commit never comes to the settle below
                     derive_featured(db, derive_due)
@@ -1563,6 +1573,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                     outworn.clear()
                     name_retagged(db)
                     db.commit()         # the rows read so far: their locks go
+                    written = 0
                     lock_credits(db)
             except Exception as e:
                 logger.error(f"Error reading {md['file_path']} again: {e}", exc_info=True)
@@ -1890,12 +1901,13 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     asks here in the transaction that changes them.
 
     The album is re-keyed, and everything that names it follows
-    (canon.identity._update_album_uuid); where another card has that name
-    already the two are one album in two copies, as two folders of one tag
-    are. Where the copies of an album belong in two, it goes with the larger
-    part, and the others get their own with the sessions played from their
-    files. ``touched_albums`` takes the ids they have now. An album of a
-    release group is called what MusicBrainz calls it, and is not asked.
+    (canon.identity.rename_albums: the names of a round are one answer, so two
+    that trade their marks stay two); where another card has that name already
+    the two are one album in two copies, as two folders of one tag are. Where
+    the copies of an album belong in two, it goes with the larger part, and the
+    others get their own with the sessions played from their files.
+    ``touched_albums`` takes the ids they have now. An album of a release group
+    is called what MusicBrainz calls it, and is not asked.
     Tags that spell the shared name two ways give one id: it is spelled as the
     first of them by the alphabet.
     ``shared_only`` is the one-time step's, which changes a name and nothing
@@ -1906,18 +1918,13 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     none is no better a name, and a spelling is no other name. Returns how many
     albums were renamed."""
     from canon.album_titles import _sessions_follow
-    from canon.identity import _merge_album_variants, _update_album_uuid
+    from canon.identity import _merge_album_variants, rename_albums
     from transliterate import latinize
     due = _disc_names_due(db, album_ids, shared_only)
-    met: Set[str] = set()       # the cards that stood under the name already
-    for album, (title, to) in due.items():
-        (main, called, _copies), *others = to
-        if main != album:
-            met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": main}).scalars())
-            _update_album_uuid(db, album, main, retagged=True)
-        if main not in met:
-            db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :a"),
-                       {"t": called, "tl": latinize(called), "a": main})
+    # the cards that stood under the name already
+    met = rename_albums(db, {album: to[0][:2] for album, (_title, to) in due.items()}, retagged=True)
+    for title, to in due.values():
+        (main, _called, _copies), *others = to
         for own, its_title, copies in others:
             met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": own}).scalars())
             db.execute(text("""

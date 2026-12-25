@@ -445,6 +445,115 @@ def test_a_disc_retagged_into_a_set_names_it(cur, shelf, library, template):
     assert _cards(cur) == {**_one_card("Harbour (CD1)", "CD1"), **_one_card("Something Else", "CD2")}
 
 
+def _two_rips(template, library, name, form):
+    """Two rips that say one disc number each, so that every one is an album by its own tag."""
+    return [[_flac(template, library / BAND / name / rip / f"{i:02d}.flac", f"{rip} {i}", BAND, form % (name, n), track=i)
+             for i in (1, 2)] for n, rip in enumerate(("one", "two"), 1)]
+
+
+def _lives(cur):
+    """{the rip: (its card's title, its evening, its rating, pick, refusals, cover, the evening's slots on the card)}"""
+    cur.execute("""SELECT split_part(min(t.title), ' ', 1), al.id::text, al.title,
+                          (SELECT string_agg(s.title, ', ') FROM listening_sessions s WHERE s.origin_album_id = al.id),
+                          al.user_rating::float, (SELECT sp.rank FROM seed_picks sp WHERE sp.album_id = al.id),
+                          (SELECT array_agg(left(r.mbid::text, 1)) FROM ai_album_refusals r WHERE r.album_id = al.id),
+                          al.cover_url,
+                          (SELECT count(*) FROM session_tracks st WHERE st.album_id = al.id
+                              AND st.media_file_id = ANY(array_agg(f.id)))
+                     FROM albums al JOIN album_variants av ON av.album_id = al.id
+                     JOIN media_files f ON f.album_variant_id = av.id JOIN tracks t ON t.id = f.track_id
+                    GROUP BY al.id""")
+    rows = cur.fetchall()
+    assert all(album == str(album_uuid(title, BAND)) for _r, album, title, *_ in rows), rows
+    assert len({r[0] for r in rows}) == len(rows), rows
+    return {rip: (title, *life) for rip, _album, title, *life in rows}
+
+
+def _live(cur, rips):
+    """Each rip's album with a life of its own; what _lives is to say of them under the titles given."""
+    for n, rip in enumerate(rips, 1):
+        cur.execute("""SELECT av.album_id FROM album_variants av JOIN media_files f ON f.album_variant_id = av.id
+                         JOIN tracks t ON t.id = f.track_id WHERE t.title = %s""", (f"{rip} 1",))
+        (album,), = cur.fetchall()
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (n, f"cover {n}", album))
+        cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, %s)", (album, n))
+        cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, str(n) * 32))
+        cur.execute("""WITH s AS (INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at)
+                                  VALUES ('album', %s, %s, now()) RETURNING id)
+                       INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id)
+                       SELECT s.id, row_number() OVER (ORDER BY f.id), f.track_id, f.id, av.album_id
+                         FROM s, media_files f JOIN album_variants av ON av.id = f.album_variant_id WHERE av.album_id = %s""",
+                    (f"evening {n}", album, album))
+    return lambda *titles: {rip: (title, f"evening {n}", float(n), n, [str(n)], f"cover {n}", 2)
+                            for n, (rip, title) in enumerate(zip(rips, titles), 1)}
+
+
+MARKS = ["%s (CD%d)", "%s, Part %d"]
+MARKS_IN_ORDER = {("Haven", MARKS[1]), ("Tidewater", MARKS[0]), ("Tidewater", MARKS[1])}    # by the ids of 1 and 2
+
+
+@pytest.mark.parametrize("name", ["Harbour", "Haven", "Tidewater"])     # their ids sort either way
+@pytest.mark.parametrize("form", MARKS)
+@pytest.mark.parametrize("to", [(2, 1), (2, 3), (0, 1)])
+def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, library, template, name, form, to):
+    """Marks put right on a shelf: two trade them, all move on by one, or the
+    first gives its up. The names are one answer: no album is met by a card
+    that is on its way to another name, and what is on each stays with its
+    files."""
+    def tag(n):
+        return form % (name, n) if n else name
+    assert (album_uuid(tag(1), BAND) < album_uuid(tag(2), BAND)) == ((name, form) in MARKS_IN_ORDER)
+    rips = _two_rips(template, library, name, form)
+    _walk()
+    said = _live(cur, ("one", "two"))
+    assert _lives(cur) == said(tag(1), tag(2))
+    for files, n in zip(rips, to):
+        for f in files:
+            _tag(f, album=tag(n))
+    _walk()
+    assert _lives(cur) == said(*map(tag, to))
+    with scanner.get_db_context() as db:
+        assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
+
+
+@pytest.mark.parametrize("case", ["the other of two comes after the commit", "a commit within the album"])
+def test_a_commit_of_a_long_walk_falls_between_no_two_names(cur, shelf, library, template, case):
+    """The rows read again are written a hundred at a time, and named at each
+    writing. An album is named when all that share its name are read: never
+    after the one that still has the name it takes, nor after half of itself."""
+    trade = case.startswith("the other")
+    songs = 100 if trade else 103
+    one = [_flac(template, library / BAND / "a" / "one" / f"{i:03d}.flac", f"one {i}", BAND, "Harbour (CD1)", track=i)
+           for i in range(1, songs + 1)]
+    tag = "Harbour (CD2)" if trade else "Harbour"
+    two = [_flac(template, library / BAND / "b" / "two" / f"{i}.flac", f"two {i}", BAND, tag, track=i) for i in (1, 2)]
+    _walk()
+    _live(cur, ("one", "two"))
+    for f in one:
+        _tag(f, album="Harbour (CD2)")
+    for f in two if trade else ():
+        _tag(f, album="Harbour (CD1)")
+    _walk()
+    assert {rip: life[:3] for rip, life in _lives(cur).items()} == {
+        "one": ("Harbour (CD2)", "evening 1", 1.0), "two": ("Harbour (CD1)" if trade else "Harbour", "evening 2", 2.0)}
+
+
+def test_a_card_that_gives_up_no_name_is_met_in_the_walk_that_moves_others(cur, shelf, library, template):
+    """One of two that trade places ends under the name of an album no tag
+    changed for: the two are one album in two copies, with both lives."""
+    one, two = _two_rips(template, library, "Harbour", "%s (CD%d)")
+    _flac(template, library / BAND / "Harbour" / "plain" / "01.flac", "plain 1", BAND, "Harbour", track=1)
+    _walk()
+    _live(cur, ("one", "two"))
+    for files, tag in ((one, "Harbour (CD2)"), (two, "Harbour")):
+        for f in files:
+            _tag(f, album=tag)
+    _walk()
+    assert _cards(cur) == {**_one_card("Harbour (CD2)", "one"), **_one_card("Harbour", "plain", "two")}
+    cur.execute("SELECT title, user_rating::int FROM albums ORDER BY 1")
+    assert cur.fetchall() == [("Harbour", 2), ("Harbour (CD2)", 1)]
+
+
 def test_the_discs_of_cue_sheets(cur, shelf, library, template):
     """An image a disc, each with its sheet; and a sheet that goes with its
     disc's slices leaves the image, tagged as another album, by itself."""
@@ -492,34 +601,112 @@ def test_files_read_again_after_the_rename_count_for_the_album(cur, shelf, libra
     assert _cards(cur) == _one_card("Harbour", "CD1") and _genres(cur) == [("Harbour", "Jazz", 103)]
 
 
-def test_an_album_given_its_own_title_back_has_the_set_s(cur, shelf):
-    """album_titles_v1 and trigram_letters_v1 undo a group an album took."""
+# ---------------------------------------------------------------------------
+# A set some wrong group took, given its own title back: the mover of
+# album_titles_v1, trigram_letters_v1 and misnamed_albums_v1
+# ---------------------------------------------------------------------------
+
+def _misled(cur, apart=False):
+    """Every copy on the shelf in an album of one wrong group, or each in an album of its own of it."""
+    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants ORDER BY directory_path")
+    copies = [dict(v=v, title=title, credit=credit, rg="a group", album=str(album_uuid(f"Port {n}" if apart else "Port", BAND)))
+              for n, (v, title, credit) in enumerate(cur.fetchall())]
+    for c in copies:
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                    "VALUES (%s, 'Port', md5('Port')::uuid, 'overlap_verified') ON CONFLICT DO NOTHING", (c["album"],))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists ON CONFLICT DO NOTHING",
+                    (c["album"],))
+        cur.execute("UPDATE album_variants SET album_id = %s WHERE id = %s", (c["album"], c["v"]))
+    cur.execute("DELETE FROM albums al WHERE NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)")
+    return copies
+
+
+def _give_back(copies):
     from canon import album_titles
-    from tests.test_library_reread_db import _canon_rename
-    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
-    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
-    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
     st = {"files": 0, "tracks_settled": 0, "albums": set()}
-    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
-    leaving, = album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
-                                             for v, title, credit in cur.fetchall()])
-    album_titles.leave(leaving, st)
-    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    for leaving in album_titles.leaving_in_turn(copies):
+        album_titles.leave(leaving, st)
+    return st["files"]
 
 
-def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, shelf):
-    """The set ends under the name its discs share: that card is asked for too."""
+def _on_cards(cur):
+    """{a copy's folder, its title's: the card's title} — of the owned"""
+    cur.execute("SELECT av.directory_path, al.title FROM album_variants av JOIN albums al ON al.id = av.album_id ORDER BY 1")
+    return {d.rsplit("/", 1)[-1]: title for d, title in cur.fetchall()}
+
+
+SETS = {    # {how the discs of "Harbour" lie: (their files, whether each has an album of its own)}
+    "two folders": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)")], False),
+    "one folder": (lambda s: [_disc(s, 1, "Harbour (CD1)", "Harbour") + _disc(s, 2, "Harbour (CD2)", "Harbour", ("One", "Two", "Three"))],
+                   False),
+    "an album of another title with them": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)"),
+                                                       _disc(s, 1, "Night Bus", "bus", ("Seven", "Eight"))], False),
+    "two spellings of the artist": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"),
+                                               _disc(f"{s}/Harbour", 2, "Harbour (CD2)", credit=BAND.upper())], False),
+    "an album of the group each": (lambda s: [_disc(f"{s}/Harbour", 1, "Harbour (CD1)"), _disc(f"{s}/Harbour", 2, "Harbour (CD2)")], True)}
+
+
+@pytest.mark.parametrize("how", SETS)
+def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, shelf, how, caplog):
+    """It ends under the name its discs share, whatever shape it leaves in:
+    where a card has that name the set stays as it is, and it is said. What
+    leaves with it goes to its own title. Without the card it is the set's."""
+    files, apart = SETS[how]
+    _import(*files(shelf))
+    copies = _misled(cur, apart)
+    taken = _on_cards(cur)
+    _card_beside(cur, shelf, "listed")
+    listed = next(r for r in _stands(cur) if r[1] == "Harbour")
+    with caplog.at_level("INFO", logger="canon.album_titles"):
+        _give_back(copies)
+    other = {"bus": "Night Bus"} if "bus" in taken else {}
+    assert _on_cards(cur) == {**taken, **other}
+    assert next(r for r in _stands(cur) if r[1] == "Harbour") == listed
+    of_the_set = [c for c in copies if c["title"] != "Night Bus"]
+    assert len([m for m in caplog.messages if "stays in the album" in m]) == len(of_the_set)
+    cur.execute("DELETE FROM albums WHERE title = 'Harbour'")
+    _give_back(of_the_set)
+    assert _on_cards(cur) == {**dict.fromkeys(taken, "Harbour"), **other}
+    assert _cards(cur)["Harbour"][0] == str(album_uuid("Harbour", BAND))
+
+
+def test_a_set_given_its_title_back_is_not_put_on_the_card_of_one_of_its_discs(cur, shelf):
+    """The name the discs share is free, and on the way to it the first would
+    join another copy of that disc, an album of its own."""
+    _import(*SETS["two folders"][0](shelf))
+    copies = _misled(cur)
+    _import(_disc(f"{shelf}/spare", 1, "Harbour (CD1)", "Harbour one"))
+    cur.execute("UPDATE albums SET user_rating = 3 WHERE title = 'Harbour (CD1)'")
+    before = _stands(cur)
+    assert _on_cards(cur) == {"CD1": "Port", "CD2": "Port", "Harbour one": "Harbour (CD1)"}
+    _give_back(copies)
+    assert _stands(cur) == before
+
+
+@pytest.mark.parametrize("tag", ["Harbour Vol. %d", "Harbour (CD%d)"])
+def test_two_rips_that_leave_a_wrong_group_each_go_to_their_own_title(cur, shelf, tag):
+    """In folders that make them no set each is an album by its own tag: a card
+    of the name the two share is in neither's way."""
+    _import(_disc(f"{shelf}/a", 1, tag % 1, "one"), _disc(f"{shelf}/b", 1, tag % 2, "two", ("Three", "Four")))
+    copies = _misled(cur)
+    _card_beside(cur, shelf, "listed")
+    _give_back(copies)
+    assert _cards(cur) == {**_one_card(tag % 1, "one"), **_one_card(tag % 2, "two")}
+
+
+def test_a_group_is_asked_once_whether_it_left_or_stays(cur, shelf, monkeypatch):
+    """The first that can go is looked for again after each that went: not
+    among those that have, nor those whose title's card still stands."""
     from canon import album_titles
-    from tests.test_library_reread_db import _canon_rename
-    from uuid_utils import album_uuid
-    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
-    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
-    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
-    listed = str(album_uuid("Harbour", BAND))
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Harbour', gen_random_uuid())", (listed,))
-    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
-    assert not list(album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
-                                                  for v, title, credit in cur.fetchall()]))
+    for n in range(12):
+        _import(_disc(shelf, 1, f"Harbour {n:02d}", f"rip {n:02d}", (f"Song {n}",)))
+    copies = [{**c, "rg": f"group {n:02d}"} for n, c in enumerate(_misled(cur, apart=True))]
+    for n in range(4):
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (str(album_uuid(f"Harbour {n:02d}", BAND)), f"Harbour {n:02d}"))
+    asked, real = [], album_titles._who_leaves
+    monkeypatch.setattr(album_titles, "_who_leaves", lambda albums: asked.append(albums) or real(albums))
+    assert _give_back(copies) == 8 and len(asked) == 12
+    assert _on_cards(cur) == {f"rip {n:02d}": "Port" if n < 4 else f"Harbour {n:02d}" for n in range(12)}
 
 
 def test_the_canon_undone_leaves_the_set_whole(cur, shelf):

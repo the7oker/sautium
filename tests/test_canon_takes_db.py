@@ -290,6 +290,24 @@ def test_a_group_of_another_name_stands_on_the_lengths(studio, apart, group):
     assert studio.albums()["Hochwasser"][1] == group
 
 
+def test_a_tag_that_is_a_releases_own_title_needs_no_lengths(node):
+    """MusicBrainz knows the retitle as a release of the group: a rip of it at another speed is given the group, by the
+    cascade and by the gate on MusicBrainz's answer, and one that has it keeps it at the step."""
+    from canon import confirm, misnamed
+    from db_pool import db_query
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO, release="Hochwasser")
+    node.bring(BAND, "Hochwasser", off(STUDIO, 14))
+    node.canon()
+    assert node.albums()["Hochwasser"][1] == "Tidewater"
+    _of_before(node, "Hochwasser", "Tidewater")
+    before = node.albums()
+    copy, = db_query(misnamed._COPIES_SQL)
+    release, = misnamed._releases(copy)
+    assert confirm._weigh(copy["album"], copy["artist"], release, copy["v"])["borne_out"]
+    assert not confirm._weigh(copy["album"], copy["artist"], {**release, "title": "Tidewater"}, copy["v"])["borne_out"]
+    assert _step(node)["albums_renamed"] == 0 and node.albums() == before
+
+
 @pytest.mark.parametrize("name, tag, group", (("Low Ebb", "Hochwasser", None), ("Tidewater", "Tidewater EP", "Tidewater")))
 def test_a_group_of_an_unlike_name_needs_lengths_at_all(node, name, tag, group):
     record(node.mb, node.by(BAND), name, [(t, None) for t in SONGS])
@@ -1239,15 +1257,21 @@ def _ids(node) -> dict:
 def test_a_card_the_step_empties_is_free(node, case, cut):
     """The first goes to the card the second leaves, or is on by right of its tag: both have their own title again, on
     the cards a scan of the two folders would make."""
-    import importlib
     then = _on_two_cards(node, *TWO_CARDS[case])
     _lived_with(node)
     before, life = _ids(node), _life(node)
     if cut:
+        from canon import misnamed
+        real = misnamed.leave
+
         def stop(*_a, **_k):
             raise RuntimeError("the node stopped")
+
+        def leave(*a):
+            m.setattr(cut, stop)                # not before: who leaves is asked by the same moves, tried and taken back
+            misnamed.leave(*a) if misnamed.leave is stop else real(*a)
         with pytest.MonkeyPatch.context() as m:
-            m.setattr(cut, stop)
+            m.setattr(misnamed, "leave", leave)
             with pytest.raises(RuntimeError):
                 _step(node)
         assert _ids(node) == before

@@ -555,19 +555,27 @@ def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
     assert _groups(cur) == {"Берег": grp["Берег"], "Повінь (Live)": None}
 
 
-def test_a_title_another_card_has_is_not_given_back(cur, old_node):
-    """The discography lists another record of that title: the album would have its group and its tracks."""
+@pytest.mark.parametrize("title,tags", [("Повінь (Live)", ["Повінь (Live)"]), ("Повінь", ["Повінь (CD1)", "Повінь (CD2)"])],
+                         ids=["an album", "a set in one folder"])
+def test_a_title_another_card_has_is_not_given_back(cur, old_node, title, tags):
+    """The discography lists another record of that title: the album would have its group and its tracks. A set in one
+    folder is one copy, tagged by its first disc: the title is the one its discs share."""
     grp = _mb(cur, BAND, {"Берег": KNOWN})
     with old_node():
-        _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN) + _album(f"/music/{BAND}/Повінь", "Повінь (Live)", UNKNOWN))
+        _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN)
+              + [f for d, tag in enumerate(tags) for f in _album(f"/music/{BAND}/Повінь", tag, UNKNOWN[d::len(tags)], disc=d + 1)])
         _canon()
-    listed = str(album_uuid("Повінь (Live)", BAND))
+    # today's canon refuses a set the group that a node of before gave it
+    cur.execute("UPDATE albums SET title = 'Берег (Повінь)', id = gen_random_uuid(), musicbrainz_id = %s, "
+                "mb_match_confidence = 'overlap_verified' WHERE title = 'Повінь'", (grp["Берег"],))
+    listed = str(album_uuid(title, BAND))
     cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
-                "VALUES (%s, 'Повінь (Live)', gen_random_uuid(), 'phantom')", (listed,))
+                "VALUES (%s, %s, gen_random_uuid(), 'phantom')", (listed, title))
     before = _state(cur)
+    assert {r["grp"] for r in before.values()} == {grp["Берег"]}
     assert album_titles.run()["names_given_back"] == 0 and _state(cur) == before
     cur.execute("DELETE FROM albums WHERE id = %s", (listed,))
-    assert album_titles.run()["names_given_back"] == 1 and _groups(cur) == {"Берег": grp["Берег"], "Повінь (Live)": None}
+    assert album_titles.run()["names_given_back"] == 1 and _groups(cur) == {"Берег": grp["Берег"], title: None}
 
 
 def test_the_discs_of_one_album_are_judged_together(cur, old_node):
