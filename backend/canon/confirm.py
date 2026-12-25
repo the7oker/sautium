@@ -273,7 +273,9 @@ def recording_premise(track_id: str, rec: dict, artist_mbids: Iterable[str]) -> 
     to it, and matched as the canon's own cascade matches a track (its
     "wide-dur" tier, canon.content._CASCADE — the widest that times a match):
     an equal title once folded within its exact band, a trigram match at its
-    threshold within its fuzzy band, wherever both lengths are known."""
+    threshold within its fuzzy band, wherever both lengths are known, and no
+    version named on one side alone (canon.versions)."""
+    from canon import versions
     from canon.content import _CASCADE, _TRACK_STRIP, _norm
     if not credited(rec["credit"], artist_mbids):
         return False
@@ -283,13 +285,21 @@ def recording_premise(track_id: str, rec: dict, artist_mbids: Iterable[str]) -> 
     within = "(t.dur IS NULL OR %(len)s::int IS NULL OR abs(%(len)s::int / 1000.0 - t.dur) <= {})"
     row = db_query_one(f"""
         WITH t AS (
-            SELECT t.title, (SELECT min(f.duration_seconds) FROM owned_files f
-                              WHERE f.track_id = t.id) AS dur
-              FROM tracks t WHERE t.id = %(t)s::uuid)
-        SELECT ({owned} = {theirs} AND {within.format('%(exact)s')})
-            OR (similarity({owned}, {theirs}) >= %(sim)s AND {within.format('%(fuzzy)s')}) AS ok
-          FROM t""", {"t": track_id, "title": rec["title"], "len": rec["length_ms"],
-                      "strip": _TRACK_STRIP, "sim": sim, "exact": exact_tol, "fuzzy": fuzzy_tol})
+            SELECT t.title, min(mf.duration_seconds) AS dur, {versions.of_track()}
+              FROM tracks t
+              LEFT JOIN owned_files mf ON mf.track_id = t.id
+              LEFT JOIN album_variants av ON av.id = mf.album_variant_id
+              LEFT JOIN albums a ON a.id = av.album_id
+             WHERE t.id = %(t)s::uuid GROUP BY t.id),
+        r AS (
+            SELECT {versions.claims('v.title')} AS claims,
+                   {versions.says('v.title')} | {versions.heard_of('CAST(%(rec)s AS uuid)')} AS says
+              FROM (SELECT CAST(%(title)s AS text) AS title) v)
+        SELECT (({owned} = {theirs} AND {within.format('%(exact)s')})
+                OR (similarity({owned}, {theirs}) >= %(sim)s AND {within.format('%(fuzzy)s')}))
+               AND {versions.same('t', 'r', 'abs(%(len)s::int / 1000.0 - t.dur)')} AS ok
+          FROM t, r""", {"t": track_id, "rec": rec["mbid"], "title": rec["title"], "len": rec["length_ms"],
+                         "strip": _TRACK_STRIP, "sim": sim, "exact": exact_tol, "fuzzy": fuzzy_tol})
     return bool(row and row["ok"])
 
 
@@ -300,14 +310,22 @@ def recording_premise(track_id: str, rec: dict, artist_mbids: Iterable[str]) -> 
 _COMPILATION_TYPES = {"Compilation", "DJ-mix", "Mixtape/Street"}
 
 
+def release_words(rel: dict) -> str:
+    """What a release answered says of all it holds (canon.versions.release_says)."""
+    group = rel.get("group") or {}
+    return " ".join(filter(None, [rel.get("title"), group.get("title"), *(group.get("secondary_types") or ())]))
+
+
 def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
     """canon.content._RG_SQL's own gate, on MusicBrainz's tracklist: no
     bootleg or pseudo-release, a group of the album types; the release covers
-    at least half the owned album and is not mostly other tracks; and it
-    covers the album strongly or its group's title agrees with the name its
-    files give it — a compilation always needs the title."""
-    from canon.content import (_RG_DURTOL, _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN,
-                               _RG_OWNED_STRONG, _RG_SIM, _TAGGED_AS, _norm)
+    at least half the owned album and is not mostly other tracks; it covers
+    the album strongly or its group's title agrees with the name its files
+    give it — a compilation always needs the title; and where that title is
+    not the album's, the lengths bear the group out (_RG_BY_LENGTHS)."""
+    from canon import versions
+    from canon.content import (_RG_BY_LENGTHS, _RG_DURTOL, _RG_FAR_S, _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN,
+                               _RG_OWNED_STRONG, _RG_SIM, _TAGGED_AS, _bare, _norm)
     from discography import base_title
     group = rel.get("group") or {}
     tracks = rel["tracks"]
@@ -315,39 +333,63 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
         return False
     if group.get("primary_type") not in ("Album", "EP", "Single", None):   # no type: as _RG_SQL admits it
         return False
-    album = db_query_one(f"""SELECT {_TAGGED_AS} AS tags FROM albums a
+    album = db_query_one(f"""SELECT {_TAGGED_AS} AS tags,
+                                    (SELECT name FROM artists WHERE id = %(artist)s::uuid) AS artist FROM albums a
                                LEFT JOIN album_variants av ON av.album_id = a.id
                                 AND EXISTS (SELECT 1 FROM owned_files f WHERE f.album_variant_id = av.id)
-                              WHERE a.id = %(a)s::uuid GROUP BY a.id""", {"a": str(album_id)})
+                              WHERE a.id = %(a)s::uuid GROUP BY a.id""",
+                         {"a": str(album_id), "artist": str(artist_id)})
     if album is None:
         return False
     rgn = f"f_unaccent({_norm('CAST(%(gtitle)s AS text)')})"
     row = db_query_one(f"""
         WITH owned AS (
-            SELECT t.id, {_norm('t.title')} AS ntitle, f.duration_seconds::float AS dur
-              FROM album_variants av
-              JOIN owned_files f ON f.album_variant_id = av.id
-              JOIN tracks t ON t.id = f.track_id
+            SELECT t.id, {_norm('t.title')} AS ntitle, mf.duration_seconds::float AS dur, {versions.of_track()}
+              FROM albums a
+              JOIN album_variants av ON av.album_id = a.id
+              JOIN owned_files mf ON mf.album_variant_id = av.id
+              JOIN tracks t ON t.id = mf.track_id
               JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
                                    AND ta.artist_id = %(artist)s::uuid
-             WHERE av.album_id = %(album)s::uuid),
+             WHERE a.id = %(album)s::uuid GROUP BY t.id, mf.duration_seconds),
         theirs AS (
-            SELECT {_norm('v.title')} AS rname, v.length
-              FROM unnest(CAST(%(titles)s AS text[]), CAST(%(lengths)s AS int[])) AS v(title, length))
-        SELECT (SELECT count(DISTINCT id) FROM owned) AS total,
-               (SELECT count(DISTINCT o.id) FROM owned o JOIN theirs r
-                    ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
-                   AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)) AS cov,
-               (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('n.title')})),
-                                    similarity({rgn}, f_unaccent({_norm('n.base')}))))
-                  FROM unnest(CAST(%(names)s AS text[]), CAST(%(bases)s AS text[])) AS n(title, base)) AS namesim""",
+            SELECT {_norm('v.title')} AS rname, v.length, {versions.claims('v.title')} AS claims,
+                   {versions.says('v.title')} | {versions.says('CAST(%(release)s AS text)')}
+                   | {versions.heard_of('CAST(v.recording AS uuid)')} AS says
+              FROM unnest(CAST(%(titles)s AS text[]), CAST(%(lengths)s AS int[]), CAST(%(recs)s AS text[]))
+                   AS v(title, length, recording)),
+        fit AS (
+            SELECT o.id, min(abs(r.length / 1000.0 - o.dur)) AS apart
+              FROM owned o JOIN theirs r
+                ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
+               AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)
+               AND {versions.same('o', 'r', 'abs(r.length / 1000.0 - o.dur)')}
+             GROUP BY o.id),
+        n AS (
+            SELECT (SELECT count(DISTINCT id) FROM owned) AS total,
+                   (SELECT count(*) FROM fit) AS owned_cov,
+                   (SELECT count(*) FROM fit WHERE apart > {_RG_FAR_S}) AS far,
+                   (SELECT count(*) FROM fit WHERE apart IS NULL) AS unsaid,
+                   (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('w.title')})),
+                                        similarity({rgn}, f_unaccent({_norm('w.base')}))))
+                      FROM unnest(CAST(%(names)s AS text[]), CAST(%(bases)s AS text[])) AS w(title, base)) AS namesim,
+                   {rgn} <> '' AND EXISTS (
+                       SELECT 1 FROM unnest(CAST(%(names)s AS text[]) || CAST(%(bases)s AS text[])
+                                            || CAST(%(bares)s AS text[])) AS w(name)
+                        WHERE f_unaccent({_norm('w.name')}) = {rgn}) AS so_named)
+        SELECT n.total, n.owned_cov AS cov, n.namesim, {_RG_BY_LENGTHS} AS borne_out FROM n""",
                        {"artist": str(artist_id), "album": str(album_id),
                         "titles": [t["title"] or "" for t in tracks],
                         "lengths": [t["length_ms"] for t in tracks],
+                        "recs": [t["recording"] for t in tracks],
+                        "release": release_words(rel),
                         "sim": _RG_SIM, "durtol": _RG_DURTOL, "gtitle": group.get("title") or "",
-                        "names": album["tags"], "bases": [base_title(t) for t in album["tags"]]})
+                        "names": album["tags"], "bases": [base_title(t) for t in album["tags"]],
+                        "bares": [_bare(t, album["artist"]) for t in album["tags"]]})
     total, cov = row["total"], row["cov"]
     if not total or cov < _RG_OWNED_MIN * total or cov < 0.5 * len(tracks):
+        return False
+    if not row["borne_out"]:
         return False
     named = (row["namesim"] or 0) >= _RG_NAME_MIN
     if set(group.get("secondary_types") or ()) & _COMPILATION_TYPES and not named:
@@ -363,6 +405,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
     (_covers); and the canon's own cascade (canon.content._CASCADE) verifies
     the album's tracks against the release's tracklist — its titles and
     lengths, the artist's own tracks only."""
+    from canon import versions
     from canon.content import _AGROUP_DROP, _AGROUP_SQL, _CASCADE, _MATCH_SQL, _mix, _norm, _owned_counts
     mbids = [str(m) for m in artist_mbids]
     group = rel.get("group") or {}
@@ -384,11 +427,13 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
             CREATE TEMP TABLE _recs AS
             SELECT NULL::int AS id, v.rec_mbid, %(artist)s::text AS artist_mbid,
                    {_norm('v.title')} AS rname, v.length, title_numbers(v.title) AS nums,
-                   {_mix('v.title')} AS mix
+                   {_mix('v.title')} AS mix, {versions.claims('v.title')} AS claims,
+                   {versions.says('v.title')} | {versions.says('CAST(%(release)s AS text)')}
+                   | {versions.heard_of('CAST(v.rec_mbid AS uuid)')} AS says
               FROM unnest(CAST(%(r)s AS text[]), CAST(%(n)s AS text[]), CAST(%(l)s AS int[]))
                    AS v(rec_mbid, title, length)""",
                     {"artist": mbids[0], "r": [r[0] for r in recs], "n": [r[1] for r in recs],
-                     "l": [r[2] for r in recs]})
+                     "l": [r[2] for r in recs], "release": release_words(rel)})
         cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
         # one release's tracklist: no group to rank by (_MATCH_SQL reads an empty one)
         cur.execute(_AGROUP_DROP)

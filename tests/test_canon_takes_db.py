@@ -1,0 +1,541 @@
+"""Which take of a song a file holds, whose it is, and which album it makes
+(CANON-MEND-3, 2026-12-25): a concert is not the studio album whose songs it
+plays, nor an album's demos or instrumentals the album; a tribute act is not
+the band; of two tracks that carry one recording the exactly titled holds it.
+Whatever came first, and on a node with the dump as on one that asks
+MusicBrainz.
+
+On a real PostgreSQL built from the migrations, MusicBrainz's rows and its
+answers made up (mb_fakes); skipped without a cluster."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend", REPO / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+pytest.importorskip("psycopg2")
+pytest.importorskip("sqlalchemy")
+
+import psycopg2.extras  # noqa: E402
+
+from mb_fakes import FakeMusicBrainz, Slice, dump_fed, drain, gid, record, slice_fed  # noqa: E402
+from tests.test_copy_removal_db import library  # noqa: E402,F401
+
+SONGS = ["Overture", "Harbour", "Night Bus", "Wheat", "Tin Roof", "Nadia", "Salt", "Kingfisher", "Last Bus", "Low Water"]
+STUDIO = [(t, 180 + 11 * i) for i, t in enumerate(SONGS)]
+CONCERT = [(t, sec + d) for (t, sec), d in zip(STUDIO, (31, 12, 44, 19, 27, 61, 14, 38, 22, 90))]
+CONCERT_2 = [(t, sec + d) for (t, sec), d in zip(STUDIO, (55, 26, 80, 33, 41, 20, 35, 70, 15, 47))]
+BAND = "Oak Assembly"
+ORDERS = ("one scan", "the second first", "the first first")
+
+
+def said(songs, word: str) -> list:
+    return [(f"{t} ({word})", sec) for t, sec in songs]
+
+
+def off(songs, *by) -> list:
+    return [(t, sec + d) for (t, sec), d in zip(songs, by * len(songs) if len(by) == 1 else by)]
+
+
+class Node:
+    """A node with the dump, or one fed by slices of the same rows, whose
+    questions MusicBrainz answers."""
+
+    def __init__(self, conn, fake):
+        self.cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        self.mb = Slice(conn.cursor())
+        self.fake = fake                # None: the dump
+        self._credits: dict = {}
+
+    def by(self, *names) -> int:
+        """The credit of one artist or several, MusicBrainz's row of each made once."""
+        for n in names:
+            if n not in self._credits:
+                self._credits[n] = self.mb.artist(gid(f"artist {n}"), n)
+        if names not in self._credits:
+            self._credits[names] = self.mb.credit(*[(self._credits[n], n) for n in names])
+        return self._credits[names]
+
+    def bring(self, artist: str, album: str, songs, year: int = 2004, album_artist: str = None) -> None:
+        """A folder of files, scanned. A song: (title, seconds) or (title, seconds, its own artist)."""
+        import scanner
+        from config import settings
+        root = f"{settings.music_library_path}/{artist}/{album}"
+        scanner.import_metadata([(root, {
+            "file_path": f"{root}/{n:02d}.flac", "title": s[0], "artist": s[2] if len(s) > 2 else artist,
+            "album_artist": album_artist or artist, "album": album, "year": year, "track_number": n, "disc_number": 1,
+            "track_total": None, "disc_total": None, "duration_seconds": s[1], "file_format": "FLAC",
+            "is_lossless": True, "sample_rate": 44100, "bit_depth": 16, "barcode": None})
+            for n, s in enumerate(songs, 1)], sink=scanner.LOCAL_FILES, stats={})
+
+    def canon(self) -> None:
+        """The passes until nothing is asked any more."""
+        from canon import content
+        if self.fake:
+            self._answers()
+        for _ in range(8):
+            st = content.canonicalize_pending()
+            content.distill_album_residue(dry_run=False)
+            if not self.fake or not drain() and not st.get("waiting"):
+                return
+        raise AssertionError("the pass still waits after eight rounds")
+
+    def whole_pass(self) -> None:
+        self.cur.execute("UPDATE artists SET last_mb_sync = NULL")
+        self.canon()
+
+    def arrive(self, order: str, first, second) -> None:
+        """Two folders in one scan or a day apart, and a whole pass later."""
+        for bring in (second, first) if order == "the second first" else (first, second):
+            bring()
+            if order != "one scan":
+                self.canon()
+        self.canon()
+        self.whole_pass()
+
+    def _answers(self) -> None:
+        """MusicBrainz's answers, of the rows the slices brought."""
+        from desktop.p2p.mb_slice_queries import name_key
+        cur, mb = self.cur, self.fake
+        cur.execute("""SELECT a.id, a.gid::text AS gid, a.name, array_remove(array_agg(al.name), NULL) AS aliases
+                         FROM mb_artist a LEFT JOIN mb_artist_alias al ON al.artist = a.id GROUP BY a.id""")
+        artists = {r["id"]: r for r in cur.fetchall()}
+        for a in artists.values():
+            mb.artist(a["gid"], a["name"], aliases=a["aliases"])
+            for n in (a["name"], *a["aliases"]):
+                cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, 1) ON CONFLICT DO NOTHING",
+                            (name_key(n),))
+        credits: dict = {}
+        cur.execute("SELECT artist_credit AS c, artist, name, join_phrase FROM mb_artist_credit_name ORDER BY 1, position")
+        for r in cur.fetchall():
+            a = artists[r["artist"]]
+            credits.setdefault(r["c"], []).append({
+                "artist": {"id": a["gid"], "name": a["name"], "sort-name": a["name"]},
+                "name": r["name"], "joinphrase": r["join_phrase"] or ""})
+        cur.execute("""SELECT g.gid::text AS gid, g.name, g.artist_credit AS c, array_remove(array_agg(st.name), NULL) AS types
+                         FROM mb_release_group g LEFT JOIN mb_release_group_secondary_type_join j ON j.release_group = g.id
+                         LEFT JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type GROUP BY g.id""")
+        for g in cur.fetchall():
+            mb.release_group(g["gid"], g["name"], credits[g["c"]], secondary=g["types"])
+        cur.execute("""SELECT r.id, r.gid::text AS gid, r.name, r.artist_credit AS c, r.status, g.gid::text AS grp
+                         FROM mb_release r JOIN mb_release_group g ON g.id = r.release_group""")
+        for r in cur.fetchall():
+            cur.execute("""SELECT t.name AS title, t.length, x.gid::text AS recording, m.position AS disc, t.position
+                             FROM mb_track t JOIN mb_medium m ON m.id = t.medium JOIN mb_recording x ON x.id = t.recording
+                            WHERE m.release = %s ORDER BY 4, 5""", (r["id"],))
+            mb.release(r["gid"], r["name"], r["grp"], credits[r["c"]], [dict(t) for t in cur.fetchall()],
+                       status="Bootleg" if r["status"] == 3 else "Official")
+
+    def albums(self) -> dict:
+        """{the tag of a copy: (the title shown, its group, how many of its files have a recording)}"""
+        self.cur.execute("""
+            SELECT av.raw_title AS tag, al.title, g.name AS grp, count(f.recording_mbid) AS bound
+              FROM album_variants av JOIN albums al ON al.id = av.album_id
+              JOIN media_files f ON f.album_variant_id = av.id
+              LEFT JOIN mb_release_group g ON g.gid = al.musicbrainz_id GROUP BY av.id, al.id, g.id""")
+        return {r["tag"]: (r["title"], r["grp"], r["bound"]) for r in self.cur.fetchall()}
+
+    def holders(self) -> dict:
+        """{a recording's (name, release): (title, artist) of the track that has its binding}"""
+        self.cur.execute("""
+            SELECT DISTINCT r.name, rl.name AS release, t.title, ar.name AS artist
+              FROM track_mbids tm JOIN mb_recording r ON r.gid = tm.recording_mbid
+              JOIN mb_track mt ON mt.recording = r.id JOIN mb_medium md ON md.id = mt.medium
+              JOIN mb_release rl ON rl.id = md.release JOIN tracks t ON t.id = tm.track_id
+              JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary' JOIN artists ar ON ar.id = ta.artist_id""")
+        return {(r["name"], r["release"]): (r["title"], r["artist"]) for r in self.cur.fetchall()}
+
+    def links(self) -> dict:
+        """{artist: (his name in MusicBrainz, the tier of the link)}"""
+        self.cur.execute("SELECT ar.name, m.name AS mb, am.confidence::text AS tier FROM artist_mbids am "
+                         "JOIN artists ar ON ar.id = am.artist_id JOIN mb_artist m ON m.gid = am.mbid")
+        return {r["name"]: (r["mb"], r["tier"]) for r in self.cur.fetchall()}
+
+
+@pytest.fixture(params=("the dump", "slices"))
+def node(request, scratch_dsn, monkeypatch, library):  # noqa: F811
+    if request.param == "the dump":
+        yield from (Node(conn, None) for conn in dump_fed(scratch_dsn, monkeypatch))
+        return
+    conn, pool, engine = slice_fed(scratch_dsn, monkeypatch)
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "_wakers", {})
+    yield Node(conn, FakeMusicBrainz().install(monkeypatch))
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+@pytest.fixture
+def studio(node):
+    """MusicBrainz has the band's one album."""
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO)
+    return node
+
+
+WHOLE = ("Tidewater", "Tidewater", 10)
+
+
+# -- a concert, demos, a performance, beside the studio album ---------------------
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("tag, songs", (
+    ("Live at the Boiler Room 2019", CONCERT),
+    ("Live at the Boiler Room 2019", CONCERT[:9]),
+    ("Boiler Room", said(CONCERT, "Live")),
+    ("Tidewater (Live)", said(CONCERT, "Live")),
+    ("The Kitchen Demos", off(STUDIO[:7], -20, -14, -33, -8, -25, -18, -40)),
+    ("Kitchen Tapes", said(off(STUDIO[:7], -20, -14, -33, -8, -25, -18, -40), "Demo")),
+    ("Tidewater Instrumentals", off(STUDIO, .3)),
+    ("Tidewater Instrumentals", said(off(STUDIO, .3), "Instrumental")),
+    ("Tidewater Karaoke", off(STUDIO, .3)),
+), ids=("live, by the tag", "live, a song short", "live, by the titles", "live, the album's name", "demos, by the tag",
+        "demos, by the titles", "instrumentals, by the tag", "instrumentals, by both", "karaoke"))
+def test_another_record_of_the_songs_is_not_the_album(studio, order, tag, songs):
+    studio.arrive(order, lambda: studio.bring(BAND, "Tidewater", STUDIO), lambda: studio.bring(BAND, tag, songs, 2019))
+    assert studio.albums() == {"Tidewater": WHOLE, tag: (tag, None, 0)}
+    assert set(studio.holders().values()) == {(t, BAND) for t in SONGS}
+
+
+@pytest.mark.parametrize("tag, songs", (("Live at the Boiler Room 2019", CONCERT), ("Boiler Room", said(CONCERT, "Live"))))
+def test_a_concert_owned_alone_is_not_the_album_either(studio, tag, songs):
+    studio.bring(BAND, tag, songs, 2019)
+    studio.canon()
+    studio.whole_pass()
+    assert studio.albums() == {tag: (tag, None, 0)}
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_two_concerts_no_word_tells_keep_their_own_names(studio, order):
+    """The place alone names them, and their songs are named as the album's:
+    the lengths say no to its group. A song within 25 seconds of the album's
+    still takes its recording by the title."""
+    def concerts():
+        studio.bring(BAND, "Boiler Room 2019", CONCERT, 2019)
+        studio.bring(BAND, "Paradiso, Amsterdam", CONCERT_2, 2021)
+    studio.arrive(order, lambda: studio.bring(BAND, "Tidewater", STUDIO), concerts)
+    got = studio.albums()
+    assert got["Tidewater"] == WHOLE
+    assert {tag: got[tag][:2] for tag in got if tag != "Tidewater"} == {
+        "Boiler Room 2019": ("Boiler Room 2019", None), "Paradiso, Amsterdam": ("Paradiso, Amsterdam", None)}
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("name, songs, kind", (
+    ("Live at the Boiler Room 2019", CONCERT, None), ("Live at the Boiler Room 2019", CONCERT, "Bootleg"),
+    ("Tidewater Instrumentals", said(STUDIO, "instrumental"), None)))
+def test_the_record_musicbrainz_has_takes_its_own_recordings(studio, order, name, songs, kind):
+    c = studio.by(BAND)
+    if kind:        # a bootleg's group is nobody's album
+        group = studio.mb.release_group(gid("group boot"), name, c)
+        studio.mb.release(gid("release boot"), name, group, c,
+                          [(t, sec * 1000, gid(f"boot/{t}")) for t, sec in songs], status=3)
+    else:
+        record(studio.mb, c, name, songs)
+    studio.arrive(order, lambda: studio.bring(BAND, "Tidewater", STUDIO), lambda: studio.bring(BAND, name, songs, 2019))
+    assert studio.albums() == {"Tidewater": WHOLE, name: (name, None if kind else name, 10)}
+    held = studio.holders()
+    assert {k for k, _ in held.items() if k[1] == name} == {(t, name) for t, _s in songs}
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_another_performance_of_a_symphony_is_not_the_one_musicbrainz_has(node, order):
+    movements = [(f"Symphony No. 5 in C minor, Op. 67: {m}", sec) for m, sec in (
+        ("I. Allegro con brio", 430), ("II. Andante con moto", 590), ("III. Allegro", 320), ("IV. Allegro", 660))]
+    record(node.mb, node.by("Kestrel Philharmonic"), "Symphonies 5 (1963)", movements)
+    tokyo = "Beethoven 5, live in Tokyo 1977"
+    node.arrive(order, lambda: node.bring("Kestrel Philharmonic", "Symphonies 5 (1963)", movements, 1963),
+                lambda: node.bring("Kestrel Philharmonic", tokyo, off(movements, 55, 71, 38, -46), 1977))
+    assert node.albums() == {"Symphonies 5 (1963)": ("Symphonies 5 (1963)", "Symphonies 5 (1963)", 4), tokyo: (tokyo, None, 0)}
+
+
+def test_bonus_demos_on_the_album_are_not_its_songs(studio):
+    studio.bring(BAND, "Tidewater", STUDIO + said(off(STUDIO, 4), "Demo"))
+    studio.canon()
+    studio.whole_pass()
+    assert studio.albums()["Tidewater"] == WHOLE
+    assert set(studio.holders().values()) == {(t, BAND) for t in SONGS}
+
+
+# -- what the rules must leave alone ------------------------------------------------
+
+@pytest.mark.parametrize("tag", ("Tidewater", "Tidewater (Vinyl, ZL 37.391)", f"{BAND} - Tidewater", "Halo 7: Tidewater"))
+def test_the_albums_own_name_needs_no_lengths(studio, tag):
+    """A vinyl rip at another speed: every song eleven seconds off and more."""
+    studio.bring(BAND, tag, off(STUDIO, 11, 12, 13, 14, 15, 11, 12, 13, 14, 15))
+    studio.canon()
+    assert studio.albums()[tag][1] == "Tidewater"
+
+
+@pytest.mark.parametrize("apart, group", ((.4, "Tidewater"), (4, "Tidewater"), (14, None)))
+def test_a_group_of_another_name_stands_on_the_lengths(studio, apart, group):
+    """A regional retitle is the album, a record of other takes is not."""
+    studio.bring(BAND, "Hochwasser", off(STUDIO, apart))
+    studio.canon()
+    assert studio.albums()["Hochwasser"][1] == group
+
+
+@pytest.mark.parametrize("name, tag, group", (("Low Ebb", "Hochwasser", None), ("Tidewater", "Tidewater EP", "Tidewater")))
+def test_a_group_of_an_unlike_name_needs_lengths_at_all(node, name, tag, group):
+    record(node.mb, node.by(BAND), name, [(t, None) for t in SONGS])
+    record(node.mb, node.by(BAND), "Another", [("Alder", 201), ("Birch", 212)])
+    node.bring(BAND, tag, STUDIO)
+    node.canon()
+    assert node.albums()[tag][1] == group
+
+
+@pytest.mark.parametrize("tag, songs", (
+    ("Live Through This", STUDIO), ("Tidewater", [("Live and Let Die", 193), ("The Way I Live", 244), ("Live Forever", 281)]),
+    ("Demolition", STUDIO), ("Acoustic Ladyland", STUDIO)))
+def test_a_word_that_is_only_a_word_is_no_version(node, tag, songs):
+    record(node.mb, node.by(BAND), tag, songs)
+    node.bring(BAND, tag, off(songs, 12))
+    node.canon()
+    assert node.albums()[tag] == (tag, tag, len(songs))
+
+
+@pytest.mark.parametrize("where", ("comment", "type", "nowhere"))
+@pytest.mark.parametrize("apart", (1.2, 8))
+def test_musicbrainz_need_not_say_live_in_the_title(node, where, apart):
+    """It says so in the recording's comment or the group's type — or not at
+    all: a take of the file's own length is the file's."""
+    c = node.by(BAND)
+    record(node.mb, c, "Boiler Room", CONCERT)
+    if where == "comment":
+        node.cur.execute("UPDATE mb_recording SET comment = 'live, 2019-09-22: Boiler Room'")
+    elif where == "type":
+        node.cur.execute("INSERT INTO mb_release_group_secondary_type (id, name) VALUES (6, 'Live') ON CONFLICT DO NOTHING")
+        node.cur.execute("INSERT INTO mb_release_group_secondary_type_join (release_group, secondary_type) "
+                         "SELECT id, 6 FROM mb_release_group")
+    node.bring(BAND, "Boiler Room", said(off(CONCERT, apart), "Live"), 2019)
+    node.canon()
+    bound = where != "nowhere" or apart < 2
+    assert node.albums()["Boiler Room"] == ("Boiler Room", "Boiler Room" if bound else None, 10 if bound else 0)
+
+
+def test_an_edition_of_the_album_is_its_edition_and_a_live_one_is_not(studio):
+    """Neither copy verifies by itself, and an edition takes its neighbour's
+    group — on a node without the dump only once most of its songs match."""
+    studio.bring(BAND, "Tidewater", STUDIO)
+    studio.bring(BAND, "Tidewater (Deluxe Edition)", off(STUDIO[:3], 4) + [(f"Sketch {i}", 90 + i) for i in range(6)])
+    studio.bring(BAND, "Tidewater (Live)", off(STUDIO[:3], 4) + [(f"Encore {i}", 90 + i) for i in range(6)])
+    studio.canon()
+    got = studio.albums()
+    assert (got["Tidewater (Deluxe Edition)"][1], got["Tidewater (Live)"][1]) == (None if studio.fake else "Tidewater", None)
+
+
+@pytest.mark.parametrize("release, group", (("Tidewater", None), ("Tidewater Instrumentals", "Tidewater")))
+def test_files_no_title_names_are_the_songs_only_by_their_voices(studio, release, group):
+    """Untitled files as long as the songs, under a tag of instrumentals: the
+    positional tier reads lengths alone, and an instrumental lasts as long."""
+    if group:       # the album's group has them
+        c = studio.by(BAND)
+        studio.cur.execute("SELECT id FROM mb_release_group")
+        studio.mb.release(gid("release instr"), release, studio.cur.fetchone()["id"], c,
+                          [(t, sec * 1000 + 3000, gid(f"instr/{t}")) for t, sec in STUDIO])
+    record(studio.mb, studio.by(BAND), "Another", [("Alder", 201), ("Birch", 212)])
+    studio.bring(BAND, "Another", [("Alder", 201), ("Birch", 212)])
+    studio.bring(BAND, "Tidewater Instrumentals", [(f"Track {n:02d}", sec + (3.2 if group else .2)) for n, (_t, sec) in enumerate(STUDIO, 1)])
+    studio.canon()
+    studio.whole_pass()
+    [(_title, got, bound)] = [v for tag, v in studio.albums().items() if tag != "Another"]
+    assert (got, bound) == (group, 10 if group else 0)
+
+
+# -- a tribute act, a misspelt name -------------------------------------------------
+
+GULLS = [("Copper Wire", 204), ("Gravel", 187), ("Marmalade Sky", 251), ("Ninety Doors", 222),
+         ("Sundial", 263), ("Pepper Tree", 198), ("Cold Tap", 176), ("Brass Key", 241)]
+COVERS = off(GULLS, 5, -7, 9, 3, -12, 6, 8, -4)
+GOATS = "The Mountain Goats"
+
+
+@pytest.fixture
+def gulls(node):
+    """MusicBrainz has the band's album, and a duet of theirs on another's."""
+    record(node.mb, node.by(GOATS), "Seven Gulls", GULLS)
+    record(node.mb, node.by("Ann Rowe", GOATS), "Together", [("Our Song", 233), ("My Song", 201), ("Your Song", 214)])
+    record(node.mb, node.by("Ann Rowe"), "Alone", [("Her Song", 187), ("His Song", 203)])
+    return node
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("act, songs", (
+    ("Mountain Goats Tribute Band", COVERS), ("Mountain Goats Karaoke", GULLS), ("The Mountain Goats Tribute", GULLS),
+    ("Mountain Goats Gold", COVERS), ("The Real Mountain Goats", COVERS)))
+def test_an_act_that_plays_the_bands_songs_is_not_the_band(gulls, order, act, songs):
+    """Nor are the guests of another's record the act."""
+    def band():
+        gulls.bring(GOATS, "Seven Gulls", GULLS, 2002)
+        gulls.bring("Ann Rowe", "Alone", [("Her Song", 187), ("His Song", 203)])
+        gulls.bring("Ann Rowe", "Together", [("Our Song", 233), ("My Song", 201), ("Your Song", 214)], 2004)
+    gulls.arrive(order, band, lambda: gulls.bring(act, "A Night of Their Songs", songs, 2015))
+    got = gulls.albums()
+    assert got["A Night of Their Songs"] == ("A Night of Their Songs", None, 0)
+    assert got["Seven Gulls"] == ("Seven Gulls", "Seven Gulls", 8)
+    assert gulls.links() == {GOATS: (GOATS, "overlap_verified"), "Ann Rowe": ("Ann Rowe", "overlap_verified")}
+    gulls.cur.execute("""SELECT DISTINCT ar.name FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+                           JOIN artists ar ON ar.id = ta.artist_id WHERE ta.role = 'featured' AND t.title LIKE '%% Song'""")
+    assert [r["name"] for r in gulls.cur.fetchall()] == [GOATS]
+
+
+def test_the_act_alone_is_not_the_band_either(gulls):
+    gulls.bring("Mountain Goats Gold", "A Night of Their Songs", COVERS, 2015)
+    gulls.canon()
+    gulls.whole_pass()
+    assert gulls.albums() == {"A Night of Their Songs": ("A Night of Their Songs", None, 0)}
+    assert gulls.links() == {}
+
+
+@pytest.mark.parametrize("album", ("Seven Gulls", "Samplers"))
+def test_a_misspelt_name_the_lengths_bear_out_is_the_band(gulls, album):
+    """At the tier of a name that is only near: its album as an album's, or
+    his songs on samplers one by one (the track layer)."""
+    if album == "Samplers":
+        for n, song in enumerate(GULLS):
+            gulls.bring("Various", f"Sampler {n}", [(*song, "The Montain Goats"), ("Stone", 150 + n, "Somebody")],
+                        album_artist="Various Artists")
+    else:
+        gulls.bring("The Montain Goats", album, off(GULLS, .4))
+    gulls.canon()
+    gulls.whole_pass()
+    gulls.cur.execute("SELECT count(recording_mbid) AS n FROM media_files")
+    assert gulls.cur.fetchone()["n"] == 8
+    [(name, (mb, _tier))] = gulls.links().items()
+    assert mb == GOATS
+
+
+@pytest.mark.parametrize("before", ("name_fuzzy", "overlap_verified"))
+def test_the_band_takes_its_mbid_from_a_name_only_near_it(gulls, before):
+    """As its own files come, from a link of this release or of one before it.
+    A name as far as this one is a candidate only where the dump's search
+    finds nobody nearer."""
+    if gulls.fake:
+        pytest.skip("no candidate on a node without the dump")
+    gulls.bring("Mountaingoats", "Seven Gulls", off(GULLS, .4))
+    gulls.canon()
+    assert gulls.links() == {"Mountaingoats": (GOATS, "name_fuzzy")}
+    gulls.cur.execute("UPDATE artist_mbids SET confidence = %s", (before,))
+    gulls.bring(GOATS, "Seven Gulls", GULLS, 2002)
+    gulls.canon()
+    assert gulls.links() == {GOATS: (GOATS, "overlap_verified")}
+    assert set(gulls.holders().values()) == {(t, GOATS) for t, _s in GULLS}
+    gulls.whole_pass()
+    assert gulls.links() == {GOATS: (GOATS, "overlap_verified")}
+    assert set(gulls.holders().values()) == {(t, GOATS) for t, _s in GULLS}
+
+
+# -- two tracks of one recording ----------------------------------------------------
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_the_exactly_titled_track_holds_the_recording(studio, order):
+    """A best-of prints the album's recordings otherwise, and both are owned:
+    each recording is the plain title's, whichever came first."""
+    c, best = studio.by(BAND), "The Best of Oak Assembly"
+    printed = [(f"{t} Song", sec) for t, sec in STUDIO[:6]] + [("Alder", 201), ("Birch", 212)]
+    studio.mb.release(gid("release best"), best, studio.mb.release_group(gid("group best"), best, c), c,
+                      [(t, sec * 1000, gid(f"Tidewater/{SONGS[n]}" if n < 6 else f"best/{t}"))
+                       for n, (t, sec) in enumerate(printed)])
+    studio.arrive(order, lambda: studio.bring(BAND, "Tidewater", STUDIO), lambda: studio.bring(BAND, best, printed, 2019))
+    assert studio.albums() == {"Tidewater": WHOLE, best: (best, best, 8)}
+    held = studio.holders()
+    assert {k[0]: v[0] for k, v in held.items() if k[1] == "Tidewater"} == {t: t for t in SONGS}
+
+
+def test_a_title_of_marks_alone_is_itself(node):
+    """All of them fold to no word at all, and were one title."""
+    record(node.mb, node.by(BAND), "Etchings", [("*", 200), ("†", 214), ("…", 190), ("+", 230)])
+    node.bring(BAND, "Sketches", [("?", 205), ("!", 219), ("//", 195), ("#", 235)])
+    node.bring(BAND, "Etchings", [("*", 200.4), ("†", 214.4), ("…", 190.4), ("+", 230.4)])
+    node.canon()
+    assert node.albums() == {"Sketches": ("Sketches", None, 0), "Etchings": ("Etchings", "Etchings", 4)}
+
+
+# -- a binding no pass weighed --------------------------------------------------------
+
+@pytest.mark.parametrize("own_album, left", ((True, 1), (False, 0)))
+def test_a_song_on_anothers_album_keeps_the_binding_nobody_weighed(node, own_album, left):
+    """The cascade weighs an artist's own albums. One with none is the track
+    layer's, which weighs every file of his."""
+    ash = node.by("Ash and Elms")
+    record(node.mb, ash, "Own", STUDIO[:4])
+    record(node.mb, ash, "Lost", [("Kingfisher", 400)])
+    record(node.mb, node.by("Rowan Quartet"), "Elsewhere", [("Stone", 150), ("Moss", 171)])
+    if own_album:
+        node.bring("Ash and Elms", "Own", STUDIO[:4])
+    node.bring("Rowan Quartet", "Elsewhere", [("Stone", 150), ("Moss", 171), ("Kingfisher", 257, "Ash and Elms")])
+    node.cur.execute("UPDATE media_files f SET recording_mbid = %s FROM tracks t WHERE t.id = f.track_id "
+                     "AND t.title = 'Kingfisher' RETURNING f.track_id", (gid("Lost/Kingfisher"),))
+    node.cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version) "
+                     "VALUES (%s, %s, 'overlap_verified', 3)", (gid("Lost/Kingfisher"), node.cur.fetchone()["track_id"]))
+    node.canon()
+    node.whole_pass()
+    node.cur.execute("SELECT (SELECT count(*) FROM track_mbids WHERE recording_mbid = %(r)s) AS held, "
+                     "(SELECT count(*) FROM media_files WHERE recording_mbid = %(r)s) AS stamped", {"r": gid("Lost/Kingfisher")})
+    assert node.cur.fetchone() == {"held": left, "stamped": left}
+
+
+# -- two records of one title -----------------------------------------------------------
+
+BLUE = [(f"Blue {i}", 100 + 13 * i) for i in range(1, 6)]
+GREEN = [(f"Green {i}", 300 + 17 * i) for i in range(1, 4)]
+
+
+def _shelf(node) -> None:
+    import discography
+    node.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (_id(BAND), BAND))
+    node.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'phantom') "
+                     "ON CONFLICT DO NOTHING", (gid(f"artist {BAND}"), _id(BAND)))
+    node.cur.execute("UPDATE artists SET last_album_sync = NULL")
+    discography.sync_artist_discography(_id(BAND), BAND)
+
+
+def _id(name: str) -> str:
+    from uuid_utils import artist_uuid
+    return str(artist_uuid(name))
+
+
+def _slots(node) -> tuple:
+    node.cur.execute("SELECT g.gid::text AS grp, a.mb_match_confidence::text AS tier, "
+                     "array_agg(t.title ORDER BY s.position) AS songs FROM albums a "
+                     "JOIN mb_release_group g ON g.gid = a.musicbrainz_id "
+                     "JOIN album_tracks s ON s.album_id = a.id JOIN tracks t ON t.id = s.track_id GROUP BY g.id, a.id")
+    [row] = node.cur.fetchall()
+    return row["grp"], row["tier"], row["songs"]
+
+
+@pytest.mark.parametrize("cut", (False, True), ids=("whole", "cut after the old slots went"))
+@pytest.mark.parametrize("ripped, key", ((BLUE, "blue"), (GREEN, "green")))
+def test_the_shelfs_row_becomes_the_record_of_its_title_he_rips(scratch_dsn, monkeypatch, library, ripped, key, cut):  # noqa: F811
+    """His two self-titled records are one row, for an album's id is its
+    title's and its artist's: the shelf gave it the first, and the rip of the
+    second kept the first one's group and songs (S2 of PRECHECK-4)."""
+    for conn in dump_fed(scratch_dsn, monkeypatch):
+        node = Node(conn, None)
+        for k, songs in (("blue", BLUE), ("green", GREEN)):
+            record(node.mb, node.by(BAND), BAND, songs, key=k)
+        _shelf(node)
+        assert _slots(node) == (gid("group blue"), None, [t for t, _s in BLUE])
+        node.cur.execute("INSERT INTO listening_history (track_id, started_at, completed) SELECT id, now(), TRUE FROM tracks "
+                         "WHERE title = 'Blue 1'")
+        node.bring(BAND, BAND, ripped)
+        if cut:
+            import discography
+            with monkeypatch.context() as m:
+                m.setattr(discography, "_persist_phantom_tracklist", lambda *a, **k: 1 / 0)
+                node.canon()
+            node.cur.execute("UPDATE artists SET last_mb_sync = NULL")
+        node.canon()
+        want = (gid(f"group {key}"), "overlap_verified" if key == "green" else None, [t for t, _s in ripped])
+        assert _slots(node) == want
+        _shelf(node)
+        node.whole_pass()
+        assert _slots(node) == want
+        assert node.albums()[BAND][2] == len(ripped)
+        node.cur.execute("SELECT t.title FROM listening_history h JOIN tracks t ON t.id = h.track_id")
+        assert [r["title"] for r in node.cur.fetchall()] == ["Blue 1"]
