@@ -646,3 +646,42 @@ def test_a_tap_that_waits_for_its_stream_is_not_dropped_by_a_hand_back(fake, lan
     finally:
         prov.land("stream-4")
         b.shutdown()
+
+
+def test_a_tap_whose_stream_has_landed_is_not_dropped_by_a_hand_back(fake, lane, monkeypatch):
+    """The bytes a tap waited for are in, and its start is on its way: no more
+    a start that waits, not yet one HQPlayer was sent. The queue is due back
+    at HQPlayer, which rests stopped: it waits for that start too."""
+    prov, _proxy = lane
+    mgr = _manager(lane, monkeypatch,
+                   [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)] + [_streamed(4)])
+    with fake._lock:
+        fake.state, fake.track = int(PlaybackState.STOPPED), 1
+    b = _attach(mgr)
+    start, met, go = b._start_parked, threading.Event(), threading.Event()
+
+    def held(park):
+        met.set()
+        assert go.wait(30)
+        start(park)
+    monkeypatch.setattr(b, "_start_parked", held)
+    try:
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+        assert b.select(4, "stream-4")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        with fake._lock:
+            fake.playlist.pop()
+        prov.land("stream-4")
+        assert met.wait(20)
+        n = len(fake.commands)
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+        b.poke()
+        assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 6), fake.commands[n:]
+        assert "Stop" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
+        go.set()
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4
+                     and "/preview/" in fake.playlist[3], timeout=20), (fake.state, fake.track, fake.playlist)
+    finally:
+        go.set()
+        prov.land("stream-4")
+        b.shutdown()

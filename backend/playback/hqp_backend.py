@@ -2581,25 +2581,28 @@ class HqpBackend(PlayerBackend):
         """The fetch of the stream `token` ended (stream_landed, stream_failed,
         or between a park's look and its standing): a start parked on it
         goes, on a thread of its own."""
-        with self._spot_lock:
-            park = self._parked
-            if park is None or park.token != token:
-                return
-            self._parked = None
-        threading.Thread(target=self._start_parked, args=(park,), daemon=True,
-                         name="hqp-parked").start()
+        self._waits_no_more(lambda park: park.token == token)
 
     def _land_item(self, item: QueueItem) -> None:
         """The slot `item`'s stream is no longer to come — it landed, or it
         failed (slot_ready): a start parked on it goes — its stream, or past
         it, on a thread of its own."""
-        with self._spot_lock:
-            park = self._parked
-            if park is None or park.token != _PENDING or park.item is not item:
-                return
-            self._parked = None
-        threading.Thread(target=self._start_parked, args=(park,), daemon=True,
-                         name="hqp-parked").start()
+        self._waits_no_more(lambda park: park.token == _PENDING and park.item is item)
+
+    def _waits_no_more(self, landed: Callable[[_Parked], bool]) -> None:
+        """The parked start goes, if `landed` says it is the one: still to be
+        carried out (_carrying) from before it is parked no more, so no
+        hand-back finds it nowhere between the two."""
+        self._carry()
+        try:
+            with self._spot_lock:
+                park = self._parked
+                if park is None or not landed(park):
+                    return
+                self._parked = None
+            self._carry_later(lambda: self._start_parked(park))
+        finally:
+            self._carried()
 
     def stream_arriving(self, item: QueueItem) -> None:
         """The lane is about to make `item`'s stream (or preparation) its way
