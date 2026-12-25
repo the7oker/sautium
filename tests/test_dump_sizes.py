@@ -1,7 +1,7 @@
 """The offline databases' sizes have one source, desktop/dump_sizes.py: the
 gate a load meets, the words beside its button and the documents say the same
 numbers. The tables had grown to 26 GB where every text said 21, and the gate
-let in a disk the load then filled."""
+let in a disk too small for the load."""
 
 import re
 import sys
