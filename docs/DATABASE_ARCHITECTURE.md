@@ -591,8 +591,9 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   The mint's (no confidence: the album holds its tracklist) stays too, but
   for the wrong one of two records of one title (since 2026-12-25,
   CANON-MEND-3): the shelf gives an artist's two self-titled albums one row,
-  and where he rips the other, none of the copy's recordings stands on that
-  row's places nor on any release of its group, the plan's group replaces it
+  and where he rips the other, the copy's recordings (it needs one at least)
+  stand neither on that row's places nor on any release of its group: the
+  plan's group replaces it
   and the places are that group's (`_ANOTHER_RECORDS_GROUP_SQL`, `_unmint`;
   the old places go first, or their tracks' listens would be the new
   tracks'). A best-of that shares some of them stays, and so does a seed
@@ -1367,50 +1368,60 @@ songs on the album of that name too. An album kept from the other names is
 the positional pass's and the residue's to weigh.
 
 **A group whose name is not the album's stands on the lengths too** (since
-2026-12-25, CANON-MEND-3; `_RG_BY_LENGTHS`, the same in
-`confirm._covers`). A concert plays the studio album's songs under their
-plain titles, and until then it took that album's group, its title and its
-recordings. A song more than 10 s off its recording speaks against the group:
-under a name somewhat alike (trigram 0.30: a transliteration, a pressing's
-own title) fewer than half of the songs the group covers may be so far;
-under one unlike it fewer than a third, and no more than half of them may be
-songs MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, the
-artist's name and a series' prefix aside) needs no lengths: a vinyl rip runs
-at its own speed. A regional retitle has the lengths and keeps its group.
+2026-12-25, CANON-MEND-3; `_RG_BY_LENGTHS`, the same in `confirm._covers`). A
+concert plays the studio album's songs under their plain titles, and until
+then it took that album's group, its title and its recordings. A song more
+than 10 s off its recording speaks against the group: under a name somewhat
+alike (trigram 0.30: a transliteration, a pressing's own title) fewer than
+half of the songs the group covers may be so far; under one unlike it fewer
+than a third, and no more than half of them may be songs MusicBrainz has no
+length of. A name that is the album's (`_bare`: edition, disc, year, a
+series' prefix and the artist's name before either aside) needs no lengths: a
+vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
+its group.
 
 **Which take of a song** (`canon.versions`, since 2026-12-25, CANON-MEND-3).
 A version one side names and the other nowhere says — live, a demo, an
 acoustic reading, one without the voice, the voice alone — is another
-recording, in every tier. Our side says it in the track's title or, surely
-of every song under it, in the copy's album tag ("Live at …", "… Demos",
-"(Unplugged)"; never "Live Through This", "Live and Let Die", "Demolition",
-nor "Demos & Rarities"); MusicBrainz in the recording's name and comment, the
-track's, and the names, comments and types of the releases it stands on. A
-file within 2 s of the recording is that take though MusicBrainz says
-nothing, except for an instrumental, a karaoke or an a cappella, which last
-as long as the song. The title pass, which proves who the artist is at any
-length, gives a file no recording beyond the timed passes' 25 s: which take
-the file holds a title does not say. So two concerts no word tells apart
-("Paradiso, Amsterdam") keep their names and get no group, but a song of
-theirs within 25 s of the studio's still takes that recording. An album
-with no group takes its neighbour edition's only where its title names no
-version that group has none of. A title of marks alone is itself ("?" is
-never "*"; before, each of them was the empty string, and one another's
-exact match).
+recording, in every tier. Our side says it in the track's title or, surely of
+every song under it, in the copy's album tag ("Live at …", "… Demos",
+"(Unplugged)", which an acoustic or a live one is; never "Live Through This",
+"Live and Let Die", "Demolition", "Demos & Rarities", a concerto spelt "Piano
+Concert in A minor", nor the name of the band Live before its album's);
+MusicBrainz in the recording's name and comment, the track's, and the names,
+comments and types of the discs, releases and groups it stands on. Where
+MusicBrainz calls three in four of a release's songs one ("Harbour (live)"
+all down a concert) and the copy's tag is that release's name or its group's,
+the copy says it too (`_called`): the tag need not. A file within 2 s of the
+recording is that take though MusicBrainz says nothing, except for an
+instrumental, a karaoke or an a cappella, which last as long as the song. The
+title pass, which proves who the artist is at any length, gives a file no
+recording beyond the timed passes' 25 s: which take the file holds a title
+does not say. So two concerts no word tells apart ("Paradiso, Amsterdam")
+keep their names and get no group, but a song of theirs within 25 s of the
+studio's still takes that recording. An album with no group takes its
+neighbour edition's only where its title names no version that group has none
+of. A title of marks alone is itself ("?" is never "*"; before, each of them
+was the empty string, and one another's exact match).
 
 **An artist only near in name** (`canon.match.bearers`, `content._whom`,
-`_borne_out`; since 2026-12-25, CANON-MEND-3). The dump's search gives a
-misspelt name its artist ("Bonnie Tylor") and a tribute act the band whose
-name it carries. What such a candidate's songs prove by title is what a
-cover proves, so he needs the lengths: six in ten of what was asked must
-match, and six in ten of the matched songs MusicBrainz has a length of must
-be within 2 s of it. An act whose name says tribute, karaoke or cover band has
-no near candidate at all. Even borne out he is written at `name_fuzzy`, a
-tier the cascade never renames an artist by, and his album takes a group only
-from songs that prove it so; the artist who bears the name takes the MBID and
-the recordings back when his own files come, from a row an earlier release
-wrote `overlap_verified` too. `phantom`, `name_exact` and the rest are as they
-were.
+`_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other
+marks, spaces, case or accents is the name ("Dr Elm", "O.A.K. Unit"). The
+dump's search also gives a misspelt one its artist ("Bonnie Tylor") and a
+tribute act the band whose name it carries. What such a candidate's songs
+prove by title is what a cover proves, so he needs the lengths: six in ten of
+what was asked must match, and six in ten of the matched songs MusicBrainz
+has a length of must be within 2 s of it. An act whose name says tribute,
+karaoke or cover band has no near candidate at all, neither in the cascade
+nor where its files' tag is read (`occurrence._choose`: an album under the
+band's own title made it the band). An act that does not say so ("The Real
+…") is still read as the band where its album has the title of one of the
+band's and a song of it. Even borne out he is written at `name_fuzzy`, a tier
+the cascade never renames an artist by, and his album takes a group, or his
+loose files leave as one, only by songs that prove it so; the artist who
+bears the name takes the MBID and the recordings back when his own files
+come, from a row an earlier release wrote `overlap_verified` too. `phantom`,
+`name_exact` and the rest are as they were.
 
 **Of two tracks that carry one recording, one has its binding**
 (`content._CLAIM_ORDER`, since 2026-12-25, CANON-MEND-3), and it is the same

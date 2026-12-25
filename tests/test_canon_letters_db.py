@@ -312,7 +312,7 @@ def test_nothing_it_mistook_stays(node, monkeypatch, library):
         # whoever the search found for the artist, and a title at any length,
         # for the recording and for the group
         m.setattr(content, "_his_mbids", lambda _name, resolved: Anyone())
-        m.setattr(content, "bearers", lambda name: set(content._candidates(name)))
+        m.setattr(content, "bearers", lambda _name, of: set(of))
         m.setattr(content, "_STAMP_TOL", content._NO_DUR)
         m.setattr(content, "_STAMP_FTOL", content._NO_DUR)
         assert content._RG_BY_LENGTHS in content._RG_SQL

@@ -212,8 +212,9 @@ SELECT fit.v, fit.rel, (SELECT md.position FROM mb_medium md WHERE md.id = fit.m
   JOIN _pcopies c ON c.v = fit.v
   -- an album without its voices lasts as long as the album: what one of the
   -- two says of all its tracks, the other must say somewhere
-  JOIN LATERAL (SELECT bit_and({versions.claims('mt.name')} | {versions.album_claims('r.name')}) AS claims,
-                       bit_or({versions.says("concat_ws(' ', rc.name, rc.comment, mt.name)")})
+  JOIN LATERAL (SELECT CASE WHEN {_norm('r.name')} IN (c.atitle, c.abase) THEN 0   -- one name: what it calls its songs the copy says too
+                            ELSE bit_and({versions.claims('mt.name')} | {versions.album_claims('r.name')}) END AS claims,
+                       bit_or({versions.says("concat_ws(' ', rc.name, rc.comment, mt.name, md.name)")})
                        | {versions.release_says('r', 'rg')} AS says
                   FROM mb_medium md JOIN mb_track mt ON mt.medium = md.id JOIN mb_recording rc ON rc.id = mt.recording
                  WHERE md.release = fit.rel AND (fit.med IS NULL OR md.id = fit.med)
@@ -432,13 +433,15 @@ def _confirmed(copy: dict, pick: dict, asks) -> object:
     if not db_query_one(f"""
             SELECT {versions.same('c', 'x', '0')} AS ok
               FROM (SELECT CAST(%(claims)s AS int) AS claims, CAST(%(says)s AS int) AS says) c,
-                   (SELECT bit_and({versions.claims('v.title')} | {versions.album_claims('CAST(%(release)s AS text)')}) AS claims,
+                   (SELECT CASE WHEN %(named)s THEN 0
+                                ELSE bit_and({versions.claims('v.title')} | {versions.album_claims('CAST(%(release)s AS text)')}) END AS claims,
                            bit_or({versions.says("concat_ws(' ', v.title, v.recording_title)")}
                                   | {versions.heard_of('CAST(v.recording AS uuid)')})
                            | {versions.says('CAST(%(about)s AS text)')} AS says
                       FROM unnest(CAST(%(titles)s AS text[]), CAST(%(names)s AS text[]), CAST(%(recs)s AS text[]))
                            AS v(title, recording_title, recording)) x""",
                         {"claims": copy["claims"], "says": copy["says"], "release": rel.data.get("title") or "",
+                         "named": bool(confirm.named_as(rel.data, [copy["title"]])),
                          "about": confirm.release_words(rel.data), "titles": [t["title"] or "" for t in tracks],
                          "names": [t.get("recording_title") for t in tracks],
                          "recs": [t["recording"] for t in tracks]})["ok"]:

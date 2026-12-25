@@ -14,9 +14,14 @@ import unicodedata
 import mb_backend as mb
 from db_pool import db_query
 from canon.identity import PLACEHOLDER_NAMES
+from name_key import name_key
+from streaming.base import norm_key
 from desktop.p2p.mb_slice_queries import joiner_spellings, mb_spelling, name_spellings
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
+
+# An act named as playing another's songs is not the one its name is near
+ANOTHERS_SONGS = re.compile(r"\b(?:tribute|karaoke|cover band)\b", re.I)
 
 # MusicBrainz's special-purpose artists: Various Artists, [anonymous],
 # [data], [dialogue], [no artist], [traditional], [unknown] — the server's
@@ -193,12 +198,24 @@ def _respelt_gids(name: str) -> list:
     return gids + _unaccent_gids(name)
 
 
-def bearers(name: str) -> set:
-    """The MB artists `name` is a name of, however it is written. The rest of
-    _candidates only bear one near it: "Bonnie Tylor" says Bonnie Tyler, "Adele
-    Tribute" does not say Adele, and the search cannot tell the two apart — the
-    files must (canon.content._borne_out)."""
-    return {*_exact_mbids(name), *_exact_mbids(mb_spelling(name)), *_respelt_gids(name)}
+def bearers(name: str, of) -> set:
+    """Those of the MB artists `of` that `name` is a name of, however it is
+    written: its marks, spaces, case and accents aside. The rest of _candidates
+    only bear one near it: "Bonnie Tylor" says Bonnie Tyler, "Adele Tribute"
+    does not say Adele, and the search cannot tell the two apart — the files
+    must (canon.content._borne_out)."""
+    def letters(n: str) -> str:
+        return norm_key(n) or name_key(n)
+
+    of = {str(g) for g in of}
+    his = of & {*_exact_mbids(name), *_exact_mbids(mb_spelling(name)), *_respelt_gids(name)}
+    if of - his:
+        his |= {r["gid"] for r in db_query("""
+            SELECT a.gid::text AS gid, n.name FROM mb_artist a
+             CROSS JOIN LATERAL (SELECT a.name UNION ALL SELECT al.name FROM mb_artist_alias al WHERE al.artist = a.id) n
+             WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": sorted(of - his)})
+                if letters(r["name"]) == letters(name)}
+    return his
 
 
 # MB's style guide stores apostrophes as U+2019 and hyphens as U+2010, while

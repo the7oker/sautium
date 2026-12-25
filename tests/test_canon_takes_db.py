@@ -61,14 +61,15 @@ class Node:
             self._credits[names] = self.mb.credit(*[(self._credits[n], n) for n in names])
         return self._credits[names]
 
-    def bring(self, artist: str, album: str, songs, year: int = 2004, album_artist: str = None) -> None:
-        """A folder of files, scanned. A song: (title, seconds) or (title, seconds, its own artist)."""
+    def bring(self, artist: str, album: str, songs, year: int = 2004, album_artist: str = None, tagged: bool = True) -> None:
+        """A folder of files, scanned. A song: (title, seconds) or (title, seconds, its own artist). Not
+        `tagged`: loose files under the artist's name, no album and no number in them."""
         import scanner
         from config import settings
-        root = f"{settings.music_library_path}/{artist}/{album}"
+        root = f"{settings.music_library_path}/{artist}" + (f"/{album}" if tagged else "")
         scanner.import_metadata([(root, {
             "file_path": f"{root}/{n:02d}.flac", "title": s[0], "artist": s[2] if len(s) > 2 else artist,
-            "album_artist": album_artist or artist, "album": album, "year": year, "track_number": n, "disc_number": 1,
+            "album_artist": album_artist or artist, "album": album if tagged else None, "year": year, "track_number": n if tagged else None, "disc_number": 1,
             "track_total": None, "disc_total": None, "duration_seconds": s[1], "file_format": "FLAC",
             "is_lossless": True, "sample_rate": 44100, "bit_depth": 16, "barcode": None})
             for n, s in enumerate(songs, 1)], sink=scanner.LOCAL_FILES, stats={})
@@ -272,6 +273,14 @@ def test_the_albums_own_name_needs_no_lengths(studio, tag):
     assert studio.albums()[tag][1] == "Tidewater"
 
 
+@pytest.mark.parametrize("name, tag", ((f"{BAND} IV", "IV"), ("IV", f"{BAND} IV"), ("IV", f"{BAND}: IV")))
+def test_the_artists_name_before_the_albums_is_no_other_name(node, name, tag):
+    record(node.mb, node.by(BAND), name, STUDIO)
+    node.bring(BAND, tag, off(STUDIO, 11, 12, 13, 14, 15, 11, 12, 13, 14, 15))
+    node.canon()
+    assert node.albums()[tag] == (name, name, 10)
+
+
 @pytest.mark.parametrize("apart, group", ((.4, "Tidewater"), (4, "Tidewater"), (14, None)))
 def test_a_group_of_another_name_stands_on_the_lengths(studio, apart, group):
     """A regional retitle is the album, a record of other takes is not."""
@@ -318,15 +327,90 @@ def test_musicbrainz_need_not_say_live_in_the_title(node, where, apart):
     assert node.albums()["Boiler Room"] == ("Boiler Room", "Boiler Room" if bound else None, 10 if bound else 0)
 
 
-def test_an_edition_of_the_album_is_its_edition_and_a_live_one_is_not(studio):
+@pytest.mark.parametrize("word, by", (("live", (4,)), ("live", (3, 4, 5, 3.5, 6, -3, 4, 5, 3, 4)), ("live", None),
+                                      ("instrumental", (.2,))), ids=("4 s", "3 to 6 s", "no lengths", "instrumentals"))
+@pytest.mark.parametrize("beside", (False, True), ids=("alone", "the album beside"))
+def test_what_musicbrainz_calls_all_the_songs_of_a_record_the_files_need_not(studio, word, by, beside):
+    """Its every song is "(live)" in MusicBrainz and in no tag: the album's own
+    name says which record it is. Never the studio's recordings, nor none."""
+    songs = said(CONCERT, word)
+    record(studio.mb, studio.by(BAND), "Under a Red Sky", [(t, sec if by else None) for t, sec in songs])
+    if beside:
+        studio.bring(BAND, "Tidewater", STUDIO)
+    studio.bring(BAND, "Under a Red Sky", off(CONCERT, *(by or (.3,))))
+    studio.canon()
+    studio.whole_pass()
+    title, group, _bound = studio.albums()["Under a Red Sky"]
+    assert (title, group) == ("Under a Red Sky", "Under a Red Sky")
+    held = {k for k in studio.holders() if k[1] == "Under a Red Sky"}
+    if by:
+        assert held == {(t, "Under a Red Sky") for t, _s in songs}
+    if beside:
+        assert studio.albums()["Tidewater"] == WHOLE
+
+
+@pytest.mark.parametrize("artist, tag, theirs", (
+    ("Kestrel Philharmonic", "Piano Concert in A minor", "Piano Concerto in A minor"),
+    ("Kestrel Philharmonic", "Violin Concert 1", "Violin Concerto 1"),
+    ("Live", "Live - Copper Coast", "Copper Coast")))
+def test_a_misspelt_concerto_and_a_band_called_live_name_no_concert(node, artist, tag, theirs):
+    songs = [("I. Allegro molto moderato", 790), ("II. Adagio", 402), ("III. Allegro moderato e marcato", 640)]
+    record(node.mb, node.by(artist), theirs, songs)
+    node.bring(artist, tag, off(songs, 4, 5, 6))
+    node.canon()
+    assert node.albums()[tag] == (theirs, theirs, 3)
+
+
+@pytest.mark.parametrize("tag, bound", (("The Best Acoustic Album in the World", 1), ("Acoustic Sessions", 0)))
+def test_a_samplers_boast_is_no_version(studio, tag, bound):
+    record(studio.mb, studio.by("Somebody"), "Else", [("Alder", 201), ("Birch", 212)])
+    studio.bring("Various", tag, [("Harbour", 195, BAND), ("Stone", 150, "Somebody")], album_artist="Various Artists")
+    studio.canon()
+    assert studio.albums()[tag][2] == bound
+
+
+def test_an_unplugged_song_is_an_acoustic_and_a_live_one(node):
+    lights, bus = "Harbour Lights at Low Water", "The Last Night Bus to Kingfisher Row"
+    record(node.mb, node.by(BAND), "Harbour Lights", [(f"{lights} (acoustic)", 233), (f"{bus} (live)", 251), ("Wheat", 205)])
+    node.bring(BAND, "Harbour Lights", [(f"{lights} (Unplugged)", 237), (f"{bus} (Unplugged)", 255), ("Wheat", 205)])
+    node.canon()
+    assert node.albums()["Harbour Lights"] == ("Harbour Lights", "Harbour Lights", 3)
+
+
+@pytest.mark.parametrize("tag", ("Tidewater (Deluxe Edition)", "Tidewater (Deluxe Edition) [Disc 2: Live at the Boiler Room]"))
+def test_the_disc_alone_may_say_live(studio, tag):
+    """The deluxe's second disc: MusicBrainz names the concert on the disc."""
+    c = studio.by(BAND)
+    studio.cur.execute("SELECT id FROM mb_release_group")
+    deluxe = studio.mb.release(gid("release deluxe"), "Tidewater", studio.cur.fetchone()["id"], c,
+                               [(t, sec * 1000, gid(f"Tidewater/{t}")) for t, sec in STUDIO])
+    studio.mb.disc(deluxe, 2, "Live at the Boiler Room", c, [(t, sec * 1000, gid(f"boiler/{t}")) for t, sec in CONCERT])
+    studio.bring(BAND, "Tidewater", STUDIO)
+    studio.bring(BAND, tag, said(off(CONCERT, 4), "Live"))
+    studio.canon()
+    got = studio.albums()
+    assert (got["Tidewater"], got[tag][2]) == (WHOLE, 10)
+    assert {k for k in studio.holders()} >= {(t, "Tidewater") for t, _s in CONCERT}
+    studio.cur.execute("SELECT count(*) AS n FROM track_mbids WHERE recording_mbid = ANY(%s::uuid[])",
+                       ([gid(f"boiler/{t}") for t, _s in CONCERT],))
+    assert studio.cur.fetchone()["n"] == 10
+
+
+@pytest.mark.parametrize("disc", (None, "Live at the Boiler Room"))
+def test_an_edition_of_the_album_is_its_edition_and_a_live_one_is_not(studio, disc):
     """Neither copy verifies by itself, and an edition takes its neighbour's
-    group — on a node without the dump only once most of its songs match."""
+    group — on a node without the dump only once most of its songs match. The
+    live one too where a disc of the group is a concert."""
+    if disc:
+        studio.cur.execute("SELECT id FROM mb_release")
+        studio.mb.disc(studio.cur.fetchone()["id"], 2, disc, studio.by(BAND), [("Encore", 400000, gid("encore"))])
     studio.bring(BAND, "Tidewater", STUDIO)
     studio.bring(BAND, "Tidewater (Deluxe Edition)", off(STUDIO[:3], 4) + [(f"Sketch {i}", 90 + i) for i in range(6)])
     studio.bring(BAND, "Tidewater (Live)", off(STUDIO[:3], 4) + [(f"Encore {i}", 90 + i) for i in range(6)])
     studio.canon()
     got = studio.albums()
-    assert (got["Tidewater (Deluxe Edition)"][1], got["Tidewater (Live)"][1]) == (None if studio.fake else "Tidewater", None)
+    assert (got["Tidewater (Deluxe Edition)"][1], got["Tidewater (Live)"][1]) == (
+        None if studio.fake else "Tidewater", "Tidewater" if disc and not studio.fake else None)
 
 
 @pytest.mark.parametrize("release, group", (("Tidewater", None), ("Tidewater Instrumentals", "Tidewater")))
@@ -382,6 +466,68 @@ def test_an_act_that_plays_the_bands_songs_is_not_the_band(gulls, order, act, so
     gulls.cur.execute("""SELECT DISTINCT ar.name FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
                            JOIN artists ar ON ar.id = ta.artist_id WHERE ta.role = 'featured' AND t.title LIKE '%% Song'""")
     assert [r["name"] for r in gulls.cur.fetchall()] == [GOATS]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_tribute_that_plays_the_album_under_its_title_is_not_the_band(gulls, order):
+    """The album's title and a song of it name a misspelt band, never an act
+    that says whose songs it plays."""
+    gulls.arrive(order, lambda: gulls.bring(GOATS, "Seven Gulls", GULLS, 2002),
+                 lambda: gulls.bring("The Mountain Goats Tribute", "Seven Gulls", COVERS, 2015))
+    gulls.cur.execute("""SELECT ar.name, count(f.recording_mbid) AS bound FROM media_files f
+                           JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                           JOIN artists ar ON ar.id = ta.artist_id GROUP BY ar.id""")
+    assert {r["name"]: r["bound"] for r in gulls.cur.fetchall()} == {GOATS: 8, "The Mountain Goats Tribute": 0}
+    assert gulls.links() == {GOATS: (GOATS, "overlap_verified")}
+
+
+def test_a_tributes_verified_link_of_an_older_release_is_the_bands_to_take(gulls):
+    act = "The Mountain Goats Tribute"
+    gulls.bring(act, "A Night of Their Songs", COVERS, 2015)
+    gulls.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                      (gid(f"artist {GOATS}"), _id(act)))
+    gulls.canon()
+    assert gulls.links() == {act: (GOATS, "name_fuzzy")}
+    gulls.bring(GOATS, "Seven Gulls", GULLS, 2002)
+    gulls.canon()
+    assert gulls.links() == {GOATS: (GOATS, "overlap_verified")}
+
+
+@pytest.mark.parametrize("theirs, mine", (("Oak France Transit", "Oak-France-Transit"), ("Dr. Elm", "Dr Elm"),
+                                          ("Oak, Elm & Ash", "Oak Elm & Ash"), ("OAK Unit", "O.A.K. Unit")))
+def test_a_name_spelt_with_other_marks_is_the_name(node, theirs, mine):
+    """Not one near it, which would need the lengths."""
+    if node.fake and mine == "O.A.K. Unit":
+        pytest.skip("no candidate on a node without the dump")
+    record(node.mb, node.by(theirs), "Tidewater", STUDIO)
+    node.bring(mine, "Tidewater", off(STUDIO, 5))
+    node.canon()
+    assert node.albums()["Tidewater"] == WHOLE
+    assert list(node.links().values()) == [(theirs, "overlap_verified")]
+
+
+@pytest.mark.parametrize("timed", (True, False))
+def test_a_name_only_near_lifts_no_album_the_lengths_do_not_prove(node, timed):
+    """His loose files are the band's own-titled album by the names of the songs."""
+    record(node.mb, node.by(GOATS), GOATS, [(t, sec if timed else None) for t, sec in GULLS])
+    node.bring("The Montain Goats", None, off(GULLS, .4), tagged=False)
+    node.canon()
+    node.cur.execute("""SELECT DISTINCT al.loose, g.name FROM media_files f JOIN album_variants v ON v.id = f.album_variant_id
+                          JOIN albums al ON al.id = v.album_id LEFT JOIN mb_release_group g ON g.gid = al.musicbrainz_id""")
+    assert [tuple(r.values()) for r in node.cur.fetchall()] == [(False, GOATS) if timed else (True, None)]
+
+
+def test_a_namesake_does_not_take_the_artist_by_one_song(node):
+    """A rip at another speed: of its songs' recordings only a namesake's one
+    is near a length. Whose songs they are, all of them said."""
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO)
+    namesake = node.mb.credit((node.mb.artist(gid("namesake"), BAND), BAND))
+    record(node.mb, namesake, "Harbour", [("Harbour", 191 * .74 + 1), ("Quay", 200)], primary="Single")
+    node.bring(BAND, "Tidewater", [(t, round(sec * .74, 1)) for t, sec in STUDIO])
+    node.canon()
+    node.cur.execute("SELECT mbid::text FROM artist_mbids WHERE confidence = 'overlap_verified'")
+    assert [r["mbid"] for r in node.cur.fetchall()] == [gid(f"artist {BAND}")]
+    assert node.albums()["Tidewater"][1] == "Tidewater"
 
 
 def test_the_act_alone_is_not_the_band_either(gulls):
@@ -539,3 +685,18 @@ def test_the_shelfs_row_becomes_the_record_of_its_title_he_rips(scratch_dsn, mon
         assert node.albums()[BAND][2] == len(ripped)
         node.cur.execute("SELECT t.title FROM listening_history h JOIN tracks t ON t.id = h.track_id")
         assert [r["title"] for r in node.cur.fetchall()] == ["Blue 1"]
+
+
+def test_the_shelfs_group_stays_where_no_recording_says_another(scratch_dsn, monkeypatch, library):  # noqa: F811
+    """A rip at another speed, its songs on both records of the title: the
+    pass finds none of its recordings, which is no word against the shelf's."""
+    for conn in dump_fed(scratch_dsn, monkeypatch):
+        node = Node(conn, None)
+        songs = STUDIO[:8]
+        record(node.mb, node.by(BAND), BAND, songs + [("Alder", 100), ("Birch", 110)], key="blue")
+        record(node.mb, node.by(BAND), BAND, off(songs, 3), key="green")
+        _shelf(node)
+        [before] = {_slots(node)[0]}
+        node.bring(BAND, BAND, [(t, round(sec * 1.35, 1)) for t, sec in songs])
+        node.canon()
+        assert _slots(node)[0] == before
