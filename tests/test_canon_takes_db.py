@@ -290,6 +290,26 @@ def test_a_group_of_another_name_stands_on_the_lengths(studio, apart, group):
     assert studio.albums()["Hochwasser"][1] == group
 
 
+@pytest.mark.parametrize("tag, group", (("Live", "An Evening in Bergen"), ("Greatest Hits", "Milestones"), (BAND, "Tidewater")))
+def test_the_title_of_one_of_a_groups_releases_is_no_word_for_the_group(node, tag, group):
+    """Many records have a release called so: another evening's songs are given no such group, and the step frees them."""
+    record(node.mb, node.by(BAND), group, CONCERT, release=tag)
+    node.bring(BAND, tag, CONCERT_2)
+    node.canon()
+    assert node.albums()[tag][:2] == (tag, None)
+    _of_before(node, tag, group)
+    assert _step(node)["albums_renamed"] == 1 and node.albums()[tag][:2] == (tag, None)
+
+
+def test_the_title_of_a_release_takes_no_place_of_the_group_the_lengths_say(node):
+    """A regional retitle with a bonus song, called as a release of the band's concert is."""
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO)
+    record(node.mb, node.by(BAND), "Harbour Nights", CONCERT, release="Harbour")
+    node.bring(BAND, "Harbour", STUDIO + [("Bonus", 200)])
+    node.canon()
+    assert node.albums()["Harbour"][1] == "Tidewater"
+
+
 @pytest.mark.parametrize("name, tag, group", (("Low Ebb", "Hochwasser", None), ("Tidewater", "Tidewater EP", "Tidewater")))
 def test_a_group_of_an_unlike_name_needs_lengths_at_all(node, name, tag, group):
     record(node.mb, node.by(BAND), name, [(t, None) for t in SONGS])
