@@ -461,7 +461,8 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     monkeypatch.setattr(dump_common, "free_beside", lambda folder: 10 ** 11)
     monkeypatch.setattr(dump_common, "free_in_database", lambda: 10 ** 11)
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9),
-                                              "begun_bytes": int(held * 1e9), "working_bytes": 0})
+                                              "begun_bytes": int(held * 1e9)})
+    monkeypatch.setattr(mb, "working_bytes", lambda: 0)
     sizes = dump_sizes.MUSICBRAINZ
     grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
     assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

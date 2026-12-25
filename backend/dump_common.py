@@ -570,14 +570,19 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                     live: Optional[ProgressCb] = None) -> None:
     """Each build in its own transaction: SET LOCAL scopes the memory/parallel
     bump to the statement, and a write-free transaction is what allows the
-    parallel (leader+workers) build path at all. ``on_frac`` gets the
+    parallel (leader+workers) build path at all. A key (live_index_ddl's form)
+    of a table nobody reads yet is attached in one of its own after its index's:
+    it has its table alone to its commit, and the commit of an index puts all
+    of it on the disk. ``on_frac`` gets the
     rebuild fraction [0..1], fed between indexes AND (via the watcher)
     inside each multi-minute build; ``hold`` is asked before each build,
     outside its transaction: for tables nobody reads yet alone — one in use
     is never left without its indexes for as long as an evening's listen or
     the quiet hours last. ``live``: the tables are in use, so a key, whose
     constraint wants its table alone, is built as a change of place is made,
-    and this hears it wait. ``conn`` must be in autocommit mode."""
+    and this hears it wait; both in one there, for the index left alone would
+    pass for the key it has the name of. ``conn`` must be in autocommit
+    mode."""
     n = len(ddl)
     if not n:
         return
@@ -592,10 +597,11 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
                                    args=(pid, i, n, on_frac, stop), daemon=True)
         watcher.start()
         try:
-            with (change_place(conn, live) if live and is_key(stmt) else _in_transaction(conn)) as cur:
-                cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
-                cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
-                cur.execute(stmt)
+            for step in [stmt] if live else stmt.split("; "):
+                with (change_place(conn, live) if live and is_key(step) else _in_transaction(conn)) as cur:
+                    cur.execute("SET LOCAL maintenance_work_mem = '1GB'")
+                    cur.execute("SET LOCAL max_parallel_maintenance_workers = 4")
+                    cur.execute(step)
         finally:
             stop.set()
             watcher.join()
@@ -653,6 +659,15 @@ def drop_working(lock_key: int, tables, parked=()) -> None:
                                sum(t["bytes"] for t in left.values()) / 1e9)
         finally:
             unlock_all(conn)
+
+
+def standing(tables) -> list:
+    """Which of `tables` there are. By the catalog alone: a size is asked of
+    the table, and waits for whoever has it to himself or stands in line to."""
+    from db_pool import db_query
+    return [r["relname"] for r in db_query(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)", {"t": list(tables)})]
 
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:

@@ -27,7 +27,8 @@ def test_a_load_asks_for_the_room_its_row_named(monkeypatch, tmp_path, family, l
     dump_job = pytest.importorskip("dump_job")
     monkeypatch.setattr(mod, "_DATA", str(tmp_path))
     held, free = {"loaded": False, "size_bytes": 0}, [0]
-    monkeypatch.setattr(mod, "stats", lambda: {**held, "begun_bytes": held["size_bytes"], "working_bytes": 0})
+    monkeypatch.setattr(mod, "stats", lambda: {**held, "begun_bytes": held["size_bytes"]})
+    monkeypatch.setattr(mod, "working_bytes", lambda: 0)
     monkeypatch.setattr(mod, "to_mend", lambda: False)
     monkeypatch.setattr("dump_common.free_beside", lambda folder: free[0])
     monkeypatch.setattr("dump_common.free_in_database", lambda: free[0])

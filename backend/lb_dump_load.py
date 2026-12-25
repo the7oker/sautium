@@ -49,7 +49,7 @@ from typing import Dict, Optional, Tuple
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
+                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, standing, table_stats,
                          unlock_all, verified)
 
 logger = logging.getLogger("lb_dump_load")
@@ -321,19 +321,28 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
     return kept
 
 
+def _key(table: str, column: str) -> str:
+    """The key of a new table as live_index_ddl has one: its index, then the
+    constraint on it. The column is NOT NULL as the old table's is (LIKE)."""
+    return (f"CREATE UNIQUE INDEX {table}_pkey ON {table} USING btree ({column}); "
+            f"ALTER TABLE {table} ADD CONSTRAINT {table}_pkey PRIMARY KEY USING INDEX {table}_pkey")
+
+
 def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
     """Two GROUP BYs into fresh tables, each its own transaction (``hold``
     asked before each, and before each index build), indexed, then swapped
-    in for the old ones in one short transaction. ``min(artist_mbids)``: the
+    in for the old ones in one short transaction. A DROP is no part of a
+    GROUP BY's: it would keep who asks what the dropped table takes waiting
+    to its commit. ``min(artist_mbids)``: the
     credit array is a property of the recording's MBID mapping, identical in
     every user's document — any one of them is the one. The fresh tables are
     no reader's until the swap, so a pause between them shows nobody half."""
     progress_cb({"phase": "aggregating"})
     hold()
     with conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS lb_recording_new, lb_artist_new")
         cur.execute("BEGIN")
         cur.execute("SET LOCAL work_mem = '1GB'")
-        cur.execute("DROP TABLE IF EXISTS lb_recording_new, lb_artist_new")
         cur.execute("CREATE TABLE lb_recording_new "
                     "(LIKE lb_recording INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
         cur.execute("""
@@ -354,14 +363,14 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
             SELECT artist_mbid, SUM(listen_count), COUNT(*)::int, %s
               FROM lb_stage_artist
              GROUP BY artist_mbid""", (version,))
-        cur.execute("DROP TABLE lb_stage_recording, lb_stage_artist")
         cur.execute("COMMIT")
+        cur.execute("DROP TABLE lb_stage_recording, lb_stage_artist")
 
     rebuild_indexes(conn, {
-        "lb_recording_new_pkey": "ALTER TABLE lb_recording_new ADD PRIMARY KEY (recording_mbid)",
+        "lb_recording_new_pkey": _key("lb_recording_new", "recording_mbid"),
         "idx_lb_recording_artists_new": "CREATE INDEX idx_lb_recording_artists_new "
                                         "ON lb_recording_new USING gin (artist_mbids)",
-        "lb_artist_new_pkey": "ALTER TABLE lb_artist_new ADD PRIMARY KEY (artist_mbid)",
+        "lb_artist_new_pkey": _key("lb_artist_new", "artist_mbid"),
     }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}), hold)
 
     with change_place(conn, progress_cb) as cur:
@@ -429,7 +438,7 @@ def cut_short() -> bool:
 def to_mend() -> bool:
     """Whether a load left the database something to put right (mend): one
     that was cut, or that failed in a process that lives on."""
-    return bool(table_stats(_WORKING))
+    return bool(standing(_WORKING))
 
 
 def mend(progress_cb: ProgressCb = _noop) -> None:
@@ -505,8 +514,9 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
 def stats() -> Dict:
     """reltuples estimates + on-disk size + loaded version. No count(*) scans.
     ``loaded`` needs the marker too: a slice node's lb_recording has rows
-    (its artists' slices) and no dump."""
-    by, working = table_stats(TABLES), table_stats(_WORKING)
+    (its artists' slices) and no dump. Read at each tick of a load: what the
+    load fills beside its tables is asked nothing here (working_bytes)."""
+    by = table_stats(TABLES)
     version = loaded_version()
     recordings = by.get("lb_recording", {}).get("est_rows", 0)
     size, cut = sum(v["bytes"] for v in by.values()), load_cut()
@@ -519,11 +529,9 @@ def stats() -> Dict:
         # A load begun and not ended, or what one left on the disk: where none
         # runs now it was cut. Not of an update, whose old tables stand whole:
         # the page's words for that one are of a catalogue of two versions
-        "cut": not loaded and bool(cut or working or dump_common.bytes_of(_DATA, _ARCHIVES)),
-        # What size_bytes was as the last load that has not ended began, and
-        # what its working tables take beside it (disk_budget)
+        "cut": not loaded and bool(cut or to_mend() or dump_common.bytes_of(_DATA, _ARCHIVES)),
+        # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
-        "working_bytes": sum(v["bytes"] for v in working.values()),
         "tables": len(by),
         "catalogue": {
             "recordings": recordings,
@@ -532,10 +540,14 @@ def stats() -> Dict:
     }
 
 
+def working_bytes() -> int:
+    """What a load's working tables take beside the ones in use."""
+    return sum(t["bytes"] for t in table_stats(_WORKING).values())
+
+
 def to_write() -> Tuple[int, int]:
     """What a load queued or running has still to add (dump_common.to_write)."""
-    held = stats()
-    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), held["size_bytes"] + held["working_bytes"])
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), stats()["size_bytes"] + working_bytes())
 
 
 def disk_budget(*ahead) -> Dict:
@@ -543,7 +555,7 @@ def disk_budget(*ahead) -> Dict:
     staging + the new tables, built beside the old ones until the swap."""
     held = stats()
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
 
 
 def delete_dump() -> Dict:

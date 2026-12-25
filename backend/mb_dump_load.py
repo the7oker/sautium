@@ -57,7 +57,7 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_
 import dump_common
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
                          NO_HOLD, Hold, download_resumable, empty_tables, is_key, live_index_ddl,
-                         noop as _noop, rebuild_indexes, saved_index_ddl, table_stats, unlock_all, verified)
+                         noop as _noop, rebuild_indexes, saved_index_ddl, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -432,7 +432,7 @@ def cut_short() -> bool:
 def to_mend() -> bool:
     """Whether a load left the database something to put right (mend): one
     that was cut, or that failed in a process that lives on."""
-    return bool(table_stats(_working_tables()) or _spools()) or indexes_lost()
+    return bool(standing(_working_tables()) or _spools()) or indexes_lost()
 
 
 def _working_tables() -> list:
@@ -575,9 +575,11 @@ def stream_load(archive: str, version: str,
                         # commit, under a lock whoever read the old one keeps
                         # from it. Committed before the change of place, since
                         # that commit puts the whole table on the disk. A load
-                        # cut before the change of place leaves it to the next.
-                        cur.execute("BEGIN")
+                        # cut before the change of place leaves it to the next,
+                        # whose DROP is no part of the COPY: whoever asks what
+                        # that table takes would wait to its end.
                         cur.execute(f"DROP TABLE IF EXISTS {table}_loading")
+                        cur.execute("BEGIN")
                         cur.execute(f"CREATE TABLE {table}_loading "
                                     f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
                         cur.copy_expert(f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader)
@@ -970,9 +972,10 @@ def stats() -> Dict:
     """reltuples estimates + on-disk size + loaded version. No count(*) scans.
     ``loaded`` needs the full load's in-DB marker too, as the ListenBrainz
     loader's does: a slice node's mb_artist has rows (the slices it asked
-    for) and no dump."""
+    for) and no dump. Read at each tick of a load: what the load fills beside
+    its tables is asked nothing here (working_bytes)."""
     from db_pool import db_query_one
-    by, working = table_stats([t for t, _ in TABLES]), table_stats(_working_tables())
+    by = table_stats([t for t, _ in TABLES])
     size = sum(t["bytes"] for t in by.values())
     # Tables with no rows behind a COMPLETED load here — the ones added to
     # TABLES after this dump landed (the url tables, 2026-09-17). Keyed on the
@@ -994,10 +997,8 @@ def stats() -> Dict:
         # A load begun and not ended: where none runs now it was cut. One that
         # never came to a table left no record: its archives tell of it
         "cut": cut is not None or not loaded and dump_common.bytes_of(_DATA, _ARCHIVES) > 0,
-        # What size_bytes was as the last load that has not ended began, and
-        # what its working tables take beside it (disk_budget)
+        # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
-        "working_bytes": sum(t["bytes"] for t in working.values()),
         # What the catalogue actually holds, for the UI to name. Same free
         # reltuples read as the totals above — the loader ANALYZEs each table
         # after the bulk COPY and nothing writes to them afterwards, so these
@@ -1015,10 +1016,14 @@ def missing_tables() -> list:
     return list(stats().get("missing_tables") or [])
 
 
+def working_bytes() -> int:
+    """What a load's working tables take beside the ones in use."""
+    return sum(t["bytes"] for t in table_stats(_working_tables()).values())
+
+
 def to_write() -> Tuple[int, int]:
     """What a load queued or running has still to add (dump_common.to_write)."""
-    held = stats()
-    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, _SPOOLS), held["size_bytes"] + held["working_bytes"])
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, _SPOOLS), stats()["size_bytes"] + working_bytes())
 
 
 def disk_budget(*ahead) -> Dict:
@@ -1037,7 +1042,7 @@ def disk_budget(*ahead) -> Dict:
     to_come, twice = max(0.0, SIZES.tables - begun_gb), min(SIZES.twice, begun_gb)
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, _SPOOLS),
                                    to_come + twice if held["loaded"] else max(to_come, twice),
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
 
 
 def delete_dump() -> Dict:

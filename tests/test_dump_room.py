@@ -24,14 +24,19 @@ import dump_common  # noqa: E402
 import dump_job  # noqa: E402
 
 GB = 10 ** 9
-NOTHING = {"loaded": False, "size_bytes": 0, "begun_bytes": 0, "working_bytes": 0}
+NOTHING = {"loaded": False, "size_bytes": 0, "begun_bytes": 0}
 FAMILIES = pytest.mark.parametrize("loader,family", [(mb, "musicbrainz"), (lb, "listenbrainz")],
                                    ids=["musicbrainz", "listenbrainz"])
 
 
+def _holds_nothing(monkeypatch, loader):
+    monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+    monkeypatch.setattr(loader, "working_bytes", lambda: 0)
+
+
 def _job(monkeypatch, loader, family):
     """The family's job on a node that holds nothing of it, and what it queued."""
-    monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+    _holds_nothing(monkeypatch, loader)
     monkeypatch.setattr(loader, "to_mend", lambda: False)
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     job = dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
@@ -135,7 +140,7 @@ def test_one_disk_is_asked_for_both(monkeypatch, disks):
 def test_the_models_still_to_come_are_kept_from_their_own_disk(monkeypatch, disks, tmp_path):
     """A launcher's model stack is written beside the application, as the
     archives are; a database on another disk loses nothing to it."""
-    monkeypatch.setattr(mb, "stats", lambda: NOTHING)
+    _holds_nothing(monkeypatch, mb)
     monkeypatch.setattr("ml_stack.to_write", lambda: 13 * GB)
     disks.update(archive=20 * GB, database=35 * GB)
     budget = mb.disk_budget()
@@ -154,7 +159,7 @@ def line(monkeypatch):
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     jobs = []
     for loader, family in ((mb, "musicbrainz"), (lb, "listenbrainz")):
-        monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+        _holds_nothing(monkeypatch, loader)
         monkeypatch.setattr(loader, "to_mend", lambda: False)
         jobs.append(dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
                                      notify=lambda: None))

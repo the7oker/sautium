@@ -109,7 +109,7 @@ def job(statistics, monkeypatch):
 
 
 def _nothing_left(node) -> bool:
-    return (not list(node.data.iterdir()) and not lb.stats()["working_bytes"] and lb.load_cut() is None
+    return (not list(node.data.iterdir()) and not lb.working_bytes() and lb.load_cut() is None
             and not lb.cut_short())
 
 
@@ -165,7 +165,7 @@ def test_a_cut_load_whose_archive_is_gone_or_spoiled_takes_the_newest_version(st
 def test_delete_takes_all_a_cut_load_left(statistics, job, cut):
     if cut == "in the load":
         statistics.cut_at("rebuild_indexes")
-        assert lb.stats()["working_bytes"]
+        assert lb.working_bytes()
     else:
         Path(lb._archive_path(NEW)).write_bytes(b"x" * 1000)
     assert job.section()["cut"]                             # so the page offers it
