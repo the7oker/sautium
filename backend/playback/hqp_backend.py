@@ -1581,7 +1581,8 @@ class HqpBackend(PlayerBackend):
         self._left_to_carry = False     # a reconverge left it to them: their end asks for it (_carried)
         self._reconverging = False      # one reconverge at a time (_start_reconverge)
         self._reconverge_lock = threading.Lock()
-        # A re-bind found HQPlayer at rest with a start under way — the
+        # A re-bind, or a stream back in another shape (_rehand), found
+        # HQPlayer at rest with a start under way — the
         # node's own, or HQPlayer moving on by itself: a hand-over then would
         # stop it, so the playlist follows once that start is over (the
         # poller's next answer that finds none under way)
@@ -2799,7 +2800,9 @@ class HqpBackend(PlayerBackend):
         that entry on, as a tail repair does; stopped, it takes the queue
         afresh, resting where it rested — the spot, else the slot it stood
         on — unless a start is on its way into it (_start_on_its_way), which
-        that hand-over would drop. The entry it reads, or one before it, cannot be replaced where it
+        that hand-over would drop: one that waits for these very bytes hands
+        the queue over itself, behind any other the entry is handed again
+        once it is over (_converge_due). The entry it reads, or one before it, cannot be replaced where it
         stands, nor can any on a playlist that is no mirror: the next
         hand-over that reads the playlist takes it again (_reshaped), and a
         start parked on the stream goes as a play press, which hands HQPlayer
@@ -2838,7 +2841,10 @@ class HqpBackend(PlayerBackend):
                     return
                 if self._start_on_its_way():
                     self._reshaped.add(token)
-                    press = True            # that start hands the queue over itself
+                    press = True
+                    waits = self._parked_now()
+                    if waits is None or waits.token != token:
+                        self._converge_due = True
                     return
                 self._remirror(at=playing[1] if playing is not None and not playing[2] else None)
                 return
@@ -8574,7 +8580,8 @@ class HqpBackend(PlayerBackend):
                 h = self._horizon
                 if ((h is None or h.opener().get("kind") == "pending")
                         and len(playlist) == len(layout.handed)
-                        and self._first_divergence(playlist, layout.handed) is None):
+                        and self._first_divergence(playlist, layout.handed) is None
+                        and self._first_reshaped(playlist, Entry(0)) is None):
                     return
                 if self._parked_now() is not None:
                     self._drifted("the queue changed under a start that waits for its stream")

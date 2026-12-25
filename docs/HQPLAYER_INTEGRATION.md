@@ -1015,7 +1015,10 @@ comes after the control port answers again — so neither can end the wait.
     the queue taken afresh sent a Stop into each — else
     the reconverge, which leaves it to any of them and is asked for at their end.
     A stream that came back in another shape is handed to a stopped HQPlayer
-    by the same rule: a start on its way hands the queue over itself.
+    by the same rule: a start that waits for those very bytes hands the queue
+    over itself, and behind any other the entry is handed again once that
+    start is over (`_converge_due`, since 2026-12-25: it waited for the next
+    hand-over that read the playlist, which none need bring).
     It stays due until the queue is handed over (HQPlayer refusing that
     hand-over ends it: the next Play; so does a fault of the node's own, a URI
     it cannot make), a press takes it on, or the playlist

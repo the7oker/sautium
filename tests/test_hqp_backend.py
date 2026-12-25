@@ -15592,6 +15592,38 @@ def test_a_connection_lost_between_two_tracks_never_stops_the_music(fake, output
     assert fake.track == 3 and b._mirror == "tail" and _edits_sent(fake, n) == [], (fake.track, b._mirror)
 
 
+@pytest.mark.parametrize("at", ["between two tracks", "as a tap's start is built"])
+def test_a_stream_back_in_another_shape_is_handed_again_once_the_start_is_over(fake, monkeypatch, at):
+    """A stream's bytes come back in another shape — HQPlayer is to take its
+    entry again — while HQPlayer stands stopped on no entry: between two
+    tracks, or building a start. Nothing stops that start; once it sounds, the
+    entry is handed again behind it."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4)
+    try:
+        _polls(fake, 2)
+        if at == "between two tracks":
+            fake.advance_polls = 6
+            fake.length = int(fake.position) + 3
+            assert _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED), limit=10)
+        else:
+            assert b.stop()
+            _stopped(mgr, fake)
+            fake.cuda_polls = 8
+            assert b.select(2, "stream-2")
+        _polls(fake, 2)
+        assert fake.state == int(PlaybackState.STOPPED)
+        n = len(fake.commands)
+        b.stream_landed(toks[4], True)
+        assert _wait(lambda: [a["uri"] for c, a in fake.commands[n:]
+                              if c == "PlaylistAdd" and toks[4] in a["uri"]], timeout=30), fake.commands[n:]
+        assert _edits_sent(fake, n) == ["PlaylistRemove", "PlaylistAdd"], _edits_sent(fake, n)
+        assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+        assert _wait(lambda: b._mirror == "step" and not b._reshaped), (b._mirror, b._reshaped)
+    finally:
+        prov.go.set()
+        b.shutdown()
+
+
 def test_a_hand_back_that_meets_an_entry_hqplayer_opens_comes_at_a_later_answer(fake, output, monkeypatch):
     """HQPlayer is to get back a track it missed. As the hand-back asks, it
     opens an entry of ours: playing, on no entry, named by nothing. That is
