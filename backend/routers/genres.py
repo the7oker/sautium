@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from db_pool import db_query, db_query_one
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_OWNED_SET, HERE, best_rip_order, owned_rank
+from sql_queries import ARTIST_LATIN, ARTIST_OWNED_SET, HERE, best_rip_order, owned_rank
 
 
 router = APIRouter(prefix="/api/genres", tags=["genres"])
@@ -121,11 +121,11 @@ def _page_sql(with_counts: bool) -> str:
          ORDER BY c.weight DESC, c.track_count DESC, c.plays DESC, a.name, c.artist_id
          LIMIT %(limit)s OFFSET %(offset)s
     )
-    SELECT p.artist_id::text AS id, p.name,
+    SELECT p.artist_id::text AS id, p.name, {ARTIST_LATIN} AS latin,
            p.weight::int AS weight, p.track_count::int AS track_count,
            p.plays::int AS plays, p.is_owned,
            p.total{counts_cols}
-      FROM page p{counts_join}
+      FROM page p JOIN artists a ON a.id = p.artist_id{counts_join}
      ORDER BY p.weight DESC, p.track_count DESC, p.plays DESC, p.name, p.artist_id
 """
 
@@ -135,7 +135,7 @@ _FIRST_PAGE_SQL = _page_sql(True)
 
 
 def _cohort(genre_id: str, limit, offset: int, with_counts: bool = False) -> dict:
-    """A page of the genre's artists ({id, name, weight, track_count, plays,
+    """A page of the genre's artists ({id, name, latin, weight, track_count, plays,
     is_owned}) from `offset`, `limit` None for all the rest; with_counts adds
     the cohort's size and its owned tracks and albums (the stat line)."""
     from routers.settings import phantoms_shown
@@ -143,7 +143,7 @@ def _cohort(genre_id: str, limit, offset: int, with_counts: bool = False) -> dic
                     {"id": genre_id, "limit": limit, "offset": offset,
                      "phantoms": phantoms_shown("genre_artists")})
     first = rows[0] if rows else {}
-    out = {"artists": [{k: r[k] for k in ("id", "name", "weight", "track_count", "plays", "is_owned")}
+    out = {"artists": [{k: r[k] for k in ("id", "name", "latin", "weight", "track_count", "plays", "is_owned")}
                        for r in rows]}
     if with_counts:
         out.update(artist_count=int(first.get("total") or 0),

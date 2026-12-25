@@ -28,7 +28,7 @@ from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from routers.covers import want_photos
 from playback.manager import active_hqp_endpoint
-from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
+from sql_queries import (ARTIST_LATIN, ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
                          artist_owned_given, best_rip_order, loose_artist, owned_rank)
 
 logger = logging.getLogger(__name__)
@@ -258,6 +258,7 @@ _KIN_TILES_SQL = f"""
     {_PERFORMS}
     SELECT a.id::text AS id,
            a.name,
+           {ARTIST_LATIN} AS latin,
            o.owned AS is_owned,
            'ours' AS source,
            CASE WHEN o.owned THEN 'library' ELSE 'outward' END AS "group",
@@ -301,6 +302,7 @@ _LASTFM_TILES_SQL = f"""
         {_PERFORMS}
         SELECT a.id::text AS id,
                a.name,
+               {ARTIST_LATIN} AS latin,
                p.artist_id IS NOT NULL AS is_owned,
                'lastfm' AS source, NULL::text AS "group", NULL::text AS reason,
                '{{}}'::text[] AS detail
@@ -436,6 +438,7 @@ def get_artist(
     artist = db_query_one(f"""
         SELECT a.id::text AS id,
                a.name,
+               {ARTIST_LATIN} AS latin,
                a.last_album_sync,
                {ARTIST_OWNED} AS page_owned,
                {ARTIST_VARIOUS} AS various

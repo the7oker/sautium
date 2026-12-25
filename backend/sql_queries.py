@@ -349,7 +349,8 @@ _SIGN_FOR = {"i": "[i!¡]", "s": "[s$]"}
 
 # Han, kana and Hangul are read by syllables that many words share: 愛 is "ai",
 # and so are the beginnings of Aida and Aime.
-_BY_SOUND = re.compile("[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+_HAN_KANA_HANGUL = "[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+_BY_SOUND = re.compile(_HAN_KANA_HANGUL)
 
 
 # The Latin form drops the sign of "Rain & Snow", as it drops a "+": no word of
@@ -655,6 +656,74 @@ ARTIST_ENGAGED_SET = """\
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
 ARTIST_VARIOUS = f"""EXISTS (SELECT 1 FROM artist_mbids vam
                  WHERE vam.artist_id = a.id AND vam.mbid = '{VARIOUS_ARTISTS_MBID}'::uuid)"""
+
+# ---------------------------------------------------------------------------
+# The Latin form of a name in another script, for who cannot read it
+# ---------------------------------------------------------------------------
+# Said beside the name, never in its place (LATIN-NAME-1): MusicBrainz's word
+# alone, read with the rows a page reads anyway — never our transliteration
+# (artists.name_latin, the search's), and never stored, as a slice or a newer
+# dump brings another. A fragment and no SQL function: nothing in the schema
+# depends on it, so the rule changes with the code that shows it.
+
+# A letter no Latin alphabet has: \w less the digits, "_" and the Latin
+# letters with their modifiers. Under PostgreSQL's own Unicode rules, as
+# compare_key is, whatever locale the database was made in; no POSIX class by
+# its name, whose colons text() reads as a bind parameter.
+_LATIN_LETTERS = (r"A-Za-z\u00AA\u00BA\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u1D00-\u1DBF\u1E00-\u1EFF"
+                  r"\u2071\u207F\u212A\u212B\u2160-\u2188\u2C60-\u2C7F\uA722-\uA7FF\uAB30-\uAB64"
+                  r"\uFB00-\uFB06\uFF21-\uFF3A\uFF41-\uFF5A")
+_SIGNS = "''’ʼʹʺ′″"         # what a soft or a hard sign leaves in a romanization
+
+
+def _beyond_latin(name: str) -> str:
+    return rf"""{name} COLLATE "pg_unicode_fast" ~ '(?![\d_{_LATIN_LETTERS}])\w'"""
+
+
+def _in_latin(name: str) -> str:
+    return f"({name} ~ '[{_LATIN_LETTERS}]' AND NOT {_beyond_latin(name)})"
+
+
+def mb_latin_name(m: str, name: str) -> str:
+    """SQL expression: the Latin form MusicBrainz has for `name`, the name as
+    the card writes it, by its artist's mb_artist row `m`. NULL for a name in
+    Latin letters, and for one that is not that artist's (a joint credit bound
+    to one of its people, a garbled tag). In this order: his primary English
+    alias, but for a legal name (alias type 2), which is not the one he plays
+    under; his own name, where the card wears an alias of it; his sort name.
+    A person's is turned round ("Vysotsky, Vladimir"), and for a name in Han,
+    kana or Hangul only loses its comma ("Ikeda, Masanori": the family name
+    stands first there too); the apostrophe of a soft sign goes ("Troll'")."""
+    sort = f"{m}.sort_name"
+    plain = (f"CASE WHEN {name} ~ '[ьъЬЪ]' AND {name} !~ '[{_SIGNS}]' "
+             f"THEN translate({sort}, '{_SIGNS}', '') ELSE {sort} END")
+    return rf"""CASE WHEN {_beyond_latin(name)}
+              AND (f_unaccent({m}.name) = f_unaccent({name})
+                   OR EXISTS (SELECT 1 FROM mb_artist_alias lna
+                               WHERE lna.artist = {m}.id AND f_unaccent(lna.name) = f_unaccent({name})))
+         THEN coalesce(
+              (SELECT lna.name FROM mb_artist_alias lna
+                WHERE lna.artist = {m}.id AND lna.locale = 'en' AND lna.primary_for_locale
+                  AND lna.type IS DISTINCT FROM 2 AND {_in_latin("lna.name")}
+                ORDER BY lna.id LIMIT 1),
+              CASE WHEN {_in_latin(f"{m}.name")} THEN {m}.name END,
+              CASE WHEN NOT {_in_latin(sort)} THEN NULL
+                   WHEN {sort} !~ ',' THEN {plain}
+                   WHEN coalesce({m}.type, 1) <> 1 OR {sort} ~ ',.*,' THEN NULL
+                   WHEN {name} ~ '{_HAN_KANA_HANGUL}' THEN regexp_replace({sort}, '\s*,\s*', ' ')
+                   ELSE regexp_replace({plain}, '^\s*(.*?)\s*,\s*(.*?)\s*$', '\2 \1') END)
+         END"""
+
+
+# The same for an `artists` row aliased `a`, by the MBIDs it is bound to: only
+# where each of them gives the same form, as mb_artist_gender reads theirs.
+# The outer test spares a name in Latin letters every read.
+ARTIST_LATIN = f"""(CASE WHEN {_beyond_latin("a.name")} THEN
+          (SELECT CASE WHEN count(*) = count(lnf.form) AND min(lnf.form) = max(lnf.form) THEN min(lnf.form) END
+             FROM artist_mbids lnb
+             LEFT JOIN mb_artist lnm ON lnm.gid = lnb.mbid
+            CROSS JOIN LATERAL (SELECT {mb_latin_name("lnm", "a.name")} AS form) lnf
+            WHERE lnb.artist_id = a.id) END)"""
 
 # ---------------------------------------------------------------------------
 # Owned vs phantom (correlates against an `artists` row aliased `a`)

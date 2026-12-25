@@ -32,7 +32,7 @@ import artist_kin
 import track_similarity
 import zero_shot
 from desktop.machine_tier import usable_cores
-from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
+from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_LATIN, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
                          Typed, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
 from uuid_utils import artist_uuid
 
@@ -55,7 +55,7 @@ ENTITIES: dict[str, EntityDef] = {
     "artist": EntityDef("artist", "a.id", "a.name", "artists a",
                         "(SELECT COUNT(*) FROM track_artists ta "
                         "WHERE ta.artist_id=a.id AND ta.role='primary') DESC",
-                        surface=", a.gender, a.is_vocalist, "
+                        surface=f", {ARTIST_LATIN} AS latin, a.gender, a.is_vocalist, "
                         f"{ARTIST_OWNED} AS is_owned, "
                         # the tile names an artist who only composes here as
                         # what he is (CREDITS-1-DESIGN §3.1)
