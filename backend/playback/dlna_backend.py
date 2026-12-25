@@ -35,6 +35,7 @@ from typing import Callable, ContextManager, NamedTuple, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from config import settings
+from db_pool import NO_ANSWER
 from hqplayer_client import format_time
 
 from playback.base import (Capabilities, PlaybackStatus, PlayerBackend, Sounding, WalkedPast, new_id, not_opened,
@@ -2062,10 +2063,17 @@ class DlnaBackend(PlayerBackend):
     def _opus_seeks(self) -> Optional[bool]:
         """Whether this renderer seeks an Opus stream itself, as it was seen
         to (output.dlna_opus_seek, by UDN) — None while no Seek of the
-        node's in one has landed or failed."""
+        node's in one has landed or failed, and where the database does not
+        answer: the load it is asked for goes on without it."""
         from routers.player import udn_key
         from routers.settings import _read
-        return (_read("output.dlna_opus_seek") or {}).get(udn_key(self._renderer.get("udn")))
+        try:
+            facts = _read("output.dlna_opus_seek") or {}
+        except NO_ANSWER as e:
+            logger.warning("whether '%s' seeks an Opus stream itself is not known now, the database did not "
+                           "answer: %s", self.label, str(e).strip())
+            return None
+        return facts.get(udn_key(self._renderer.get("udn")))
 
     def _remember_opus_seek(self, seeks: bool) -> None:
         """What a Seek in an Opus stream showed of this renderer, kept per

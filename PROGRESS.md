@@ -2701,11 +2701,40 @@ mechanism.
   an encode, a fetch: six on a machine with the cores, as many as a browser
   asks with, four on a small board), the archive is asked on the loop with
   nothing held, and many tiles of one album are one look. The writer of
-  finished listens has a lane too: psycopg2's pool refuses at once when it is
-  full, and a listen that ended then was lost.
+  finished listens has a lane too: the shared pool refused at once when it was
+  full (until 2026-12-25), and a listen that ended then was lost.
 - **An `<img>` asks nobody outside for a photo.** Its address takes no
   signature, so it has the owner's own pictures read and no more; Wikimedia is
   asked for the artists a page names in a signed request.
+
+### A database connection is waited for (2026-12-25, POOL-QUEUE-1)
+
+- **One queue for everybody is worse than none for the music.** With a plain
+  first-come line in front of the pool nobody was refused, and a pause took up
+  to 7.8 s: it stood behind twenty pages that waited for one table, for a
+  connection and for one of FastAPI's forty threads. So the line is the
+  pages' alone, and there is a thread for each that waits beside the player's
+  forty.
+- **Who holds passes, whoever's thread it is.** A `yield` dependency's session
+  is opened on one thread and closed on another, so what is held is counted
+  with the request, which all its threads share, and never with a thread.
+- **The refusal stays a 500.** A 503 on a player's route is read by the page
+  as "the output is gone".
+- **A pool that keeps connections must notice they died.** A database
+  restarted in a second left the shared pool's eight dead ones: eight reads
+  failed one after another, minutes later. One found dead now takes all that
+  rest with it.
+- **A gate that got no answer says nothing of the track.** The demo ledger
+  not read is no spent listen, and a look for a slot's links that broke is no
+  "not found": the slot is to come, and is asked about at the queue's next
+  look — it or the playhead moves, Play is pressed, the database is back —,
+  never at a tick, nor by the echo of its own failure: what has failed waits
+  for the press or the return. **"To come" is said only where an event is promised:** the
+  slot a start waits on waits for the files listener's return, and with that
+  connection up it reads "couldn't be fetched", or a silent browser tab stood
+  at "loading" for good; the next press asks again. A listen spent while it was away counts from that moment
+  and is written when it answers; the process ending in between loses that
+  row, and the track may stream once more.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 

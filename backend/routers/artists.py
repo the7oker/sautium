@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 import artist_photo
 import mb_answers
 from database import get_db_context
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import db_execute, db_query, db_query_one, in_looks_lane
 from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
                          sync_artist_discography)
 from genre_queries import artist_genres
@@ -389,7 +389,8 @@ async def set_photo(artist_id: str, request: Request) -> dict:
     def keep() -> Optional[str]:
         with get_db_context() as db:
             return artist_photo.set_own(db, artist_id, bytes(data))
-    if not data or await run_in_threadpool(keep) is None:
+    # Encoded where the covers are: as many at once as the lane has threads
+    if not data or await in_looks_lane(keep) is None:
         raise HTTPException(status_code=422, detail="This file is not a picture Sautium can read. "
                                                     "Choose a JPEG, PNG or WebP.")
     return await run_in_threadpool(_photo_said, artist_id)

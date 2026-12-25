@@ -24,6 +24,7 @@ import track_similarity
 import zero_shot
 from config import settings
 from db_pool import (
+    AheadLock,
     db_query as _db_query,
     db_query_one as _db_query_one,
 )
@@ -308,7 +309,7 @@ _dlna_lock = threading.Lock()
 # a pick keeps one while a scan's end teaches another its address, and the
 # later write dropped what the earlier added. A Forget's take from what the
 # Seeks showed (`output.dlna_opus_seek`) too. Never taken under _dlna_lock
-_pins_lock = threading.Lock()
+_pins_lock = AheadLock(threading.Lock())
 
 
 def udn_key(udn: Optional[str]) -> Optional[str]:

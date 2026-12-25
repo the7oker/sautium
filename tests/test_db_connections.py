@@ -1,6 +1,8 @@
 """The connections a node may hold to its PostgreSQL at once, counted over the
 code (B-606 a): every pool at its ceiling, every listener, every connection a
-thread or a program opens for itself. The sum of each runtime stays under
+thread or a program opens for itself. A pool that waits (db_pool.WaitedPool)
+waits at its own ceiling: past PostgreSQL's nobody waits, the server refuses
+whoever asks next. The sum of each runtime stays under
 desktop/db_init.MAX_CONNECTIONS, which every compose file and the launcher's
 postgresql.conf state. A pool that grows is counted by itself; a new place
 that connects is refused here until HOLDERS says who holds it and how many at
@@ -199,7 +201,7 @@ def test_every_place_that_connects_is_counted():
             listeners.append(ast.literal_eval(call.args[0]))
         elif name in LISTEN_CALLS:
             loops[path, scope] = loops.get((path, scope), 0) + 1
-        elif last in ("ThreadedConnectionPool", "SimpleConnectionPool", "create_engine"):
+        elif last in ("ThreadedConnectionPool", "WaitedPool", "LivePool", "SimpleConnectionPool", "create_engine"):
             pools.append((path, scope))
     assert sites == set(HOLDERS), "say in HOLDERS who holds it, and how many at once"
     assert sorted(listeners) == sorted(LISTENERS)
@@ -230,7 +232,8 @@ def test_no_module_connects_under_another_name():
 
 def test_every_runtimes_sum_fits_its_postgresql():
     sums = _sums()
-    assert max(sums.values()) <= db_init.MAX_CONNECTIONS, sums
+    # Eight free at the worst moment, on the runtime with the most
+    assert max(sums.values()) <= db_init.MAX_CONNECTIONS - 8, sums
     # Not a number nobody needs either: a slot is some 80 kB of shared memory
     assert max(sums.values()) > db_init.MAX_CONNECTIONS - 50, sums
 

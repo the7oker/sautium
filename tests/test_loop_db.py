@@ -353,6 +353,7 @@ def node(scratch_dsn, monkeypatch):
 
     class Served(uvicorn.Server):
         async def startup(self, sockets=None):
+            main.room_to_wait()         # as its lifespan does
             await super().startup(sockets=sockets)
             up.set()
 

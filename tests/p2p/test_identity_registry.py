@@ -85,6 +85,20 @@ def test_a_request_waiting_for_the_evaluator_parks_no_thread(monkeypatch):
     assert permit.blocking == [False]
 
 
+def test_its_reads_and_writes_run_where_the_node_puts_a_peers(monkeypatch):
+    """The owner's connections are no stranger's: the backend's peer surface
+    gives its chat lane."""
+    gate, cert = _gate(monkeypatch, _Permit())
+    ran = []
+
+    async def lane(fn, *args):
+        ran.append(fn.__name__)
+        return fn(*args)
+    gate._in_thread = lane
+    assert asyncio.run(gate.admit(cert["pubkey"], cert, {"nonce": "00"}, None)).status == "verified"
+    assert ran == ["_db", "_db"]                      # what it knows of the key, and the verdict
+
+
 def test_while_the_slice_cycle_evaluates_a_request_is_told_busy_at_once(monkeypatch):
     permit = _Permit()
     gate, cert = _gate(monkeypatch, permit)

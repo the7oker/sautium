@@ -40,7 +40,7 @@ import model_cache
 from backup import MAKING_CHANNEL
 from config import settings as app_settings
 from database import get_db_context
-from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
+from db_pool import (Listener, AheadLock, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
                      on_listen_stopped, transaction)
 from desktop.node_backup import SETTLED_REPORT
 from desktop.p2p import load_meter
@@ -708,7 +708,7 @@ class _GuidanceTrail:
     PACE_S = 0.2
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = AheadLock(threading.Lock())     # the player's stream opens with an answer
         self._moved = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -4366,7 +4366,7 @@ def get_hqplayer_prefs() -> Dict[str, Any]:
 
 # The pick is written by one writer at a time: a person's, or the node's own
 # re-save of it over the address it read (_apply_hqplayer_address's only_if)
-_pick_lock = threading.RLock()
+_pick_lock = AheadLock(threading.RLock())
 
 
 def _apply_hqplayer_address(host: Optional[str], port: Optional[int], *,

@@ -107,6 +107,7 @@ class GateService:
                  price: Callable[[str, str], int] = lambda client_pubkey, action: 0,
                  conn_factory: Optional[Callable] = None,
                  on_evidence: Optional[Callable[[str, str], None]] = None,
+                 in_thread: Callable = asyncio.to_thread,
                  meter=None, verify_concurrency: int = VERIFY_CONCURRENCY,
                  sample_r: int = admission.DEFAULT_SAMPLE,
                  params_version: int = admission.CURRENT_GATE_PARAMS_VERSION,
@@ -116,6 +117,7 @@ class GateService:
         self._secret = gate_secret
         self._price = price
         self._conn_factory = conn_factory
+        self._in_thread = in_thread               # what reads or writes the pool runs through it
         self._on_evidence = on_evidence
         self._meter = meter
         self._r = sample_r
@@ -302,7 +304,7 @@ class GateService:
         nonce_hex = core["nonce"]
         if not self._consume_nonce(nonce_hex, deadline):
             return GateVerdict("replay", "quote already used", n)
-        entries = await asyncio.to_thread(self._pool, gate_pool.leased, nonce_hex) or []
+        entries = await self._in_thread(self._pool, gate_pool.leased, nonce_hex) or []
         n_fresh = n - len(entries)
         if n_fresh < 0:
             return GateVerdict("invalid", "packet shape", n)
@@ -310,7 +312,7 @@ class GateService:
         if len(inputs) != n or admission.tasks_digest(inputs) != core.get("tasks_digest"):
             return GateVerdict("invalid", "tasks digest", n)
         if len(answers) != n:
-            await asyncio.to_thread(self._settle_used, entries, keys)
+            await self._in_thread(self._settle_used, entries, keys)
             self._note_failure(keys)
             return GateVerdict("failed", "answer count", n)          # nonce stays burned
         if n == 0:
@@ -327,7 +329,7 @@ class GateService:
         for p, e in pool_at.items():
             if e["class"] == "gold" and e["origin"] != "claim":
                 if not hmac.compare_digest(e["answer"], answers[p]):
-                    await asyncio.to_thread(self._settle_used, entries, keys)
+                    await self._in_thread(self._settle_used, entries, keys)
                     self._note_failure(keys)
                     logger.info("gate: gold mismatch from %s", client_pubkey[:8])
                     return GateVerdict("failed", "gold mismatch", n)
@@ -367,7 +369,7 @@ class GateService:
         finally:
             self._sem.release()
 
-        minted = await asyncio.to_thread(
+        minted = await self._in_thread(
             self._settle, client_pubkey, nonce_hex, keys, inputs, answers, entries, pool_at,
             fresh_positions, sampled, truths, fresh_ok, audits)
         if not fresh_ok:

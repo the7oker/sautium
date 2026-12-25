@@ -631,9 +631,9 @@ def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)
     if _writer is None:
-        # On a lane of its own (db_pool, since 2026-12-23): the shared pool
-        # refuses at once where every connection is in use, and the listen
-        # was lost
+        # On a lane of its own (db_pool, since 2026-12-23): where every
+        # connection of the shared pool was in use the listen was lost, and
+        # a listen waits for no page now
         _writer = threading.Thread(target=run_on_lane, args=("listen", _write_ended), name="listen-writer", daemon=True)
         _writer.start()
 

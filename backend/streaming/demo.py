@@ -16,8 +16,12 @@ up and merged, never synced) and three readers/writers of it:
   about to fetch — a chain is a plan made at resolve time, the decision "may
   this stream from the demo channel NOW" belongs to the moment the bytes are
   fetched;
-- the status observer writes the ledger the moment a demo-channel listen
-  passes CONSUMED_FRACTION, and when that listen ends drops the spent buffer
+- the status observer spends the listen the moment it passes
+  CONSUMED_FRACTION — `consumed` counts it from then on; the row is the
+  listens' writer's (playback.tracker), never the status thread's, and one
+  the database did not take is owed until it does (since 2026-12-25: refused
+  once, it was never written, and the track streamed in full again) — and
+  when that listen ends drops the spent buffer
   from the proxy: a replay refetches, and the gate walks it past the demo
   channel — to a provider still admitted, or to `heard`. The slot that
   played it is spent: the fetch lane never fetches
@@ -36,7 +40,8 @@ import logging
 import threading
 from typing import Iterable, Optional
 
-from db_pool import db_execute, db_query
+from db_pool import NO_ANSWER, db_execute, db_query
+from playback import tracker
 
 from .events import preview_events
 
@@ -45,26 +50,61 @@ logger = logging.getLogger(__name__)
 CONSUMED_FRACTION = 0.9
 
 
+_lock = threading.Lock()
+_owed: dict = {}                 # track id → provider: spent, its row not written yet
+
+
 # ---- the ledger --------------------------------------------------------
 
 def consumed(track_ids: Iterable[str]) -> set:
     """The track ids among `track_ids` whose demo listen is spent."""
-    ids = sorted({str(t) for t in track_ids if t})
-    if not ids:
-        return set()
+    ids = {str(t) for t in track_ids if t}
+    # What is owed first: a row written between the two reads is in the second
+    with _lock:
+        owed = ids & _owed.keys()
+    left = sorted(ids - owed)
+    if not left:
+        return owed
     rows = db_query(
         "SELECT track_id::text AS track_id FROM demo_plays "
-        "WHERE track_id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": ids})
-    return {r["track_id"] for r in rows}
+        "WHERE track_id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": left})
+    return owed | {r["track_id"] for r in rows}
 
 
 def mark_consumed(track_id: str, provider_id: str) -> None:
-    db_execute(
-        "INSERT INTO demo_plays (track_id, provider) VALUES (%(t)s::uuid, %(p)s) "
-        "ON CONFLICT (track_id) DO NOTHING", {"t": track_id, "p": provider_id})
+    with _lock:
+        _owed[track_id] = provider_id
     logger.info("demo listen spent: track %s via %s — it does not stream from the demo "
                 "channel again", track_id, provider_id)
+    tracker.hand_over(_write_owed)
     preview_events.ping()   # the open album page re-reads availability → the row's heard line
+
+
+def database_answers() -> None:
+    """The database is back (the files listener's connect): what it did not
+    take is written."""
+    with _lock:
+        owes = bool(_owed)
+    if owes:
+        tracker.hand_over(_write_owed)
+
+
+def _write_owed() -> None:
+    with _lock:
+        owed = list(_owed.items())
+    for track_id, provider_id in owed:
+        try:
+            db_execute(
+                "INSERT INTO demo_plays (track_id, provider) VALUES (%(t)s::uuid, %(p)s) "
+                "ON CONFLICT (track_id) DO NOTHING", {"t": track_id, "p": provider_id})
+        except NO_ANSWER as e:
+            logger.warning("%d spent demo listen(s) not in the ledger yet, the database did not take them: %s",
+                           len(_owed), str(e).strip())
+            return
+        except Exception:
+            logger.exception("the spent demo listen of track %s has no row: it may stream again", track_id)
+        with _lock:
+            del _owed[track_id]
 
 
 def admits(provider, track_id: Optional[str], spent: set) -> bool:
@@ -83,7 +123,6 @@ def link_admissible(provider, query) -> bool:
 
 # ---- the listen ----------------------------------------------------------
 
-_lock = threading.Lock()
 _watch: Optional[dict] = None    # the demo-channel listen in progress
 
 

@@ -1624,6 +1624,18 @@ def say_database_drift(dsn: str = "") -> dict:
 STEPS_APP = "sautium-one-time-steps"
 
 
+def _say_connections(conn) -> None:
+    """A server that takes fewer connections than the node may open, said at
+    the start: it is no compose file's of ours and no launcher's cluster, and
+    past its number it refuses whoever asks next, the music too."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT current_setting('max_connections')::int")
+        takes = cur.fetchone()[0]
+    if takes < db_init.MAX_CONNECTIONS:
+        logger.warning("PostgreSQL takes %d connections at once and this node may open more: start it with "
+                       "max_connections = %d", takes, db_init.MAX_CONNECTIONS)
+
+
 def apply_pending() -> dict:
     """Schema deltas, then data migrations. Returns what happened."""
     out = {"adopted_baseline": False, "sql_applied": 0, "identity_renormalized": False}
@@ -1632,6 +1644,7 @@ def apply_pending() -> dict:
     try:
         out["adopted_baseline"] = db_init.adopt_baseline(conn)
         _assistant_role(conn)
+        _say_connections(conn)
         out["maintenance_ended"] = _end_maintenance_sessions(conn)
         out["sql_applied"] = db_init.apply_migrations(conn, logger.info)
 

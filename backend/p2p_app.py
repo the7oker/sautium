@@ -388,7 +388,7 @@ def _gate():
         _gate_svc = gate_service.GateService(
             ident["public_key_hex"], key.sign,
             admission.derive_gate_secret(key.private_bytes_raw()),
-            conn_factory=get_conn, on_evidence=evidence, meter=meter,
+            conn_factory=get_conn, in_thread=in_peer_lane, on_evidence=evidence, meter=meter,
             verify_concurrency=1 if (meter is not None and meter.profile == "lite") else 2)
     return _gate_svc
 

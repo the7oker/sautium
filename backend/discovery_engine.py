@@ -23,12 +23,15 @@ relevance OR via indexed retrieve→rerank, higher targets = own-level identity 
 AVG roll-up of the characteristic channel. Vector floors/ceils calibrated from
 live score distributions 2026-07-02.
 """
+import functools
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 import artist_kin
 import track_similarity
 import zero_shot
+from desktop.machine_tier import usable_cores
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
                          Typed, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
 from uuid_utils import artist_uuid
@@ -1193,11 +1196,27 @@ def _kick_model(key: str) -> None:
         model_cache.kick_load(key)
 
 
+# An encode or a translation keeps several cores busy by itself: more at once
+# end no sooner, and each holds memory of its own. A search asks for up to four
+# (its blocks): two at a time on a small board, never more than those four
+_encodes = threading.BoundedSemaphore(max(2, min(4, usable_cores() // 2)))
+
+
+def _bounded(encode: Callable[[str], str]) -> Callable[[str], str]:
+    @functools.wraps(encode)
+    def one(q: str) -> str:
+        with _encodes:
+            return encode(q)
+    return one
+
+
+@_bounded
 def _encode_bge(q: str) -> str:
     from search import _encode_enrichment_query, _to_vector_param
     return _to_vector_param(_encode_enrichment_query(q))
 
 
+@_bounded
 def _encode_clap(q: str) -> str:
     import model_cache
     from search import _to_vector_param
@@ -1210,6 +1229,7 @@ def _encode_clap(q: str) -> str:
                             .text_to_embedding(qn))
 
 
+@_bounded
 def _encode_lyrics(q: str) -> str:
     import model_cache
     from search import _to_vector_param
@@ -1259,6 +1279,7 @@ def _source_ready(src, active: dict) -> bool:
     return True
 
 
+@_bounded
 def _to_english(q: str) -> str:
     """Non-ASCII query → English for CLAP encoding.
 

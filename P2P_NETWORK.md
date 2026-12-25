@@ -2505,7 +2505,10 @@ streams (the Docker gateway, which an address-hiding NAT gives every peer, has
 no per-address share — the totals bound it); a support bundle's warrant is
 checked before its body; the peer surface's SQL, parsing and answers made on two lanes of
 their own (`db_pool.in_peer_lane` for data, `in_chat_lane` for chat, relay,
-diagnostics and `/health`'s counts) beside the Web UI's loop and pool; the
+diagnostics and `/health`'s counts) beside the Web UI's loop and pool — since
+2026-12-25 what the admission and the identity gate read and write too, which
+took the owner's connections on the threads his pages wait on
+(POOL-QUEUE-1); the
 global `mb/search` and slice windows, the dump node's build budget and a
 slice answer's 16 MiB; the load meter and the gate's backstops come on top.
 

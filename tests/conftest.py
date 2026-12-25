@@ -491,12 +491,12 @@ class _PoolSwappedUnderItsLock(type(sys)):
     and the test read the session's empty database (`relation "user_settings"
     does not exist`, once in thirty runs of a block).
 
-    The cover and listen lanes follow the swap: their own pools would be made
-    on the session's database, and what they serve — a cover, a photo, the
-    write of a listen — is part of what such a test looks at. A test of the
-    lanes apart puts its own `_lane_pools` in place after its pool."""
+    The cover, listen and health lanes follow the swap: their own pools would
+    be made on the session's database, and what they serve — a cover, a photo,
+    the write of a listen, /health — is part of what such a test looks at. A
+    test of the lanes apart puts its own `_lane_pools` in place after its pool."""
 
-    _FOLLOW = ("covers", "looks", "listen")
+    _FOLLOW = ("covers", "looks", "listen", "health")
 
     @property
     def _pool(self):

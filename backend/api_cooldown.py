@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from db_pool import db_query, db_query_one, db_execute
+from db_pool import AheadLock, db_query, db_query_one, db_execute
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ _cache: dict[str, datetime] = {}
 # Held by arm() and clear() across the row's write and the cache's: two arms
 # at once (a page's and the background's outage, an outage and a refusal)
 # would otherwise leave the cache with the deadline the table did not keep.
-_lock = threading.Lock()
+_lock = AheadLock(threading.Lock())
 
 
 @dataclass

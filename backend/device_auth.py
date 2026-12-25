@@ -99,6 +99,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+from db_pool import AheadLock
+
 logger = logging.getLogger(__name__)
 
 _EPOCH_KEY = "auth.token_epoch"
@@ -237,7 +239,10 @@ _epoch_cache: Optional[int] = None
 # a check, never an act. A sign-in link needs none: it carries the grant it
 # was made under, which take_link compares. Each change is said after it,
 # outside it (_grant_changed).
-_grant_lock = threading.RLock()
+# Nor does its holder wait for a connection of the shared pool: an act that
+# finds none free is refused there, never held in a line with the next
+# sign-out behind it (db_pool.AheadLock).
+_grant_lock = AheadLock(threading.RLock(), waits=False)
 
 # Who hears that the token of now changed (on_grant_change): an epoch bump,
 # an account placed or taken back. What a token started can outlive the
