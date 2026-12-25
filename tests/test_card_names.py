@@ -113,6 +113,20 @@ def test_an_edition_owned_alone_has_the_plain_title(shelf, tidewater):
     assert shelf.named() == {(a,): "Tidewater"}
 
 
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("known", [False, True])
+def test_a_record_s_only_edition_leaves_the_title_to_the_record_tagged_so(shelf, grouped, known):
+    """The single beside its remixes, whether MusicBrainz knows the single or not."""
+    remixes = shelf.group("Quarry", [("Quarry: The Remixes", [OTHERS], 2003)], known=known)
+    single = shelf.group("Quarry", [("Quarry", [SONGS[:1]], 2004)], key="single", kind="Single") if grouped else None
+    a = shelf.own("Quarry (Remixes)", OTHERS, remixes)
+    b = shelf.own("Quarry", SONGS[:1], single)
+    if known:
+        assert shelf.named()[a,] == "Quarry"
+    else:
+        assert shelf.named() == {(a,): "Quarry (The Remixes)", (b,): "Quarry"}
+
+
 @pytest.mark.parametrize("known", [False, True])
 def test_a_title_no_tag_is_goes_to_nobody_unless_another_record_would_take_it(shelf, tidewater, known):
     shelf.groups[tidewater].known = known

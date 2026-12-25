@@ -674,6 +674,7 @@ class _Named:
     plain: Optional[int] = None                 # how good a claim to the plain title; None for none
     claim: tuple = ()                           # its place among them, where somebody must have it
     order: tuple = ()
+    exact: bool = False                         # its tag is the title, letter for letter as names are compared
     card: Optional[Card] = None
 
 
@@ -705,7 +706,8 @@ def _record_of(group: Group, editions: List[_Copies], artist: str, weights: _Wei
             e, of_release, words, mark, release, year or min((c.year for c in e.copies if c.year), default=None),
             plain=((2 if mark else spelt) if _is_title(tag, group.name) and not words
                    else 3 if not words and not of_release else None),
-            claim=(3 if words else 2 if mark else spelt,) + order, order=order))
+            claim=(3 if words else 2 if mark else spelt,) + order, order=order,
+            exact=normalize(tag) == normalize(group.name)))
     # words two of his editions share tell nothing apart
     said = Counter(normalize(x.of_release) for x in named if x.of_release)
     for x in named:
@@ -806,10 +808,10 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
         for k in {*keys, *(v.key for v in mine if v.key[0])}:
             of_tag.setdefault(k, home)
     for card, mine in apart:
-        x = _Named(_Copies(mine), card=card)
         tag = _tag_of(mine)[:TITLE_MAX]
-        records.append(_Record((1, 0, 0, min(x.held.tracks)),
-                               _given_title(card.title, tag) if card else tag or by_id[mine[0].album].title, [x], x,
+        title = _given_title(card.title, tag) if card else tag or by_id[mine[0].album].title
+        x = _Named(_Copies(mine), exact=normalize(tag) == normalize(title), card=card)
+        records.append(_Record((1, 0, 0, min(x.held.tracks)), title, [x], x,
                                year=min((v.year for v in mine if v.year), default=None)))
     return _name(records, fixed, held, set(taken))
 
@@ -818,6 +820,13 @@ def _name(records: List[_Record], fixed: List[Card], held: Dict[str, List[Copy]]
     """Every record's title first, then what the other editions are called:
     each the first name nobody has."""
     records.sort(key=lambda r: r.rank)
+    # The one edition he has of a record is called as the record, but where its
+    # tag says more and another record's tag is that title ("Mosh (Remixes)"
+    # beside "Mosh")
+    exact = {normalize(r.title) for r in records if r.lead and r.lead.exact}
+    for r in records:
+        if r.lead and r.lead.of_tag and normalize(r.title) in exact and not (r.group and r.group.known):
+            r.lead = None
     used = {normalize(t) for t in taken} | {normalize(c.title) for c in fixed}
     out = [Edition(held[c.id], c.title, "stays", c.group, card=c) for c in fixed]
     first: Dict[str, _Record] = {}
