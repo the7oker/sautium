@@ -1764,9 +1764,8 @@ class HqpBackend(PlayerBackend):
         # The take HQPlayer 6 named at its last answer — kept through a
         # silence and a restart, and from the attachment before (its link's:
         # a re-attach while HQPlayer is away counts its return from it) — and
-        # the one it named before a return: an empty playlist read at a
-        # return is a restart only where its take counts afresh
-        # (_judge_mirror). The poller's alone
+        # the one it named before a return: counting on from it, HQPlayer did
+        # not restart, whatever it holds (_judge_mirror). The poller's alone
         self._serial_seen: Optional[int] = self._link.serial_seen
         self._serial_before_return: Optional[int] = None
         # HQPlayer's own word at a return that it restarted while away — its
@@ -3641,7 +3640,10 @@ class HqpBackend(PlayerBackend):
                         # mirror, and the play press must know before it
                         # lands on an empty list (live, 2026-09-27). A tick it
                         # did not answer is no return. A restart only where
-                        # its evidence is: a connection it ended, a burst of
+                        # its evidence is, and none where HQPlayer 6 counts
+                        # its take on — it never restarted then, whatever
+                        # connection was lost (since 2026-12-25): a connection
+                        # it ended, a burst of
                         # ticks it did not answer — the one the node says it
                         # is not answering after (a hang the person ended by
                         # a restart) — or, on HQPlayer 6, its take counted
@@ -3651,14 +3653,15 @@ class HqpBackend(PlayerBackend):
                         # connections it kept, fewer than that, are
                         # HQPlayer slow (B-338).
                         came_back = hqp.losses != self._losses or self._failures > 0
-                        told = self._counted_afresh(status, self._serial_seen) is True
+                        afresh = self._counted_afresh(status, self._serial_seen)
+                        told = afresh is True
                         if came_back:
                             # kept to the first status said: a miss between
                             # the return and it is no word against it
                             self._restart_told = self._restart_told or told
                         may_be_restart = (hqp.losses != self._losses
                                           or self._failures >= STATUS_FAILURE_THRESHOLD or told)
-                        if hqp.losses != self._losses:
+                        if hqp.losses != self._losses and afresh is not False:
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
                             self._before = self._listen = self._take_by_node = None
@@ -6523,11 +6526,11 @@ class HqpBackend(PlayerBackend):
         read together while the mirror's state had changed `expect` times. The
         same, it is in step. Otherwise, back from a silence (_verify_mirror)
         that may have been a restart (_verify_return: never answers late on
-        the connections it kept alone, B-338 — those are judged as at any
-        tick) the mirror is lost and HQPlayer gets the queue back — a restart:
-        HQPlayer empty (on HQPlayer 6 only where its take counts afresh;
-        counting on, an empty playlist is another controller's Clear read
-        before its add, and drifts), or holding the node's own entries — unless its
+        the connections it kept alone, B-338, nor a take of HQPlayer 6 that
+        counts on — those are judged as at any
+        tick, an empty playlist then another controller's Clear read before
+        its add) the mirror is lost and HQPlayer gets the queue back — a
+        restart: HQPlayer empty, or holding the node's own entries — unless its
         playlist holds an entry the node never gave: another controller's,
         drift, and nothing sent (ROON-COEX §6.1 P1: the node never writes
         over another controller's playback without a person's word); a tail mirror
@@ -6552,6 +6555,7 @@ class HqpBackend(PlayerBackend):
             or any(not self.gave(t.get("uri") or "", layout) for t in playlist))
         if same or not playlist:
             self._found_theirs = False
+        counts_on = self._counted_afresh(status, self._serial_before_return) is False
         if same:
             was = self._mirror
             if not self._in_step(expect=expect):
@@ -6575,8 +6579,7 @@ class HqpBackend(PlayerBackend):
             # is not
             self._drifted("HQPlayer came back holding another controller's playlist", expect=expect,
                           only_from=("step", "tail", "lost"))
-        elif (self._verify_mirror and not playlist
-              and self._counted_afresh(status, self._serial_before_return) is False):
+        elif self._verify_mirror and not playlist and counts_on:
             # Back to an empty playlist whose take counts on from the one read
             # before the silence (HQPlayer 6): no restart — a restart counts it
             # afresh — but a silence inside another controller's cycle, its
@@ -6587,7 +6590,7 @@ class HqpBackend(PlayerBackend):
             # as drift where it does not
             self._drifted("HQPlayer came back with its playlist emptied, its take counting on", expect=expect,
                           only_from=("step", "tail", "lost"))
-        elif self._verify_mirror and self._return_may_be_restart:
+        elif self._verify_mirror and self._return_may_be_restart and not counts_on:
             if not self.lose_mirror("HQPlayer came back with a different playlist (restarted?)",
                                     expect=expect):
                 return False

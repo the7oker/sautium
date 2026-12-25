@@ -2253,13 +2253,20 @@ reads the playlist at once and, when it differs from the queue, marks the
 mirror lost; HQPlayer, back and stopped, takes the queue afresh at once (the
 mirror's state, above), and the play press rebuilds whatever is left. Only a
 return with a restart's evidence is read so (since 2026-12-10,
-SUITE-FLAKES-2, B-338): a connection HQPlayer ended; a burst of polls it
-did not answer — the one the node says it is not answering after
-(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart); on HQPlayer
+SUITE-FLAKES-2, B-338): on HQPlayer
 6, its take counted afresh (`track_serial` lower than the one read last: a
 restart between two polls, after the node dropped its own connection at the
-poll's wait, refuses nothing and ends nothing); and the reads an attach or a
-build whose held answer broke leaves due. Fewer answers late on the
+poll's wait, refuses nothing and ends nothing); where HQPlayer names no take —
+HQPlayer 5, or none taken yet — a connection it ended, or a burst of polls it
+did not answer — the one the node says it is not answering after
+(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart); and the
+reads an attach or a
+build whose held answer broke leaves due. A take that counts on is HQPlayer's
+word that it never restarted, whatever connection was lost meanwhile (since
+2026-12-25; asked of an empty playlist alone before): a moment without the
+network stops no music between two tracks, and leaves the node's own tracks in
+the order a person gave them in HQPlayer's window. A restarted HQPlayer that took as many entries as before until the
+node read it counts on by that number, and is judged as no restart. Fewer answers late on the
 connections it kept are HQPlayer
 slow, not restarted: what it holds is judged as at any canary tick (a
 playlist of the node's own that is not the queue drifts, a mirror lost by a
@@ -2271,10 +2278,10 @@ restart (since 2026-11-09; at an attach to a stopped HQPlayer too, since
 cycle went on while HQPlayer answered nothing past the client's timeout, a
 heavy engine's Stop — so the mirror drifts and nothing is sent, a mirror lost
 in the silence (an add owed, an edit's hand-over) too, its reconverge given up;
-only an empty playlist, or one of the node's own, is a restart — and on
-HQPlayer 6 an empty one only where its take counts afresh (since 2026-11-09, the
-design session's evening note): one whose `track_serial` counts on from the one
-read before the silence is Roon's Clear read before its add, and drifts too.
+only an empty playlist, or one of the node's own, is a restart — and an
+empty one whose take counts on from the one read before the silence is Roon's
+Clear read before its add, and drifts too (since 2026-11-09, the design
+session's evening note).
 HQPlayer 5, which names no take, and one that had taken nothing yet to count on
 read an empty playlist as a restart still where the return carries a restart's
 evidence; back from answers late on the connections it kept, an empty playlist
