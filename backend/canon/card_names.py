@@ -297,13 +297,6 @@ def disc_names(title: str, artist: str, tags: Dict[int, Optional[str]]) -> Dict[
             if name and re.search(r"\w{2}", name) and _number(normalize(name)) is None}
 
 
-def _tag_of(copies: Sequence[Copy]) -> str:
-    """What the copies' tags call their album: the one, or what the discs
-    share, else the shortest."""
-    tags = sorted({c.tag for c in copies if c.tag}, key=lambda t: (len(t), t))
-    return (shared_title(tags) or tags[0]) if tags else ""
-
-
 # ── which copies are one card ────────────────────────────────────────────────
 
 def _alike(a: _Held, b: _Held) -> float:
@@ -686,6 +679,33 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
 
 # ── whose the title is, and what the others are called ───────────────────────
 
+def _in_common(tags: Iterable[str]) -> str:
+    """The words the tags all begin with."""
+    said = [t.split() for t in sorted(tags)]
+    n = 0
+    while all(len(words) > n for words in said) and len({normalize(words[n]) for words in said}) == 1:
+        n += 1
+    return " ".join(said[0][:n]).rstrip(_EDGES + "([")
+
+
+def _tag_of(copies: Sequence[Copy], weights: _Weights, group: Optional[Group] = None) -> str:
+    """What the copies' tags call their album: the one tag, what the tags of
+    its discs share, or the words they all begin with where those name the
+    album; else the first disc's tag."""
+    copies = [c for c in copies if c.tag]
+    tags = {c.tag for c in copies}
+    if len(tags) < 2:
+        return next(iter(tags), "")
+    shared, common = shared_title(tags), _in_common(tags)
+    if shared:
+        return shared
+    if names_edition(common, group.name) if group else normalize(common) in map(normalize, tags):
+        return common
+    numbers = disc_numbers(copies, group.mbid if group else None, weights)
+    first = min((disc or own, part.folder, part.id) for (part, own), disc in numbers.items())
+    return next(c.tag for c in copies if c.id == first[-1])
+
+
 @dataclass(eq=False)
 class _Named:
     """An edition on its way to a name."""
@@ -716,7 +736,7 @@ class _Record:
 def _record_of(group: Group, editions: List[_Copies], artist: str, weights: _Weights) -> _Record:
     named = []
     for e in editions:
-        tag = _tag_of(e.copies)
+        tag = _tag_of(e.copies, weights, group)
         found = weights.best_of(e, group.mbid)
         release, year = found or (None, None)
         if release and len(editions) > 1:
@@ -778,7 +798,8 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
         if not said or len({v.album for v in discs}) < 2 or len({grouped.get(v.album) for v in discs}) < 2:
             continue
         cover = {g: weights.cover(discs, g) for g in said}
-        best = min(said, key=lambda g: (-(cover[g] or 0), not _is_title(_tag_of(discs), weights.groups[g].name),
+        best = min(said, key=lambda g: (-(cover[g] or 0), not _is_title(_tag_of(discs, weights, weights.groups[g]),
+                                                                       weights.groups[g].name),
                                         weights.groups[g].rank))
         if cover[best] is None:
             continue
@@ -808,7 +829,7 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
                 # beside another edition on one has none
                 by_itself = all(by_id[v.album].weighed and {x.id for x in held[v.album]} <= set(e.ids)
                                 for v in e.copies)
-                tag = _tag_of(e.copies)
+                tag = _tag_of(e.copies, weights, group)
                 if (not by_itself and not _words(tag, group.name, artist) and not _mark(tag)
                         and weights.is_not(e.copies, g)):
                     editions.remove(e)
@@ -832,7 +853,7 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
         for k in {*keys, *(v.key for v in mine if v.key[0])}:
             of_tag.setdefault(k, home)
     for card, mine in apart:
-        tag = _tag_of(mine)[:TITLE_MAX]
+        tag = _tag_of(mine, weights)[:TITLE_MAX]
         title = _given_title(card.title, tag) if card else tag or by_id[mine[0].album].title
         x = _Named(_Copies(mine), exact=normalize(tag) == normalize(title), card=card)
         records.append(_Record((1, 0, 0, min(x.held.tracks)), title, [x], x,

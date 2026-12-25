@@ -160,6 +160,27 @@ def test_words_in_brackets_hold_none(shelf, tidewater):
     assert shelf.named() == {(a,): "Tidewater", (b,): "Tidewater (Live, Late Set)"}
 
 
+@pytest.mark.parametrize("second", ["Dusk", "The Long Dusk Sessions"])
+def test_a_set_is_called_by_its_first_disc_however_short_the_other_s_tag(shelf, second):
+    """The release calls the set by the second; his album is tagged as the title."""
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS], 2004), ("Tidewater (Dusk Edition)", [SONGS, OTHERS], 2006)])
+    a = shelf.own("Tidewater", SONGS, group)
+    b = shelf.own(second, OTHERS, group, "Tidewater")
+    c = shelf.own("Tidewater: Instrumentals", MORE, group)
+    assert shelf.named() == {(a, b): "Tidewater", (c,): "Tidewater (Instrumentals)"}
+
+
+@pytest.mark.parametrize("title, tags, name", [
+    ("Tidewater", ("Tidewater: North", "Tidewater: South"), "Tidewater"),
+    ("Tidewater", ("Tidewater - The Box - North", "Tidewater - The Box - South by West"), "Tidewater (The Box)"),
+    ("Coast", ("North", "South"), "Coast (North)")])
+def test_a_set_is_called_by_what_its_discs_tags_have_in_common(shelf, title, tags, name):
+    group = shelf.group(title, [(title, [SONGS, OTHERS], 2004)])
+    a, b = (shelf.own(tag, titles, group) for tag, titles in zip(tags, (SONGS, OTHERS)))
+    c = shelf.own(f"{title} (Demos)", MORE, group)
+    assert shelf.named() == {(a, b): name, (c,): f"{title} (Demos)"}
+
+
 def test_alt_is_what_is_left(shelf):
     group = shelf.group("Tidewater", [("Tidewater", [SONGS], 2004)])
     a = shelf.own("Tidewater", SONGS, group, year=2004)
