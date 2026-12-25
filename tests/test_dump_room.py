@@ -32,6 +32,8 @@ FAMILIES = pytest.mark.parametrize("loader,family", [(mb, "musicbrainz"), (lb, "
 def _holds_nothing(monkeypatch, loader):
     monkeypatch.setattr(loader, "stats", lambda: NOTHING)
     monkeypatch.setattr(loader, "working_bytes", lambda: 0)
+    if loader is mb:
+        monkeypatch.setattr(mb, "_spool_names", lambda: ("spool_*.tsv",))
 
 
 def _job(monkeypatch, loader, family):

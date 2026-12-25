@@ -388,13 +388,23 @@ _COPY_FRAC = 0.75
 
 
 # The files a load keeps in _DATA: its archives, whatever the version, and the
-# members parked beside them until their dependency lands
+# members parked beside them until their dependency lands (_spool_names)
 _ARCHIVES = "*.tar.bz2"
-_SPOOLS = "spool_*.tsv"
+
+
+def _spool_names() -> Tuple[str, str]:
+    """The names, as globs, of what this database's loads park in _DATA. A
+    launcher and a Docker node of one checkout have that folder in common, and
+    what the one's load is reading is no leftover of the other's: a name says
+    whose it is. The second is that of 0.3.21 and before, which does not."""
+    from db_pool import db_query_one
+    whose = db_query_one("SELECT system_identifier || '-' || oid AS whose FROM pg_control_system(), pg_database "
+                         "WHERE datname = current_database()")["whose"]
+    return f"spool_{whose}_*.tsv", "spool_mb_*.tsv"
 
 
 def _spools() -> list:
-    return glob.glob(os.path.join(glob.escape(_DATA), _SPOOLS))
+    return [path for name in _spool_names() for path in glob.glob(os.path.join(glob.escape(_DATA), name))]
 
 
 def _saved_ddl_path(archive: str) -> str:
@@ -626,7 +636,7 @@ def stream_load(archive: str, version: str,
                         # Its filter needs ids the archive has not delivered
                         # yet — park the raw member on disk, load it after.
                         hold()
-                        spath = os.path.join(_DATA, f"spool_{table}.tsv")
+                        spath = os.path.join(_DATA, _spool_names()[0].replace("*", table))
                         progress_cb({"phase": "loading", "table": table,
                                      "pct": min(99, round(cum_w * 100))})
                         spooled.append((table, spath, member.size or 0))
@@ -1014,7 +1024,7 @@ def working_bytes() -> int:
 
 def to_write() -> Tuple[int, int]:
     """What a load queued or running has still to add (dump_common.to_write)."""
-    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, _SPOOLS), stats()["size_bytes"] + working_bytes())
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, *_spool_names()), stats()["size_bytes"] + working_bytes())
 
 
 def disk_budget(*ahead) -> Dict:
@@ -1031,7 +1041,7 @@ def disk_budget(*ahead) -> Dict:
     held = stats()
     begun_gb = held["begun_bytes"] / 1e9
     to_come, twice = max(0.0, SIZES.tables - begun_gb), min(SIZES.twice, begun_gb)
-    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, _SPOOLS),
+    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, *_spool_names()),
                                    to_come + twice if held["loaded"] else max(to_come, twice),
                                    max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
 

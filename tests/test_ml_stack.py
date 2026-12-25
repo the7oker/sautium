@@ -758,6 +758,7 @@ def test_a_dump_beside_the_stage_finds_only_the_disk_the_stage_leaves(stand, mon
     monkeypatch.setattr(mb, "_DATA", str(tmp_path / "mbdump"))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "size_bytes": 0, "begun_bytes": 0})
     monkeypatch.setattr(mb, "working_bytes", lambda: 0)
+    monkeypatch.setattr(mb, "_spool_names", lambda: ())
     monkeypatch.setattr(mb, "to_mend", lambda: False)
     monkeypatch.setattr("dump_common.free_in_database", lambda: stand.free)
     monkeypatch.setattr(ml_stack, "to_write", lambda: 13_200_000_000)

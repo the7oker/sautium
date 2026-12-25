@@ -459,10 +459,11 @@ def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, 
 
 def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(node, job):
     node.cut_at("mb_artist")
-    spool = node.data / "spool_mb_l_artist_recording.tsv"        # 1.3 GB of text, parked at the cut
-    spool.write_text("1\t2\n")
+    spools = [node.data / name.replace("*", "l_artist_recording") for name in mb._spool_names()]
+    for spool in spools:                                         # 1.3 GB of text, parked at the cut
+        spool.write_text("1\t2\n")
     mb.delete_dump()
-    assert not spool.exists()
+    assert not any(spool.exists() for spool in spools)
     assert node.indexes() == node.whole
     assert not mb.stats()["cut"] and not mb.stats()["loaded"] and not mb.cut_short()
 
@@ -511,6 +512,33 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9),
                                               "begun_bytes": int(held * 1e9)})
     monkeypatch.setattr(mb, "working_bytes", lambda: 0)
+    monkeypatch.setattr(mb, "_spool_names", lambda: ())
     sizes = dump_sizes.MUSICBRAINZ
     grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
     assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))
+
+
+def test_what_another_databases_load_parks_in_the_folder_is_not_touched(node, job, monkeypatch, scratch_dsn):
+    """A launcher beside the Docker node of one checkout: the start of the one removed the text the other's load
+    was to read, and that load failed. The launcher's role is no superuser."""
+    import db_pool
+    import psycopg2
+    from psycopg2.extensions import make_dsn
+    node.cur.execute("CREATE ROLE sautium_spool_probe LOGIN PASSWORD 'probe'")
+    node.cur.execute("CREATE DATABASE sautium_test_a_second_node OWNER sautium_spool_probe")
+    try:
+        with monkeypatch.context() as other:
+            other.setattr(db_pool, "_pool", db_pool.WaitedPool(1, 2, dsn=make_dsn(
+                scratch_dsn, dbname="sautium_test_a_second_node", user="sautium_spool_probe", password="probe")))
+            theirs = node.data / mb._spool_names()[0].replace("*", "mb_url")
+            db_pool._pool.closeall()
+        theirs.write_text("1\t2\n")
+        assert not mb.cut_short() and not mb.stats()["cut"]
+        ours = node.data / mb._spool_names()[0].replace("*", "mb_url")
+        ours.write_text("1\t2\n")
+        assert mb.cut_short()
+        mb.mend()
+        assert theirs.exists() and not ours.exists()
+    finally:
+        node.cur.execute("DROP DATABASE sautium_test_a_second_node")
+        node.cur.execute("DROP ROLE sautium_spool_probe")

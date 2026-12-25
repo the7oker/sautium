@@ -76,7 +76,7 @@ def musicbrainz(node, monkeypatch):  # noqa: F811
 
     def parked():
         """What a killed process leaves of the members it had parked."""
-        (node.data / "spool_mb_l_artist_url.tsv").write_bytes(b"1\t2\n" * 50_000)
+        (node.data / mb._spool_names()[0].replace("*", "mb_l_artist_url")).write_bytes(b"1\t2\n" * 50_000)
     return types.SimpleNamespace(loader=mb, family="musicbrainz", node=node, data=node.data, publish=publish,
                                  empty=empty, parked=parked, tables="mb\\_%", old=OLD, new=NEW, largest="mb_artist")
 
@@ -223,7 +223,7 @@ def test_a_running_loads_working_tables_are_its_own(node, scratch_dsn):  # noqa:
         with other.cursor() as cur:
             cur.execute("SELECT pg_advisory_lock(%s)", (mb.MB_LOAD_LOCK_KEY,))
         node.cur.execute("CREATE TABLE mb_artist_loading (LIKE mb_artist)")
-        spool = node.data / "spool_mb_l_artist_url.tsv"
+        spool = node.data / mb._spool_names()[0].replace("*", "mb_l_artist_url")
         spool.write_text("1\t2\n")
         mb.mend()
         assert node.one("SELECT to_regclass('mb_artist_loading')") is not None and spool.exists()

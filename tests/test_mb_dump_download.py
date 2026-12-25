@@ -285,7 +285,7 @@ def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
     with pytest.raises(psycopg2.Error):
         mb.stream_load("mbdump", NEW,
                        tables=[("mb_url", "url"), ("mb_l_artist_url", "l_artist_url")])
-    assert not (tmp_path / "spool_mb_l_artist_url.tsv").exists()
+    assert not list(tmp_path.glob("spool_*"))
 
 
 def test_the_voice_tables_load_from_an_archive_that_streams_them_before_link(pool, tmp_path, monkeypatch):
