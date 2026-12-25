@@ -166,13 +166,14 @@ def decode_as_read(row, local_path: str, decode):
     return audio
 
 
-_AS_READ = """id = :id AND file_size_bytes IS NOT DISTINCT FROM :size
+_AS_READ = """id = :id AND track_id = CAST(:track AS uuid)
+              AND file_size_bytes IS NOT DISTINCT FROM :size
               AND stat_mtime_ns IS NOT DISTINCT FROM :mtime
               AND stat_ctime_ns IS NOT DISTINCT FROM :ctime"""
 
 
 def _as_read_params(row) -> Dict[str, Any]:
-    return {"id": row.media_file_id, "size": row.file_size_bytes,
+    return {"id": row.media_file_id, "track": str(row.track_id), "size": row.file_size_bytes,
             "mtime": row.stat_mtime_ns, "ctime": row.stat_ctime_ns}
 
 
@@ -182,8 +183,8 @@ def refuse(db: Session, row, reason: Exception, source_id: Optional[int] = None)
     does. Marked only on the row as the pass read it: a file re-read since
     is another version, not this refusal's. The source the pass registered
     for it goes if it holds nothing: its print was taken of bytes the
-    refusal says are not the file's (a re-read in the same moment could not
-    see the registration, which had not committed)."""
+    refusal says are not the file's (a re-read that came before the
+    registration did not see it)."""
     db.execute(sa_text(f"UPDATE media_files SET decode_refused = true WHERE {_AS_READ}"),
                _as_read_params(row))
     if source_id is not None:
@@ -198,9 +199,11 @@ def refuse(db: Session, row, reason: Exception, source_id: Optional[int] = None)
 
 
 def still_as_read(db: Session, row) -> bool:
-    """Whether the file's row is still the version the pass decoded, asked
-    right before the save: a re-read that came first is the catalogue's
-    version, pending again, and the save is not made. One that lands between
+    """Whether the file's row is still the version the pass decoded, and of
+    the track it decoded it for, asked right before the save: a re-read that
+    came first is the catalogue's version, pending again, and the save is not
+    made — the same bytes under another track too, whose source went with the
+    file (canon.identity._move_file_analysis). One that lands between
     this and the batch's commit unlinks the file's sources (scanner.
     reread_metadata), so the record saved under them is pending again too:
     no lock is held through the batch's work."""

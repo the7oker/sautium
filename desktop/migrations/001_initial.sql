@@ -2639,6 +2639,11 @@ CREATE TABLE IF NOT EXISTS library_folders (
     path TEXT NOT NULL,
     label TEXT,
     added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- What the last walk of the whole folder read its files' tags under
+    -- (scanner.TAGS_READ_REV) and handed its pictures in under
+    -- (folder_pictures.SEEN_REV). NULL: no walk has, or it is to be read again.
+    tags_read_rev SMALLINT,
+    pictures_seen_rev SMALLINT,
     CONSTRAINT library_folders_path UNIQUE (path)
 );
 

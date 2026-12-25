@@ -1070,7 +1070,15 @@ comes after the control port answers again — so neither can end the wait.
     a play next or a removal while it plays out counts from nothing and goes
     nowhere; a DSP change that leaves HQPlayer stopped meanwhile resumes
     nothing; and the end-of-queue archive does not run when the queue's last
-    slot played out. The status names
+    slot played out. The other outputs keep the same place since 2026-12-25
+    (B-633 b: until then a DLNA renderer went on one slot too far, and it and
+    the local engine played the next they held already, whatever the queue said
+    by then). DLNA, where the removed track plays out too, takes back the next
+    it armed the moment another track follows, and knows any it may still hold;
+    a new order is taken there, the track that plays out standing where the
+    fewest others change their side of it. On this machine and in the browser
+    what took the place starts at once, and the local engine drops from its
+    buffer what no longer follows and decodes anew from there. The status names
     it at no slot and as no other controller's, and its listen goes on;
     stopped on it, the play press goes on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no

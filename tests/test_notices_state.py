@@ -103,6 +103,19 @@ def test_a_dump_node_has_no_deferral_for_its_family(cur):
     assert list(_deferred()) == ["lb_slice.deferred"]
 
 
+@pytest.mark.parametrize("finished, kind", [(True, "info"), (False, "warning")])
+def test_a_cut_restore_this_start_settled_is_a_report_until_it_is_seen(cur, finished, kind):
+    """As the Docker node's start keeps it (entrypoint._settle_cut_restore)."""
+    def told():
+        return {n["key"]: n for n in settings_router._notices_state()["items"]}.get("restore.settled")
+    assert told() is None
+    _setting(cur, "restore.settled", {"at": ONSET, "finished": finished, "words": "The last restore was cut off."})
+    assert told() == {"key": "restore.settled", "domain": "node", "kind": kind, "since": ONSET, "until": None,
+                      "data": {"words": "The last restore was cut off."}, "report": True, "seen": False}
+    settings_router.post_notice_seen("restore.settled", settings_router.NoticeSeen(since=ONSET))
+    assert told() is None
+
+
 def test_the_rate_check_notice_is_the_hqplayer_backends_own(cur, monkeypatch):
     """A queue that meets a rate HQPlayer cannot reach: the notice the
     HQPlayer backend holds (its rate_notice), served as it gives it — the

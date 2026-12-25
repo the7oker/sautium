@@ -2,11 +2,14 @@
 the proxy's stream, nothing else a slot may name — as the DLNA and browser
 outputs — and ffprobe takes its input as an input."""
 
+import io
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -15,6 +18,7 @@ if str(BACKEND) not in sys.path:
 
 from config import settings  # noqa: E402
 from playback.local import engine as engine_mod  # noqa: E402
+from playback.local.backend import LocalBackend  # noqa: E402
 from playback.queue import CanonicalQueue, QueueItem  # noqa: E402
 
 
@@ -148,3 +152,162 @@ def test_a_track_queued_behind_a_tail_that_does_not_open_is_reached(monkeypatch)
     queue.append([late])
     engine._handle(engine_mod.Command("resync"))
     assert opened == [5]
+
+
+# -- the queue edited while the next track is in the ring already (B-633 b) ------------
+
+RATE = 1000
+
+
+class Deck:
+    """The engine's loop turned by hand over its real ring: a track is two
+    seconds of its own number, decoded at once, its decoder over when `ends`
+    says so; the card reads as much as the test asks."""
+
+    def __init__(self, monkeypatch, rates: dict = {}, tracks: int = 5, bad: tuple = ()):
+        self.e, self.queue, self.said, self.opened = _engine(monkeypatch, [True] * tracks)
+        self.slots = self.queue.snapshot()
+        monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(Path(src).stem) in bad else
+                            (rates.get(int(Path(src).stem), RATE), 2, 2.0))
+        monkeypatch.setattr(self.e, "_open_stream", self._open)
+        monkeypatch.setattr(self.e, "_spawn_ffmpeg", self._decode)
+        self.e._handle(engine_mod.Command("select", index=2))
+        self.hears(1000)
+        self.ends()
+
+    def _open(self, rate, channels):
+        self.e._ring = engine_mod._Ring(8 * RATE, channels)
+        self.e._stream_rate, self.e._stream_channels, self.e._written_frames = rate, channels, 0
+        return True
+
+    def _decode(self, src, rate, channels, *_a, **_kw):
+        n = int(Path(src).stem)
+        self.opened.append(n)
+        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None, kill=lambda: None)
+        self.e._pump_stop.clear()
+        pcm = np.full((2000, channels), n, dtype=np.int32).tobytes()
+        self.e._pump_loop(types.SimpleNamespace(stdout=io.BytesIO(pcm)), self.e._ring, channels, self.e._pump_stop)
+
+    def ends(self):
+        self.e._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)
+        self.e._advance()
+
+    def hears(self, frames: int) -> list:
+        """The tracks the card reads in that many frames."""
+        out = np.zeros((frames, 2), dtype=np.int32)
+        got = self.e._ring.read_into(out)
+        return [int(n) for n in dict.fromkeys(out[:got, 0])]
+
+    def edited(self, edit):
+        edit(self.queue)
+        self.e._handle(engine_mod.Command("resync"))
+
+    @property
+    def at(self):
+        return self.said[-1].state, self.said[-1].queue_index, round(self.said[-1].position, 1)
+
+
+def _new(n: int) -> QueueItem:
+    return _slot({"kind": "file", "path": f"/music/{n}.flac"})
+
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("edit, plays, slot", [
+    (lambda q: q.remove(3), [4, 5], 3),
+    (lambda q: q.remove(1), [3, 4], 2),
+    (lambda q: q.insert_after(2, [_new(1)]), [1, 3], 3),
+    (lambda q: q.reorder([q.item_at(n) for n in (1, 2, 5, 3, 4)]), [5, 3], 3),
+], ids=["the next goes", "one before goes", "play next", "a new order"])
+def test_an_edit_near_a_tracks_end_decides_what_plays_next(monkeypatch, edit, plays, slot, paused):
+    """The track decoded ahead kept the number it had: it played whatever the
+    queue said by then, named by another's slot, and the one that followed it
+    there was passed over."""
+    deck = Deck(monkeypatch)
+    assert deck.opened == [2, 3]
+    if paused:
+        deck.e._state = "paused"
+    deck.edited(edit)
+    deck.e._state = "playing"
+    assert deck.hears(1500) == [2, plays[0]]
+    deck.e._advance()
+    assert deck.at == ("playing", slot, 0.5)
+    deck.ends()
+    assert deck.hears(3000)[-1] == plays[1]
+    deck.e._advance()
+    assert deck.at[:2] == ("playing", slot + 1)
+
+
+@pytest.mark.parametrize("rates", [{}, {4: 2 * RATE}], ids=["in the ring", "waits for it to drain"])
+def test_a_track_that_does_not_open_before_the_next_one_is_no_edit_of_the_queue(monkeypatch, rates):
+    """Each edit anywhere took the next track for one overtaken, and it was
+    opened and decoded again."""
+    deck = Deck(monkeypatch, rates=rates, bad=(3,))
+    assert deck.opened == ([2, 4] if not rates else [2])
+    probed = []
+    real = engine_mod._probe
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: probed.append(src) or real(src))
+    deck.edited(lambda q: q.append([_new(1)]))
+    deck.edited(lambda q: q.remove(1))
+    assert not probed
+    deck.hears(1000)
+    deck.e._advance()
+    assert deck.opened == [2, 4] and deck.at == ("playing", 3, 0.0)
+    deck.edited(lambda q: q.remove(3))
+    assert deck.opened == [2, 4, 5]
+
+
+def test_two_removals_before_the_loop_looks_start_what_took_the_place(monkeypatch):
+    deck = Deck(monkeypatch)
+    deck.edited(lambda q: (q.remove(2), q.remove(1)))
+    assert deck.opened == [2, 3, 3] and deck.at == ("playing", 1, 0.0)
+
+
+def test_a_step_counts_from_the_track_that_plays_where_it_sits_now(monkeypatch):
+    """The loop, busy opening a file, has yet to hear of the edit."""
+    deck = Deck(monkeypatch)
+    b = LocalBackend(lambda s: None, deck.queue, None, exclusive=False)
+    b._engine, asked = deck.e, []
+    monkeypatch.setattr(deck.e, "post", lambda kind, **kw: asked.append((kind, kw.get("index"))))
+    deck.queue.remove(1)
+    assert b.next() and b.previous()
+    assert asked == [("select", 2), ("select", 1)]
+
+
+def test_the_queue_ends_where_the_tracks_after_the_playing_one_are_removed(monkeypatch):
+    deck = Deck(monkeypatch)
+    deck.edited(lambda q: [q.remove(3) for _ in range(3)])
+    assert deck.hears(3000) == [2]
+    deck.e._advance()
+    assert deck.at[0] == "stopped" and deck.opened == [2, 3]
+
+
+def test_a_next_track_the_card_already_reads_gives_way_as_the_playing_one(monkeypatch):
+    """Removed after the card went on to it, before the loop's own look."""
+    deck = Deck(monkeypatch)
+    assert deck.hears(1200) == [2, 3]
+    deck.edited(lambda q: q.remove(3))
+    assert deck.opened == [2, 3, 4] and deck.at == ("playing", 3, 0.0)
+    assert deck.hears(100) == [4]
+
+
+def test_a_track_that_waits_for_the_ring_to_drain_is_found_where_it_sits_then(monkeypatch):
+    """Another rate: started once the ring is empty, at the number it had."""
+    deck = Deck(monkeypatch, rates={3: 2 * RATE})
+    assert deck.opened == [2]
+    deck.edited(lambda q: q.remove(1))
+    deck.hears(1000)
+    deck.e._advance()
+    assert deck.opened == [2, 3] and deck.at == ("playing", 2, 0.0)
+
+
+def test_a_decoder_told_to_stop_writes_nothing_after_the_ring_went_back():
+    ring, stop = engine_mod._Ring(100, 2), threading.Event()
+    assert ring.write(np.ones((60, 2), dtype=np.int32), stop) == 60
+    ring.closed = True
+    assert ring.rewind(40, stop) and stop.is_set() and not ring.closed
+    assert ring.write(np.ones((10, 2), dtype=np.int32), stop) == 0 and ring.available_read() == 40
+    ring.read_into(np.zeros((41, 2), dtype=np.int32))
+    stop.clear()
+    assert ring.write(np.ones((10, 2), dtype=np.int32), stop) == 10
+    ring.read_into(np.zeros((1, 2), dtype=np.int32))
+    assert not ring.rewind(40, stop) and not stop.is_set() and ring.available_read() == 9

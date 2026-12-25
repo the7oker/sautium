@@ -1266,8 +1266,12 @@ read again by the next scan that meets it, where that reader read less of it
 (`scanner._READ_BY_OLDER`): since 2026-12-24, rev 4 (B-587), an APE, a WavPack
 and a TTA file, and an MP3 with no track number, for what an APEv2 says; no
 file of another format is opened again. A node whose mount sends no
-events queues one at its start until a whole walk has read the library
-under that reader (`reread_due`; none where nothing of it is due). An album
+events queues one at its start until a walk of the whole folder has read it
+under that reader (`reread_due`; none where nothing of it is due). Since
+2026-12-25 each folder's row says what it was read under
+(`library_folders.tags_read_rev`, its pictures' `pictures_seen_rev`), so one
+that is away stays due alone; before, one number stood for the whole library,
+and a node with two folders walked it at every start (B-628). An album
 that has no year, label or catalogue number takes them from its files read
 again, and one that has keeps its own, whoever wrote it (`_fill_albums`). A
 track whose files now name two or more identities is split. The **positional pass** (`canon/positional.py`, after
@@ -2023,8 +2027,8 @@ too, for the albums' covers —
 (`artist_photo.recheck`) at a scan's end, files removed, each start's connect
 sweep, a canon run's end and a dump load, so an alias that comes later needs
 no walk. The first walk after the update is the one each start queues where
-the folder watch is armed; where no events come a start queues one, once
-(`folder_pictures.walk_due`), and no audio file is opened again for it. A
+the folder watch is armed; where no events come a start queues one, once a
+folder (`scanner.reread_due`), and no audio file is opened again for it. A
 picture is read when a page first shows its artist.
 
 *From Commons* (`commons.py`): which picture there is of an MBID, by whom and

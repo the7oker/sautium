@@ -30,6 +30,7 @@ from tests.test_artist_photo_db import picture
 import covers  # noqa: E402
 import db_pool  # noqa: E402
 import folder_pictures  # noqa: E402
+import library_root  # noqa: E402
 from database import get_db_context  # noqa: E402
 from mutagen.flac import FLAC, Picture  # noqa: E402
 from routers import covers as covers_route  # noqa: E402
@@ -44,9 +45,8 @@ def node(cur, library, template, monkeypatch, scratch_dsn):  # noqa: F811
     for table in ("artist_photos", "library_pictures", "media_files", "albums"):
         cur.execute(f"DELETE FROM {table}")
     cur.execute("DELETE FROM covers WHERE id <> %s", (NONE,))
-    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                (folder_pictures.SEEN_KEY, str(folder_pictures.SEEN_REV)))
+    library_root.apply()
+    cur.execute("UPDATE library_folders SET pictures_seen_rev = %s", (folder_pictures.SEEN_REV,))
     node = SimpleNamespace(cur=cur, root=library, dsn=scratch_dsn, held=_held, archive=lambda url: (404, "", b""), asked=[])
 
     async def fetch_art(source, url, quiet=False):
@@ -668,7 +668,7 @@ def test_the_first_walk_that_hands_in_sleeves_has_only_what_moved_looked_for(nod
         show(mf)
     node.cur.execute("UPDATE media_files SET cover_id = %s WHERE file_path LIKE '%%/came/%%'", (NONE,))
     node.cur.execute("DELETE FROM library_pictures")
-    node.cur.execute("UPDATE user_settings SET value = '1' WHERE key = %s", (folder_pictures.SEEN_KEY,))
+    node.cur.execute("UPDATE library_folders SET pictures_seen_rev = 1")
 
     (node.root / "changed" / "folder.jpg").write_bytes(picture("another"))
     (node.root / "removed" / "folder.jpg").unlink()

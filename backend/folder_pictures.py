@@ -57,9 +57,9 @@ logger = logging.getLogger(__name__)
 SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 ARTIST_NAME = "artist"          # `artist.*`, in every player's spelling
 
-# The walk every library owes once (library_watch.start): none has handed in
-# its pictures under this rule yet. 2: the sleeves too.
-SEEN_KEY = "library.pictures_seen_rev"
+# The walk every folder owes once (scanner.reread_due): none has handed in its
+# pictures under this rule yet (library_folders.pictures_seen_rev). 2: the
+# sleeves too.
 SEEN_REV = 2
 
 
@@ -117,14 +117,14 @@ _LOOK_AGAIN = text("""
          WHERE cover_id IS NOT NULL AND regexp_replace(file_path, '[^/]+$', '') = ANY(CAST(:folders AS text[]))
          ORDER BY id FOR NO KEY UPDATE)
     UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id
-    RETURNING old.cover_id""")
+    RETURNING mf.file_path, old.cover_id""")
 
 # Beside one the list did not hold (:folders, with the best sleeve of each) what
 # they wear is asked: they keep a picture embedded in a file of that folder, and
 # the best sleeve as it stands. The first walk to hand in sleeves finds every
 # one of them new, and a library of 40 000 files is not read again for it. That
-# walk (:first) meets sleeves gone before it too: a file that wears one of a
-# folder that has none.
+# walk (:first, the library's folders it is the first of) meets sleeves gone
+# before it too: a file that wears one of a folder that has none.
 _LOOK_AGAIN_BESIDE_NEW = text(f"""
     WITH best AS (
         SELECT * FROM unnest(CAST(:folders AS text[]), CAST(:paths AS text[]), CAST(:mtimes AS bigint[]))
@@ -133,15 +133,15 @@ _LOOK_AGAIN_BESIDE_NEW = text(f"""
         SELECT mf.id FROM media_files mf JOIN covers c ON c.id = mf.cover_id
           LEFT JOIN best b ON b.dir = regexp_replace(mf.file_path, '[^/]+$', '')
          WHERE CASE WHEN b.path IS NULL
-                    THEN :first AND c.source_type = 'external' AND NOT starts_with(c.source_path, 'caa:')
-                         AND {_under("deep", "mf.file_path")} AND NOT {_under("unread", "mf.file_path")}
+                    THEN c.source_type = 'external' AND NOT starts_with(c.source_path, 'caa:')
+                         AND {_under("first", "mf.file_path")} AND NOT {_under("unread", "mf.file_path")}
                     WHEN c.source_type = 'embedded'
                     THEN NOT starts_with(substr(c.source_path, strpos(c.source_path, ':') + 1), b.dir)
                     ELSE c.source_path <> b.path OR c.source_mtime IS NULL
                          OR abs(extract(epoch FROM c.source_mtime) - b.mtime_ns / 1e9) > 0.001 END
          ORDER BY mf.id FOR NO KEY UPDATE OF mf)
     UPDATE media_files mf SET cover_id = NULL FROM held WHERE held.id = mf.id
-    RETURNING old.cover_id""")
+    RETURNING mf.file_path, old.cover_id""")
 
 
 def _folder(path: str) -> str:
@@ -153,12 +153,12 @@ def _name(path: str) -> str:
 
 
 def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool]],
-        unread: Sequence[str], whole: bool) -> Dict[str, int]:
+        unread: Sequence[str], whole: Sequence[str]) -> Dict[str, int]:
     """What a walk of `scopes` met, by stored path: a picture new or changed
     is kept to be read again, one that is gone goes — but under a folder the
     walk could not read (`unread`, stored paths), where it says nothing — and
     the files beside a sleeve among them are looked for again.
-    `whole`: every folder of the library was walked. The caller commits."""
+    `whole`: the library's folders walked whole. The caller commits."""
     db.execute(_ONE_HAND)
     seen = {path: s for path, s in pictures.items() if _storable(path)}
     params = {"paths": list(seen), "bytes": [s.bytes for s in seen.values()],
@@ -194,8 +194,11 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
     sleeves = [r for r in changed if sleeve_rank(_name(r.path))]
     took_off = db.execute(_LOOK_AGAIN, {"folders": sorted(
         {_folder(r.path) for r in sleeves if r.known} | {_folder(r.path) for r in gone if sleeve_rank(_name(r.path))})}
-    ).scalars().all()
-    first, new = whole and walk_due(db), {_folder(r.path) for r in sleeves if not r.known}
+    ).fetchall()
+    first = db.execute(text("UPDATE library_folders SET pictures_seen_rev = :rev WHERE path = ANY(:whole) "
+                            "AND coalesce(pictures_seen_rev, 0) < :rev RETURNING rtrim(path, '/') || '/'"),
+                       {"rev": SEEN_REV, "whole": list(whole)}).scalars().all()
+    new = {_folder(r.path) for r in sleeves if not r.known}
     if first or new:
         best: Dict[str, str] = {}
         for path in seen:
@@ -204,21 +207,11 @@ def saw(db: Session, pictures: Dict[str, Seen], scopes: Sequence[Tuple[str, bool
                 best[folder] = min(path, best.get(folder, path), key=lambda p: sleeve_order(_name(p)))
         took_off += db.execute(_LOOK_AGAIN_BESIDE_NEW, {
             **params, "first": first, "folders": list(best), "paths": list(best.values()),
-            "mtimes": [seen[p].mtime_ns for p in best.values()]}).scalars().all()
-    if not first:
-        # that walk doubts what a whole library wears, and most of it is right
-        let_go(db, set(took_off))
-    if whole:
-        db.execute(text("""INSERT INTO user_settings (key, value) VALUES (:k, to_jsonb(CAST(:v AS int)))
-                           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"""),
-                   {"k": SEEN_KEY, "v": SEEN_REV})
+            "mtimes": [seen[p].mtime_ns for p in best.values()]}).fetchall()
+    # not under one walked for the first time: that walk doubts what the whole
+    # folder wears, and most of it is right
+    let_go(db, {r.cover_id for r in took_off if not r.file_path.startswith(tuple(first))})
     return {"seen": len(seen), "changed": len(changed), "gone": len(gone), "covers": len(took_off)}
-
-
-def walk_due(db: Session) -> bool:
-    """No whole walk has handed in this library's pictures yet."""
-    rev = db.execute(text("SELECT value FROM user_settings WHERE key = :k"), {"k": SEEN_KEY}).scalar()
-    return (rev or 0) < SEEN_REV
 
 
 def forget(db: Session, folder: str) -> None:

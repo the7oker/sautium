@@ -1124,7 +1124,8 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
     caller's transaction (RESTORE-FIT-1):
 
       * each dump's completion marker goes — the dump's tables never ride —
-        and is said; the slice ledgers that held rows are said;
+        and is said; the slice ledgers that held rows are said; what is told
+        of an earlier restore's cut goes too;
       * onto ANOTHER machine — or one the backup does not name (`unknown`:
         made before machines were named) — every MACHINE_SETTINGS key is the
         replaced database's own row (`held`, machine_state), or none, so
@@ -1164,7 +1165,7 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         cur.execute("SELECT count(*) FROM user_settings")
         before = cur.fetchone()[0]
         cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key",
-                    ([*DUMP_MARKERS, DUMP_LOADING],))
+                    ([*DUMP_MARKERS, DUMP_LOADING, SETTLED_REPORT],))
         markers = sorted({r[0] for r in cur.fetchall()} & set(DUMP_MARKERS))
         for key in markers:
             notes.append(f"The {DUMP_MARKERS[key]} dump was not in the backup; load it again here.")
@@ -1272,6 +1273,13 @@ def _create_database(admin_conn, dbname: str, owner: str) -> None:
 SWAP_LOCK_KEY = 0x53425357            # "SBSW"
 _WHOLE = "Sautium: restored whole, ready to take the node's database's place"
 _WHOLE_ONE_KEPT = _WHOLE + "; the one of before is kept"
+# What a cut anywhere before that leaves goes at the next start: the copy being
+# made says so from its first moment, and the restore making it holds
+# RESTORE_LOCK_KEY, shared, for as long as it runs.
+RESTORE_LOCK_KEY = 0x53425253         # "SBRS"
+_FILLING = "Sautium: a restore is filling this database"
+# A cut restore's end, told on the page (backend/entrypoint.py writes it)
+SETTLED_REPORT = "restore.settled"
 
 
 def _staging(dbname: str) -> str:
@@ -1282,10 +1290,32 @@ def _previous(dbname: str) -> str:
     return f"{dbname}__previous"
 
 
-def _say_whole(admin_conn, dbname: str, kept: bool) -> None:
+def _say_of(admin_conn, dbname: str, words: str) -> None:
     with admin_conn.cursor() as cur:
-        cur.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(
-            sql.Identifier(dbname), sql.Literal(_WHOLE_ONE_KEPT if kept else _WHOLE)))
+        cur.execute(sql.SQL("COMMENT ON DATABASE {} IS {}").format(sql.Identifier(dbname), sql.Literal(words)))
+
+
+def _say_whole(admin_conn, dbname: str, kept: bool) -> None:
+    _say_of(admin_conn, dbname, _WHOLE_ONE_KEPT if kept else _WHOLE)
+
+
+def _drop_left(admin_conn, staging: str, says: Optional[str]) -> None:
+    """The copy a restore that was cut left beside the node's database, which
+    stands: a whole database's bytes until the next restore. Only one that
+    `says` it is a restore's, while none is at work, and with nobody
+    connected to it — no session is ended here."""
+    if says not in (_FILLING, _WHOLE, _WHOLE_ONE_KEPT):
+        return
+    with admin_conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (RESTORE_LOCK_KEY,))
+        if not cur.fetchone()[0]:
+            return
+        try:
+            cur.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(staging)))
+        except psycopg2.Error as e:
+            logger.warning("%s, left by a restore that was cut, stays: %s", staging, e)
+        else:
+            logger.info("%s, left by a restore that was cut, is removed", staging)
 
 
 class Settled(NamedTuple):
@@ -1295,13 +1325,15 @@ class Settled(NamedTuple):
 
 
 def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[Settled]:
-    """A start that finds no database under the node's name: a restore's swap
-    that was cut is finished where the restored database is whole, else
-    undone — the database it had renamed away goes back. Which of the two it
-    was; None where there is nothing to settle: the name is held — by a swap that was at work a moment ago, whose end is waited for —
-    or no restore left anything here. An update's way back that was cut
-    (scripts/host_agent.py `_restore`) leaves the name free too: both its
-    databases say so, and that one is the host agent's to finish. `again`:
+    """What a restore that was cut left, at a node's start. No database under
+    the node's name: the restore's swap was cut, and is finished where the
+    restored database is whole, else undone — the database it had renamed away
+    goes back. Which of the two it was; None where there is nothing to settle:
+    the name is held — by a swap that was at work a moment ago, whose end is
+    waited for — or no restore left anything here. The copy a restore left
+    beside a database that stands goes (_drop_left). An update's way back that
+    was cut (scripts/host_agent.py `_restore`) leaves the name free too: both
+    its databases say so, and that one is the host agent's to finish. `again`:
     the restore is run anew, so the one kept goes back first, to be kept by
     this one."""
     name, staging, previous = target.dbname, _staging(target.dbname), _previous(target.dbname)
@@ -1312,7 +1344,10 @@ def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[Settled]:
             cur.execute("SELECT pg_advisory_lock(%s)", (SWAP_LOCK_KEY,))
             cur.execute("SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database")
             held = dict(cur.fetchall())
-        if name in held or {f"{name}_pre_update", f"{name}_failed_update"} <= held.keys():
+        if name in held:
+            _drop_left(admin, staging, held.get(staging))
+            return None
+        if {f"{name}_pre_update", f"{name}_failed_update"} <= held.keys():
             return None
         kept = held.get(staging) == _WHOLE_ONE_KEPT and previous in held
         if held.get(staging) in (_WHOLE, _WHOLE_ONE_KEPT) and not (again and kept):
@@ -1321,6 +1356,7 @@ def settle_swap(target: PgTarget, *, again: bool = False) -> Optional[Settled]:
                            + (f", and the database of before it is kept as {previous}." if kept else "."))
         if previous in held:
             _rename_database(admin, previous, name)
+            _drop_left(admin, staging, held.get(staging))
             return Settled(False, "The last restore was cut off and was undone: this node's database is as it "
                            "was before it.")
         return None
@@ -1695,6 +1731,8 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     kept_previous: Optional[str] = None
     exists = had_data = False
     try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock_shared(%s)", (RESTORE_LOCK_KEY,))
         exists = _db_exists(admin, target.dbname)
         if not exists:
             settled = settle_swap(target, again=True)
@@ -1717,6 +1755,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         _room_to_restore(admin, manifest, file_size, staging)
         _drop_database(admin, staging)
         _create_database(admin, staging, target.user)
+        _say_of(admin, staging, _FILLING)
         stage_admin = target.connect(staging, admin=True)
         stage_admin.autocommit = True
         try:

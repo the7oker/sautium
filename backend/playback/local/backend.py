@@ -8,12 +8,9 @@ when items are appended past a finished tail). Status is fully
 event-driven — the engine emits on every transition and once per second
 while playing, from its own frame counters.
 
-Known v1 trade-off, accepted deliberately: audio that is ALREADY decoded
-into the ring is never rewound. If the user edits the slot right after
-the playing track while its successor is already buffered, the buffered
-track finishes before the new order takes effect — the same "never touch
-what the player is reading" stance the HQPlayer mirror takes, applied to
-our own buffer.
+Audio decoded into the ring ahead of time is taken back when an edit puts
+another track right after the playing one (Engine._drop_overtaken, since
+2026-12-25): only what the card has begun to read plays on.
 """
 
 import logging
@@ -115,8 +112,10 @@ class LocalBackend(PlayerBackend):
         return self.set_volume(max(0.0, self._engine.volume - 5.0))
 
     def _engine_index(self) -> int:
-        # Racy read of a monotonic int — good enough for next/prev intent.
-        return self._engine._index or 0
+        # By its track: the engine's number is of the queue as its loop last
+        # saw it, and the loop may be busy opening a file. Racy reads — good
+        # enough for next/prev intent.
+        return self._queue.index_of(self._engine._current) or self._engine._index or 0
 
     # -- canonical-queue hooks --------------------------------------------------
     # The pre-commit mirror hooks are pure accepts (nothing to mirror — the

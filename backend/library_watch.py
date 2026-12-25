@@ -520,12 +520,12 @@ def _start_folder(path: str) -> None:
             # read again by any scan that meets them, and the pictures of the
             # library's folders (folder_pictures) are met by one too; with no
             # events nothing queues one, so the start (and the folder's
-            # return) queues the folder until a whole walk has read the
-            # library under this reader and handed in its pictures — a file
+            # return) queues the folder until a walk of it whole has read it
+            # under this reader and handed in its pictures — a file
             # that walk could not read or did not meet is read when a scan
             # meets it. A file read before is not opened again.
             from scanner import reread_due
-            if reread_due():
+            if reread_due(path):
                 _request({path: True}, explicit=True)
             return
         _arm(path, local, w)

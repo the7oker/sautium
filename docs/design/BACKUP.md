@@ -560,7 +560,16 @@ from the sketch above, each for a reason found while building:
   Docker backend waits for one. Its answer says which it was: a set-up's
   backup is offered again after a swap undone or not begun, never after one
   that was finished (`restore_pending`). A restore run again by hand puts back the one
-  renamed away first, so it is the one kept.
+  renamed away first, so it is the one kept. Since 2026-12-25 (B-596) a Docker
+  node says a settled restore on the page too, in the launcher's words
+  (`restore.settled`, a report among the notices, kept in the database that was
+  put in place and never brought by a backup), and the copy a restore cut
+  before the swap left beside the node's database goes at the next start of
+  either kind of node, no longer at the next restore: only one that says it is
+  a restore's (it does from the moment it is made), while no restore is at work
+  (each holds an advisory lock, shared, for as long as it runs) and nobody is
+  connected to it. One left by 0.3.21 or older says nothing, and stays until
+  the next restore, unless it was whole already: that one says so, and goes.
   Its index builds — the longest step — run in `pg_restore`'s own session
   at the memory and the parallel workers the machine carries
   (`machine_tier.restore_build`, since 2026-11-29: 2 GB and three workers

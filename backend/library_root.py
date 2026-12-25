@@ -461,6 +461,9 @@ def _unnest(cur) -> None:
                     RETURNING i.path, o.path""")
     for inner, outer in cur.fetchall():
         logger.info("music folder %s is part of %s: one folder from now on", inner, outer)
+        # due as a new one is: what it was read under says nothing of the inner
+        cur.execute("UPDATE library_folders SET tags_read_rev = NULL, pictures_seen_rev = NULL WHERE path = %s",
+                    (outer,))
 
 
 def _label_of(real: str) -> Optional[str]:

@@ -1422,7 +1422,16 @@ def settle_password(config: dict, port: int) -> Optional[str]:
     otherwise why the start stops. One it refuses gives way to the last
     start's (config_manager.last_start_env) where the cluster takes that:
     until 0.3.20 a settings file that did not read was written over with a
-    password of its own."""
+    password of its own. A server that went meanwhile is said as the wait
+    before this says it, never in the driver's words."""
+    try:
+        return _settle_password(config, port)
+    except psycopg2.OperationalError as e:
+        logger.error(f"PostgreSQL went before it was asked for the password: {e}")
+        return "PostgreSQL does not accept connections"
+
+
+def _settle_password(config: dict, port: int) -> Optional[str]:
     if _takes_password(config["postgres_password"], port):
         return None
     if not is_postgres_running():
@@ -1514,7 +1523,8 @@ def create_database(
 ) -> None:
     """Create the sautium role, sautium database, and install pgvector. A
     database missing because a restore's swap was cut is put back, never made
-    empty (node_backup.settle_swap: its words go to `notes`). `restored` is
+    empty (node_backup.settle_swap: its words go to `notes`), and the copy a
+    cut restore left beside one that stands goes. `restored` is
     called as soon as that finished the restore: no later start finds anything
     to finish, whatever stops this one."""
     from desktop import node_backup
@@ -1545,19 +1555,16 @@ def create_database(
                 logger.info("Created role 'sautium'")
 
             # Create database if not exists
-            held = "SELECT 1 FROM pg_database WHERE datname = 'sautium'"
-            cur.execute(held)
-            if not cur.fetchone():
-                settled = node_backup.settle_swap(node_backup.PgTarget(
-                    host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
-                    admin_user="postgres", admin_password=password))
-                if settled is not None:
-                    logger.warning(settled.words)
-                    if settled.finished:
-                        restored()
-                    if notes is not None:
-                        notes.append(settled.words)
-            cur.execute(held)
+            settled = node_backup.settle_swap(node_backup.PgTarget(
+                host=LOOPBACK, port=port, dbname="sautium", user="sautium", password=password,
+                admin_user="postgres", admin_password=password))
+            if settled is not None:
+                logger.warning(settled.words)
+                if settled.finished:
+                    restored()
+                if notes is not None:
+                    notes.append(settled.words)
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = 'sautium'")
             if not cur.fetchone():
                 cur.execute(sql.SQL("CREATE DATABASE sautium OWNER sautium TEMPLATE template0 ENCODING UTF8 {}").format(
                     launcher_locale(cur)))

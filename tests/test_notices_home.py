@@ -221,6 +221,26 @@ def test_the_mail_guards_words_give_its_figures_and_its_end():
     assert "<b>" not in out[1]
 
 
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_cut_restores_words_are_the_launchers_whole_up_to_their_first_pause_the_title():
+    """desktop/node_backup.settle_swap has the words; the page only parts them."""
+    from tests.test_restore_swap_db import FINISHED, KEPT, UNDONE, WHOLE
+    src = SHELL.read_text(encoding="utf-8")
+    copy = re.search(r"  NOTICE_COPY\['restore\.settled'\] = .*?\n  \};\n", src, re.S).group(0)
+    words = [WHOLE + KEPT, FINISHED.words, UNDONE.words]
+    out = json.loads(subprocess.run(
+        [NODE, "-e", "'use strict'; const NOTICE_COPY = {};" + _functions("escapeHtml") + copy
+         + f"process.stdout.write(JSON.stringify({json.dumps(words)}.map(words => "
+         + "NOTICE_COPY['restore.settled']({ data: { words } }))));"],
+        capture_output=True, text=True, check=True).stdout)
+    assert out == [
+        {"title": "The last restore was cut off", "text": "It was finished: the backup is in place, and the "
+                                                          "database of before it is kept as sautium_swap_node__previous."},
+        {"title": "The last restore was cut off", "text": "It was finished: the backup is in place."},
+        {"title": "The last restore was cut off and was undone",
+         "text": "This node&#39;s database is as it was before it."}]
+
+
 _GROWS = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');

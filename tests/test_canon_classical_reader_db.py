@@ -25,6 +25,7 @@ if str(BACKEND) not in sys.path:
 psycopg2 = pytest.importorskip("psycopg2")
 FLAC = pytest.importorskip("mutagen.flac").FLAC
 
+import library_root  # noqa: E402
 import scanner  # noqa: E402
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
 from uuid_utils import track_uuid  # noqa: E402
@@ -142,8 +143,9 @@ def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
     three movements are one track with three listens and one signed binding;
     the next scan reads them again — each file to its own movement's track
     with its own listen, the binding gone, whatever the walk's order. A whole walk records the
-    reader it read the library under (the start's re-read, main)."""
+    reader it read the folder under (the start's re-read, main)."""
     _clean(cur)
+    library_root.apply()
     for n, mvt in enumerate(("I. Allegro", "II. Largo", "III. Allegro"), 1):
         _flac(tone, library / "Spring" / f"0{n}.flac", title=["Concerto No. 1 in E major, RV 269", mvt],
               artist="Anne Akiko Meyers", album="The Four Seasons", tracknumber=n)
@@ -160,8 +162,8 @@ def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
                 "VALUES ('2f9f2a0e-0000-4000-8000-000000000001', %s, 'overlap_verified', repeat('a', 128))",
                 (merged,))
     cur.execute("UPDATE media_files SET recording_mbid = '2f9f2a0e-0000-4000-8000-000000000001'")
-    cur.execute("SELECT value FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))
-    assert cur.fetchone() == (0,)
+    cur.execute("SELECT tags_read_rev FROM library_folders")
+    assert cur.fetchall() == [(0,)]
     # as if the positional pass had bound the copy: its to bind again after the split (round 3 M-A)
     cur.execute("UPDATE album_variants SET positional_bound = TRUE, release_mbid = gen_random_uuid(), "
                 "positional_asked = 'x'")
@@ -185,8 +187,8 @@ def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
     assert cur.fetchall() == [(False, None, None)]
     cur.execute("SELECT count(*) FROM album_tracks")
     assert cur.fetchone() == (0,)                    # a copy's files write no slot
-    cur.execute("SELECT value FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))
-    assert cur.fetchone() == (scanner.TAGS_READ_REV,)
+    cur.execute("SELECT tags_read_rev FROM library_folders")
+    assert cur.fetchall() == [(scanner.TAGS_READ_REV,)]
     assert _scan()["reread"] == 0                    # read once
 
 

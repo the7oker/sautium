@@ -28,6 +28,8 @@ spawns the next queue item; same rate/channels feed the same ring (truly
 seamless). A rate/channel change parks a pending switch, lets the ring
 drain while commands stay responsive, then reopens the stream at the new
 rate (small audible gap at the boundary — this engine never resamples).
+A queue edit that puts another track after the playing one takes the ring
+back to that boundary: what is decoded there is what plays next.
 
 No DSD. No resampling. PCM in the file is PCM on the wire.
 """
@@ -48,7 +50,7 @@ from config import settings
 
 from playback.base import PlaybackStatus, WalkedPast, new_id
 from playback.local import devices as devices_mod
-from playback.queue import CanonicalQueue, QueueItem
+from playback.queue import CanonicalQueue, QueueItem, place_behind
 
 logger = logging.getLogger(__name__)
 
@@ -118,9 +120,12 @@ class _Ring:
         with self._lock:
             return self._write - self._read
 
-    def write(self, frames: np.ndarray) -> int:
-        """Write up to len(frames); returns frames accepted (pump loops)."""
+    def write(self, frames: np.ndarray, stop: threading.Event) -> int:
+        """Write up to len(frames); returns frames accepted (pump loops) —
+        none of a producer told to stop."""
         with self._lock:
+            if stop.is_set():
+                return 0
             free = self._capacity - (self._write - self._read)
             n = min(free, len(frames))
             if n == 0:
@@ -165,6 +170,16 @@ class _Ring:
             if self.ended:
                 return False
             self.closed = False
+            return True
+
+    def rewind(self, frame: int, stop: threading.Event) -> bool:
+        """Forget what was written from `frame` on, its producer told to
+        `stop` in the same step — unless the card has read some of it."""
+        with self._lock:
+            if self._read > frame:
+                return False
+            stop.set()
+            self._write, self.closed = min(self._write, frame), False
             return True
 
     @property
@@ -243,6 +258,11 @@ class Engine:
         # length_s, item). The callback's read counter walks these to derive
         # the playing slot and in-track position.
         self._boundaries: list[tuple[int, int, float, QueueItem]] = []
+        # The queue's slots before the playing track, as they stood at its
+        # start or the last edit, and the unplayable ones the line-up passed
+        # over since that start
+        self._head: list[QueueItem] = []
+        self._passed: list[QueueItem] = []
         self._underruns = 0
 
     # -- public (any thread) -------------------------------------------------
@@ -378,6 +398,7 @@ class Engine:
                 self._resume, self._parked = seek_to, (item, seek_to)
                 self._set_state("loading", error=walked.word)
                 return
+            self._head, self._passed = self._queue.snapshot()[:index - 1], []
             src = self._source_url(item)
             probed = _probe(src) if src else None
             if probed is not None:
@@ -498,7 +519,7 @@ class Engine:
             pending = pending[usable:]
             offset = 0
             while offset < len(frames) and not stop.is_set():
-                wrote = ring.write(frames[offset:])
+                wrote = ring.write(frames[offset:], stop)
                 if wrote == 0:
                     time.sleep(0.05)   # ring full — playback will drain it
                     continue
@@ -661,8 +682,7 @@ class Engine:
         # for the ring to drain, then reopen at the new rate.
         if self._pending_switch is not None:
             if self._state == "playing" and self._ring.available_read() == 0:
-                index = self._pending_switch
-                self._start_at(index)
+                self._start_at(self._pending_switch)
             return
 
         # Current decode finished → queue up the next track.
@@ -688,7 +708,10 @@ class Engine:
                 active = b
             else:
                 break
-        if active and active[0] != self._index:
+        if active and active[3] is not self._current:
+            # Not by the slot's number: an edit the loop has yet to hear of may
+            # have given it to another
+            self._head += [b[3] for b in self._boundaries if b[1] < active[1]]
             self._index, _start, self._length, self._current = active
             self._position_offset = 0.0
             self._boundaries = [b for b in self._boundaries if b[1] >= active[1]]
@@ -716,6 +739,7 @@ class Engine:
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
+            self._passed.append(item)
             stop, self._error = walked.add(item), walked.word
             if stop:
                 self._ring.closed = True
@@ -756,7 +780,8 @@ class Engine:
 
     def _resync_index(self) -> None:
         """The canonical queue mutated: re-locate the current item by object
-        identity (queue mutations move item refs, never copy them), un-close
+        identity (queue mutations move item refs, never copy them), decode
+        again what follows it now where the ring holds another track, un-close
         a drained tail when new items were appended past it, and if the
         current item was removed play whatever took its slot — or stop at
         the queue end."""
@@ -774,22 +799,20 @@ class Engine:
                     self._index = slot
                     self._emit_status()
             return
-        snapshot = self._queue.snapshot()
-        located = None
-        for i, it in enumerate(snapshot, start=1):
-            if it is self._current:
-                located = i
-                break
+        was = self._index
+        self._renumber()
+        if self._ring is not None:
+            self._walk_boundaries()     # the card may have gone on since the last tick
+        located = self._queue.index_of(self._current)
         if located is None:
             if self._state != "stopped":
-                self._start_at(min(self._index, len(snapshot)))
+                self._start_at(min(self._index, len(self._queue)))
             return
-        if located != self._index:
-            self._index = located
-            for j, b in enumerate(self._boundaries):
-                if b[3] is self._current:
-                    self._boundaries[j] = (located, b[1], b[2], b[3])
+        self._index = located
+        if located != was:
             self._emit_status()
+        if self._drop_overtaken():
+            return
         # End-of-queue reached but items were appended behind it (radio
         # refill, queue-tracks): reopen the tail while the stream is alive.
         if (self._ring is not None and self._ring.closed and self._ffmpeg is None
@@ -802,11 +825,53 @@ class Engine:
                     # The stream ended before this tick saw it
                     self._start_at(last + 1)
 
+    def _renumber(self) -> None:
+        """Each track in the ring, the playing one first, at the slot it sits
+        in now — one the queue let go at the slot of what took its place."""
+        order, slot = self._queue.snapshot(), self._index
+        for j, (_was, start, length, item) in enumerate(self._boundaries):
+            at = self._queue.index_of(item)
+            if j == 0:
+                slot = self._index = at or place_behind(self._head, order) + 1
+                self._head = order[:slot - 1]
+            slot = at or slot
+            self._boundaries[j] = (slot, start, length, item)
+            slot += at is not None
+        if self._pending_switch is not None:
+            self._pending_switch = self._past(slot)
+
+    def _past(self, slot: int) -> int:
+        """`slot`, or the first after it the line-up has not passed over."""
+        while (item := self._queue.item_at(slot)) is not None and any(item is it for it in self._passed):
+            slot += 1
+        return slot
+
+    def _drop_overtaken(self) -> bool:
+        """What the ring holds behind the playing track, and the queue no
+        longer has right after it — removed, moved, another put between — is
+        taken back, and what follows now decoded there: a track that took a
+        removed one's place was passed over, the one after it played. A card
+        that began to read it meanwhile plays it: it is the playing track, and
+        the queue is looked at from there."""
+        follows = self._index
+        for j, b in enumerate(self._boundaries[1:], 1):
+            follows = self._past(follows + 1)
+            if self._queue.item_at(follows) is not b[3]:
+                break
+        else:
+            return False
+        if not self._ring.rewind(b[1], self._pump_stop):
+            self._resync_index()
+            return True
+        self._stop_decode()
+        self._boundaries, self._pending_switch = self._boundaries[:j], None
+        self._written_frames = b[1]
+        self._line_up_next()
+        return True
+
     # -- state/status ---------------------------------------------------------------
 
-    def _teardown_pipeline(self) -> None:
-        if self._ring is not None:
-            self._ring.dead = True
+    def _stop_decode(self) -> None:
         self._pump_stop.set()
         if self._ffmpeg is not None:
             try:
@@ -817,6 +882,11 @@ class Engine:
         if self._pump is not None:
             self._pump.join(timeout=2)
             self._pump = None
+
+    def _teardown_pipeline(self) -> None:
+        if self._ring is not None:
+            self._ring.dead = True
+        self._stop_decode()
         if self._stream is not None:
             self._run += 1
             stream, self._stream = self._stream, None
