@@ -242,6 +242,43 @@ def test_an_edit_near_a_tracks_end_decides_what_plays_next(monkeypatch, edit, pl
     assert deck.at[:2] == ("playing", slot + 1)
 
 
+@pytest.mark.parametrize("rates", [{}, {5: 2 * RATE}], ids=["in the ring", "waits for it to drain"])
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_track_added_as_the_last_one_ends_plays_after_it(monkeypatch, paused, rates):
+    """Its end was in the ring already. Added while it was paused there, the
+    track was not looked at: Play heard the last seconds out and stopped."""
+    deck = Deck(monkeypatch, tracks=4, rates=rates)
+    deck.ends()
+    deck.ends()
+    assert deck.opened == [2, 3, 4] and deck.e._ring.closed
+    deck.hears(4500)
+    deck.e._advance()
+    assert deck.at == ("playing", 4, 1.5)
+    monkeypatch.setattr(deck.e, "_stream", types.SimpleNamespace(start=lambda: None, stop=lambda: None))
+    if paused:
+        deck.e._handle(engine_mod.Command("pause"))
+    deck.edited(lambda q: q.append([_new(5)]))
+    assert deck.at == ("paused" if paused else "playing", 4, 1.5)
+    deck.e._handle(engine_mod.Command("play"))
+    assert deck.hears(500) == [4]
+    deck.e._advance()
+    deck.e._advance()
+    assert deck.opened == [2, 3, 4, 5] and deck.at == ("playing", 5, 0.0)
+
+
+def test_a_track_added_after_a_pause_at_the_last_ones_very_end_waits_for_play(monkeypatch):
+    """The card was told the stream is over: nothing sounds, and Play is the
+    person's."""
+    deck = Deck(monkeypatch, tracks=3)
+    deck.ends()
+    deck.hears(3000)
+    assert deck.e._ring.end()
+    deck.e._state = "paused"
+    deck.edited(lambda q: q.append([_new(4)]))
+    deck.e._advance()
+    assert deck.at[0] == "stopped" and deck.opened == [2, 3]
+
+
 @pytest.mark.parametrize("rates", [{}, {4: 2 * RATE}], ids=["in the ring", "waits for it to drain"])
 def test_a_track_that_does_not_open_before_the_next_one_is_no_edit_of_the_queue(monkeypatch, rates):
     """Each edit anywhere took the next track for one overtaken, and it was

@@ -805,13 +805,14 @@ class Engine:
         if self._ring is None or self._drop_overtaken():
             return
         # End-of-queue reached but items were appended behind it (radio
-        # refill, queue-tracks): reopen the tail while the stream is alive.
-        if self._ring.closed and self._ffmpeg is None and self._state == "playing":
+        # refill, queue-tracks): reopen the tail while the stream is alive, a
+        # paused one too: its Play goes on with what the ring holds.
+        if self._ring.closed and self._ffmpeg is None:
             last = self._boundaries[-1][0] if self._boundaries else self._index
             if self._queue.item_at(last + 1) is not None:
                 if self._ring.reopen():
                     self._line_up_next()
-                else:
+                elif self._state == "playing":
                     # The stream ended before this tick saw it
                     self._start_at(last + 1)
 
