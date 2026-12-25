@@ -50,7 +50,7 @@ HOLDERS = {
     # Kept as long as the process lives, or for one short statement
     ("backend/backup.py", "PlaybackSignal._move"): ("backend", 1),
     ("backend/db_migrate.py", "recover_maintenance"): ("backend", 1),
-    ("backend/db_pool.py", "WaitedPool.end_waits"): ("backend", 1),
+    ("backend/db_pool.py", "WaitedPool._end_in_server"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
     ("backend/main.py", "test_db_connection"): ("backend", 1),
     ("backend/main.py", "_get_announce_tail_uuids"): ("docker", 1),
