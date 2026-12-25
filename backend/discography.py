@@ -247,8 +247,9 @@ def _mb_source_covers(artist_name: str) -> bool:
 def shelf_waits_for(artist_id: str, artist_name: str) -> Optional[str]:
     """What the artist's missing albums still wait for: "network" — no node
     gave his slice yet —, "musicbrainz" — its answers for them are on their
-    way —, or None. Either ends in a run of sync_artist_discography, which
-    tells his open page."""
+    way —, or None. A run of sync_artist_discography that derives his shelf
+    ends either and tells his open page; an answer of the network that knows
+    nobody by his name derives nothing, and the page says so when read again."""
     if not _mb_source_covers(artist_name):
         return "network"
     return "musicbrainz" if mb_answers.waiting("discography", artist_id) else None

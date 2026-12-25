@@ -2129,34 +2129,50 @@ closed a name for good, and what MusicBrainz learnt of an artist after his
 slice was cut never reached a node without the dump. What opens a name now is
 an event of the node's own that the held answer predates, read off its rows and
 kept nowhere (`mb_slice_queries.outdated_names`), for an artist with an owned
-file or a completed listen: MusicBrainz's own list of his groups, read again
-when a month old, names one no row here holds (of the shelf's kinds; of any
-where he has a copy whose album has no group); such a copy came and no list was
-read since; he has no MBID, so no list, such a copy, and an answer a month old.
+file or a listen completed here (never an imported history's alone):
+MusicBrainz's own list of his groups, read again when a month old, names one no
+tracklist here holds (of the shelf's kinds; of any where he has a copy whose
+album has no group) — a group's bare row is no album, whoever sent it —; such a
+copy came and no list was read since; he has no MBID, so no list, such a copy,
+and an answer a month old.
 A dump cut after the day of the event answers it. The request is the LB
 family's: `POST /api/mb/slice` `{"names": […], "min_version": V}`, where an
 older blob is `missing` and a dump node whose own dump is older builds nothing;
 V is the first dump at or past the need that a reachable source says it holds,
-so a request names a dump, never the day of what happened here, and names of
-two needs share no request. Whom to ask is read off `/health`: `mb_dump`, or a
+and names of two needs share no request. Whom to ask is read off `/health`: `mb_dump`, or a
 replica's `mb_slices_version` — the newest dump among the blobs it may pass on
 —, and a source that says neither is not asked for these. An answer closes the
 name until the next event, whether or not it brought the group, so a name is
 asked once a list (30 days), however many dumps come between; opening every
 name at every dump, measured on a node of 34,000 known artists, was 23 hours of
 asking twice a week. An answer that leaves out what MusicBrainz lists goes on
-to the next source of the same run.
+to the next source of the same run, and so does every name a source did not
+answer, whatever the reason.
 
-What a later answer may not do: one that matches nobody, that lacks an artist
-or a group the node binds to, or more than one in twenty of the groups the held
-one names (one, of a few) lands nothing — the held blob stays, for this node
-and for those it serves, and the name is closed for that dump. A group
-MusicBrainz merged or removed is no hole, and MusicBrainz's own answers tell
-the two apart (`mb_slice_client._STANDING`): its MBID leads elsewhere or is
-unknown, or the list of an artist it is credited to, read since the held dump,
-is without it; a bound MBID never asked about is asked then. What is left is
-that a source can keep one new group of an artist from a node for a month, by
-an answer that leaves it out while no other source is reachable.
+What such a request tells its source, beside the name: a V marks it off from the
+stream of first asks, so that this node has the artist's records, or heard him
+here, and that something of his is newer than its answer; and about when, to
+the dump — to the day, for a source that says it holds dumps nobody published
+(only the newest one is known here, `published.newest`).
+
+What a later answer may not do (`mb_slice_client._held_stays`): one that is
+older than the held one, matches nobody, lacks an artist or a group the node
+binds to, or more than one in twenty of the groups the held one names (one, of
+a few), or carries under half of their tracks, lands nothing — the held blob
+stays, for this node and for those it serves, and the name is closed for that
+dump (by an older answer it is not). A group counts as lacking without its
+tracks too, where the held blob is kept to say it had any. A group MusicBrainz
+merged or removed is no hole, and MusicBrainz's own answers tell the two apart
+(`_STANDING`): its MBID leads elsewhere or is unknown, or the list of an artist
+it is credited to, read since the held dump, is without it; where neither was
+asked, it is asked then. An answer whose rows clash with rows here leaves the
+held one in its place until MusicBrainz said it is right in each clash; the name
+stays open for the run after those answers. The held one is protected as long as
+nothing speaks against it: one never checked with MusicBrainz is checked when an
+answer is refused for it, and one found false protects nothing. What is left: a
+source can keep one new group of an artist from a node for a month, by an answer
+that leaves it out while no other source is reachable; and a first answer too
+large to keep (over 2 MB) has no blob to check.
 
 A release before this one ignores `min_version` and serves what it keeps: its
 older blob is no answer here, and as a replica it says no version, so it is not

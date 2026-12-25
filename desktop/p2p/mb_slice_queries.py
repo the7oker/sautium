@@ -1063,15 +1063,24 @@ def pending_slice_names(conn, limit: int = 200) -> list:
 # judged by the day it was cut on.
 _DAY_AFTER = "to_char({t} + 1, 'YYYYMMDD') || '-000000'"
 _UTC_DAY = "({t} AT TIME ZONE 'UTC')::date"
-# A group MusicBrainz's list of the artist {a} names and no row here holds: the
-# list as this node read it, a merged MBID's under the artist it leads to.
-_LISTED_UNHELD = f"""
-      FROM artist_mbids am
-      JOIN mbws_answers la ON la.kind = 'artist_release_groups' AND la.mbid = am.mbid
-      JOIN mbws_artist_release_groups l ON l.artist = la.target
-      JOIN mbws_release_groups g ON g.mbid = l.release_group
-     WHERE am.artist_id = {{a}}
-       AND NOT EXISTS (SELECT 1 FROM mb_release_group r WHERE r.gid = l.release_group)"""
+# The groups MusicBrainz's list of the artist {a} names, of {kinds}, that no
+# tracklist here holds: the list as this node read it, a merged MBID's under
+# the artist it leads to. A group's row alone is no album — an answer may name
+# one and leave out what is on it. The kinds are told first (OFFSET 0 keeps the
+# planner from turning it round): the look for tracks is the dear part.
+_LISTED_UNHELD = """
+      FROM (SELECT l.release_group, l.browsed_at
+              FROM artist_mbids am
+              JOIN mbws_answers la ON la.kind = 'artist_release_groups' AND la.mbid = am.mbid
+              JOIN mbws_artist_release_groups l ON l.artist = la.target
+              JOIN mbws_release_groups g ON g.mbid = l.release_group
+             WHERE am.artist_id = {a} AND {kinds}
+            OFFSET 0) l
+     WHERE NOT EXISTS (SELECT 1 FROM mb_release_group r
+                         JOIN mb_release rl ON rl.release_group = r.id
+                         JOIN mb_medium m ON m.release = rl.id
+                         JOIN mb_track t ON t.medium = m.id
+                        WHERE r.gid = l.release_group)"""
 _SHELVED = """(g.primary_type = ANY(%(shelf)s)
              AND NOT EXISTS (SELECT 1 FROM mbws_release_group_types gt
                               WHERE gt.release_group = g.mbid AND gt.secondary_type = ANY(%(unshelved)s)))"""
@@ -1082,11 +1091,13 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
     names, at random, whose matching answer an event of this node's own has
     outrun — and that a dump of `newest`, the latest a reachable source serves,
     answers better. A name is closed for the dump it was answered from, not for
-    good; what opens it, for an artist with an owned file or a completed listen:
+    good; what opens it, for an artist with an owned file or a listen completed
+    here (an imported history's alone asks for nothing with a dump's name on
+    it — a request that carries one says that something happened here):
 
     - MusicBrainz's own list of his groups (mb_answers, read again when a
-      month old) names one no row here holds — of a kind the shelf shows, or of
-      any where he has a copy whose album has no group;
+      month old) names one no tracklist here holds — of a kind the shelf shows,
+      or of any where he has a copy whose album has no group;
     - such a copy came, and no list of his was read since: MusicBrainz may
       know its album by now;
     - the same copy a month after his last answer, where he has no MBID, so
@@ -1101,7 +1112,6 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
     make — a dotted capital I — is not found here and stays closed.)"""
     if newest is None or limit <= 0:
         return {}
-    v_day = "to_date(left(h.dump_version, 8), 'YYYYMMDD')"
     with conn.cursor() as cur:
         cur.execute(f"""
             WITH engaged AS (
@@ -1109,13 +1119,12 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
                 UNION
                 SELECT ta.artist_id FROM track_artists ta
                   JOIN listening_history lh ON lh.track_id = ta.track_id
-                 WHERE lh.completed AND NOT lh.skipped),
+                 WHERE lh.completed AND NOT lh.skipped AND lh.source = 'sautium'),
             held AS MATERIALIZED (
                 SELECT a.id, f.name_key, f.dump_version, f.fetched_at
                   FROM engaged e JOIN artists a ON a.id = e.artist_id
                   JOIN mb_slice_fetches f ON f.name_key = lower(btrim(a.name))
-                 WHERE NOT f.void AND f.matched_ids > 0
-                   AND f.dump_version ~ '^[0-9]{{8}}-[0-9]{{6}}$' AND f.dump_version < %(newest)s),
+                 WHERE NOT f.void AND f.matched_ids > 0 AND f.dump_version < %(newest)s),
             ungrouped AS MATERIALIZED (
                 SELECT h.id, max(f.content_at) AS came
                   FROM held h JOIN track_artists ta ON ta.artist_id = h.id AND ta.role = 'primary'
@@ -1127,8 +1136,8 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
                 SELECT h.name_key, h.dump_version, u.need
                   FROM held h CROSS JOIN LATERAL (
                        SELECT max({_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))}) AS need
-                       {_LISTED_UNHELD.format(a="h.id")}
-                          AND ({_SHELVED} OR EXISTS (SELECT 1 FROM ungrouped c WHERE c.id = h.id))) u
+                       {_LISTED_UNHELD.format(a="h.id", kinds=f"({_SHELVED} OR EXISTS "
+                                              "(SELECT 1 FROM ungrouped c WHERE c.id = h.id))")}) u
                 UNION ALL
                 SELECT h.name_key, h.dump_version, {_DAY_AFTER.format(t=_UTC_DAY.format(t="c.came"))}
                   FROM held h JOIN ungrouped c ON c.id = h.id
@@ -1136,7 +1145,7 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
                                      JOIN mbws_answers la ON la.kind = 'artist_release_groups' AND la.mbid = am.mbid
                                     WHERE am.artist_id = h.id AND la.answered_at > c.came)
                 UNION ALL
-                SELECT h.name_key, h.dump_version, {_DAY_AFTER.format(t=v_day)}
+                SELECT h.name_key, h.dump_version, left(h.dump_version, 8) || '-999999'
                   FROM held h JOIN ungrouped c ON c.id = h.id
                  WHERE h.fetched_at <= now() - interval '30 days'
                    AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = h.id))
@@ -1150,12 +1159,12 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
 
 def lists_more(conn, nk: str, version: str) -> bool:
     """MusicBrainz's list of an artist named `nk` still names a group of the
-    shelf's kinds that no row here holds, though the answer of `version` was
-    cut after the list was read: the answer left it out."""
+    shelf's kinds that no tracklist here holds, though the answer of `version`
+    was cut after the list was read: the answer left it out."""
     with conn.cursor() as cur:
         cur.execute(f"""SELECT EXISTS (
                           SELECT 1 FROM artists a CROSS JOIN LATERAL (
-                                 SELECT 1 {_LISTED_UNHELD.format(a="a.id")} AND {_SHELVED}
+                                 SELECT 1 {_LISTED_UNHELD.format(a="a.id", kinds=_SHELVED)}
                                     AND {_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))} <= %(v)s) x
                            WHERE lower(btrim(a.name)) = %(nk)s)""",
                     {"nk": nk, "v": version, "shelf": list(SHELF_PRIMARY),

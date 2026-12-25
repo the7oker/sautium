@@ -89,7 +89,7 @@ def parse_subject_key(value: str) -> Tuple[str, str]:
 _TABLE = {"mb": ("mb_slice_blobs", "name_key"), "lb": ("lb_slice_blobs", "artist_mbid")}
 
 
-_VERSION = re.compile(r"^\d{8}-\d{6}$")
+_VERSION = re.compile(r"[0-9]{8}-[0-9]{6}")
 
 
 def version_bound(conn, family: str) -> str:
@@ -100,13 +100,20 @@ def version_bound(conn, family: str) -> str:
         cur.execute("SELECT value->>'version' FROM user_settings WHERE key = %s",
                     (f"{family}_slice.published",))
         row = cur.fetchone()
-    if row and row[0] and _VERSION.match(row[0]):
+    if row and is_version(row[0]):
         return row[0]
     return (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y%m%d-%H%M%S")
 
 
 def is_version(version) -> bool:
-    return isinstance(version, str) and _VERSION.fullmatch(version) is not None
+    """A moment of the calendar, as MetaBrainz names its dumps."""
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        return False
+    try:
+        datetime.strptime(version, "%Y%m%d-%H%M%S")
+    except ValueError:
+        return False
+    return True
 
 
 def version_ok(version, bound: str) -> bool:
@@ -695,7 +702,7 @@ def _named_by(conn, kind: str, mbid: str, name: Optional[str]) -> bool:
         return bool(cur.fetchone()[0])
 
 
-def _clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
+def clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
     """'won' or 'lost' for one clash of a blob, None while its answers are
     missing (noted in `need`). An id under two MBIDs: this blob wins only
     where MusicBrainz knows its MBID and not the held one. One MBID under two
@@ -722,7 +729,7 @@ def clash_questions(conn, key: str, payload: str, need: list) -> None:
     """What the next unsettled clash of the blob asks MusicBrainz, into
     `need` — one clash at a time, the next only once the one before is won."""
     for row in _clash_rows(conn, key, payload):
-        if _clash_verdict(conn, row, need) != "won":
+        if clash_verdict(conn, row, need) != "won":
             return
 
 
@@ -754,7 +761,7 @@ def _settle_clashes(conn, key: str, b: dict, need: list) -> Optional[bool]:
         return True
     won = []
     for row in rows:
-        verdict = _clash_verdict(conn, row, need)
+        verdict = clash_verdict(conn, row, need)
         if verdict is None:
             return None
         if verdict == "lost":
