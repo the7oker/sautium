@@ -166,12 +166,13 @@ RATE = 1000
 
 class Deck:
     """The engine's loop turned by hand over its real ring: a track is two
-    seconds of its own number, decoded at once, its decoder over when `ends`
-    says so; the card reads as much as the test asks."""
+    seconds of its own number (a `silent` one opens and gives none), decoded
+    at once, its decoder over when `ends` says so; the card reads as much as
+    the test asks."""
 
-    def __init__(self, monkeypatch, rates: dict = {}, tracks: int = 5, bad: tuple = ()):
+    def __init__(self, monkeypatch, rates: dict = {}, tracks: int = 5, bad: tuple = (), silent: tuple = ()):
         self.e, self.queue, self.said, self.opened = _engine(monkeypatch, [True] * tracks)
-        self.slots = self.queue.snapshot()
+        self.slots, self.silent = self.queue.snapshot(), silent
         monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(Path(src).stem) in bad else
                             (rates.get(int(Path(src).stem), RATE), 2, 2.0))
         monkeypatch.setattr(self.e, "_open_stream", self._open)
@@ -181,16 +182,17 @@ class Deck:
         self.ends()
 
     def _open(self, rate, channels):
-        self.e._ring = engine_mod._Ring(8 * RATE, channels)
+        self.e._ring = engine_mod._Ring(16 * RATE, channels)
         self.e._stream_rate, self.e._stream_channels, self.e._written_frames = rate, channels, 0
         return True
 
-    def _decode(self, src, rate, channels, *_a, **_kw):
+    def _decode(self, src, rate, channels, seek_to, **_kw):
         n = int(Path(src).stem)
         self.opened.append(n)
         self.e._ffmpeg = types.SimpleNamespace(poll=lambda: None, kill=lambda: None)
         self.e._pump_stop.clear()
-        pcm = np.full((2000, channels), n, dtype=np.int32).tobytes()
+        frames = 0 if n in self.silent else max(0, 2000 - int(1000 * seek_to))
+        pcm = np.full((frames, channels), n, dtype=np.int32).tobytes()
         self.e._pump_loop(types.SimpleNamespace(stdout=io.BytesIO(pcm)), self.e._ring, channels, self.e._pump_stop)
 
     def ends(self):
@@ -330,6 +332,116 @@ def test_a_next_track_the_card_already_reads_gives_way_as_the_playing_one(monkey
     deck.edited(lambda q: q.remove(3))
     assert deck.opened == [2, 3, 4] and deck.at == ("playing", 3, 0.0)
     assert deck.hears(100) == [4]
+
+
+def _sought_to_its_end(monkeypatch):
+    """The third track sounds; the second, before it, was sought to its end."""
+    deck = Deck(monkeypatch)
+    deck.e._handle(engine_mod.Command("seek", seconds=2.0))
+    deck.ends()
+    deck.ends()
+    assert deck.opened == [2, 3, 2, 3, 4]
+    return deck
+
+
+def _cut_short(monkeypatch):
+    """The third track sounds; the file before it opened and held no sound,
+    lined up with it behind the first."""
+    deck = Deck(monkeypatch, silent=(2,))
+    deck.e._handle(engine_mod.Command("select", index=1))
+    deck.ends()
+    deck.ends()
+    deck.ends()
+    assert deck.opened == [2, 3, 1, 2, 3, 4] and deck.hears(2000) == [1]
+    return deck
+
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("silent", [_sought_to_its_end, _cut_short])
+@pytest.mark.parametrize("edit, plays, slot", [
+    (lambda q: q.append([_new(1)]), 4, 3),
+    (lambda q: q.remove(4), 5, 3),
+    (lambda q: q.remove(2), 4, 2),
+    (lambda q: q.insert_after(3, [_new(1)]), 1, 3),
+    (lambda q: q.reorder([q.item_at(n) for n in (1, 2, 3, 5, 4)]), 5, 3),
+], ids=["one more", "the next goes", "the silent one goes", "play next", "a new order"])
+def test_an_edit_after_a_track_that_gave_no_sound_stops_nothing(monkeypatch, silent, edit, plays, slot, paused):
+    """The silent track has the start frame of the one after it, and stayed
+    the first of the ring: any edit took the playing track for the one that
+    follows, looked again and again, and ended in "internal player error"."""
+    deck = silent(monkeypatch)
+    deck.e._advance()
+    assert deck.at == ("playing", 3, 0.0) and deck.hears(500) == [3]
+    if paused:
+        deck.e._state = "paused"
+    deck.edited(edit)
+    deck.e._state = "playing"
+    assert deck.hears(500) == [3]
+    deck.e._advance()
+    deck.e._emit_status()
+    assert deck.at == ("playing", slot, 1.0)
+    deck.ends()
+    assert deck.hears(1500) == [3, plays]
+    deck.e._advance()
+    assert deck.at == ("playing", slot + 1, 0.5)
+
+
+def test_what_took_the_place_of_a_track_behind_a_silent_one_plays(monkeypatch):
+    """The silent track is among those before the playing one: left out, a
+    removal of the playing one began it again."""
+    deck = _cut_short(monkeypatch)
+    deck.hears(500)
+    deck.e._advance()
+    deck.edited(lambda q: q.remove(3))
+    assert deck.opened[6:] == [4] and deck.at == ("playing", 3, 0.0)
+
+
+@pytest.mark.parametrize("silent", [(), (4,), (3, 4, 5), (3, 4, 5, 6, 7)])
+@pytest.mark.parametrize("edit", [
+    lambda q: q.remove(3),
+    lambda q: q.insert_after(2, [_new(1)]),
+    lambda q: q.reorder([q.item_at(n) for n in (7, 2, 6, 5, 4, 3, 1)]),
+    lambda q: [q.remove(3) for _ in range(5)],
+], ids=["the next goes", "play next", "a new order", "all that follow go"])
+def test_a_card_that_reads_on_under_an_edit_is_followed_track_by_track(monkeypatch, silent, edit):
+    """At each look the card has begun the very track to be taken back. It is
+    the playing one then, and the look goes on from there: a list of so many
+    tracks has no more looks than that, whatever their starts are."""
+    deck = Deck(monkeypatch, tracks=7, silent=silent)
+    while deck.e._ffmpeg is not None and len(deck.opened) < 6:
+        deck.ends()
+    looks, held = [], len(deck.e._boundaries)
+
+    def rewind(frame, stop):
+        looks.append(frame)
+        assert len(looks) < held
+        return False
+    monkeypatch.setattr(deck.e._ring, "rewind", rewind)
+    deck.edited(edit)
+    assert looks and deck.at[0] == "playing"
+
+
+def test_a_silent_track_the_card_passes_under_the_edit_that_removes_it_starts_nothing_again(monkeypatch):
+    """The card goes on over it to the one behind between the loop's look and
+    the taking back: that one plays on."""
+    deck = Deck(monkeypatch, silent=(3,))
+    deck.ends()
+    assert deck.opened == [2, 3, 4]
+    ring, rewind, heard = deck.e._ring, deck.e._ring.rewind, []
+    monkeypatch.setattr(ring, "rewind", lambda *a: (heard.append(deck.hears(1200)), rewind(*a))[1])
+    deck.edited(lambda q: q.remove(3))
+    assert heard == [[2, 4]] and deck.opened == [2, 3, 4] and deck.at == ("playing", 3, 0.2)
+
+
+def test_the_second_said_is_the_playing_tracks_wherever_it_sits_by_then(monkeypatch):
+    """The queue edited once more as the loop takes the edit before in: the
+    second was looked for by the slot's number, and found 0 — a play from the
+    top, a second listen."""
+    deck = Deck(monkeypatch)
+    renumber = deck.e._renumber
+    monkeypatch.setattr(deck.e, "_renumber", lambda: (renumber(), deck.queue.remove(1)))
+    deck.edited(lambda q: q.append([_new(1)]))
+    assert deck.at == ("playing", 1, 1.0)
 
 
 def test_a_track_that_waits_for_the_ring_to_drain_is_found_where_it_sits_then(monkeypatch):
