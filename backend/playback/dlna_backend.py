@@ -2883,13 +2883,21 @@ class DlnaBackend(PlayerBackend):
         # controller's still.
         if self._halts != halts:
             return True
-        self._parked = None
         # Read before the first slot is looked at, and it alone: the queue may
         # change meanwhile, and the slot asked for follows its track
         asked = None if again else self._queue.item_at(index)
+        waited = asked is not None and self._parked is not None and self._parked[0] is asked
         quality, seeks_opus = await self._as_chosen(asked, start_at)
         if self._halts != halts:
             return True
+        parked, self._parked = self._parked, None
+        if waited:
+            # Play pressed again on a slot that waits for its stream: the wait
+            # as it stands after the read, as in slot_ready — a Seek meanwhile
+            # moved its second; a Pause, a Stop or its track's removal ended it
+            if parked is None:
+                return True
+            start_at = parked[1]
         if asked is not None:
             index = self._queue.index_of(asked) or index
         first = index

@@ -1013,6 +1013,40 @@ def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy,
         assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
 
 
+@pytest.mark.parametrize("word,left", [("seek", ("loading", 14.0)), ("pause", ("paused", 12.0)),
+                                       ("stop", ("stopped", 0.0))])
+def test_a_word_on_a_waiting_slot_stands_though_a_second_play_reads_the_database(tmp_path, renderers, nodes, quality,
+                                                                                 monkeypatch, word, left):
+    """Play pressed again on a slot whose stream is on its way, its read of
+    the quality kept waiting: the Seek, the Pause or the Stop said meanwhile
+    is the newer word. The load took the second it was pressed at, and
+    waited on after a Pause."""
+    waiting = track(tmp_path, 1, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q = CanonicalQueue()
+    q.replace([waiting])
+    n = nodes(q, renderers(sink=PHONE_SINK))
+    n.backend.resume_at(1, 12.0)
+    assert n.backend.play()
+    wait_for(lambda: n.last.state == "loading", what="waiting on slot 1")
+    held, freed = threading.Event(), threading.Event()
+
+    def locked():
+        held.set()
+        assert freed.wait(60)
+        return "lossless"
+    sent = _commands_sent(monkeypatch)
+    monkeypatch.setattr(dlna_backend, "stream_quality", locked)
+    try:
+        assert n.backend.play() and held.wait(10)
+        assert n.backend.seek(14) if word == "seek" else getattr(n.backend, word)()
+    finally:
+        freed.set()
+    _through(sent)
+    assert (n.last.state, n.last.position) == left
+    assert (n.backend._parked is None) == (word != "seek")
+
+
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
 @pytest.mark.parametrize("preload", [True, False])
 def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,
