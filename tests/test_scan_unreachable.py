@@ -183,6 +183,26 @@ def test_a_folder_the_system_refuses_is_told_from_one_that_is_gone(
     assert notice["data"]["refused"] == "Permission denied"
     assert len(_files(cur)) == 1
 
+    # the album's own page, an open one of it asked again where the word alone changes (B-615 a)
+    import library_root
+    from playback.manager import reach_key
+    from routers.albums import get_album
+    cur.execute("SELECT album_id::text FROM album_variants")
+    [(album,)] = cur.fetchall()
+    page, key = get_album(album, None), reach_key()
+    assert page["away"]["refused"] == {"name": library_root.folder_name(library_root.given()[0]),
+                                       "reason": "Permission denied"}
+    assert page["away"]["why"] == "disk" and [v["refused"] for v in page["variants"]] == [True]
+    forbidden["refuses"] = False
+    library.rename(library.with_name("pulled"))
+    assert scanner.folder_unreachable(_look().path) is True
+    page = get_album(album, None)
+    assert page["away"]["refused"] is None and [v["refused"] for v in page["variants"]] == [False]
+    assert reach_key() not in ("", key)
+    library.with_name("pulled").rename(library)
+    forbidden["refuses"] = True
+    assert scanner.folder_unreachable(_look().path) is True and reach_key() == key
+
     forbidden["refuses"] = False
     (library / "a.flac").touch()
     assert scanner.folder_unreachable(_look().path) is False and _look().refused == ""
@@ -862,6 +882,24 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
     # the Library's snapshot carries it: the page says it once
     lib = settings_router._library_state()
     assert lib["scan"]["result"] == state["result"]
+
+
+def test_a_folder_refused_after_the_yes_is_said_in_the_refusals_own_words(
+        cur, library, main_module, monkeypatch, forbidden):
+    """B-615 a: the progress line said "no folder of these files is connected"."""
+    forbidden["refuses"] = False
+    _a_file_missing_beside(cur, library)
+    state = _rescan(main_module, monkeypatch)
+    real = scanner.prune_missing_files
+
+    def refused_then(*a, **kw):
+        forbidden["refuses"] = True
+        return real(*a, **kw)
+    monkeypatch.setattr(scanner, "prune_missing_files", refused_then)
+    _answer(main_module, state["prune_plan"]["id"], True)
+    assert state["progress"] == state["result"]["prune"]["refused"] == scanner.REMOVAL_NOT_ALLOWED.format(
+        reason="Permission denied")
+    assert _files(cur) == ["A/01.flac", "A/02.flac"]
 
 
 def test_removing_the_albums_away_is_refused_while_the_folder_is_gone(

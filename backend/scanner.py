@@ -43,6 +43,7 @@ from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
+import covers
 import file_stat
 import folder_pictures
 import left_out
@@ -389,6 +390,14 @@ def gone_prefixes() -> List[str]:
     with _looks_lock:
         looks = list(_looks.values())
     return sorted(look.path.rstrip("/") + "/" for look in looks if look.unreachable)
+
+
+def refused_prefixes() -> Dict[str, str]:
+    """Of gone_prefixes(), those of the folders that are there and that the
+    system does not let this node read, each with its word (folder_refused)."""
+    with _looks_lock:
+        looks = list(_looks.values())
+    return {look.path.rstrip("/") + "/": look.refused for look in looks if look.unreachable and look.refused}
 
 
 def check_folder(path: Optional[str] = None, wait: bool = False) -> None:
@@ -1273,6 +1282,20 @@ _SAME_STAT = """stat_mtime_ns IS NOT DISTINCT FROM CAST(:stat_mtime_ns AS bigint
              AND stat_ctime_ns IS NOT DISTINCT FROM CAST(:stat_ctime_ns AS bigint)
              AND file_size_bytes IS NOT DISTINCT FROM CAST(:file_size_bytes AS bigint)"""
 
+# What it wears is the picture this read found embedded in it, or it has none and
+# wears none of a file's: its folder's sleeve, which the walk follows
+# (folder_pictures.saw), "none", or the archive's front of its album — while its
+# tags name that album still (the bare columns are the old row's)
+_SAME_PICTURE = """CASE WHEN CAST(:picture AS uuid) IS NOT NULL THEN cover_id = CAST(:picture AS uuid)
+             ELSE EXISTS (SELECT 1 FROM covers c WHERE c.id = media_files.cover_id AND c.source_type <> 'embedded'
+                           AND (c.source_type = 'sentinel'
+                                OR starts_with(c.source_path, 'caa:')
+                                   AND media_files.raw_album IS NOT DISTINCT FROM CAST(:raw_album AS text)
+                                   AND media_files.raw_album_artist IS NOT DISTINCT FROM CAST(:raw_album_artist AS text)
+                                   AND media_files.raw_artist IS NOT DISTINCT FROM CAST(:raw_artist AS text)
+                                OR regexp_replace(c.source_path, '[^/]+$', '')
+                                   = regexp_replace(media_files.file_path, '[^/]+$', ''))) END"""
+
 _REREAD_SQL = text(f"""
     UPDATE media_files SET
         file_format = :file_format, is_lossless = :is_lossless,
@@ -1288,11 +1311,11 @@ _REREAD_SQL = text(f"""
         raw_track_name = :raw_track_name, raw_artist = :raw_artist,
         raw_album_artist = :raw_album_artist, raw_album = :raw_album, raw_year = :raw_year,
         raw_genre = :raw_genre, raw_composers = CAST(:raw_composers AS text[]),
-        -- a file that changed is decoded again and its cover looked for again;
-        -- a file read again only because the reader sees more (tags_read_rev)
-        -- keeps both
+        -- a file that changed is decoded again, and its cover looked for again
+        -- where the picture in it did too; a file read again only because the
+        -- reader sees more (tags_read_rev) keeps both
         decode_refused = CASE WHEN {_SAME_STAT} THEN decode_refused ELSE false END,
-        cover_id = CASE WHEN {_SAME_STAT} THEN cover_id END,
+        cover_id = CASE WHEN {_SAME_STAT} OR {_SAME_PICTURE} THEN cover_id END,
         -- the canon reads the file again when what it decides on moved: a
         -- name, a number, a total (the right-hand columns are the old row's)
         content_at = CASE WHEN stat_mtime_ns IS NOT NULL AND (
@@ -1311,6 +1334,7 @@ _REREAD_SQL = text(f"""
              OR disc_total IS DISTINCT FROM CAST(:disc_total AS integer))
             THEN now() ELSE content_at END
      WHERE id = :id
+    RETURNING CASE WHEN new.cover_id IS NULL THEN old.cover_id END::text AS outworn
 """)
 
 # A file replaced at its path by other material (another rip, a re-encode)
@@ -1368,6 +1392,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
     vacated: Set[str] = set()       # the tracks a file left
+    outworn: Set[str] = set()       # the pictures a file wears no more
     with get_db_context() as db:
         lock_credits(db)
         # each file's place in its copy as it now reads (canon.occurrence): a
@@ -1411,7 +1436,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
             st = md.get("stat")
             try:
                 with db.begin_nested():
-                    db.execute(_REREAD_SQL, {
+                    took_off = db.execute(_REREAD_SQL, {
                         "id": row.id, "file_format": md.get("file_format", "FLAC"),
                         "is_lossless": md.get("is_lossless", True),
                         "file_size_bytes": md.get("file_size_bytes"),
@@ -1431,7 +1456,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                         "raw_track_name": md.get("title"), "raw_artist": md.get("artist"),
                         "raw_album_artist": md.get("album_artist"), "raw_album": md.get("album"),
                         "raw_year": md.get("date"), "raw_genre": md.get("genre"),
-                        "raw_composers": md.get("composers")})
+                        "raw_composers": md.get("composers"), "picture": md.get("picture")}).scalar()
                     track_artist = md.get("artist") or md.get("album_artist")
                     old_key = (track_uuid(row.raw_track_name, row.raw_artist or row.raw_album_artist)
                                if row.raw_track_name else None)
@@ -1497,12 +1522,16 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                     derive_due.update({row.track_id, track})
                 if track != row.track_id:
                     vacated.add(row.track_id)
+                if took_off:
+                    outworn.add(took_off)
                 stats["reread"] += 1
                 if stats["reread"] % 100 == 0:
                     derive_composers(db, derive_due)
                     # a stop after this commit never comes to the settle below
                     derive_featured(db, derive_due)
                     derive_due.clear()
+                    covers.let_go(db, outworn)
+                    outworn.clear()
                     db.commit()         # the rows read so far: their locks go
                     lock_credits(db)
             except Exception as e:
@@ -1514,6 +1543,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
         # credits the tags no longer name (rehome_file_track carries them), on
         # a track other copies keep too
         settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True, vacated=vacated)
+        covers.let_go(db, outworn)
         db.commit()
 
 
@@ -2173,6 +2203,7 @@ class LibraryScanner:
                 "isrc": get_tag("isrc"),
                 "barcode": _barcode(get_tag("barcode")),
                 "composers": composer_names(tags),
+                "picture": covers.embedded_id(audio),
             }
 
             metadata["track_total"], metadata["disc_total"] = _declared_totals(tags)
@@ -3637,8 +3668,11 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
                 "SELECT artist_id FROM album_artists WHERE album_id = ANY(CAST(:a AS uuid[]))"),
                 {"a": part}))
 
+        outworn: set = set()
         for part in id_batches(missing_ids):
-            db.execute(text("DELETE FROM media_files WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})
+            outworn.update(filter(None, db.execute(text(
+                "DELETE FROM media_files WHERE id = ANY(CAST(:ids AS int[])) RETURNING cover_id::text"),
+                {"ids": part}).scalars()))
 
         # Only true orphans go (canon.identity.ORPHAN_TRACK_SQL): embeddings +
         # analysis_sources cascade with the track, and neither the node's own
@@ -3708,6 +3742,8 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
             elect_analysis_source(db, tid)
         if then is not None:
             then(db)
+        for part in id_batches(sorted(outworn)):
+            covers.let_go(db, part)
         db.commit()
     if committed is not None:
         committed()

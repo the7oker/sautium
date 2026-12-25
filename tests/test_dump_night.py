@@ -301,6 +301,58 @@ def test_a_newer_dump_found_in_the_window_begins_in_it(monkeypatch):
     assert store["test.last_update_at"]
 
 
+def test_a_download_asked_for_while_it_runs_is_the_one_that_runs(monkeypatch):
+    """B-609 b: the node answered 409, so the launcher's window said the
+    download "did not start" and the page drew its button again. Asked before
+    the disk is: what the running one wrote is no shortage of room."""
+    from fastapi import HTTPException
+    from routers import settings as settings_router
+    loader = _Loader("_night_loader_twice", latest="v2", loaded="v1")
+    job, _store = _job(monkeypatch, loader)
+    woke, room = [], {"can_fit": True, "required_gb": 20.0, "free_gb": 3.0}
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woke.append(1))
+    monkeypatch.setattr(loader, "disk_budget", lambda: room, raising=False)
+    going, over = threading.Event(), threading.Event()
+
+    def load(progress, force=False, hold=None):
+        going.set()
+        assert over.wait(WAIT)
+        return {}
+    monkeypatch.setattr(loader, "download_and_load", load, raising=False)
+    assert settings_router._dump_update(job, False) == {"success": True, "running": False}
+    assert going.wait(WAIT) and woke == []
+    room["can_fit"] = False
+    said = dict(job.state)
+    assert settings_router._dump_update(job, False) == {"success": True, "running": True}
+    assert woke == [1] and job.state == said                    # the page draws it anew, as it runs
+    over.set()
+    assert _until(lambda: not job.state["running"])
+    with pytest.raises(HTTPException) as full:
+        settings_router._dump_update(job, False)
+    assert full.value.status_code == 507
+
+
+def test_the_nights_job_a_person_asks_for_too_begins_past_the_windows_end(monkeypatch):
+    """Waiting for the music as the window ends, it left unbegun: the person
+    who pressed Download was told that it runs."""
+    from routers import settings as settings_router
+    loader = _Loader("_night_loader_asked", latest="v2", loaded="v1")
+    job, _store = _job(monkeypatch, loader)
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    load_meter.listening.set(True)
+    try:
+        end = time.time() + 0.5
+        assert job.nightly_check(until=end)
+        assert _until(lambda: job.state["waiting"])
+        assert settings_router._dump_update(job, False) == {"success": True, "running": True}
+        assert _until(lambda: time.time() > end)
+        load_meter.listening.interrupt()            # the nightly check's word at the window's end
+        assert not _until(lambda: not job.state["running"], 0.3)
+    finally:
+        load_meter.listening.set(False)
+    assert _until(lambda: loader.loads and not job.state["running"])
+
+
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     loader = _Loader("_night_loader_current", latest="v2", loaded="v2")
     job, store = _job(monkeypatch, loader)
@@ -336,7 +388,8 @@ def test_a_job_whose_window_ended_before_it_began_does_not_begin(monkeypatch):
     loader = _Loader("_night_loader_late", latest="v2", loaded="v1")
     job, store = _job(monkeypatch, loader)
     store["test.last_check"] = {"at": "2026-12-01T01:00:00+00:00", "outcome": "newer"}
-    job.run(False, until=time.time() - 1)
+    job._until = time.time() - 1
+    job.run(False)
     assert loader.loads == [] and not job.state["running"] and not job.state["error"]
     assert store["test.last_check"] == {"at": "2026-12-01T01:00:00+00:00", "outcome": "deferred"}
 
@@ -355,7 +408,8 @@ def test_the_windows_end_lets_go_of_a_job_waiting_for_the_music_to_begin(monkeyp
             return (end - 3600, end) if now < end else (end + 86400, end + 86400 + 3600)
 
     load_meter.listening.set(True)
-    t = threading.Thread(target=job.run, args=(False, end), daemon=True)
+    job._until = end
+    t = threading.Thread(target=job.run, args=(False,), daemon=True)
     t.start()
     assert _until(lambda: job.state["waiting"])
     n = dump_job.NightlyCheck((), _settings(3, 4))
@@ -400,7 +454,8 @@ def test_a_job_queued_in_the_quiet_hours_begins_at_their_end_and_says_until_when
     08:00: the job queued at 07:00 waits, its row says so, and begins at 08:00."""
     loader = _Loader("_night_loader_quiet", latest="v2", loaded="v1")
     job, store = _job(monkeypatch, loader)
-    t = threading.Thread(target=job.run, args=(False, time.time() + 60), daemon=True)
+    job._until = time.time() + 60
+    t = threading.Thread(target=job.run, args=(False,), daemon=True)
     t.start()
     assert _until(lambda: job.state["progress"] == "Waits for the quiet hours to end at 08:00")
     assert job.state["phase"] == "queued" and not job.load_active() and loader.loads == []
@@ -417,7 +472,8 @@ def test_a_job_queued_for_a_window_inside_the_quiet_hours_never_begins(monkeypat
     job, store = _job(monkeypatch, loader)
     store["test.last_check"] = {"at": "x", "outcome": "newer"}
     end = time.time() + 0.3
-    t = threading.Thread(target=job.run, args=(False, end), daemon=True)
+    job._until = end
+    t = threading.Thread(target=job.run, args=(False,), daemon=True)
     t.start()
     assert _until(lambda: job.state["waiting"])
     while time.time() < end:

@@ -354,6 +354,7 @@ def _block(start: str, end: str) -> str:
     return SOURCE[at:SOURCE.index(end, at) + len(end)]
 
 
+REFUSED_FOLDER = _block("  const REFUSED_FOLDER = {", "\n  };\n")
 NOTICES = r"""
 'use strict';
 const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -380,7 +381,7 @@ def test_a_folder_out_is_a_warning_with_its_albums_and_a_new_disk_offers_its_one
                                                  "refused": "Permission denied"}},
     ]
     copy = _block("  function noticeCopy(n, after = null) {", "\n  }\n")
-    script = NOTICES % {"copy": copy, "items": json.dumps(items)}
+    script = NOTICES % {"copy": REFUSED_FOLDER + copy, "items": json.dumps(items)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     streams, waits, empty, disk, refused, added = json.loads(out.stdout)
@@ -458,6 +459,7 @@ console.log(JSON.stringify(out));
 def _rows():
     src = "\n".join([
         _block("  const _count = ", ";\n"),
+        REFUSED_FOLDER,
         _block("  const SAFE_TO_PULL = ", ";\n"),
         _block("  const _awayLine = ", ";\n"),
         _block("  const _removeAwayLabel = ", ";\n"),

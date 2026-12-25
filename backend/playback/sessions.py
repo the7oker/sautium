@@ -29,7 +29,7 @@ from db_pool import (
     get_conn as _get_conn,
 )
 from play_stats import listen_track_sql
-from sql_queries import live_spans
+from sql_queries import live_spans, shown_cover
 from playback import tracker
 
 logger = logging.getLogger(__name__)
@@ -532,7 +532,8 @@ def _cover_for_track(cur, track_id: Optional[str], media_file_id: Optional[int],
     is the session's origin album: a phantom track sits on every album that
     lists it, so its art is that album's, not the first cover-bearing one."""
     if media_file_id is not None:
-        cur.execute("SELECT cover_id::text AS c FROM media_files WHERE id = %s",
+        cur.execute(f"SELECT ({shown_cover()})::text AS c FROM media_files mf "
+                    "JOIN album_variants av ON av.id = mf.album_variant_id WHERE mf.id = %s",
                     (media_file_id,))
         r = cur.fetchone()
         if r and r["c"]:

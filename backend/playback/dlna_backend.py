@@ -20,6 +20,7 @@ import codecs
 import contextlib
 import contextvars
 import logging
+import math
 import threading
 import time
 import uuid
@@ -75,6 +76,11 @@ _PROBE_TIMEOUT = 5.0
 _TRACK_END_SLACK = 3.0      # STOPPED within this many seconds of the length = track finished
 _RELTIME_TOLERANCE = 3.0    # a RelTime this close to our clock is the renderer's word on it
 _PENDING_PLAY_DEADLINE = 20.0   # a Play unconfirmed this long stops claiming `loading`
+# An error (_transport_error) that stands this long while nothing of the track
+# plays is the renderer's word on it; one it takes back sooner was a moment on
+# the way to playing
+_ERROR_STANDS = 5.0
+_STOP_STANDS = 2.0          # a stop as a track begins: its error may be said a little after it
 _COVER_DEADLINE_S = 5.0     # a phantom's cover fetch, which the track's start waits for (CAA's ~2 s)
 
 # One audio format's spellings across sink lists. The node names each format
@@ -716,10 +722,20 @@ class DlnaBackend(PlayerBackend):
         # for a Play to wait on
         self._load_halts = 0
         # Every Stop and Pause a person says, counted: one ends a walk past
-        # refused tracks (_load_and_play); and whether the start parked last
-        # was such a walk's
+        # refused tracks (_load_and_play)
         self._quiets = 0
-        self._park_walks = False
+        # The start in hand was no person's own: a track the renderer refuses
+        # is walked past while `_quiets` stands at this. None: his start, which
+        # stops there. And the tracks refused in a row up to it
+        self._walks_at: Optional[int] = None
+        self._walked = WalkedPast()
+        # Since when the renderer has reported an error on this load
+        # (monotonic). One it reported before the load says nothing of it, and
+        # some keep it until they play: inf until it is seen gone
+        self._error_since: Optional[float] = None
+        # The renderer has our URI and opens it (TRANSITIONING): its Play still
+        # pends, but a URI it names next is where it went on to
+        self._opening = False
         # The track a load of ours under way adopted its slot for: a queue
         # edit meanwhile moves that slot with it (queue_changed)
         self._load_item: Optional[QueueItem] = None
@@ -1022,7 +1038,8 @@ class DlnaBackend(PlayerBackend):
             if slot is None:
                 return
             self._parked = None
-            await self._load_and_play(slot, start_at=parked[1], walks=self._park_walks)
+            await self._load_and_play(slot, start_at=parked[1],
+                                      walks=self._walks_at is not None)
         if self._loop is None:
             return
         # Not through _call_async: a slot nobody waits on must not clear
@@ -1453,9 +1470,14 @@ class DlnaBackend(PlayerBackend):
         if state == "playing":
             self._ensure_poll()
         elif state == "stopped":
-            self._stop_poll()
             finished = (self._length > 0
                         and self._position >= self._length - _TRACK_END_SLACK)
+            if not finished and self._beginning():
+                # Stopped, or refused: the error may come in an event of its
+                # own, so the poll reads both at once
+                self._ensure_poll()
+                return
+            self._stop_poll()
             if finished and self._unslotted is None:
                 await self._advance()
                 return
@@ -1635,13 +1657,28 @@ class DlnaBackend(PlayerBackend):
         """Reconcile one transport observation with a Play still awaiting
         the renderer. None: nothing pending, or the renderer just confirmed
         it — the observation is about the current track. 'starting': the
-        renderer is still idle on its way to playing; status stays
-        `loading` and nothing it reports may be attributed to this track.
-        'failed': it reported ERROR_OCCURRED — a stream it could not open."""
+        renderer is still idle, or opens the stream (TRANSITIONING) and may
+        yet fail to; status stays `loading` and nothing it reports may be
+        attributed to this track — but a URI it goes on to from there: the
+        next it holds, or another controller's (None, the caller's to read).
+        An error it reports is timed: whether it is its word on the track
+        is the poll's to say, which reads it again (_error_stands)."""
+        if not self._transport_error():
+            self._error_since = None
+        elif self._error_since is None:
+            self._error_since = time.monotonic()
         if not self._awaiting_play:
             return None
-        if state in ("playing", "paused"):
-            cur = getattr(self._dmr, "current_track_uri", None)
+        cur = getattr(self._dmr, "current_track_uri", None)
+        opens = self._dmr.transport_state == TransportState.TRANSITIONING
+        if opens and (not cur or cur == self._current_url):
+            self._opening = True
+        elif (self._opening and cur and cur != self._current_url
+              and (cur == self._next_url or cur not in self._handed)):
+            self._awaiting_play = False
+            self._seek_on_start = self._seek_due = None
+            return None
+        if state in ("playing", "paused") and not opens:
             if cur and cur != self._current_url:
                 # Still on the previous URI: the renderer works through our
                 # Stop/SetAVTransportURI/Play asynchronously, and KANN sat
@@ -1652,14 +1689,6 @@ class DlnaBackend(PlayerBackend):
                 return "starting"
             self._confirmed()
             return None
-        if self._transport_error():
-            self._awaiting_play = False
-            self._error = (f"'{self.label}' could not play this track — "
-                           "the renderer reported an error")
-            logger.warning("DLNA renderer reported ERROR_OCCURRED starting "
-                           "slot %d", self._index)
-            self._emit_now("stopped")
-            return "failed"
         self._emit_now("loading")
         return "starting"
 
@@ -1804,13 +1833,14 @@ class DlnaBackend(PlayerBackend):
         slot = self._queue.index_of(parked[0]) if parked is not None else None
         if slot is not None:
             self._index, self._resume = slot, parked[1]
-        elif self._said in ("playing", "paused") and self._unslotted is None:
+        elif (self._said in ("playing", "paused") or self._opening) and self._unslotted is None:
             # Where the audio was, as the track's end is judged (the poll's
             # stopped verdict): the clock runs only while it plays
             at = max(self._position, self._wall_estimate()) if self._said == "playing" else self._position
             if not (self._length > 0 and at >= self._length - _TRACK_END_SLACK):
                 self._resume = self._position
-                self._cut = self._queue.item_at(self._index)
+                if self._said != "loading":       # still opening, it had no listen to cut
+                    self._cut = self._queue.item_at(self._index)
             elif (after := self._queue.item_at(self._index + 1)) is not None:
                 self._index, self._resume = self._index + 1, 0.0
                 self._length = after.duration_seconds or 0.0
@@ -1818,7 +1848,7 @@ class DlnaBackend(PlayerBackend):
         self._held_item = self._queue.item_at(self._index)
         self._external, self._unslotted = True, None
         self._current_url = self._next_url = self._current_item = None
-        self._awaiting_play = False
+        self._awaiting_play = self._opening = False
         self._seek_on_start = self._seek_due = None
         if self._preload_task is not None:
             self._preload_task.cancel()
@@ -1901,7 +1931,7 @@ class DlnaBackend(PlayerBackend):
         a Play confirmed near its deadline left the Seek's wait over before
         the Seek was answered, and said it did not land (_not_landed). The
         Seek belongs to the load it is decided on (_seek_started)."""
-        self._awaiting_play = False
+        self._awaiting_play = self._opening = False
         target, self._seek_on_start = self._seek_on_start, None
         if target:
             second, cur = float(int(target)), self._current_url or ""
@@ -2045,6 +2075,70 @@ class DlnaBackend(PlayerBackend):
         return bool(var is not None and var.value
                     and str(var.value).upper() == "ERROR_OCCURRED")
 
+    async def _error_kept(self) -> Optional[float]:
+        """What `_error_since` starts at: none, or `inf` where the renderer
+        still says the error it reported before. Asked, for the last word
+        read may be from before our command took it away."""
+        if self._transport_error():
+            try:
+                await self._dmr._async_poll_state_variables("AVT", "GetTransportInfo", InstanceID=0)
+            except Detached:
+                raise
+            except UpnpError as e:
+                # The command went through; a renderer that is away is the poll's to say
+                logger.info("%s: its status not read again (%s)", self.label, e)
+        return math.inf if self._transport_error() else None
+
+    def _error_ours(self) -> bool:
+        """It reports an error, and not on a URI another controller gave it."""
+        cur = getattr(self._dmr, "current_track_uri", None)
+        return self._transport_error() and not (cur and cur not in self._handed)
+
+    def _error_stands(self) -> bool:
+        """The error it reports is its word on the track whose play is
+        pending: it has stood — or, one it kept from before, the pending
+        play's time is over and it is what the renderer says still."""
+        now = time.monotonic()
+        if self._error_since == math.inf:
+            return now - self._pending_since > _PENDING_PLAY_DEADLINE
+        return self._error_since is not None and now - self._error_since >= _ERROR_STANDS
+
+    def _error_came(self) -> bool:
+        """The error it reports came with this stop: one it played on under
+        is no reason of it."""
+        return (self._transport_error() and self._error_since is not None
+                and 0 <= time.monotonic() - self._error_since < _ERROR_STANDS)
+
+    def _beginning(self) -> bool:
+        """The renderer said it plays the slot's track and has reported no
+        second of it yet, within the time a pending play has. Past that a stop
+        is a stop: a renderer may play an Opus stream through without a second
+        reported (_adopt_reltime)."""
+        return (self._said == "playing" and not self._heard_on_load and self._unslotted is None
+                and time.monotonic() - self._pending_since <= _PENDING_PLAY_DEADLINE)
+
+    async def _refused_after_play(self) -> None:
+        """The renderer took the track and its error stood: refused, as by
+        its answer to the load (_item_refused)."""
+        logger.warning("DLNA: slot %d refused by the renderer (it reported ERROR_OCCURRED)", self._index)
+        if self._walks_at != self._quiets or self._unslotted is not None:
+            self._awaiting_play = False
+            self._error = (f"'{self.label}' could not play this track — "
+                           "the renderer reported an error")
+            self._emit_now("stopped")
+            return
+        full = self._walked.add(self._current_item)
+        self._error = self._walked.word
+        at = self._queue.index_of(self._current_item)
+        index = at + 1 if at is not None else self._index   # what took its place
+        if full or self._queue.item_at(index) is None:
+            self._awaiting_play = False
+            self._emit_now("stopped")
+            return
+        # Its play pends until the next load is under way: a stop the renderer
+        # says meanwhile is this error's, and ended the poll that walks on
+        await self._go_on(index)
+
     def _ensure_poll(self) -> None:
         if self._closed or self._gone:
             return
@@ -2071,6 +2165,7 @@ class DlnaBackend(PlayerBackend):
         (documented boundary exception, §2.6). Also our track-end detector:
         some renderers under-report the final GENA STOPPED."""
         self._misses = 0
+        stopped_since = None        # a stop as the track begins, not yet believed
         logger.info("position poll started (slot %d)", self._index)
         try:
             while True:
@@ -2113,10 +2208,9 @@ class DlnaBackend(PlayerBackend):
                 if self._load_gen != gen:
                     continue
                 state = self._state_name()
-                pending = self._settle_pending_play(state)
-                if pending == "failed":
-                    return
-                if pending:
+                if state != "stopped":
+                    stopped_since = None
+                if self._settle_pending_play(state):
                     probed = await self._probe_advancing()
                     if self._load_gen != gen:
                         continue
@@ -2132,6 +2226,19 @@ class DlnaBackend(PlayerBackend):
                                     "probe (rel=%.1f, transport says %s)",
                                     probed, state)
                         state = "playing"
+                    elif self._error_ours():
+                        if not self._error_stands():
+                            continue
+                        # Asked, not as last said: stopped, a renderer whose
+                        # events do not come names a URI only so
+                        cur, _ = await self._renderer_at()
+                        if self._load_gen != gen or self._loading or not self._awaiting_play:
+                            continue
+                        if cur and cur not in self._handed:
+                            self._taken_by_another()
+                        else:
+                            await self._refused_after_play()
+                        return
                     elif (time.monotonic() - self._pending_since
                             > _PENDING_PLAY_DEADLINE):
                         # Never confirmed, never denied, no error reported —
@@ -2152,6 +2259,8 @@ class DlnaBackend(PlayerBackend):
                     # Gapless boundary: this very reading (URI, duration,
                     # RelTime 0) is the next track's — adopt the slot first.
                     self._advanced_to_next(restart_poll=False)
+                    if self._awaiting_play:
+                        continue
                 elif cur and cur not in self._handed:
                     # A URI we never handed over: another controller took
                     # the renderer — never our slot on the clock, never its
@@ -2215,6 +2324,15 @@ class DlnaBackend(PlayerBackend):
                     pos = max(self._position, self._wall_estimate())
                     finished = (self._length > 0 and
                                 pos >= self._length - _TRACK_END_SLACK)
+                    if not finished and self._beginning():
+                        if self._error_came():
+                            # Its play is pending again until the error stands
+                            self._awaiting_play = True
+                            self._emit_now("loading")
+                            continue
+                        stopped_since = stopped_since or time.monotonic()
+                        if not self._transport_error() and time.monotonic() - stopped_since < _STOP_STANDS:
+                            continue
                     logger.info("position poll exit: device stopped (pos=%.1f/%.1f finished=%s)",
                                 pos, self._length, finished)
                     if finished and self._unslotted is None:
@@ -2506,9 +2624,12 @@ class DlnaBackend(PlayerBackend):
         # as it is asked — one queued behind another load ends too).
         # `walks`: a track the renderer refuses is walked past, under this one
         # lock — a tap waits its turn, and is the last word.
-        halts, quiets, walked = self._halts, self._quiets, WalkedPast()
+        halts, quiets = self._halts, self._quiets
         async with self._load_lock:
-            self._loading, self._load_halts, self._park_walks = True, halts, walks
+            self._loading, self._load_halts, self._walks_at = True, halts, quiets if walks else None
+            if not walks:
+                self._walked = WalkedPast()
+            walked = self._walked
             taking_back = self._taking_back = self._external
             try:
                 while True:
@@ -2739,7 +2860,7 @@ class DlnaBackend(PlayerBackend):
             self._position = ss or start_at   # so the loading state shows the target
             self._length = item.duration_seconds or 0.0
             self._error = walked.word   # something in the queue is playable after all
-            self._awaiting_play = False   # a new load supersedes an unconfirmed Play
+            self._awaiting_play = self._opening = False   # a new load supersedes an unconfirmed Play
             self._seek_due = None         # ...and the old load's Seek
             self._seek_missed = None      # ...and what was said of it
             self._heard_on_load = 0       # a new stream: what it reports is to be heard
@@ -2788,6 +2909,7 @@ class DlnaBackend(PlayerBackend):
         self._taking_back = False
         self._handed.add(url)
         await self._avt_retry("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=meta)
+        self._error_since = await self._error_kept()
         self._current_url, self._current_item = url, item
         self._unslotted = None      # a load of ours: a slot named again
         self._resume = self._held_item = None
@@ -2944,6 +3066,10 @@ class DlnaBackend(PlayerBackend):
         self._error = None        # said of the track before, or of the way to it
         self._seek_due = None
         self._heard_on_load = 0
+        # No Play of ours starts it: its time to begin, should the renderer
+        # report an error on it, runs from here (_beginning)
+        self._pending_since, self._error_since, self._opening = time.monotonic(), None, False
+        self._walks_at, self._walked = self._quiets, WalkedPast()
         self._rebaseline(0.0)     # gapless auto-advance → fresh track clock
         # The poll exits on any STOPPED observation (including the brief
         # blip some renderers emit at a gapless boundary) — a track that
@@ -2956,18 +3082,28 @@ class DlnaBackend(PlayerBackend):
         if restart_poll:
             self._ensure_poll()
         self._arm_preload()
-        self._emit_now("playing")
+        if self._transport_error():
+            # Moved on, and it could not open the track: pending, as after a
+            # Play of ours, until the error stands
+            self._awaiting_play = True
+        self._emit_now("loading" if self._awaiting_play else "playing")
 
     async def _advance(self) -> None:
-        """Track finished (STOPPED near the end) → play the next queue slot,
-        past one the renderer refuses (WalkedPast) — a person's own start stops
-        there: he asked for that track. One it does not answer for, or fails
-        for a reason of its own, is said as a tap's is: raised, it ended the
-        poll that called, or a task no one reads, and the slot stood `loading`
-        for good."""
-        if self._queue.item_at(self._index + 1) is not None:
+        """Track finished (STOPPED near the end) → play the next queue slot."""
+        self._walked = WalkedPast()
+        await self._go_on(self._index + 1)
+
+    async def _go_on(self, index: int) -> None:
+        """Slot `index`, the one before it over — played, or refused once it
+        was taken (_refused_after_play) —, past one the renderer refuses
+        (WalkedPast) — a person's own start stops there: he asked for that
+        track. One it does not answer for, or fails for a reason of its own,
+        is said as a tap's is: raised, it ended the poll that called, or a
+        task no one reads, and the slot stood `loading` for good."""
+        if self._queue.item_at(index) is not None:
             try:
-                await self._load_and_play(self._index + 1, walks=True)
+                if not await self._load_and_play(index, walks=True):
+                    self._awaiting_play = False     # nothing was loaded over the one refused
             except Exception as e:
                 self._cmd_failed(e, "load and play")
         else:
@@ -3096,6 +3232,7 @@ class DlnaBackend(PlayerBackend):
                 fresh_start = self._state_name() != "paused"
                 self._paused_by_node = self._pause_seen = self._played_seen = False
                 await self._avt_retry("Play", Speed="1")
+                kept = await self._error_kept()
                 # Paused → resumes where it was; stopped → UPnP Stop reset the
                 # position and Play starts the track over (KANN, live: the
                 # display sat at 151/151 while the track restarted).
@@ -3103,6 +3240,10 @@ class DlnaBackend(PlayerBackend):
                 self._awaiting_play = fresh_start
                 if fresh_start:
                     self._pending_since = time.monotonic()
+                    # His own start, of a track already loaded: it stops where
+                    # it is refused, and what was said of it is over
+                    self._walks_at, self._walked = None, WalkedPast()
+                    self._error, self._error_since, self._opening = None, kept, False
                     self._probe_last = None
                     # A Seek still waited for is the play-through's that
                     # ended: one into the last track's end, never seen

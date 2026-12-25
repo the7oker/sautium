@@ -227,6 +227,16 @@ class FakeRenderer:
         self.changed_only = False
         self._evented: dict[str, dict] = {}    # service key → its state as last evented
         self.faults: dict[str, list] = {}  # action → UPnP error codes to answer it with, in turn
+        # A stream it takes and cannot open: by its DIDL, None or how it goes —
+        # `first`, what it says before it stops with ERROR_OCCURRED (a transport
+        # state) and `lasts`, how long, `apart`, the seconds the error is said
+        # after the stop, each an event of its own, `rolls`, it goes on to the
+        # next it holds instead, `heals`, the seconds after which it plays it
+        # after all.
+        # Its status is OK again with a new URI — or, `keeps_error`, only once
+        # it plays
+        self.fails: Callable[[str], Optional[dict]] = lambda meta: None
+        self.keeps_error = False
         # Seconds after a Seek is answered until it takes effect: the renderer
         # plays on from where it was meanwhile, and says so
         self.seek_delay = 0.0
@@ -423,10 +433,37 @@ class FakeRenderer:
             self.uri, self.meta = self.next_uri, self.next_meta
             self.next_uri = self.next_meta = ""
             self._base, self._t0 = 0.0, self._now()
+            if self.fails(self.meta) is not None:
+                self.state, self.status, self._t0 = "STOPPED", "ERROR_OCCURRED", None
         else:
             self.state, self._base, self._t0 = "STOPPED", 0.0, None
             self.next_uri = self.next_meta = ""
         return True
+
+    async def _cannot_open(self, uri: str, first: Optional[str] = None, lasts: float = 1.5,
+                           apart: Optional[float] = None, rolls: bool = False, heals: Optional[float] = None):
+        if first:
+            await self.stage.sleep(lasts)
+        if self.uri != uri:
+            return
+        if rolls:
+            self.uri, self.meta, self.next_uri, self.next_meta = self.next_uri, self.next_meta, "", ""
+            self.state, self._base, self._t0 = "PLAYING", 0.0, self._now()
+            return await self._changed()
+        self.state = "STOPPED"
+        if apart is not None:
+            await self._changed()
+            if apart:
+                await self.stage.sleep(apart)
+            if self.uri != uri:
+                return
+        self.status = "ERROR_OCCURRED"
+        await self._changed()
+        if heals is not None:
+            await self.stage.sleep(heals)
+            if self.uri == uri and self.state == "STOPPED":
+                self.state, self.status, self._base, self._t0 = "PLAYING", "OK", 0.0, self._now()
+                await self._changed()
 
     async def _look(self):
         """Its stream's end, when it is there: the move and the event of it."""
@@ -495,15 +532,22 @@ class FakeRenderer:
             if not self.takes(args.get("CurrentURIMetaData", "")):
                 raise Fault(714, "Illegal MIME-type")
             self.uri, self.meta = args["CurrentURI"], args.get("CurrentURIMetaData", "")
-            self.state, self.status, self._base, self._t0 = "STOPPED", "OK", 0.0, None
+            self.state, self._base, self._t0 = "STOPPED", 0.0, None
+            if not self.keeps_error:
+                self.status = "OK"
         elif action == "SetNextAVTransportURI":
             self.next_uri, self.next_meta = args.get("NextURI", ""), args.get("NextURIMetaData", "")
         elif action == "Play":
             if not self.uri:
                 raise Fault(701, "Transition not available")
-            if self.state != "PLAYING":
+            how = self.fails(self.meta)
+            if how is not None:
+                if how.get("first"):
+                    self.state = how["first"]
+                self.stage.ensure_future(self._cannot_open(self.uri, **how))
+            elif self.state != "PLAYING":
                 self._base, self._t0 = self.position(), self._now()
-                self.state = "PLAYING"
+                self.state, self.status = "PLAYING", "OK"
         elif action == "Pause":
             if self.state == "PLAYING":
                 self._base, self._t0, self.state = self.position(), None, "PAUSED_PLAYBACK"
@@ -4070,6 +4114,318 @@ def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy,
     n.backend.slot_ready(2, waits)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=8, what="slot 3 playing")
     assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+
+
+# -- a track the renderer takes and then reports an error on (B-610 b) -----------
+
+def _cannot_open(*tracks: int, **how) -> Callable[[str], Optional[dict]]:
+    """FakeRenderer.fails for these of the queue's tracks."""
+    return lambda meta: how if any(f">Track {k}<" in meta for k in tracks) else None
+
+
+@pytest.mark.parametrize("first", [None, "TRANSITIONING", "PLAYING"])
+@pytest.mark.parametrize("events", [True, False])
+def test_a_next_track_the_renderer_reports_an_error_on_is_walked_past_and_said(
+        tmp_path, proxy, renderers, nodes, quality, events, first):
+    """It stopped the queue there. Said by its events or read by the poll
+    alone, before it said it plays the track or after."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2, first=first)
+    r.notifying = events
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3 and n.last.position >= 1, seconds=30,
+                what="slot 3 playing")
+    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    if first != "PLAYING":
+        assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}     # no listen, no skip
+    plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
+    assert n.last.queue_index == 3
+
+
+@pytest.mark.parametrize("first", [None, "TRANSITIONING"])
+@pytest.mark.parametrize("events", [True, False])
+def test_an_error_of_a_moment_costs_no_track(tmp_path, proxy, renderers, nodes, quality, events, first):
+    """A renderer that reports the error on its way to playing plays that track."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2, first=first, heals=3.0)
+    r.notifying = events
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2 and n.last.position >= 3, seconds=20,
+                what="slot 2 playing")
+    assert "error" not in n.last.extra and "stopped" not in {s.state for s in n.statuses[1:]}
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=12, what="slot 3 playing")
+    assert "error" not in n.last.extra
+
+
+@pytest.mark.parametrize("failing, first, stands, word", [
+    ((2,), None, 2, "“Track 2” doesn't play here — skipped"),
+    ((2, 3, 4), "TRANSITIONING", 4, "3 tracks don't play here — skipped"),
+    (range(2, 12), None, 6, "too many unplayable tracks"),
+    (range(2, 12), "TRANSITIONING", 6, "too many unplayable tracks")])
+def test_a_tail_the_renderer_reports_errors_on_ends_the_queue_with_a_word(
+        tmp_path, proxy, renderers, nodes, quality, failing, first, stands, word):
+    """By the same rule as one it refuses at once: five in a row, Play tries
+    again the one it stands on."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=max(failing))
+    r.fails = _cannot_open(*failing, first=first)
+    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=60, what="the word")
+    assert (n.last.queue_index, n.last.extra["error"]) == (stands, word)
+    last = _file(r)
+    r.fails = lambda meta: None
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
+    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+
+
+@pytest.mark.parametrize("events", [True, False])
+@pytest.mark.parametrize("apart", [0.0, 0.5, 1.2])
+def test_an_error_said_after_its_stop_is_no_plain_stop(tmp_path, proxy, renderers, nodes, quality, apart, events):
+    """The stop alone, the status in an event of its own, the poll reading between them or not."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2, first="PLAYING", apart=apart)
+    r.notifying = events
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=20, what="slot 3 playing")
+    assert "stopped" not in {s.state for s in n.statuses[1:]}
+
+
+@pytest.mark.parametrize("events", [True, False])
+def test_a_track_moved_on_to_gaplessly_that_cannot_open_is_walked_past(
+        tmp_path, proxy, renderers, nodes, quality, events):
+    """No Play of the node's starts it: the renderer moves on to the URI it
+    holds and reports the error there."""
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=6.0) for k in range(1, 4)])
+    r = renderers(sink=AK_CONNECT_SINK)
+    r.fails = _cannot_open(2)
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    wait_for(lambda: r.called("SetNextAVTransportURI"), what="the next armed")
+    r.notifying = events
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=20, what="slot 3 playing")
+    assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
+    # With no event the poll reads slot 1 over, and loads slot 2 itself
+    assert len(r.called("SetAVTransportURI")) == (2 if events else 3)
+    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+
+
+def test_a_refusal_and_an_error_after_it_are_one_run(tmp_path, proxy, renderers, nodes, quality):
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=4)
+    r.faults["SetAVTransportURI"] = [716]
+    r.fails = _cannot_open(3)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 4, seconds=25, what="slot 4 playing")
+    assert n.last.extra["error"] == "2 tracks don't play here — skipped"
+
+
+def test_an_error_kept_from_the_track_before_is_no_word_of_this_one(tmp_path, proxy, renderers, nodes, quality):
+    """A renderer whose status says ERROR_OCCURRED until it plays: the next
+    track, slow to open, was not refused by it."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.keeps_error, r.notifying = True, False
+    broken, slow = _cannot_open(2), _cannot_open(3, heals=9.0)
+    r.fails = lambda meta: slow(meta) if slow(meta) is not None else broken(meta)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=40, what="slot 3 playing")
+    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+
+
+def test_play_again_on_a_renderer_that_keeps_its_error_waits_for_the_track(
+        tmp_path, proxy, renderers, nodes, quality):
+    """Refused once, Play asks for it again: the status still says the last error as it opens the track."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.keeps_error, r.notifying = True, False
+    r.fails = _cannot_open(2)
+    assert n.backend.select(2)
+    plays_until(r, lambda: n.last.extra.get("error"), seconds=12, what="the error said")
+    r.fails = _cannot_open(2, heals=9.0)
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=14, what="slot 2 playing")
+    assert n.last.queue_index == 2 and "error" not in n.last.extra
+
+
+def test_a_refused_track_with_nothing_playable_after_it_stays_stopped(tmp_path, proxy, renderers, nodes, quality):
+    """The renderer's next event said "loading" of a queue that had stopped."""
+    r, q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    q.item_at(3).play = {"kind": "unplayable", "reason": "no provider has it"}
+    r.fails = _cannot_open(2)
+    plays_until(r, lambda: n.last.state == "stopped", seconds=20, what="the stop")
+    word = n.last.extra["error"]
+    asyncio.run_coroutine_threadsafe(n.backend._handle_state_change(), n.backend._loop).result(5)
+    r.stage.rest()
+    assert (n.last.state, n.last.extra.get("error")) == ("stopped", word) and "skipped" in word
+
+
+@pytest.mark.parametrize("events", [True, False])
+def test_the_track_an_error_is_judged_on_removed_the_one_in_its_place_plays(
+        tmp_path, proxy, renderers, nodes, quality, events):
+    r, q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=5)
+    r.fails = _cannot_open(2)
+    r.notifying = events
+    plays_until(r, lambda: r.status == "ERROR_OCCURRED", seconds=12, what="the error")
+    assert n.backend.queue_remove(2)
+    q.remove(2)
+    n.backend.queue_changed("remove")
+    plays_until(r, lambda: n.last.state == "playing", seconds=20, what="playing")
+    assert q.item_at(n.last.queue_index).title == "Track 3"
+
+
+def test_a_stop_said_as_the_walk_waits_its_turn_does_not_end_it(tmp_path, proxy, renderers, nodes, quality):
+    """The error stands, and a read under the load's lock is out: an event of the stopped renderer's comes meanwhile."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2)
+    plays_until(r, lambda: r.status == "ERROR_OCCURRED", seconds=12, what="the error")
+    b, judged = n.backend, threading.Event()
+    asyncio.run_coroutine_threadsafe(b._load_lock.acquire(), b._loop).result(5)
+    walks_on = b._go_on
+
+    async def noted(index):
+        judged.set()
+        await walks_on(index)
+    b._go_on = noted
+    for _ in range(12):
+        if judged.is_set():
+            break
+        r.stage.clock.jump(1.0)
+        judged.wait(1.0)
+    assert judged.is_set()
+    asyncio.run_coroutine_threadsafe(b._handle_state_change(), b._loop).result(5)
+    b._loop.call_soon_threadsafe(b._load_lock.release)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=8, what="slot 3 playing")
+
+
+def test_a_tapped_track_the_renderer_reports_an_error_on_stops_there(tmp_path, proxy, renderers, nodes, quality):
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2)
+    assert n.backend.select(2)
+    plays_until(r, lambda: n.last.extra.get("error"), seconds=12, what="the error said")
+    assert (n.last.state, n.last.queue_index) == ("stopped", 2)
+    assert n.last.extra["error"] == "'Fake Renderer' could not play this track — the renderer reported an error"
+
+
+@pytest.mark.parametrize("word", ["stop", "pause"])
+def test_a_stop_while_an_error_is_judged_ends_the_walk(tmp_path, proxy, renderers, nodes, quality, word):
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2)
+    plays_until(r, lambda: r.status == "ERROR_OCCURRED", seconds=12, what="the error")
+    handed = len(r.called("SetAVTransportURI"))
+    assert getattr(n.backend, word)()
+    r.stage.reads(12)
+    r.stage.rest()
+    assert len(r.called("SetAVTransportURI")) == handed and n.last.queue_index == 2
+    assert n.last.state in ("stopped", "paused")
+
+
+def _breaks(r) -> None:
+    r.state, r.status, r._t0 = "STOPPED", "ERROR_OCCURRED", None
+    r._event_soon("avt")
+
+
+def test_a_track_that_breaks_after_it_was_heard_stops_as_before(tmp_path, proxy, renderers, nodes, quality):
+    """What was heard was not refused."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    _breaks(r)
+    plays_until(r, lambda: n.last.state == "stopped", seconds=5, what="the stop")
+    r.stage.reads(8)
+    r.stage.rest()
+    assert (n.last.state, n.last.queue_index) == ("stopped", 1)
+
+
+def test_an_opus_stream_that_breaks_with_no_second_reported_was_heard(tmp_path, proxy, renderers, nodes, quality):
+    """A DAP reads 0:00:00 all through one: half a minute of it is no refusal."""
+    quality["q"] = "opus_96"
+    r = renderers(sink=PHONE_SINK)
+    r.opus_position = False
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=90.0) for k in (1, 2)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 30, seconds=40, what="30 s of slot 1")
+    assert n.backend._heard_on_load == 0
+    _breaks(r)
+    plays_until(r, lambda: n.last.state == "stopped", seconds=5, what="the stop")
+    r.stage.reads(8)
+    r.stage.rest()
+    assert (n.last.state, n.last.queue_index) == ("stopped", 1) and "error" not in n.last.extra
+
+
+@pytest.mark.parametrize("events", [True, False])
+def test_a_stop_on_the_device_is_a_stop_whatever_its_status_said_as_it_played(
+        tmp_path, proxy, renderers, nodes, quality, events):
+    """ERROR_OCCURRED said while it plays, and no second reported: the person's stop is not the error's."""
+    quality["q"] = "opus_96"
+    r = renderers(sink=PHONE_SINK)
+    r.opus_position, r.notifying = False, events
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=90.0) for k in (1, 2, 3)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 3, seconds=10, what="3 s of slot 1")
+    r.plays_from(89.5)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2, seconds=100, what="slot 2")
+    r.status = "ERROR_OCCURRED"
+    r.stage.reads(8)
+    r.stage.rest()
+    r.state, r._base, r._t0 = "STOPPED", 0.0, None
+    r._event_soon("avt")
+    r.stage.reads(12)
+    r.stage.rest()
+    assert (n.last.state, n.last.queue_index) == ("stopped", 2) and "error" not in n.last.extra
+
+
+def test_a_track_it_still_opens_as_it_goes_on_to_the_next_costs_no_wait(tmp_path, proxy, renderers, nodes, quality):
+    """It opens slot 1 and moves on to the next it holds by itself: slot 2 is said as it plays."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    r.fails = _cannot_open(1, first="TRANSITIONING", lasts=3.0, rolls=True)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in range(1, 4)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    wait_for(lambda: r.called("SetNextAVTransportURI"), what="the next armed")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2, seconds=5, what="slot 2 said")
+    assert 1 not in {s.queue_index for s in n.statuses if s.state == "playing"}
+
+
+def test_a_renderer_taken_as_it_opens_our_track_is_said_and_keeps_the_spot(
+        tmp_path, proxy, renderers, nodes, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    r.fails = _cannot_open(2, first="TRANSITIONING", lasts=300.0)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=60.0) for k in range(1, 4)])
+    n = nodes(q, r)
+    assert n.backend.select(2)
+    r.stage.rest()
+    r.stage.reads(2)
+    r.another_loads("http://192.0.2.9/theirs.flac")
+    r.another_plays()
+    plays_until(r, lambda: n.last.extra.get("source") == "external", seconds=3, what="the takeover said")
+    spot = n.last.extra["resume"]
+    assert (spot["index"], spot["position"]) == (2, 0.0) and n.backend._cut is None
+
+
+def test_another_controllers_error_walks_past_nothing_of_ours(tmp_path, proxy, renderers, nodes, quality):
+    """It takes the renderer as our next track is on its way, and its own
+    stream breaks: nothing of ours is loaded over it."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2)
+    plays_until(r, lambda: r.status == "ERROR_OCCURRED", seconds=12, what="the error")
+    handed = len(r.called("SetAVTransportURI"))
+    r.another_loads("http://192.0.2.9/theirs.flac")
+    r.stage.reads(25)
+    r.stage.rest()
+    assert len(r.called("SetAVTransportURI")) == handed
+    assert n.last.extra.get("source") == "external"
+
+
+def test_another_controllers_error_that_no_event_tells_of_walks_past_nothing_either(
+        tmp_path, proxy, renderers, nodes, quality):
+    """Its URI is read only as it plays: stopped, it is asked before anything is loaded over it."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    r.fails = _cannot_open(2)
+    r.notifying = False
+    plays_until(r, lambda: r.status == "ERROR_OCCURRED", seconds=12, what="the error")
+    handed = len(r.called("SetAVTransportURI"))
+    r.another_loads("http://192.0.2.9/theirs.flac")
+    r.status = "ERROR_OCCURRED"
+    plays_until(r, lambda: n.last.extra.get("source") == "external", seconds=12, what="the takeover said")
+    r.stage.reads(5)
+    r.stage.rest()
+    assert len(r.called("SetAVTransportURI")) == handed
 
 
 @pytest.mark.parametrize("volume_too", [False, True])

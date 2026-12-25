@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 from db_pool import db_query as _db_query
 from hqplayer_client import file_path_to_uri
-from sql_queries import HERE, best_rip_order
+from sql_queries import HERE, best_rip_order, shown_cover
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,12 @@ def gone_prefixes() -> list:
     lock."""
     scanner = sys.modules.get("scanner")
     return scanner.gone_prefixes() if scanner is not None else []
+
+
+def refused_prefixes() -> dict:
+    """scanner.refused_prefixes(), read as gone_prefixes() is."""
+    scanner = sys.modules.get("scanner")
+    return scanner.refused_prefixes() if scanner is not None else {}
 
 
 # Provider-resolved track durations for phantom tracks MusicBrainz has NO length
@@ -639,11 +645,11 @@ def _file_lengths(items: list[QueueItem]) -> None:
 
 # -- item constructors -----------------------------------------------------
 
-_MEDIA_ITEM_SQL = """
+_MEDIA_ITEM_SQL = f"""
     SELECT mf.id, mf.file_path, mf.file_format, t.id::text AS track_uuid,
            t.title, mf.track_number, mf.duration_seconds,
            mf.cue_start_seconds, mf.cue_end_seconds,
-           mf.cover_id::text AS cover_id, al.cover_url, a.name AS artist, al.title AS album,
+           ({shown_cover()})::text AS cover_id, al.cover_url, a.name AS artist, al.title AS album,
            al.id::text AS album_id
     FROM media_files mf
     JOIN tracks t ON mf.track_id = t.id

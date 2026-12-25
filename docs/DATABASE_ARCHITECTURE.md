@@ -1965,19 +1965,34 @@ that cannot be read now — away, stalled, one file of it — says nothing, and
 nothing is kept (`NotNow`); until then it was read as "none", for good. Where a
 better source could not be read and the next one could, that one is shown and
 not kept. `media_files.cover_id` is NULL while it is to look for, and the
-sentinel where the disk has none: only then is the archive asked, at each
-showing, a miss known for a day.
+sentinel where the disk has none. Such a file (a damaged one, one nobody gave a
+picture) is shown with what its album's other files wear
+(`sql_queries.shown_cover`, since 2026-12-25, B-606): read at each showing,
+never stored on it, so it follows them; an artist's loose tracks share none.
+Where they have none either the archive is asked, at each showing, a miss known
+for a day.
 
 The cover follows its disk. A file whose stat moved is to look for again as
-the scan reads it (`scanner._REREAD_SQL`); so are the files of a folder whose
+the scan reads it, but where the picture embedded in it is the one it wears, or
+it has none and wears its folder's, or the archive's of the album its tags still
+name (`scanner._REREAD_SQL`, since 2026-12-25). So are the files of a folder whose
 sleeve came, changed or went, as the walk hands it in
 (`folder_pictures.saw`, over `library_pictures`). A look that ends after a scan
 met something newer keeps nothing (`covers._keep`). The first walk to hand in
 the sleeves (`SEEN_REV` 2) finds all of them new, and marks only the files that
 wear something else. Delta 139 marked what the older rule may have got wrong:
 every "none", every front of the archive's, every file written since its
-picture was kept. The look itself is each album's next showing. The picture a
-file wore before stays in `covers`, as a removed file's always did.
+picture was kept. The look itself is each album's next showing.
+
+A picture goes with the last that wore it (`covers.let_go`, since 2026-12-25,
+B-606), in the transaction of the event that took it off: the scan that read a
+file with another picture, the walk that met another sleeve, the owner's own
+removal of the files. Asked are the files, the sessions, the owner's and the
+friends' avatars, the artists' photos and the folders' pictures (every foreign
+key to `covers`, `covers._WORN_BY`), and the stored queue, whose rows name
+theirs. No start and no timer sweeps, and no event takes a picture it did not
+take off itself: one nobody wears may be one a look has just found. So what was
+left behind before stays, as does one a queue held at that event.
 
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner

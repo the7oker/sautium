@@ -237,6 +237,16 @@ def test_a_play_queued_while_its_output_does_not_answer_is_said_so_on_both_surfa
         assert definitions._h_play_album(album) == said
 
 
+def test_a_dump_download_that_runs_already_is_not_told_as_started(monkeypatch):
+    spec = importlib.util.spec_from_file_location("assistant_server_dumps", ROOT / "mcp" / "assistant_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    for tool in (server.mb_dump_download, server.lb_dump_download):
+        for running, status in ((False, "started"), (True, "already running")):
+            monkeypatch.setattr(server, "_backend_post", lambda path, body: {"success": True, "running": running})
+            assert json.loads(tool(confirm=True))["status"] == status
+
+
 # -- the system prompt -------------------------------------------------------------
 
 def _no_db(monkeypatch):

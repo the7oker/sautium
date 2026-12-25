@@ -71,9 +71,9 @@ _worker: Optional[threading.Thread] = None
 
 def _drain() -> None:
     while True:
-        job, force, until = _queue.get()
+        job, force = _queue.get()
         try:
-            job.run(force, until)
+            job.run(force)
         finally:
             _queue.task_done()
 
@@ -126,6 +126,9 @@ class DumpJob:
         self._pre_load = pre_load
         self._post_load = post_load
         self._passive = frozenset(passive_phases)
+        # The end of the night's window the job in hand begins before (start);
+        # none: a person asked for it. Under `lock`
+        self._until: Optional[float] = None
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
                                       "pct": None, "error": None, "waiting": False,
                                       "finishes_cut": False}
@@ -202,18 +205,24 @@ class DumpJob:
         """Queue the job. Refuses synchronously — the assistant must not report
         "started" — when the disk budget says no (surfaced in the state so
         the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running. Not on the disk's
-        word where a load that failed left tables without their indexes: the
+        a job of this family is already queued/running: that first, for the
+        room the running one takes is no shortage. Not on the disk's word
+        where a load that failed left tables without their indexes: the
         job builds those first (`pre_load`), which needs little of it, and
         asks before it loads (run). ``until``: the end of the night's window
         a nightly check queued it in — it begins only before then (a
-        person's Update has none)."""
+        person's Update has none, and lifts that of the night's job it
+        finds waiting)."""
+        with self.lock:
+            if until is None:
+                self._until = None
+            self._refuse_if_running()
         budget = self.loader.disk_budget()
         if not budget["can_fit"] and not (self._pre_load and self.loader.indexes_lost()):
             msg = _short_of_disk(budget)
             with self.lock:
-                if not self.state["running"]:
-                    self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
+                self._refuse_if_running()
+                self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
             self._notify()
             raise InsufficientDisk(msg)
         self._enqueue(force, until)
@@ -228,20 +237,25 @@ class DumpJob:
             logger.warning("%s: the last load was cut before its end; it is finished now", self.family)
             self._enqueue(False, None, finishes_cut=True)
 
+    def _refuse_if_running(self) -> None:
+        if self.state["running"]:
+            raise DumpBusy(f"{self.family} update already running")
+
     def _enqueue(self, force: bool, until: Optional[float], finishes_cut: bool = False) -> None:
         with self.lock:
-            if self.state["running"]:
-                raise DumpBusy(f"{self.family} update already running")
+            self._refuse_if_running()
+            self._until = until
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
-        _queue.put((self, bool(force), until))
+        _queue.put((self, bool(force)))
         _ensure_worker()
         self._notify()
 
-    def run(self, force: bool, until: Optional[float] = None) -> None:
+    def run(self, force: bool) -> None:
         """The worker's body. Re-checks the budget (a nightly check queues
         without the endpoint's check — a full disk must fail before the
         download, not 6 GB into it)."""
+        left = False
         try:
             with self.lock:
                 self.state.update(running=True, phase="checking", progress="Starting…",
@@ -260,14 +274,18 @@ class DumpJob:
             # check queued (NightlyCheck interrupts the switch there), and
             # such a job begins only inside it
             from desktop.p2p import load_meter
-            load_meter.listening.hold(stop=lambda: _past(until), on_wait=self._waiting,
+            load_meter.listening.hold(stop=lambda: _past(self._until), on_wait=self._waiting,
                                       on_line=self._said, quiet=True)
-            if _past(until):
+            with self.lock:
+                # Decided and left in one: a person's Update finds the job and
+                # lifts its end, or finds none and queues its own
+                left = _past(self._until)
+                if left:
+                    self.state.update(running=False, phase="", progress="", pct=None)
+            if left:
                 logger.info("%s update not begun: the night's window ended first — "
                             "the next window's check queues it again", self.family)
                 self._note_check("deferred")
-                with self.lock:
-                    self.state.update(phase="", progress="", pct=None)
                 return
             result = loader.download_and_load(self.progress, force=force, hold=self.music)
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())
@@ -280,8 +298,9 @@ class DumpJob:
                 self.state.update(error=str(e), progress=f"Failed: {e}")
             logger.error("%s update failed: %s", self.family, e, exc_info=True)
         finally:
-            with self.lock:
-                self.state["running"] = False
+            if not left:
+                with self.lock:
+                    self.state["running"] = False
             self._notify()
 
     def _waiting(self, held: bool) -> None:

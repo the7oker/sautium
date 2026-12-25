@@ -32,6 +32,7 @@ def _block(start: str, end: str = "\n  }\n") -> str:
 WORDS = "\n".join([
     _block("const NOT_HERE = {", "\n  };\n"),
     _block("function notHereWords(why) {"),
+    _block("const REFUSED_FOLDER = {", "\n  };\n"),
     _block("function albumOut(d) {"),
     _block("function albumRowKind(t, out) {"),
 ])
@@ -98,6 +99,21 @@ def test_an_album_partly_out_reads_each_row_by_its_own_file_and_keeps_play():
     streams = _album({"is_owned": True, "away": None, "away_part": {"why": "away", "streams": True},
                       "tracks": [OUT, HERE]})
     assert streams["rows"] == ["stream", "file"] and streams["out"]["noPlay"] is False
+
+
+@pytest.mark.parametrize("streams,albums", [
+    (True, "Its albums stream until it does: each track once in full."), (False, "Its albums cannot play until it does.")])
+def test_an_album_in_a_folder_the_system_refuses_says_so_and_never_a_disk_to_connect(streams, albums):
+    """B-615 a: nothing there is reconnected; the words are the notice's and
+    the Library row's, the folder named (test_library_screen_js holds theirs)."""
+    away = {"why": "disk", "refused": {"name": "/srv/music", "reason": "Permission denied"}, "streams": streams}
+    said = {"title": "Sautium cannot read /srv/music", "button": "Sautium cannot read /srv/music",
+            "text": f"The system does not let it (Permission denied). {albums}"}
+    whole = _album({"is_owned": True, "away": away, "away_part": None, "tracks": [OUT]})
+    assert whole == {"out": {"all": True, "streams": streams, "noPlay": not streams, **said},
+                     "rows": ["stream" if streams else "waits"]}
+    part = _album({"is_owned": True, "away": None, "away_part": away, "tracks": [HERE, OUT]})
+    assert part["out"] == {"all": False, "streams": streams, "noPlay": False, **said}
 
 
 LINE = "\n".join([
@@ -287,11 +303,13 @@ def test_the_variant_picker_names_a_copy_that_is_away_or_not_connected():
         {**rip, "away": False, "here": True},
         {**rip, "away": True, "here": False},
         {**rip, "away": False, "here": False},
+        {**rip, "away": False, "here": False, "refused": True},
         rip,                                                   # a payload of before the fields
         {**rip, "location": "hqplayer", "hqp_label": "Box", "away": False, "here": True},
     ]) + ".map"))
     base = "44.1 kHz · 16-bit · FLAC · Mamanet/Frisson"
-    assert said == [base, f"{base} · away", f"{base} · not connected", base, f"{base} · at Box"]
+    assert said == [base, f"{base} · away", f"{base} · not connected", f"{base} · cannot be read", base,
+                    f"{base} · at Box"]
 
 
 SESSION_ROWS = r"""
@@ -422,6 +440,7 @@ def test_a_queue_made_while_its_output_did_not_answer_is_said_by_the_status_alon
 
 
 FOLDERS = "\n".join([
+    _block("const REFUSED_FOLDER = {", "\n  };\n"),
     "const SAFE_TO_PULL = 'safe';",
     "const fmtNum = n => String(n);",
     "const _count = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;",
