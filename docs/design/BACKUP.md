@@ -139,7 +139,8 @@ plaintext inside the stream = a tar:
   the loaders / slice cycles fill them later; `-T` would leave the tables
   missing after the migrations runner skips the already-recorded `001`.
   A backup made while the MusicBrainz dump loads carries the schema of that
-  moment, a table's keys and indexes down until the load has built them again;
+  moment, a table's indexes down until the load has built them again (its keys
+  too in one made before 2026-12-25, when they began to come with the table);
   since 2026-12-24 (B-619) the restore builds what is missing against `001`,
   on the staged database after its migrations
   (`db_init.complete_dump_tables`). Such a backup made before restores whole
@@ -509,7 +510,27 @@ from the sketch above, each for a reason found while building:
   are taken in a `REPEATABLE READ` transaction that exports its snapshot
   (`pg_export_snapshot`), and `pg_dump --snapshot=<id>` dumps that same
   snapshot — so a restore is checked against the counts exactly, on a node
-  that keeps writing (listens, sync imports) throughout.
+  that keeps writing (listens, sync imports) throughout. The count's read
+  locks are given back before `pg_dump` starts, the snapshot kept (a
+  savepoint rolled back, since 2026-12-25): the session waits for a process
+  from there on, a wait PostgreSQL does not see, and a table it held closed a
+  ring no deadlock check found (B-645) — it for `pg_dump`, `pg_dump` for a
+  load's `DROP TABLE`, the load for it.
+- **A backup and a change of a table's place never meet at a table** (since
+  2026-12-25, BACKUP-LOAD-1, B-645). `pg_dump` holds a read lock on every
+  table to its end, so a `DROP`, a `TRUNCATE` or an `ALTER` asked beside it
+  waits as long, and everyone who comes to read that table waits behind it.
+  A backup holds one advisory lock shared, from before its snapshot to its end
+  (`node_backup.TABLES_LOCK_KEY`); who changes a table's place takes it alone,
+  as the first statement of the transaction that does it, with no table asked
+  for (`node_backup.take_tables`): a load of either dump, a table at a time
+  (`dump_common.change_place`), and each file of the migration runner. A load
+  waits with the old table whole and in use, its new one beside it, and its
+  row says so; the node's stop ends the wait
+  (`db_pool.WaitedPool.waits_in_server`). A Delete of a database does not wait: it is
+  refused with the reason (`dump_common.empty_tables`). The tables a load
+  fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are in no backup:
+  neither read, nor locked, nor carried.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
   table by name; `library_left_out`, which a scan makes again, with them since
   2026-12-23), the slice ledgers and caches included: MusicBrainz facts
@@ -672,7 +693,10 @@ from the sketch above, each for a reason found while building:
 - **Playback wins, across processes — over the weekly task.** pg_dump runs
   at below-normal priority and the writer loop of `backup create` pauses
   while HQPlayer plays on this machine (since 2026-11-28 the node's one
-  switch, `load_meter.listening`; before, any output playing). A backup a
+  switch, `load_meter.listening`; before, any output playing). Since
+  2026-12-25 it waits out music that plays already before it takes a lock, a
+  snapshot or a name for its file; music that begins later finds it holding
+  its snapshot, and a load's next table waits with it. A backup a
   person starts runs at once, beside the music (the owner's decision of
   2026-12-01, B-214): `backup create --now` — the Web UI's "Back up now"
   and the launcher's "Create backup…" pass it, a hand-run CLI says it, and

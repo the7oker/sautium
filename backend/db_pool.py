@@ -299,6 +299,7 @@ class WaitedPool(LivePool):
         self._out = {_OWN: 0, _MORE: 0, _FIRST: 0}
         self._lines: dict = {who: deque() for who in self._out}      # in the order they are served
         self._shut = False
+        self._in_server: set = set()         # the sessions that wait there (waits_in_server): their pids
         self._took: dict = {}                # id(connection) → (whose, the request's holds)
         super().__init__(minconn, maxconn, **connect)
 
@@ -329,14 +330,43 @@ class WaitedPool(LivePool):
     def end_waits(self) -> None:
         """Nobody waits from here on: who does now is refused, and who asks
         later gets what is free at once or is refused, as psycopg2's pool
-        does it. The node is stopping, and a wait would hold its stop."""
+        does it; a session that waits in the server is ended. The node is
+        stopping, and a wait would hold its stop."""
         with self._turns:
             self._shut = True
+            in_server = list(self._in_server)
             waited = [turn for line in self._lines.values() for turn in line]
             for line in self._lines.values():
                 line.clear()
         for turn in waited:
             turn.woken.set()
+        if in_server:
+            # Ended, not cancelled: a cancel that comes between two statements is dropped
+            try:
+                conn = psycopg2.connect(*self._args, **self._kwargs)
+                try:
+                    with conn, conn.cursor() as cur:
+                        cur.execute("SELECT pg_terminate_backend(pid) FROM unnest(%s) AS pid", (in_server,))
+                finally:
+                    conn.close()
+            except psycopg2.Error as e:
+                logger.warning("the sessions that wait in the server were not ended: %s", str(e).strip())
+
+    @contextmanager
+    def waits_in_server(self, conn):
+        """For the block, `conn` waits there for a lock another session may
+        keep for hours. The pool's close waits for the statement of every
+        connection, and the lock's request would outlive this process."""
+        pid = conn.info.backend_pid
+        with self._turns:
+            if self._shut:
+                raise psycopg2.pool.PoolError("the node is stopping")
+            self._in_server.add(pid)
+        try:
+            yield
+        finally:
+            with self._turns:
+                self._in_server.discard(pid)
 
     def _take(self, who: str, waits: bool) -> None:
         turn = None
@@ -442,6 +472,11 @@ def end_waits() -> None:
     pool = _pool
     if pool is not None:
         pool.end_waits()
+
+
+def ends_with_node(conn):
+    """WaitedPool.waits_in_server, of the shared pool."""
+    return _get_pool().waits_in_server(conn)
 
 
 def close_pool():

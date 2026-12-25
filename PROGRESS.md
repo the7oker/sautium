@@ -5212,8 +5212,9 @@ finished callback, and nothing watched the count of frames it took.
   db_init) skips WAL for the bulk write, and gives it the old one's place in a
   short transaction after: a failed COPY leaves the old table with its
   indexes, and a reader waits for the change of place alone: the TRUNCATE it did before held a person's Play
-  for the whole COPY (B-626). A key is built as an index first and made the
-  constraint after, so its build stops nobody's reading either. A
+  for the whole COPY (B-626). A key is built on the new table before it takes
+  the place, so a table is changed once and never stands without its key; the
+  change of place waits for a backup under way (B-645, `docs/design/BACKUP.md`). A
   DDL snapshot next to the archive makes a crash during the rebuild
   recoverable. Rebuild sets `maintenance_work_mem=1GB` +
   `max_parallel_maintenance_workers=4` per statement via SET LOCAL.

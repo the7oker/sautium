@@ -15,6 +15,7 @@ import tarfile
 import time
 import types
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -233,7 +234,7 @@ def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):
 def test_a_first_load_that_was_cut_is_finished_too(node, job):
     node.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
     node.cur.execute("TRUNCATE mb_area, mb_artist, mb_tag")
-    node.cut_at("mb_area")
+    node.cut_at("mb_artist")
     assert not mb.stats()["loaded"]
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"]
@@ -255,6 +256,53 @@ def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
     assert not mb.cut_short()
     ddl = dump_common.collect_index_ddl(node.conn, ["mb_artist"], str(saved))
     assert json.loads(saved.read_text()) == ddl and len(ddl["mb_artist"]) == len(node.whole["mb_artist"])
+
+
+def _keys(node):
+    return node.one("SELECT array_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) "
+                    "ORDER BY 1) FROM pg_constraint WHERE contype IN ('p', 'u') AND conrelid = ANY(%s::regclass[])",
+                    [t for t, _ in mb.TABLES])
+
+
+def test_a_load_cut_before_the_change_of_place_leaves_the_old_table_whole(node, job, monkeypatch):
+    """The new one stands beside it with its key: nothing the next start, a
+    load after it or a backup's restore trips on."""
+    keys = _keys(node)
+
+    @contextmanager
+    def cut(conn, progress_cb):
+        raise Cut()
+        yield
+    with monkeypatch.context() as m:
+        m.setattr(mb, "change_place", cut)
+        node.cut_at("nothing")
+    assert node.one("SELECT count(*) FROM pg_class WHERE relname IN ('mb_area_loading', 'mb_area_pkey_loading')") == 2
+    assert node.indexes() == node.whole and _keys(node) == keys and not mb.indexes_lost()
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert node.indexes() == node.whole and _keys(node) == keys
+    assert node.one(r"SELECT count(*) FROM pg_class WHERE relname LIKE '%%\_loading%%'") == 0
+
+
+@pytest.mark.parametrize("saved", ["ALTER TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY (id)",
+                                   "CREATE UNIQUE INDEX mb_artist_pkey ON public.mb_artist USING btree (id); ALTER "
+                                   "TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY USING INDEX mb_artist_pkey"],
+                         ids=["0.3.20", "since 2026-12-24"])
+@pytest.mark.parametrize("then", ["mended", "loaded"])
+def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, then):
+    """Its load put the table in place without the key and was cut there: the
+    key's one definition is the saved file's, in that release's words."""
+    keys, ddl = _keys(node), dump_common.live_index_ddl(node.conn, ["mb_artist"])
+    ddl["mb_artist"]["mb_artist_pkey"] = saved
+    Path(mb._saved_ddl_path("mbdump")).write_text(json.dumps(ddl))
+    node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
+    if then == "mended":
+        mb.mend_indexes()
+    else:
+        node.publish(NEW)
+        mb.stream_load("mbdump", NEW)
+        assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
+    assert _keys(node) == keys and node.indexes() == node.whole
 
 
 def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(node, job):

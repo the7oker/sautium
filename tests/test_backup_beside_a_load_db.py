@@ -1,0 +1,369 @@
+"""A backup and whoever changes a table's place, side by side on a real
+PostgreSQL (B-645).
+
+The backup held read locks on every table from its count on, a load's DROP
+TABLE waited for them, and pg_dump, started later, waited for the DROP: a ring
+one side of which is a wait of the backup's own process, so PostgreSQL saw no
+deadlock. The two stood for good, and behind the DROP everyone who read that
+table.
+
+The product's own create_backup, loads, Delete and migration runner. Who waits
+for whom is PostgreSQL's word (pg_locks, pg_blocking_pids), never a time: a
+join and a lock_timeout have a limit so that a red test ends.
+"""
+
+import io
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import PG
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+psycopg2 = pytest.importorskip("psycopg2")
+import psycopg2.extensions  # noqa: E402
+
+mb = pytest.importorskip("mb_dump_load")
+lb = pytest.importorskip("lb_dump_load")
+import db_pool  # noqa: E402
+import musicbrainz  # noqa: E402
+from desktop import db_init, node_backup as nb  # noqa: E402
+
+VERSION = "20261225-000000"
+SEED = bytes(range(32))
+LIMIT = 20.0                    # a red test's end, never a green one's proof
+NEW = "Contemporary Noise Orchestra"
+
+
+def _until(cond, what: str):
+    deadline = time.monotonic() + LIMIT
+    while not (got := cond()):
+        assert time.monotonic() < deadline, f"never came: {what}"
+        time.sleep(0.02)
+    return got
+
+
+def _archive(folder):
+    """MusicBrainz's core archive, its artists alone."""
+    none = r"\N"
+    text = "\t".join(["1", "7a0e6a7c-0000-4000-8000-000000000001", NEW, NEW, *[none] * 9, "", "0", none, "f",
+                      none, none]) + "\n"
+    with tarfile.open(folder / f"mbdump-{VERSION}.tar.bz2", "w:bz2") as tar:
+        info = tarfile.TarInfo("mbdump/artist")
+        info.size = len(text.encode())
+        tar.addfile(info, io.BytesIO(text.encode()))
+
+
+class Job(threading.Thread):
+    """`fn` on a thread of its own, its answer or its error kept."""
+
+    def __init__(self, fn):
+        super().__init__(daemon=True)
+        self.fn, self.gave, self.error = fn, None, None
+        self.start()
+
+    def run(self):
+        try:
+            self.gave = self.fn()
+        except BaseException as e:
+            self.error = e
+
+
+def _ended(*jobs):
+    for job in jobs:
+        job.join(LIMIT)
+    assert not [j for j in jobs if j.is_alive()], "they wait for each other for good"
+    for job in jobs:
+        if job.error is not None:
+            raise job.error
+
+
+class Node:
+    """One database of the test's own, holding one artist, and the backup of
+    it, which stands where `stand_at` says: `start` — before anything —,
+    `counted` — its numbers read, its pg_dump not started — or `dumping`,
+    pg_dump at work with every table's read lock."""
+
+    def __init__(self, dsn, folder, monkeypatch):
+        monkeypatch.setattr(db_pool.settings, "postgres_db", psycopg2.extensions.parse_dsn(dsn)["dbname"])
+        monkeypatch.setattr(db_pool, "_pool", None)
+        for loader in (mb, lb):
+            monkeypatch.setattr(loader, "_DATA", str(folder))
+        monkeypatch.setattr(mb, "VERSION_PATH", str(folder / "VERSION"))
+        _archive(folder)
+        self.dsn, self.out = dsn, folder / "backups"
+        self.conn = psycopg2.connect(dsn, application_name="the-test")
+        self.conn.autocommit = True
+        self.cur = self.conn.cursor()
+        self.cur.execute("INSERT INTO mb_artist (id, name) VALUES (1, 'Contemporary Noise Ensemble')")
+        # More than a pipe holds, so that a pg_dump nobody reads stands with its locks
+        self.cur.execute("INSERT INTO user_settings (key, value) SELECT 'made.up.' || n, to_jsonb("
+                         "(SELECT string_agg(md5(random()::text || n || k), '') FROM generate_series(1, 4000) k)) "
+                         "FROM generate_series(1, 20) n")
+        self.target = nb.PgTarget(host=PG["host"], port=PG["port"], user=PG["user"], password=PG["password"],
+                                  dbname=self.one("SELECT current_database()"))
+        self.said, self.stands, self.go = [], threading.Event(), threading.Event()
+        self._asks = 0
+        self.stand_at = "counted"
+
+    def one(self, sql, *params):
+        self.cur.execute(sql, params)
+        return self.cur.fetchone()[0]
+
+    def _progress(self, phase, **_fields):
+        self.said.append(phase)
+        self._asks = 0
+
+    def _wait_ok(self):
+        """The music, as it holds a backup at `stand_at`."""
+        self._asks += 1
+        at = "start" if not self.said else {("dumping", 1): "counted", ("dumping", 2): "dumping"}.get(
+            (self.said[-1], self._asks))
+        if at == self.stand_at and not self.go.is_set():
+            self.stands.set()
+            assert self.go.wait(6 * LIMIT)
+
+    def backup(self, **kw):
+        """A backup on its way, standing."""
+        job = Job(lambda: nb.create_backup(self.out, target=self.target, seed=SEED, username="made-up",
+                                           wait_ok=self._wait_ok, progress=self._progress, **kw))
+        assert _until(lambda: self.stands.is_set() or not job.is_alive(), "the backup's stand")
+        assert job.is_alive(), job.error
+        if self.stand_at == "dumping":
+            _until(lambda: self.locks("mb_artist", "AccessShareLock"), "pg_dump's locks")
+        return job
+
+    def load(self, **kw):
+        return Job(lambda: mb.stream_load("mbdump", VERSION, tables=[("mb_artist", "artist")], **kw))
+
+    def locks(self, table, mode):
+        """The sessions that hold `table` so."""
+        self.cur.execute("SELECT pid FROM pg_locks WHERE locktype = 'relation' AND granted AND mode = %s "
+                         "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                         "AND relation = %s::regclass", (mode, table))
+        return [pid for (pid,) in self.cur.fetchall()]
+
+    def holds(self, pid):
+        """The tables that session holds, however it does."""
+        self.cur.execute("SELECT relation::regclass::text FROM pg_locks "
+                         "WHERE pid = %s AND locktype = 'relation' AND granted", (pid,))
+        return [table for (table,) in self.cur.fetchall()]
+
+    def waiting(self):
+        """Who waits for a lock in this database: {pid: whom it waits for}."""
+        self.cur.execute("SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity "
+                         "WHERE datname = current_database() AND wait_event_type = 'Lock'")
+        return dict(self.cur.fetchall())
+
+    def names(self):
+        """A reader's question, answered or — behind a lock — refused in seconds."""
+        self.cur.execute("SET lock_timeout = '5s'")
+        self.cur.execute("SELECT name FROM mb_artist")
+        return [name for (name,) in self.cur.fetchall()]
+
+    def sessions(self):
+        return self.one("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND backend_type = 'client backend' AND pid <> pg_backend_pid()")
+
+    def close(self):
+        self.go.set()
+        self.cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                         "WHERE datname = current_database() AND pid <> pg_backend_pid()")
+        _until(lambda: not self.sessions(), "every session's end")
+        db_pool.close_pool()
+        self.cur.execute("DELETE FROM mb_artist; DELETE FROM mb_genre; DELETE FROM lb_recording; DELETE FROM lb_artist")
+        self.cur.execute("DELETE FROM user_settings WHERE key LIKE 'made.up.%'")
+        self.conn.close()
+
+
+@pytest.fixture
+def node(scratch_dsn, tmp_path, monkeypatch):
+    n = Node(scratch_dsn, tmp_path, monkeypatch)
+    try:
+        yield n
+    finally:
+        n.close()
+
+
+# ── the ring ─────────────────────────────────────────────────────────────────
+
+def test_a_backup_that_waited_for_the_music_and_a_load_both_end(node):
+    """The backup counted and waits for the music, a load has a table ready,
+    the music stops and pg_dump starts."""
+    backup = node.backup()
+    load = node.load()
+    _until(node.waiting, "the load's wait")
+    node.go.set()
+    _ended(backup, load)
+    assert backup.gave["path"].exists() and node.names() == [NEW]
+
+
+def test_whoever_asks_for_a_whole_table_makes_no_ring_with_a_backup(node):
+    """Not a load: the peer surface alters its tables at each start, a person
+    does by hand. The backup that has counted holds no table such a one could
+    wait for."""
+    backup = node.backup()
+    other = psycopg2.connect(node.dsn, options="-c lock_timeout=5s")
+    with other, other.cursor() as cur:
+        cur.execute("ALTER TABLE mb_artist ADD COLUMN IF NOT EXISTS name TEXT")
+    other.close()
+    node.go.set()
+    _ended(backup)
+
+
+def test_what_the_manifest_counts_is_what_pg_dump_writes(node):
+    """Rows that come between the count and pg_dump are in neither."""
+    backup = node.backup()
+    node.cur.execute("INSERT INTO user_settings (key, value) VALUES ('made.up.late', '1')")
+    node.go.set()
+    _ended(backup)
+    listed = backup.gave["manifest"]["database"]["tables"]["user_settings"]
+    assert listed == node.one("SELECT count(*) FROM user_settings") - 1
+    dump = _database_member(backup.gave["path"])
+    told = subprocess.run(["pg_restore", "-f", "-", "--data-only", "-t", "user_settings"], input=dump,
+                          capture_output=True, check=True).stdout.decode()
+    rows = told.split("FROM stdin;\n", 1)[1].split("\n\\.\n", 1)[0].split("\n")
+    assert len(rows) == listed and "made.up.late" not in told
+
+
+def _database_member(path) -> bytes:
+    with open(path, "rb") as fp:
+        reader = nb.BackupReader(fp)
+        reader.unlock_with_seeds([SEED])
+        reader.read_manifest()
+        return next(m.read() for m in reader.members() if m.name == nb.DB_MEMBER)
+
+
+def test_a_backup_the_music_holds_from_its_start_holds_nobody(node):
+    """The weekly one waits an evening through before it takes anything."""
+    node.stand_at = "start"
+    backup = node.backup()
+    assert not node.said and not node.sessions()
+    load = node.load()
+    _ended(load)
+    assert backup.is_alive() and node.names() == [NEW]
+    node.go.set()
+    _ended(backup)
+
+
+def test_a_backup_that_begins_waits_for_a_change_of_place_before_its_snapshot(node):
+    changing = psycopg2.connect(node.dsn)
+    with changing.cursor() as cur:
+        nb.take_tables(cur)
+        node.stand_at = "never"
+        backup = Job(lambda: nb.create_backup(node.out, target=node.target, seed=SEED, username="made-up"))
+        whom, = _until(node.waiting, "the backup's wait").values()
+        assert whom == [changing.info.backend_pid]
+        cur.execute("UPDATE mb_artist SET name = 'changed before the snapshot'")
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('made.up.changed', '1')")
+    changing.commit()
+    changing.close()
+    _ended(backup)
+    assert (backup.gave["manifest"]["database"]["tables"]["user_settings"]
+            == node.one("SELECT count(*) FROM user_settings"))
+
+
+# ── the others who want a table to themselves ────────────────────────────────
+
+@pytest.mark.parametrize("loader", [mb, lb], ids=["MusicBrainz", "ListenBrainz"])
+def test_a_delete_beside_a_backup_is_refused_at_once_and_takes_nothing(node, loader, monkeypatch):
+    monkeypatch.setattr(mb, "_rename_composers", lambda why: None)
+    node.stand_at = "dumping"
+    backup = node.backup()
+    with pytest.raises(RuntimeError) as said:
+        loader.delete_dump()
+    assert str(said.value) == ("A backup is being made. Wait until it has finished, or cancel it, "
+                               "then delete the database.")
+    assert node.names() == ["Contemporary Noise Ensemble"]
+    node.go.set()
+    _ended(backup)
+    other = psycopg2.connect(node.dsn)              # another load, at its change of place
+    with other.cursor() as cur:
+        nb.take_tables(cur)
+        with pytest.raises(RuntimeError, match="^a dump load is running$"):
+            loader.delete_dump()
+    other.close()
+    assert loader.delete_dump()["deleted"]
+
+
+def test_the_genre_list_is_stored_beside_a_backup(node, monkeypatch):
+    monkeypatch.setattr(musicbrainz, "genre_names", lambda: ["ambient", "dub techno"])
+    node.stand_at = "dumping"
+    backup = node.backup()
+    stored = Job(mb.load_genre_list)
+    _ended(stored)
+    assert backup.is_alive() and node.one("SELECT count(*) FROM mb_genre") == 2
+    node.go.set()
+    _ended(backup)
+
+
+def test_a_migration_waits_for_a_backup_and_holds_nothing_meanwhile(node):
+    name = node.one("SELECT filename FROM _schema_migrations ORDER BY id DESC LIMIT 1")
+    node.cur.execute("DELETE FROM _schema_migrations WHERE filename = %s", (name,))
+    node.stand_at = "dumping"
+    backup = node.backup()
+    said = []
+
+    def migrate():
+        conn = psycopg2.connect(node.dsn)
+        try:
+            return db_init.apply_migrations(conn, said.append)
+        finally:
+            conn.close()
+    runner = Job(migrate)
+    pid, = _until(node.waiting, "the runner's wait")
+    assert node.holds(pid) == []
+    assert said[-1] == nb.BACKUP_WAIT
+    node.go.set()
+    _ended(backup, runner)
+    assert runner.gave == 1
+
+
+def test_a_loads_own_tables_are_no_part_of_a_backup(node):
+    """A cut load's leftover, which the next load drops at the start of a COPY
+    that lasts minutes: pg_dump would wait for it, then not find it."""
+    assert not nb.working_tables(node.conn)         # and no table of the node's bears such a name
+    for table in ("mb_artist_loading", "lb_stage_recording", "lb_recording_new"):
+        node.cur.execute(f"CREATE TABLE {table} (n int)")
+    loading = psycopg2.connect(node.dsn)
+    with loading.cursor() as cur:
+        cur.execute("DROP TABLE mb_artist_loading, lb_stage_recording, lb_recording_new")
+        node.stand_at = "never"
+        backup = Job(lambda: nb.create_backup(node.out, target=node.target, seed=SEED, username="made-up"))
+        _ended(backup)
+    loading.commit()
+    loading.close()
+    listed = subprocess.run(["pg_restore", "--list"], input=_database_member(backup.gave["path"]),
+                            capture_output=True, check=True).stdout.decode()
+    assert " TABLE public mb_artist " in listed and not [
+        line for line in listed.splitlines() if "_loading" in line or "lb_stage_" in line or "_new" in line]
+
+
+# ── the node's stop ──────────────────────────────────────────────────────────
+
+def test_a_stop_of_the_node_ends_a_loads_wait_for_a_backup(node):
+    """Another program's backup: the node stops, and its load's wait would
+    hold the pool's close, and its lock's request the load after it."""
+    node.stand_at = "dumping"
+    backup = node.backup()
+    load = node.load()
+    _until(node.waiting, "the load's wait")
+    db_pool.end_waits()                             # the first word of main's shutdown
+    load.join(LIMIT)
+    assert not load.is_alive() and isinstance(load.error, psycopg2.Error)
+    assert backup.is_alive() and not node.waiting()
+    assert node.one("SELECT pg_try_advisory_xact_lock(%s)", mb.MB_LOAD_LOCK_KEY)
+    assert node.names() == ["Contemporary Noise Ensemble"]
+    db_pool.close_pool()
+    node.go.set()
+    _ended(backup)
+    _ended(node.load())                             # and the next start's load finds nothing in its way
+    assert node.names() == [NEW]

@@ -8,6 +8,7 @@ Handles:
 - Schema migrations (numbered SQL files)
 """
 
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -1941,7 +1942,9 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
     (backend/db_migrate.py at startup, Docker included) and a restore.
     Before the files it ends whatever session of the assistant's login is
     left in this database (end_assistant_sessions): a statement a stopped
-    backend's turn left running would hold the locks a delta waits for.
+    backend's turn left running would hold the locks a delta waits for. A
+    backup under way holds them too — a launcher's own, a console's — and is
+    waited for before the file, never inside it (node_backup.take_tables).
     After the files it states the assistant's grants (grant_assistant_reads):
     a new table gets its decision, a restored database its lost grants.
 
@@ -1958,6 +1961,15 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         logger.info("No migration files found")
         return 0
 
+    from desktop import node_backup
+
+    @contextlib.contextmanager
+    def waiting():
+        logger.info(node_backup.BACKUP_WAIT)
+        if progress_cb:
+            progress_cb(node_backup.BACKUP_WAIT)
+        yield
+
     ensure_migrations_table(conn)
     with conn.cursor() as cur:
         ended = end_assistant_sessions(cur)
@@ -1966,6 +1978,7 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
         # Get already applied migrations
         cur.execute(f"SELECT filename FROM {MIGRATIONS_TABLE}")
         applied = {row[0] for row in cur.fetchall()}
+        conn.commit()
 
         applied_count = 0
         for migration_file in migration_files:
@@ -1980,6 +1993,7 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
             sql = migration_file.read_text(encoding="utf-8")
 
             try:
+                node_backup.take_tables(cur, waiting)
                 cur.execute(sql)
                 cur.execute(
                     f"INSERT INTO {MIGRATIONS_TABLE} (filename, applied_at) VALUES (%s, clock_timestamp())",
@@ -2012,11 +2026,12 @@ def complete_dump_tables(conn) -> List[str]:
     """Build what a restored database's mb_* and lb_* tables lack of 001's
     keys and indexes, in the caller's transaction; returns their names.
 
-    A dump's load puts a table filled without them in the old one's place and
-    builds them one by one (mb_dump_load.stream_load), so a backup made meanwhile carries a schema
+    A dump's load puts a table filled without its indexes in the old one's
+    place — without its keys too until 2026-12-25 — and builds them one by one
+    (mb_dump_load.stream_load), so a backup made meanwhile carries a schema
     without them (B-619): no slice could land there (its ON CONFLICT names a
-    key), and the next load, which builds again what it finds, would leave them
-    out for good. For a schema the migrations brought up to date, and for the
+    key or a unique index), and the next load, which builds again what it
+    finds, would leave them out for good. For a schema the migrations brought up to date, and for the
     dumps' tables as a restore leaves them, empty: no row is read.
 
     The keys are read off empty tables 001's own statements make in a schema

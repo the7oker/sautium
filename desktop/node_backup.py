@@ -72,10 +72,11 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Callable, ContextManager, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 import psycopg2
 import psycopg2.extensions
@@ -146,6 +147,10 @@ ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
 # a scan left out (backend/left_out.py) are out too: a scan names them again.
 EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%", "library\\_left\\_out"]
 RIDING_TABLES = ["mb_refuted_bindings", "mb_link_attribute_type"]
+# What a dump's load fills beside its tables (mb_dump_load, lb_dump_load): no
+# backup reads, locks or carries one, for the load makes and drops them as it
+# goes, and one a cut load left is nobody's
+WORKING_TABLE_LIKES = ["mb\\_%\\_loading", "lb\\_stage\\_%", "lb\\_%\\_new"]
 # What a restore says of what did not come: a dump's completion marker
 # (its loader's), and the ledgers of the slices a node without it took
 DUMP_MARKERS = {"musicbrainz.db_version": "MusicBrainz", "listenbrainz.db_version": "ListenBrainz"}
@@ -247,6 +252,49 @@ class Refused(BackupError):
 
 class Cancelled(BackupError):
     pass
+
+
+# ---------------------------------------------------------------------------
+# A backup and whoever changes a table's place
+# ---------------------------------------------------------------------------
+
+# A DROP, a RENAME, a TRUNCATE, an ALTER wants a table to itself, and pg_dump
+# holds a read lock on every table to its end: asked beside a backup, such a
+# statement waits as long as the backup runs — an evening, with the music on —
+# and everyone who comes to read the table waits behind it (B-645). So the two
+# never meet at a table: a backup holds this key shared from before its
+# snapshot to its end, and who changes a table's place takes it alone, the
+# first of its transaction, with no table asked for yet (take_tables). A key of
+# its own beside the making's (backup.MAKING_LOCK_KEY), which says that a
+# backup is being made and refuses a second one: a load is neither.
+TABLES_LOCK_KEY = 0x53425442          # "SBTB"
+BACKUP_WAIT = "Waiting for the backup to finish"
+
+
+def try_tables(cur) -> bool:
+    """The tables taken as take_tables does it, or False at once: for who
+    refuses rather than waits."""
+    cur.execute("SELECT pg_try_advisory_xact_lock(%s)", (TABLES_LOCK_KEY,))
+    return cur.fetchone()[0]
+
+
+def backup_under_way(cur) -> bool:
+    """Whether a backup is why try_tables said no: the key held shared."""
+    cur.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks
+                                   WHERE locktype = 'advisory' AND granted AND mode = 'ShareLock' AND objsubid = 1
+                                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                                     AND classid = 0 AND objid = %s)""", (TABLES_LOCK_KEY,))
+    return cur.fetchone()[0]
+
+
+def take_tables(cur, waiting: Callable[[], ContextManager] = nullcontext) -> None:
+    """The tables taken to change the place of some, until the transaction
+    ends: its first statement, for what it held before would be waited for as
+    long as the backup runs. The wait, where there is one, is inside
+    `waiting()`."""
+    if not try_tables(cur):
+        with waiting():
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (TABLES_LOCK_KEY,))
 
 
 # ---------------------------------------------------------------------------
@@ -732,27 +780,33 @@ def _stderr_tail(tmp, limit: int = 2000) -> str:
     return data[-limit:].decode("utf-8", "replace").strip()
 
 
+_WORKING_SQL = "tablename LIKE ANY(%(working)s)"
 _EXCLUDED_SQL = "(tablename LIKE ANY(%(likes)s) AND tablename <> ALL(%(riding)s))"
 
 
-def _tables(conn, excluded: bool) -> List[str]:
+def _tables(conn, which: str) -> List[str]:
     with conn.cursor() as cur:
         cur.execute(f"""SELECT tablename FROM pg_tables
-                         WHERE schemaname = 'public' AND {'' if excluded else 'NOT '}{_EXCLUDED_SQL}
+                         WHERE schemaname = 'public' AND {which}
                          ORDER BY tablename""",
-                    {"likes": EXCLUDED_TABLE_LIKES, "riding": RIDING_TABLES})
+                    {"likes": EXCLUDED_TABLE_LIKES, "riding": RIDING_TABLES, "working": WORKING_TABLE_LIKES})
         return [r[0] for r in cur.fetchall()]
 
 
 def own_tables(conn) -> List[str]:
     """The tables whose rows a backup carries."""
-    return _tables(conn, excluded=False)
+    return _tables(conn, f"NOT {_EXCLUDED_SQL}")
 
 
 def excluded_tables(conn) -> List[str]:
     """The tables whose schema alone a backup carries (EXCLUDED_TABLE_LIKES
-    less RIDING_TABLES)."""
-    return _tables(conn, excluded=True)
+    less RIDING_TABLES and WORKING_TABLE_LIKES)."""
+    return _tables(conn, f"{_EXCLUDED_SQL} AND NOT {_WORKING_SQL}")
+
+
+def working_tables(conn) -> List[str]:
+    """The tables a backup has nothing of (WORKING_TABLE_LIKES)."""
+    return _tables(conn, _WORKING_SQL)
 
 
 def table_counts(conn, tables: List[str]) -> Dict[str, int]:
@@ -917,9 +971,10 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     and `username`). The row counts in
     the manifest and the dump come from ONE snapshot (`pg_export_snapshot` →
     `pg_dump --snapshot`), so a restore can be checked against them exactly
-    even while the node keeps writing. `wait_ok()` is called before every
-    read and blocks while the caller wants the job paused (the load meter's
-    playback hold); `cancel` ends the job and removes the partial file.
+    even while the node keeps writing. `wait_ok()` is called before anything
+    is held here and before every read, and blocks while the caller wants the
+    job paused (the load meter's playback hold); `cancel` ends the job and
+    removes the partial file.
     `machine` is the machine it is made on (machine_facts), which a restore
     compares with its own.
 
@@ -928,6 +983,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     cancel = cancel or threading.Event()
     wait_ok = wait_ok or (lambda: None)
     pubkey = seed_pubkey(seed)
+    wait_ok()
     out_dir.mkdir(parents=True, exist_ok=True)
     final_path = _unique_path(out_dir, backup_filename(pubkey))
     part_path = final_path.with_name(final_path.name[:-len(FILE_SUFFIX)] + PART_SUFFIX)
@@ -941,16 +997,29 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     proc = None
     stderr = tempfile.TemporaryFile()
     try:
+        # The session's, and before the snapshot: a table whose place changed
+        # after it would be read as empty, or not be there for pg_dump
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock_shared(%s)", (TABLES_LOCK_KEY,))
         conn.set_session(isolation_level=psycopg2.extensions.ISOLATION_LEVEL_REPEATABLE_READ,
                          readonly=True, autocommit=False)
         with conn.cursor() as cur:
             cur.execute("SELECT pg_export_snapshot()")
             snapshot = cur.fetchone()[0]
+            cur.execute("SAVEPOINT counting")
         facts = _database_facts(conn, target.dbname)
         migrations = facts.pop("migrations")
         tables = own_tables(conn)
         counts = table_counts(conn, tables)
         size = table_bytes(conn, tables)
+        working = working_tables(conn)
+        # The count's read locks go, the snapshot stays: this session waits
+        # for pg_dump from here on, which no lock graph shows, so a table it
+        # held would close a ring PostgreSQL sees no deadlock in — it for
+        # pg_dump, pg_dump for who asked for the table, that one for it
+        with conn.cursor() as cur:
+            cur.execute("ROLLBACK TO SAVEPOINT counting")
         check_cancel()
         manifest = {
             "format_version": FORMAT_VERSION,
@@ -973,6 +1042,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
             cmd = [target.tool("pg_dump"), "-h", target.host, "-p", str(target.port),
                    "-U", target.user, "-d", target.dbname, "-Fc",
                    *[f"--exclude-table-data=public.{t}" for t in facts["excluded"]],
+                   *[f"--exclude-table=public.{t}" for t in working],
                    f"--snapshot={snapshot}"]
             wait_ok()
             check_cancel()
