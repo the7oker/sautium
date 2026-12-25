@@ -14,15 +14,20 @@ where to verify it, and names the provider picked.
 
 Needs customtkinter and a display (Xvfb on Linux): the lab image has neither,
 so it runs where the launcher's own requirements are installed — the record
-says where it ran.
+says where it ran. Another customtkinter than theirs is refused by name:
+customtkinter 6 presses a button as the mouse lets go, 5 as it goes down, and
+the double-click's test was red under a 6 that a plain `pip install` had
+brought, on every tree.
 """
 
 import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 # The lab image has neither Tk nor customtkinter: skipped there, by name
 tkinter = pytest.importorskip("tkinter")
@@ -30,6 +35,12 @@ ctk = pytest.importorskip("customtkinter")
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     pytest.skip("no display", allow_module_level=True)
+
+[PINNED] = [Requirement(line) for line in (Path(__file__).resolve().parent.parent / "desktop" / "requirements.txt")
+            .read_text(encoding="utf-8").splitlines() if line.startswith("customtkinter")]
+if ctk.__version__ not in PINNED.specifier:
+    pytest.fail(f"customtkinter {ctk.__version__} here, the launcher's is {PINNED} (desktop/requirements.txt): "
+                "what these tests say of the window would be another toolkit's", pytrace=False)
 
 from desktop import setup_words  # noqa: E402
 
