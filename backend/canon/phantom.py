@@ -23,19 +23,27 @@ A phantom nothing credits is either canonized or DISCARDED: one that can't be ca
 like 'John Coltrane & Johnny Hartman' fall here too, being no single MB entity)
 carries no identity or discography, and every consumer (artist screen, missing-
 albums recommender) already filters to canonized artists — so it is invisible
-graph bloat. Each pass deletes the batch's failures (edges/members CASCADE); they
-re-mint from Last.fm on the next similar-sync if still relevant, and re-attempt
-then. One that something credits — the selector of an owned compilation, who
-performs on none of its tracks — or whose photo the owner set stays, unbound, as
-every stub does on a node fed by slices. Registered bands keep whole via the &↔and↔+ name-match and ARE canonized.
+graph bloat. Each pass deletes the batch's failures (edges/members CASCADE). Last.fm's
+next answer on the artist they are similar to mints those still in it again, and
+they are tried again then; it is asked for when the last one runs out, up to 30
+days on (sql_queries.ARTIST_SIMILAR_EXPIRED). One that something credits — the
+selector of an owned compilation, who performs on none of its tracks — or whose
+photo the owner set stays, unbound, as every stub does on a node fed by slices.
+Registered bands keep whole via the &↔and↔+ name-match and ARE canonized.
 
 On a node whose MB rows came from other nodes' slices (canon/confirm.py) the
 slice only nominates: every candidate is asked of MusicBrainz by MBID, the
 choice is re-made on its answers (names, then the albums' and the genres'
 channels on MusicBrainz's data), and nothing is discarded — a name the
-answers could not settle proves nothing, and a deleted stub never comes back.
+answers could not settle proves nothing, and a stub deleted here would be gone
+until Last.fm's next answer, its name with it, which the slice pool asks for.
 A stub kept unbound is taken again only when something could change its
 answer (_STUB_DUE_SQL): last_mb_sync is the attempt's watermark.
+
+A node with no MusicBrainz row at all, no dump and no slice yet, knows nothing of
+any name: the pass touches no stub, and all of them are due when the first rows
+come. Until 2026-12-25 it read "no row here" as "not in MusicBrainz" and deleted
+every similar artist a new node had just fetched.
 """
 import logging
 from collections import defaultdict
@@ -75,10 +83,15 @@ def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False
     """`artist_ids` narrows the pass to those stubs, due or not — the ones
     MusicBrainz's answers just woke; None sweeps every due stub."""
     import mb_answers
+    import mb_backend
     from canon import confirm
-    checked = confirm.required()
     stats = {"phantoms": 0, "not_in_mb": 0, "unambiguous": 0, "album_matched": 0,
              "disambiguated": 0, "inconclusive": 0, "canonized": 0, "discarded": 0}
+    if not mb_backend.LOCAL_DUMP and not mb_backend.refresh():
+        return stats
+    # With rows here, not `checked` is the dump's own marker held: the one case
+    # in which a name that is not found is not MusicBrainz's
+    checked = confirm.required()
 
     # Candidates: similar-artist stubs (track-less by construction) with no MB
     # anchor yet. Once resolved here, the regular stale_canonized_artists →
@@ -260,8 +273,7 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
     failures go too — on a node with the dump. A node without it keeps them,
     unbound: a name that MusicBrainz's answers could not settle is no proof it
     names nothing (a zero-match cannot be refuted by an MBID), and a deleted
-    stub never comes back — similars are fetched again only for artists that
-    never had them."""
+    stub is gone until Last.fm's next answer, up to 30 days on."""
     if dry_run:
         stats["would_canonize"] = len(chosen)
         stats["would_discard"] = (stats["not_in_mb"] + stats["inconclusive"]) if discard else 0
@@ -292,8 +304,8 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
         # Discard the batch's failures: every phantom this pass could not give
         # an MBID (not in MB, or namesakes genre couldn't split — collabs land
         # here) is invisible bloat, since downstream filters to canonized
-        # artists. Edges/members CASCADE; re-minted from Last.fm next sync if
-        # still similar. The dedup conflict-losers above are swept here too.
+        # artists. Edges/members CASCADE; Last.fm's next answer mints again
+        # what is still in it. The dedup conflict-losers above are swept here too.
         # Under the derives' lock, taken first (credits.lock_credits): a credit
         # a derive is writing for a stub is committed before the sweep reads,
         # never met by its delete on the RESTRICT key (B-292)

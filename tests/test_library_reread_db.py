@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -518,6 +519,27 @@ def test_a_copy_retagged_out_of_an_album_musicbrainz_wrote_leaves_its_tracklist(
         _tag(f, album="LP (fixed)")
     _scan()
     assert _album_rows(cur) == [("LP", 0, [1, 2]), ("LP (fixed)", 1, [])]
+
+
+def test_a_copy_retagged_onto_a_listed_album_is_of_its_record(cur, library, template):
+    """The canon's word on the copy, a group with no tracklist yet, was on the
+    tags it had: the album its new ones name keeps its own record."""
+    _clean(cur)
+    files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i) for i in (1, 2)]
+    _scan()
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
+    listed, group = str(album_uuid("Listed", "Aurora")), str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, release_year) VALUES (%s, 'Listed', %s, 1973)", (listed, group))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists", (listed,))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) "
+                "SELECT %s, track_id, 1, track_number + 4 FROM media_files", (listed,))
+    for f in files:
+        _tag(f, album="Listed")
+    _scan()
+    assert _album_rows(cur) == [("Listed", 1, [5, 6])]
+    cur.execute("SELECT al.musicbrainz_id::text, al.release_year, ar.name FROM albums al "
+                "JOIN album_artists aa ON aa.album_id = al.id JOIN artists ar ON ar.id = aa.artist_id")
+    assert cur.fetchall() == [(group, 1973, "Aurora")]
 
 
 def test_a_reread_and_a_retag_leave_a_copy_where_it_entered(cur, library, template):

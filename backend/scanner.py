@@ -1635,7 +1635,7 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                             # written of that release, picked as one: not of his loose tracks
                             for t in ("album_descriptions", "seed_picks"):
                                 db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": v.album_id})
-                        _update_album_uuid(db, v.album_id, target)
+                        _update_album_uuid(db, v.album_id, target, retagged=True)
                     else:
                         _merge_album_variants(db, target, variant_ids=[vid])
                     if minted:

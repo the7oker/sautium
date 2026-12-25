@@ -482,8 +482,10 @@ track's featured credits are all its files':
    "(feat. X)" MusicBrainz knows.
 A guest is the row bound to his MBID, but for one named after him and another
 of the credit ("Jeff Golub With Brian Auger", bound to Brian Auger by a canon of
-June 2026; `credits._resolve`, the album credits' too), else the row of his
-name. Never the file's own artist, a composer (MusicBrainz's names before its
+June 2026; `credits._resolve`, the album credits' too), and, since 2026-12-25,
+for one that bears another artist's name where a row of his own name stands
+("Marlowe", an artist and an alias of Marlow's, bound to Marlow by an album so
+tagged); else the row of his name. Never the file's own artist, a composer (MusicBrainz's names before its
 ";"), a special-purpose artist, "His Orchestra" and "Orchestra", nor the last
 name of a tag cut at ID3v1's 30 characters that MusicBrainz does not know. No
 MBID is written: one would make the canon derive a guest's whole discography.
@@ -720,9 +722,12 @@ him back once). Since then every delete of an artist, album or track is a sweep
 under one of the shared guards or a named merge, and
 `tests/test_delete_guards_db.py` reads the foreign keys: a new table is asked
 by the guard or said to go with the row. A sweep that is no act of the owner's
-asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A track merge is
-not guarded so: `track_id` cascades, so
-`_update_track_uuid`, the one track merge, copies the credits itself. The
+asks for his word on the photo too (`ARTIST_PHOTO_NOT_HIS`). A merge of two
+rows deletes one of them, so since 2026-12-25 (CANON-LOWS-1) the same test
+asks of every column that names one of the three what a merge makes of it
+(`FOLLOWS`), and holds what is said to go along to the merge's code: `track_id`
+cascades, so `_update_track_uuid`, the one track merge, copies the credits
+itself. The
 tag rows are DERIVED (since 2026-11-21, step 2b; `backend/credits.py`):
 each file keeps the composers its tags name (`raw_composers` on
 `media_files` and `hqp_library_files` — COMPOSER, TCOM, ©wrt, a cue's

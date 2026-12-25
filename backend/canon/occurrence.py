@@ -1148,7 +1148,7 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     peer's is its author's: the node's own binding replaces it). The phantom
     slots of other recordings a whole move carries are the settle's to send
     on (slots_off_owned), once every file is in its place."""
-    from canon.identity import _ensure_artist, _update_track_uuid, rehome_file_track
+    from canon.identity import _ensure_artist, _update_track_uuid, carry_stops, rehome_file_track
     from credits import derive_composers, lock_credits
     # the credits' lock before any row: the order every writer of credits
     # takes (credits.CREDITS_LOCK_KEY)
@@ -1182,6 +1182,7 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
                                VALUES (:id, :t, :tl, :k) ON CONFLICT (id) DO NOTHING"""),
                        {"id": new, "t": title, "tl": latinize(title), "k": k})
             db.execute(text("UPDATE hqp_library_files SET track_id = :new WHERE id = :id"), p)
+            carry_stops(db, old, new)
         else:
             existed = db.execute(text("SELECT 1 FROM tracks WHERE id = :new"), p).first()
             _update_track_uuid(db, old, new)

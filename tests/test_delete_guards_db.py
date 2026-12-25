@@ -8,14 +8,18 @@ deleted, his album credit cascaded with him, and the album stood under
 nobody — no artist page held it, and no scan brought him back. The schema is
 the list of what a delete takes along, so the guards are held to it here: a
 table that comes to reference one of the three is asked by its guard, or said
-here to go with the row and why.
+here to go with the row and why. And a merge of two rows, which deletes the one
+(CANON-LOWS-1: a duo lost a member with a member's old spelling), carries along
+what refers to it, or it is said here why that stays behind (FOLLOWS).
 
 On a real PostgreSQL — a scratch database built from the migrations — and,
 for the canon's pass, real FLAC files scanned into it."""
 
 import ast
+import inspect
 import re
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -32,7 +36,7 @@ import db_migrate  # noqa: E402
 import discography  # noqa: E402
 import scanner  # noqa: E402
 import sql_queries  # noqa: E402
-from canon import identity  # noqa: E402
+from canon import identity, migrations  # noqa: E402
 
 SELECTOR, ALBUM = "Selector Zed", "Night Bar"
 
@@ -63,7 +67,9 @@ def compilation(cur, library, template):  # noqa: F811
 
 
 def _phantom_canon(monkeypatch) -> dict:
+    import mb_backend
     from canon import confirm, phantom
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
     monkeypatch.setattr(confirm, "required", lambda: False)      # a node with the MusicBrainz dump
     return phantom.canonize_phantom_similars()
 
@@ -265,3 +271,130 @@ def test_every_delete_of_an_artist_album_or_track_is_a_guarded_sweep_or_a_named_
             f"{path}, {function}: a delete of {kind} with none of {names}")
     assert merges == MERGES
     assert found > len(MERGES)
+
+
+# ─── What follows in a merge ──────────────────────────────────────────────
+#
+# Every column that names an artist, an album or a track, foreign key or not,
+# and what becomes of it when its row is merged into another and deleted. An
+# answer of _FOLLOWS is held to the merge's code: it writes that table.
+
+_MOVES = "goes to the row that stays"
+_LACKED = "goes to the row that stays where that has none of its kind"
+_BETTER = "of the two rows' analyses of a kind the better made one stays"
+_ONE_RECORD = "goes to the row that stays; where the two are two records, only of the record that stays"
+_FOLLOWS = (_MOVES, _LACKED, _BETTER, _ONE_RECORD)
+_DROPPED = "a table of before 0.3.19 a delta still makes and photo_free_v1 drops"
+
+FOLLOWS = {
+    "tracks": {
+        **dict.fromkeys((
+            "album_tracks.track_id", "credits_due.track_id", "demo_plays.track_id", "hqp_ab_sittings.track_id",
+            "hqp_library_files.track_id", "listening_history.track_id", "listening_sessions.seed_track_id",
+            "media_files.track_id", "session_tracks.track_id", "stream_refusals.track_id", "sync_refusals.track_id",
+            "track_artists.track_id", "track_credits.track_id", "track_mbids.track_id", "withheld_records.track_id"),
+            _MOVES),
+        **dict.fromkeys(("lyrics_embeddings.track_id", "text_embeddings.track_id", "track_lyrics.track_id"), _LACKED),
+        **dict.fromkeys(("analysis_sources.track_id", "audio_features.track_id", "embeddings.track_id",
+                         "track_instruments.track_id"), _BETTER),
+        "local_play_stats.track_id": "counted again from the listens, which go along (play_stats)",
+        "track_rewrites.old_id": "the merge's own word, which the queue and an open listen follow",
+        "track_rewrites.new_id": "the merge's own word, which the queue and an open listen follow",
+    },
+    "albums": {
+        **dict.fromkeys(("ai_album_refusals.album_id", "album_variants.album_id", "listening_sessions.origin_album_id",
+                         "seed_picks.album_id", "session_tracks.album_id"), _MOVES),
+        **dict.fromkeys(("album_artists.album_id", "album_descriptions.album_id", "album_genres.album_id",
+                         "album_tracks.album_id"), _ONE_RECORD),
+        "album_credits.album_id": _OF_THE_ALBUM,
+        "ai_album_abstentions.album_id": "asked again of the row that stays",
+        "album_residue_asked.album_id": "asked again of the row that stays",
+        "artist_photo_picks.owned_albums": _DROPPED,
+    },
+    "artists": {
+        **dict.fromkeys(("album_artists.artist_id", "album_credits.artist_id", "artist_members.compound_artist_id",
+                         "artist_members.member_artist_id", "artist_photo_refusals.artist_id",
+                         "track_artists.artist_id", "track_credits.artist_id"), _MOVES),
+        "artist_photos.artist_id": _LACKED,      # the owner's own; any other is found again (artist_photo.recheck)
+        "artist_mbids.artist_id": "the caller's: a merge is what it decided of the binding",
+        **dict.fromkeys(("artist_bios.artist_id", "artist_bio_embeddings.artist_id", "artist_name_aliases.artist_id",
+                         "artist_tags.artist_id", "similar_artists.artist_id",
+                         "similar_artists.similar_artist_id"), _FETCHED),
+        **dict.fromkeys(("artist_kin.artist_id", "artist_kin.kin_artist_id", "artist_kin_seeds.artist_id"),
+                        "derived from the listens and MusicBrainz"),
+        **dict.fromkeys(("ai_slice_asks.artist_id", "lb_slice_requests.artist_id",
+                         "mb_refuted_bindings.artist_id"), _ASKED),
+        "pending_scrobble_artists.artist_id": _LINK_ONLY,
+        "artist_photo_bindings.artist_id": _DROPPED, "artist_photo_picks.artist_id": _DROPPED,
+    },
+}
+
+# What the uuid columns with no foreign key name instead (`table.column`). One
+# called after a track, an album or an artist is ours whatever this says.
+NO_ROW_OF_OURS = {
+    "the row's own id": ("*.id",),
+    "MusicBrainz's": ("*.gid", "*.gids", "*.mbid", "*.mbids", "*_mbid", "*_mbids", "albums.musicbrainz_id",
+                      "album_credits.release_group", "album_residue_asked.*_group", "mbws_*.*", "slice_check_plans.*",
+                      "slice_clashes.*", "slice_index.subject_*"),
+    "an address or a client, hashed": ("*.addr", "*_addr", "*.subnet", "*_subnet", "*ip_hash"),
+    "a text or a path, hashed": ("*.text_md5", "library_left_out.path_key"),
+    "a picture's (covers)": ("artist_photo_refusals.cover_id",),
+    "an invite, a message or a bundle of the network's": (
+        "friend_grants.token_id", "friends.accepted_invite_id", "friends.join_token_id", "p2p_messages.message_uuid",
+        "sent_invites.invite_id", "support_warrants.bundle_id"),
+}
+_OURS = re.compile(r"(track|album|artist)_ids?$")
+
+
+def _merge_code(function) -> str:
+    """The merge's source and that of canon.identity's functions it calls — not
+    of another kind's merge, which carries what refers to its own row."""
+    code, seen = inspect.getsource(function), {function.__name__, "_update_track_uuid", "_update_album_uuid"}
+    while called := [f for n, f in vars(identity).items() if n not in seen and inspect.isfunction(f)
+                     and f.__module__ == identity.__name__ and re.search(rf"\b{n}\(", code)]:
+        seen |= {f.__name__ for f in called}
+        code += "".join(inspect.getsource(f) for f in called)
+    return code.replace("{kind}", " ".join(f"UPDATE {k}" for k in identity.ANALYSIS_KINDS))
+
+
+def _columns(cur, kind: str) -> set:
+    cur.execute("""SELECT c.conrelid::regclass::text || '.' || a.attname
+                     FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                    WHERE c.contype = 'f' AND c.confrelid = %s::regclass""", (kind,))
+    return {r[0] for r in cur.fetchall()}
+
+
+@pytest.mark.parametrize("kind", FOLLOWS)
+def test_every_column_that_references_a_row_has_its_answer_for_a_merge(cur, kind):  # noqa: F811
+    missing = _columns(cur, kind) - set(FOLLOWS[kind])
+    assert not missing, (f"{sorted(missing)}: a merge of two {kind} deletes the row they name. Carry them to the row "
+                         "that stays, or say in FOLLOWS why they stay behind.")
+
+
+def test_every_uuid_column_names_a_row_with_an_answer_or_no_row_of_ours(cur):  # noqa: F811
+    cur.execute("""SELECT c.table_name || '.' || c.column_name FROM information_schema.columns c
+                     JOIN information_schema.tables t USING (table_schema, table_name)
+                    WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.udt_name IN ('uuid', '_uuid')
+                      AND NOT EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_attribute a ON a.attrelid = k.conrelid
+                                         AND a.attnum = ANY(k.conkey)
+                                       WHERE k.contype = 'f' AND k.conrelid = format('%I.%I', 'public', c.table_name)::regclass
+                                         AND a.attname = c.column_name)""")
+    free = {r[0] for r in cur.fetchall()}
+    answered = {c for answers in FOLLOWS.values() for c in answers}
+    patterns = [p for ps in NO_ROW_OF_OURS.values() for p in ps]
+    unsorted = {c for c in free - answered if _OURS.search(c) or not any(fnmatch(c, p) for p in patterns)}
+    assert not unsorted, (f"{sorted(unsorted)}: a uuid with no foreign key. If it names a track, an album or an artist, "
+                          "say in FOLLOWS what a merge makes of it; else name what it is in NO_ROW_OF_OURS.")
+    named = {kind: _columns(cur, kind) | free for kind in FOLLOWS}
+    assert {c for kind, answers in FOLLOWS.items() for c in answers if c not in named[kind]} == set()
+
+
+@pytest.mark.parametrize("kind, merge", [("tracks", identity._update_track_uuid), ("albums", identity._update_album_uuid),
+                                         ("artists", identity.recanonicalize_artist),
+                                         ("artists", migrations._clean_all_artist_names)],
+                         ids=lambda x: getattr(x, "__name__", x))
+def test_what_is_said_to_follow_a_merge_is_written_by_it(kind, merge):
+    code = _merge_code(merge)
+    said = {c.partition(".")[0] for c, answer in FOLLOWS[kind].items() if answer in _FOLLOWS}
+    silent = {t for t in said if not re.search(rf"(UPDATE|INSERT INTO) {t}\b", code)}
+    assert not silent, f"{merge.__name__} writes none of {sorted(silent)}, which FOLLOWS says go along"

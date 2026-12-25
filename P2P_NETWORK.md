@@ -1156,7 +1156,11 @@ The seed's coverage report is read off the same envelopes since 2026-12-23
 Withheld means not served, not unsaid: the carry's filter still names the
 track as held, so no carrier pushes it back, and a peer's cached holdings may
 name it for up to five minutes. A withheld track is never an orphan
-(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row.
+(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row;
+a merge takes it to the survivor, and since 2026-12-25 (CANON-LOWS-1) a file
+that moves alone off a withheld track takes a copy of it to the other
+(`canon.identity.carry_stops`): which file the letter meant is written
+nowhere, so both stay stopped, and `withhold list` names both.
 Written by hand, `python -m withhold` (`docker exec sautium-backend python
 -m withhold …`, or the launcher's backend interpreter in its backend
 folder); no page shows it. It stops this node alone.
