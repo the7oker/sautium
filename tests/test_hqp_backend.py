@@ -2656,6 +2656,16 @@ def _closed(timeout=10.0):
     return diag.attempts()[0]
 
 
+def _said(caplog, words: str) -> list:
+    """The log records that say `words`, once one does: a thread of the
+    node's says a thing after it did it — the poller keeps a judged attempt,
+    then logs its verdict — so what a test saw done is not yet said."""
+    def said():
+        return [r for r in list(caplog.records) if words in r.getMessage()]
+    assert _wait(said), f"never said: {words!r}\n{caplog.text[-2000:]}"
+    return said()
+
+
 def test_a_jump_that_plays_is_judged_played(traced, fake, wall_step):
     """B-272: the attempt's window, and every moment it judges — the
     client's stamps, the poller's ticks, the meter's — are on the monotonic
@@ -3216,7 +3226,7 @@ def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, mo
                                      "stopped on this 48 kHz track.")
     assert a.verdict["next"] == "Pick another modulator, or another output rate."
     # the log line says the cause's kind, no sentence built from the atlas
-    assert "rate_refused (modulator)" in caplog.text and "refused DMX7" not in caplog.text
+    assert _said(caplog, "rate_refused (modulator)") and "refused DMX7" not in caplog.text
 
 
 def _flac_at(rate: int) -> bytes:
@@ -3286,7 +3296,7 @@ def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_wa
         "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
         "family's rate up to it. " + other)
     assert "decoding" not in json.dumps(v)
-    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused (rate)" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: rate_refused (rate)")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -3298,7 +3308,7 @@ def test_a_start_hqplayer_did_not_play_is_logged_as_a_warning(traced, fake, monk
     assert traced.select(1)
     a = _closed(timeout=8.0)
     assert a.verdict["code"] == "not_played", a.verdict
-    said = [r for r in caplog.records if f"attempt {a.id}: not_played" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: not_played")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -3310,7 +3320,7 @@ def test_a_start_hqplayer_refused_is_logged_as_a_warning(traced, fake, caplog):
     assert traced.play() is False
     a = _closed(timeout=5.0)
     assert a.verdict["code"] == "rejected", a.verdict
-    said = [r for r in caplog.records if f"attempt {a.id}: rejected" in r.getMessage()]
+    said = _said(caplog, f"attempt {a.id}: rejected")
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
