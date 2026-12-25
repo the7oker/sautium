@@ -2734,7 +2734,7 @@ def test_p1_an_add_owed_through_the_silence_sends_roons_playlist_nothing(fake, l
                              daemon=True)
         t.start()
         t.join(20)
-        assert (b._mirror, b._reconverge_due) == ("lost", True)
+        assert (b._mirror, b._reconverge_due) == ("lost", "loss")
         monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 5, limit=40)

@@ -8717,7 +8717,7 @@ def test_a_plays_repair_of_a_drift_hqplayer_refuses_its_playlist_is_kept_for_a_l
         fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
         assert b.play()
         world.rest()
-        assert b._mirror == "drift" and b._reconverge_press, (b._mirror, b._reconverge_press)
+        assert b._mirror == "drift" and b._reconverge_due == "press", (b._mirror, b._reconverge_due)
         del fake.replies["PlaylistGet"]
         world.reads(1)
     assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
@@ -8739,10 +8739,10 @@ def test_a_resume_while_an_add_is_owed_leaves_the_reconverge_to_its_answer(fake,
     assert (b._mirror, b._lost_by, b._link.owed is not None) == ("lost", "owed", True)
     started = []
     run = b._reconverge
-    monkeypatch.setattr(b, "_reconverge", lambda press=False: (started.append(press), run(press)))
+    monkeypatch.setattr(b, "_reconverge", lambda: (started.append(1), run()))
     assert b.play()
     _polls(fake, 1)
-    assert started == [] and b._reconverge_press      # kept for the add's answer, nothing started
+    assert started == [] and b._reconverge_due == "press"      # kept for the add's answer, nothing started
     go.set()
     assert _wait(lambda: any("S/later" in u for u in fake.playlist)), (b._mirror, fake.playlist)
 
@@ -13882,9 +13882,9 @@ def _reconverge_first(b, monkeypatch) -> threading.Event:
     over = threading.Event()
     follow, carry = b._follow_queue, b._carry_out
 
-    def followed(press=False):
+    def followed():
         try:
-            return follow(press)
+            return follow()
         finally:
             over.set()
 
@@ -14157,19 +14157,19 @@ def test_a_hand_back_hqplayer_goes_away_from_comes_when_it_is_back(fake, output,
     assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
     follow, due = b._follow_queue, []
 
-    def gone_first(press=False):
+    def gone_first():
         if due:
-            return follow(press)
+            return follow()
         fake.close()
         try:
-            return follow(press)
+            return follow()
         finally:
             due.append(b._reconverge_due)
     begin = b._reconverge
 
-    def begun(press=False):
+    def begun():
         try:
-            begin(press)
+            begin()
         finally:
             due.append(b._reconverge_due)
     monkeypatch.setattr(b, "_follow_queue", gone_first)
@@ -14342,9 +14342,9 @@ def test_a_start_a_build_holds_off_comes_before_the_hand_back(fake, output, monk
     looked, carry = threading.Event(), threading.Event()
     follow = b._follow_queue
 
-    def followed(press=False):
+    def followed():
         try:
-            return follow(press)
+            return follow()
         finally:
             looked.set()
     monkeypatch.setattr(b, "_follow_queue", followed)
@@ -14454,6 +14454,50 @@ def test_a_plays_repair_hqplayer_did_not_answer_is_a_plays_still(fake, output, m
     assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3)], timeout=30), (
         b._mirror, b._lost_by, fake.playlist)
     assert fake.state == int(PlaybackState.PLAYING)
+
+
+@pytest.mark.parametrize("play", ["a tap", "a Play on a pause"])
+@pytest.mark.parametrize("state", ["playing", "stopped"])
+def test_a_play_that_failed_takes_nothing_of_a_list_made_after_it(fake, output, monkeypatch, play, state):
+    """HQPlayer goes away as a tap hands it the queue, or refuses the playlist
+    a Play on a pause was to mend. It is started again, and in its own window
+    the person makes a list of their own, tracks of the queue among it: the
+    Play from before is no word on that list, and nothing is sent."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    if play == "a tap":
+        b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+        add, met = HQPlayerClient.playlist_add, []
+
+        def gone_at_the_first(self, uri, **kw):
+            if not met:
+                met.append(uri)
+                fake.close()
+            return add(self, uri, **kw)
+        monkeypatch.setattr(HQPlayerClient, "playlist_add", gone_at_the_first)
+        assert b.select(2, "track-2")
+        assert _wait(lambda: met and b._pressed is None and b._lost_by == "silence", timeout=30), b._mirror
+    else:
+        with fake._lock:
+            fake.playlist = [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)]
+            fake.track, fake.state, fake.position = 1, int(PlaybackState.PAUSED), 10.0
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused" and b._mirror == "drift",
+                        limit=40), b._mirror
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+        assert b.play()
+        _settled(fake)
+        fake.close()
+        assert _wait(lambda: b._failures >= 1, timeout=30)
+        del fake.replies["PlaylistGet"]
+    left = [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)]
+    with fake._lock:
+        fake.playlist, fake.track, fake.track_serial, fake.position = list(left), 1, 1, 5.0
+        fake.state = int(PlaybackState.PLAYING if state == "playing" else PlaybackState.STOPPED)
+    n = len(fake.commands)
+    fake.come_back()
+    assert _wait(lambda: _statuses_after(fake, n, 6), timeout=60)
+    assert _edits_sent(fake, n) == [] and fake.playlist == left, (fake.commands[n:], fake.playlist)
+    assert b._mirror == "drift" and not b._reconverge_due, (b._mirror, b._reconverge_due)
 
 
 def _an_add_owed(fake, mgr, b, monkeypatch, name: str) -> threading.Event:
@@ -14676,9 +14720,9 @@ def test_what_a_build_holds_off_after_a_rebuild_goes_before_a_hand_back(fake, ou
     player_router = _routes_on(monkeypatch, mgr)
     follow, seen = b._follow_queue, []
 
-    def followed(press=False):
+    def followed():
         seen.append((b._carrying, fake.state))
-        return follow(press)
+        return follow()
     monkeypatch.setattr(b, "_follow_queue", followed)
     begin, once = b.queue_start, []
 

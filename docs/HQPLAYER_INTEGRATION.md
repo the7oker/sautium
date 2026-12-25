@@ -1011,7 +1011,9 @@ comes after the control port answers again — so neither can end the wait.
     proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
     due, as the queue it was for stays, and so does a silence, a build it
     waited out in vain or an owed add that cuts the hand-back short. What a
-    person's Play had still to repair is a Play's still when it comes again.
+    person's Play had still to repair is a Play's still when it comes again —
+    but not over a playlist of another's HQPlayer comes back with: that list
+    was made after the Play, and is left as it is, drifted.
     With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
