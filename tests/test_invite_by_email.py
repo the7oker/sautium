@@ -171,8 +171,8 @@ def test_the_workers_own_reason_reaches_the_person(monkeypatch, answer, status, 
     ("key", 604800, "Mail to more than one address you gave came back. Check the address and try again in about 7 days."),
     ("network", 82800, "Mail to more than one address given from your network came back. Try again in about 23 hours, "
                        "or now from another connection."),
-    ("guard", 5400, "Too much of Sautium's mail came back lately, so new addresses get theirs slowly. "
-                    "Try again in about 2 hours. Everything else works without it."),
+    ("guard", 5400, "Too many of Sautium's emails came back lately, so new addresses have to wait. "
+                    "Try again in about 2 hours. Everything else works without a verified email."),
     ("something newer", 172800, "The verification service is busy — please try again in about 2 days."),
     (["key"], 60, "The verification service is busy — please try again in a minute."),
 ])

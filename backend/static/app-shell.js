@@ -17346,13 +17346,13 @@
   });
   // The network's Worker serves new addresses slowly, too many letters having
   // come back (backend/routers/support.py mail_guard_notice): on the
-  // maintainer's node alone, a report. Draft words.
+  // maintainer's node alone, a report.
   NOTICE_COPY['mail.guard'] = n => {
     const d = n.data || {}, num = v => `<span class="num">${Number(v) || 0}</span>`;
     return {
       title: 'Newcomers verify their email slowly now',
       text: `${num(d.back)} of the last ${num(d.days)} days' ${num(d.sent)} letters came back, and Resend pauses an account `
-          + `at 4 %. New addresses get a code one an hour at most until this ends by itself: on ${fmtDayHm(d.opens)}, if no more come back.`,
+          + `at 4 %. Only one new address an hour gets a code until this ends by itself, on ${fmtDayHm(d.opens)} if no more come back.`,
     };
   };
   // The curated albums' import cut off before its end (backend/seed_import.py
