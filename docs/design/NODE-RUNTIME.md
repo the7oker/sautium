@@ -210,7 +210,14 @@ update a run did not finish; since 2026-12-23 a checkout that was cut is laid
 out again whole, git's left lock removed once no git runs there and the
 files only the new release has taken away, and where that cannot be done the
 node stays down with the reason, never started on files of two releases; a
-release that did not start is not tried again for a day; since 2026-11-29 what needs no build is asked before the
+release that did not start is not tried again for a day; since 2026-12-25 a
+start whose one-time step outlasts Docker's wait (about half an hour) is no
+failed start: the steps run in a session named for them
+(`db_migrate.STEPS_APP`), and while it is there and the database was asked
+something in the last ten minutes — or a step was recorded done in them — the
+agent and the console setup follow the container by Docker's events, an hour
+and a half more at the longest; a container that died and started again is not followed;
+since 2026-11-29 what needs no build is asked before the
 survey and the build — the database up (started by the update where the
 node was stopped and stopped again where nothing moved; a running one is
 never made again there) and room for its copy, asked once more after the

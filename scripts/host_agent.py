@@ -134,6 +134,17 @@ RETRY_BACK = 3600                        # a way back whose database did not go 
 DATABASE_WAIT = 600                      # how long the agent follows the database's health before it starts the node
 CHECKOUT_TIME = 1800                     # a checkout laid out on an SD card, short of a git that hangs
 EVENTS_GRACE = 60                        # past a health stream's --until, the agent ends it itself
+# A release's one-time steps run before the node answers, for as long as the
+# library makes them: a start that outlasts compose's own wait is followed on
+# while they say they are at work (_through_steps). Their session's name is
+# the backend's (db_migrate.STEPS_APP; a test holds the two together); a step
+# is at work while its database was asked something this lately (the longest
+# silence measured is seconds); the longest they are followed ends inside the
+# unit's own bound.
+START_WAIT = 2400                        # compose's own wait for the node, at the longest
+STEPS_APP = "sautium-one-time-steps"
+STEPS_FRESH = 600
+STEPS_WAIT = 90 * 60
 # The requests folder: what one run removes at most, and how deep
 DRAIN_MAX = 10000
 DRAIN_DEPTH = 8
@@ -775,13 +786,14 @@ def verb_check(state: dict, now: float, root: Path = None) -> Tuple[str, str, Op
     return outcome, detail, release, None
 
 
-def _psql(root: Path, env: Dict[str, str], *statements: str, timeout: int = 3600) -> str:
+def _psql(root: Path, env: Dict[str, str], *statements: str, timeout: int = 3600, database: str = "postgres") -> str:
     """Statements run one by one in this node's database container (by its
     compose project, never a container's global name: another node's could
-    have it), on the maintenance database: a database is copied, dropped and
-    renamed only from outside it. What the last one printed."""
+    have it), on the maintenance database unless one is named: a database is
+    copied, dropped and renamed only from outside it. What the last one
+    printed."""
     args = [*compose_cmd(root), "exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-At", "-U",
-            env.get("POSTGRES_USER", "musicai"), "-d", "postgres"]
+            env.get("POSTGRES_USER", "musicai"), "-d", database]
     for statement in statements:
         args += ["-c", statement]
     return _run(args, cwd=root, timeout=timeout).stdout.decode("utf-8", "replace").strip()
@@ -804,15 +816,21 @@ def _close_sessions(name: str) -> str:
 
 
 def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
-    """What Docker reads of the database container's health — `healthy`,
+    """The database container's health (_health). A copy of the database
+    holds its lock against every new connection to it, and a check that
+    asked that database read `unhealthy` after its retries (B-259) —
+    compose's `up --wait` then fails at once, on the database itself and on
+    every service that depends on it."""
+    return _health(root, "postgres", "the database's container", wait)
+
+
+def _health(root: Path, service: str, called: str, wait: float) -> str:
+    """What Docker reads of a service's container's health — `healthy`,
     `starting`, `unhealthy`, or `stopped` where it does not run — once it
     reads neither `starting` nor `unhealthy`, or at the end of `wait`
     seconds: followed by Docker's own health events, never asked again on a
-    timer. A copy of the database holds its lock against every new
-    connection to it, and a check that asked that database read `unhealthy`
-    after its retries (B-259) — compose's `up --wait` then fails at once,
-    on the database itself and on every service that depends on it."""
-    container = compose("ps", "-q", "postgres", root=root).stdout.decode().strip()
+    timer."""
+    container = compose("ps", "-q", service, root=root).stdout.decode().strip()
     if not container:
         return "stopped"
     # Taken before the look: a change after it comes as an event, replayed
@@ -820,11 +838,11 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
     code, said, err = docker(root)(["container", "inspect", "--format", "{{if .State.Running}}{{if .State.Health}}"
                                     "{{.State.Health.Status}}{{else}}running{{end}}{{end}}", container], 60)
     if code != 0:
-        raise Refusal("failed", f"docker could not say how the database's container is: {err.strip()[-300:]}")
+        raise Refusal("failed", f"docker could not say how {called} is: {err.strip()[-300:]}")
     health = said.strip() or "stopped"
     if health not in ("starting", "unhealthy"):
         return health
-    log(f"the database's container reads {health}: waiting for Docker to read it healthy")
+    log(f"{called} reads {health}: waiting for Docker to read it healthy")
     # How long the stream has, judged on the monotonic clock: a clock stepped
     # at boot (a Pi has no RTC) moves neither the daemon's timer nor this
     left, started, fired = since + wait - time.time(), time.monotonic(), []
@@ -852,7 +870,7 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
         log(f"Docker's health stream ran {EVENTS_GRACE} s past its end: the agent ended it")
     elif time.monotonic() - started < left - 1:
         said = err.decode("utf-8", "replace").strip()[-300:] or f"exit {events.returncode}"
-        raise Refusal("failed", f"Docker's events of the database's container ended before their time: {said}")
+        raise Refusal("failed", f"Docker's events of {called} ended before their time: {said}")
     return health
 
 
@@ -1012,11 +1030,74 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
     _psql(root, env, *steps)
 
 
+def _steps_sql() -> str:
+    """Whether a one-time step of the node's start is at work, asked of the
+    node's own database: the steps' session is there and something in this
+    database was asked lately — a statement that waits for a lock is no work
+    — or a step was recorded done a moment ago, and what follows the last one
+    has its own few seconds before the node answers."""
+    lately = f"clock_timestamp() - interval '{STEPS_FRESH} seconds'"
+    return ("SELECT (coalesce(bool_or(application_name = '" + STEPS_APP + "'), false)"
+            " AND coalesce(bool_or(state_change > " + lately +
+            " OR (state = 'active' AND wait_event_type IS DISTINCT FROM 'Lock')), false))"
+            " OR EXISTS (SELECT FROM _schema_migrations WHERE applied_at > " + lately + ")"
+            " FROM pg_stat_activity WHERE datname = current_database()"
+            " AND backend_type = 'client backend' AND pid <> pg_backend_pid()")
+
+
+def _through_steps(root: Path) -> bool:
+    """A start that compose gave up — its wait is over, or the container
+    read unhealthy — followed on for as long as the node says a one-time step
+    is at work: whether it came up healthy. Such a step runs before the node
+    answers anything, for as long as the library makes it, and a way back
+    under it undid an update that was going well (B-618). Followed by
+    Docker's events; the word is asked again once per STEPS_FRESH. A node
+    that has died since it was started is not waited for: its step begins
+    anew at every restart and would say it works each time."""
+    until = time.monotonic() + STEPS_WAIT
+    env = read_env(root / ".env")
+    try:
+        while True:
+            left = until - time.monotonic()
+            container = compose("ps", "-q", "backend", root=root).stdout.decode().strip()
+            if left <= 0 or not container:
+                return False
+            code, said, _ = docker(root)(["container", "inspect", "--format", "{{.RestartCount}}", container], 60)
+            if code != 0 or said.strip() != "0":
+                return False
+            if _psql(root, env, _steps_sql(), timeout=60, database=_database(env)) != "t":
+                return False
+            health = _health(root, "backend", "the node's container", min(STEPS_FRESH, left))
+            if health in ("healthy", "stopped"):
+                return health == "healthy"
+    except (Refusal, subprocess.TimeoutExpired) as e:
+        log(f"whether the node is at a one-time step is not known: {getattr(e, 'detail', e)}")
+        return False
+
+
+def _up(root: Path, *words: str) -> Optional[str]:
+    """`docker compose up` until the node answers, past compose's own wait
+    while a one-time step is at work (_through_steps): None, else compose's
+    words. Its word is the last one too: an `up` that failed before it
+    reached the container fails again, whatever the container reads."""
+    def up() -> subprocess.CompletedProcess:
+        return compose("up", "-d", "--no-build", *words, "--wait", "--wait-timeout", str(START_WAIT), root=root,
+                       timeout=START_WAIT + 100, check=False)
+    result = up()
+    if result.returncode != 0 and _through_steps(root):
+        result = up()
+    if result.returncode == 0:
+        return None
+    said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    return f"docker compose up said: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}"
+
+
 def _healthy(root: Path) -> Optional[str]:
     """The node up and answering its health check, by Docker's own wait (the
     Linux file gives a start half an hour before a failing check counts: its
-    migrations run before it serves): None, else what stopped it, in Docker's
-    words. The database's health first — after its copy, after its restore:
+    migrations run before it serves) and past it while a one-time step is at
+    work (_up): None, else what stopped it, in Docker's words.
+    The database's health first — after its copy, after its restore:
     compose starts nothing that depends on a database that reads unhealthy,
     and a container it makes again reads `starting`, which it waits on."""
     try:
@@ -1026,12 +1107,9 @@ def _healthy(root: Path) -> Optional[str]:
     # Started whatever the database read: where its configuration moved, the
     # `up` makes it again and waits on the new one — the one way out of a
     # container that reads unhealthy for good
-    result = compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "2400", root=root,
-                     timeout=2500, check=False)
-    if result.returncode == 0:
+    said = _up(root)
+    if said is None:
         return None
-    said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-    said = f"docker compose up said: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}"
     if health not in ("healthy", "stopped"):
         said = f"the database's container read {health} after a wait of up to {DATABASE_WAIT // 60} minutes; {said}"
     log(f"the node did not come up healthy: {said}")
@@ -1467,12 +1545,15 @@ def verb_update(state: dict, now: float, root: Path = None,
         if changed or removed:
             log(".env follows this machine's memory: " + ", ".join(
                 [f"{key}={postgres[key]}" for key in changed] + [f"{key} removed" for key in removed]))
+        starting = time.monotonic()
         said = _healthy(root)
         if said is not None:
             # A start that failed ran out its wait: it measures no start
             why = f"did not come up healthy ({said})"
         else:
-            times["restart_seconds"] = round(copying - stopping + time.monotonic() - copied, 1)
+            # Nor does one followed past it: a one-time step's time is not the next update's
+            if time.monotonic() - starting < START_WAIT:
+                times["restart_seconds"] = round(copying - stopping + time.monotonic() - copied, 1)
             if _body_answers(root):
                 healthy = True
             else:
@@ -2505,12 +2586,7 @@ def park_and_go(act: str, state: dict, now: float, root: Path = None
 def _healthy_unchanged(root: Path) -> Optional[str]:
     """The node started again as it was — no container made again, no image
     built — and up when Docker reads it healthy: None, else Docker's words."""
-    result = compose("up", "-d", "--no-build", "--no-recreate", "--wait", "--wait-timeout", "2400", root=root,
-                     timeout=2500, check=False)
-    if result.returncode == 0:
-        return None
-    said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-    return f"docker compose up said: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}"
+    return _up(root, "--no-recreate")
 
 
 def start_parked(state: dict, root: Path = None) -> Optional[str]:
@@ -2871,8 +2947,9 @@ def units(root: Path) -> Dict[str, str]:
     # A start's steps are bounded each (the image: a pull of six hours at
     # the longest for every registry together and ten minutes for each
     # after the time is spent — release_images.pull — then the build 3 h;
-    # each database step an hour, the waits for health 40 min): the unit's
-    # bound is above their sum at worst, so a run ends by its own steps
+    # each database step an hour, the waits for health 40 min and, at the
+    # new release's start alone, STEPS_WAIT for its one-time steps): the
+    # unit's bound is above their sum at worst, so a run ends by its own steps
     service = (f"[Unit]\nDescription=Sautium host agent: %s\nOnFailure={UNIT}-restore.service\n%s\n"
                f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=20h\n"
                f"StandardOutput=append:{log_file}\nStandardError=append:{log_file}\n"

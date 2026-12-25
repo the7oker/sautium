@@ -40,6 +40,8 @@ def _load(path=BODY, name="host_agent"):
 
 
 ha = _load()
+if str(REPO / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO / "backend"))
 KEY = "ab" * 32
 
 
@@ -1122,8 +1124,174 @@ def test_the_node_is_started_once_its_database_reads_healthy(monkeypatch, health
             raise health
         return health
     monkeypatch.setattr(ha, "_database_health", read)
+    monkeypatch.setattr(ha, "_through_steps", lambda root: False)      # its own tests' below
     assert ha._healthy(Path("/x")) == said
     assert [args[4:6] for args in ran] == [["up", "-d"]]
+
+
+@pytest.fixture
+def slow_start(checkout, tmp_path, monkeypatch):
+    """A start compose gave up on: `up --wait` fails, the container runs and
+    does not read healthy yet, and the database answers what the test says —
+    each asking takes the next word, the last one stays. An `up` asked again
+    finds the node up, unless it is `broken`."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text(FAKE_DOCKER.format(python=sys.executable))
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_ASKED", str(tmp_path / "asked"))
+    (checkout / ".env").write_text("POSTGRES_USER=me\nPOSTGRES_DB=mine\n")
+    seen = {"word": ["t"], "health": "unhealthy", "restarts": "0", "container": "0123abcd", "asked": [], "ups": [],
+            "broken": False}
+
+    def run(args, **kw):
+        def said(text, code=0, err=b""):
+            return subprocess.CompletedProcess(args, code, text.encode(), err)
+        if "up" in args:
+            seen["ups"].append(args[args.index("up") + 1:])
+            return said("") if len(seen["ups"]) > 1 and not seen["broken"] else said("", 1, COMPOSE_SAID)
+        if args[-3:] == ["ps", "-q", "backend"]:
+            return said(seen["container"] + "\n")
+        if args[:3] == ["docker", "container", "inspect"]:
+            return said(seen["restarts" if args[-2] == "{{.RestartCount}}" else "health"] + "\n")
+        if "psql" in args:
+            seen["asked"].append(args[args.index("psql"):])
+            word = seen["word"].pop(0) if len(seen["word"]) > 1 else seen["word"][0]
+            if isinstance(word, Exception):
+                raise word
+            return said(word + "\n")
+        raise AssertionError(args)
+    monkeypatch.setattr(ha, "_run", run)
+    monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: "healthy")
+
+    def stream(*said, **changed):
+        seen.update(changed)
+        monkeypatch.setenv("FAKE_DOCKER_EVENTS", ";".join(said))
+        return seen
+    return stream
+
+
+@pytest.mark.parametrize("start", ["_healthy", "_healthy_unchanged"])
+def test_a_start_whose_one_time_step_is_at_work_is_followed_until_it_answers(slow_start, checkout, start):
+    """B-618: a step of an hour on a large library was taken back under."""
+    seen = slow_start("health_status: unhealthy", "health_status: healthy", "sleep 60")
+    started = time.monotonic()
+    assert getattr(ha, start)(checkout) is None
+    assert time.monotonic() - started < 30                      # at the event, never at the stream's end
+    assert len(seen["ups"]) == 2 and seen["ups"][0] == seen["ups"][1]      # compose has the last word
+    (asked,) = seen["asked"]
+    assert asked[asked.index("-U") + 1] == "me" and asked[asked.index("-d") + 1] == "mine"
+
+
+def test_the_steps_word_is_asked_again_while_the_start_is_followed(slow_start, checkout, monkeypatch):
+    """A step that stops saying it works is a node that hangs: the start is
+    given up then, in compose's words."""
+    monkeypatch.setattr(ha, "STEPS_FRESH", 1)
+    seen = slow_start("sleep 1.2", word=["t", "t", "f"])
+    assert ha._healthy(checkout) == UP_SAID
+    assert len(seen["asked"]) == 3
+
+
+@pytest.mark.parametrize("said, changed", [
+    (["sleep 60"], {"word": ["f"]}),                            # no step at work: a node that hangs
+    (["sleep 60"], {"word": [""]}),
+    (["sleep 60"], {"word": [ha.Refusal("failed", "the database does not answer")]}),
+    (["sleep 60"], {"word": [subprocess.TimeoutExpired(["docker"], 60)]}),
+    (["die", "sleep 60"], {}),                                  # it died at its step
+    (["sleep 60"], {"restarts": "3"}),                          # … and began it anew, which reads at work
+    (["sleep 60"], {"container": ""}),
+])
+def test_a_start_no_step_is_at_work_in_is_given_up_at_once(slow_start, checkout, said, changed):
+    slow_start(*said, **changed)
+    started = time.monotonic()
+    assert ha._healthy(checkout) == UP_SAID
+    assert time.monotonic() - started < 30
+
+
+def test_an_up_that_failed_before_it_reached_the_node_is_no_start(slow_start, checkout):
+    """The container of before reads healthy, a step of its own start a few
+    minutes behind it, and compose could not do what it was asked."""
+    slow_start(health="healthy", broken=True)
+    assert ha._healthy(checkout) == UP_SAID
+
+
+def test_a_step_is_followed_for_a_time_that_ends(slow_start, checkout, monkeypatch):
+    monkeypatch.setattr(ha, "STEPS_FRESH", 1)
+    monkeypatch.setattr(ha, "STEPS_WAIT", 2)
+    slow_start("sleep 1.2")
+    started = time.monotonic()
+    assert ha._healthy(checkout) == UP_SAID
+    assert time.monotonic() - started < 30
+
+
+def test_what_the_steps_session_says_is_read_off_the_nodes_database(scratch_dsn):
+    """The question the waiters ask, on a real database: the steps' session
+    and work in this database, or a step recorded done just now."""
+    migrate = (REPO / "backend" / "db_migrate.py").read_text(encoding="utf-8")
+    assert f'STEPS_APP = "{ha.STEPS_APP}"' in migrate
+    assert "psycopg2.connect(settings.database_url, application_name=STEPS_APP)" in migrate
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    def session(name="", database=None):
+        conn = psycopg2.connect(scratch_dsn, application_name=name)
+        conn.autocommit = True
+        sessions.append(conn)
+        return conn.cursor()
+    sessions = []
+    try:
+        ask = session()
+
+        def at_work(fresh=ha.STEPS_FRESH):
+            held, ha.STEPS_FRESH = ha.STEPS_FRESH, fresh
+            try:
+                ask.execute(ha._steps_sql())
+                return ask.fetchone()[0]
+            finally:
+                ha.STEPS_FRESH = held
+        ask.execute("UPDATE _schema_migrations SET applied_at = now() - interval '1 day'")
+        assert at_work() is False                               # a node that serves, or hangs
+        ask.execute("UPDATE _schema_migrations SET applied_at = now() "
+                    "WHERE filename = (SELECT max(filename) FROM _schema_migrations)")
+        assert at_work() is True                                # the last step ended a moment ago
+        ask.execute("UPDATE _schema_migrations SET applied_at = now() - interval '1 day'")
+        other = session("a pass of the node")
+        assert at_work() is False                               # work, and no step
+        steps = session(ha.STEPS_APP)
+        steps.execute("SELECT 1")
+        assert at_work() is True
+        time.sleep(1.2)
+        assert at_work(fresh=1) is False                        # the steps' session is there and nothing moves
+        other.execute("SELECT 1")
+        assert at_work(fresh=1) is True                         # a step that works on a connection of its own
+        # The step's own record names its end: the runner looks for the mark first, and
+        # that opens the transaction it is written in
+        db_migrate = pytest.importorskip("db_migrate")
+        runner = psycopg2.connect(scratch_dsn)
+        sessions.append(runner)
+        assert not db_migrate._marked(runner, "a_step_v1")
+        time.sleep(1.2)
+        steps.connection.close()
+        db_migrate._mark(runner, "a_step_v1")
+        ask.execute("SELECT clock_timestamp()::timestamp - applied_at < interval '1 second' FROM _schema_migrations "
+                    "WHERE filename = 'a_step_v1'")
+        assert ask.fetchone()[0] is True and at_work() is True
+        ask.execute("DELETE FROM _schema_migrations WHERE filename = 'a_step_v1'")
+        assert at_work() is False
+        steps = session(ha.STEPS_APP)
+        # a statement that runs is work however long; one that waits for a lock is not
+        ask.execute("SELECT pg_advisory_lock(618)")
+        for statement, expected in (("SELECT pg_sleep(4)", True), ("SELECT pg_advisory_lock(618)", False)):
+            runs = threading.Thread(target=steps.execute, args=(statement,))
+            runs.start()
+            time.sleep(1.5)
+            assert at_work(fresh=1) is expected, statement
+            if not expected:
+                ask.execute("SELECT pg_advisory_unlock(618)")
+            runs.join(30)
+    finally:
+        for conn in sessions:
+            conn.close()
 
 
 def test_a_way_back_that_leaves_the_node_down_says_its_step_and_composes_words(checkout, monkeypatch):

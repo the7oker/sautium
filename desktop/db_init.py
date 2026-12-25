@@ -1973,7 +1973,7 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
             try:
                 cur.execute(sql)
                 cur.execute(
-                    f"INSERT INTO {MIGRATIONS_TABLE} (filename) VALUES (%s)",
+                    f"INSERT INTO {MIGRATIONS_TABLE} (filename, applied_at) VALUES (%s, clock_timestamp())",
                     (filename,),
                 )
                 conn.commit()

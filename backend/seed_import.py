@@ -1001,8 +1001,8 @@ def _close_attempt(conn, version: int, complete: bool) -> None:
         cur.execute("UPDATE seed_attempts SET ended_at = now(), outcome = %s WHERE version = %s",
                     ("complete" if complete else "incomplete", version))
         if complete:
-            cur.execute(f"INSERT INTO {db_init.MIGRATIONS_TABLE} (filename) VALUES (%s) "
-                        "ON CONFLICT (filename) DO NOTHING", (f"seed_v{version}",))
+            cur.execute(f"INSERT INTO {db_init.MIGRATIONS_TABLE} (filename, applied_at) "
+                        "VALUES (%s, clock_timestamp()) ON CONFLICT (filename) DO NOTHING", (f"seed_v{version}",))
         cur.execute("NOTIFY sautium_notices")
     conn.commit()
 
