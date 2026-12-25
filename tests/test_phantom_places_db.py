@@ -383,7 +383,7 @@ def test_his_artists_page_keeps_each_place_to_the_library_alone(node):
     _off(node, "missing_albums", "popular_tracks")
     page = _artist(node, "Mine One")
     assert page["new_albums"] == [] and page["new_albums_stale"] is False
-    assert page["discography_pending"] is False
+    assert page["discography_pending"] is None
     assert {t["title"] for t in page["popular_tracks"]} == {f"Mine LP {k}" for k in range(1, 5)}
 
 

@@ -45,9 +45,10 @@ the phantom's row into its own (fold_group_rows).
 """
 
 import logging
-from collections import Counter, defaultdict
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from collections import Counter, defaultdict
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import mb_answers
 import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_DUMP
@@ -253,6 +254,16 @@ def _mb_source_covers(artist_name: str) -> bool:
         "SELECT 1 AS x WHERE " + _MB_SOURCE_COVERS_SQL.format(name="%(name)s"),
         {"name": artist_name},
     ) is not None
+
+
+def shelf_waits_for(artist_id: str, artist_name: str) -> Optional[str]:
+    """What the artist's missing albums still wait for: "network" — no node
+    gave his slice yet —, "musicbrainz" — its answers for them are on their
+    way —, or None. Either ends in a run of sync_artist_discography, which
+    tells his open page."""
+    if not _mb_source_covers(artist_name):
+        return "network"
+    return "musicbrainz" if mb_answers.waiting("discography", artist_id) else None
 
 
 def _artist_mbids(artist_id: str) -> List[str]:
@@ -1638,6 +1649,44 @@ def _with_tracklist(rg_mbids: List[str]) -> set:
     return listed
 
 
+# The shelves a person's own act asked for that wait for MusicBrainz's answers
+# (artist id → the name each was asked by): go_on takes one up the moment its
+# answers are in, where the bulk step would take it in its turn of every
+# canonized artist, and not while music plays here. A restart forgets them,
+# and the step has them all.
+_opened: Dict[str, str] = {}
+_opened_lock = threading.Lock()
+
+
+def _wait_for(asks: mb_answers.Asks, artist_name: str) -> None:
+    """Queue what the shelf lacks. Noted as a person's before it is queued: an
+    answer that came meanwhile wakes it at once."""
+    if asks.priority == mb_answers.PRIORITY_PERSON:
+        with _opened_lock:
+            _opened[asks.key] = artist_name
+    asks.flush()
+
+
+def go_on(artist_ids: Iterable[str]) -> List[str]:
+    """Of the artists whose shelf's answers have just come, those a person
+    asked for: each shelf is derived now, on a thread of its own (a person's
+    wait), and they are returned."""
+    with _opened_lock:
+        mine = {a: _opened.pop(a) for a in map(str, artist_ids) if a in _opened}
+
+    def run() -> None:
+        for artist_id, name in mine.items():
+            try:
+                sync_artist_discography(artist_id, name, priority=mb_answers.PRIORITY_PERSON)
+            except Exception:
+                # Unstamped, it is the bulk step's, which tells the page in turn
+                logger.exception("Discography of the opened artist %s failed", artist_id)
+
+    if mine:
+        threading.Thread(target=run, daemon=True, name="opened-shelf").start()
+    return list(mine)
+
+
 def sync_artist_discography(artist_id, artist_name: str,
                             priority: int = mb_answers.PRIORITY_DISCOVERY) -> Dict[str, int]:
     """Derive `artist_name`'s missing albums from the MB dump and reconcile
@@ -1693,14 +1742,29 @@ def sync_artist_discography(artist_id, artist_name: str,
         stats["status"] = "no_source"
         return stats
 
+    _derive_shelf(artist_id, artist_name, mbids, priority, stats)
+    if stats["status"] != "waiting":
+        # His open page may say the albums are on their way. A page that asks
+        # again at this word finds the artist stamped or no longer canonized:
+        # its ask runs nothing, and says no other.
+        from routers.artists import wake_artist_clients
+        wake_artist_clients([artist_id])
+    return stats
+
+
+def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: int,
+                  stats: Dict[str, int]) -> None:
+    """The shelf of an artist this node has MusicBrainz's facts of
+    (sync_artist_discography), its outcome into `stats`."""
+    from canon import confirm
     asks = None
     if confirm.required():
         asks = mb_answers.Asks("discography", artist_id, priority)
         candidates = _confirmed_groups(artist_id, artist_name, mbids, asks)
         if candidates is None:
-            asks.flush()
+            _wait_for(asks, artist_name)
             stats["status"] = "waiting"
-            return stats
+            return
         if candidates is confirm.UNPROVEN:
             # The shelf stays as it is: nothing minted, nothing reconciled
             # away. Stamped all the same, so the batch moves on (an unstamped
@@ -1708,9 +1772,10 @@ def sync_artist_discography(artist_id, artist_name: str,
             # and the staleness re-check it.
             _stamp_sync(artist_id)
             stats["status"] = "unproven"
-            return stats
+            return
         if not _artist_mbids(artist_id):
-            return _not_canonized(artist_id, stats)
+            _not_canonized(artist_id, stats)
+            return
     else:
         candidates = {}
         for mbid in mbids:
@@ -1866,7 +1931,7 @@ def sync_artist_discography(artist_id, artist_name: str,
     import library_counts
     library_counts.moved()          # Beyond your library's figures
     if asks is not None and asks.waiting:
-        asks.flush()
+        _wait_for(asks, artist_name)
         stats["status"] = "waiting"
     else:
         _stamp_sync(artist_id)
@@ -1874,7 +1939,6 @@ def sync_artist_discography(artist_id, artist_name: str,
         # New slots can place imported scrobbles waiting for this artist.
         from canon import scrobbles
         scrobbles.wake(artist_ids=[artist_id])
-    return stats
 
 
 # The artist page's album sorts — ONE map for the owned shelf
