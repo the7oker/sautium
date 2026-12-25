@@ -803,7 +803,11 @@ minted. A name's artist is resolved when its album is derived: a binding
 or a performer that changes later moves it at the album's next event or
 sweep, not before. The derive is one transaction a batch, an album's write
 its own savepoint: one that fails (an artist merged away meanwhile) is
-logged and taken again at once, then with the worker's next round. Every
+logged and taken again at once, then with the worker's next round. An album
+the canon folds into another meanwhile (`_update_album_uuid`, which takes no
+derives' lock) is not written and not waited for: the fold's commit says both
+albums (since 2026-12-25; before, the derive waited for the fold and failed
+on an album that was gone). Every
 merge and sweep of artists takes the derives' lock before it writes (since
 2026-12-09, NODE-FIXES-4, B-292: the canon's merge `recanonicalize_artist`,
 the phantom discard, the CLI's name clean and un-split GC; the scanner's

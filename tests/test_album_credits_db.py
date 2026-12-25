@@ -536,6 +536,36 @@ def test_a_derive_in_a_merges_window_waits_for_it_and_the_merge_completes_first_
         assert [r[0] for r in node.cur.fetchall()][1] == trio
 
 
+def test_a_derive_in_a_fold_s_window_writes_no_album_the_fold_removes(node, caplog):
+    """The canon folds two rows of one edition into a third in one transaction
+    (the editions step, which takes no derives' lock), and the derive of all
+    three, read before, comes to its write. Until 2026-12-25 it waited for the
+    fold and logged an ERROR of an album that was gone — or the fold's second
+    row waited for the derive, and the database ended one of the two."""
+    import credits
+    import database
+    from canon.identity import _update_album_uuid
+    rg = node.group("Fold", [("Uma Feld", _gid(), "Uma Feld", "")])
+    keeper = node.album("Fold", [("i", ["Uma Feld"], [])], rg)[0]
+    rows = sorted(node.album(f"Fold {n}", [("i", ["Uma Feld"], [])], rg)[0] for n in (1, 2))
+    derived: list = []
+    deriving = threading.Thread(target=lambda: derived.append(credits.derive_album_credits([keeper, *rows])))
+    with database.SessionLocal() as db:
+        _update_album_uuid(db, rows[1], keeper)
+        deriving.start()
+        _waits_on_a_lock(node, deriving)
+        _update_album_uuid(db, rows[0], keeper)
+        db.commit()
+    deriving.join(20)
+    assert (sorted(derived[0].changed), derived[0].failed) == (sorted([keeper, rows[0]]), [rows[1]])
+    # what the worker does with the fold's word: the albums said, and those that failed
+    done = credits.derive_album_credits([keeper, *rows])
+    assert (done.changed, done.failed) == ([], [])
+    node.cur.execute("SELECT album_id::text FROM album_credits")
+    assert node.cur.fetchall() == [(keeper,)]
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
 def test_a_derive_holding_a_stubs_credit_keeps_it_from_the_phantom_discard(node, monkeypatch):
     """The phantom canon discards the stubs it could give no MBID, each a row
     nothing names. A derive names one (the album's credit resolves to the

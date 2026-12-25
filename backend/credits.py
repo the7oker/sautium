@@ -1275,7 +1275,7 @@ def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint:
 class Derived(NamedTuple):
     changed: List[str]      # the albums whose rows were written again
     artists: Set[str]       # the artists those rows named, before or after
-    failed: List[str]       # the albums whose write failed (logged): asked again
+    failed: List[str]       # the albums not written — folded just now, or a write that failed (logged): asked again
 
 
 def derive_album_credits(album_ids: Iterable[str],
@@ -1337,6 +1337,19 @@ def _derive_albums(ids: List[str]) -> Derived:
         due = sorted(a for a in old.keys() | new.keys()
                      if a not in waiting and old.get(a, []) != new.get(a, []))
         out = Derived([], set(), [])
+        if due:
+            # The canon's fold of an album takes no derives' lock. One it folds
+            # since the read is not written here: gone, it needs no credit;
+            # still in the fold's transaction, it is asked again, and the
+            # fold's commit says both albums (trg_album_variants_credits_due).
+            # Never waited for: a fold of two would wait for this one's first.
+            held = {r["id"] for r in _rows(cur, """
+                SELECT id::text AS id FROM albums WHERE id = ANY(CAST(%(d)s AS uuid[]))
+                   FOR KEY SHARE SKIP LOCKED""", {"d": due})}
+            out.failed.extend(r["id"] for r in _rows(cur, """
+                SELECT id::text AS id FROM albums WHERE id = ANY(CAST(%(d)s AS uuid[]))""",
+                {"d": [a for a in due if a not in held]}))
+            due = [a for a in due if a in held]
         for album in due:
             cur.execute("SAVEPOINT album_credit")
             try:
@@ -1347,9 +1360,8 @@ def _derive_albums(ids: List[str]) -> Derived:
                                            VALUES %s""", new[album],
                                    template="(%s::uuid, %s::uuid, %s, %s, %s, %s::uuid, %s::uuid)")
             except psycopg2.Error:
-                # a row it names went meanwhile (an artist merged away, the
-                # album folded into another): the album is asked again with
-                # the worker's next round, the others stand
+                # the album is asked again with the worker's next round, the
+                # others stand
                 cur.execute("ROLLBACK TO SAVEPOINT album_credit")
                 logger.exception("album credits: album %s was not written", album)
                 out.failed.append(album)
@@ -1469,9 +1481,9 @@ class AlbumCredits:
                     self._every |= asked_every
                 continue
             with self._lock:
-                # A failed album (an artist merged away meanwhile) is taken
-                # again at once, once — its next read resolves to what the
-                # merge left; failing again, it waits for the next round
+                # A failed album is taken again at once, once — its next read
+                # resolves to what a fold or a merge left; failing again, it
+                # waits for the next round
                 again = set(done.failed) - self._retried
                 self._failed |= set(done.failed) & self._retried
                 self._retried = again
