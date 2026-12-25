@@ -1453,10 +1453,8 @@ order 831, both together at two fifths one. Under a name unlike the album's
 fewer than a third may be far, and no more than half of them may be songs
 MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, a
 series' prefix and the artist's name before either aside) needs no lengths: a
-vinyl rip runs at its own speed; nor does the title of the very release the
-songs are weighed against, whatever its group is called (since 2026-12-25,
-CANON-ROADS-1): MusicBrainz knows the retitle. A regional retitle it has no
-release of has the lengths and keeps its group.
+vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
+its group.
 
 A pass that finds no group for an album takes none away (above), so what the
 canon gave by titles alone before that day would have stayed:
