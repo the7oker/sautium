@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 
 import psutil
@@ -706,6 +707,21 @@ def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
     assert world.check() is None
     # what it ran ended with it
     assert not [p for p in psutil.process_iter(["cmdline"]) if str(hanging) in (p.info["cmdline"] or [])]
+
+
+def test_a_check_with_no_room_says_so(world, monkeypatch):
+    """It told the person to look to the internet connection (until 2026-12-26)."""
+    world.tag("v0.2.0", world.commit("v2\n"))
+    real = updater._git_bytes
+
+    def no_room(args, *rest, **how):
+        if "fetch" in args:
+            return subprocess.CompletedProcess(args, 128, b"", b"fatal: write error: No space left on device\n")
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_git_bytes", no_room)
+    with pytest.raises(updater.DiskFull) as said:
+        world.check()
+    assert str(said.value) == updater.DISK_FULL
 
 
 def test_an_origin_at_a_former_address_is_moved_before_the_check(world, monkeypatch, tmp_path):
@@ -1723,10 +1739,51 @@ def test_an_update_stops_nothing_before_its_turn(world, met):
     assert services.calls and world.head() == tip
 
 
-def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
-    (copy.tree / "app.txt").write_text("patched by hand\n")
+def test_what_a_copy_was_not_given_whole_is_written_again(copy, monkeypatch):
+    """On a full disk git makes each file, cannot fill it and goes on to the
+    next (seen on a real one, 2026-12-25). The empty ones were no longer
+    missing: the next check named HEAD over them, and the next update set them
+    aside as the person's own edits."""
+    page, real = copy.tree / "docs" / "read me.md", updater._git_bytes
+
+    def full(args, *rest, **how):
+        done = real(args, *rest, **how)
+        if "checkout-index" in args:
+            page.write_bytes(b"")
+            done.returncode, done.stderr = 1, b"error: unable to write file docs/read me.md\n"
+        return done
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", full)
+        during.setattr(updater.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=4096))
+        with pytest.raises(updater.DiskFull):
+            copy.world.check()
+    assert copy.is_a_copy()
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+    assert page.read_text() == "not in an installer\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_what_a_cut_left_in_the_systems_cache_reaches_the_disk_before_head(copy, monkeypatch):
+    real, flushed = updater._git_bytes, []
+
+    def cut(args, *rest, **how):
+        done = real(args, *rest, **how)
+        if "checkout-index" in args:
+            raise updater.UpdateError("cut")
+        return done
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", cut)
+        assert copy.world.check() is None
+    monkeypatch.setattr(updater, "_flush", lambda tree, names: flushed.extend(names))
     assert copy.world.check().installed.name == "v0.2.0"
-    assert (copy.tree / "app.txt").read_text() == "patched by hand\n"
+    assert "docs/read me.md" in flushed
+
+
+def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
+    code = copy.tree / "desktop" / "build_common.py"
+    code.write_text(patched := code.read_text() + "# patched by hand\n")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert code.read_text() == patched
     copy.world.tag("v0.3.0", copy.world.commit("v3\n", version="0.3.0"))
     _, release, error, set_aside = copy.world.update()
     assert (release.name, error) == ("v0.3.0", None) and "patched by hand" in set_aside.read_text()

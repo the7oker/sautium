@@ -156,7 +156,11 @@ def test_a_copys_button_looks_for_updates_and_says_why_it_found_none(copy, app, 
 
     def not_a_release():
         raise copy.NotARelease(copy.NOT_A_RELEASE)
-    for check, said in ((lambda: None, copy.CHECK_FAILED), (not_a_release, copy.NOT_A_RELEASE)):
+
+    def no_room():
+        raise copy.DiskFull(copy.DISK_FULL)
+    for check, said in ((lambda: None, copy.CHECK_FAILED), (not_a_release, copy.NOT_A_RELEASE),
+                        (no_room, copy.DISK_FULL)):
         monkeypatch.setattr(copy, "check_for_updates", check)
         app._check_updates()
         _settle(app)

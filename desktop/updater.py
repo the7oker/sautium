@@ -28,6 +28,7 @@ After update: run pending DB migrations, restart the backend. Dependency
 installs are not done here — see perform_update.
 """
 
+import errno
 import functools
 import hashlib
 import itertools
@@ -94,10 +95,17 @@ class UpdateError(RuntimeError):
     """git failed on the way to origin's releases (no network, no origin)."""
 
 
-class NotARelease(UpdateError):
+class ToldAsItIs(UpdateError):
+    """One whose text is the window's."""
+
+
+class NotARelease(ToldAsItIs):
     """The bundled copy this tree is states a version origin holds no signed
-    release of: a build of somebody's own, or a release taken back. Its text
-    is the window's."""
+    release of: a build of somebody's own, or a release taken back."""
+
+
+class DiskFull(ToldAsItIs):
+    """git had no room for what it fetched or wrote."""
 
 
 class TreeCut(UpdateError):
@@ -199,6 +207,7 @@ def survey_button(survey: Survey) -> Optional[str]:
 
 NOTHING_SIGNED_YET = "No signed release has been published yet."
 CHECK_FAILED = "Couldn't look for a new release. Check the internet connection, then press Check for Updates."
+DISK_FULL = "Couldn't look for a new release: the disk is full. Free some space, then press Check for Updates."
 NOT_A_RELEASE = ("This copy is not a signed release, so it can't update itself. "
                  "A newer installer from sautium.net replaces it.")
 
@@ -1376,14 +1385,16 @@ def _adopt_copy() -> None:
     made of, and updates reach it as they reach any other (until 2026-12-26 a
     first start that could not reach origin left a node with none for good).
 
-    The copy's files are that release's own and stay as they lie, in use as
-    they are; so does everything beside them (the tools, the models, the
-    node's data). A repository is made beside them, the release fetched and
-    verified as a first clone's is — along the chain, from the copy's own
-    list and version — and what an installer does not carry (docs, tests) is
-    added. HEAD is named last and the stamp goes after it: cut anywhere, this
-    is a copy still, and the next check begins again. NotARelease where origin
-    holds no signed release of the copy's version."""
+    The files an installer carries (PAYLOAD_ROOTS) are that release's own and
+    stay as they lie, in use as they are; so does everything beside them that
+    is none of the release's (the tools, the models, the node's data). A
+    repository is made beside them, the release fetched and verified as a
+    first clone's is — along the chain, from the copy's own list and version —
+    and what an installer does not carry (docs, tests) is written, over
+    whatever a try that was cut, or had no room, left of it. HEAD is named
+    last and the stamp goes after it: cut anywhere, this is a copy still, and
+    the next check begins again. NotARelease where origin holds no signed
+    release of the copy's version."""
     root = get_project_root()
     if _git_cmd(["init", "--quiet"]).returncode != 0:       # one cut half-way
         _remove_repository(root / ".git")
@@ -1401,9 +1412,13 @@ def _adopt_copy() -> None:
         raise NotARelease(NOT_A_RELEASE)
     _done(["read-tree", commit])
     _git_cmd(["update-index", "-q", "--refresh"], timeout=300)      # fails where a file differs, as an edit does
-    missing = _listed(["ls-files", "-z", "--deleted"], None)
-    _done(["checkout-index", "-u", "-z", "--stdin"], "\0".join(missing).encode())
-    _flush(root, missing)
+    beside = [".", *(f":(exclude){folder}" for folder in PAYLOAD_ROOTS)]
+    wanting = sorted({*_listed(["ls-files", "-z", "--deleted"], None),
+                      *_listed(["diff-files", "-z", "--name-only", "--", *beside], None)})
+    _done(["checkout-index", "-f", "-u", "-z", "--stdin"], "\0".join(wanting).encode())
+    # Not the ones just written alone: a try cut before this may have left
+    # others in the system's cache, whole to read
+    _flush(root, sorted({*wanting, *_listed(["ls-files", "-z", "--", *beside], None)}))
     _done(["update-ref", "HEAD", commit])
     (root / ".sautium_build").unlink(missing_ok=True)
     logger.info(f"the bundled copy is a checkout of {name} ({commit[:12]}) now")
@@ -1431,12 +1446,18 @@ def _in_turn(step):
     return taken
 
 
+def _disk_full(exc: UpdateError) -> bool:
+    """git says it of a fetch; of a file it could not fill, only that."""
+    return ("No space left" in str(exc) or getattr(exc.__cause__, "errno", None) == errno.ENOSPC
+            or shutil.disk_usage(get_project_root()).free < 16 * 2 ** 20)
+
+
 @_in_turn
 def check_for_updates() -> Optional[Survey]:
     """Fetch the releases and judge them against this checkout; None when
     there is nothing to judge (not a checkout of ours, or the fetch failed —
-    logged). A bundled copy becomes a checkout first; NotARelease, whose text
-    is the person's, where it cannot."""
+    logged). A bundled copy becomes a checkout first; NotARelease where it
+    cannot, DiskFull where there was no room."""
     try:
         if installed_build() and is_managed_install():
             _adopt_copy()
@@ -1445,10 +1466,12 @@ def check_for_updates() -> Optional[Survey]:
         _free_locks()
         _migrate_origin()
         return survey(installed_signers(), _rev("HEAD"))
-    except NotARelease:
+    except ToldAsItIs:
         raise
     except UpdateError as exc:
         logger.warning(str(exc))
+        if _disk_full(exc):
+            raise DiskFull(DISK_FULL) from exc
         return None
 
 
