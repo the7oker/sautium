@@ -6,6 +6,7 @@ move itself when the tree carries edits: the tree a carrier installed —
 `<data dir>/app` — sets them aside as a patch, any other checkout refuses.
 Real git repositories in a temp dir, `origin` a bare one, throwaway keys."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -1777,6 +1778,48 @@ def test_what_a_cut_left_in_the_systems_cache_reaches_the_disk_before_head(copy,
     monkeypatch.setattr(updater, "_flush", lambda tree, names: flushed.extend(names))
     assert copy.world.check().installed.name == "v0.2.0"
     assert "docs/read me.md" in flushed
+
+
+def test_a_git_that_is_a_file_is_no_repository_of_the_copys(copy, tmp_path):
+    """It names one elsewhere: a broken one stopped every check, and a sound
+    one, somebody's own, would have been taken for the copy's."""
+    git(tmp_path, "init", "-q", "theirs")
+    theirs = tmp_path / "theirs" / ".git"
+    was = {name: (theirs / name).read_bytes() for name in ("config", "HEAD")}
+    (copy.tree / ".git").write_text(f"gitdir: {theirs}\n")
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+    assert (copy.tree / ".git").is_dir()
+    assert {name: (theirs / name).read_bytes() for name in was} == was
+
+
+def test_a_copy_the_system_would_not_have_changed_says_why_in_the_log(copy, monkeypatch, caplog):
+    def refused(trouble, words):
+        def unlink(self, missing_ok=False):
+            raise OSError(trouble, words, str(self))
+        with monkeypatch.context() as during:
+            during.setattr(Path, "unlink", unlink)
+            return copy.world.check()
+    assert refused(errno.EACCES, "Access is denied") is None
+    said = caplog.records[-1].getMessage()
+    assert "could not be made a checkout" in said and "Access is denied" in said
+    with pytest.raises(updater.DiskFull):
+        refused(errno.ENOSPC, "There is not enough space on the disk")
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_a_copy_behind_two_rotations_takes_them_one_by_one_and_no_dropped_keys_release(copy):
+    world, b, c = copy.world, Key(), Key()
+    for name, signers, key in (("v0.3.0", None, None), ("v0.4.0", [b], None), ("v0.5.0", [c], b), ("v0.6.0", None, c)):
+        world.tag(name, world.commit(f"{name}\n", signers=signers, version=name[1:]), key=key)
+    last = git(world.seed, "rev-parse", "HEAD")
+    world.tag("v0.7.0", world.commit("a thief's\n", version="0.7.0"))
+    took, survey = [], world.check()
+    assert survey.installed.name == "v0.2.0" and world.head() == copy.release
+    while survey.offered:
+        took.append(survey.offered.name)
+        assert updater.perform_update(Services(), {})[0] is True
+        survey = world.check()
+    assert took == ["v0.4.0", "v0.5.0", "v0.6.0"] and world.head() == last
 
 
 def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):

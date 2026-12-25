@@ -693,7 +693,11 @@ def _probe_repository(cwd: Optional[str]) -> List[str]:
 
 
 def _remove_repository(git_dir: Path) -> None:
-    """git writes its objects read-only, which Windows will not delete."""
+    """git writes its objects read-only, which Windows will not delete. A
+    file or a link in its place names a repository elsewhere, left as it is."""
+    if git_dir.is_symlink() or git_dir.is_file():
+        git_dir.unlink()
+        return
     for item in git_dir.rglob("*"):
         if item.is_file():
             os.chmod(item, stat.S_IREAD | stat.S_IWRITE)
@@ -1396,8 +1400,11 @@ def _adopt_copy() -> None:
     the next check begins again. NotARelease where origin holds no signed
     release of the copy's version."""
     root = get_project_root()
+    repository = root / ".git"
+    if repository.is_symlink() or repository.is_file():     # init would take the one it names for this one
+        _remove_repository(repository)
     if _git_cmd(["init", "--quiet"]).returncode != 0:       # one cut half-way
-        _remove_repository(root / ".git")
+        _remove_repository(repository)
         _done(["init", "--quiet"])
     _free_locks()
     _done(["symbolic-ref", "HEAD", "refs/heads/main"])
@@ -1460,7 +1467,10 @@ def check_for_updates() -> Optional[Survey]:
     cannot, DiskFull where there was no room."""
     try:
         if installed_build() and is_managed_install():
-            _adopt_copy()
+            try:
+                _adopt_copy()
+            except OSError as exc:
+                raise UpdateError(f"the bundled copy could not be made a checkout: {exc}") from exc
         if not is_git_repo():
             return None
         _free_locks()
