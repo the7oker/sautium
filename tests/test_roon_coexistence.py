@@ -869,8 +869,8 @@ def _roon_holds_streams(fake, monkeypatch):
 
 
 @pytest.mark.parametrize("how", ["one", "next", "tap"])
-def test_a_take_back_that_waits_for_its_stream_under_roon_goes_and_so_does_the_word_after_it(fake, monkeypatch,
-                                                                                              how):
+def test_a_take_back_that_waits_for_its_stream_under_roon_goes_and_so_does_the_word_after_it(fake, listens,
+                                                                                              monkeypatch, how):
     """Roon holds HQPlayer; the person taps a streamed slot whose bytes are
     away: the take-back waits ("loading"), asked while another controller
     held HQPlayer — the newer word, which Roon's ticks never end — and so
@@ -2297,7 +2297,7 @@ def test_roons_stop_on_the_last_slot_before_its_play_is_no_end_of_the_queue(fake
 
 
 def test_l11_a_stop_while_a_take_back_waits_under_roon_keeps_its_spot_and_next_takes_hqplayer_back(
-        fake, monkeypatch):
+        fake, listens, monkeypatch):
     """Roon holds HQPlayer; the person taps slot 3, whose bytes are away (the
     take-back waits), and presses Stop: nothing is sent, the waiting start's
     track and second are the spot, as a Stop leaves them. Next there is a

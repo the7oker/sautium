@@ -7,7 +7,8 @@ public bootstrap routers: seconds instead of a 30 s bootstrap, and a way in
 where UDP to those routers is throttled. Both runtimes use this — the
 launcher through its local DSN, the Docker backend through its own.
 
-Called off the event loop (executor), and once on it, at the service's stop.
+Called off the event loop: on the executor, and at the service's stop on a
+thread of its own.
 
 One connection, held from the first call until `close()` (since 2026-11-24,
 PI-NODE-2D §8.3). The save that matters most is the last one, at the node's
@@ -52,7 +53,7 @@ class DhtStateStore:
         self._dsn = dsn
         self._conn = None
         # load and the periodic save run on executor threads, the stop's
-        # save on the loop's: one statement at a time on the one connection
+        # save on its own: one statement at a time on the one connection
         self._lock = threading.Lock()
 
     def _held(self):

@@ -337,7 +337,7 @@ async def _relay_cap_loop() -> None:
         if _dht_service is None:
             continue
         try:
-            if not _read("p2p.relay_enabled"):
+            if not await asyncio.to_thread(_read, "p2p.relay_enabled"):
                 # The off switch's backstop: a slot admitted while its move
                 # was on its way ends here (the route ends those it finds)
                 close_relay_clients()
@@ -1519,8 +1519,9 @@ async def lifespan(app: FastAPI):
                     # under the network-size verdict, which the sync walk
                     # measures per run and persists — start from the last one.
                     from routers.settings import _read as _read_setting
-                    _dht_service.set_tail_enabled(bool(_read_setting("p2p.rare_mode")))
-                    artist_uuids = await asyncio.to_thread(_get_announce_tail_uuids)
+                    tail_enabled, artist_uuids = await asyncio.to_thread(
+                        lambda: (bool(_read_setting("p2p.rare_mode")), _get_announce_tail_uuids()))
+                    _dht_service.set_tail_enabled(tail_enabled)
                     if artist_uuids:
                         asyncio.create_task(
                             _dht_service.announce_artists(artist_uuids))
@@ -1545,7 +1546,7 @@ async def lifespan(app: FastAPI):
             _dht_online_task = asyncio.create_task(_dht_online())
         except Exception as e:
             logger.error(f"DHT startup failed: {e}")
-            diag_record("p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
+            await asyncio.to_thread(diag_record, "p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
             _dht_service = None
     # The client half of chat (desktop/p2p/chat_client.py): the Support
     # contact, the handshakes, the outbox, the history, the wake streams it
@@ -1562,7 +1563,8 @@ async def lifespan(app: FastAPI):
             await p2p_chat.start_client()
         except Exception as e:
             logger.error(f"chat client start failed: {e}", exc_info=True)
-            diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
+            await asyncio.to_thread(diag_record, "p2p.start_failed",
+                                    {"step": "chat client", "error": str(e)[:500]})
         if _upnp is not None:
             _host_tasks.append(_host_task(_map_peer_port()))
             # On the host's network alone, as the mapping and the beacon: a
@@ -1605,7 +1607,7 @@ async def lifespan(app: FastAPI):
     # first load, under model_cache's factory lock (model_cache.model_module).
     import model_cache
     from routers.settings import models_kept
-    model_cache.set_kept(models_kept())
+    model_cache.set_kept(await asyncio.to_thread(models_kept))
     if model_cache.kept() and _profile.prewarm_keys:
         asyncio.create_task(asyncio.to_thread(model_cache.prewarm, _profile.prewarm_keys))
 
@@ -1616,7 +1618,7 @@ async def lifespan(app: FastAPI):
     try:
         import background_enrichment
         from routers.settings import _read as _read_setting
-        if bool(_read_setting("enrichment.background_enabled")):
+        if bool(await asyncio.to_thread(_read_setting, "enrichment.background_enabled")):
             background_enrichment.start()
     except Exception as e:
         logger.warning(f"Background enrichment autostart failed: {e}")
@@ -1944,18 +1946,28 @@ async def health_check() -> Dict[str, Any]:
         "checks": {}
     }
 
-    # Database check — through the pool and off the loop: the launcher and
-    # LAN discovery probe this endpoint, and a fresh connection opened
-    # inline stalled every other request for as long as it took.
-    try:
-        await asyncio.to_thread(db_query_one, "SELECT 1 AS ok")
-        health_status["checks"]["database"] = "ok"
-    except Exception as e:
-        health_status["checks"]["database"] = f"error: {str(e)}"
+    import hardware_profile
+    import library_root
+    from routers.sync import SYNC_CAPABILITIES, mb_dump_version, node_pubkey_hex
+
+    def asked() -> tuple:
+        try:
+            db_query_one("SELECT 1 AS ok")
+            database = "ok"
+        except Exception as e:
+            database = f"error: {str(e)}"
+        return database, hardware_profile.resolve().models, library_root.paths(), mb_dump_version()
+
+    # Database check — through the pool and off the loop, with all this
+    # answer takes from the database: the launcher and LAN discovery probe
+    # this endpoint, and a fresh connection opened inline stalled every other
+    # request for as long as it took.
+    database, models, folders, mb_dump = await asyncio.to_thread(asked)
+    health_status["checks"]["database"] = database
+    if database != "ok":
         health_status["status"] = "degraded"
 
     # GPU check — of the torch this process loaded, if it did (models on)
-    import hardware_profile
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
         health_status["checks"]["gpu"] = {
@@ -1968,14 +1980,12 @@ async def health_check() -> Dict[str, Any]:
     else:
         health_status["checks"]["gpu"] = {
             "available": False,
-            "torch_installed": hardware_profile.resolve().models != "absent",
+            "torch_installed": models != "absent",
         }
 
     # The library's folders: how many, and how many answer by this process's
     # recorded look (scanner.gone_prefixes) — counts, no path
-    import library_root
     from scanner import gone_prefixes
-    folders = await asyncio.to_thread(library_root.paths)
     gone = set(gone_prefixes())
     health_status["checks"]["music_library"] = {
         "folders": len(folders),
@@ -2001,8 +2011,7 @@ async def health_check() -> Dict[str, Any]:
     # MB dump capability — dump-less peers pick slice sources by this field
     # (same contract as the launcher sync server's /health). node_id = the
     # backend's Ed25519 pubkey, matching the launcher convention.
-    from routers.sync import SYNC_CAPABILITIES, mb_dump_version, node_pubkey_hex
-    health_status["mb_dump"] = mb_dump_version()
+    health_status["mb_dump"] = mb_dump
     health_status["node_id"] = node_pubkey_hex()
     # Sync-protocol capabilities — peers pick pull categories by this list
     # (`segments`: the sealed analysis bundles).
@@ -2067,7 +2076,7 @@ async def get_config() -> Dict[str, Any]:
 
 
 @app.get("/stats")
-async def get_stats() -> Dict[str, Any]:
+def get_stats() -> Dict[str, Any]:
     """Get library statistics including enrichment coverage."""
     try:
         row = library_figures()

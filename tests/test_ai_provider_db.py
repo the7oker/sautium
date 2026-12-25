@@ -14,6 +14,8 @@ model, its key the environment's — and a pick stored under the Anthropic API's
 old name is renamed once, so every reader takes the row as it is stored."""
 
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -176,3 +178,20 @@ def test_the_step_runs_once_a_database_before_the_rest():
     import inspect
     source = inspect.getsource(db_migrate.apply_pending)
     assert source.index('"ai_provider_name_v1"') < source.index('"hqp_choice_v1"')
+
+
+def test_a_request_beside_the_first_waits_for_the_whole_registry(node, monkeypatch):
+    """The chat's requests run side by side: the second read the registry the
+    first was still filling, and was told that no provider is configured."""
+    import tools
+    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    node.carries()
+    filling, go = threading.Event(), threading.Event()
+    monkeypatch.setattr(tools, "ensure_definitions", lambda: (filling.set(), go.wait(30)))
+    with ThreadPoolExecutor(2) as requests:
+        first = requests.submit(providers.available_providers)
+        assert filling.wait(30)
+        second = requests.submit(providers.get_provider, "anthropic")
+        assert not wait([second], timeout=0.3).done
+        go.set()
+        assert [p["id"] for p in first.result(30)] == ["anthropic"] and second.result(30) is not None

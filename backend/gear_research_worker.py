@@ -198,7 +198,7 @@ def waits_for_claude(look: bool = True) -> bool:
     another), and the owner has not chosen the Anthropic API instead.
     The one rule for the drain's gate, a refused call and the notice;
     `look=False` reads the verdict as it stands and never asks the CLI
-    (the notices derive on the event loop)."""
+    (the notices are derived at every wake of a page)."""
     if claude_code.get_claude_executable() is None:
         return False
     if look:

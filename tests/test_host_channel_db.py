@@ -4,13 +4,16 @@ the verb's name and a row's asked_at; the answer is taken only under the
 channel's key, behind the node's own door, on its one path; a page reads it
 and is woken."""
 
+import asyncio
 import hashlib
 import json
 import secrets
 import select
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg2
 import psycopg2.pool
@@ -264,6 +267,53 @@ def test_an_answer_that_hqplayer_answers_closes_the_nodes_breaker(node, monkeypa
         assert _signed(client, host_channel.ANSWER_PATH, {"verb": "hqplayer-start", "outcome": outcome, "detail": "x",
                                                           "report": json.dumps(report)}, KEY.encode()).status_code == 200
     assert closed == [1]
+
+
+def test_hqplayers_dsp_is_put_back_though_the_pages_could_not_be_told(node, monkeypatch):
+    """The agent's own second word of a restart is a replay, which puts
+    nothing back: what comes after the put-back may not keep it from going."""
+    client, _, _, _ = node
+    import hqp_here
+    from routers import host
+    put, execute = threading.Event(), host.db_execute
+
+    def no_notice(sql, *given):
+        if sql == "NOTIFY sautium_notices":
+            raise psycopg2.OperationalError("connection pool exhausted")
+        return execute(sql, *given)
+    monkeypatch.setattr(host, "db_execute", no_notice)
+    monkeypatch.setattr(hqp_here, "after_restart", lambda outcome, view: put.set())
+    with pytest.raises(psycopg2.OperationalError):
+        _signed(client, host_channel.ANSWER_PATH, {"verb": "hqplayer-restart", "outcome": "done", "detail": "x",
+                                                   "report": _hqp_report()}, KEY.encode())
+    assert put.wait(10)
+
+
+def test_who_waits_for_an_answer_is_woken_on_his_loop(node):
+    from routers import host
+
+    async def asked():
+        answered = host_channel.expect("check")
+        await asyncio.to_thread(host._answer_taken, host.Answer(verb="check", outcome="current"),
+                                asyncio.get_running_loop())
+        return await asyncio.wait_for(answered, 10)
+    assert asyncio.run(asked()) == "current"
+
+
+def test_an_answer_that_comes_before_its_question_is_on_record_is_its_answer(node, monkeypatch):
+    client, _, conn, _ = node
+    from routers import host
+    left = host_channel.ask
+
+    def answered_at_once(verb):
+        left(verb)
+        no_one_waits = SimpleNamespace(call_soon_threadsafe=lambda *given: None)
+        host._answer_taken(host.Answer(verb=verb, outcome="current"), no_one_waits)
+    monkeypatch.setattr(host_channel, "ask", answered_at_once)
+    assert _signed(client, "/api/host/check", {}, TOKEN.encode()).status_code == 200
+    with conn.cursor() as cur:
+        cur.execute("SELECT outcome::text, answered_at >= asked_at FROM host_requests")
+        assert cur.fetchall() == [("current", True)]
 
 
 # -- the checkout the agent said (SAUTIUM-WHERE-1, B-303) ---------------------------------------
@@ -611,11 +661,10 @@ def test_an_act_the_machine_would_not_let_is_refused_and_the_bare_name_never_par
     monkeypatch.setattr(host_channel, "_KEY", None)
     assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 409
     # the generic request route never leaves the act's request: only its own route, which parks first
-    import asyncio
     from fastapi import HTTPException
     from routers import host as host_router
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(host_router.ask("poweroff"))
+        host_router.ask("poweroff")
     assert refused.value.status_code == 404 and list(requests.iterdir()) == []
 
 

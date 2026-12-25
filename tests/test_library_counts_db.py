@@ -4,7 +4,6 @@ moved — a scan's end, files removed, and the rest of library_counts.CHANNELS
 — and only at a read that wants them; a page's wake reads them as counted
 last and counts nothing. The database is real (conftest.scratch_dsn)."""
 
-import asyncio
 import sys
 import threading
 import uuid
@@ -96,7 +95,7 @@ class _Lib:
         self.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(uuid.uuid4()), f"Phantom {n}"))
 
     def library(self) -> dict:
-        return asyncio.run(self.settings._library_state())
+        return self.settings._library_state()
 
     def streaming(self) -> dict:
         return self.settings.get_phantom_state()
@@ -173,7 +172,7 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
     assert set(lib.counts) == {"Library", "Beyond your library"}
     assert lib.served() == expected
     # the figures served are the counts the screens made per wake before
-    figures = asyncio.run(lib.settings._library_state())
+    figures = lib.settings._library_state()
     direct = library_figures()
     assert (figures["total_tracks"], figures["present_tracks"], figures["embeddings_done"]) == \
         (direct["total_tracks"], direct["present_tracks"], direct["tracks_with_embeddings"])

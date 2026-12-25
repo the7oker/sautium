@@ -224,7 +224,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     assert picked["added"] == [] and _requested(picked, SASHA) and asked == ["/pending-accepts"]
     # a request is no contact
     assert _row(nodes.dsn, "SELECT count(*) FROM friends WHERE invite_code = %s", SASHA.code) == (0,)
-    [req] = [r for r in _run(p2p.list_friend_requests())["items"] if r["invite_code"] == SASHA.code]
+    [req] = [r for r in p2p.list_friend_requests()["items"] if r["invite_code"] == SASHA.code]
     assert req["username"] == "sasha"
     assert not _requested(_run(p2p.pending_accepts()), SASHA)        # kept once
     # Add back: the contact, bound to the key sasha's statement verified under; no Worker call
@@ -236,7 +236,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
                 SASHA.code) == (f"pending:{SASHA.code}", chat_wire.key_fingerprint(SASHA.pub).lower())
     assert _row(nodes.dsn, "SELECT answered_at = requested_at FROM friend_requests WHERE invite_code = %s",
                 SASHA.code) == (True,)                       # the add the contact answers, kept as answered
-    assert all(r["invite_code"] != SASHA.code for r in _run(p2p.list_friend_requests())["items"])
+    assert all(r["invite_code"] != SASHA.code for r in p2p.list_friend_requests()["items"])
     # the contact answers sasha's add from now on: a pickup keeps no request again
     assert not _requested(_run(p2p.pending_accepts()), SASHA)
     from fastapi import HTTPException
@@ -245,9 +245,9 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     assert gone.value.status_code == 404
     # the contact deleted: the add the Worker still keeps is the one answered — no request
     [fid] = _row(nodes.dsn, "SELECT id FROM friends WHERE invite_code = %s", SASHA.code)
-    _run(p2p.delete_friend(fid))
+    p2p.delete_friend(fid)
     assert not _requested(_run(p2p.pending_accepts()), SASHA)
-    assert all(r["invite_code"] != SASHA.code for r in _run(p2p.list_friend_requests())["items"])
+    assert all(r["invite_code"] != SASHA.code for r in p2p.list_friend_requests()["items"])
     # sasha adds again, later: a new request
     monkeypatch.setattr(p2p, "_tell_code_added", tell)
     nodes.be(SASHA)
@@ -255,7 +255,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     _run(p2p.add_share_string(MASHA.code, HOST))
     nodes.be(MASHA)
     assert _requested(_run(p2p.pending_accepts()), SASHA)
-    [again] = [r for r in _run(p2p.list_friend_requests())["items"] if r["invite_code"] == SASHA.code]
+    [again] = [r for r in p2p.list_friend_requests()["items"] if r["invite_code"] == SASHA.code]
     assert again["share_code"] == chat_wire.long_code("sasha", SASHA.pub) and again["name_taken"] is False
 
 
@@ -264,9 +264,9 @@ def test_a_dismissed_request_stays_hidden_and_a_hand_add_of_its_code_answers_it(
     _run(p2p.add_share_string(MASHA.code, HOST))
     nodes.be(MASHA)
     assert _requested(_run(p2p.pending_accepts()), PASHA)
-    [req] = [r for r in _run(p2p.list_friend_requests())["items"] if r["invite_code"] == PASHA.code]
-    assert _run(p2p.dismiss_friend_request(req["id"])) == {"ok": True}
-    assert all(r["invite_code"] != PASHA.code for r in _run(p2p.list_friend_requests())["items"])
+    [req] = [r for r in p2p.list_friend_requests()["items"] if r["invite_code"] == PASHA.code]
+    assert p2p.dismiss_friend_request(req["id"]) == {"ok": True}
+    assert all(r["invite_code"] != PASHA.code for r in p2p.list_friend_requests()["items"])
     assert not _requested(_run(p2p.pending_accepts()), PASHA)        # dismissed stays dismissed
     assert _row(nodes.dsn, "SELECT ignored_at IS NOT NULL FROM friend_requests WHERE invite_code = %s",
                 PASHA.code) == (True,)

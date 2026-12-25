@@ -934,8 +934,7 @@ def attach(folder: Optional[Path]):
     with _attach_lock:
         if _closed:
             raise Stopped()
-        hardware_profile.resolve.cache_clear()
-        profile = hardware_profile.resolve()
+        profile = hardware_profile.resolve_again()
         if not profile.ml_available:
             logger.info("The model stack was not taken: models %s", profile.models)
             settings_router.notify_library_subscribers()

@@ -137,6 +137,13 @@ def test_a_later_start_ends_the_one_parked_before_it(output):
     assert output.b._index == 3
 
 
+def test_a_tab_that_comes_as_the_output_is_let_go_is_told_so(output):
+    """Another output was picked while the tab's channel waited its turn."""
+    output.b.shutdown()
+    tab = Tab(output).attach()
+    assert tab.take() == [("released",)] and not output.b.renderer_attached
+
+
 # -- a node restarted under a playing tab, and a channel that dropped (B-552) ---
 
 def _playing(output, slot=2, at=40.0, media=None) -> Tab:

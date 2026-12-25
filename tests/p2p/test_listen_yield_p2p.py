@@ -13,6 +13,7 @@ import asyncio
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from desktop.p2p import lb_slice_cycle, load_meter, mb_slice_cycle, sync_walk
@@ -273,12 +274,14 @@ def test_the_miner_waits_on_the_music_s_stop_not_on_its_pause_timer(tmp_path):
     stop = _Stop()
     load_meter.listening.set(True)
     stopped = _stop_after(0.3)
-    proof = ip.ensure_identity_proof(
-        cert, tmp_path / ip.PROOF_FILENAME, stop=stop, on_state=states.append,
-        params=PowParams(version=0, memory_kib=8 * 1024, time_cost=1, parallelism=1),
-        mem_available_kib=lambda: 10 ** 9, pause_seconds=0.01,
-        hold=lambda: "playback" if load_meter.listening.active else None,
-        wait_hold=load_meter.listening.hold)
+    with ThreadPoolExecutor(1) as miner:        # a thread of its own: it lowers its thread's priority for good
+        proof = miner.submit(
+            ip.ensure_identity_proof,
+            cert, tmp_path / ip.PROOF_FILENAME, stop=stop, on_state=states.append,
+            params=PowParams(version=0, memory_kib=8 * 1024, time_cost=1, parallelism=1),
+            mem_available_kib=lambda: 10 ** 9, pause_seconds=0.01,
+            hold=lambda: "playback" if load_meter.listening.active else None,
+            wait_hold=load_meter.listening.hold).result()
     assert proof is not None and stopped
     seq = [(s["status"], s["detail"]) for s in states]
     assert ("paused", "playback") in seq and seq[-1] == ("ready", "proof")

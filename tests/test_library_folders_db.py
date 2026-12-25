@@ -114,7 +114,7 @@ def test_a_disk_pulled_is_not_connected_and_the_other_plays(cur, disks, monkeypa
     assert _wait_until(lambda: changes == [[b_music + "/"]])      # the queue hears it once
     assert _away_of(cur, _album(cur, "Night Walks")) == "disk"     # not connected, never away
     assert _away_of(cur, _album(cur, "First Light")) is None       # its copy on A opens
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     state = {f["name"]: (f["connected"], f["albums"], f["tracks"]) for f in lib["folders"]}
     assert state == {"STICK A · Music": (True, 1, 2), "STICK B · Music": (False, 2, 2)}
     assert lib["away"] == {"albums": 0, "copies": 0, "waiting": 0}
@@ -344,7 +344,7 @@ def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disk
     """FOLDER-AWAY-1: each folder's row counts its own copies away, and its
     Remove asks about those alone, naming the folder in the question."""
     _away_in_both(disks, main_module, template)
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert _away_by_place(lib) == ({"STICK A · Music": 1, "STICK B · Music": 1}, None,
                                    {"albums": 1, "copies": 2, "waiting": 0})
 
@@ -356,7 +356,7 @@ def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disk
 
     assert [Path(p).parts[-4] for p, _a in _variants(cur, "First Light")] == ["BBBB-2222"]
     assert [away for _p, away in _variants(cur, "Night Walks")] == [True]   # B's, still away
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert _away_by_place(lib) == ({"STICK A · Music": 0, "STICK B · Music": 1}, None,
                                    {"albums": 1, "copies": 1, "waiting": 0})
 
@@ -368,7 +368,7 @@ def test_a_folder_out_refuses_its_removal_and_the_away_rows_takes_what_can_go_no
     from fastapi import HTTPException
     _away_in_both(disks, main_module, template)
     disks.pull("B")
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     places, _elsewhere, away = _away_by_place(lib)
     assert sum(places.values()) == away["copies"] == 2 and away["waiting"] == 1
 
@@ -402,7 +402,7 @@ def test_the_albums_away_elsewhere_go_with_no_folder_to_wait_for(cur, disks, mai
     library_root.invalidate()
     scanner.look_all()
     disks.pull("A")
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     places, elsewhere, away = _away_by_place(lib)
     assert (places, elsewhere) == ({"STICK A · Music": 1}, 1)
     assert sum(places.values()) + elsewhere == away["copies"] == 2 and away["waiting"] == 1
@@ -418,7 +418,7 @@ def test_the_albums_away_elsewhere_go_with_no_folder_to_wait_for(cur, disks, mai
     cur.execute("SELECT count(*) FROM albums WHERE title = 'Night Walks'")
     assert cur.fetchone()[0] == 0
     assert [away for _p, away in _variants(cur, "First Light")] == [True, False]   # A's waits; B's elsewhere stays
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert _away_by_place(lib)[1:] == (0, {"albums": 0, "copies": 1, "waiting": 1})
 
 

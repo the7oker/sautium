@@ -1,5 +1,6 @@
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from desktop.p2p import identity_pow
 from desktop.p2p import identity_proof as ip
@@ -15,12 +16,19 @@ def _cert(method="pow", difficulty=6):
             "issuer": "ab" * 32, "sig": os.urandom(64).hex()}
 
 
+def _on_its_thread(cert, path, **kw):
+    """On a thread that ends with it, as a node runs it: the miner lowers its
+    thread's priority for good, and the suite's own thread is the next test's."""
+    with ThreadPoolExecutor(1) as miner:
+        return miner.submit(ip.ensure_identity_proof, cert, path, **kw).result()
+
+
 def _run(cert, path, stop=None, **kw):
     states = []
     kw.setdefault("mem_available_kib", lambda: 10 ** 9)
     kw.setdefault("pause_seconds", 0.01)
-    proof = ip.ensure_identity_proof(cert, path, stop=stop or threading.Event(),
-                                     on_state=states.append, params=TEST_PARAMS, **kw)
+    proof = _on_its_thread(cert, path, stop=stop or threading.Event(),
+                           on_state=states.append, params=TEST_PARAMS, **kw)
     return proof, states
 
 
@@ -91,9 +99,8 @@ def test_corrupt_stored_proof_is_remined(tmp_path):
         if s["status"] == "mining":
             stop.set()
 
-    ip.ensure_identity_proof(cert, path, stop=stop, on_state=on_state, params=TEST_PARAMS,
-                             mem_available_kib=lambda: 10 ** 9,
-                             pause_seconds=0.01)
+    _on_its_thread(cert, path, stop=stop, on_state=on_state, params=TEST_PARAMS,
+                   mem_available_kib=lambda: 10 ** 9, pause_seconds=0.01)
     assert [s["status"] for s in states][:2] == ["checking", "mining"]
 
 
@@ -127,9 +134,8 @@ def test_stop_before_start_and_during_pause(tmp_path):
         if s["status"] == "paused":
             stop.set()
 
-    ip.ensure_identity_proof(cert, tmp_path / ip.PROOF_FILENAME, stop=stop, on_state=on_state,
-                             params=TEST_PARAMS, mem_available_kib=lambda: 1,
-                             pause_seconds=0.01)
+    _on_its_thread(cert, tmp_path / ip.PROOF_FILENAME, stop=stop, on_state=on_state,
+                   params=TEST_PARAMS, mem_available_kib=lambda: 1, pause_seconds=0.01)
     assert [s["status"] for s in states] == ["mining", "paused", "stopped"]
 
 

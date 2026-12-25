@@ -581,6 +581,20 @@ def test_a_bug_in_a_listen_loop_s_own_step_ends_it_naming_its_channels(channel, 
     _until(lambda: not _listening(channel))
 
 
+def test_a_listen_loop_stopped_while_it_connects_wakes_nobody(channel, monkeypatch):
+    running, listened, connect = [True], [], psycopg2.connect
+
+    def stopped_meanwhile(*args, **kwargs):
+        running.clear()
+        return connect(*args, **kwargs)
+    monkeypatch.setattr(sync_walk.psycopg2, "connect", stopped_meanwhile)
+    asyncio.run(asyncio.wait_for(sync_walk.listen_notifications(
+        _dsn(), {channel: lambda: None}, lambda: bool(running), on_listening=lambda: listened.append(channel)), 10))
+    monkeypatch.undo()
+    assert listened == []
+    _until(lambda: not _listening(channel))
+
+
 def test_a_bug_in_a_listen_loop_s_handler_drops_its_channel_alone(channel, caplog):
     """The launcher's loops carry channels of different owners (chat,
     support, identity, relay; the walk, the slice cycles, sharing, the load

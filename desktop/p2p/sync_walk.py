@@ -466,19 +466,32 @@ async def listen(db_dsn: str, channels: Iterable[str],
     the task's owner to say."""
     live = list(channels)       # less a channel whose handler failed
     lost = 0                    # connections lost or refused in a row
-    while running():
-        conn, wait = None, None
+
+    def connected():
+        # Keepalives: an idle socket reaped without an RST would hold the
+        # wait for ever, the loss never seen
+        conn = psycopg2.connect(db_dsn, connect_timeout=5, keepalives=1, keepalives_idle=30,
+                                keepalives_interval=10, keepalives_count=3)
         try:
-            # Keepalives: an idle socket reaped without an RST would hold
-            # the wait for ever, the loss never seen. The connect runs on
-            # the event loop: a host that does not answer holds it 5 s at most
-            conn = psycopg2.connect(db_dsn, connect_timeout=5, keepalives=1, keepalives_idle=30,
-                                    keepalives_interval=10, keepalives_count=3)
-            conn.set_isolation_level(
-                psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+            conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
             with conn.cursor() as cur:
                 for channel in live:
                     cur.execute(f"LISTEN {channel}")
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def unlisten(conn, channel: str) -> None:
+        with conn.cursor() as cur:
+            cur.execute(f"UNLISTEN {channel}")
+
+    while running():
+        conn, wait = None, None
+        try:
+            conn = await asyncio.to_thread(connected)
+            if not running():
+                return
             if on_listening:
                 on_listening()
             while running():
@@ -524,8 +537,7 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         await _stopped(diag_record, on_stopped, [channel], e)
                         if not live:
                             return
-                        with conn.cursor() as cur:
-                            cur.execute(f"UNLISTEN {channel}")
+                        await asyncio.to_thread(unlisten, conn, channel)
         except LOST_CONNECTION as e:
             if not running():
                 return

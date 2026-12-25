@@ -7,7 +7,6 @@ and the API's words they render — `state` on an outgoing message, `reach` on
 the Support contact's row only, true while this node can deliver or deposit
 — on a real PostgreSQL (skipped without a cluster)."""
 
-import asyncio
 import json
 import shutil
 import subprocess
@@ -153,7 +152,7 @@ def test_the_api_names_each_outgoing_messages_state_and_supports_kept_mail(scrat
         msgs = p2p.get_messages(support)
         assert [(m["content"], m["state"]) for m in msgs] == [
             ("a", "delivered"), ("b", "kept"), ("c", "waiting"), ("e", "waiting"), ("d", None)]
-        rows = asyncio.run(p2p.list_friends())
+        rows = p2p.list_friends()
         flags = {r["username"]: r.get("reach") for r in rows["pinned"] + rows["items"]}
         assert flags == {"Sautium": True, "ada": None, "bo": None}
         keys = {r["username"]: r["chat_key"] for r in rows["items"]}
@@ -161,12 +160,12 @@ def test_the_api_names_each_outgoing_messages_state_and_supports_kept_mail(scrat
         assert {r["username"]: r.get("support_wait") for r in rows["items"]}["Sautium"] is None
         assert not any("bound_identity" in r or "key_fingerprint" in r for r in rows["items"])
         certified["yes"] = False                     # the Worker takes mail from no other key
-        rows = asyncio.run(p2p.list_friends())
+        rows = p2p.list_friends()
         assert {r["username"]: r.get("reach") for r in rows["items"]}["Sautium"] is False
         certified["yes"] = True
         with conn.cursor() as cur:
             cur.execute("UPDATE friends SET last_seen = now() WHERE id = %s", (support,))
-        rows = asyncio.run(p2p.list_friends())
+        rows = p2p.list_friends()
         assert {r["username"]: r.get("reach") for r in rows["items"]}["Sautium"] is True   # online or not
     finally:
         conn.close()
@@ -208,18 +207,18 @@ def test_the_support_stub_has_a_thread_and_says_what_it_waits_for(scratch_dsn, m
                                    'master', %s),
                                   ('other', 'pending:other#AAAA-BBBB-CCCD', 'other#AAAA-BBBB-CCCD',
                                    'manual', %s)""", (fingerprint, fingerprint))
-        rows = {r["username"]: r for r in asyncio.run(p2p.list_friends())["items"]}
+        rows = {r["username"]: r for r in p2p.list_friends()["items"]}
         assert rows["Sautium"]["chat_key"] == master[:16]
         assert rows["Sautium"]["support_wait"] == "handshake" and rows["Sautium"]["reach"] is False
         assert rows["other"]["chat_key"] == ""                 # a friend's stub has no thread yet
         with conn.cursor() as cur:
             cur.execute("""UPDATE friends SET public_key_hex = %s, bound_identity = %s
                            WHERE username = 'Sautium'""", (master, old))
-        support = {r["username"]: r for r in asyncio.run(p2p.list_friends())["items"]}["Sautium"]
+        support = {r["username"]: r for r in p2p.list_friends()["items"]}["Sautium"]
         assert support["support_wait"] == "key" and support["reach"] is False
         with conn.cursor() as cur:
             cur.execute("UPDATE friends SET bound_identity = %s WHERE username = 'Sautium'", (own,))
-        support = {r["username"]: r for r in asyncio.run(p2p.list_friends())["items"]}["Sautium"]
+        support = {r["username"]: r for r in p2p.list_friends()["items"]}["Sautium"]
         assert support["support_wait"] is None and support["reach"] is True
     finally:
         conn.close()

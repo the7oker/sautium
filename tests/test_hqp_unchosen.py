@@ -74,7 +74,7 @@ def test_with_no_hqplayer_chosen_nothing_connects_to_the_default_address(default
     fake = default_hqp
     assert hqp_library.driven() is None and hqp_link.selected() is None
 
-    lib = asyncio.run(settings_router._library_state())["hqp_library"]
+    lib = settings_router._library_state()["hqp_library"]
     assert (lib["endpoint"], lib["endpoints"]) == (None, [])
     assert settings_router.get_hqplayer_prefs()["host"] is None
     assert settings_router.get_output_prefs()["busy"] is None

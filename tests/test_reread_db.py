@@ -417,13 +417,12 @@ def test_what_the_analyser_hears_is_saved_as_it_is(cur):  # noqa: F811
 
 
 def test_the_switch_on_the_library_screen(cur, node, monkeypatch):  # noqa: F811
-    import asyncio
     from fastapi import HTTPException
     track = _old(cur, "a.flac")
     one = node.make()
     monkeypatch.setattr(reread_module, "reread", one)
     library_counts.moved()
-    said = asyncio.run(settings_router.get_library_state())["reread"]
+    said = settings_router.get_library_state()["reread"]
     assert said["on"] is False and said["running"] is False
     settings_router.set_reread(settings_router.RereadReq(on=True))
     one.join()

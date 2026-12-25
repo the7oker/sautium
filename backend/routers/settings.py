@@ -1588,7 +1588,7 @@ def _count_library() -> Dict[str, Any]:
 _library_counts = library_counts.counted("Library", _count_library)
 
 
-async def _library_state() -> Dict[str, Any]:
+def _library_state() -> Dict[str, Any]:
     """Stats + ongoing scan progress for the Library section.
 
     The Library screen is where these numbers live — Tracks / Artists /
@@ -1600,13 +1600,13 @@ async def _library_state() -> Dict[str, Any]:
     # The figures as counted last (library_counts): a wake reads them, the
     # library's word counts them again
     try:
-        stats = await asyncio.to_thread(_library_counts.read)
+        stats = _library_counts.read()
     except Exception as e:
         logger.warning(f"Library stats query failed: {e}")
         stats = {}
     # Asked before the flags: an attach between the two says both, never neither
     import ml_stack
-    models_coming = await asyncio.to_thread(ml_stack.coming)
+    models_coming = ml_stack.coming()
     stats = {**stats, **analysis_flags()}
 
     scan = {
@@ -1631,8 +1631,7 @@ async def _library_state() -> Dict[str, Any]:
     # hangs on a folder: an answer that differs from what the notices show
     # wakes them, and the folder list is drawn again with it.
     check_folder()
-    # off the event loop: a folder's mount (a dead share) may stall what reads it
-    folders = await asyncio.to_thread(_folders_state)
+    folders = _folders_state()
     # Copies a Rescan found none of the files of: kept, and removed only from
     # the row these numbers make (the partial index holds only them). Of
     # their albums, those that are away — no copy holding a file is not
@@ -1663,7 +1662,7 @@ async def _library_state() -> Dict[str, Any]:
         "music_folder":       library_root.kind(),
         # The disks plugged in that the library never had, for one tap
         # (library_root.new_disks; nothing of one passed over is stored)
-        "new_disks":          await asyncio.to_thread(library_root.new_disks),
+        "new_disks":          library_root.new_disks(),
         # What the owner's music with no file here plays as meanwhile: a
         # stream, or nothing until its files are back (the words of a
         # folder that is not connected)
@@ -1719,13 +1718,12 @@ async def _library_state() -> Dict[str, Any]:
         # Library block shows it (the owner, 2026-11-17); support and the
         # tests read it
         "watch":              library_watch.state(),
-        # its estimate is synchronous DB work: off the event loop
-        "instruments":        (await asyncio.to_thread(_instruments_state)
+        "instruments":        (_instruments_state()
                                if stats.get("analysis_available") or models_coming else None),
         # Tracks that wait for free memory to be analysed here: not while the
         # models are on their way in (what they take is not known yet), nor
         # while a run goes on, whose own memory is no longer free
-        "memory_wait":        (await asyncio.to_thread(_memory_wait)
+        "memory_wait":        (_memory_wait()
                                if stats.get("local_analysis") and not models_coming
                                and not enrich["running"] else None),
         "hqp_library":        _hqp_library_state(),
@@ -3048,8 +3046,8 @@ def post_guidance_seen(task: str) -> Dict[str, Any]:
 
 
 @router.get("/library")
-async def get_library_state() -> Dict[str, Any]:
-    return await _library_state()
+def get_library_state() -> Dict[str, Any]:
+    return _library_state()
 
 
 def open_library_stream(loop: asyncio.AbstractEventLoop) -> _LibraryStream:
@@ -3353,10 +3351,10 @@ def answer_terms(req: TermsAnswer, request: Request) -> Dict[str, Any]:
 
 
 @router.get("")
-async def get_settings() -> Dict[str, Any]:
+def get_settings() -> Dict[str, Any]:
     """Aggregate roundtrip (kept for clients that want one fetch)."""
     return {
-        "library":      await _library_state(),
+        "library":      _library_state(),
         "ai":           _ai_state(),
         "sync":         _sync_state(),
         "audio_output": _audio_output_state(),
@@ -3499,11 +3497,13 @@ async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, A
     key = req.api_key.strip()
     if not key:
         raise HTTPException(status_code=422, detail="Paste a key first")
-    await asyncio.to_thread(act_as_signer, request, _store_ai_key, key)
-    await asyncio.to_thread(report_change, "change.ai_key", _said_address(request), act=req.act,
-                            provider=_read("ai.provider"))
-    # After the act: the state may ask a CLI how it is signed in
-    return reply(await asyncio.to_thread(_ai_state))
+
+    def kept() -> Dict[str, Any]:
+        act_as_signer(request, _store_ai_key, key)
+        report_change("change.ai_key", _said_address(request), act=req.act, provider=_read("ai.provider"))
+        # After the act: the state may ask a CLI how it is signed in
+        return _ai_state()
+    return reply(await asyncio.to_thread(kept))
 
 
 @router.delete("/ai/key")
@@ -5250,7 +5250,7 @@ class InstrumentsReq(BaseModel):
 
 
 @router.put("/library/instruments")
-async def set_instruments(req: InstrumentsReq) -> Dict[str, Any]:
+def set_instruments(req: InstrumentsReq) -> Dict[str, Any]:
     """The owner's "Recognise instruments" switch. On, the analysis run's
     instrument pass follows its sonic pass and streams are tagged as they
     are analysed; off, neither, and nothing stored is removed."""
