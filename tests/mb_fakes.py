@@ -230,10 +230,15 @@ class Slice:
         rid = next(_ids)
         self.cur.execute("INSERT INTO mb_release (id, gid, name, artist_credit, release_group, status) "
                          "VALUES (%s, %s, %s, %s, %s, %s)", (rid, gid, title, credit_id, group_id, status))
+        self.disc(rid, 1, None, credit_id, tracks)
+        return rid
+
+    def disc(self, release_id: int, position: int, name, credit_id: int, tracks: Iterable[tuple]) -> None:
+        """A disc of a release, `tracks` as `release` takes them."""
         mid = next(_ids)
         tracks = list(tracks)
-        self.cur.execute("INSERT INTO mb_medium (id, release, position, track_count) VALUES (%s, %s, 1, %s)",
-                         (mid, rid, len(tracks)))
+        self.cur.execute("INSERT INTO mb_medium (id, release, position, track_count, name) VALUES (%s, %s, %s, %s, %s)",
+                         (mid, release_id, position, len(tracks), name))
         for pos, t in enumerate(tracks, start=1):
             title_, length, rec_gid = t[0], t[1], t[2]
             rec_credit = t[3] if len(t) > 3 else credit_id
@@ -249,7 +254,6 @@ class Slice:
             self.cur.execute("INSERT INTO mb_track (id, gid, recording, medium, position, number, name, "
                              "artist_credit, length) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                              (next(_ids), mbid(), rec_id, mid, pos, str(pos), title_, track_credit, length))
-        return rid
 
 
 class Library:

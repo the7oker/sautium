@@ -34,11 +34,11 @@ from album_identity import dir_disc as _dir_disc
 from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
 from discography import base_title, fold_group_rows
 import mb_answers
-from canon import confirm
+from canon import confirm, versions
 from canon.genres import materialize_album_genres, materialize_artists_genres
 from canon.occurrence import TRACK_LENGTH_FIT_S
-from canon.match import (SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, match_whole_gids, _name_exact_gids,
-                         _own_spellings, names_nobody, part_mbids, registered_whole, respelt_whole)
+from canon.match import (ANOTHERS_SONGS, SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, bearers, match_whole_gids,
+                         _name_exact_gids, _own_spellings, names_nobody, part_mbids, registered_whole, respelt_whole)
 from desktop.p2p.mb_slice_queries import name_spellings
 from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
@@ -120,6 +120,16 @@ _UNCONFIRMED_BINDINGS = """
            AND NOT EXISTS (SELECT 1 FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
                             WHERE f.track_id = tm.track_id
                               AND (av.positional_bound OR av.album_id = ANY(%(held)s::uuid[])))
+           -- as does a file that carries it on another's album (a compilation, a
+           -- guest's song): the cascade weighs an artist's own albums, and only
+           -- the track layer every file of his
+           AND (%(every_file)s OR NOT EXISTS (
+                SELECT 1 FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
+                  JOIN albums al ON al.id = av.album_id AND NOT al.loose
+                 WHERE f.track_id = tm.track_id AND f.recording_mbid = tm.recording_mbid
+                   AND NOT EXISTS (SELECT 1 FROM album_artists aa JOIN track_artists o
+                                       ON o.artist_id = aa.artist_id AND o.role = 'primary' AND o.track_id = f.track_id
+                                    WHERE aa.album_id = al.id AND aa.role = 'primary')))
         RETURNING tm.recording_mbid, tm.track_id),
     m AS (UPDATE media_files f SET recording_mbid = NULL FROM gone g
            WHERE f.track_id = g.track_id AND f.recording_mbid = g.recording_mbid RETURNING 1),
@@ -152,13 +162,22 @@ _CASCADE = [
 ]
 
 
+# The widest a timed pass lets a file's length be from its recording's, on an
+# exact title and on a close one: what a file is stamped with, whichever pass
+# verified its album. The title pass proves who the artist is; which take of
+# the song the file holds, a title does not say.
+_STAMP_TOL, _STAMP_FTOL = next((dur, fdur) for label, dur, fdur, *_rest in _CASCADE if label == "wide-dur")
+
+
 def _norm(col: str) -> str:
     # Unicode-safe: keep alnum (incl Cyrillic/accented); punctuation → space so
     # "Part 1-5" → "part 1 5" (not "15"); then collapse + trim. Composed first
     # (NFC, as uuid_utils.normalize_key): a tag taken from a Mac's file name
     # holds its accents as marks of their own, which are no alnum, and Hangul
-    # as single letters.
-    return f"btrim(regexp_replace(lower(btrim(normalize({col}, NFC))),'[^[:alnum:]]+',' ','g'))"
+    # as single letters. A title of marks alone holds no word to compare: it is
+    # itself ("?" is "?", never "*").
+    return (f"coalesce(nullif(btrim(regexp_replace(lower(btrim(normalize({col}, NFC))),'[^[:alnum:]]+',' ','g')), ''),"
+            f" btrim(normalize({col}, NFC)), '')")
 
 
 # The mix a title names in brackets, without the word for it: "paul oakenfold"
@@ -183,6 +202,51 @@ def _other_mix(a: str, b: str, apart: str) -> str:
             f"AND coalesce({apart} > {_MIX_DRIFT_S}, TRUE))")
 
 
+# Which of the tracks whose files carry a recording has its binding, which is
+# one track's. Whatever came first: two nodes with the same files must agree.
+# The track whose artist holds an MBID the recording is credited to, by more
+# than a name near it; then the one titled as the recording is, then as one of
+# its releases prints it; the one nearest to its length; the least id. Over a
+# track `t` and an mb_recording `m`.
+_CLAIM_ORDER = f"""
+    EXISTS (SELECT 1 FROM track_artists ta
+              JOIN artist_mbids am ON am.artist_id = ta.artist_id AND am.confidence <> 'name_fuzzy'
+              JOIN mb_artist ma ON ma.gid = am.mbid
+              JOIN mb_artist_credit_name cn ON cn.artist = ma.id AND cn.artist_credit = m.artist_credit
+             WHERE ta.track_id = t.id AND ta.role = 'primary') DESC,
+    coalesce({_norm('t.title')} = {_norm('m.name')}, FALSE) DESC,
+    EXISTS (SELECT 1 FROM mb_track mt WHERE mt.recording = m.id AND {_norm('mt.name')} = {_norm('t.title')}) DESC,
+    (SELECT min(abs(f.duration_seconds - m.length / 1000.0)) FROM owned_files f
+      WHERE f.track_id = t.id AND f.recording_mbid = m.gid) NULLS LAST,
+    t.id"""
+
+# The bindings a pass states ([(recording, track)], the files stamped), under
+# this release's matcher: over a peer's and this node's own of an older one, as
+# _LOCAL_BINDING_WINS; beside one this matcher made, _CLAIM_ORDER says whose.
+_BIND_SQL = f"""
+WITH claim AS (SELECT DISTINCT c.rec, c.track FROM unnest(%(recs)s::uuid[], %(tracks)s::uuid[]) AS c(rec, track)),
+rival AS (
+    SELECT rec, track FROM claim
+    UNION
+    SELECT tm.recording_mbid, tm.track_id FROM claim c JOIN track_mbids tm ON tm.recording_mbid = c.rec
+     WHERE NOT tm.imported AND tm.matcher_version >= %(mv)s),
+held_by AS (
+    SELECT DISTINCT ON (r.rec) r.rec, r.track
+      FROM (SELECT rec, track, count(*) OVER (PARTITION BY rec) > 1 AS contested FROM rival) r
+      JOIN tracks t ON t.id = r.track
+      LEFT JOIN mb_recording m ON r.contested AND m.gid = r.rec
+     ORDER BY r.rec, {_CLAIM_ORDER})
+INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
+SELECT rec, track, 'overlap_verified', %(mv)s FROM held_by
+    ON CONFLICT (recording_mbid) DO UPDATE SET
+        track_id = EXCLUDED.track_id, confidence = EXCLUDED.confidence,
+        matcher_version = EXCLUDED.matcher_version, imported = FALSE
+    WHERE (track_mbids.imported OR track_mbids.matcher_version < EXCLUDED.matcher_version
+           OR track_mbids.confidence = 'overlap_verified')
+      AND (track_mbids.track_id, track_mbids.confidence, track_mbids.matcher_version)
+          IS DISTINCT FROM (EXCLUDED.track_id, EXCLUDED.confidence, EXCLUDED.matcher_version)"""
+
+
 # Materialise the candidate artist(s)' recordings into a session temp table once.
 _RECS_SQL = f"""
 CREATE TEMP TABLE _recs AS
@@ -190,9 +254,11 @@ WITH cand AS (SELECT id, gid FROM mb_artist WHERE gid = ANY(%(cands)s::uuid[])),
 cand_credit AS (
     SELECT DISTINCT acn.artist_credit, c.gid::text AS artist_mbid
     FROM cand c JOIN mb_artist_credit_name acn ON acn.artist = c.id
-)
+),
+named AS (
 SELECT rec.id, rec.gid::text AS rec_mbid, cc.artist_mbid,
-       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums, {_mix('rec.name')} AS mix
+       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums, {_mix('rec.name')} AS mix,
+       {versions.says("concat_ws(' ', rec.name, rec.comment)")} AS says, {versions.claims('rec.name')} AS claims
 FROM mb_recording rec JOIN cand_credit cc ON cc.artist_credit = rec.artist_credit
 UNION
 -- per-release TRACK variants: identity stays the recording, only the matchable
@@ -206,14 +272,91 @@ UNION
 -- holds it (CANON-COST-2 §2.3: Nonesuch's "Music for 18 Musicians", its
 -- tracks credited to Steve Reich, its recordings to Steve Reich and Musicians)
 SELECT rec.id, rec.gid::text, cc.artist_mbid,
-       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name), {_mix('mt.name')}
+       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name), {_mix('mt.name')},
+       {versions.says("concat_ws(' ', rec.name, rec.comment, mt.name)")}, {versions.claims('mt.name')}
 FROM mb_track mt
 JOIN cand_credit cc ON cc.artist_credit = mt.artist_credit
 JOIN mb_recording rec ON rec.id = mt.recording
 WHERE {_norm('mt.name')} <> {_norm('rec.name')}
    OR (mt.length IS NOT NULL AND (rec.length IS NULL OR abs(mt.length - rec.length) >= 1000))
    OR NOT EXISTS (SELECT 1 FROM cand_credit c2 WHERE c2.artist_credit = rec.artist_credit)
+),
+on_release AS (   -- what the releases they stand on say of them, for an artist whose files name a version
+    SELECT DISTINCT mt.recording, md.release, {versions.says("concat_ws(' ', mt.name, md.name)")} AS says
+      FROM (SELECT DISTINCT id FROM named) n JOIN mb_track mt ON mt.recording = n.id JOIN mb_medium md ON md.id = mt.medium
+     WHERE %(versions)s
+),
+heard AS (
+    SELECT o.recording, bit_or(o.says | w.says) AS says
+      FROM on_release o
+      JOIN (SELECT rl.id, {versions.release_says()} AS says
+              FROM (SELECT DISTINCT release FROM on_release) d
+              JOIN mb_release rl ON rl.id = d.release JOIN mb_release_group g ON g.id = rl.release_group) w ON w.id = o.release
+     GROUP BY o.recording
+)
+SELECT n.id, n.rec_mbid, n.artist_mbid, n.rname, n.length, n.nums, n.mix, n.claims, n.says | coalesce(h.says, 0) AS says
+  FROM named n LEFT JOIN heard h ON h.recording = n.id
 """
+
+# Whether any of the artist's files names a version (canon.versions): for the
+# most of artists none does, and what the releases say is not read.
+_NAMES_VERSIONS_SQL = f"""
+SELECT 1 FROM track_artists ta
+  JOIN tracks t ON t.id = ta.track_id
+  JOIN owned_files f ON f.track_id = t.id
+  JOIN album_variants av ON av.id = f.album_variant_id
+  JOIN albums a ON a.id = av.album_id
+ WHERE ta.artist_id = %(artist)s::uuid AND ta.role = 'primary'
+   AND ({versions.claims('t.title')} | {versions.album_claims('coalesce(av.raw_title, a.title)')}) <> 0
+ LIMIT 1"""
+
+
+# What a copy's songs are called on the releases of its own name (versions.mostly)
+_CALLED = "coalesce((SELECT c.bits FROM _called c WHERE c.variant = av.id), 0)"
+_CALLED_TABLE = "CREATE TEMP TABLE _called (variant int PRIMARY KEY, bits int NOT NULL)"
+_RECS_DROP = "DROP TABLE IF EXISTS _recs; DROP TABLE IF EXISTS _called"
+_CALLED_SQL = f"""
+INSERT INTO _called
+WITH tag AS (
+    SELECT DISTINCT v.variant, f_unaccent({_norm('v.name')}) AS name
+      FROM unnest(%(variants)s::int[], %(names)s::text[]) AS v(variant, name))
+SELECT x.variant, bit_or(x.bits)
+  FROM (SELECT tag.variant, {versions.mostly(versions.claims('mt.name'))} AS bits
+          FROM mb_release rl
+          JOIN mb_release_group g ON g.id = rl.release_group
+          JOIN tag ON tag.name IN (f_unaccent({_norm('rl.name')}), f_unaccent({_norm('g.name')}))
+          JOIN mb_medium md ON md.release = rl.id
+          JOIN mb_track mt ON mt.medium = md.id
+         WHERE rl.id = ANY(%(releases)s::int[]) AND (rl.status IS NULL OR rl.status NOT IN (3, 4))
+         GROUP BY tag.variant, rl.id) x
+ WHERE x.bits <> 0 GROUP BY x.variant"""
+
+
+def _load_recs(cur, cands: list, artist_id) -> None:
+    """The candidates' recordings (_recs) for the artist's files, indexed, and
+    what the releases his copies are named after call their songs (_called).
+    _recs in one statement: rows updated before the indexes are built leave
+    them out of use for the rest of the transaction."""
+    cur.execute(_NAMES_VERSIONS_SQL, {"artist": str(artist_id)})
+    named = cur.fetchone() is not None
+    cur.execute(_RECS_DROP)
+    cur.execute(_RECS_SQL, {"cands": cands, "versions": named})
+    cur.execute("CREATE INDEX ON _recs (rname)")                       # exact (=)
+    cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")  # fuzzy (%)
+    cur.execute(_CALLED_TABLE)
+    # by their ids: over a join with _recs the planner reads mb_medium and mb_release whole
+    cur.execute("SELECT DISTINCT md.release FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium "
+                "WHERE mt.recording = ANY(ARRAY(SELECT id FROM _recs WHERE claims <> 0))")
+    releases = [r["release"] for r in cur.fetchall()]
+    if not releases:
+        return
+    cur.execute("""SELECT DISTINCT av.id AS variant, coalesce(av.raw_title, a.title) AS tag
+                     FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                     JOIN album_variants av ON av.id = f.album_variant_id JOIN albums a ON a.id = av.album_id
+                    WHERE ta.artist_id = %s::uuid AND ta.role = 'primary'""", (str(artist_id),))
+    names = [(r["variant"], n) for r in cur.fetchall() if r["tag"] for n in {r["tag"], base_title(r["tag"])}]
+    cur.execute(_CALLED_SQL, {"variants": [v for v, _n in names], "names": [n for _v, n in names], "releases": releases})
+
 
 # The album group's own tracks — the rule "a copy MusicBrainz grouped takes its
 # group's recordings before any other" (CANON-COST-2 §3.2–§3.3), whatever the
@@ -226,6 +369,8 @@ WHERE {_norm('mt.name')} <> {_norm('rec.name')}
 _GROUP_TRACKS_SQL = f"""
     SELECT rec.id AS rid, rec.gid::text AS rec_mbid, {_norm('mt.name')} AS nt,
            title_numbers(mt.name) AS nums, {_mix('mt.name')} AS mix, coalesce(mt.length, rec.length) AS len,
+           {versions.claims('mt.name')} AS claims,
+           {versions.says("concat_ws(' ', rec.name, rec.comment, mt.name, md.name)")} | {versions.release_says()} AS says,
            md.position AS disc, mt.position AS pos, mt.artist_credit AS tac, rec.artist_credit AS rac
       FROM mb_release_group g
       JOIN mb_release rl ON rl.release_group = g.id
@@ -240,10 +385,12 @@ _GROUP_TRACKS_SQL = f"""
 # other mix. A group track with no length fits by its title alone, as a
 # lengthless _recs row does.
 _GROUP_FIT = {
-    "exact": "{g}.nt = {o}.ntitle AND ({g}.len IS NULL OR abs({g}.len / 1000.0 - {o}.dur) <= {tol})",
+    "exact": ("{g}.nt = {o}.ntitle AND ({g}.len IS NULL OR abs({g}.len / 1000.0 - {o}.dur) <= {tol})"
+              " AND " + versions.same("{o}", "{g}", "abs({g}.len / 1000.0 - {o}.dur)")),
     "close": ("{g}.nt %% {o}.ntitle AND ({g}.len IS NULL OR abs({g}.len / 1000.0 - {o}.dur) <= {ftol})"
               " AND NOT title_numbers_disagree({g}.nums, {o}.nums)"
-              " AND NOT " + _other_mix("{g}.mix", "{o}.mix", "abs({g}.len / 1000.0 - {o}.dur)")),
+              " AND NOT " + _other_mix("{g}.mix", "{o}.mix", "abs({g}.len / 1000.0 - {o}.dur)")
+              + " AND " + versions.same("{o}", "{g}", "abs({g}.len / 1000.0 - {o}.dur)")),
 }
 
 
@@ -294,6 +441,7 @@ _MATCH_SQL = f"""
 WITH owned AS (
     SELECT a.id::text AS album_id, t.id::text AS track_id,
            {_norm('t.title')} AS ntitle, title_numbers(t.title) AS nums, {_mix('t.title')} AS mix,
+           {versions.of_track(called=_CALLED)},
            mf.duration_seconds::float AS dur
     FROM albums a
     JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
@@ -315,6 +463,7 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
            abs(r.length/1000.0 - o.dur) AS dd, 1.0::real AS sim, FALSE AS at_pos
     FROM owned o JOIN _recs r ON r.rname = o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(durtol)s)
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     SELECT o.album_id, o.track_id, r.id, r.rec_mbid, r.artist_mbid, FALSE,
            abs(r.length/1000.0 - o.dur), similarity(r.rname, o.ntitle), FALSE
@@ -322,6 +471,7 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(fdurtol)s)
         AND NOT title_numbers_disagree(r.nums, o.nums)
         AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- timing arm, BIDIRECTIONAL containment: dirty owned title CONTAINS the
     -- recording's full name ("artist - fever" ⊃ "fever"), or the recording
@@ -338,6 +488,7 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
         AND abs(r.length/1000.0 - o.dur) <= 5
         AND NOT title_numbers_disagree(r.nums, o.nums)
         AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- the album group's own tracks (_gtracks: empty while the cascade verifies);
     -- the artist a pick votes for is the candidate its recording reached _recs
@@ -365,11 +516,11 @@ grp AS (    -- the recordings of each album's group in _agroup
     WHERE ag.album_id = ANY(%(albums)s::text[])
 )
 SELECT DISTINCT ON (c.album_id, c.track_id) c.album_id, c.track_id, c.rec_mbid, c.artist_mbid, c.exact,
-       c.dd IS NOT NULL AS timed
+       c.dd IS NOT NULL AS timed, c.dd
 FROM cand c LEFT JOIN grp ON grp.album_id = c.album_id AND grp.recording = c.rid
 ORDER BY c.album_id, c.track_id, c.exact DESC, (grp.recording IS NULL), c.at_pos DESC, (c.dd IS NULL),
          c.sim DESC, c.dd,
-         c.rec_mbid   -- equal on every key (MusicBrainz's duplicates, lengthless twins): the MBID, not the plan
+         c.rec_mbid, c.artist_mbid   -- equal on every key (MusicBrainz's duplicates, lengthless twins): the MBID, not the plan
 """
 
 
@@ -397,11 +548,13 @@ WITH owned AS (
     SELECT t.id::text AS track_id,
            {_norm("regexp_replace(t.title, %(strip)s, '', 'i')")} AS ntitle,
            title_numbers(t.title) AS nums, {_mix("regexp_replace(t.title, %(strip)s, '', 'i')")} AS mix,
+           {versions.of_track(called=_CALLED)},
            min(mf.duration_seconds::float) AS dur
     FROM tracks t
     JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
         AND ta.artist_id = %(artist)s::uuid
     JOIN owned_files mf ON mf.track_id = t.id
+    JOIN album_variants av ON av.id = mf.album_variant_id JOIN albums a ON a.id = av.album_id
     WHERE TRUE{_NOT_POSITIONAL.format(f='mf')}{{scope}}
     GROUP BY t.id, t.title
 ),
@@ -410,6 +563,7 @@ cand AS (
            abs(r.length/1000.0 - o.dur) AS dd, 1.0::real AS sim
     FROM owned o JOIN _recs r ON r.rname = o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(durtol)s)
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     SELECT o.track_id, r.rec_mbid, r.artist_mbid, FALSE,
            abs(r.length/1000.0 - o.dur), similarity(r.rname, o.ntitle)
@@ -417,6 +571,7 @@ cand AS (
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(durtol)s)
         AND NOT title_numbers_disagree(r.nums, o.nums)
         AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- timing arm (see _MATCH_SQL): bidirectional containment + REQUIRED tight duration
     SELECT o.track_id, r.rec_mbid, r.artist_mbid, FALSE,
@@ -428,9 +583,11 @@ cand AS (
         AND abs(r.length/1000.0 - o.dur) <= 5
         AND NOT title_numbers_disagree(r.nums, o.nums)
         AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
 )
-SELECT DISTINCT ON (track_id) track_id, rec_mbid, artist_mbid, exact, dd IS NOT NULL AS timed
-FROM cand ORDER BY track_id, exact DESC, (dd IS NULL), sim DESC, dd, rec_mbid
+SELECT DISTINCT ON (track_id) track_id, rec_mbid, artist_mbid, exact, dd IS NOT NULL AS timed, dd,
+       (SELECT count(*) FROM owned) AS asked
+FROM cand ORDER BY track_id, exact DESC, (dd IS NULL), sim DESC, dd, rec_mbid, artist_mbid
 """
 _TRACK_MATCH_SQL = _TRACK_MATCH.format(scope="")
 
@@ -471,6 +628,7 @@ UPDATE {table} f SET recording_mbid = coalesce((
       FROM (SELECT al.musicbrainz_id AS rg,
                    {_norm("regexp_replace(t.title, %(strip)s, '', 'i')")} AS ntitle,
                    title_numbers(t.title) AS nums, {_mix("regexp_replace(t.title, %(strip)s, '', 'i')")} AS mix,
+                   {versions.of_file(album='al')},
                    f.duration_seconds::float AS dur
               FROM album_variants av
               JOIN albums al ON al.id = av.album_id
@@ -502,11 +660,21 @@ _RG_OWNED_STRONG = 0.66  # owned-coverage that ALONE proves "owned album = relea
 _RG_NAME_MIN = 0.30      # name-corroboration floor: separates edition-noisy real albums (sim >= .32:
                          # "Blackdance (Remastered 2017)" vs "Blackdance") from comps sampling a studio
                          # album under a different name (sim ~0: "Star Profile" vs "I Am What I Am")
+_RG_FAR_S = 10           # this far off its recording's length a file holds another take of the song: a
+                         # concert plays the studio album's songs, a best-of another best-of's. A group
+                         # whose name is not the album's (_bare) stands on the lengths too (_RG_BY_LENGTHS)
 _RG_MIN_CONTENT = 3      # the content-only path needs this many matched tracks — 1-2 track fragments
                          # trivially "cover" any release holding that track, so they must match by name
+# The lengths' word on a group whose name is not the album's, over a row `n`:
+# under a name somewhat alike (a transliteration, "… CDS", another pressing's)
+# fewer than half of the songs it covers may be far off; under one unlike it
+# fewer than a third, and half of them must have a length in MusicBrainz at all
+_RG_BY_LENGTHS = (f"(n.so_named OR CASE WHEN n.namesim >= {_RG_NAME_MIN} THEN n.far * 2 < n.owned_cov"
+                  " ELSE n.far * 3 < n.owned_cov AND n.unsaid * 2 <= n.owned_cov END)")
 _RG_SQL = f"""
 WITH owned AS (
     SELECT a.id::text AS album_id, t.id::text AS track_id, {_norm('t.title')} AS ntitle,
+           {versions.of_track(called=_CALLED)},
            mf.duration_seconds::float AS dur
     FROM albums a
     JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
@@ -525,16 +693,19 @@ atitle AS (   -- each name the album is asked by (_abase): atitle, normalized; a
               -- same with edition/disc suffixes stripped (base_title), so "X (Deluxe
               -- Edition)" and "X - Esper Definitive Edition - The Score" still
               -- corroborate RG "X" by name. Accents aside, as a tag often leaves them out
-    SELECT album_id, f_unaccent({_norm('title')}) AS atitle, f_unaccent({_norm('base')}) AS abase FROM _abase),
+    SELECT album_id, f_unaccent({_norm('title')}) AS atitle, f_unaccent({_norm('base')}) AS abase,
+           f_unaccent({_norm('bare')}) AS abare, f_unaccent({_norm('whole')}) AS awhole FROM _abase),
 cand AS (   -- title candidates within a GENEROUS duration band (the band is a perf bound on
             -- mega-bootlegged artists, not a correctness lever — studio recordings sit within
             -- seconds of the owned file); exact (=) and fuzzy (%%) each use their _recs index
     SELECT o.album_id, o.track_id, o.dur, r.id AS rec_id, r.length AS rlen
       FROM owned o JOIN _recs r ON r.rname = o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= {_RG_DURTOL})
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION
     SELECT o.album_id, o.track_id, o.dur, r.id, r.length FROM owned o JOIN _recs r ON r.rname %% o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= {_RG_DURTOL})
+        AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
 ),
 fit AS (   -- per (owned album, owned track, release): how close the release's closest track to
            -- it is, in whole milliseconds (an exact sum: equal tracks tie, and the MBID decides),
@@ -556,12 +727,14 @@ rel_cov AS (   -- per (owned album, OFFICIAL release of ANY studio-primary type 
                -- of being forced onto a studio/live album it merely shares songs with. Early-cut to
                -- releases covering >= half the owned album: that is half the bidirectional gate, and
                -- it bounds the "a hit song rides hundreds of comps" join blow-up.
-    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, off, lendiff, total, is_comp, rgn FROM (
+    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, off, far, unsaid, lendiff, total, is_comp, rgn FROM (
         SELECT c.album_id, rg.gid::text AS rg_mbid, r.id AS rel_id, nt.total,
                f_unaccent({_norm('rg.name')}) AS rgn,
                count(*) AS owned_cov, sum(c.d) AS lendiff,
                count(*) FILTER (WHERE c.d <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS fits,
                count(*) FILTER (WHERE c.d > {round(TRACK_LENGTH_FIT_S * 1000)} AND NOT c.unsaid) AS off,
+               count(*) FILTER (WHERE c.d > {_RG_FAR_S * 1000} AND NOT c.unsaid) AS far,
+               count(*) FILTER (WHERE c.d > {_RG_FAR_S * 1000} AND c.unsaid) AS unsaid,
                EXISTS (SELECT 1 FROM mb_release_group_secondary_type_join j
                        JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
                        WHERE j.release_group = rg.id
@@ -587,14 +760,15 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     GROUP BY d.rel_id
 ),
 named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
-    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.far, rc.unsaid, rc.lendiff, rc.total, rc.is_comp,
            rt.n AS rel_total,
            max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
-           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name
+           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name,
+           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase, at.abare, at.awhole)) AS so_named
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
-    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.far, rc.unsaid, rc.lendiff, rc.total, rc.is_comp,
              rt.n, rc.rgn
 ),
 valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
@@ -605,6 +779,7 @@ valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, s
       AND ((n.owned_cov::float >= {_RG_OWNED_STRONG} * n.total   -- strong content (>= a few tracks), OR
             AND n.owned_cov >= {_RG_MIN_CONTENT})
            OR n.namesim >= {_RG_NAME_MIN})          -- name agrees (edition-stripped too)
+      AND {_RG_BY_LENGTHS}
       AND (NOT n.is_comp                            -- a comp ALSO needs the name (fuzzy tracklists
            OR n.namesim >= {_RG_NAME_MIN})          -- overlap studio albums by content)
       -- an album held in part: a release of its own name holds every owned track and
@@ -686,6 +861,7 @@ _RESIDUE_ROWS_SQL = f"""
 CREATE TEMP TABLE _rowned AS
 SELECT a.id::text AS album_id, t.id::text AS track_id, {_norm('t.title')} AS ntitle,
        title_numbers(t.title) AS nums, mf.duration_seconds::float AS dur,
+       {versions.of_track(called=_CALLED)},
        CASE WHEN NOT EXISTS (SELECT 1 FROM track_artists ta
                               WHERE ta.track_id = t.id AND ta.role = 'primary'
                                 AND ta.artist_id = %(artist)s::uuid)
@@ -703,11 +879,13 @@ WITH cand AS (
     SELECT o.album_id, o.track_id, o.dur, r.id AS rec_id
       FROM _rowned o JOIN _recs r ON r.rname = o.ntitle
        AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= {_RG_DURTOL})
+       AND {versions.same('o', 'r', 'abs(r.length / 1000.0 - o.dur)')}
     UNION
     SELECT o.album_id, o.track_id, o.dur, r.id
       FROM _rowned o JOIN _recs r ON r.rname %% o.ntitle
        AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= {_RG_DURTOL})
-       AND NOT title_numbers_disagree(r.nums, o.nums))
+       AND NOT title_numbers_disagree(r.nums, o.nums)
+       AND {versions.same('o', 'r', 'abs(r.length / 1000.0 - o.dur)')})
 SELECT c.album_id, c.track_id, md.release AS rel_id, r.release_group AS group_id, rc.gid AS rec_gid,
        coalesce(mt.length, rc.length) AS len, round(c.dur * 1000)::int AS dms, FALSE AS by_credit
   FROM cand c
@@ -914,11 +1092,21 @@ def _owned_counts(artist_id):
     return {r["album_id"]: (r["title"], r["ntracks"], r["tags"]) for r in rows}
 
 
+def _fits(hit: dict) -> bool:
+    return hit["timed"] and hit["dd"] <= TRACK_LENGTH_FIT_S
+
+
 def _group(rows):
+    """{album: its match}: `hits` tracks matched, `timed` of them by a length,
+    `fit` within TRACK_LENGTH_FIT_S of it, `exact` by title; `recs`, what its
+    files are stamped with (_STAMP_TOL); `amb`, the artists' votes."""
     by_album: dict = {}
     for r in rows:
-        m = by_album.setdefault(r["album_id"], {"recs": {}, "amb": {}, "timed": 0, "exact": 0})
-        m["recs"][r["track_id"]] = r["rec_mbid"]
+        m = by_album.setdefault(r["album_id"], {"recs": {}, "amb": {}, "hits": 0, "timed": 0, "fit": 0, "exact": 0})
+        m["hits"] += 1
+        m["fit"] += _fits(r)
+        if not r["timed"] or r["dd"] <= (_STAMP_TOL if r["exact"] else _STAMP_FTOL):
+            m["recs"][r["track_id"]] = r["rec_mbid"]
         m["timed"] += r["timed"]
         m["exact"] += r["exact"]
         if r["artist_mbid"]:
@@ -936,6 +1124,16 @@ def _unrefuted(artist_id, mbids: list) -> list:
         "SELECT mbid::text AS m FROM mb_refuted_bindings WHERE artist_id = %(a)s::uuid",
         {"a": str(artist_id)})}
     return [m for m in mbids if m not in refuted]
+
+
+def _whom(artist_id, name: str) -> tuple:
+    """(the candidates for an artist, those of them only near in name:
+    _borne_out)."""
+    cands = _unrefuted(artist_id, _candidates(name))
+    near = frozenset(cands) - bearers(name, cands) if cands else frozenset()
+    if near and ANOTHERS_SONGS.search(name):
+        cands = [c for c in cands if c not in near]
+    return cands, near
 
 
 def _loose_copies(artist_id, albums: list) -> list:
@@ -976,7 +1174,24 @@ def _his_mbids(name: str, resolved: dict) -> set:
         _dominant(r) for r in resolved.values() if r["matched"] > 1 and r["amb"]}
 
 
-def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: dict = None) -> dict:
+# The share of what was asked an artist only near in name must have, and the
+# share of what MusicBrainz times that must last as long (_borne_out). A song's
+# title is everybody's, its length to two seconds one take's: a tribute act
+# plays the songs, and not at their lengths.
+_NEAR_SHARE = 0.6
+
+
+def _borne_out(hits: int, timed: int, fit: int, asked: int) -> bool:
+    """Whether the files are by an artist whose name theirs is only near
+    (canon.match.candidates): he has most of what was `asked`, and most of
+    the `timed` hits `fit` their recordings' lengths. One he has no length of
+    says nothing for him: with none, it takes as many hits as a group's
+    content alone does."""
+    return hits >= _NEAR_SHARE * asked and fit >= _NEAR_SHARE * timed and (fit > 0 or hits >= _RG_MIN_CONTENT)
+
+
+def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: dict = None,
+            near: frozenset = frozenset()) -> dict:
     """The cascade's passes over the albums of `ntracks` ({album id: its
     tracks of the artist's}), each pass re-matching only what the earlier
     left unverified, the pass that verifies winning; `copy` asks one copy
@@ -1006,10 +1221,11 @@ def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: 
             ntr = ntracks[aid]
             # only the title pass is title-only by design: in every
             # other pass a lengthless match anchors nothing (§2.1)
-            nm = (len(m["recs"]) if label == "title" else m["timed"]) if m else 0
+            nm = (m["hits"] if label == "title" else m["timed"]) if m else 0
             floor = min(minm, ntr) if cap else minm
             if m and nm >= floor and nm / ntr >= frac:
-                found = {**m, "matched": nm, "pass": label, "key": key}
+                found = {**m, "matched": nm, "pass": label,
+                         "key": (min(dur, _STAMP_TOL), min(fdur, _STAMP_FTOL), sim)}
                 if ntr == 1 and not m["exact"]:
                     alike.setdefault(aid, found)
                 else:
@@ -1019,23 +1235,61 @@ def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: 
     if alike:
         his = _his_mbids(name, {**(albums or {}), **resolved})
         resolved.update((aid, m) for aid, m in alike.items() if _dominant(m) in his)
+    for aid in [aid for aid, m in resolved.items() if _dominant(m) in near]:
+        m = resolved[aid]
+        m["proved"] = m["fit"] >= _NEAR_SHARE * ntracks[aid]
+        if not _borne_out(m["hits"], m["timed"], m["fit"], ntracks[aid]):
+            del resolved[aid]
     return resolved
 
 
-def _release_groups(cur, artist_id, names: dict, copy: int = None) -> dict:
+_BRACKETED = re.compile(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])")
+_ANOTHER_RECORD = re.compile(
+    rf"\b(?:{versions.ANY}|{_MIX_WORDS}|remixes|remixed|sessions?|tour|rehearsals?|covers?|tribute)\b", re.I)
+
+
+def _bare(title: str, artist: str) -> str:
+    """The album's own name in its tag: without what a shop's or a ripper's
+    brackets add ("(Vinyl, ZL 37.391)") — never a bracket that names another
+    record of the songs —, the artist's name before it ("Cerrone VI") or its
+    number in a series ("Halo 12: Closure")."""
+    was, name = None, title
+    while name != was:
+        was, name = name, _BRACKETED.sub(lambda m: m[0] if _ANOTHER_RECORD.search(m[0]) else "", name).strip()
+    name = re.sub(rf"^{re.escape(artist)}\b[\s:,–—-]*(?=\w)", "", name, flags=re.I)
+    name = re.sub(r"^[^:]*\d\s*:\s+(?=\w)", "", name)
+    return name or title
+
+
+def _release_groups(cur, artist_id, name: str, names: dict, copy: int = None) -> dict:
     """{album id: (group, release)} for the verified albums of `names`
-    ({album id: the names it goes by}) by _RG_SQL's bidirectional gate;
+    ({album id: the names it goes by}) of the artist `name` by _RG_SQL's bidirectional gate;
     `copy` asks one copy of its album alone."""
     # edition-stripped titles for the RG name gate (single source of
     # truth = base_title; SQL can't strip the edition word list), folded by
     # the query as the group's name is: one fold on both sides
     cur.execute("DROP TABLE IF EXISTS _abase")
-    cur.execute("CREATE TEMP TABLE _abase (album_id text, base text, title text)")
-    psycopg2.extras.execute_values(cur, "INSERT INTO _abase (album_id, base, title) VALUES %s",
-                                   [(aid, base_title(t), t) for aid, titles in names.items() for t in titles])
+    cur.execute("CREATE TEMP TABLE _abase (album_id text, base text, title text, bare text, whole text)")
+    psycopg2.extras.execute_values(cur, "INSERT INTO _abase (album_id, base, title, bare, whole) VALUES %s",
+                                   [(aid, base_title(t), t, _bare(t, name), f"{name} {t}") for aid, titles in names.items() for t in titles])
     cur.execute("SET pg_trgm.similarity_threshold = %s", (_RG_SIM,))
     cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(names), "copy": copy})
     return {r["album_id"]: (r["rg_mbid"], r["rel_mbid"]) for r in cur.fetchall()}
+
+
+def group_of_a_copy(artist_id: str, name: str, album_id: str, copy: int, tag: str) -> Optional[str]:
+    """The release group the cascade gives a copy of the artist's album asked
+    alone, by its own tag (canon.misnamed)."""
+    cands, _near = _whom(artist_id, name)
+    if not cands:
+        return None
+    with get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        _load_recs(cur, cands, artist_id)
+        cur.execute("ANALYZE _recs")
+        try:
+            return _release_groups(cur, artist_id, name, {album_id: [tag]}, copy=copy).get(album_id, (None, None))[0]
+        finally:
+            cur.execute("RESET pg_trgm.similarity_threshold")  # don't leak to the pool
 
 
 def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
@@ -1058,7 +1312,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     MBID the plan binds the artist to: `loose`, which apply_artist binds.
     `no_release`: every album he owns is loose tracks, of which the plan
     verifies and lifts nothing — the track layer's (canonicalize_pending)."""
-    cands = _unrefuted(artist_id, _candidates(name))
+    cands, near = _whom(artist_id, name)
     owned = _owned_counts(artist_id)
     loose = {r["id"] for r in db_query("SELECT id::text AS id FROM albums "
                                        "WHERE id = ANY(%(a)s::uuid[]) AND loose", {"a": list(owned)})}
@@ -1082,31 +1336,30 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     if cands and owned:
         with get_conn() as conn, conn.cursor(
                 cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("DROP TABLE IF EXISTS _recs")
-            cur.execute(_RECS_SQL, {"cands": cands})
-            cur.execute("CREATE INDEX ON _recs (rname)")                       # exact (=)
-            cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")  # fuzzy (%)
+            _load_recs(cur, cands, artist_id)
             cur.execute("CREATE INDEX ON _recs (id)")    # the re-pick's group arm: whose vote
             cur.execute("ANALYZE _recs")
             cur.execute(_AGROUP_DROP)
             cur.execute(_AGROUP_SQL)
             try:
-                resolved = _verify(cur, artist_id, name, {aid: ntr for aid, (_t, ntr, _tags) in owned.items()})
+                resolved = _verify(cur, artist_id, name, {aid: ntr for aid, (_t, ntr, _tags) in owned.items()},
+                                   near=near)
                 # each copy of the loose tracks alone, while _agroup is empty
                 for c in _loose_copies(artist_id, sorted(loose)):
                     got = _verify(cur, artist_id, name, {c["album_id"]: c["ntracks"]}, copy=c["variant"],
-                                  albums=resolved)
-                    if not got:
+                                  albums=resolved, near=near)
+                    if not got or not got[c["album_id"]].get("proved", True):
                         continue
-                    rg, rel = _release_groups(cur, artist_id, {c["album_id"]: [c["title"]]},
+                    rg, rel = _release_groups(cur, artist_id, name, {c["album_id"]: [c["title"]]},
                                               copy=c["variant"]).get(c["album_id"], (None, None))
                     if rg:
                         m = got[c["album_id"]]
                         lifts.append({**c, "rg_mbid": rg, "release_mbid": rel, "recordings": m["recs"],
                                       "artist_mbid": _dominant(m)})
                 # RG once over the verified albums — decoupled from the verifying pass
-                grouped_ids = [aid for aid in resolved if aid not in loose]
-                rg = _release_groups(cur, artist_id, {aid: owned[aid][2] for aid in grouped_ids}) \
+                # — but of one whose artist is only near in name, by its lengths alone
+                grouped_ids = [aid for aid, r in resolved.items() if aid not in loose and r.get("proved", True)]
+                rg = _release_groups(cur, artist_id, name, {aid: owned[aid][2] for aid in grouped_ids}) \
                     if grouped_ids else {}
                 for aid, r in resolved.items():
                     r["rg"], r["rel"] = rg.get(aid, (None, None))
@@ -1120,6 +1373,17 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                     cur.execute(_HELD_GROUP_SQL, {"albums": list(resolved)})
                     for row in cur.fetchall():
                         resolved[row["album_id"]]["held"] = row["rg"]
+                    # but the mint's of another record of the same title (his
+                    # two self-titled albums are one row here): the plan
+                    # verified a group, and none of the copy's recordings is
+                    # of the held one
+                    cur.execute(_ANOTHER_RECORDS_GROUP_SQL, {
+                        "albums": [aid for aid, r in resolved.items()
+                                   if r["held"] and r["rg"] and r["held"] != r["rg"] and r["recs"]],
+                        "pairs": psycopg2.extras.Json([[aid, rec] for aid, r in resolved.items()
+                                                       if r["held"] and r["rg"] for rec in r["recs"].values()])})
+                    for row in cur.fetchall():
+                        resolved[row["album_id"]].update(held=None, unmint=True)
                     # The recordings again, the album's group first (§12.7), under
                     # the tolerances of the pass that verified it: which of a
                     # track's candidates is picked moves, and the group's own
@@ -1139,14 +1403,19 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                             cur.execute(_MATCH_SQL, {"artist": str(artist_id), "albums": albums,
                                                      "durtol": dur, "fdurtol": fdur, "copy": None})
                             for aid, m in _group(cur.fetchall()).items():
-                                grouped[aid].update(recs=m["recs"], amb=m["amb"])
+                                r = grouped[aid]
+                                r["recs"] = m["recs"]
+                                # of namesakes the group's one — but not by the few songs near a
+                                # length where the title pass verified, any length good enough
+                                if 2 * sum(m["amb"].values()) >= sum(r["amb"].values()):
+                                    r["amb"] = m["amb"]
                 artist_mbids = ({_dominant(r) for r in resolved.values() if r["amb"]}
                                 | {c["artist_mbid"] for c in lifts if c["artist_mbid"]})
                 residue = _loose_residue(cur, artist_id, resolved, artist_mbids,
                                          [c["variant"] for c in lifts])
             finally:
                 cur.execute("RESET pg_trgm.similarity_threshold")  # don't leak to the pool
-                cur.execute("DROP TABLE IF EXISTS _recs")
+                cur.execute(_RECS_DROP)
                 cur.execute("DROP TABLE IF EXISTS _abase")
                 cur.execute(_AGROUP_DROP)
 
@@ -1157,14 +1426,14 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "album_id": aid, "title": title, "ntracks": ntr,
             "matched": r["matched"] if r else 0,
             "rg_mbid": r["rg"] if r else None,
-            "held_rg": r["held"] if r else None,
+            "held_rg": r["held"] if r else None, "unmint": bool(r) and r.get("unmint", False),
             "release_mbid": r["rel"] if r else None,
-            "artist_mbid": _dominant(r) if r else None,
+            "artist_mbid": _dominant(r) if r and r.get("proved", True) else None,
             "recordings": r["recs"] if r else {},
             "verified": bool(r), "pass": r["pass"] if r else None,
         })
     return {"artist_id": str(artist_id), "name": name, "albums": albums,
-            "artist_mbids": sorted(artist_mbids), "lifts": lifts, "loose": residue,
+            "artist_mbids": sorted(artist_mbids), "lifts": lifts, "loose": residue, "near": sorted(near),
             "no_release": loose_only and not resolved and not lifts}
 
 
@@ -1182,6 +1451,30 @@ _HELD_GROUP_SQL = f"""
     SELECT a.id::text AS album_id, a.musicbrainz_id::text AS rg FROM albums a
      WHERE a.id = ANY(%(albums)s::uuid[]) AND a.musicbrainz_id IS NOT NULL
        AND NOT {_APPLY_OWNS_GROUP.format(a='a')}"""
+
+# The mint's group: set by no tier, by no other node, on no pick of the seed's
+_MINTS_GROUP = (f"({{a}}.musicbrainz_id IS NOT NULL AND {{a}}.mb_match_confidence IS NULL AND NOT {AUTHORED_ELSEWHERE}"
+                " AND NOT EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = {a}.id))")
+# Of `albums`, those whose minted tracklist, or any release of its group,
+# holds none of the recordings the plan gives the copy (`pairs`). One whose
+# tracklist this node does not know says nothing.
+_ANOTHER_RECORDS_GROUP_SQL = f"""
+    WITH held AS (
+        SELECT a.id::text AS album_id, atr.recording_mbid AS rec
+          FROM albums a JOIN album_tracks atr ON atr.album_id = a.id
+         WHERE a.id = ANY(%(albums)s::uuid[]) AND {_MINTS_GROUP.format(a='a')} AND atr.recording_mbid IS NOT NULL
+        UNION
+        SELECT a.id::text, rec.gid
+          FROM albums a
+          JOIN mb_release_group g ON g.gid = a.musicbrainz_id
+          JOIN mb_release rl ON rl.release_group = g.id
+          JOIN mb_medium md ON md.release = rl.id
+          JOIN mb_track mt ON mt.medium = md.id
+          JOIN mb_recording rec ON rec.id = mt.recording
+         WHERE a.id = ANY(%(albums)s::uuid[]) AND {_MINTS_GROUP.format(a='a')})
+    SELECT h.album_id FROM held h
+      LEFT JOIN jsonb_array_elements(%(pairs)s::jsonb) p ON p->>0 = h.album_id AND (p->>1)::uuid = h.rec
+     GROUP BY h.album_id HAVING count(p) = 0"""
 
 
 # A lift whose copy an import changed while the lift waited for it: its
@@ -1265,6 +1558,87 @@ def _lift(artist_id, c: dict) -> str:
     return target
 
 
+def _unmint(album: dict, artist_id: str, name: str) -> bool:
+    """The minted tracklist of another record off an album, and the group the
+    plan verified with its tracklist in its place (the plan's `unmint`), in one
+    transaction (discography._persist_phantom_tracklist, `another_record`). A
+    group no release of which can be minted leaves the album its files alone.
+    False while MusicBrainz's answer for the new one is missing (a node without
+    the dump): the album stays as it is."""
+    from credits import CREDITS_LOCK_KEY
+    from discography import _persist_phantom_tracklist
+    asks = mb_answers.Asks("owned_artist", artist_id, mb_answers.PRIORITY_OWNED) if confirm.required() else None
+    slots = _persist_phantom_tracklist(album["album_id"], artist_id, name, album["rg_mbid"], asks,
+                                       covering=frozenset(album["recordings"].values()), another_record=True)
+    if asks:
+        asks.flush()
+    if slots is None:
+        return False
+    if not slots:
+        with transaction() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
+            cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid", (album["album_id"],))
+            cur.execute("UPDATE albums SET musicbrainz_id = %s::uuid, mb_match_confidence = 'overlap_verified' "
+                        "WHERE id = %s::uuid", (album["rg_mbid"], album["album_id"]))
+    return True
+
+
+def _bind(cur, claims: list) -> int:
+    """_BIND_SQL over [(recording, track)]. Returns the rows written."""
+    if not claims:
+        return 0
+    cur.execute(_BIND_SQL, {"recs": [r for r, _t in claims], "tracks": [t for _r, t in claims],
+                            "mv": MATCHER_VERSION})
+    return cur.rowcount
+
+
+def _name_by_content(cur, artist_id: str, mbids: list, near: set, st: dict) -> None:
+    """The artist's links to the MBIDs his files bore out. Those of them his
+    name is only `near` at 'name_fuzzy', taken from nobody and raising only a
+    guess of the same pair: the artist who bears the name takes the MBID as
+    his files come, a tribute act's or a misspelling's until then. The others
+    at 'overlap_verified', over what a name alone gave another."""
+    if near:
+        # a verified link of before 2026-12-25 was written without this distinction
+        cur.execute("UPDATE artist_mbids SET confidence = 'name_fuzzy' WHERE artist_id = %s::uuid "
+                    "AND mbid = ANY(%s::uuid[]) AND confidence = 'overlap_verified'", (artist_id, sorted(near)))
+        for mbid in near.intersection(mbids):
+            cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_fuzzy') "
+                        "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence "
+                        "WHERE artist_mbids.confidence IN ('ai', 'phantom') "
+                        "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, artist_id))
+            st["artist_mbids"] += cur.rowcount
+    his = [m for m in mbids if m not in near]
+    _weaken_near(cur, his, artist_id)
+    for mbid in his:
+        # the plan's verification raises a guess of the same pair — the AI
+        # canon's judgment, or the phantom canon's name and genres, written
+        # while the artist had no file (B-487): never another's. What a name
+        # gave it takes from any artist: that tier takes what the content
+        # left, and asked before this artist's files came, or in an earlier
+        # batch, it could not know
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+                    "VALUES (%s,%s,'overlap_verified') "
+                    "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence, "
+                    "artist_id = EXCLUDED.artist_id "
+                    "WHERE artist_mbids.confidence IN ('name_exact', 'name_fuzzy') "
+                    "OR artist_mbids.confidence IN ('ai', 'phantom') "
+                    "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, artist_id))
+        st["artist_mbids"] += cur.rowcount
+
+
+def _weaken_near(cur, mbids: list, artist_id: str) -> None:
+    """The verified links another artist than this one holds to `mbids` by a
+    name only near theirs, written before 2026-12-25: at the tier they are
+    of, so this one, who bears the name, takes them."""
+    cur.execute("SELECT am.mbid::text, ar.name FROM artist_mbids am JOIN artists ar ON ar.id = am.artist_id "
+                "WHERE am.mbid = ANY(%s::uuid[]) AND am.artist_id <> %s::uuid "
+                "AND am.confidence = 'overlap_verified'", (list(mbids), artist_id))
+    near = [mbid for mbid, holder in cur.fetchall() if not bearers(holder, [mbid])]
+    if near:
+        cur.execute("UPDATE artist_mbids SET confidence = 'name_fuzzy' WHERE mbid = ANY(%s::uuid[])", (near,))
+
+
 def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     """Persist a resolve plan (materialize, increment 1): albums.musicbrainz_id (RG)
     + album_artists.mbid + media_files.recording_mbid + artist_mbids + track_mbids.
@@ -1307,6 +1681,12 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
             st["waiting"] = True
         if verdict is not True:
             loose = None
+    for a in albums:
+        if a.get("unmint"):
+            if _unmint(a, aid, name):
+                st["albums"] += 1
+            else:
+                st["waiting"] = True
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -1324,7 +1704,8 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     if a["rg_mbid"]:
                         cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
                                                mb_match_confidence = 'overlap_verified'
-                                         WHERE a.id = %(al)s::uuid AND {_APPLY_OWNS_GROUP.format(a='a')}
+                                         WHERE a.id = %(al)s::uuid
+                                           AND {_APPLY_OWNS_GROUP.format(a='a')}
                                            AND (a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid
                                                 OR a.mb_match_confidence = 'ai')""",
                                     {"rg": a["rg_mbid"], "al": a["album_id"]})
@@ -1369,15 +1750,11 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                                         "AND av.album_id=%s AND f.track_id=%s",
                                         (rec, a["album_id"], tid))
                             st["files"] += cur.rowcount
-                        cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, "
-                                    "confidence, matcher_version) VALUES (%s,%s,'overlap_verified',%s) "
-                                    + _LOCAL_BINDING_WINS, (rec, tid, MATCHER_VERSION))
-                        st["track_mbids"] += cur.rowcount
                 # the residue's copies while they are loose tracks: one an
                 # import moved since the resolve is no residue of this plan
+                strays = []
                 for h in loose["hits"] if loose else ():
-                    args = {"rec": h["rec_mbid"], "track": h["track_id"], "variants": h["variants"],
-                            "mv": MATCHER_VERSION}
+                    args = {"rec": h["rec_mbid"], "track": h["track_id"], "variants": h["variants"]}
                     for table in ("media_files", "hqp_library_files"):
                         cur.execute(f"""UPDATE {table} f SET recording_mbid = %(rec)s::uuid
                                           FROM album_variants av JOIN albums al ON al.id = av.album_id AND al.loose
@@ -1385,37 +1762,21 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                                            AND f.track_id = %(track)s::uuid
                                            AND f.recording_mbid IS DISTINCT FROM %(rec)s::uuid""", args)
                         st["loose_files"] += cur.rowcount
-                    cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
-                                   SELECT %(rec)s::uuid, %(track)s::uuid, 'overlap_verified', %(mv)s
-                                    WHERE EXISTS (SELECT 1 FROM owned_files f
-                                                    JOIN album_variants av ON av.id = f.album_variant_id
-                                                    JOIN albums al ON al.id = av.album_id AND al.loose
-                                                   WHERE av.id = ANY(%(variants)s::int[])
-                                                     AND f.track_id = %(track)s::uuid
-                                                     AND f.recording_mbid = %(rec)s::uuid)"""
-                                + _LOCAL_BINDING_WINS, args)
-                    st["loose_track_mbids"] += cur.rowcount
-                bound = ([t for a in albums if a["verified"] for t in a["recordings"]]
-                         + [h["track_id"] for h in (loose["hits"] if loose else ())])
-                if bound:
-                    cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": bound})
+                    cur.execute("""SELECT 1 FROM owned_files f
+                                     JOIN album_variants av ON av.id = f.album_variant_id
+                                     JOIN albums al ON al.id = av.album_id AND al.loose
+                                    WHERE av.id = ANY(%(variants)s::int[]) AND f.track_id = %(track)s::uuid
+                                      AND f.recording_mbid = %(rec)s::uuid LIMIT 1""", args)
+                    if cur.fetchone():
+                        strays.append((h["rec_mbid"], h["track_id"]))
+                _name_by_content(cur, aid, plan["artist_mbids"], set(plan.get("near") or ()), st)
+                bound = [(rec, t) for a in albums if a["verified"] for t, rec in a["recordings"].items()]
+                if bound or strays:
+                    # first: a binding its files have moved from is no rival's
+                    cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": [t for _rec, t in bound + strays]})
                     st["track_mbids_pruned"] = cur.rowcount
-                for mbid in plan["artist_mbids"]:
-                    # the plan's verification raises a guess of the same
-                    # pair — the AI canon's judgment, or the phantom
-                    # canon's name and genres, written while the artist had
-                    # no file (B-487): never another's. What the name tier
-                    # gave it takes from any artist: that tier takes what the
-                    # content left, and asked before this artist's files came,
-                    # or in an earlier batch, it could not know
-                    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
-                                "VALUES (%s,%s,'overlap_verified') "
-                                "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence, "
-                                "artist_id = EXCLUDED.artist_id "
-                                "WHERE artist_mbids.confidence = 'name_exact' "
-                                "OR artist_mbids.confidence IN ('ai', 'phantom') "
-                                "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, aid))
-                    st["artist_mbids"] += cur.rowcount
+                st["track_mbids"] = _bind(cur, bound)
+                st["loose_track_mbids"] = _bind(cur, strays)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -1425,10 +1786,12 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     return st
 
 
-def _track_layer_pick(hits: list) -> tuple:
+def _track_layer_pick(hits: list, near: frozenset = frozenset()) -> tuple:
     """The track layer's gates over its hits (one per track): the dominant
     artist MBID must carry >=60% of them, and a lone hit counts only when it
-    is an EXACT title hit (a lone fuzzy hit proves nothing). Returns (that
+    is an EXACT title hit (a lone fuzzy hit proves nothing). An artist only
+    `near` in name must be borne out by all the tracks asked for, those that
+    found nothing too (_borne_out). Returns (that
     MBID, its hits), or (None, []) when the gates fail."""
     counts: dict = {}
     for h in hits:
@@ -1436,7 +1799,9 @@ def _track_layer_pick(hits: list) -> tuple:
     dom = max(counts, key=counts.get) if counts else None
     dom_hits = [h for h in hits if h["artist_mbid"] == dom]
     if (dom is not None and len(dom_hits) * 10 >= 6 * len(hits)
-            and (len(dom_hits) > 1 or dom_hits[0]["exact"])):
+            and (len(dom_hits) > 1 or dom_hits[0]["exact"])
+            and (dom not in near or _borne_out(len(dom_hits), sum(h["timed"] for h in dom_hits),
+                                               sum(map(_fits, dom_hits)), hits[0]["asked"]))):
         return dom, dom_hits
     return None, []
 
@@ -1477,19 +1842,17 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
     gates are _track_layer_pick's. Materializes artist_mbids +
     media_files.recording_mbid + track_mbids for the dominant artist's
     tracks; albums/RG don't apply here."""
-    cand_mbids = _unrefuted(artist_id, _candidates(name))
-    st = {"total": 0, "matched": 0, "artist_mbid": None, "files": 0}
+    cand_mbids, near = _whom(artist_id, name)
+    st = {"total": 0, "matched": 0, "artist_mbid": None, "files": 0, "artist_mbids": 0}
     if not cand_mbids:
         return st
     aid = str(artist_id)
+    carried: list = []
     with get_conn() as conn:
         conn.autocommit = False
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("DROP TABLE IF EXISTS _recs")
-                cur.execute(_RECS_SQL, {"cands": cand_mbids})
-                cur.execute("CREATE INDEX ON _recs (rname)")
-                cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
+                _load_recs(cur, cand_mbids, artist_id)
                 cur.execute("SET pg_trgm.similarity_threshold = %s", (_TRACK_SIM,))
                 cur.execute(_TRACK_MATCH_SQL,
                             {"artist": aid, "strip": _TRACK_STRIP, "durtol": _TRACK_DURTOL})
@@ -1501,8 +1864,8 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                 st["total"] = cur.fetchone()["n"]
                 st["matched"] = len(hits)
 
-                dom, dom_hits = _track_layer_pick(hits)
-                ok = dom is not None
+                dom, dom_hits = _track_layer_pick(hits, near)
+                ok, only_near = dom is not None, dom in near
                 if ok and confirm.required():
                     verdict, target = _trackonly_verdict(aid, name, dom, dom_hits)
                     ok = verdict is True
@@ -1527,25 +1890,17 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                             st["files"] += cur.rowcount
                     # this node's bindings the stamps just moved away from
                     # (CANON-CLASSICAL-DESIGN §5.2, as apply_artist prunes)
-                    cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": [h["track_id"] for h in dom_hits]})
+                    tracks = [h["track_id"] for h in dom_hits]
+                    cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": tracks})
                     st["track_mbids_pruned"] = cur.rowcount
-                    # and binds what its files now carry under this matcher —
-                    # restating its own rows of an older one, as apply_artist
-                    # does (bind_owned_recordings never restates the node's own)
-                    for table in ("media_files", "hqp_library_files"):
-                        cur.execute(f"""
-                            INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
-                            SELECT DISTINCT ON (f.recording_mbid) f.recording_mbid, f.track_id,
-                                   'overlap_verified', %(mv)s
-                              FROM {table} f
-                             WHERE f.track_id = ANY(%(tracks)s::uuid[]) AND f.recording_mbid IS NOT NULL
-                               {_NOT_POSITIONAL.format(f="f")}
-                             ORDER BY f.recording_mbid, f.track_id""" + _LOCAL_BINDING_WINS,
-                                    {"tracks": [h["track_id"] for h in dom_hits], "mv": MATCHER_VERSION})
+                    cur.execute(f"""SELECT DISTINCT f.recording_mbid::text AS rec FROM owned_files f
+                                     WHERE f.track_id = ANY(%s::uuid[]) AND f.recording_mbid IS NOT NULL
+                                       {_NOT_POSITIONAL.format(f="f")}""", (tracks,))
+                    carried = [r["rec"] for r in cur.fetchall()]
                 # inside the txn on purpose: commit clears them; a rollback
                 # reverts the SET and the temp table along with the work
                 cur.execute("RESET pg_trgm.similarity_threshold")
-                cur.execute("DROP TABLE IF EXISTS _recs")
+                cur.execute(_RECS_DROP)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -1553,6 +1908,13 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
         finally:
             conn.autocommit = True
     if not st["artist_mbid"]:
+        return st
+
+    if only_near:
+        # a name near the artist's does not say he is he: no rename onto his
+        with transaction() as cur:
+            _name_by_content(cur, aid, [dom], {dom}, st)
+        _bind_carried(aid, carried)
         return st
 
     # Identity step. The mbid PK is one-MB-entity-one-artist: if another local row
@@ -1563,6 +1925,8 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
     canonical = (confirm.mb_name(st["artist_mbid"]) if confirm.required() else
                  db_query("SELECT name FROM mb_artist WHERE gid = %(g)s",
                           {"g": st["artist_mbid"]})[0]["name"])
+    with transaction() as cur:
+        _weaken_near(cur, [st["artist_mbid"]], aid)
     db = SessionLocal()
     try:
         canon_id = aid
@@ -1573,21 +1937,34 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'overlap_verified') "
             "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE
-            # what the name tier gave, as apply_artist takes it
-            + " OR artist_mbids.confidence = 'name_exact'"),
+            # what a name gave, as apply_artist takes it
+            + " OR artist_mbids.confidence IN ('name_exact', 'name_fuzzy')"),
             {"m": st["artist_mbid"], "a": canon_id})
         # verified: a guess of the same pair (the AI canon's, the phantom
         # canon's, the name tier's) is raised, as apply_artist raises it
         db.execute(_sql("UPDATE artist_mbids SET confidence = 'overlap_verified' "
-                        "WHERE mbid = :m AND artist_id = :a AND confidence IN ('ai', 'phantom', 'name_exact')"),
+                        "WHERE mbid = :m AND artist_id = :a AND confidence IN ('ai', 'phantom', 'name_exact', 'name_fuzzy')"),
                    {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
         db.close()
-    # track_mbids re-derived from the stamped files: track UUIDs may have just
-    # moved in the rename/merge, the files' track_id followed by CASCADE.
-    bind_owned_recordings(canon_id)
+    _bind_carried(canon_id, carried)
     return st
+
+
+def _bind_carried(artist_id: str, recordings: list) -> None:
+    """The track layer's bindings: of the `recordings` its hits' files carry,
+    each to the artist's track that carries it — read off the files, for a
+    track's uuid may have moved in the rename or merge, and after the
+    artist's link, which says whose a contested one is (_CLAIM_ORDER). Then
+    what his other files carry and no track is bound to."""
+    with transaction() as cur:
+        cur.execute(f"""SELECT DISTINCT f.recording_mbid::text, f.track_id::text FROM owned_files f
+                          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                         WHERE ta.artist_id = %s::uuid AND f.recording_mbid = ANY(%s::uuid[])
+                           {_NOT_POSITIONAL.format(f="f")}""", (artist_id, recordings))
+        _bind(cur, cur.fetchall())
+    bind_owned_recordings(artist_id)
 
 
 def _trackonly_verdict(artist_id: str, name: str, dom: str, hits: list) -> tuple:
@@ -1631,15 +2008,18 @@ def bind_owned_recordings(artist_id: str) -> None:
     """track_mbids from the recordings stamped on an artist's owned files —
     one track per recording, as the table holds it: two tracks that carry
     one recording ("Song", "Song (Remastered)") would have the update reach
-    its row twice in one statement, which PostgreSQL refuses."""
-    db_execute("""
+    its row twice in one statement, which PostgreSQL refuses. Which of them,
+    _CLAIM_ORDER says."""
+    db_execute(f"""
         INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
-        SELECT DISTINCT ON (mf.recording_mbid)
-               mf.recording_mbid, mf.track_id, 'overlap_verified'::mb_match_confidence, %(mv)s
-        FROM owned_files mf
-        JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
-        WHERE ta.artist_id = %(a)s::uuid AND mf.recording_mbid IS NOT NULL
-        ORDER BY mf.recording_mbid, mf.track_id
+        SELECT DISTINCT ON (c.rec) c.rec, c.track, 'overlap_verified'::mb_match_confidence, %(mv)s
+          FROM (SELECT rec, track, count(*) OVER (PARTITION BY rec) > 1 AS contested
+                  FROM (SELECT DISTINCT f.recording_mbid AS rec, f.track_id AS track FROM owned_files f
+                          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                         WHERE ta.artist_id = %(a)s::uuid AND f.recording_mbid IS NOT NULL) d) c
+          JOIN tracks t ON t.id = c.track
+          LEFT JOIN mb_recording m ON c.contested AND m.gid = c.rec
+         ORDER BY c.rec, {_CLAIM_ORDER}
     """ + _FILES_BINDING_WINS, {"a": artist_id, "mv": MATCHER_VERSION})
 
 
@@ -2012,6 +2392,17 @@ def _same_edition_twin(db, album_id: str, rg: str, bare_id: str, variants: list)
     return None
 
 
+def _another_version(titles: list, rg: str) -> bool:
+    """Whether a title names a version of the album no release of the group is
+    ("Tidewater (Live)" beside "Tidewater"): another record, no edition."""
+    return db_query_one(f"""
+        SELECT coalesce(bit_or({versions.album_claims('v.title')}), 0) & ~coalesce((
+                   SELECT bit_or({versions.release_says()} | {versions.says("concat_ws(' ', md.name)")}) FROM mb_release_group g
+                     JOIN mb_release rl ON rl.release_group = g.id LEFT JOIN mb_medium md ON md.release = rl.id
+                    WHERE g.gid = %(rg)s::uuid), 0) <> 0 AS x
+          FROM unnest(CAST(%(titles)s AS text[])) AS v(title)""", {"rg": rg, "titles": titles})["x"]
+
+
 def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache: dict,
                           waiting: set = None) -> None:
     """Resolve one owned album into editions and (unless dry_run) apply the split.
@@ -2021,6 +2412,7 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
     A scattered NULL-rg album attaches to its cluster's RG when its content (or
     base title) proves membership. Each non-primary edition is named from its
     matched MB release; the primary (the bare-named release) keeps the RG name.
+    One that names a version the group has none of is no edition (_another_version).
 
     On a node without the dump every one of those is re-made on MusicBrainz's
     answers first (_confirmed_group, _confirmed_edition): the album's tracks
@@ -2059,7 +2451,7 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
     rg_name = rgrow[0]
 
     variants = _variant_fingerprints(album_id)
-    if not variants:
+    if not variants or attaching and _another_version([v["raw_title"] for v in variants], rg):
         return
     asks = None
     if confirm.required():
@@ -2397,8 +2789,9 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
 # The residue rule's own version, in every abstention's digest: a change to
 # the fit, the tiers, the margin or what covers a position asks every album
 # it abstained on again. Bump it with any such change (2: another artist's
-# position covered by its own credit, CANON-COVER-1).
-RESIDUE_RULE_VERSION = 2
+# position covered by its own credit, CANON-COVER-1; 3: a version named on one
+# side alone another recording, CANON-MEND-3).
+RESIDUE_RULE_VERSION = 3
 _RESIDUE_NAME_MIN = 0.55       # the named tier: a group whose name is like the album's title
 _RESIDUE_COMP_NAME = 0.70      # … a compilation needs a stronger name and to be mostly the album
                                # (two comps by one artist share songs: 10 of "20 Golden Hits"
@@ -2652,9 +3045,7 @@ def residue_tables(cur, aid: str, mbids: list, albums: list) -> tuple:
     weighs, and the candidates the AI canon's album tier is shown and held
     to (canon.ai_album)."""
     residue_drop(cur)
-    cur.execute(_RECS_SQL, {"cands": mbids})
-    cur.execute("CREATE INDEX ON _recs (rname)")
-    cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
+    _load_recs(cur, mbids, aid)
     cur.execute("ANALYZE _recs")
     cur.execute("CREATE TEMP TABLE _rtitle (album_id text PRIMARY KEY, atitle text, abase text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _rtitle VALUES %s",
@@ -2673,7 +3064,7 @@ def residue_tables(cur, aid: str, mbids: list, albums: list) -> tuple:
 
 
 def residue_drop(cur) -> None:
-    cur.execute("DROP TABLE IF EXISTS _recs")
+    cur.execute(_RECS_DROP)
     cur.execute(_RESIDUE_DROP)
 
 
@@ -2915,7 +3306,7 @@ def rename_to_canonical(artist_ids: list = None, dry_run: bool = False,
             JOIN artist_mbids am ON am.artist_id = a.id
             {'' if checked else 'JOIN mb_artist mba ON mba.gid = am.mbid'}
             WHERE {'TRUE' if checked else 'a.name <> mba.name'}
-              AND am.confidence <> 'name_exact'   -- name-only evidence never renames
+              AND am.confidence NOT IN ('name_exact', 'name_fuzzy')   -- name-only evidence never renames
               AND (SELECT count(*) FROM artist_mbids x WHERE x.artist_id = a.id) = 1
               {scope}
         """), params).fetchall()
@@ -3476,7 +3867,7 @@ def assign_name_exact(artist_ids: list, waiting: set = None) -> int:
     when the name resolves to exactly ONE MB entity by identity-preserving spelling
     (exact name/alias, MB punctuation, or unaccent fold — _name_exact_gids), assign
     its mbid at confidence 'name_exact'. No rename, no stealing an mbid another
-    artist holds (DO NOTHING) — name-only evidence stays humble. The uniqueness
+    artist holds, but by a name only near it ('name_fuzzy') — name-only evidence stays humble. The uniqueness
     guard is the safety net against the legacy experiments' failure mode: a namesake
     collision (or an accent-collapse onto two entities) is skipped, not guessed.
     A collaboration whose members a split recorded takes none: its name is often
@@ -3517,7 +3908,8 @@ def assign_name_exact(artist_ids: list, waiting: set = None) -> int:
             ins = db_query(
                 "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                 "VALUES (%(m)s, %(a)s, 'name_exact') "
-                "ON CONFLICT (mbid) DO NOTHING RETURNING 1",
+                "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id, "
+                "confidence = EXCLUDED.confidence WHERE artist_mbids.confidence = 'name_fuzzy' RETURNING 1",
                 {"m": gids[0], "a": r["id"]})
             n += len(ins)
     return n
@@ -3793,7 +4185,7 @@ def _editions(p: _Pass, artists: list, attach: bool = False) -> None:
         logger.error("canon: the MusicBrainz genres of a batch's albums failed: %s", e)
 
 
-def _name_batch(p: _Pass, done: list) -> None:
+def _name_batch(p: _Pass, done: list, track_layer: bool = False) -> None:
     """The names of the artists a batch decided, and their bindings no pass
     confirmed."""
     # name → MB-canonical for the matched single-MBID artists, so the artist/track
@@ -3810,10 +4202,11 @@ def _name_batch(p: _Pass, done: list) -> None:
               JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
              WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": settled})))
         _add(p.st["stale_bindings"],
-             db_execute(_UNCONFIRMED_BINDINGS, {"ids": settled, "mv": MATCHER_VERSION, "held": held}))
+             db_execute(_UNCONFIRMED_BINDINGS, {"ids": settled, "mv": MATCHER_VERSION, "held": held,
+                                                "every_file": track_layer}))
 
 
-def _close_batch(p: _Pass, done: list, skipped: list = ()) -> None:
+def _close_batch(p: _Pass, done: list, skipped: list = (), track_layer: bool = False) -> None:
     """What follows a batch's plans: the merges, the names, the bindings no
     pass confirmed, the settle, and last the mark of `done`, the artists it
     decided — but `later`'s, whose mark the positional layer writes. An artist
@@ -3831,14 +4224,14 @@ def _close_batch(p: _Pass, done: list, skipped: list = ()) -> None:
             p.st["errors"] += 1
             logger.error("canon: the merge of artists of one MBID failed: %s", e)
         try:
-            _name_batch(p, done)
+            _name_batch(p, done, track_layer)
         except Exception as e:
             # one costs himself, not his batch: the held come first among the
             # due, so under a limit he would hold up everyone behind him
             logger.error("canon: the names of a batch failed, each artist is named alone: %s", e)
             for a in done:
                 try:
-                    _name_batch(p, [a])
+                    _name_batch(p, [a], track_layer)
                 except Exception as e:
                     p.st["errors"] += 1
                     p.failed.add(a)
@@ -4068,7 +4461,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                 st["errors"] += 1
                 p.failed.add(a["id"])
                 logger.error("canon failed for %r: %s", a["name"], e)
-        _close_batch(p, done)
+        _close_batch(p, done, track_layer=True)
     st["waiting"] = len(p.waiting)
     if st["held_groups_kept"]:
         logger.info("canon: %d albums kept the group they hold over the plan's", st["held_groups_kept"])

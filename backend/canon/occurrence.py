@@ -336,6 +336,7 @@ class _ArtistReading:
     def _choose(self, spelling: str, artists: Dict[str, Tuple[str, list]], album: Optional[str],
                 titles: Sequence[str], title: Optional[str], seconds: Optional[float]) -> str:
         from canon import confirm
+        from canon.match import ANOTHERS_SONGS
         if self.checked:
             artists = self._confirm(spelling, artists, confirm.phantom_premise)
         if len(artists) == 1:
@@ -360,10 +361,12 @@ class _ArtistReading:
             if aliased:
                 return aliased
             # an everyday title ("Live") is on another artist's shelf too: the
-            # album alone does not make a similar name his
-            out = self._decide(spelling, artists, album, (), None, None)
-            if out != spelling and self._holds_any(artists, out, {*titles, title}):
-                return out
+            # album alone does not make a similar name his — nor a tribute act's,
+            # who plays the album whole, under its title
+            if not ANOTHERS_SONGS.search(spelling):
+                out = self._decide(spelling, artists, album, (), None, None)
+                if out != spelling and self._holds_any(artists, out, {*titles, title}):
+                    return out
             out = spelling
         else:
             return spelling

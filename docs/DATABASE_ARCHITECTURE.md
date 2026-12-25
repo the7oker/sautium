@@ -643,7 +643,17 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   `mb_match_confidence` `overlap_verified`, or none at all, and only where
   the plan verifies another — never NULL over a group (round 3: a plan that
   finds none is a copy that matched nothing, no evidence against the group).
-  The mint's (no confidence: the album holds its tracklist), the positional
+  The mint's (no confidence: the album holds its tracklist) stays too, but
+  for the wrong one of two records of one title (since 2026-12-25,
+  CANON-MEND-3): the shelf gives an artist's two self-titled albums one row,
+  and where he rips the other, the copy's recordings (it needs one at least)
+  stand neither on that row's places nor on any release of its group: the
+  plan's group replaces it
+  and the places are that group's (`_ANOTHER_RECORDS_GROUP_SQL`, `_unmint`:
+  the group and its places in one transaction, and nothing carried from the
+  old places' tracks, or their listens would be the new
+  tracks'). A best-of that shares some of them stays, and so does a seed
+  pick. The positional
   tier's, the person's and one another node gave
   (`identity.AUTHORED_ELSEWHERE`: `imported` with a group, B-267 (b) —
   until 2026-12-08 the author's seal on the row, which only a grouped album
@@ -1307,7 +1317,8 @@ woke the owned canon; 4 since 2026-12-24, CANON-MEND-1: an album's group is
 asked for by its files' own tag, a lone inexact hit is no proof of the artist
 nor one remix of another, a special-purpose artist is nobody's candidate; it
 woke nobody: an artist's bindings are restated, and sealed anew, at his next
-pass).
+pass; 5 since 2026-12-25, CANON-MEND-3: "Which take of a song" and "An
+artist only near in name" below; it woke nobody either).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
 never this node's own — when a share or the seed brings it: the walk
@@ -1360,7 +1371,9 @@ no group to it: a sure fit replaces it, an abstention leaves it (since
 edition's group, owes the pass its settle until it is made
 (`positional_asked = 'owed'`, written with the group), and an album artist
 it leaves with no album for the cascade is due again, the track layer's for
-his other files (since 2026-12-24, CANON-MEND-1).
+his other files (since 2026-12-24, CANON-MEND-1). It reads lengths, and an
+album's instrumentals last as long as its songs: a copy that names itself
+one takes no release that nowhere says so (since 2026-12-25, CANON-MEND-3).
 
 **A canon pass goes in batches** (`content.canonicalize_pending`, since
 2026-12-24, CANON-MEND-1). Its due artists are read once, those with an
@@ -1413,6 +1426,88 @@ a single MusicBrainz has no lengths of: one tagged by its A side has its
 songs on the album of that name too. An album kept from the other names is
 the positional pass's and the residue's to weigh.
 
+**A group whose name is not the album's stands on the lengths too** (since
+2026-12-25, CANON-MEND-3; `_RG_BY_LENGTHS`, the same in `confirm._covers`). A
+concert plays the studio album's songs under their plain titles, and until
+then it took that album's group, its title and its recordings. A song more
+than 10 s off its recording speaks against the group: under a name somewhat
+alike (trigram 0.30: a transliteration, a pressing's own title) fewer than
+half of the songs the group covers may be so far; under one unlike it fewer
+than a third, and no more than half of them may be songs MusicBrainz has no
+length of. A name that is the album's (`_bare`: edition, disc, year, a
+series' prefix and the artist's name before either aside) needs no lengths: a
+vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
+its group.
+
+A pass that finds no group for an album takes none away (above), so what the
+canon gave by titles alone before that day would have stayed:
+`misnamed_albums_v1` (`canon/misnamed.py`, the owner's yes of 2026-12-25)
+takes it back once at a start. A copy leaves its album where a release of the
+group holds its songs by their titles, none does by the gate above (a bootleg
+MusicBrainz files under the group is asked too) and the cascade has no other
+group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
+names, with its listens and sessions, its artists are due again, and the log
+has a line for each. Asked is only a group of the cascade's own
+(`overlap_verified`): none a person, the AI canon, another node, the
+positional tier or a seed pick stands behind. An edition by its name stays,
+and so does a copy whose tag has a disc's number, which would name the whole
+album by one of its discs.
+
+**Which take of a song** (`canon.versions`, since 2026-12-25, CANON-MEND-3).
+A version one side names and the other nowhere says — live, a demo, an
+acoustic reading, one without the voice, the voice alone — is another
+recording, in every tier. Our side says it in the track's title or, surely of
+every song under it, in the copy's album tag ("Live at …", "… Demos",
+"(Unplugged)", which an acoustic or a live one is; never "Live Through This",
+"Live and Let Die", "Demolition", "Demos & Rarities", a concerto spelt "Piano
+Concert in A minor", nor the name of the band Live before its album's);
+MusicBrainz in the recording's name and comment, the track's, and the names,
+comments and types of the discs, releases and groups it stands on. Where
+MusicBrainz calls three in four of a release's songs one ("Harbour (live)"
+all down a concert) and the copy's tag is that release's name or its group's,
+the copy says it too (`_called`): the tag need not. A file within 2 s of the
+recording is that take though MusicBrainz says nothing, except for an
+instrumental, a karaoke or an a cappella, which last as long as the song. The
+title pass, which proves who the artist is at any length, gives a file no
+recording beyond the timed passes' 25 s: which take the file holds a title
+does not say. So two concerts no word tells apart ("Paradiso, Amsterdam")
+keep their names and get no group, but a song of theirs within 25 s of the
+studio's still takes that recording. An album with no group takes its
+neighbour edition's only where its title names no version that group has none
+of. A title of marks alone is itself ("?" is never "*"; before, each of them
+was the empty string, and one another's exact match).
+
+**An artist only near in name** (`canon.match.bearers`, `content._whom`,
+`_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other
+marks, spaces, case or accents is the name ("Dr Elm", "O.A.K. Unit"). The
+dump's search also gives a misspelt one its artist ("Bonnie Tylor") and a
+tribute act the band whose name it carries. What such a candidate's songs
+prove by title is what a cover proves, so he needs the lengths: six in ten of
+what was asked must match, and six in ten of the matched songs MusicBrainz
+has a length of must be within 2 s of it. An act whose name says tribute,
+karaoke or cover band has no near candidate at all, neither in the cascade
+nor where its files' tag is read (`occurrence._choose`: an album under the
+band's own title made it the band). An act that does not say so ("The Real
+…") is still read as the band where its album has the title of one of the
+band's and a song of it. Even borne out he is written at `name_fuzzy`, a tier
+the cascade never renames an artist by, and his album takes a group, or his
+loose files leave as one, only by songs that prove it so; the artist who
+bears the name takes the MBID and the recordings back when his own files
+come, from a row an earlier release wrote `overlap_verified` too. `phantom`,
+`name_exact` and the rest are as they were.
+
+**Of two tracks that carry one recording, one has its binding**
+(`content._CLAIM_ORDER`, since 2026-12-25, CANON-MEND-3), and it is the same
+one on two nodes with the same files, whatever came first: the track of an
+artist the recording is credited to (by more than a near name), then the
+one titled as the recording, then as a release prints it, the nearest in
+length, the least id. The other's files keep the recording on their rows.
+
+**A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
+cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
+file sits on another's album, a compilation's or a guest's song, stays until
+the track layer, which weighs every file of his, says otherwise.
+
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's
 post-load) takes an owned album still without a group (or with the AI
@@ -1429,7 +1524,8 @@ to that position's artist, on a release where one of the artist's own
 recordings fits — never a release reached through the others' songs alone
 (since 2026-12-13, CANON-COVER-1: a soundtrack filed under one of its
 artists binds as the soundtrack; on a node fed by slices one credited to
-Various Artists waits for the dump). A group named like the album binds first
+Various Artists waits for the dump). A track of another version than the
+file names covers nothing (since 2026-12-25, `canon.versions`). A group named like the album binds first
 (a compilation only when one release carries the album whole); without
 one, a studio group one release of which covers 80 % of
 the album and half its own tracks (under six positions, only with some of
