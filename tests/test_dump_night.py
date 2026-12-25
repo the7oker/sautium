@@ -385,9 +385,20 @@ def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, as
     monkeypatch.setattr(loader, "cut_short", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "to_mend", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "mend", mend, raising=False)
-    # Asked last of all before the job decides, with no lock held
-    monkeypatch.setattr(loader, "cut_on_disk", lambda: begun.is_set() and comes == "as it is to end" and ask() or None,
-                        raising=False)
+    monkeypatch.setattr(loader, "cut_on_disk", lambda: None, raising=False)
+
+    class Lock:
+        """The job's own: a request comes between all it has read and the lock it decides under."""
+        real = job.lock
+
+        def __enter__(self):
+            if comes == "as it is to end" and over.is_set():
+                ask()
+            return self.real.__enter__()
+
+        def __exit__(self, *raised):
+            return self.real.__exit__(*raised)
+    job.lock = Lock()
     if comes == "as it has ended":
         job._notify = lambda: begun.is_set() and not job.state["running"] and ask()
     job.finish_cut()
