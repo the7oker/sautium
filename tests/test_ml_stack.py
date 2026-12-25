@@ -757,6 +757,7 @@ def test_a_dump_beside_the_stage_finds_only_the_disk_the_stage_leaves(stand, mon
     mb = pytest.importorskip("mb_dump_load")
     monkeypatch.setattr(mb, "_DATA", str(tmp_path / "mbdump"))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": False})
+    monkeypatch.setattr("dump_common.free_in_database", lambda: stand.free)
     monkeypatch.setattr(ml_stack, "to_write", lambda: 13_200_000_000)
     stand.free = 47_000_000_000
     budget = mb.disk_budget()

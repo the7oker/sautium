@@ -104,6 +104,13 @@ def test_an_older_dumps_partial_is_never_resumed_with_a_newer_dumps_bytes(mirror
         [*kept, f"mbdump-{NEW}.tar.bz2"])
 
 
+def test_the_download_makes_its_folder_and_those_above_it(mirror, monkeypatch, tmp_path):
+    """An installed launcher has no data folder."""
+    _publish(mirror, NEW, CORE_NEW)
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path / "app" / "data" / "mbdump"))
+    assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+
+
 def test_an_interrupted_download_of_the_same_version_resumes(mirror):
     _publish(mirror, NEW, CORE_NEW)
     (mirror.data / f"mbdump-{NEW}.tar.bz2").write_bytes(CORE_NEW[:123_456])

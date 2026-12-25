@@ -50,8 +50,9 @@ from typing import Callable, Dict, Optional
 
 from desktop import db_init, dump_sizes, tls_trust
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
+import dump_common
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
-                         NO_HOLD, Hold, disk_room, download_resumable, empty_tables, is_key, live_index_ddl,
+                         NO_HOLD, Hold, download_resumable, empty_tables, is_key, live_index_ddl,
                          noop as _noop, rebuild_indexes, saved_index_ddl, unlock_all, verify_sha256)
 
 logger = logging.getLogger("mb_dump_load")
@@ -60,11 +61,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _DATA = os.environ.get("MB_DUMP_DIR") or os.path.normpath(os.path.join(_HERE, "..", "data", "mbdump"))
 VERSION_PATH = os.path.join(_DATA, "VERSION")
 
-# Runtime disk gate (agent quote + update precondition): in both shipped
-# layouts (Docker ./data/*, launcher data_dir/*) the archives and the tables
-# live on ONE volume and coexist at stream-load peak. Measured sizes, not a
-# mirror HEAD: the budget must answer in milliseconds on the mb_resolve
-# no-dump path.
+# Runtime disk gate (agent quote + update precondition): the archives and the
+# tables coexist at stream-load peak, on one disk or on two (disk_budget).
+# Measured sizes, not a mirror HEAD: the budget must answer in milliseconds on
+# the mb_resolve no-dump path.
 SIZES = dump_sizes.MUSICBRAINZ
 
 _MIRROR = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport"
@@ -1001,7 +1001,7 @@ def missing_tables() -> list:
 
 
 def disk_budget() -> Dict:
-    """Can this volume take the dump (dump_common.disk_room)? The archive and
+    """Is there room for the dump (dump_common.disk_budget)? The archive and
     the Postgres datadir are the two big consumers.
 
     Fresh install peak = archive + loaded tables coexisting through
@@ -1009,35 +1009,12 @@ def disk_budget() -> Dict:
     ones only when they commit, so the largest is there twice: over a whole
     dump, beside what the new one is larger by; over the part a first
     load that was cut brought, before the tables it had not come to are — so
-    the larger of the two, not both. Bytes already on disk count toward the
-    download (resume; another version's are freed before it:
-    discard_other_versions)."""
-    free_gb, kept_gb = disk_room(_DATA)
-    have_archive = 0.0
-    if os.path.isdir(_DATA):
-        for name in os.listdir(_DATA):
-            if name.endswith(".tar.bz2"):
-                try:
-                    have_archive += os.path.getsize(os.path.join(_DATA, name)) / 1e9
-                except OSError:
-                    pass
-    download_gb = max(0.0, SIZES.archive - have_archive)
-    if download_gb < 0.3:
-        # Measured on one dump; another's archives, whole on the disk, must
-        # read as "nothing left", not "0.1 GB left".
-        download_gb = 0.0
+    the larger of the two, not both."""
     held = stats()
     held_gb = held.get("size_bytes", 0) / 1e9
     to_come, twice = max(0.0, SIZES.tables - held_gb), min(SIZES.twice, held_gb)
-    tables_gb = to_come + twice if held.get("loaded") else max(to_come, twice)
-    required_gb = SIZES.needs(download_gb, tables_gb)
-    return {
-        "download_gb": round(download_gb, 1),
-        "required_gb": required_gb,
-        "free_gb": round(free_gb, 1),
-        "kept_gb": round(kept_gb, 1),
-        "can_fit": free_gb >= required_gb,
-    }
+    return dump_common.disk_budget(SIZES, _DATA, "*.tar.bz2",
+                                   to_come + twice if held.get("loaded") else max(to_come, twice))
 
 
 def delete_dump() -> Dict:

@@ -597,7 +597,7 @@ def _rest_bytes(entries: list, wheels: Path, laid: set) -> int:
 
 def to_write() -> int:
     """What this stage has still to write on the disk, for whoever else would
-    fill it (dump_common.disk_room): the first minutes of a launcher start its
+    fill it (dump_common.disk_budget): the first minutes of a launcher start its
     database's download beside it. Once the stack is attached, the models its
     pre-warm still fetches; 0 once those are in, once the stage failed, and
     where none is owed. A machine that does not answer (nvidia-smi) fails the

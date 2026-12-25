@@ -142,7 +142,9 @@ LISTEN_CALLS = {"sync_walk.listen", "sync_walk.listen_notifications"}
 
 # A command by hand, the host agent's psql, and one to look with
 BY_HAND = 3
-# superuser_reserved_connections: a launcher's node connects as no superuser
+# superuser_reserved_connections: a launcher's node connects as no superuser,
+# but to ask what is free where the database is kept (dump_common.free_in_database),
+# and that one takes a place of these
 RESERVED = 3
 
 RUNTIMES = {"docker": ("backend", "docker", "peer"),

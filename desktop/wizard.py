@@ -1722,7 +1722,7 @@ class SetupWizard(ctk.CTkToplevel):
         """(the catalogue, the statistics too): ticked beforehand only where
         the disk holds the first run's own writing beside them — the core
         ~0.8 GB, then the model stack, which the node counts as taken when a
-        download starts (dump_common.disk_room) —, on a machine that can
+        download starts (dump_common.disk_budget) —, on a machine that can
         carry such a database (dump_common.obstacle; a launcher reads no
         medium)."""
         from desktop import locks, machine_tier

@@ -40,9 +40,10 @@ import tarfile
 import time
 from typing import Dict, Optional, Tuple
 
+import dump_common
 from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         disk_room, download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
+                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
 
 logger = logging.getLogger("lb_dump_load")
@@ -54,8 +55,8 @@ _DATA = os.environ.get("LB_DUMP_DIR") or os.path.normpath(os.path.join(_HERE, ".
 # master, 2026-09-20, dump 20260915-000002: staging 5.0 GB (29.6 M artist
 # rows + 39.1 M recording rows from 84 850 users). The archive, the
 # staging tables and BOTH generations of the tables coexist at peak (the
-# swap keeps the old ones until the new ones are indexed), on ONE volume in
-# every shipped layout. Wall time: 17 min download at ~24 MB/s, 3 min
+# swap keeps the old ones until the new ones are indexed), on one disk or on
+# two (disk_budget). Wall time: 17 min download at ~24 MB/s, 3 min
 # checksum, 7 min stage + aggregate + swap.
 SIZES = dump_sizes.LISTENBRAINZ
 
@@ -478,30 +479,9 @@ def stats() -> Dict:
 
 
 def disk_budget() -> Dict:
-    """Can this volume take the dump (dump_common.disk_room)? Peak = archive +
-    staging + the new tables (built beside the old ones until the swap);
-    bytes already on disk count toward the download (another version's are
-    freed before it: discard_other_versions)."""
-    free_gb, kept_gb = disk_room(_DATA)
-    have_archive = 0.0
-    if os.path.isdir(_DATA):
-        for name in os.listdir(_DATA):
-            if name.endswith(".tar.zst"):
-                try:
-                    have_archive += os.path.getsize(os.path.join(_DATA, name)) / 1e9
-                except OSError:
-                    pass
-    download_gb = max(0.0, SIZES.archive - have_archive)
-    if download_gb < 0.3:
-        download_gb = 0.0   # measured on one dump; a complete archive reads as "nothing left"
-    required_gb = SIZES.needs(download_gb, SIZES.tables)
-    return {
-        "download_gb": round(download_gb, 1),
-        "required_gb": required_gb,
-        "free_gb": round(free_gb, 1),
-        "kept_gb": round(kept_gb, 1),
-        "can_fit": free_gb >= required_gb,
-    }
+    """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
+    staging + the new tables, built beside the old ones until the swap."""
+    return dump_common.disk_budget(SIZES, _DATA, "*.tar.zst", SIZES.tables)
 
 
 def delete_dump() -> Dict:

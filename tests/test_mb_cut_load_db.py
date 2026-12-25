@@ -431,7 +431,9 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     load that was cut takes no more in the end than it would have uncut: with
     12 GB of it in, the disk it began on was refused its rest."""
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
-    monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
+    monkeypatch.setattr(dump_common, "free_beside", lambda folder: 10 ** 11)
+    monkeypatch.setattr(dump_common, "free_in_database", lambda: 10 ** 11)
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
-    grows, stays = (dump_sizes.MUSICBRAINZ.archive + needs) * dump_sizes.GROWTH, dump_sizes.MUSICBRAINZ.working
+    sizes = dump_sizes.MUSICBRAINZ
+    grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
     assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

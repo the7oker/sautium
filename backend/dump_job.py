@@ -59,9 +59,14 @@ class InsufficientDisk(RuntimeError):
     """The loader's disk budget refused the job before anything was fetched."""
 
 
+# Where the archive and the database lie on two disks (dump_common.disk_budget)
+_ON_ITS_DISK = {"archive": " where it is downloaded", "database": " where the database is kept"}
+
+
 def _short_of_disk(budget: Dict[str, Any]) -> str:
     kept = budget.get("kept_gb")
-    return (f"insufficient disk: needs ~{budget['required_gb']} GB, {budget['free_gb']} GB free"
+    return (f"insufficient disk: needs ~{budget['required_gb']} GB{_ON_ITS_DISK.get(budget.get('where'), '')}, "
+            f"{budget['free_gb']} GB free"
             + (f" beside the {kept} GB the AI models being installed still take" if kept else ""))
 
 

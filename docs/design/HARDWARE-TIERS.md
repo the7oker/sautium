@@ -724,7 +724,7 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   both numbers and waits for Try again or the next start. Since
   2026-12-22 (B-556) an offline database's download beside it counts what the
   stage has still to write as taken (`ml_stack.to_write`,
-  `dump_common.disk_room`), and the wizard ticks the catalogue beforehand only
+  `dump_common.disk_budget`), and the wizard ticks the catalogue beforehand only
   where the disk holds both: a CUDA node's stage writes about 13 GB, the
   catalogue asks 33, and each used to price the disk alone.
 - **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
@@ -1140,3 +1140,16 @@ off. It waits there for a backup under way alone (since 2026-12-25), before
 the new table takes the old one's place: the old one is whole and in use
 until then. An update asks the disk for the room its largest table takes twice
 (`desktop/dump_sizes.py`): its old rows stand until the new ones commit.
+
+**A load asks for its room where its bytes go** (since 2026-12-25,
+DUMP-ROOM-1; `dump_common.disk_budget`): the archive's on the disk of the
+nearest folder above its own that is there, the tables' where PostgreSQL keeps
+its data, asked as a restore asks it (`node_backup.free_where_kept`). Where
+both read the same free bytes it is one disk and the sum is asked of it; else
+each is asked its part, and a refusal names the disk that is short. In every
+compose file the archive is in the checkout and the database in a volume, and
+Docker Desktop keeps its volumes on a virtual disk: what that says is free is
+its own, not the drive's under it. A disk that does not say what it has is not
+read as a full one: nothing is asked of it. Before it the archive's disk was
+asked for all of it, and an installed launcher, whose folder for the archives
+nobody had made, read 0 GB free: it could load neither database.

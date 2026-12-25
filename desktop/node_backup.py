@@ -1505,15 +1505,16 @@ _ROOM_SPARE = 1 << 30
 _BYTES_PER_FILE_BYTE = 3.4
 
 
-def _free_where_kept(admin_conn) -> Optional[int]:
+def free_where_kept(admin_conn) -> Optional[int]:
     """The bytes free on the volume of the server's data folder: read here
     where the server is this machine's (the launcher's), else asked of the
     server's own machine, which stands in that folder (Docker's container).
-    None: it did not say."""
+    None: it did not say. A restore asks it here, a dump's load in
+    dump_common.free_in_database."""
     with admin_conn.cursor() as cur:
-        cur.execute("SHOW data_directory")
-        folder = Path(cur.fetchone()[0])
         try:
+            cur.execute("SHOW data_directory")
+            folder = Path(cur.fetchone()[0])
             if folder.is_dir():
                 return shutil.disk_usage(folder).free
             cur.execute("CREATE TEMP TABLE said_free (line text)")
@@ -1532,7 +1533,7 @@ def _room_to_restore(admin_conn, manifest: dict, file_size: Optional[int], lefto
     as free."""
     named = (manifest.get("database") or {}).get("bytes")
     size = named or file_size
-    free = _free_where_kept(admin_conn) if size else None
+    free = free_where_kept(admin_conn) if size else None
     if free is None:
         return
     if _db_exists(admin_conn, leftover):

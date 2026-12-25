@@ -1,22 +1,26 @@
 """Mechanics shared by the dump loaders (``mb_dump_load`` for the MusicBrainz
 subset, ``lb_dump_load`` for the ListenBrainz statistics): the resumable
-mirror download, the progress-counting file wrapper, checksum verification
-and the index drop/rebuild helpers. One copy — a Range/resume or watcher fix
-lands in both loaders at once.
+mirror download, the progress-counting file wrapper, checksum verification,
+the room on the disk and the index drop/rebuild helpers. One copy — a
+Range/resume or watcher fix lands in both loaders at once.
 """
 
+import glob
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import threading
 import time
 from contextlib import contextmanager
-from typing import Callable, Dict, Optional, Tuple
+from pathlib import Path
+from typing import Callable, Dict, Optional
 
 from desktop import machine_tier, node_backup, tls_trust
+from desktop.dump_sizes import Dump
 
 logger = logging.getLogger("dump_common")
 
@@ -57,19 +61,98 @@ ProgressCb = Callable[[Dict], None]
 def noop(_: Dict) -> None: ...
 
 
-def disk_room(data_dir: str) -> Tuple[float, float]:
-    """(the GB a dump finds free, the GB kept from it) on the volume of its
-    archive dir, which holds the database too in every shipped layout: what a
-    launcher's model stack on its way in has still to write there
-    (ml_stack.to_write) is counted as taken. Each priced the disk alone, and
-    the later of the two met it full — the dump hours in."""
-    import ml_stack
+# Two places read one right after the other whose free bytes differ by less
+# than this are on one disk: what is written at the one is gone at the other.
+# Their device numbers would not say it — the subvolumes of one btrfs and the
+# volumes of one APFS container have each its own
+_ONE_DISK = 1 << 28
+
+
+def free_beside(folder: str) -> Optional[int]:
+    """The bytes free on the disk of `folder`, or of the nearest folder above
+    it that is there: a loader's own is made as it downloads, and an installed
+    launcher has none above it but the application's (0.3.0 to 0.3.21 read
+    that as a full disk). None: the disk does not say."""
     try:
-        free = shutil.disk_usage(data_dir if os.path.isdir(data_dir) else os.path.dirname(data_dir)).free
-    except OSError:
-        return 0.0, 0.0
-    kept = ml_stack.to_write()
-    return max(0, free - kept) / 1e9, kept / 1e9
+        there = Path(folder).absolute()
+        while not there.is_dir() and there != there.parent:
+            there = there.parent
+        return shutil.disk_usage(there).free
+    except OSError as e:
+        logger.warning("the free space beside %s is not known: %s", folder, e)
+        return None
+
+
+def free_in_database() -> Optional[int]:
+    """The bytes free where PostgreSQL keeps its data, asked as a restore asks
+    it (node_backup.free_where_kept): in Docker it is a volume, on another
+    disk than the checkout's folders may be. None: it does not say."""
+    import backup
+    import psycopg2
+    target = backup.pg_target()
+    try:
+        conn = target.connect(target.maintenance_db, admin=True)
+    except psycopg2.Error as e:
+        logger.warning("the free space where the database is kept is not known: %s", str(e).strip())
+        return None
+    try:
+        return node_backup.free_where_kept(conn)
+    finally:
+        conn.close()
+
+
+def _one_disk(a: Optional[int], b: Optional[int]) -> bool:
+    return a is not None and b is not None and abs(a - b) < _ONE_DISK
+
+
+def _models_to_write(free: int) -> int:
+    """What a launcher's model stack on its way in has still to write on the
+    disk that has `free` bytes (ml_stack.to_write). Each priced the disk alone,
+    and the later of the two met it full — the dump hours in."""
+    import ml_stack
+    from desktop.python_env import ml_dir
+    rest = ml_stack.to_write()
+    return rest if rest and _one_disk(free, free_beside(ml_dir())) else 0
+
+
+def disk_budget(sizes: Dump, data_dir: str, archives: str, tables_gb: float) -> Dict:
+    """Is there room for the rest of a load: for what the `archives` (a glob)
+    in `data_dir` lack of the download, on their disk, and for `tables_gb`
+    where the database is kept. One disk holds both, or each its own, and then
+    the numbers are of the one with the least to spare, which `where` names
+    ("archive", "database"). What an archive on the disk holds counts as
+    fetched, whichever version it is of (discard_other_versions). Of a disk
+    that does not say what it has free nothing is asked, as by a restore:
+    `unknown` names it, and `free_gb` is None where neither says."""
+    fetched = 0
+    for path in glob.glob(os.path.join(glob.escape(data_dir), archives)):
+        try:
+            fetched += os.path.getsize(path)
+        except FileNotFoundError:
+            pass                        # a load ended meanwhile, and removed it
+    download_gb = max(0.0, sizes.archive - fetched / 1e9)
+    if download_gb < 0.3:
+        # Measured on one dump; another's archive, whole on the disk, must
+        # read as "nothing left", not "0.1 GB left"
+        download_gb = 0.0
+    in_database = free_in_database()        # first: a connection takes its time, and the two are compared
+    free = {"archive": free_beside(data_dir), "database": in_database}
+    asks = dict(zip(free, sizes.asks(download_gb, tables_gb)))
+    if _one_disk(*free.values()):
+        free, asks = {None: min(free.values())}, {None: sum(asks.values())}
+    disks = []
+    for where, room in free.items():
+        if room is not None:
+            kept = _models_to_write(room)
+            disks.append({"where": where, "required_gb": math.ceil(asks[where]),
+                          "free_gb": max(0, room - kept) / 1e9, "kept_gb": kept / 1e9})
+    said = (min(disks, key=lambda d: d["free_gb"] - d["required_gb"]) if disks
+            else {"where": None, "required_gb": math.ceil(sum(asks.values())), "free_gb": None, "kept_gb": 0.0})
+    return {"download_gb": round(download_gb, 1), **said,
+            "free_gb": said["free_gb"] and round(said["free_gb"], 1),
+            "kept_gb": round(said["kept_gb"], 1),
+            "unknown": [where for where, room in free.items() if room is None],
+            "can_fit": said["free_gb"] is None or said["free_gb"] >= said["required_gb"]}
 
 
 class Hold:

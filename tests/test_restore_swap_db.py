@@ -298,7 +298,7 @@ def test_a_restore_run_again_after_a_cut_keeps_the_owners_database_and_no_copy_o
         assert _restore(backup)["previous"] == PREVIOUS
         assert _says(admin) == {NODE: "restored", PREVIOUS: HAD}
         return
-    monkeypatch.setattr(nb, "_free_where_kept", lambda _c: 0)
+    monkeypatch.setattr(nb, "free_where_kept", lambda _c: 0)
     with pytest.raises(nb.Refused, match="Nothing was changed"):
         _restore(backup)
     assert _says(admin) == {NODE: HAD}
@@ -486,7 +486,7 @@ def test_a_restore_with_no_room_is_refused_before_anything_is_made(admin, backup
     nb._drop_database(admin, PREVIOUS)
     nb._drop_database(admin, STAGING)
     _made(admin, NODE, HAD, own=True)
-    monkeypatch.setattr(nb, "_free_where_kept", lambda _c: GB // 2)
+    monkeypatch.setattr(nb, "free_where_kept", lambda _c: GB // 2)
     with pytest.raises(nb.Refused) as said:
         _restore(backup)
     assert re.fullmatch(r"Not enough free space to restore: the backup needs about 1\.\d GB, and 0\.5 GB is free "
@@ -503,7 +503,7 @@ def test_a_restore_with_no_room_is_refused_before_anything_is_made(admin, backup
     ({"bytes": 10 * GB}, GB, None, True, False),  # the server did not say
 ])
 def test_the_room_a_restore_asks(monkeypatch, caplog, database, file_size, free, fits, warned):
-    monkeypatch.setattr(nb, "_free_where_kept", lambda _c: free)
+    monkeypatch.setattr(nb, "free_where_kept", lambda _c: free)
     monkeypatch.setattr(nb, "_db_exists", lambda _c, _name: False)
     if fits:
         nb._room_to_restore(None, {"database": database}, file_size, STAGING)
@@ -515,7 +515,7 @@ def test_the_room_a_restore_asks(monkeypatch, caplog, database, file_size, free,
 
 def test_a_copy_an_earlier_restore_left_counts_as_room(admin, monkeypatch):
     nb._drop_database(admin, STAGING)
-    monkeypatch.setattr(nb, "_free_where_kept", lambda _c: GB)
+    monkeypatch.setattr(nb, "free_where_kept", lambda _c: GB)
     need = {"database": {"bytes": 1000}}
     with pytest.raises(nb.Refused):
         nb._room_to_restore(admin, need, None, STAGING)
@@ -534,7 +534,7 @@ def test_a_backup_names_the_size_of_what_it_carries(admin, backup):
 def test_the_server_says_what_is_free_where_it_keeps_its_databases(admin, tmp_path, monkeypatch):
     """Its folder is not this machine's where the server is a container of
     its own; where it is — the launcher's — the folder is read directly."""
-    asked = nb._free_where_kept(admin)
+    asked = nb.free_where_kept(admin)
     assert asked > 0
     monkeypatch.setattr(nb.shutil, "disk_usage", lambda p: types.SimpleNamespace(free=len(str(p))))
 
@@ -543,4 +543,4 @@ def test_the_server_says_what_is_free_where_it_keeps_its_databases(admin, tmp_pa
         def __exit__(self, *_): return False
         def execute(self, query, *_a): assert query == "SHOW data_directory"
         def fetchone(self): return (str(tmp_path),)
-    assert nb._free_where_kept(types.SimpleNamespace(cursor=Cursor)) == len(str(tmp_path))
+    assert nb.free_where_kept(types.SimpleNamespace(cursor=Cursor)) == len(str(tmp_path))
