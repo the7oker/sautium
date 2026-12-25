@@ -64,13 +64,11 @@ def seconds(monkeypatch):
     monkeypatch.setattr(ChatService, "VOUCHER_PLACE_SLACK_S", 2)
 
 
-def _rows(conn, who: Node = CLIENT, live: bool = False) -> dict:
-    """relay -> its place's end (epoch seconds); `live`: the places not
-    lapsed, a row the next signing would delete left out."""
+def _rows(conn, who: Node = CLIENT) -> dict:
+    """relay -> its place's end (epoch seconds)."""
     with conn.cursor() as cur:
         cur.execute("SELECT encode(relay_key, 'hex'), extract(epoch FROM until)::bigint "
-                    "FROM relay_vouchers WHERE client_key = %s"
-                    + (" AND until > now()" if live else ""), (bytes.fromhex(who.pub),))
+                    "FROM relay_vouchers WHERE client_key = %s", (bytes.fromhex(who.pub),))
         return dict(cur.fetchall())
 
 
@@ -184,32 +182,37 @@ def test_a_relay_that_refuses_every_dial_never_moves_its_place_and_loses_it(scra
     shortest a client waits, so the node dials it at every look while its
     voucher lives: each dial is handed the voucher it already holds, its
     place never moves, and it is gone at the voucher's end and the place's
-    slack (an hour in the product)."""
+    slack (an hour in the product): the look at that instant takes a new
+    one. The book's clock is the test's, half a second on at each look."""
     slack = ChatService.VOUCHER_PLACE_SLACK_S
+    wall = _Wall()
 
     async def scene():
         refuser = _Refuser(0, retry_after=60)
         await refuser.surface.__aenter__()
         try:
-            client = _with_dht(_node_client(scratch_dsn), [("127.0.0.1", refuser.surface.port)])
+            client = _with_dht(_node_client(scratch_dsn, clock=wall), [("127.0.0.1", refuser.surface.port)])
             rows = []
             await _recruiting_passes(client, 1)
             end = refuser.untils[0] + slack
-            # Looks up to just before the place's end: one at its very end
-            # would find the place free and take a new one, as it should.
-            while time.time() < end - 0.5:
+            while wall.now + 0.5 < end:
+                wall.now += 0.5
                 client._relay_refused_until.clear()             # the minute it asked for, gone by
                 await _recruiting_passes(client, 1)
                 rows.append(_rows(book)[refuser.node.pub])
-                await asyncio.sleep(0.3)
-            await asyncio.sleep(end - time.time() + 0.2)
-            return refuser.untils, rows, _rows(book, live=True)
+            held = list(refuser.untils)
+            wall.now = end
+            client._relay_refused_until.clear()
+            await _recruiting_passes(client, 1)
+            return held, rows, refuser.untils[len(held):], _rows(book)
         finally:
             await refuser.surface.__aexit__()
-    untils, rows, live = asyncio.run(asyncio.wait_for(scene(), 30))
-    assert len(untils) >= 4 and set(untils) == {untils[0]}       # dialled at its looks, never moved
-    assert set(rows) == {untils[0] + slack}
-    assert live == {}                                             # gone at its end and the slack
+    held, rows, after, place = asyncio.run(asyncio.wait_for(scene(), 30))
+    assert len(held) >= 4 and set(held) == {held[0]}             # dialled at its looks, never moved
+    assert set(rows) == {held[0] + slack}
+    # gone at its end and the slack: a new voucher, a new place
+    anew = held[0] + slack + cc.ChatClient.FIRST_VOUCHER_S
+    assert after == [anew] and list(place.values()) == [anew + slack]
 
 
 # ---------------------------------------------------------------------------
@@ -366,13 +369,12 @@ def test_the_masters_voucher_takes_no_place(scratch_dsn, book, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def _heard_relay(monkeypatch, signed: list) -> LauncherRelay:
-    """A launcher relay that carries strangers and answers who it is, each
-    dial's voucher life (its `until` less the dial's `ts`) noted in
-    `signed`."""
+    """A launcher relay that carries strangers and answers who it is, the end
+    of each dial's voucher noted in `signed`."""
     relay = LauncherRelay(monkeypatch, friend=False)
 
     async def heard(request):
-        signed.append(int(request.query["voucher_until"]) - int(request.query["ts"]))
+        signed.append(int(request.query["voucher_until"]))
         return await relay.srv.handle_wake_stream(request)
     relay.surface = Surface(HOST, [("GET", "/health", _health(HOST.pub)),
                                    ("GET", "/api/relay/wake-stream", heard),
@@ -386,20 +388,29 @@ def test_a_relay_that_carries_the_node_renews_and_keeps_proving_it_past_its_firs
     senders' test (voucher_holder) then finds nothing at a relay that still
     carries the node. A relay that carried the node long enough is dialled
     again before its voucher's end, with a full one — and past the first
-    voucher's end it still proves the node's to the senders."""
+    voucher's end it still proves the node's to the senders. The book's clock
+    stands, so both ends are known; the full voucher's is an hour, as the
+    relay and the senders judge a voucher by the real one."""
+    monkeypatch.setattr(cc, "VOUCHER_TTL", 3600)
     signed = []
     relay = _heard_relay(monkeypatch, signed)
+    wall = _Wall()
+    full = int(wall.now) + cc.VOUCHER_TTL
 
     async def scene():
         async with relay:
-            client = _node_client(scratch_dsn)
+            client = _node_client(scratch_dsn, clock=wall)
             first = await client._vouch(HOST.pub, "take", ("127.0.0.1", relay.port))  # the recruiter's
 
             async def resolve():
                 return None, ("127.0.0.1", relay.port)
             task = asyncio.create_task(client._relay_subscription_loop(HOST.pub, resolve, is_master=False))
             try:
-                await asyncio.sleep(first - time.time() + 0.5)      # past the first voucher's end
+                async with asyncio.timeout(20):
+                    while relay.clients().get(CLIENT.pub, {}).get("until") != full:
+                        await asyncio.sleep(0.01)
+                while (left := first - time.time()) >= 0:            # past the first voucher's end
+                    await asyncio.sleep(left + 0.01)
                 proven = await relay_admit.proven_relays([("127.0.0.1", relay.port)], CLIENT.pub,
                                                          invite=CLIENT.invite)
                 return first, proven, task.done()
@@ -409,9 +420,8 @@ def test_a_relay_that_carries_the_node_renews_and_keeps_proving_it_past_its_firs
     first, proven, ended = asyncio.run(scene())
     assert [pk for pk, _ in proven] == [HOST.pub] and not ended
     # the first dial's voucher is the recruiter's short one, the renewal's a full one
-    assert len(signed) == 2 and signed[0] <= cc.ChatClient.FIRST_VOUCHER_S
-    assert cc.VOUCHER_TTL <= signed[1] <= cc.VOUCHER_TTL + 1
-    assert _rows(book)[HOST.pub] > first + ChatService.VOUCHER_PLACE_SLACK_S
+    assert signed == [first, full]
+    assert _rows(book)[HOST.pub] == full + ChatService.VOUCHER_PLACE_SLACK_S
 
 
 def test_a_relay_let_in_for_a_moment_near_its_vouchers_end_gets_no_renewal(
