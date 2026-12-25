@@ -860,6 +860,22 @@ def repoint_photo_choices(db: Session, source: str, target: str) -> None:
         ON CONFLICT ON CONSTRAINT artist_photo_refusals_once DO NOTHING"""), p)
 
 
+def repoint_members(db: Session, source: str, target: str) -> None:
+    """An artist merging into another takes its place in the collaborations it
+    is a member of, and its own members where it is one: a row the canon split
+    once (verified_collab) is not split again. A pair the target already holds
+    keeps its role, and nobody becomes a member of himself; the source's own
+    rows go with it."""
+    db.execute(text("""
+        INSERT INTO artist_members (compound_artist_id, member_artist_id, role)
+        SELECT m.compound, m.member, m.role
+          FROM (SELECT CASE WHEN compound_artist_id = :s THEN CAST(:t AS uuid) ELSE compound_artist_id END AS compound,
+                       CASE WHEN member_artist_id = :s THEN CAST(:t AS uuid) ELSE member_artist_id END AS member, role
+                  FROM artist_members WHERE compound_artist_id = :s OR member_artist_id = :s) m
+         WHERE m.compound <> m.member
+        ON CONFLICT DO NOTHING"""), {"s": source, "t": target})
+
+
 def names_a_file(db: Session, artist_id) -> bool:
     """The artist a file's identity names — the primary artist of a track an
     owned file is on. Its name and its tracks are the file identity's
@@ -957,6 +973,7 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     db.execute(text("DELETE FROM album_artists WHERE artist_id = :s"), {"s": source_str})
     repoint_credits(db, source_str, canonical_id)
     repoint_photo_choices(db, source_str, canonical_id)
+    repoint_members(db, source_str, canonical_id)
     db.execute(text("DELETE FROM artists WHERE id = :s"), {"s": source_str})
 
     _stamp()

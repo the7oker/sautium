@@ -19,7 +19,7 @@ from provenance import MATERIAL_RANK_SQL
 from canon.identity import (
     _SEAL_NULL, _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
-    delete_orphan_tracks, recanonicalize_artist, rekeyed_album, repoint_credits,
+    delete_orphan_tracks, recanonicalize_artist, rekeyed_album, repoint_credits, repoint_members,
     repoint_photo_choices, repoint_track_artists,
 )
 from canon.split import detect_compound_type, normalize_compound_artist
@@ -104,6 +104,7 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
                 ), {"old": artist_id})
                 repoint_credits(db, artist_id, target_id)
                 repoint_photo_choices(db, artist_id, target_id)
+                repoint_members(db, artist_id, target_id)
                 # Delete the dirty artist (CASCADE handles remaining FK refs)
                 db.execute(text(
                     "DELETE FROM artists WHERE id = :id"

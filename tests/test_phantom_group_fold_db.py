@@ -753,6 +753,32 @@ def test_an_album_keyed_by_another_artist_keeps_its_id_when_this_one_is_renamed(
     assert {r["id"]: (r["title"], r["slots"], r["by"]) for r in cur.fetchall()} == want
 
 
+@pytest.mark.parametrize("was, by", (("Bob K", _by_merge), ("Bob Kay & Various Artists", _by_cleaning)),
+                         ids=("merge", "cleaning"))
+def test_a_collaboration_keeps_its_members_when_one_of_them_is_renamed(cur, library, was, by):
+    """CANON-LOWS-1 (B-641, S5): "Ann & Bob" was split once and is not split
+    again; Bob's row merges into the one his right name has, as does the row of
+    a collaboration of his own. Red without it: the duo had Ann alone."""
+    import database
+    from uuid_utils import artist_uuid
+    names = ("Ann", was, "Bob Kay", "Ann & Bob", "Dee")
+    for n in names:
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(artist_uuid(n)), n))
+    for whole, part, role in (("Ann & Bob", "Ann", "primary"), ("Ann & Bob", was, "featured"),
+                              (was, "Dee", "primary"), (was, "Bob Kay", "featured"),
+                              ("Dee", was, "primary"), ("Dee", "Bob Kay", "featured")):
+        cur.execute("INSERT INTO artist_members (compound_artist_id, member_artist_id, role) VALUES (%s, %s, %s)",
+                    (str(artist_uuid(whole)), str(artist_uuid(part)), role))
+    with database.SessionLocal() as db:
+        by(db, str(artist_uuid(was)), "Bob Kay")
+        db.commit()
+    cur.execute("""SELECT c.name AS whole, p.name AS part, m.role::text AS role FROM artist_members m
+                     JOIN artists c ON c.id = m.compound_artist_id JOIN artists p ON p.id = m.member_artist_id""")
+    assert {tuple(r.values()) for r in cur.fetchall()} == {
+        ("Ann & Bob", "Ann", "primary"), ("Ann & Bob", "Bob Kay", "featured"),
+        ("Bob Kay", "Dee", "primary"), ("Dee", "Bob Kay", "featured")}
+
+
 def test_a_row_the_ai_canon_grouped_is_never_the_groups_phantom(cur, library):
     """An album the AI canon grouped whose copy is gone, its row held by its
     slots: the discography's upsert of the group mints a row of its own and
