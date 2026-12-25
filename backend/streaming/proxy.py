@@ -61,6 +61,8 @@ from typing import Callable, NamedTuple, Optional
 
 from urllib.parse import urlsplit, urlunsplit
 
+from db_pool import NO_ANSWER
+
 from . import from_second, transcode
 from .base import (CONVERT_S, FetchCancelled, FetchContext, FetchedAudio, ProviderError, Refused,
                    StreamProvider, TrackQuery, fetch_context)
@@ -255,6 +257,10 @@ class _Entry:
     # the first coded one (None: a plain failure, "couldn't be fetched")
     refusals: list = field(default_factory=list)
     code: Optional[str] = None
+    # A link was not asked for its gate had no answer (link_admissible met the
+    # database away): no bytes say nothing of the track then, and the queue's
+    # next look asks again (ask_again)
+    unanswered: bool = False
     cancelled: bool = False
     # Its bytes dropped as its one full demo listen ended (drop_audio): a
     # replay streams past the demo channel, fetched only for a slot still to
@@ -500,6 +506,7 @@ class MediaProxy:
         e.refusals = []
         e.fetch_seconds = None
         e.progress = None
+        e.unanswered = False
         e.evicted = True
         e.spent = False
         e._claimed = False
@@ -557,7 +564,7 @@ class MediaProxy:
     def state(self, token: str) -> Optional[tuple]:
         """What a row shows of the stream `token`: (state, progress, code) —
         `waiting` (its fetch not begun: behind another, or its bytes dropped
-        by the budget), `spent` (its bytes dropped as its one full demo
+        by the budget; or its gate gave no answer), `spent` (its bytes dropped as its one full demo
         listen ended, not fetched since), `buffering` (its fetch runs;
         progress 0..1 where the provider gives it), `ready` (its bytes in
         hand), `failed` (code: the refusal's, None for a plain failure). None
@@ -567,6 +574,8 @@ class MediaProxy:
             if e is None:
                 return None
             if e.ready.is_set():
+                if e.unanswered and e.audio is None:
+                    return "waiting", None, None
                 return ("ready", None, None) if e.audio is not None else ("failed", None, e.code)
             if e._claimed:
                 return "buffering", e.progress, None
@@ -585,6 +594,14 @@ class MediaProxy:
             self._woken += 1
             self._start_worker()
             self._fetch_cv.notify()
+
+    def ask_again(self) -> None:
+        """The queue is looked at anew: a stream whose gate gave no answer is
+        to be fetched as one whose bytes the budget dropped."""
+        with self._lock:
+            for e in self._entries.values():
+                if e.unanswered and e.ready.is_set() and e.audio is None:
+                    self._evict(e)
 
     def cancel(self, token: str) -> bool:
         """Nobody wants the bytes of `token` any more (the slot that named it
@@ -1169,6 +1186,7 @@ class MediaProxy:
                 return
             e._claimed = True
             e.spent = False                     # fetched again: a replay's, or a slot still to play
+            e.unanswered = False
             e.progress = None
             ctx = e.ctx = FetchContext(on_progress=lambda f: self._progress(e, f))
         self._said(e)
@@ -1181,7 +1199,16 @@ class MediaProxy:
             for prov, sid in e.chain:
                 if ctx.cancelled.is_set():
                     break
-                if not self.link_admissible(prov, e.query):
+                try:
+                    admitted = self.link_admissible(prov, e.query)
+                except NO_ANSWER as ex:
+                    last_err = ex
+                    e.unanswered = True
+                    logger.warning("preview link not asked %s via %s: whether the track's demo listen is spent "
+                                   "is not known now, the database did not answer: %s",
+                                   shown(token), prov.manifest.id, str(ex).strip())
+                    continue
+                if not admitted:
                     # The host's own refusal, shown as the link's: the
                     # track's one full listen is spent
                     last_err = last_err or ProviderError(

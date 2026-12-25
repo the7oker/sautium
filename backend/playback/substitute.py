@@ -386,7 +386,9 @@ class Lane:
     (pick), the window's resolve, what landed or failed on which slot, the
     tokens nobody wants any more (prune), and what each streamed row shows
     (slots). `notify(item)` reaches the active output (slot_ready);
-    `anchor()` is the slot the output plays or Play would start; `changed()`
+    `anchor()` is the slot the output plays or Play would start; `returns()`
+    whether the database is away and its return will be a look at the queue
+    (the files listener's connect, rebind_files); `changed()`
     says the rows' states moved; `failed(item, index, code)` hears a slot
     that failed; `arriving(item)` is told just before a slot's stream (or
     preparation) becomes its way in — an output that holds the queue only
@@ -395,13 +397,15 @@ class Lane:
 
     def __init__(self, queue, notify: Callable[[object], None], anchor: Callable[[], int],
                  changed: Callable[[], None], failed: Callable[[object, int, str], None],
-                 arriving: Callable[[object], None] = lambda item: None):
+                 arriving: Callable[[object], None] = lambda item: None,
+                 returns: Callable[[], bool] = lambda: False):
         self._queue = queue
         self._notify = notify
         self._arriving = arriving
         self._anchor = anchor
         self._changed = changed
         self._on_failed = failed
+        self._returns = returns
         self._lock = threading.Lock()
         self._minted: set = set()       # the tokens this lane minted, while a slot may name them
         self._proxy = None
@@ -426,13 +430,31 @@ class Lane:
         anchor = max(1, min(self._anchor(), len(items)))
         return [(s, items[s - 1]) for s in range(anchor, min(len(items), anchor + LEAD) + 1)]
 
+    def look(self, failed: bool = False) -> None:
+        """The queue or the playhead moved: the slots to come that got no
+        answer (_unanswered) are asked about once more, then the window's
+        upkeep. `failed`: Play was pressed, or the database is back — the
+        slots that failed for want of an answer are to come again too,
+        wherever the press starts. At a move alone they stay failed: a
+        failure told moves the output on, or makes it take a step, and the
+        slot would be asked about by its own echo, round and round."""
+        for it in self._queue.snapshot():
+            play = it.play or {}
+            if play.get("unanswered") and (failed or play["kind"] == "pending"):
+                self._queue.swap_play(it, play, {"kind": "pending"}, bump=play["kind"] != "pending")
+        if self._proxy is not None:
+            self._proxy.ask_again()
+        self.maintain()
+
     def maintain(self) -> None:
-        """The queue or the playhead moved: the window's unresolved slots are
-        resolved (off the lane, one waterfall pass), and the lane, if idle,
-        looks again. Where this node streams nothing no fetch is asked, and
-        the window — which bounds the fetches — bounds nothing: every slot
-        that waits for a stream is settled at once. Cheap on the status
-        thread: a snapshot, and what of it waits unresolved."""
+        """At a look, and at every tick of an output: the window's unresolved
+        slots are resolved (off the lane, one waterfall pass), and the lane, if
+        idle, looks again. A slot that got no answer waits for a look: a
+        database away for an hour was asked at every tick of it. Where this
+        node streams nothing no fetch is asked, and the window — which bounds
+        the fetches — bounds nothing: every slot that waits for a stream is
+        settled at once. Cheap on the status thread: a snapshot, and what of
+        it waits unresolved."""
         proxy = self._proxy
         from streaming import service as streaming_service
         flows = streams()
@@ -447,7 +469,7 @@ class Lane:
         for it in ([it for _s, it in self._window(snapshot)] if flows else snapshot):
             play = it.play
             if (play is not None and play.get("kind") == "pending" and not play.get("prepare")
-                    and not play.get("token") and not play.get("resolving")):
+                    and not play.get("token") and not play.get("resolving") and not play.get("unanswered")):
                 marked = {"kind": "pending", "resolving": True}
                 if self._queue.swap_play(it, play, marked, bump=False):
                     todo.append((it, marked))
@@ -473,7 +495,7 @@ class Lane:
                 if again != play:
                     self._queue.swap_play(it, play, again)
         self._changed()
-        self.maintain()
+        self.look()
 
     def pick(self):
         """The proxy worker's next job, in the queue's order from the playing
@@ -553,11 +575,26 @@ class Lane:
             self._resolve_now(todo)
         except Exception:
             # A resolve that broke (the database away, a provider's bug) says
-            # nothing of the tracks: the slots are to come again, and the next
-            # look at the window resolves them anew
+            # nothing of the tracks
             logger.exception("the resolve of %d queued slot(s) failed", len(todo))
-            for it, marked in todo:
-                self._queue.swap_play(it, marked, {"kind": "pending"}, bump=False)
+            self._unanswered(todo)
+
+    def _unanswered(self, slots: list) -> None:
+        """No answer, which says nothing of the tracks: the slots are to come
+        again, at the next look at the window — the queue or the playhead
+        moves, Play is pressed, the database is back. But the one a start
+        waits on, or would, waits only where that return is still to come
+        (`returns`, asked once the slots say so: a return after it finds
+        them): with the database there no look need ever come, and the start
+        would wait for good; it fails, as a fetch does, until Play is pressed
+        again."""
+        waiting = {"kind": "pending", "unanswered": True}
+        slots = [it for it, play in slots if self._queue.swap_play(it, play, waiting, bump=False)]
+        stands = None if self._returns() else self._queue.item_at(self._anchor())
+        for it in slots:
+            if it is stands:
+                self._fail(it, waiting, "unknown")
+        self._changed()
 
     def _resolve_now(self, todo: list) -> None:
         from streaming import service as streaming_service
@@ -635,7 +672,11 @@ class Lane:
 
     def _failed(self, e) -> None:
         """The proxy's track-failed hook: every slot pending this token is
-        unplayable here, with the code its fetch failed with."""
+        unplayable here, with the code its fetch failed with — or got no
+        answer, where the ledger that admits a fetch gave none."""
+        if e.unanswered:
+            self._unanswered(self._pending_on(e.token))
+            return
         for it, play in self._pending_on(e.token):
             if play.get("transcode"):
                 # An m4a HQPlayer cannot have transcoded: the file itself, as
@@ -668,6 +709,8 @@ class Lane:
     def _fail(self, item, expected: dict, code: str, *, why: Optional[str] = None,
               bulk: bool = False) -> Optional[int]:
         play = {"kind": "unplayable", "reason": REASONS[code], "code": code, "lane": True}
+        if expected.get("unanswered"):
+            play["unanswered"] = True
         if why:
             play["why"] = why
         index = self._settle(item, expected, play, bulk=bulk)

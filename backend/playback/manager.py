@@ -227,7 +227,8 @@ class PlaybackManager:
         # window ahead of the playhead; what each streamed row shows
         # (`slots`, told on the event stream apart from the status)
         self.lane = Lane(self.queue, self._slot_ready, self._window_anchor,
-                         self._slots_changed, self._slot_failed, self._stream_arriving)
+                         self._slots_changed, self._slot_failed, self._stream_arriving,
+                         returns=lambda: _files_listener.returns())
         self._slots: list = []
         self._slots_at = 0          # the queue version they were read at
         self._slots_version = 0
@@ -861,7 +862,7 @@ class PlaybackManager:
             # the slot it resumes at — the play press finds them buffering.
             if prev_idx >= 1:
                 self._anchor_item, self._anchor_slot = self.queue.item_at(prev_idx), prev_idx
-            self.lane.maintain()
+            self.lane.look()
             self._slots_changed()       # the rows are told against the anchor (B-480)
             logger.info("playback backend activated: %s", backend.id)
             return told
@@ -1599,8 +1600,10 @@ class PlaybackManager:
             self._ask_shown(item, idx)
             if new_data["state"] == "playing":
                 self._ask_lyrics(item)
-        self.lane.maintain()
-        if moved:
+        if not moved:
+            self.lane.maintain()
+        else:
+            self.lane.look()
             # The rows behind and ahead are told against the anchor (Lane.slots):
             # its move alone changes what they show, no fetch need follow (B-480)
             self._slots_changed()
@@ -1710,7 +1713,7 @@ class PlaybackManager:
         """After a mutation: a slot that left cancels its fetch at the source,
         the window is the new queue's, and the rows' states are read again."""
         self.lane.prune()
-        self.lane.maintain()
+        self.lane.look()
         self._slots_changed()
 
     @staticmethod
@@ -1853,7 +1856,9 @@ class PlaybackManager:
         stream to wait for, on an HQPlayer another controller holds too
         (nothing sent until it landed). A Play of which nothing from its
         slot on opens, on a node that streams nothing, is refused (NotHere)
-        with the output never asked."""
+        with the output never asked. And the press asks again about a slot
+        that failed for want of an answer (Lane.look)."""
+        self.lane.look(failed=True)
         tapped = slot is not None
         if slot is None:
             slot = self._start_slot()
@@ -2685,9 +2690,17 @@ def _files_changed(notifies: list) -> None:
     manager.rebind_files(tuple((old, new) for _word, old, new in words))
 
 
+def _files_heard() -> None:
+    """The files listener is connected: at the backend's start, and each time
+    the database is back."""
+    from streaming import demo
+    demo.database_answers()
+    manager.rebind_files()
+    manager.lane.look(failed=True)
+
+
 _files_listener = Listener("queue-files-listener", ("sautium_files_removed",),
-                           on_notify=_files_changed,
-                           on_connect=lambda: manager.rebind_files())
+                           on_notify=_files_changed, on_connect=_files_heard)
 
 # Whether the queue follows the scanner's records of what is reachable here.
 # Off over the boot's activation (PlaybackManager.init_from_settings) and on

@@ -787,6 +787,20 @@ def test_a_server_that_takes_fewer_connections_is_said_at_the_start(scratch_dsn,
     assert f"start it with max_connections = {takes + 1}" in caplog.text
 
 
+# -- the DLNA output's one read ------------------------------------------------
+
+@pytest.mark.parametrize("trouble", [psycopg2.pool.PoolError(REFUSED), psycopg2.OperationalError("away")])
+def test_a_renderers_way_with_opus_not_answered_is_not_known(monkeypatch, trouble):
+    import routers.settings as settings_routes
+    from playback.dlna_backend import DlnaBackend
+
+    def away(key):
+        raise trouble
+    monkeypatch.setattr(settings_routes, "_read", away)
+    dap = types.SimpleNamespace(_renderer={"udn": "uuid:x"}, label="DAP")
+    assert DlnaBackend._opus_seeks(dap) is None
+
+
 # -- the code, read ------------------------------------------------------------
 
 _POOL = {"get_conn", "transaction", "db_query", "db_query_one", "db_execute", "db_query_with_ef_search"}
