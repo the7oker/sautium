@@ -1652,6 +1652,17 @@ def test_a_copy_cut_on_its_way_is_a_copy_still_and_the_next_check_finishes_it(co
     assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
 
 
+def test_a_file_of_the_persons_own_stays_through_an_update_and_a_cut_one(world):
+    """Only a first checkout over a copy clears what git does not know."""
+    own = world.managed / "desktop" / "own.py"
+    own.write_text("mine\n")
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    assert world.update()[1].name == "v0.2.0" and own.exists()
+    (world.managed / ".git" / "index.lock").write_text("")
+    assert updater.settle() == tip and own.exists()
+
+
 def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
     (copy.tree / "app.txt").write_text("patched by hand\n")
     assert copy.world.check().installed.name == "v0.2.0"

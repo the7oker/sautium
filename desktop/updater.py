@@ -50,6 +50,7 @@ except ImportError:         # Windows
     fcntl = None
 
 from desktop import proxies, release_verify
+from desktop.build_common import PAYLOAD_ROOTS
 
 logger = logging.getLogger(__name__)
 
@@ -344,13 +345,32 @@ def _move_tree(args: List[str], release: Release, cwd: Optional[str] = None) -> 
 def _strike_off(mark: Path, cwd: Optional[str]) -> None:
     """The move is whole, or undone. Its files go onto the disk before the
     mark goes: git leaves them in the system's cache, and a power cut in the
-    next seconds would leave them empty with nothing to say so."""
+    next seconds would leave them empty with nothing to say so. Before it, too,
+    a first checkout clears what is left of the copy it was laid over."""
     move = json.loads(mark.read_text(encoding="utf-8"))
     tree = _top(cwd)
     names = _files_between(move["from"], move["to"], cwd) if move["from"] else _listed(
         ["ls-tree", "-r", "-z", "--name-only", move["to"]], cwd)
     _flush(tree, names)
+    if not move["from"] and not move.get("edits"):
+        _clear_the_copy(tree)
     mark.unlink()
+
+
+def _clear_the_copy(tree: Path) -> None:
+    """What the bundled copy under a first checkout has and the release has
+    not goes: git never knew it, and it would run beside the release (a
+    migration taken back, say). Under the folders an installer carries alone,
+    and nothing git ignores there, which is the node's own."""
+    left = _listed(["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS], str(tree))
+    if not left:
+        return
+    logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
+    for name in left:
+        try:
+            (tree / name).unlink()
+        except OSError as exc:
+            logger.warning(f"{name} stays: {exc}")
 
 
 def _flush(tree: Path, names: List[str]) -> None:
@@ -1671,6 +1691,7 @@ if __name__ == "__main__":
     #   python -B -m desktop.updater settle <app dir>
     # Exit 0 with the release checked out (the tree whole), 3 with none to
     # take, 1 when origin could not be read or the tree could not be moved.
+    sys.stdout.reconfigure(encoding="utf-8")        # as the bootstrap reads it: a path may hold any letter
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     if (sys.argv[1:2], len(sys.argv)) not in ((["install-release"], 4), (["settle"], 3)):
         sys.exit("usage: python -m desktop.updater install-release <app dir> <signers file> | settle <app dir>")

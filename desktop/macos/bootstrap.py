@@ -363,8 +363,9 @@ def clone_tree(report: Callable[[str], None]) -> bool:
     an earlier start that could not reach GitHub left the bundled copy there,
     and the launcher then filled it with what it downloads beside the tree
     (PostgreSQL, Node), which a fresh clone into an empty folder threw away
-    (until 2026-12-26). init + fetch + checkout overwrites the tracked files
-    and touches nothing else.
+    (until 2026-12-26). init + fetch + checkout overwrites the tracked files;
+    what the copy has under its own folders and the release has not goes
+    (updater._clear_the_copy), and nothing else is touched.
 
     Not fatal: an install with no network, or none signed, still runs from
     the bundled copy."""
