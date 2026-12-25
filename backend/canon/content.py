@@ -688,7 +688,7 @@ _RG_PLACED_SHARE = 0.4   # this much of an album at a release's lengths AND at i
                          # that release, whatever the rest is off (_RG_BY_LENGTHS). Neither says it alone: two
                          # best-ofs share takes, two evenings of a tour their order. Of 3,043 pairs of records
                          # with names alike and half their songs far apart one reaches it (CANON-MEND-3)
-# The lengths' word on a group whose name is not the album's, nor its release's, over a row `n`:
+# The lengths' word on a group whose name is not the album's, over a row `n`:
 # under a name somewhat alike (a transliteration, "… CDS", another pressing's)
 # fewer than half of the songs it covers may be far off, unless enough stand
 # `placed` (a bonus disc "In the Mix" has the plain songs' lengths copied onto
@@ -760,9 +760,9 @@ rel_cov AS (   -- per (owned album, OFFICIAL release of ANY studio-primary type 
                -- of being forced onto a studio/live album it merely shares songs with. Early-cut to
                -- releases covering >= half the owned album: that is half the bidirectional gate, and
                -- it bounds the "a hit song rides hundreds of comps" join blow-up.
-    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, placed, off, far, unsaid, lendiff, total, is_comp, rgn, reln FROM (
+    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, placed, off, far, unsaid, lendiff, total, is_comp, rgn FROM (
         SELECT c.album_id, rg.gid::text AS rg_mbid, r.id AS rel_id, nt.total,
-               f_unaccent({_norm('rg.name')}) AS rgn, f_unaccent({_norm('r.name')}) AS reln,
+               f_unaccent({_norm('rg.name')}) AS rgn,
                count(*) AS owned_cov, sum(c.d) AS lendiff,
                count(*) FILTER (WHERE c.d <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS fits,
                count(*) FILTER (WHERE c.placed) AS placed,
@@ -793,21 +793,19 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     JOIN mb_track mt ON mt.medium = md.id
     GROUP BY d.rel_id
 ),
-named AS (   -- the group's name against the album's: how like the likest, and whether one IS it;
-             -- so named is also what one release of the group is called (a regional retitle)
+named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
     SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.placed, rc.off, rc.far, rc.unsaid, rc.lendiff,
            rc.total, rc.is_comp,
            rt.n AS rel_total,
            max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
            rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name,
-           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase, at.abare, at.awhole))
-               OR bool_or(rc.reln IN (at.atitle, at.abase)) AS so_named
+           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase, at.abare, at.awhole)) AS so_named
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
     GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.placed, rc.off, rc.far, rc.unsaid, rc.lendiff,
              rc.total, rc.is_comp,
-             rt.n, rc.rgn, rc.reln
+             rt.n, rc.rgn
 ),
 valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
              -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate

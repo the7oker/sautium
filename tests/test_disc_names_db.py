@@ -10,6 +10,7 @@ removed. What names the album follows it.
 On a real PostgreSQL — the module's scratch database; the re-read, the removal
 and the CUE sheets with real FLAC files (test_library_reread_db's)."""
 
+import random
 import sys
 from pathlib import Path
 
@@ -516,6 +517,39 @@ def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, lib
         assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
 
 
+def test_marks_dealt_anew_at_random(cur, shelf):
+    """Of each name two to six rips that are no set of one another, their marks
+    dealt anew in one round, some alike: a rip alone under its new name has the
+    life its album had, those of one name are one card with all their evenings."""
+    rnd = random.Random(12)
+    was, to = {}, {}
+    for name in ("Harbour", "Haven", "Tidewater", "Quay", "Heron", "Kingfisher", "Ferry", "Marsh", "Low Ebb", "Night Bus", "Alder", "Birch"):
+        marks = [name, *(f"{name} (CD{n})" for n in range(1, 9))]
+        for n, tag in enumerate(rnd.sample(marks, rnd.randint(2, 6))):
+            was[f"{name} {n}"], to[f"{name} {n}"] = tag, rnd.choice(marks)
+    _import(*(_disc(f"{shelf}/{rip}", 1, tag, rip, (rip,)) for rip, tag in was.items()))
+    rating = {rip: n % 10 / 2 + .5 for n, rip in enumerate(was)}
+    for rip, tag in was.items():
+        album = str(album_uuid(tag, BAND))
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (rating[rip], rip, album))
+        cur.execute("INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at) VALUES ('album', %s, %s, now())", (rip, album))
+    for rip, tag in to.items():
+        cur.execute("UPDATE media_files SET raw_album = %s WHERE file_path LIKE %s", (tag, f"%/{rip}/{rip}/%"))
+        cur.execute("UPDATE album_variants SET raw_title = %s WHERE directory_path LIKE %s", (tag, f"%/{rip}/{rip}"))
+    with scanner.get_db_context() as db:
+        scanner.name_by_discs(db, [str(album_uuid(tag, BAND)) for rip, tag in was.items() if tag != to[rip]])
+        db.commit()
+    cur.execute("""SELECT al.title, al.id::text, al.user_rating::float, al.cover_url,
+                          (SELECT array_agg(s.title ORDER BY s.title) FROM listening_sessions s WHERE s.origin_album_id = al.id)
+                     FROM albums al""")
+    cards = {title: (album, rated, cover, evenings) for title, album, rated, cover, evenings in cur.fetchall()}
+    rips = {tag: sorted(r for r in to if to[r] == tag) for tag in to.values()}
+    assert {title: folders for title, (_a, folders) in _cards(cur).items()} == rips and cards.keys() == rips.keys()
+    for tag, (album, rated, cover, evenings) in cards.items():
+        assert album == str(album_uuid(tag, BAND)) and evenings == rips[tag], tag
+        assert rated in {rating[r] for r in rips[tag]} and cover in rips[tag], tag
+
+
 @pytest.mark.parametrize("case", ["the other of two comes after the commit", "a commit within the album"])
 def test_a_commit_of_a_long_walk_falls_between_no_two_names(cur, shelf, library, template, case):
     """The rows read again are written a hundred at a time, and named at each
@@ -536,6 +570,28 @@ def test_a_commit_of_a_long_walk_falls_between_no_two_names(cur, shelf, library,
     _walk()
     assert {rip: life[:3] for rip, life in _lives(cur).items()} == {
         "one": ("Harbour (CD2)", "evening 1", 1.0), "two": ("Harbour (CD1)" if trade else "Harbour", "evening 2", 2.0)}
+
+
+def test_albums_far_apart_that_trade_marks_hold_up_no_commit(cur, shelf, monkeypatch):
+    """The files of one name are read one after another wherever they lie, the
+    others after them: a commit waits for one name, not for all that is read
+    between its first file and its last."""
+    ends = [_disc(f"{shelf}/{place}", 1, tag, rip) for place, rip, tag in (
+        ("a", "one", "Harbour (CD1)"), ("z", "two", "Harbour (CD2)"))]
+    others = [_disc(f"{shelf}/m", 1, f"Record {n:02d}", f"r{n:02d}", tuple(f"{n} {i}" for i in range(10))) for n in range(40)]
+    entries = [e for part in (ends[0], *others, ends[1]) for e in part]
+    _import(entries)
+    cur.execute("UPDATE albums SET user_rating = CASE title WHEN 'Harbour (CD1)' THEN 1 ELSE 2 END WHERE title LIKE 'Harbour%'")
+    with scanner.get_db_context() as db:
+        rows = {r.file_path: r for r in db.execute(scanner._REREAD_ROWS_SQL, {"paths": [md["file_path"] for _d, md in entries]})}
+    trade = {"Harbour (CD1)": "Harbour (CD2)", "Harbour (CD2)": "Harbour (CD1)"}
+    again = [(d, {**md, "album": trade.get(md["album"], md["album"])}, rows[md["file_path"]]) for d, md in entries]
+    stats, locked, lock = {"errors": 0}, [], scanner.lock_credits
+    monkeypatch.setattr(scanner, "lock_credits", lambda db: locked.append(stats.get("reread", 0)) or lock(db))
+    scanner.reread_metadata(again, {md["file_path"]: (md["album"], BAND, None, None) for _d, md, _r in again}, stats, {}, set())
+    assert stats["reread"] == 404 and locked == [0, 100, 200, 300, 400]         # taken anew after each commit
+    cur.execute("SELECT title, user_rating::int FROM albums WHERE title LIKE 'Harbour%' ORDER BY 1")
+    assert cur.fetchall() == [("Harbour (CD1)", 2), ("Harbour (CD2)", 1)]
 
 
 def test_a_card_that_gives_up_no_name_is_met_in_the_walk_that_moves_others(cur, shelf, library, template):
@@ -668,6 +724,24 @@ def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, she
     _give_back(of_the_set)
     assert _on_cards(cur) == {**dict.fromkeys(taken, "Harbour"), **other}
     assert _cards(cur)["Harbour"][0] == str(album_uuid("Harbour", BAND))
+
+
+@pytest.mark.parametrize("how", ["two folders", "one folder"])
+def test_a_set_that_is_called_after_its_first_disc_stays_off_that_card_too(cur, shelf, how):
+    """It has the title of its copy's tag, so giving it back moves nothing; the
+    name its discs share is asked all the same."""
+    _import(*SETS[how][0](shelf))
+    copies = _misled(cur)
+    tag = copies[0]["title"]
+    copies = [{**c, "album": str(album_uuid(tag, BAND))} for c in copies]
+    cur.execute("UPDATE albums SET id = %s, title = %s, user_rating = 5", (copies[0]["album"], tag))
+    _card_beside(cur, shelf, "listed")
+    before = _stands(cur)
+    _give_back(copies)
+    assert _stands(cur) == before
+    cur.execute("DELETE FROM albums WHERE title = 'Harbour'")
+    _give_back(copies)
+    assert set(_on_cards(cur).values()) == {"Harbour"}
 
 
 def test_a_set_given_its_title_back_is_not_put_on_the_card_of_one_of_its_discs(cur, shelf):

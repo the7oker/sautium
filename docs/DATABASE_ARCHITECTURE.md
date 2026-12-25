@@ -295,7 +295,10 @@ two ways is one id, spelled as the first by the alphabet. The album is re-keyed 
 names it follows, all that one walk names at once
 (`canon.identity.rename_albums`, since 2026-12-25, CANON-ROADS-1): two albums
 that trade their marks, or a row that moves on by one, stay as many albums,
-each with its rating and sessions. Where another card has the name already the two are one
+each with its rating and sessions. So a walk commits between two names, never
+within one: the files whose album tag changed are read name by name, wherever
+they lie, and the others after them (`scanner.reread_metadata`, since
+2026-12-25, CANON-ROADS-2). Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something
@@ -1453,10 +1456,8 @@ order 831, both together at two fifths one. Under a name unlike the album's
 fewer than a third may be far, and no more than half of them may be songs
 MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, a
 series' prefix and the artist's name before either aside) needs no lengths: a
-vinyl rip runs at its own speed; nor does the title of the very release the
-songs are weighed against, whatever its group is called (since 2026-12-25,
-CANON-ROADS-1): MusicBrainz knows the retitle. A regional retitle it has no
-release of has the lengths and keeps its group.
+vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
+its group.
 
 A pass that finds no group for an album takes none away (above), so what the
 canon gave by titles alone before that day would have stayed:

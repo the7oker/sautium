@@ -290,22 +290,24 @@ def test_a_group_of_another_name_stands_on_the_lengths(studio, apart, group):
     assert studio.albums()["Hochwasser"][1] == group
 
 
-def test_a_tag_that_is_a_releases_own_title_needs_no_lengths(node):
-    """MusicBrainz knows the retitle as a release of the group: a rip of it at another speed is given the group, by the
-    cascade and by the gate on MusicBrainz's answer, and one that has it keeps it at the step."""
-    from canon import confirm, misnamed
-    from db_pool import db_query
-    record(node.mb, node.by(BAND), "Tidewater", STUDIO, release="Hochwasser")
-    node.bring(BAND, "Hochwasser", off(STUDIO, 14))
+@pytest.mark.parametrize("tag, group", (("Live", "An Evening in Bergen"), ("Greatest Hits", "Milestones"), (BAND, "Tidewater")))
+def test_the_title_of_one_of_a_groups_releases_is_no_word_for_the_group(node, tag, group):
+    """Many records have a release called so: another evening's songs are given no such group, and the step frees them."""
+    record(node.mb, node.by(BAND), group, CONCERT, release=tag)
+    node.bring(BAND, tag, CONCERT_2)
     node.canon()
-    assert node.albums()["Hochwasser"][1] == "Tidewater"
-    _of_before(node, "Hochwasser", "Tidewater")
-    before = node.albums()
-    copy, = db_query(misnamed._COPIES_SQL)
-    release, = misnamed._releases(copy)
-    assert confirm._weigh(copy["album"], copy["artist"], release, copy["v"])["borne_out"]
-    assert not confirm._weigh(copy["album"], copy["artist"], {**release, "title": "Tidewater"}, copy["v"])["borne_out"]
-    assert _step(node)["albums_renamed"] == 0 and node.albums() == before
+    assert node.albums()[tag][:2] == (tag, None)
+    _of_before(node, tag, group)
+    assert _step(node)["albums_renamed"] == 1 and node.albums()[tag][:2] == (tag, None)
+
+
+def test_the_title_of_a_release_takes_no_place_of_the_group_the_lengths_say(node):
+    """A regional retitle with a bonus song, called as a release of the band's concert is."""
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO)
+    record(node.mb, node.by(BAND), "Harbour Nights", CONCERT, release="Harbour")
+    node.bring(BAND, "Harbour", STUDIO + [("Bonus", 200)])
+    node.canon()
+    assert node.albums()["Harbour"][1] == "Tidewater"
 
 
 @pytest.mark.parametrize("name, tag, group", (("Low Ebb", "Hochwasser", None), ("Tidewater", "Tidewater EP", "Tidewater")))

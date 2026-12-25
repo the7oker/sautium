@@ -340,9 +340,8 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
     bootleg or pseudo-release, a group of the album types; the release covers
     at least half the owned album and is not mostly other tracks; it covers
     the album strongly or its group's title agrees with the name its files
-    give it — a compilation always needs the title; and where neither that
-    title nor the release's is the album's, the lengths bear the group out
-    (_RG_BY_LENGTHS)."""
+    give it — a compilation always needs the title; and where that title is
+    not the album's, the lengths bear the group out (_RG_BY_LENGTHS)."""
     w = _weigh(album_id, artist_id, rel)
     return w is not None and w["borne_out"] and _holds(w, w["cov"])
 
@@ -440,8 +439,7 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
                    {rgn} <> '' AND EXISTS (
                        SELECT 1 FROM unnest(CAST(%(names)s AS text[]) || CAST(%(bases)s AS text[])
                                             || CAST(%(bares)s AS text[])) AS w(name)
-                        WHERE f_unaccent({_norm('w.name')}) = {rgn})
-                       OR cardinality(CAST(%(named)s AS text[])) > 0 AS so_named)
+                        WHERE f_unaccent({_norm('w.name')}) = {rgn}) AS so_named)
         SELECT n.total, n.titled, n.owned_cov AS cov, n.namesim, {_RG_BY_LENGTHS} AS borne_out FROM n""",
                        {"artist": str(artist_id), "album": str(album_id), "copy": copy,
                         "titles": [t["title"] or "" for t in tracks],
