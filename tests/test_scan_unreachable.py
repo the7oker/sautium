@@ -391,14 +391,14 @@ def test_opening_the_library_looks_and_wakes_the_notices_on_a_change(
         cur, library, main_module, heard):
     _owned_file(cur)
 
-    asyncio.run(settings_router._library_state())
+    settings_router._library_state()
     assert heard() == ["sautium_notices"]         # the folder gone: news
 
-    asyncio.run(settings_router._library_state())
+    settings_router._library_state()
     assert heard(timeout=0.5) == []               # still gone: no wake per read
 
     (library / "Electronic").mkdir()              # the folder is back
-    asyncio.run(settings_router._library_state())
+    settings_router._library_state()
     assert heard() == ["sautium_notices"]
 
 
@@ -407,11 +407,11 @@ def test_the_library_says_sharing_and_re_analysis_for_its_enrichment_row(cur, li
     Library's Enrichment, drawn where sharing is on: the Library's own answer
     carries both, read from the settings the sync screen writes."""
     settings_router._write("sync.p2p_enabled", False)
-    said = asyncio.run(settings_router._library_state())
+    said = settings_router._library_state()
     assert (said["sharing"], said["reanalyze_imported"]) == (False, False)
     settings_router._write("sync.p2p_enabled", True)
     settings_router._write("enrichment.reanalyze_imported", True)
-    said = asyncio.run(settings_router._library_state())
+    said = settings_router._library_state()
     assert (said["sharing"], said["reanalyze_imported"]) == (True, True)
 
 
@@ -729,12 +729,12 @@ def test_the_away_count_says_the_copies_and_the_albums_no_other_copy_holds(cur, 
                 (track, cur.fetchone()[0], kept.replace("(CD)", "(Vinyl)") + "/01.flac"))
     (library / "Kept").mkdir()                    # the folder answers
 
-    assert asyncio.run(settings_router._library_state())["away"] == {"copies": 2, "albums": 1, "waiting": 0}
+    assert settings_router._library_state()["away"] == {"copies": 2, "albums": 1, "waiting": 0}
     # its disk pulled: the copies away wait for it — their removal could not see them still missing
     (library / "Kept").rmdir()
     from config import settings
     scanner.check_folder(settings.music_host_path, wait=True)      # the look the pull wakes
-    assert asyncio.run(settings_router._library_state())["away"] == {"copies": 2, "albums": 1, "waiting": 2}
+    assert settings_router._library_state()["away"] == {"copies": 2, "albums": 1, "waiting": 2}
 
 
 def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
@@ -751,7 +751,7 @@ def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
     assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 0,
                               "artists": 0, "away": 1}
     # the Library screen and /scan/status show it without the file ids
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert lib["scan"]["prune_plan"] == {"id": plan["id"], "kind": "rescan", **plan["counts"], "waits": False}
     assert asyncio.run(main_module.scan_status())["prune_plan"] == lib["scan"]["prune_plan"]
     assert lib["away"] == {"albums": 1, "copies": 1, "waiting": 0}
@@ -860,7 +860,7 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
         ("WARNING", "Prune aborted at the yes: no folder of its files answers")]
     assert _files(cur) == ["A/01.flac", "A/02.flac"]
     # the Library's snapshot carries it: the page says it once
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert lib["scan"]["result"] == state["result"]
 
 
@@ -902,7 +902,7 @@ def test_a_rescan_judges_its_folders_alone_and_a_row_under_none_is_elsewhere(
                 "WHERE t.title = 'Old copy'", (old.as_posix(),))
     state = _rescan(main_module, monkeypatch)
     assert state["prune_plan"] is None
-    assert asyncio.run(settings_router._library_state())["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0}
+    assert settings_router._library_state()["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0}
 
     asyncio.run(main_module.scan_forget(None))
     assert _job_ended(main_module)
@@ -915,7 +915,7 @@ def test_a_rescan_judges_its_folders_alone_and_a_row_under_none_is_elsewhere(
     cur.execute("SELECT count(*) FROM media_files WHERE file_path = %s", (old.as_posix(),))
     assert cur.fetchone()[0] == 0
     assert _files(cur) == ["A/01.flac"]
-    assert asyncio.run(settings_router._library_state())["elsewhere"] is None
+    assert settings_router._library_state()["elsewhere"] is None
 
 
 def test_a_scan_that_asks_nothing_keeps_the_question_and_a_rescan_replaces_it(
@@ -1126,7 +1126,7 @@ def test_a_folder_that_goes_and_comes_back_loses_nothing(
     assert sorted(_files(cur)) == sorted(files + ["Keep/01.flac"])
     cur.execute("SELECT id, musicbrainz_id FROM albums WHERE title <> 'Keep' ORDER BY title")
     assert cur.fetchall() == albums               # the albums, their MusicBrainz match
-    assert asyncio.run(settings_router._library_state())["away"] == {"albums": 2, "copies": 2, "waiting": 0}
+    assert settings_router._library_state()["away"] == {"albums": 2, "copies": 2, "waiting": 0}
     for title in ("Carrier", "Relay", "Probe B"):  # nothing reads a copy that is away
         assert _queued(cur, title) == {"embeddings": False, "features": False, "instruments": False}
 
@@ -1729,7 +1729,7 @@ def test_coverage_and_the_trail_count_what_the_passes_read(
     _rescan(main_module, monkeypatch)
 
     assert settings_router._analysis_pending() is False
-    stats = asyncio.run(main_module.get_stats())
+    stats = main_module.get_stats()
     assert stats["analysable_tracks"] == stats["tracks_with_embeddings"] == 2
 
 
@@ -1756,15 +1756,15 @@ def test_the_lyrics_row_counts_the_tracks_that_are_here(
     still counts the library, away albums included."""
     cur.execute("""INSERT INTO track_lyrics (track_id, source, plain_lyrics)
                    SELECT id, 'lrclib', 'la' FROM tracks WHERE title IN ('Carrier', 'Probe B')""")
-    stats = asyncio.run(main_module.get_stats())
+    stats = main_module.get_stats()
     assert (stats["total_tracks"], stats["present_tracks"], stats["tracks_with_lyrics"]) == (3, 3, 2)
 
     _move(library / "Q2 Probe", tmp_path / "card" / "Q2 Probe")
     _rescan(main_module, monkeypatch)
 
-    stats = asyncio.run(main_module.get_stats())
+    stats = main_module.get_stats()
     assert (stats["total_tracks"], stats["present_tracks"], stats["tracks_with_lyrics"]) == (3, 2, 1)
-    lib = asyncio.run(settings_router._library_state())
+    lib = settings_router._library_state()
     assert (lib["total_tracks"], lib["present_tracks"], lib["lyrics_done"]) == (3, 2, 1)
 
 

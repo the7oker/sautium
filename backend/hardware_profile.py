@@ -535,9 +535,28 @@ def _configured_profile() -> tuple:
     return "auto", "auto"
 
 
+_decided_again: Optional[HardwareProfile] = None
+
+
 @functools.lru_cache(maxsize=1)
 def resolve() -> HardwareProfile:
     """Process-lifetime profile. First call logs the decision."""
+    return _decided_again or _decide()
+
+
+def resolve_again() -> HardwareProfile:
+    """The profile decided anew by a launcher's attach of the models
+    (ml_stack.attach): on the attach's thread, the one before it answering
+    until it is there — a reader never decides one itself, on the event
+    loop least of all (the owner's switch is a row, torch's first context a
+    second and more)."""
+    global _decided_again
+    _decided_again = _decide()
+    resolve.cache_clear()
+    return resolve()
+
+
+def _decide() -> HardwareProfile:
     device, accel_name, accel_gb, ram_gb, cores, models = _detect_hardware()
     configured, source = _configured_profile()
     if configured == "auto":

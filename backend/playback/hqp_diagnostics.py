@@ -30,7 +30,7 @@ clock stamps only when an attempt began (`Attempt.at`), for a person.
 This module holds the data and the rules; playback.hqp_backend feeds it. The
 lock is a LEAF lock: held only to change or copy memory, never across a
 socket, the database, a file, HTTP or a thread start (failing_run() is read
-on the event loop through the notices snapshot).
+through the notices snapshot, which every page's stream waits for).
 """
 
 import copy

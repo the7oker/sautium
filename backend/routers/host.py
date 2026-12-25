@@ -106,7 +106,7 @@ class Answer(BaseModel):
 
 
 @router.get("")
-async def host_state() -> dict:
+def host_state() -> dict:
     rows = db_query("SELECT verb::text, asked_at, outcome::text, detail, release, report IS NOT NULL AS has_report, "
                     "answered_at FROM host_requests ORDER BY verb")
     offered = offered_release()
@@ -274,7 +274,7 @@ def check_if_due() -> bool:
 
 
 @router.get("/diagnostics/report")
-async def diagnostics_report() -> dict:
+def diagnostics_report() -> dict:
     row = db_query("SELECT report, answered_at FROM host_requests WHERE verb = 'diagnostics'")
     if not row or row[0]["report"] is None:
         raise HTTPException(status_code=404, detail="no diagnostics from the host yet")
@@ -302,18 +302,21 @@ def ask_power() -> bool:
 def leave_request(verb: str) -> None:
     """The request left for the agent and on record, the page woken — a
     page's ask and the support worker's (backend/diag_node.py)."""
+    at = datetime.now(timezone.utc)
     host_channel.ask(verb)
-    _asked(verb)
+    _asked(verb, at)
 
 
-def _asked(verb: str) -> None:
+def _asked(verb: str, at: datetime) -> None:
+    """On record as asked `at`, the moment before the request was left: an
+    answer that came before this write is newer than its question still."""
     # A new ask: the stages an update before it told are no longer its —
     # but one asked again while it waits (another page's press) is the same
     # update, its stage kept
     kept = "CASE WHEN host_requests.answered_at >= host_requests.asked_at THEN NULL ELSE host_requests.{0} END"
-    db_execute("INSERT INTO host_requests (verb, asked_at) VALUES (%s, now()) "
+    db_execute("INSERT INTO host_requests (verb, asked_at) VALUES (%s, %s) "
                "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at, "
-               + ", ".join(f"{c} = {kept.format(c)}" for c in ("stage", "stage_at", "stage_bytes")), (verb,))
+               + ", ".join(f"{c} = {kept.format(c)}" for c in ("stage", "stage_at", "stage_bytes")), (verb, at))
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
     _tell_library_streams("host")
@@ -328,11 +331,18 @@ def _asked(verb: str) -> None:
 async def answer(body: Answer, request: Request) -> dict:
     if getattr(request.state, "signer", None) != "host-agent":
         raise HTTPException(status_code=403, detail="the host agent's own")
+    await asyncio.to_thread(_answer_taken, body, asyncio.get_running_loop())
+    return {"ok": True}
+
+
+def _answer_taken(body: Answer, loop: asyncio.AbstractEventLoop) -> None:
+    """The agent's word written, and said to who waits for it (on `loop`,
+    host_channel.expect) and to the pages."""
     if body.stage is not None:
         if body.verb != "update" or body.outcome is not None or body.stage not in host_channel.UPDATE_STAGES:
             raise HTTPException(status_code=422, detail=f"no stage {body.stage!r} for {body.verb!r}")
         _stage_told(body.stage, body.size)
-        return {"ok": True}
+        return
     if body.outcome not in host_channel.OUTCOMES.get(body.verb, ()):
         raise HTTPException(status_code=422, detail=f"no outcome {body.outcome!r} for {body.verb!r}")
     folder_before = host_folder()
@@ -383,9 +393,9 @@ async def answer(body: Answer, request: Request) -> dict:
         if body.outcome == "done":
             # The agent stops the backend once this answer is taken: what
             # sounds is stopped first, its stop settled (machine_stop)
-            await asyncio.to_thread(machine_stop)
+            machine_stop()
         else:
-            await asyncio.to_thread(_let_the_making_go)
+            _let_the_making_go()
     if body.verb == "power" and body.outcome == "done" and body.report is not None:
         # The supply as this start read it: a weak one narrows the
         # background's share from its next model pass (B-302 (a))
@@ -408,7 +418,7 @@ async def answer(body: Answer, request: Request) -> dict:
             # HQPlayer answered the host's agent after its start: the breaker
             # the node's refused dials opened meanwhile closes, or the screen's
             # next look reads it stopped for six seconds more
-            await asyncio.to_thread(hqp_here.answered_on_the_host)
+            hqp_here.answered_on_the_host()
         _tell_library_streams("hqplayer_here")
     if body.verb in ("hqplayer-restart", "hqplayer-set") and not body.replayed:
 
@@ -417,9 +427,9 @@ async def answer(body: Answer, request: Request) -> dict:
                 hqp_here.after_restart(body.outcome, view)
             except Exception:
                 logger.exception("HQPlayer's DSP was not put back after its restart")
-        asyncio.get_running_loop().run_in_executor(None, put_back)
+        threading.Thread(target=put_back, name="hqplayer-put-back", daemon=True).start()
     if not body.replayed:
-        host_channel.answered(body.verb, body.outcome)
+        loop.call_soon_threadsafe(host_channel.answered, body.verb, body.outcome)
     if body.verb in ("check", "update") or body.verb in host_channel.HQP_VERBS:
         # A release offered, or no longer; an update's end: the notices
         # update.available and update.result. An HQPlayer verb's answer
@@ -427,7 +437,6 @@ async def answer(body: Answer, request: Request) -> dict:
         # DAC's notice stands by, and whether the node can restart it, which
         # it says (hqplayer.dac_gone)
         db_execute("NOTIFY sautium_notices")
-    return {"ok": True}
 
 
 def _stage_told(stage: str, size: Optional[int]) -> None:
@@ -452,36 +461,38 @@ class HqpSettings(BaseModel):
 
 
 @router.post("/hqplayer-set")
-async def hqplayer_set(body: HqpSettings) -> dict:
+def hqplayer_set(body: HqpSettings) -> dict:
     import hqp_here
     try:
         name = host_channel.settings_name(body.settings)
-        await asyncio.to_thread(hqp_here.remember_dsp)
+        hqp_here.remember_dsp()
+        at = datetime.now(timezone.utc)
         host_channel.ask_settings(name)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-    _asked("hqplayer-set")
+    _asked("hqplayer-set", at)
     return {"asked": "hqplayer-set"}
 
 
 @router.post("/hqplayer-start-settings")
-async def hqplayer_start_settings() -> dict:
+def hqplayer_start_settings() -> dict:
     """B-305 item 1: what HQPlayer plays with now made its start settings — read off HQPlayer's own lists here
     (hqp_here.start_settings), written by hqplayer-set's file road (HQPlayer restarted to take them)."""
     import hqp_here
     try:
-        settings = await asyncio.to_thread(hqp_here.start_settings)
+        settings = hqp_here.start_settings()
         name = host_channel.settings_name(settings, start=True)
-        await asyncio.to_thread(hqp_here.remember_dsp)
+        hqp_here.remember_dsp()
+        at = datetime.now(timezone.utc)
         host_channel.ask_settings(name)
     except (hqp_here.NotRead, host_channel.NoChannel) as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         # a value of HQPlayer's own lists outside the form the agent takes: said, never written
         raise HTTPException(status_code=409, detail=f"HQPlayer's selection cannot be its start settings: {e}") from e
-    _asked("hqplayer-set")
+    _asked("hqplayer-set", at)
     return {"asked": "hqplayer-set", "settings": settings}
 
 
@@ -671,7 +682,7 @@ def machine_stop() -> None:
     manager.stop_for_the_machine(MACHINE_STOP_WAIT)
 
 
-async def _machine_act(verb: str, request: Request, act: str) -> dict:
+def _machine_act(verb: str, request: Request, act: str) -> dict:
     """Refused with the reason before anything is touched; else the request
     left and the act said. Nothing stops here: the agent may still refuse
     (a restart's or turn-off's floor, logind's word now), and the music
@@ -681,7 +692,7 @@ async def _machine_act(verb: str, request: Request, act: str) -> dict:
     if not host_channel.available():
         raise HTTPException(status_code=409, detail="This node has no host agent")
     try:
-        why = await asyncio.to_thread(_machine_ask, verb, request)
+        why = _machine_ask(verb, request)
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     if why:
@@ -693,30 +704,29 @@ async def _machine_act(verb: str, request: Request, act: str) -> dict:
 
 
 @router.post("/stop")
-async def machine_stop_sautium(request: Request, act: str = Query("", max_length=64)) -> dict:
-    return await _machine_act("stop", request, act)
+def machine_stop_sautium(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return _machine_act("stop", request, act)
 
 
 @router.post("/reboot")
-async def machine_reboot(request: Request, act: str = Query("", max_length=64)) -> dict:
-    return await _machine_act("reboot", request, act)
+def machine_reboot(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return _machine_act("reboot", request, act)
 
 
 @router.post("/poweroff")
-async def machine_poweroff(request: Request, act: str = Query("", max_length=64)) -> dict:
-    return await _machine_act("poweroff", request, act)
+def machine_poweroff(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return _machine_act("poweroff", request, act)
 
 
 @router.post("/{verb}")
-async def ask(verb: str) -> dict:
+def ask(verb: str) -> dict:
     # The machine's acts are their own routes above: they park the node first
     if verb not in host_channel.VERBS or verb == "hqplayer-set" or verb in host_channel.MACHINE_ACTS:
         raise HTTPException(status_code=404, detail="no such request")
     try:
         if verb == "hqplayer-restart":
             import hqp_here
-            # It reads HQPlayer's DSP first (asked of HQPlayer): off the loop
-            await asyncio.to_thread(hqp_here.ask_restart, False)
+            hqp_here.ask_restart(False)
         else:
             leave_request(verb)
     except host_channel.NoChannel as e:

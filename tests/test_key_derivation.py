@@ -224,7 +224,7 @@ def test_a_start_says_a_key_whose_making_stopped_and_a_sign_in_makes_it_again(un
     assert unborn.said == [{"status": "interrupted", "purpose": "resume"}]
 
     async def signed_in():
-        return device_auth.resume_birth("a made-up one amber")
+        return await device_auth.resume_birth("a made-up one amber")
     assert asyncio.run(signed_in()) is True
     assert [b["purpose"] for b in unborn.births] == ["resume"]
     unborn.births.finish()
@@ -237,7 +237,7 @@ def test_a_launchers_backend_resumes_no_key_and_says_nothing_of_it(unborn, monke
     device_auth.say_key_at_start()
 
     async def signed_in():
-        return device_auth.resume_birth("a made-up one amber")
+        return await device_auth.resume_birth("a made-up one amber")
     assert asyncio.run(signed_in()) is False and unborn.said == [] and unborn.births == []
 
 

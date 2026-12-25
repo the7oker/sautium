@@ -499,6 +499,16 @@ def test_an_email_verified_ends_the_mining_and_says_ready(node, scratch_dsn, mon
 # One miner per identity folder
 # ---------------------------------------------------------------------------
 
+def test_the_workers_thread_ends_with_what_it_ran():
+    """The miner lowers its thread's priority for good: on a thread of the
+    loop's pool it slowed the pages that thread served next."""
+    async def lives_on():
+        thread = await p2p_router._IdentityWorker().on_thread(threading.current_thread)
+        await asyncio.to_thread(thread.join, 10)
+        return thread.is_alive()
+    assert asyncio.run(lives_on()) is False
+
+
 def test_two_workers_over_one_identity_folder_make_one_proof(tmp_path):
     """The first holds the folder through its whole run: the second, started
     while it mines, stands down at once, having published nothing."""

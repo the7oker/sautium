@@ -6,7 +6,6 @@ first in its row (DLNA-FORGET-1, B-370): it has no Undo.
 
 On the module's scratch database: the settings are the node's own rows."""
 
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -57,7 +56,7 @@ def _rows() -> list:
 
 
 def _forget(udn: str) -> dict:
-    return asyncio.run(player.dlna_remove(player.DlnaRemoveRequest(udn=udn)))
+    return player.dlna_remove(player.DlnaRemoveRequest(udn=udn))
 
 
 def test_forget_takes_a_kept_renderer_out_for_good(node, monkeypatch):

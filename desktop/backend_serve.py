@@ -24,6 +24,7 @@ The data folder is read by the launcher alone, off the command line of a
 backend whose launcher is gone (service_manager._left_backend).
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -211,7 +212,7 @@ def main() -> None:
             await super().startup(sockets=sockets)
             if self.started:
                 from config import settings
-                announce_ready(settings.database_url, token)
+                await asyncio.to_thread(announce_ready, settings.database_url, token)
 
     served()
     # The app's logging from the start — main.py's import sets none: a stop

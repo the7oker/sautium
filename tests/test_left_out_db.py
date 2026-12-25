@@ -864,7 +864,7 @@ def test_the_page_gets_the_files_by_reason_and_folder_and_a_bundle_only_counts(
     assert (cut["files"], cut["more_folders"], len(cut["folders"])) == (6, 2, 1)
 
     # what a support bundle reads (desktop/diag_bundle._library_state)
-    for said in (str(asyncio.run(settings_router._library_state())), str(asyncio.run(main_module.scan_status()))):
+    for said in (str(settings_router._library_state()), str(asyncio.run(main_module.scan_status()))):
         assert "'no_title': 6" in said and "t0.flac" not in said and "Box" not in said
 
 

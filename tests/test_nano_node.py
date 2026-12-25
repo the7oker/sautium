@@ -710,16 +710,15 @@ def test_the_library_answers_for_the_analysis_to_come(coming):
     """The Library's answer: no analysis here yet, and it will be; the
     instruments' switch is the owner's to set already — by default the value
     of the tier to come — and no pace is told before the device is known."""
-    import asyncio
 
     def library() -> dict:
-        return asyncio.run(coming.router.get_library_state())
+        return coming.router.get_library_state()
     lib = library()
     assert (lib["local_analysis"], lib["analysis_available"], lib["models_coming"]) == (False, False, True)
     assert lib["instruments"]["enabled"] is True and lib["instruments"]["tracks"] == 0
     assert (lib["instruments"]["pace"], lib["instruments"]["seconds"], lib["instruments"]["basis"]) == (
         None, None, "measuring")
-    said = asyncio.run(coming.router.set_instruments(coming.router.InstrumentsReq(enabled=False)))
+    said = coming.router.set_instruments(coming.router.InstrumentsReq(enabled=False))
     assert said == {"success": True, "enabled": False}
     assert _settings(coming.db)["enrichment.instruments"] is False
     assert library()["instruments"]["enabled"] is False
@@ -728,7 +727,7 @@ def test_the_library_answers_for_the_analysis_to_come(coming):
     assert lib["models_coming"] is False and lib["instruments"] is None
     from fastapi import HTTPException
     with pytest.raises(HTTPException):
-        asyncio.run(coming.router.set_instruments(coming.router.InstrumentsReq(enabled=True)))
+        coming.router.set_instruments(coming.router.InstrumentsReq(enabled=True))
 
 
 def test_an_attach_between_two_reads_never_answers_none_and_none_to_come(coming, monkeypatch):
@@ -736,7 +735,6 @@ def test_an_attach_between_two_reads_never_answers_none_and_none_to_come(coming,
     are here: a stack that attaches between the two is said to be both for a
     moment — pending, and the attach's word follows — never neither, which
     would take the controls away and bring them back."""
-    import asyncio
     import ml_stack
     from routers.discovery import run_search
     real = ml_stack.coming
@@ -752,7 +750,7 @@ def test_an_attach_between_two_reads_never_answers_none_and_none_to_come(coming,
         return answer()
     hw = meanwhile(coming.router.get_hardware_profile)
     assert (hw["models_coming"], hw["detected"]["ml_available"]) == (True, True)
-    lib = meanwhile(lambda: asyncio.run(coming.router.get_library_state()))
+    lib = meanwhile(lambda: coming.router.get_library_state())
     assert (lib["models_coming"], lib["local_analysis"]) == (True, True)
     assert meanwhile(coming.router._sync_state)["nano"] is False
     answer = meanwhile(lambda: run_search("track", sound="calm piano at night"))

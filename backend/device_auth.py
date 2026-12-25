@@ -1043,9 +1043,12 @@ async def create_account(username: str, password: str, setup_code: str,
             raise WrongSetupCode()
         # The right code clears the door, whatever the password then meets
         door["failures"], door["shut_until"] = 0, 0.0
-        if not _may_take_name(username):
-            raise ValueError(RESERVED_REFUSAL)
-        held = await asyncio.to_thread(_holds_identity)
+
+        def of_record() -> bool:
+            if not _may_take_name(username):
+                raise ValueError(RESERVED_REFUSAL)
+            return _holds_identity()
+        held = await asyncio.to_thread(of_record)
         if not password:
             _loop = asyncio.get_running_loop()
             made = await asyncio.to_thread(_random_account, d, username, email,
@@ -1140,9 +1143,12 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
             held["account"]["kept"] = True
         _held = None
         pubkey = public_hex(held["key"])
-        info = await asyncio.to_thread(place_account_key, _identity_dir(), held["key"],
-                                       held["account"])
-        _record_signing_key(pubkey)
+
+        def placed() -> dict:
+            info = place_account_key(_identity_dir(), held["key"], held["account"])
+            _record_signing_key(pubkey)
+            return info
+        info = await asyncio.to_thread(placed)
         logger.warning("A new identity was made on the owner's word (%s), over records the "
                        "identity of record signed", info["invite_code"])
     _loop = asyncio.get_running_loop()
@@ -1183,16 +1189,20 @@ def say_key_at_start() -> None:
     _publish_birth({"status": "interrupted", "purpose": "resume"})
 
 
-def resume_birth(password: str) -> bool:
+async def resume_birth(password: str) -> bool:
     """A sign-in whose password the hash just took, on an account whose key
     was not made (a stop came first): its making starts again, on this
     process's loop. False where none starts (made, making, held, or the
     launcher's to make)."""
     global _loop
+    _loop = asyncio.get_running_loop()
+    return await asyncio.to_thread(_birth_again, password)
+
+
+def _birth_again(password: str) -> bool:
     account = _account()
     if not births_here() or account is None or key_state() != "interrupted":
         return False
-    _loop = asyncio.get_running_loop()
     logger.info("The account's key was not made before a stop: its making starts again")
     from desktop import password_strength
     verdict = password_strength.verdict(password, (account["username"], account.get("email") or ""))
@@ -1339,18 +1349,24 @@ async def _after_rotation(pubkey: str) -> None:
     # the role the new key has.
     from desktop.p2p import master_node
     master_node.decide(pubkey)
-    p2p_chat.soon(p2p_chat.restart_client())
-    p2p_chat.soon(p2p_router.restart_identity_worker())
-    p2p_chat.soon(p2p_identity.changed())
-    _record_signing_key(pubkey)
-    # The Worker's invite code → mailbox mapping named the old code. Said to
-    # the pages by the write itself, as the routes' writes are
-    # (routers.p2p._record_email_verified) — the identity line and the
-    # guidance trail read it: the workers' restarts above publish when they
-    # get to it, or never (a key with no certificate yet)
-    db_execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
-    db_execute("NOTIFY sautium_identity")
-    db_execute("NOTIFY sautium_identity_rotated")
+
+    def recorded() -> None:
+        _record_signing_key(pubkey)
+        # The Worker's invite code → mailbox mapping named the old code. Said
+        # to the pages by the write itself, as the routes' writes are
+        # (routers.p2p._record_email_verified) — the identity line and the
+        # guidance trail read it: the workers' restarts below publish when
+        # they get to it, or never (a key with no certificate yet)
+        db_execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
+        db_execute("NOTIFY sautium_identity")
+        db_execute("NOTIFY sautium_identity_rotated")
+    try:
+        # Before the restarts: the worker reads the address's record
+        await asyncio.to_thread(recorded)
+    finally:
+        p2p_chat.soon(p2p_chat.restart_client())
+        p2p_chat.soon(p2p_router.restart_identity_worker())
+        p2p_chat.soon(p2p_identity.changed())
 
 
 def _expected_pubkey() -> Optional[str]:
@@ -1473,7 +1489,7 @@ async def password_tried(password: str, *, signed: bool = False) -> bool:
     if ok:
         door["failures"] = 0
         door["shut_until"] = 0.0
-        resume_birth(password)
+        await resume_birth(password)
     else:
         await login_refused("signed" if signed else "login")
     return ok

@@ -306,7 +306,8 @@ _dlna_lock = threading.Lock()
 # Held over each read-and-replace of the kept renderers (`output.dlna_pinned`)
 # and of the selection (`output.dlna_renderer`), which is always one of them:
 # a pick keeps one while a scan's end teaches another its address, and the
-# later write dropped what the earlier added. Never taken under _dlna_lock
+# later write dropped what the earlier added. A Forget's take from what the
+# Seeks showed (`output.dlna_opus_seek`) too. Never taken under _dlna_lock
 _pins_lock = threading.Lock()
 
 
@@ -1489,7 +1490,6 @@ async def add_device(req: AddDeviceRequest):
     is driven as the HQPlayer. A bare IP or name is probed on both ports; a
     full device-description URL is a renderer by definition (unicast
     M-SEARCH resolves one from an IP otherwise)."""
-    global _dlna_reached, _dlna_discovered, _dlna_added, _dlna_looked
     raw = req.address.strip()
     if not raw:
         raise HTTPException(status_code=400, detail="an address is required")
@@ -1517,6 +1517,12 @@ async def add_device(req: AddDeviceRequest):
         raise
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"renderer not reachable: {e}")
+    return {"kind": "dlna", **await asyncio.to_thread(_renderer_added, info)}
+
+
+def _renderer_added(info: dict) -> dict:
+    """The renderer an address added by hand described (add_device), kept."""
+    global _dlna_reached, _dlna_discovered, _dlna_added, _dlna_looked
     key = udn_key(info["udn"])
     with _pins_lock:
         _kept_again(key)
@@ -1535,7 +1541,7 @@ async def add_device(req: AddDeviceRequest):
         if key in _dlna_discovered:
             _dlna_discovered = {**_dlna_discovered, key: info}
     _say_listed()
-    return {"kind": "dlna", **info}
+    return info
 
 
 class DlnaRemoveRequest(BaseModel):
@@ -1543,7 +1549,7 @@ class DlnaRemoveRequest(BaseModel):
 
 
 @router.post("/outputs/dlna/remove")
-async def dlna_remove(req: DlnaRemoveRequest):
+def dlna_remove(req: DlnaRemoveRequest):
     """Forget a renderer entirely — the owner's Forget on its row, asked
     first, the one way a kept renderer leaves the list: its pin, the scan's
     row, and the selection. The answer says whether it was the output played
@@ -1562,17 +1568,17 @@ async def dlna_remove(req: DlnaRemoveRequest):
         chosen = bool(active and udn_key(active.get("udn")) == key)
         if chosen:
             _write("output.dlna_renderer", None)
+        # What its Seeks showed (DlnaBackend._remember_opus_seek) goes with
+        # it: learnt again at its next Seeks
+        facts = _read("output.dlna_opus_seek") or {}
+        if key in facts:
+            _write("output.dlna_opus_seek", {k: v for k, v in facts.items() if k != key})
     global _dlna_discovered, _dlna_forgotten
     with _dlna_lock:
         found = _dlna_discovered.get(key)
         if found is not None:
             _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
         _dlna_forgotten = {**_dlna_forgotten, key: time.monotonic()}
-    # What its Seeks showed (DlnaBackend._remember_opus_seek) goes with it:
-    # learnt again at its next Seeks
-    facts = _read("output.dlna_opus_seek") or {}
-    if key in facts:
-        _write("output.dlna_opus_seek", {k: v for k, v in facts.items() if k != key})
     removed = pin is not None or chosen or found is not None
     said = scan_said()
     # `output`: the record stays the selection after another output is chosen
@@ -1648,10 +1654,10 @@ async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     loop = asyncio.get_event_loop()
     channel: asyncio.Queue = asyncio.Queue()
     tab = query.tab
-    backend.attach_tab(tab, channel, loop,
-                       holds=(query.model_dump(exclude={"tab", "claims", "volume"})
-                              if query.event is not None else None),
-                       claims=query.claims, volume=query.volume)
+    await asyncio.to_thread(backend.attach_tab, tab, channel, loop,
+                            holds=(query.model_dump(exclude={"tab", "claims", "volume"})
+                                   if query.event is not None else None),
+                            claims=query.claims, volume=query.volume)
 
     async def event_generator():
         try:
@@ -1915,7 +1921,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                 if "mb" in kinds:
                     mb_evt.clear()
                     yield ("data: "
-                           + json.dumps({"t": "mb", "d": mb_discovery.state()})
+                           + json.dumps({"t": "mb", "d": await asyncio.to_thread(mb_discovery.state)})
                            + "\n\n")
                 if "lb" in kinds:
                     # Payload-free: a ListenBrainz slice landed — the open

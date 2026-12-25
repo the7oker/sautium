@@ -83,6 +83,9 @@ class BrowserBackend(PlayerBackend):
         super().__init__(emit)
         self._queue = queue
         self._lock = threading.Lock()
+        # Two tabs that open their channels at once are taken one after the
+        # other, each whole (attach_tab)
+        self._attaching = threading.Lock()
         # The single active renderer tab: its id and its SSE feed
         # (asyncio.Queue + the loop it lives on, for thread-safe pushes).
         self._tab: Optional[str] = None
@@ -179,9 +182,10 @@ class BrowserBackend(PlayerBackend):
         logger.info("browser output active — waiting for a renderer tab")
 
     def shutdown(self) -> None:
-        self._push({"cmd": "released"})
+        with self._lock:
+            self._let_go = True
+            self._push_locked({"cmd": "released"})
         self._cancel_grace()
-        self._let_go = True
         self._look_again()
         logger.info("browser output detached")
 
@@ -238,7 +242,9 @@ class BrowserBackend(PlayerBackend):
                 if (tab not in (None, self._tab) or epoch not in (0, self._epoch)
                         or self._halted == "stop"):
                     return None
-                item = self._queue.item_at(self._queue.slot_of(self._index, track_id))
+                # The queue's lock is held over a read of the database as files
+                # come back (CanonicalQueue.reread)
+                item = await asyncio.to_thread(self._queued, track_id)
                 if item is None:
                     return None
                 if self._to_come(item):
@@ -252,6 +258,9 @@ class BrowserBackend(PlayerBackend):
         finally:
             with self._lock:
                 self._held_requests.discard(held)
+
+    def _queued(self, track_id: str) -> Optional[QueueItem]:
+        return self._queue.item_at(self._queue.slot_of(self._index, track_id))
 
     def _look_again(self) -> None:
         with self._lock:
@@ -288,8 +297,19 @@ class BrowserBackend(PlayerBackend):
 
         `volume`: what the tab's element plays at. A node with no word of its
         own takes it; else the tab is told the node's — a page loaded again
-        plays at full volume until it is."""
+        plays at full volume until it is.
+
+        On a thread, never on the channel's own loop: a start that waited goes
+        here, and an address asks the database for the stream's quality."""
+        with self._attaching:
+            self._attach(tab, channel, loop, holds, claims, volume)
+
+    def _attach(self, tab: str, channel: asyncio.Queue, loop: asyncio.AbstractEventLoop,
+                holds: Optional[dict], claims: bool, volume: Optional[float]) -> None:
         with self._lock:
+            if self._let_go:            # another output was picked while this tab waited its turn
+                loop.call_soon_threadsafe(channel.put_nowait, {"cmd": "released"})
+                return
             if self._tab is not None and self._tab != tab:
                 sounds = holds is not None and holds["event"] in ("timeupdate", "loading")
                 if not claims and (self._settled or not sounds or self._state in ("playing", "loading")):

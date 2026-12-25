@@ -2314,7 +2314,7 @@ user brings.
 - **A chat turn ends with the token that started it (2026-12-21,
   AUTH-LOWS-4, B-456).** The run (`routers/chat._LiveRun`) keeps the
   token that signed its send (`signed_by`) and is asked it once it is in
-  the record of turns under way, on the loop, by the door's own check: a
+  the record of turns under way, by the door's own check: a
   sign-out before that line meets the door's 401 with nothing written (the
   owner's tab sends it again under its new token), one after it finds the
   run. The word is the grant's event (`_turns_follow_grant`, on
@@ -4820,7 +4820,9 @@ finished callback, and nothing watched the count of frames it took.
   that came out of it: the launcher names loopback by
   `config_manager.LOOPBACK` (env, DSN, MCP config, db_init); nothing on the
   event loop touches psycopg2 (the epoch is a process cache primed at startup,
-  health goes through the pool in a thread); the pool keeps eight idle
+  health goes through the pool in a thread; held by `tests/test_loop_db.py`
+  since 2026-12-25, when some fifty functions still did: NODE-RUNTIME § The
+  stack); the pool keeps eight idle
   connections. Chrome's own `localhost` handling was not measured.
 - **A dead SSE socket is silent, and painting its death is a UI lie.** Two
   distinct failure modes, both hit by phones: (1) a socket that dies without

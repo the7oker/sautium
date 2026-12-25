@@ -1,6 +1,7 @@
 """LLM provider registry — lazy creation and caching."""
 
 import logging
+import threading
 from typing import Optional
 
 from providers.base import BaseProvider
@@ -9,6 +10,9 @@ logger = logging.getLogger(__name__)
 
 _providers: dict[str, BaseProvider] = {}
 _initialized = False
+# Held over a fill, a drop and every read: a request beside the one that
+# fills the registry waits for the whole of it, never reads it half made
+_lock = threading.RLock()
 
 
 def reset() -> None:
@@ -16,8 +20,9 @@ def reset() -> None:
     installed or an API key is added in Settings — provider
     availability is otherwise cached for the process lifetime."""
     global _initialized
-    _initialized = False
-    _providers.clear()
+    with _lock:
+        _initialized = False
+        _providers.clear()
 
 
 # A CLI agent is registered when it is installed, signed in or not. Signed
@@ -88,8 +93,8 @@ def compat_endpoint() -> Optional[dict]:
 def _maybe_reset_for_cli_agents() -> None:
     """If either CLI agent's registration would change since the cache was
     built, drop the cache so the next access re-detects. Cheap enough
-    to call on every entry — a few file probes; the async chat handlers
-    call it, so nothing here may spawn a process. The test is
+    to call on every entry — a few file probes: every chat request calls
+    it, so nothing here may spawn a process. The test is
     _init_providers' own, env override included."""
     if not _initialized:
         return
@@ -102,7 +107,7 @@ def _maybe_reset_for_cli_agents() -> None:
 
 
 def _init_providers():
-    """Initialize available providers based on configuration."""
+    """Initialize available providers based on configuration, under _lock."""
     global _initialized
     _maybe_reset_for_cli_agents()
     if _initialized:
@@ -157,15 +162,18 @@ def _init_providers():
 
 def get_provider(name: str) -> Optional[BaseProvider]:
     """Get a provider by name. Returns None if not available."""
-    _init_providers()
-    return _providers.get(name)
+    with _lock:
+        _init_providers()
+        return _providers.get(name)
 
 
 def available_providers() -> list[dict]:
     """Return list of configured providers with their models."""
-    _init_providers()
+    with _lock:
+        _init_providers()
+        registered = list(_providers.items())
     result = []
-    for pid, provider in _providers.items():
+    for pid, provider in registered:
         result.append({
             "id": pid,
             "name": provider.display_name,

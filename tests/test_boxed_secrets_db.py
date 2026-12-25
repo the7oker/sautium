@@ -1202,7 +1202,7 @@ def test_a_change_queued_behind_the_nodes_busy_threads_meets_the_sign_out_at_its
             said as it joins their queue."""
 
             def submit(self, fn, *args, **kwargs):
-                if getattr(fn, "args", (None,))[0] is auth_router.act_as_signer:
+                if getattr(getattr(fn, "args", (None,))[0], "__qualname__", "").startswith("put_ai_key."):
                     queued.set()
                 return super().submit(fn, *args, **kwargs)
         loop.set_default_executor(Busy(max_workers=1))

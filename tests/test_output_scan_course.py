@@ -456,7 +456,7 @@ def test_a_renderer_forgotten_while_the_scan_describes_it_is_listed_again_only_b
     scan = player._scan()
     with shelf.told:
         assert shelf.told.wait_for(lambda: shelf.asks >= 2, 15), "the scan never described the renderer"
-    asyncio.run(player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn)))
+    player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn))
     shelf.gate.set()
     scan.result(30)
     assert _rows() == [] and lan.store["output.dlna_pinned"] == []
@@ -475,7 +475,7 @@ def test_a_renderer_forgotten_and_picked_again_while_the_scan_runs_is_reached_at
     scan = player._scan()
     with shelf.told:
         assert shelf.told.wait_for(lambda: shelf.asks >= 2, 15), "the scan never described the renderer"
-    asyncio.run(player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn)))
+    player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn))
     player.choose_renderer(record)
     shelf.gate.set()
     scan.result(30)

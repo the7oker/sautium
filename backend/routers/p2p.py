@@ -6,6 +6,7 @@ Provides endpoints for account info, friend management, and messaging.
 
 import asyncio
 import base64
+import functools
 import json
 import logging
 import re
@@ -13,6 +14,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
@@ -343,6 +345,12 @@ def _write_email(info_path, email: str) -> None:
     _record_email_verified(False)
 
 
+def _recorded_verified() -> bool:
+    """`user_profile.email_verified` as recorded here."""
+    row = _db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
+    return bool(row and row["email_verified"])
+
+
 def _email_verified(info_path, email: str, pubkey: str) -> bool:
     """The Worker's word that `email` is verified for the key `pubkey`,
     kept while the file still names both: an address set since, or a key
@@ -517,8 +525,8 @@ def support_known() -> bool:
 
 
 @router.get("/friends")
-async def list_friends(cursor: str = "", limit: int = 50,
-                       q: str = "") -> Dict[str, Any]:
+def list_friends(cursor: str = "", limit: int = 50,
+                 q: str = "") -> Dict[str, Any]:
     """Friends list built for scale: pinned favorites fetched whole
     (user-curated, small by definition), the rest keyset-paginated over
     (last_activity_at, id) — the home.py cursor pattern on
@@ -770,10 +778,10 @@ async def _accept_invite(share, friend_id: int, bound: Optional[str]) -> str:
             and chat_wire.key_fingerprint(inviter).startswith(known)):
         logger.warning(f"Accept-invite for {share.code} answered with a key the invite does not name")
         return "unreachable"
-    _db_execute("UPDATE friends SET key_fingerprint = %s, accepted_invite_id = %s"
-                " WHERE id = %s AND public_key_hex LIKE 'pending:%%'",
-                (bytes.fromhex(chat_wire.key_fingerprint(inviter)), chat_wire.invite_id(share.invite_token),
-                 friend_id))
+    await asyncio.to_thread(
+        _db_execute, "UPDATE friends SET key_fingerprint = %s, accepted_invite_id = %s"
+                     " WHERE id = %s AND public_key_hex LIKE 'pending:%%'",
+        (bytes.fromhex(chat_wire.key_fingerprint(inviter)), chat_wire.invite_id(share.invite_token), friend_id))
     logger.info(f"Invite from {share.code} accepted (notified={answer.get('notified')})")
     return "accepted"
 
@@ -814,7 +822,7 @@ class FriendPatch(BaseModel):
 
 
 @router.patch("/friends/{friend_id}")
-async def patch_friend(friend_id: int, req: FriendPatch, request: Request) -> Dict[str, Any]:
+def patch_friend(friend_id: int, req: FriendPatch, request: Request) -> Dict[str, Any]:
     """Rename, pin/unpin, block/unblock — one edit endpoint. An unblock lets
     the friend in again after every sign-out: it is written only under the
     token of now (act_as_signer, B-446), as an add is."""
@@ -833,7 +841,7 @@ async def patch_friend(friend_id: int, req: FriendPatch, request: Request) -> Di
     edit = (f"UPDATE friends SET {', '.join(sets)} WHERE id = %s"
             " RETURNING id, display_name, favorite, is_blocked", params + [friend_id])
     if req.is_blocked is False:
-        row = await asyncio.to_thread(act_as_signer, request, _db_execute, *edit)
+        row = act_as_signer(request, _db_execute, *edit)
     else:
         row = _db_execute(*edit)
     if not row:
@@ -843,7 +851,7 @@ async def patch_friend(friend_id: int, req: FriendPatch, request: Request) -> Di
 
 
 @router.delete("/friends/{friend_id}")
-async def delete_friend(friend_id: int) -> Dict[str, Any]:
+def delete_friend(friend_id: int) -> Dict[str, Any]:
     """Delete a friend (messages CASCADE). Deleting the master contact sets
     the removal flag so the auto-add never resurrects it — a later manual
     re-add of the master invite clears the flag (consent)."""
@@ -896,7 +904,7 @@ def _validate_rights(rights: List[str]) -> List[str]:
 
 
 @router.get("/tokens")
-async def list_tokens() -> List[Dict[str, Any]]:
+def list_tokens() -> List[Dict[str, Any]]:
     rows = _db_query("""
         SELECT t.id::text AS id, t.label, t.max_uses, t.use_count,
                t.expires_at, t.revoked_at, t.require_birth_cert,
@@ -1047,7 +1055,7 @@ async def _report_link(request: Request, act: str, change: str, label: str, righ
 
 
 @router.post("/tokens/{token_id}/revoke")
-async def revoke_token(token_id: str) -> Dict[str, Any]:
+def revoke_token(token_id: str) -> Dict[str, Any]:
     """No DELETE by design: the revocation record is what makes
     grant-recovery honour a same-device revocation."""
     row = _db_execute("""
@@ -1114,7 +1122,7 @@ def get_messages(friend_id: int, limit: int = 50, before: str = "",
 
 
 @router.post("/friends/{friend_id}/messages/read")
-async def mark_messages_read(friend_id: int) -> Dict[str, Any]:
+def mark_messages_read(friend_id: int) -> Dict[str, Any]:
     """Mark all incoming messages from a friend as read."""
     with _get_conn() as conn:
         with conn.cursor() as cur:
@@ -1132,7 +1140,7 @@ async def mark_messages_read(friend_id: int) -> Dict[str, Any]:
 
 
 @router.post("/friends/{friend_id}/send")
-async def send_message(friend_id: int, req: SendMessageRequest) -> Dict[str, Any]:
+def send_message(friend_id: int, req: SendMessageRequest) -> Dict[str, Any]:
     """Send a message to a friend (stored locally, P2P delivery via manager)."""
     content = req.content.strip()
 
@@ -1299,7 +1307,7 @@ _REQUEST_WAITING = """
 
 
 @router.get("/friend-requests")
-async def list_friend_requests() -> Dict[str, Any]:
+def list_friend_requests() -> Dict[str, Any]:
     """Whoever added our code by plain code and waits for Add back, the
     latest first, each with its long code — a username is anybody's to
     choose, the code tells keys apart — and whether a contact of ours goes
@@ -1331,8 +1339,9 @@ async def add_back(request_id: int, request: Request) -> Dict[str, Any]:
     Friends shows: a screen gone stale meanwhile (a contact made since) adds
     no second contact."""
     from desktop.p2p import chat_wire
-    req = _db_query_one(f"SELECT r.invite_code, r.public_key_hex FROM friend_requests r"
-                        f" WHERE r.id = %s AND {_REQUEST_WAITING}", (request_id,))
+    req = await asyncio.to_thread(
+        _db_query_one, f"SELECT r.invite_code, r.public_key_hex FROM friend_requests r"
+                       f" WHERE r.id = %s AND {_REQUEST_WAITING}", (request_id,))
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
     return await _add_share(chat_wire.Share(req["invite_code"], chat_wire.key_fingerprint(req["public_key_hex"])),
@@ -1340,7 +1349,7 @@ async def add_back(request_id: int, request: Request) -> Dict[str, Any]:
 
 
 @router.post("/friend-requests/{request_id}/dismiss")
-async def dismiss_friend_request(request_id: int) -> Dict[str, Any]:
+def dismiss_friend_request(request_id: int) -> Dict[str, Any]:
     """Hide a request; a later pickup of the same adder keeps it hidden. An
     add of that code by hand still makes the contact (and answers it)."""
     row = _db_execute("UPDATE friend_requests SET ignored_at = now()"
@@ -1387,7 +1396,7 @@ async def _get_own_birth_cert(refresh: bool = False) -> Optional[dict]:
             return None
     if cert and cert.get("pubkey") == pubkey and verify_certificate(cert):
         if p2p_identity.save_certificate(settings, cert):
-            _certificate_stored()
+            await _certificate_stored()
         return cert
     return None
 
@@ -1466,7 +1475,18 @@ class _IdentityWorker:
         self.stop = threading.Event()        # the mining thread's, between attempts
         self.certified = asyncio.Event()     # a certificate stored while it waits for one
         self.task: Optional[asyncio.Task] = None
-        self.mining: Optional[asyncio.Future] = None
+        self.mining: Optional[asyncio.Future] = None     # what it has on a thread: the mining, or a write
+
+    async def on_thread(self, fn, *args, **kwargs):
+        """`fn` on a thread, shielded: a stop cancels the task, never the
+        thread — which it waits for instead (_stop_worker), so what it
+        writes is never written after the next worker's. A thread that ends
+        with it: the miner lowers its thread's priority for good, and one of
+        the loop's pool would serve the pages after it."""
+        own = ThreadPoolExecutor(1, thread_name_prefix="identity-worker")
+        self.mining = asyncio.get_running_loop().run_in_executor(own, functools.partial(fn, *args, **kwargs))
+        own.shutdown(wait=False)
+        return await asyncio.shield(self.mining)
 
 
 _identity_worker: Optional[_IdentityWorker] = None
@@ -1538,10 +1558,10 @@ async def _stop_worker() -> None:
         try:
             await worker.mining
         except Exception:
-            logger.exception("identity proof mining failed")
+            logger.exception("identity worker failed on its thread, after its stop")
 
 
-def _certificate_stored() -> None:
+async def _certificate_stored() -> None:
     """A certificate this node did not hold was stored (_get_own_birth_cert):
     a worker waiting out the Worker's absence goes on now, whoever asked —
     this backend's, or in launcher mode the launcher's, which started none
@@ -1549,7 +1569,7 @@ def _certificate_stored() -> None:
     if _identity_worker is not None:
         _identity_worker.certified.set()
     if not settings.serves_peer_surface:
-        _db_execute("NOTIFY sautium_identity_cert")
+        await asyncio.to_thread(_db_execute, "NOTIFY sautium_identity_cert")
 
 
 def _publish_identity_state(state: dict) -> None:
@@ -1587,12 +1607,10 @@ async def _worker_certificate() -> tuple[Optional[dict], Optional[int]]:
         # another device holding the same key — one Worker read before
         # committing minutes of mining to a possibly superseded cert.
         cert = await _unless_braked(_get_own_birth_cert(refresh=True)) or cert
-    if cert is not None and cert["method"] != "email":
-        row = _db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
-        if row and row.get("email_verified"):
-            result = await _unless_braked(_worker_check_email(_get_identity() or {}))
-            if result and result.get("birth_cert"):
-                cert = result["birth_cert"]
+    if cert is not None and cert["method"] != "email" and await asyncio.to_thread(_recorded_verified):
+        result = await _unless_braked(_worker_check_email(_get_identity() or {}))
+        if result and result.get("birth_cert"):
+            cert = result["birth_cert"]
     return cert, None
 
 
@@ -1635,7 +1653,7 @@ def _email_road() -> bool:
     return not hardware_profile.resolve().ml_available and not _holds_identity()
 
 
-async def _verified_email_certificate() -> bool:
+async def _verified_email_certificate(worker: _IdentityWorker) -> bool:
     """On the email road with the account's address recorded as verified and
     no certificate of it on this disk (a restore; a verification on another
     device of this key): one read of the Worker's /check-email, which stores
@@ -1644,17 +1662,19 @@ async def _verified_email_certificate() -> bool:
     the Worker answers and has no certificate for this key, the record is
     not this key's: it is cleared, so the Email row offers the verification
     again instead of saying "verified" beside an identity that waits for it."""
-    row = _db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
-    if not (row and row.get("email_verified")):
+    if not await asyncio.to_thread(_recorded_verified):
         return False
     result = await _unless_braked(_worker_check_email(_get_identity() or {}))
-    if await asyncio.to_thread(_holds_identity):
-        return True
-    if result is not None:
-        _record_email_verified(False)
-        logger.info("identity: the address was recorded as verified, and the Worker holds no "
-                    "certificate of it for this key — the verification is asked for again")
-    return False
+
+    def held() -> bool:
+        if _holds_identity():
+            return True
+        if result is not None:
+            _record_email_verified(False)
+            logger.info("identity: the address was recorded as verified, and the Worker holds no "
+                        "certificate of it for this key — the verification is asked for again")
+        return False
+    return await worker.on_thread(held)
 
 
 async def identity_proof_task(worker: _IdentityWorker) -> None:
@@ -1671,10 +1691,11 @@ async def identity_proof_task(worker: _IdentityWorker) -> None:
     from desktop.p2p import identity_proof
     import p2p_identity
 
-    if await asyncio.to_thread(_email_road) and not await _verified_email_certificate():
+    if await asyncio.to_thread(_email_road) and not await _verified_email_certificate(worker):
         from datetime import datetime, timezone
-        _publish_identity_state({"status": "needs_email", "detail": None, "method": None,
-                                 "updated_at": datetime.now(timezone.utc).isoformat()})
+        await worker.on_thread(_publish_identity_state,
+                               {"status": "needs_email", "detail": None, "method": None,
+                                "updated_at": datetime.now(timezone.utc).isoformat()})
         logger.info("identity: this node runs no model and does not mine — its identity "
                     "waits for a verified email")
         return
@@ -1701,18 +1722,15 @@ async def identity_proof_task(worker: _IdentityWorker) -> None:
             return
         from desktop.p2p import load_meter
         meter = load_meter.current()
-        # Shielded: a stop cancels this task, never the thread — which it
-        # waits for instead (_stop_worker)
-        worker.mining = asyncio.ensure_future(asyncio.to_thread(
+        await worker.on_thread(
             identity_proof.ensure_identity_proof, cert, path, stop=worker.stop,
             on_state=_publish_identity_state,
             hold=meter.mining_hold if meter else (lambda: None),
-            wait_hold=load_meter.listening.hold))
-        await asyncio.shield(worker.mining)
+            wait_hold=load_meter.listening.hold)
         return
 
 
-def _certificate_changed() -> None:
+async def _certificate_changed() -> None:
     """This node's certificate changed under its worker — an email verified
     here (verify-code) or found verified on another device of the same key
     (/check-email, _check_email_upgrade): the worker starts again on it, and
@@ -1721,7 +1739,7 @@ def _certificate_changed() -> None:
     sautium_identity_cert (p2p_manager); this backend owns none there."""
     import p2p_chat
     p2p_chat.soon(restart_identity_worker())
-    _db_execute("NOTIFY sautium_identity_cert")
+    await asyncio.to_thread(_db_execute, "NOTIFY sautium_identity_cert")
 
 
 async def _check_email_upgrade(identity: dict) -> Optional[dict]:
@@ -1731,7 +1749,7 @@ async def _check_email_upgrade(identity: dict) -> Optional[dict]:
     held = p2p_identity.load_certificate(settings)
     result = await _worker_check_email(identity)
     if result and result.get("birth_cert") and p2p_identity.load_certificate(settings) != held:
-        _certificate_changed()
+        await _certificate_changed()
     return result
 
 
@@ -1752,15 +1770,14 @@ async def email_status() -> Dict[str, Any]:
         return {"email": "", "verified": False, "changed_at": None}
 
     email = identity["email"]
-    set_at = await asyncio.to_thread(changed_at, "change.email")
-    row = _db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
-    if row and row.get("email_verified"):
+    set_at, recorded = await asyncio.to_thread(lambda: (changed_at("change.email"), _recorded_verified()))
+    if recorded:
         return {"email": email, "verified": True, "changed_at": set_at}
 
     result = await _check_email_upgrade(identity)
     verified = _verified_for_this_key(result)
     if verified:
-        _record_email_verified(True)
+        await asyncio.to_thread(_record_email_verified, True)
     return {"email": email, "verified": verified, "changed_at": set_at}
 
 
@@ -1832,9 +1849,9 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
     # Persist so future /email/status checks return verified without a
     # Worker round-trip. Email-change and password-change flows (when
     # they land) must clear this flag.
-    _record_email_verified(True)
+    await asyncio.to_thread(_record_email_verified, True)
     if changed:
-        _certificate_changed()
+        await _certificate_changed()
     return reply({"verified": True, "email": email})
 
 
@@ -1846,7 +1863,7 @@ async def chat_wake() -> Dict[str, str]:
 
 
 @router.get("/chat/unread")
-async def chat_unread() -> Dict[str, int]:
+def chat_unread() -> Dict[str, int]:
     """Unread incoming messages across every thread — what the Friends tab
     badge paints. One count over idx_p2p_messages_unread, so a repaint on
     every chat event costs nothing and needs no per-friend fan-out."""

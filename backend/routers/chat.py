@@ -161,7 +161,7 @@ class FeedbackRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 @router.get("/providers")
-async def list_providers():
+def list_providers():
     """List available LLM providers and their models."""
     from providers import available_providers
     return available_providers()
@@ -172,7 +172,7 @@ async def list_providers():
 # ---------------------------------------------------------------------------
 
 @router.get("/sessions")
-async def list_sessions(limit: int = 50):
+def list_sessions(limit: int = 50):
     """List chat sessions, newest first.
 
     Each row includes a `preview` (first user message, truncated)
@@ -205,33 +205,41 @@ async def list_sessions(limit: int = 50):
     return rows
 
 
+# The look for an empty session and the opening of one are one step, whichever
+# of the pool's threads two presses land on
+_new_session_lock = threading.Lock()
+
+
 @router.post("/sessions")
-async def create_session(req: CreateSessionRequest = None):
+def create_session(req: CreateSessionRequest = None):
     """Create a new chat session — or hand back the newest one that is
     still empty: "+ New" pressed twice (or a send racing it) must open ONE
     chat, and an untitled session with no messages is that chat, not an
     orphan for the list."""
     title = (req.title if req and req.title else None)
-    if title is None:
-        row = _db_query_one("""
-            SELECT s.id, s.title, s.created_at
-            FROM chat_sessions s
-            WHERE s.title IS NULL
-              AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id)
-            ORDER BY s.created_at DESC
-            LIMIT 1
-        """)
-        if row:
-            return row
-    row = _db_execute("""
-        INSERT INTO chat_sessions (title) VALUES (%(title)s)
-        RETURNING id, title, created_at
-    """, {"title": title})
-    return row
+    with _new_session_lock:
+        if title is None:
+            row = _db_query_one("""
+                SELECT s.id, s.title, s.created_at
+                FROM chat_sessions s
+                WHERE s.title IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = s.id)
+                ORDER BY s.created_at DESC
+                LIMIT 1
+            """)
+            # Asked after the look: a send claims its chat, then writes to it
+            with _active_runs_lock:
+                written = row is not None and row["id"] in _active_runs
+            if row and not written:
+                return row
+        return _db_execute("""
+            INSERT INTO chat_sessions (title) VALUES (%(title)s)
+            RETURNING id, title, created_at
+        """, {"title": title})
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: int):
+def delete_session(session_id: int):
     """Delete a session and all its messages (CASCADE)."""
     existing = _db_query_one(
         "SELECT id FROM chat_sessions WHERE id = %(id)s", {"id": session_id}
@@ -243,7 +251,7 @@ async def delete_session(session_id: int):
 
 
 @router.get("/sessions/{session_id}/messages")
-async def get_messages(session_id: int):
+def get_messages(session_id: int):
     """Get all messages in a session, plus whether a reply is being
     generated right now — the client uses the flag to reattach to the
     live stream after a page reload."""
@@ -810,7 +818,7 @@ def _record_chat_error(session_id: int, final: StreamDone) -> None:
 
 
 @router.post("/sessions/{session_id}/messages")
-async def send_message(session_id: int, req: ChatMessageRequest, request: Request):
+def send_message(session_id: int, req: ChatMessageRequest, request: Request):
     """Stream the assistant's reply as Server-Sent Events.
 
     Pre-stream (synchronous): pick provider, save user message,
@@ -853,10 +861,10 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
                 detail="A reply is already being generated for this session",
             )
         _active_runs[session_id] = run
-    # Asked once it is in the record, on the loop as the door asks: a change
-    # of the grant made before this line is met here — nothing written, the
-    # door's own refusal, which the owner's tab sends again under its new
-    # token — and one after it finds the run (_turns_follow_grant)
+    # Asked once it is in the record: a change of the grant made before this
+    # line is met here — nothing written, the door's own refusal, which the
+    # owner's tab sends again under its new token — and one after it finds
+    # the run (_turns_follow_grant)
     if run.signed_by is not None and not request.state.token_lives(run.signed_by):
         _turn_ended(session_id)
         run.close()
@@ -899,9 +907,13 @@ async def send_message(session_id: int, req: ChatMessageRequest, request: Reques
         except Exception as e:
             logger.error(f"Failed to build provider stream: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to start AI request")
-    except BaseException:
+    except BaseException as e:
         _turn_ended(session_id)
         run.close()
+        if isinstance(e, psycopg2.errors.ForeignKeyViolation):
+            # Deleted on another page since the look above: gone, as one
+            # deleted before it
+            raise HTTPException(status_code=404, detail="Session not found")
         raise
 
     def producer(run: _LiveRun):
@@ -1073,7 +1085,7 @@ async def reattach_stream(session_id: int):
 # ---------------------------------------------------------------------------
 
 @router.post("/messages/{message_id}/feedback")
-async def set_feedback(message_id: int, req: FeedbackRequest):
+def set_feedback(message_id: int, req: FeedbackRequest):
     """Mark an assistant message as not relevant."""
     msg = _db_query_one(
         "SELECT id, role FROM chat_messages WHERE id = %(id)s", {"id": message_id}
@@ -1098,7 +1110,7 @@ async def set_feedback(message_id: int, req: FeedbackRequest):
 
 
 @router.get("/feedback")
-async def list_feedback(limit: int = 50):
+def list_feedback(limit: int = 50):
     """
     List assistant messages marked as not relevant (for debugging).
     Includes the original user query (previous message in session).

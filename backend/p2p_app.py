@@ -220,17 +220,20 @@ class PeerAuthMiddleware:
             _record()
             raise
         body = b"".join(chunks)
+        pricer = _price()
 
         def _shape_and_signer():
             # Off the loop: a body is up to its route's cap, and both its
             # parse and its hash cost per byte; this node's key is a stat
-            # of its identity file.
+            # of its identity file, the gate's mode a row read again every
+            # ten seconds.
             own = self._own()
             return (contact_log.request_items(raw_target, body),
                     peer_auth.verify_request(headers, own, scope["method"], raw_target, body)
-                    if own else (None, None))
+                    if own else (None, None),
+                    pricer.mode())
 
-        items, (pubkey, err) = await in_peer_lane(_shape_and_signer)
+        items, (pubkey, err), mode = await in_peer_lane(_shape_and_signer)
 
         async def replay():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -271,7 +274,6 @@ class PeerAuthMiddleware:
             lane = identity_registry.lane_for(row, signed=True)
 
         action = contact_log.endpoint_family(scope["path"])
-        pricer = _price()
         gate["price"] = pricer.would_be(pubkey or "", action, lane)
         payment = headers.get(HDR_GATE)
         if payment:
@@ -288,7 +290,7 @@ class PeerAuthMiddleware:
                 _record()
                 return
             gate_result = verdict.status
-        elif pricer.mode() == "enforce" and gate["price"] > 0:
+        elif mode == "enforce" and gate["price"] > 0:
             gate["status"] = "required"
             payload = json.dumps({"error": "gate_required", "price": gate["price"],
                                   "quote_url": f"/api/gate/quote?pubkey={pubkey or ''}&action={action}"}).encode()
@@ -418,10 +420,12 @@ async def gate_quote(request: Request, pubkey: str = "", action: str = "") -> JS
         action = ""
     try:
         addr = request.client.host if request.client else None
-        keys = await in_peer_lane(_client_keys, pubkey, addr)
-        lane = await in_peer_lane(_lane_of, pubkey)
-        n = _price().price(pubkey, action, lane)
-        return JSONResponse(await in_peer_lane(_gate().quote, pubkey, keys, action, n))
+        pricer, gate = _price(), _gate()         # each built once, on the loop
+
+        def quote() -> dict:
+            n = pricer.price(pubkey, action, _lane_of(pubkey))
+            return gate.quote(pubkey, _client_keys(pubkey, addr), action, n)
+        return JSONResponse(await in_peer_lane(quote))
     except Exception as e:                       # no identity configured → no gate
         logger.warning(f"gate quote unavailable: {e}")
         return JSONResponse({"error": "gate unavailable"}, status_code=503)

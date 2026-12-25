@@ -18,7 +18,6 @@ the track's sonic records are held, and is "already held" per kind.
 The models are fakes (CLAP one unit vector, librosa a fixed map, the tagger
 fixed scores), as fpcalc and ffprobe are where a registration would decode."""
 
-import asyncio
 import json
 import gc
 import logging
@@ -571,7 +570,7 @@ def test_the_switch_is_written_and_the_library_event_carries_the_new_estimate(cu
     woken = []
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append(1))
     assert settings_router._instruments_state()["enabled"] is False
-    answer = asyncio.run(settings_router.set_instruments(settings_router.InstrumentsReq(enabled=True)))
+    answer = settings_router.set_instruments(settings_router.InstrumentsReq(enabled=True))
     assert answer == {"success": True, "enabled": True} and woken == [1]
     assert settings_router._instruments_state()["enabled"] is True
 
@@ -819,7 +818,7 @@ def test_the_coverage_rows_count_the_analysable_tracks_with_instruments(cur, mon
     c = _file(cur, short, "/music/c.flac", duration=5)
     _instruments(cur, tagged, _source(cur, tagged, FP, media_file=a))
     _instruments(cur, short, _source(cur, short, OTHER, media_file=c, duration=5))  # under the floor: in neither side
-    stats = asyncio.run(main.get_stats())
+    stats = main.get_stats()
     assert (stats["analysable_tracks"], stats["tracks_with_instruments"]) == (2, 1)
 
 
@@ -862,7 +861,7 @@ def test_the_coverage_rows_count_as_done_what_the_passes_do_not_ask_for(cur, mon
         _instruments(cur, track, sid)
     queued = _queued(track, reanalyze=reanalyze)
 
-    stats = asyncio.run(main.get_stats())
+    stats = main.get_stats()
 
     assert stats["analysable_tracks"] == 1
     assert {kind: stats[f"tracks_with_{kind}"] == 0 for kind in queued} == queued
@@ -904,7 +903,7 @@ def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monk
     queued = [_queued(t) for t in tracks]
     assert _queued(refused) == {"embeddings": False, "features": False, "instruments": False}
 
-    stats = asyncio.run(main.get_stats())
+    stats = main.get_stats()
 
     assert stats["analysable_tracks"] == len(tracks)
     for kind in ("embeddings", "features", "instruments"):
@@ -1935,7 +1934,7 @@ def test_the_switch_is_refused_without_the_ml_stack(cur, monkeypatch):
     from fastapi import HTTPException
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite", ml=False))
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(settings_router.set_instruments(settings_router.InstrumentsReq(enabled=True)))
+        settings_router.set_instruments(settings_router.InstrumentsReq(enabled=True))
     assert refused.value.status_code == 400
     cur.execute("SELECT count(*) FROM user_settings WHERE key = 'enrichment.instruments'")
     assert cur.fetchone() == (0,)
