@@ -11,8 +11,11 @@ search_tracks on a real database.
 - A title and its artist, a word from each, in any order.
 - A name of initials (R.E.M.) or with signs for letters (P!nk) by its plain
   spelling, and what has no Latin form ("!!!", "÷") typed exactly.
+- "and" finds the "&" and the "+" a title is written with.
+- No part of a question is put again for each of the tracks he owns.
 Skipped without a cluster."""
 
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -44,6 +47,7 @@ OWNED = (
     ("Marsh Choir", "Reeds", ("Marsh",)),
     ("Aina Holm", "Opera", ("Aida", "愛の歌")),
     ("Etta Quill", "Symphony No 5 in C", ("Symphony No 5 in C Allegro", "No Way Out of Here", "Say No")),
+    ("Ilse Marrow & Tobin Fell", "Songs of Rain & Snow (Live)", ("Salt & Smoke Revisited", "On & On Again", "Reed and Wind")),
 )
 # and what he does not
 PHANTOM = (
@@ -66,6 +70,8 @@ PHANTOM = (
     ("Lindholm", "Fjord", ("Ferry",)),
     ("Marsh", "Marsh", ("Marsh",)),
     ("Tall Order", "No No", ("No No", "No No No")),
+    ("Corin Tull & Hester Vane with the Quarry Street Orchestra", "Pewter", ("Rolling Home On & On",)),
+    ("Vera + the Lamps", "Kiln", ("Bread + Butter", "Smoke Rises, Salt Falls", "On the Shore and the Lamp")),
 ) + tuple((f"The Band {n}", f"No No {n}", (f"No No {n}",)) for n in ("Alba", "Birch", "Cedar", "Dune"))
 GENRE = "Chamber Pop"       # of the albums of these
 OF_GENRE = ("Marsh Choir", "Marsh")
@@ -201,6 +207,26 @@ def test_one_word_said_over_is_looked_for_as_it_was_said(search, ask):
     assert ask("no no", corpus="all")[0] == ("No No", False)
 
 
+@pytest.mark.parametrize("q", ["no no no", "no way no way out no", "moon moon", "la la de la", "Ода Ода"])
+def test_a_word_said_over_is_likened_once(scratch_dsn, library, q):
+    """The likeness of a text is of its set of trigrams, so each word is given
+    to it once and says the same: 255 letters of "a a a …" were read again for
+    each of a million titles, 16 s on a large library."""
+    typed = discovery_typed(q)
+    assert typed.params["ql_once"].split() == list(dict.fromkeys(typed.ql.split()))
+    assert typed.params["q_once"].split() == list(dict.fromkeys(q.split()))
+    conn = psycopg2.connect(scratch_dsn)
+    with conn.cursor() as cur:
+        for whole, once, col in (("ql", "ql_once", "title_latin"), ("q", "q_once", "title")):
+            cur.execute(f"SELECT count(*), count(*) FILTER (WHERE similarity({col}, %(whole)s) = similarity({col}, %(once)s) "
+                        f"AND strict_word_similarity(%(whole)s, {col}) = strict_word_similarity(%(once)s, {col})) "
+                        f"FROM tracks WHERE {col} IS NOT NULL", {"whole": typed.params[whole], "once": typed.params[once]})
+            assert len(set(cur.fetchone())) == 1
+    conn.close()
+    clauses = " ".join(part for match in (typed.name("n", "c"), typed.title("n", "c")) for part in match)
+    assert {name for pair in re.findall(r"similarity\([^)]*:(\w+)|% :(\w+)", clauses) for name in pair if name} == {"ql_once", "q_once"}
+
+
 def test_a_filter_leaves_the_order_as_it_was(search):
     """Under a genre no name brings a candidate by itself, and whose name says
     so is read of those the genre's tracks bring."""
@@ -306,6 +332,41 @@ def test_the_artist_a_word_names_brings_his_title_and_no_one_elses(search):
     assert _names(search("track", "pink floyd time"))[0] == "Time"
 
 
+def test_and_finds_the_sign_a_title_is_written_with(search, ask):
+    """Whose Latin form has nothing for it: a "+" too, in a part of a title as
+    in all of it, for a name as for a title."""
+    assert search("album", "rain and snow")[0] == ("Songs of Rain & Snow (Live)", _norm(0.85))
+    assert search("track", "salt and smoke")[0] == ("Salt & Smoke Revisited", _norm(0.85))
+    assert dict(search("track", "smoke and salt"))["Salt & Smoke Revisited"] == _norm(0.7)     # apart
+    assert dict(search("track", "smoke and salt"))["Smoke Rises, Salt Falls"] == _norm(0.7)
+    assert dict(search("album", "and snow"))["Songs of Rain & Snow (Live)"] >= _norm(0.7)
+    assert search("track", "bread and butter")[0] == ("Bread + Butter", 1.0)
+    assert search("artist", "vera and the lamps")[0] == ("Vera + the Lamps", 1.0)
+    assert search("artist", "marrow and fell")[0] == ("Ilse Marrow & Tobin Fell", _norm(0.7))
+    assert search("artist", "marrow and tobin")[0] == ("Ilse Marrow & Tobin Fell", _norm(0.85))
+    # of a long name, which is not alike what was typed
+    assert _names(search("artist", "tull and vane")) == ["Corin Tull & Hester Vane with the Quarry Street Orchestra"]
+    assert ask("salt and smoke")[0] == ("Salt & Smoke Revisited", True)
+    # shared with its artist
+    assert ask("marrow and fell revisited")[0] == ("Salt & Smoke Revisited", True)
+
+
+def test_a_title_written_with_and_is_found_as_it_was(search):
+    assert search("track", "reed and wind")[0] == ("Reed and Wind", 1.0)
+    assert dict(search("track", "reed & wind"))["Reed and Wind"] >= _norm(0.7)
+
+
+def test_and_is_a_word_where_no_other_tells(search):
+    assert dict(search("track", "and"))["Reed and Wind"] == _norm(0.85)
+    assert "Salt & Smoke Revisited" not in _names(search("track", "and"))
+    assert "Under the Moon" not in _names(search("track", "and the"))
+    on = dict(search("track", "on and on"))
+    assert on["On & On Again"] == on["Rolling Home On & On"] == _norm(0.85)
+    assert on.get("On the Shore and the Lamp") == _norm(0.7)     # which has them both
+    # one word is left of it: nothing for a title and its artist to share
+    assert discovery_typed("moon and").halves("tracks", "t") is None
+
+
 @pytest.mark.parametrize("q, name", [
     ("rem", "R.E.M."), ("r.e.m.", "R.E.M."), ("nwa", "N.W.A"), ("acdc", "AC/DC"), ("ac dc", "AC/DC"),
     ("p!nk", "P!nk"), ("!!!", "!!!")])
@@ -325,6 +386,61 @@ def test_what_has_no_latin_form_is_found_typed_exactly(search):
     assert search("track", "!!!") == [("!!!", 1.0)]
     assert search("album", "!!!")[0] == ("!!!", 1.0)
     assert _names(search("artist", "÷")) == ["Ed"]              # who has it
+
+
+TOO_LONG = "the search took too long"
+
+
+@pytest.fixture
+def too_slow(scratch_dsn, search, monkeypatch):
+    """A catalogue the limit is too short for; `left()` counts what still runs."""
+    import database
+    import discovery_engine
+    import assistant_queries
+    monkeypatch.setattr(database, "SEARCH_LIMIT", "200ms")
+    slept = "(SELECT 'x' AS sleeper FROM pg_sleep(4))"
+    monkeypatch.setattr(discovery_engine, "build", lambda *a, **k: {"track": (f"SELECT * FROM {slept} s", {})})
+    monkeypatch.setattr(assistant_queries, "_COMPOSERS", slept)
+
+    def left():
+        with psycopg2.connect(scratch_dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND state = 'active' AND query LIKE '%sleeper%' AND pid <> pg_backend_pid()")
+            return cur.fetchone()[0]
+    return left
+
+
+def test_a_search_nobody_waits_for_ends_in_the_database(search, too_slow, monkeypatch):
+    """The list has no answer, which is what the page then says; the next
+    search on the same connection is whole."""
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        search("track", "moon")
+    assert refused.value.status_code == 503 and TOO_LONG in refused.value.detail
+    assert too_slow() == 0
+    monkeypatch.undo()
+    assert "Under the Moon" in _names(search("track", "moon"))
+
+
+def test_the_assistant_reads_that_a_search_was_ended_whatever_model_asks(search, too_slow, scratch_dsn, monkeypatch):
+    """Never an empty list, which would read as nothing found; the same words
+    from the MCP server, whose login ends the statement itself."""
+    import importlib.util
+    from tools.executor import execute_tool
+    api = execute_tool("search_tracks", {"query": "moon"})
+    assert TOO_LONG in api and "Name an artist" in api and "Traceback" not in api and "SELECT" not in api
+    assert too_slow() == 0
+    spec = importlib.util.spec_from_file_location("assistant_server_limit", REPO / "mcp" / "assistant_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    conn = psycopg2.connect(scratch_dsn, options="-c statement_timeout=200ms")
+    conn.autocommit = True
+    monkeypatch.setattr(server, "_db_conn", conn)
+    monkeypatch.setattr(server, "_backend_get", lambda path, params: {"shown": {"assistant": True}})
+    assert server.search_tracks(query="moon") == api
+    monkeypatch.undo()
+    assert "Under the Moon" in execute_tool("search_tracks", {"query": "moon"})
+    conn.close()
 
 
 @pytest.fixture(scope="module")
@@ -390,3 +506,126 @@ def test_the_assistants_own_are_cut_among_his_own(ask, scratch_dsn):
     finally:
         cur.execute("DELETE FROM tracks WHERE id = ANY(%s::uuid[])", (ids,))
         conn.close()
+
+
+def _nodes(plan):
+    yield plan
+    for part in plan.get("Plans", ()):
+        yield from _nodes(part)
+
+
+def _most_handled(plan):
+    """The most rows a step of the plan went through, all its runs together."""
+    return max(n["Actual Loops"] * max(1, n["Actual Rows"] + sum(
+        n.get(f"Rows Removed by {by}", 0) for by in ("Filter", "Join Filter", "Index Recheck"))) for n in _nodes(plan))
+
+
+OWNED_MANY, NAMED_YOU = 1000, 200
+
+
+@pytest.fixture(scope="module")
+def many_named_you(scratch_dsn, library):
+    """A thousand owned tracks, and artists he does not own who hold one word,
+    sixty tracks each, one of them "for" something. The planner expects a few
+    such artists and 200 owned tracks."""
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    sizes = {"owned": OWNED_MANY, "you": NAMED_YOU}
+    cur.execute("INSERT INTO artists (id, name, name_latin) SELECT md5('you' || g)::uuid, 'You Beside ' || g, "
+                "'you beside ' || g FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO tracks (id, title, title_latin) "
+                "SELECT md5('mine' || g)::uuid, 'Slow Piece ' || g, 'slow piece ' || g FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('theirs' || a || '-' || g)::uuid, w || ' ' || g, lower(w) || ' ' || g "
+                "FROM generate_series(1, %(you)s) a, generate_series(1, 60) g, "
+                "LATERAL (SELECT CASE g WHEN 1 THEN 'Lines for' ELSE 'Lines of' END) t(w)", sizes)
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) "
+                "SELECT md5('mine' || g)::uuid, (SELECT id FROM artists WHERE name = 'Nina Vale'), 'primary'::credit_role "
+                "FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('theirs' || a || '-' || g)::uuid, md5('you' || a)::uuid, 'primary' "
+                "FROM generate_series(1, %(you)s) a, generate_series(1, 60) g", sizes)
+    cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, file_format, track_number, duration_seconds) "
+                "SELECT md5('mine' || g)::uuid, (SELECT min(id) FROM album_variants), '/lib/many/' || g || '.flac', 'FLAC', g, 200 "
+                "FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("INSERT INTO albums (id, title, title_latin) "
+                "SELECT md5('shelf' || g)::uuid, 'Slow Shelf ' || g, 'slow shelf ' || g FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('volume' || g)::uuid, 'Pages for ' || g, 'pages for ' || g FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) "
+                "SELECT md5('shelf' || g)::uuid, (SELECT id FROM artists WHERE name = 'Nina Vale'), 'primary'::credit_role "
+                "FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('volume' || g)::uuid, md5('you' || g)::uuid, 'primary' FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO album_genres (album_id, genre_id, source) SELECT md5('shelf' || g)::uuid, "
+                "(SELECT id FROM genres WHERE name = %(genre)s), 'musicbrainz' FROM generate_series(1, %(owned)s) g",
+                {**sizes, "genre": GENRE})
+    cur.execute("INSERT INTO track_credits (track_id, artist_id, role, position, source) "
+                "SELECT md5('mine' || g)::uuid, md5('you' || 1 + g %% %(you)s)::uuid, 'composer', 1, 'tag' "
+                "FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("INSERT INTO album_variants (album_id, directory_path) "
+                "SELECT md5('shelf' || g)::uuid, '/lib/shelf/' || g FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("ANALYZE")
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize("table, owned", [("tracks", "track"), ("albums", "album")])
+def test_what_title_and_artist_share_is_asked_once_whatever_it_is_joined_with(many_named_you, table, owned):
+    from sql_queries import OWNED_IDS, Typed
+    typed = Typed("for you", "for you", style="psycopg")
+    with many_named_you.cursor() as cur:
+        cur.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT t.id FROM {table} t JOIN ({OWNED_IDS[owned]}) own ON own.id = t.id "
+                    f"WHERE {typed.halves(table, 't').retrieve}", typed.params)
+        nodes = _nodes(cur.fetchone()[0][0]["Plan"])
+    # the one scan for the one word that tells an artist
+    assert [n["Actual Loops"] for n in nodes if n.get("Relation Name") == "artists" and n["Alias"].startswith("hn")] == [1]
+
+
+def _assistants_plan(conn, corpus, *off, **terms):
+    import assistant_queries
+    asked = []
+    assistant_queries.search_tracks(lambda sql, params=None: asked.append((sql, params)) or [], corpus=corpus, **terms)
+    with conn.cursor() as cur:
+        for way in off:
+            cur.execute(f"SET enable_{way} = off")
+        cur.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + asked[-1][0], asked[-1][1])
+        plan = cur.fetchone()[0][0]["Plan"]
+        cur.execute("RESET ALL")
+    return plan
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+@pytest.mark.parametrize("off", [(), ("hashjoin", "mergejoin")], ids=["the planner's way", "loops alone"])
+def test_no_part_of_a_question_is_put_again_for_each_track_he_owns(many_named_you, corpus, off):
+    """"for you" looked for the artists who hold a word again beside every
+    owned track, 295 s on a library of 38 000, for the planner's guess of
+    their number (SEARCH-WORDS-2). It has no such way to take, and where it
+    has nothing but loops it loops over what was found."""
+    plan = _assistants_plan(many_named_you, corpus, *off, query="for you")
+    halves = next(n for n in _nodes(plan) if n.get("Subplan Name") == "CTE hlv")
+    assert _most_handled(halves) < OWNED_MANY * NAMED_YOU / 4
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+@pytest.mark.parametrize("narrowed", [{"album": "slow"}, {"composer": "you"}, {"genre": "chamber"}],
+                         ids=["album", "composer", "genre"])
+def test_what_narrows_is_not_gone_through_for_each_track_found(many_named_you, corpus, narrowed):
+    plan = _assistants_plan(many_named_you, corpus, query="slow", **narrowed)
+    assert _most_handled(plan) < OWNED_MANY * NAMED_YOU / 4
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+def test_the_names_are_read_by_as_many_as_would_read_them_alone(many_named_you, corpus):
+    """Beside the asking who is owned the reading of the names weighs nothing
+    in the planner's sum, and it gave it to one process: 2.5 s of a "the" among
+    what he does not own, where three take 0.3 (SEARCH-WORDS-2)."""
+    import assistant_queries
+    typed = discovery_typed("the you")
+    with many_named_you.cursor() as cur:
+        cur.execute("SET parallel_setup_cost = 1")
+        cur.execute("SET parallel_tuple_cost = 0")
+        cur.execute("SET min_parallel_table_scan_size = 0")
+        for match in ("SELECT 1 FROM artists a WHERE " + typed.name("a.name_latin", "a.name").retrieve.replace("%", "%%"),
+                      assistant_queries._artist_match(assistant_queries._typed("the you", ""))):
+            cur.execute("EXPLAIN (FORMAT JSON) " + re.sub(r"(?<!:):(\w+)", r"%(\1)s", match),
+                        {**typed.params, "owned_only": corpus == "owned"})
+            assert "Gather" in {n["Node Type"].split(" ")[0] for n in _nodes(cur.fetchone()[0][0]["Plan"])}, match[:20]
+        cur.execute("RESET ALL")

@@ -17,6 +17,7 @@ from contextlib import contextmanager
 import assistant_queries as aq
 import hqp_assistant
 import hqp_atlas
+from database import search_query as _search_query
 from db_pool import db_query as _db_query, db_query_one as _db_query_one
 from tools.registry import REGISTRY, ToolDef, ToolParam
 
@@ -102,7 +103,7 @@ def _h_search_tracks(query: str = "", artist: str = "", album: str = "",
         # the owner's switch keeping the assistant to his library narrows
         # what the model asked, as the engine's searches are (run_search)
         corpus = corpus if phantoms_shown("assistant") else "owned"
-        rows = aq.search_tracks(_db_query, query=query, artist=artist, composer=composer,
+        rows = aq.search_tracks(_search_query, query=query, artist=artist, composer=composer,
                                 album=album, genre=genre, limit=limit, corpus=corpus)
         scope = "" if corpus == "all" else " in the library"
         return aq.format_track_list(rows, f"Search results{scope} ({len(rows)} tracks):")

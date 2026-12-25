@@ -24,10 +24,10 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from sqlalchemy import text
 
 import model_cache
-from database import get_db_context
+from database import search_session
 from db_pool import Listener, db_query
 from discovery_engine import RETRIEVE_K
-from sql_queries import album_away, loose_artist
+from sql_queries import SearchTooLong, album_away, loose_artist
 
 logger = logging.getLogger(__name__)
 
@@ -587,18 +587,21 @@ def _answer(target: str, active: dict, corpus: str, limit: int, offset: int,
     if target not in built:                    # target below the atom — structurally absent
         return {"status": "ok", "results": [], **state, "next_cursor": None}
     sql, params = built[target]
-    with get_db_context() as db:
-        # The knn retrieve branches overscan to 1000 rows (a seed's means 600; see Source.knn):
-        # ef_search covers the LIMIT, and iterative_scan (pgvector 0.8+) walks
-        # the graph on past the rows the gates and the corpus refuse inside the
-        # KNN (discovery_engine._retrieve_branch) — the exact ORDER BY in the
-        # branch re-sorts relaxed_order's stream anyway. SET LOCAL: the
-        # session's commit ends them, before its connection goes back.
-        db.execute(text("SET LOCAL hnsw.ef_search = 1000"))
-        db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-        db.execute(text("SET LOCAL pg_trgm.strict_word_similarity_threshold = :t"),
-                   {"t": WORD_ARM_MIN})
-        rows = db.execute(text(sql), params).fetchall()
+    try:
+        with search_session() as db:
+            # The knn retrieve branches overscan to 1000 rows (a seed's means 600; see Source.knn):
+            # ef_search covers the LIMIT, and iterative_scan (pgvector 0.8+) walks
+            # the graph on past the rows the gates and the corpus refuse inside the
+            # KNN (discovery_engine._retrieve_branch) — the exact ORDER BY in the
+            # branch re-sorts relaxed_order's stream anyway. SET LOCAL: the
+            # session's commit ends them, before its connection goes back.
+            db.execute(text("SET LOCAL hnsw.ef_search = 1000"))
+            db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+            db.execute(text("SET LOCAL pg_trgm.strict_word_similarity_threshold = :t"),
+                       {"t": WORD_ARM_MIN})
+            rows = db.execute(text(sql), params).fetchall()
+    except SearchTooLong as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     # A short page IS the end of the block: the engine bounds the candidate pool at
     # its retrieve horizon and the dominance cut trims the junk tail, so there is no
     # total to count against — and counting one would cost a second pass over the

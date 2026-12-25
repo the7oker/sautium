@@ -574,13 +574,38 @@ implementation details live in the code, DB and git history.
     does not), those holding more of the words and the shortest ahead. Not for
     one word typed without a space in a script that has none (周杰倫晴天).
     10–110 ms, up to 0.4 s for three words every classical name holds.
+    What they share is read once, as an array (2026-12-25, SEARCH-WORDS-2):
+    as an `IN (SELECT …)` it was a join like any other, which the planner,
+    expecting 200 owned tracks where there were 38 317, made anew beside each:
+    the assistant's "for you" took 295 s, and takes 0.4.
+  - *A second term of the assistant's search starts from the tracks found*
+    (2026-12-25): their albums, genres and composers are looked at. Asked the
+    other way round every album named so was gone through for every track:
+    "love" on an album of "the" ran over 20 s, and takes 0.5.
+  - *A typed "and" is a word a title may lack* (2026-12-25, SEARCH-WORDS-2):
+    the Latin form has nothing for the sign of "Rain & Snow" or "Bread +
+    Butter", so a part of such a title typed with "and" found nothing. Between
+    two words it is read both ways, and beside a word that tells a title it is
+    not asked for; alone, or in "on and on" and "and the", it is a word as any
+    other. English alone: "und" and "et" would each need naming in a list.
   - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
     and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
     few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.
     Decided against: initials inside a title ("sos" for "S.O.S."), 10–350 ms
     on the tracks for little.
   - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
-    took the parallel plan away ("you" 236 → 559 ms).
+    took the parallel plan away ("you" 236 → 559 ms). An artist's is a guard,
+    so the names are found before it is asked (2026-12-25, SEARCH-WORDS-2):
+    2.5 s of "orchestra" with a composer, among what he does not own too, are
+    0.3.
+  - *A word said over is likened once, and a search ends at 30 s* (2026-12-25,
+    SEARCH-WORDS-2). The likeness is of a text's set of trigrams, so 255
+    letters of "a a a …" say what "a" says, and cost each of a million titles
+    the reading of all of them: 16 s, now 3. What runs over 30 s, the limit of
+    the assistant's own login, the database ends (`database.search_session`,
+    of Discovery and of an API provider's `search_tracks`): the page says the
+    search did not answer, the assistant reads that it was ended, never an
+    empty list.
 - **An empty answer of one node is not the last word (2026-12-25).** A
   MusicBrainz search over the network asks a second node when the first found
   nothing, within the five seconds the first had (`mb_discovery.remote_search`).
