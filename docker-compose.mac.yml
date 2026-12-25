@@ -50,7 +50,7 @@ services:
     # host (HARDWARE-TIERS §6.13); weaker hosts override via .env, e.g.
     # PG_SHARED_BUFFERS=128MB PG_EFFECTIVE_CACHE_SIZE=2GB.
     # wal_level=minimal: single-node appliance, no replication/PITR consumers —
-    # lets the MB-dump loader's TRUNCATE+COPY-in-one-txn skip WAL entirely.
+    # lets the MB-dump loader's COPY into a table made in its txn skip WAL.
     # max_wal_size=4GB: at the stock 1GB a 21GB dump load (or an embeddings
     # backfill) checkpoints every ~1GB written — constant dirty-page flushing
     # and re-inflated full_page_writes.

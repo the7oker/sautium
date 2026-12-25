@@ -1691,7 +1691,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             logger.error("ai_canon batch %d failed: %s", s // _BATCH, e)
             decisions = []
         # DB reads+writes for this batch under the mutex (vs algorithmic) + the dump
-        # lock (vs the loader's TRUNCATE); held for ms, never across the LLM call.
+        # lock (vs the dump loader); held for ms, never across the LLM call.
         with ai_mutations() as _ok:
             if not _ok:   # a dump load grabbed the dump lock — abort this run
                 logger.info("ai_canon aborting at %d/%d — MB dump load started",

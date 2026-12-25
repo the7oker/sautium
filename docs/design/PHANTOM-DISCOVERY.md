@@ -581,7 +581,7 @@ collapses onto the same `track_uuid` row (gains files, no migration).
   file, slot, analysis, lyrics or life data — a listened phantom loses its
   album, never its listens.
 - **Reload guard:** a pg advisory lock (`MB_LOAD_LOCK_KEY`) is held by
-  `stream_load` for the whole TRUNCATE+COPY loop; the sync try-locks it
+  `stream_load` for its whole pass over the tables; the sync try-locks it
   and returns `status="mb_loading"` (not stamped) — without this, a
   view mid-reload would derive an empty discography and strip the
   artist's shelf. Cross-process by design (DB-level).

@@ -5128,11 +5128,15 @@ finished callback, and nothing watched the count of frames it took.
   launcher installs no package and no DLL of its own at run time — every one
   comes from the requirements the bootstrap installs.
 - **Bulk COPY into indexed tables is the slow path.** The MB dump loader
-  drops every index + PK/UNIQUE constraint before each table's COPY and
-  rebuilds after (sorted build ≫ per-row maintenance; the trigram GINs are
-  the worst offenders). The drop, TRUNCATE and COPY share one transaction,
-  so `wal_level=minimal` (set in docker-compose + launcher db_init) skips
-  WAL for the bulk write and a failed COPY rolls back with the indexes; a
+  copies each table without its indexes + PK/UNIQUE constraints and builds
+  them after (sorted build ≫ per-row maintenance; the trigram GINs are
+  the worst offenders). Since 2026-12-25 it copies into a table made in the
+  same transaction, so `wal_level=minimal` (set in docker-compose + launcher
+  db_init) skips WAL for the bulk write, and gives it the old one's place in a
+  short transaction after: a failed COPY leaves the old table with its
+  indexes, and a reader waits for the change of place alone: the TRUNCATE it did before held a person's Play
+  for the whole COPY (B-626). A key is built as an index first and made the
+  constraint after, so its build stops nobody's reading either. A
   DDL snapshot next to the archive makes a crash during the rebuild
   recoverable. Rebuild sets `maintenance_work_mem=1GB` +
   `max_parallel_maintenance_workers=4` per statement via SET LOCAL.

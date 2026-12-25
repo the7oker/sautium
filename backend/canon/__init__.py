@@ -105,7 +105,7 @@ def algo_pass():
 def _dump_lock_held():
     """Hold MB_LOAD_LOCK_KEY SHARED for the block on a dedicated connection, so
     the dump loader's BLOCKING exclusive pg_advisory_lock waits for us before it
-    TRUNCATEs the mb_* tables — while other readers (a discography reconcile, a
+    replaces the mb_* tables — while other readers (a discography reconcile, a
     slice import) go on beside us. Yields True if acquired, False if a dump load
     currently holds it (the caller must not read mb_* — skip/abort). Autocommit
     so the held connection isn't idle-in-transaction."""
@@ -190,7 +190,7 @@ def algo_canon(stop=None):
 @contextmanager
 def ai_mutations():
     """One AI batch's mb_* reads + DB writes, under the in-process mutex (vs
-    algorithmic) AND the dump lock (vs the loader's TRUNCATE) — held only for the
+    algorithmic) AND the dump lock (vs the dump loader) — held only for the
     batch (ms), never across the LLM call. Yields True if it may proceed, False if a
     dump load holds the dump lock (caller aborts the run)."""
     _mutate_lock.acquire()
