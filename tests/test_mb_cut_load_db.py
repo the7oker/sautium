@@ -9,6 +9,7 @@ no mirror is asked: what asks one fails the test."""
 import hashlib
 import io
 import json
+import math
 import re
 import subprocess
 import sys
@@ -28,6 +29,7 @@ if str(BACKEND) not in sys.path:
 
 import dump_common  # noqa: E402
 import dump_job  # noqa: E402
+from desktop import dump_sizes  # noqa: E402
 
 mb = pytest.importorskip("mb_dump_load")
 
@@ -420,10 +422,10 @@ def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_lo
 # ── the disk ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("whole,held,needs", [
-    (True, 21.5, 7.0), (True, 24.0, 7.0),
-    (True, 19.0, 9.5),              # an older dump: what the new one is larger by, and the table twice
+    (True, 26.0, 6.9), (True, 28.0, 6.9),
+    (True, 23.5, 9.4),              # an older dump: what the new one is larger by, and the table twice
     # a first load, and one that was cut: its tables are replaced before the others come
-    (False, 0.0, 21.5), (False, 3.0, 18.5), (False, 12.0, 9.5), (False, 18.0, 7.0)])
+    (False, 0.0, 26.0), (False, 3.0, 23.0), (False, 16.0, 10.0), (False, 22.0, 6.9)])
 def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
                                                                    needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
@@ -433,17 +435,5 @@ def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, 
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
-    fixed = mb.ARCHIVE_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert mb.disk_budget()["required_gb"] == pytest.approx(fixed + needs, abs=0.11)
-
-
-def test_the_cost_line_names_what_the_loader_asks_for():
-    """Offline databases' line under MusicBrainz: the archive, the loaded
-    tables, and the free space an update asks for (disk_budget, the tables
-    held)."""
-    js = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
-    cost = re.search(r"const DUMP_FAMILIES = \{\n    mb: \{.*?\n      cost: '([^']*)'", js, re.S).group(1)
-    tables, archive, update = (float(x) for x in re.findall(r"~([\d.]+) GB", cost))
-    assert tables == int(mb.TABLES_GB) and archive == mb.ARCHIVE_GB
-    assert update == mb.ARCHIVE_GB + mb.SWAP_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert cost.endswith("A later update needs ~18 GB free while it runs.")
+    grows, stays = (dump_sizes.MUSICBRAINZ.archive + needs) * dump_sizes.GROWTH, dump_sizes.MUSICBRAINZ.working
+    assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

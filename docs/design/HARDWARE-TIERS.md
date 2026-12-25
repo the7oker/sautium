@@ -30,7 +30,7 @@ plus user-facing minimum/recommended configurations.
 | HF model cache (`data/cache`) | **11.3 GB** | NLLB 4.7 + BGE-M3 4.3 + CLAP 1.2 + AST 0.33 + PaSST(torch hub) 0.33 + 2×MiniLM 0.55 — as measured; the translator has since become MADLAD-400 in a CTranslate2 int8 build (~3 GB, §6.17), so the cache is smaller today |
 | Database total | **32 GB** | for ~37k analyzed tracks |
 | — of which `mb_*` dump | ~19 GB | **optional layer** (API fallback / P2P slices) |
-| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics dump / P2P slices per artist; ~22 GB archive + 5 GB staging while it installs) |
+| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics dump / P2P slices per artist; ~25 GB archive + 5 GB staging while it installs) |
 | — `embedding_segments` | 3.36 GB | 451,693 rows; HNSW index alone 1.18 GB |
 | — phantom surface | ~2.5 GB | `tracks` = **3.0M rows** (879 MB) + `album_tracks` 1.13 GB + `albums` 274k rows — phantom minting, not owned files |
 | — text stack | ~1.9 GB | text/lyrics/bio embeddings + HNSW |
@@ -301,7 +301,7 @@ wiring, not new machinery):
 The MB dump is **not** in the matrix: it is already an independent opt-in today
 (manual load; `musicbrainz.auto_update` default off) and slices arrive via P2P
 on every profile. Profiles must not gate what is already optional — the tier
-descriptions only note its +21 GB disk / shm requirement, which makes it
+descriptions only note its +26 GB disk / shm requirement, which makes it
 realistic on full-tier machines.
 
 Search UX per profile: full/standard = as today; lite = SQL/filter blocks
@@ -362,7 +362,7 @@ recognising instruments (Settings › Library › "Recognise instruments",
 `enrichment.instruments`, with this machine's estimate beside it — about five
 days per 5 000 tracks on a Pi 5); off, the instruments arrive from peers.
 MB dump technically possible but infeasible at this disk
-size (+21 GB) — slices via P2P cover canon needs.
+size (+26 GB) — slices via P2P cover canon needs.
 
 **Recommended ("Standard"):** 6+ cores; **16 GB RAM**; 40 GB SSD; NVIDIA ≥6 GB
 (Turing OK — fp16 tier) or Apple Silicon 16 GB. Everything works; analyzing a
@@ -370,7 +370,7 @@ large library is an overnight-scale job; instruments optional.
 
 **Full ("Curator"):** 8+ cores; **32 GB RAM** (Mac: 24 GB+ unified); NVIDIA
 ≥8 GB Ampere+ / M-Pro-class; NVMe with 100 GB+ free (image/venv + models 11 GB
-+ DB ~13 GB per 40k tracks + optional 21 GB MB dump). Analysis of a 30k library
++ DB ~13 GB per 40k tracks + optional 26 GB MB dump). Analysis of a 30k library
 in hours–a day; serves MB slices and analysis to peers.
 
 Unsupported: <8 GB RAM (the floor of 2026-07; Nano since 2026-11-19; a
@@ -1139,4 +1139,4 @@ left a table without its indexes for the night, when machines are switched
 off. It waits there for a backup under way alone (since 2026-12-25), before
 the new table takes the old one's place: the old one is whole and in use
 until then. An update asks the disk for the room its largest table takes twice
-(`SWAP_GB`): its old rows stand until the new ones commit.
+(`desktop/dump_sizes.py`): its old rows stand until the new ones commit.

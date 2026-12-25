@@ -1,6 +1,6 @@
 """Download + load the MusicBrainz fullexport subset into the local ``mb_*`` tables.
 
-The engine behind the canonical-data roadmap: one ~7 GB download replaces tens
+The engine behind the canonical-data roadmap: one ~8 GB download replaces tens
 of thousands of throttled MB-API calls with unlimited local joins. Loads only
 the tables listed in ``TABLES``, never the whole MB schema.
 
@@ -48,7 +48,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
-from desktop import db_init, tls_trust
+from desktop import db_init, dump_sizes, tls_trust
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
                          NO_HOLD, Hold, disk_room, download_resumable, empty_tables, is_key, live_index_ddl,
@@ -60,23 +60,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _DATA = os.environ.get("MB_DUMP_DIR") or os.path.normpath(os.path.join(_HERE, "..", "data", "mbdump"))
 VERSION_PATH = os.path.join(_DATA, "VERSION")
 
-# Runtime disk gate (agent quote + update precondition). Measured 2026-08:
-# core archive ~7 GB compressed, loaded mb_* tables ~21 GB — in both shipped
-# layouts (Docker ./data/*, launcher data_dir/*) they live on ONE volume and
-# coexist at stream-load peak. Nominal constants, not a mirror HEAD: the
-# budget must answer in milliseconds on the mb_resolve no-dump path.
-ARCHIVE_GB = 7.5
-TABLES_GB = 21.5
-MARGIN_GB = 2.0
-# The raw link members parked while the archive streams (stream_load's
-# spool): l_artist_recording alone is 1.3 GB of text (2026-12).
-SPOOL_GB = 1.5
-# What an update takes beside the tables it replaces: a table's old rows stand
-# until its new ones commit, so the largest table's rows are there twice.
-# mb_track's, derived and not measured: 4.6 GB by _LOAD_WEIGHT's share of the
-# tables less their ~7 GB of indexes, 6.3 by its rows (1.4 to a recording, 39M
-# of those, at 116 bytes).
-SWAP_GB = 7.0
+# Runtime disk gate (agent quote + update precondition): in both shipped
+# layouts (Docker ./data/*, launcher data_dir/*) the archives and the tables
+# live on ONE volume and coexist at stream-load peak. Measured sizes, not a
+# mirror HEAD: the budget must answer in milliseconds on the mb_resolve
+# no-dump path.
+SIZES = dump_sizes.MUSICBRAINZ
 
 _MIRROR = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport"
 
@@ -120,7 +109,7 @@ TABLES = [
     ("mb_l_artist_recording", "l_artist_recording"),
     # Folksonomy tags ship in the smaller mbdump-derived archive, not core
     # mbdump (see _ARCHIVE). The curated genre vocabulary (mb_genre) is NOT in
-    # the streamed archives — it lives in the 7 GB core, not worth re-fetching
+    # the streamed archives — it lives in the 8 GB core, not worth re-fetching
     # for a ~2k-row static list, so it's populated from the MB API
     # (load_genre_list). Genres are the curated subset of tags — overlap is
     # computed on tag.name ∈ genre.name, never on raw folksonomy tags.
@@ -131,8 +120,8 @@ TABLES = [
 _MEMBER_TABLE = {f"mbdump/{m}": t for t, m in TABLES}
 
 # The full export is split across archives; each table lives in exactly one.
-# Tables not listed default to the 7 GB core "mbdump"; the *_tag/genre tables are
-# in the ~480 MB "mbdump-derived", so they (re)load without re-fetching the core.
+# Tables not listed default to the 8 GB core "mbdump"; the *_tag/genre tables are
+# in the ~540 MB "mbdump-derived", so they (re)load without re-fetching the core.
 _DEFAULT_ARCHIVE = "mbdump"
 _ARCHIVE = {
     "mb_tag": "mbdump-derived",
@@ -354,7 +343,7 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     resuming into a corrupt archive. ``expected``: that checksum, where the
     caller asked for it already."""
     path = _dump_path(archive, version)
-    expected = expected or expected_sha256(version, archive)   # before the 7 GB, not after
+    expected = expected or expected_sha256(version, archive)   # before the 8 GB, not after
     discard_other_versions(_DATA, _any_version(archive), path)
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
                        progress_cb, label=f"MB {archive}", hold=hold)
@@ -397,7 +386,7 @@ def _ensure_schema(cur, tables) -> None:
 
 # ── index drop/rebuild around COPY (dump_common) ─────────────────────────────
 # COPY into indexed tables maintains every index row-by-row — on this dump
-# that is ~7 GB of btree+GIN (mb_track alone: 3.2 GB across 4 indexes, and the
+# that is ~10 GB of btree+GIN (mb_track alone: 3.5 GB across 4 indexes, and the
 # trigram GINs on mb_artist/mb_release_group are the worst per-row cost).
 # Copying into a table without them and building after the COPY replaces
 # incremental maintenance with sorted bottom-up builds (parallel on
@@ -667,7 +656,7 @@ def stream_load(archive: str, version: str,
     with get_conn() as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
-            # Per table (not one statement) so multi-minute ANALYZE over 21 GB
+            # Per table (not one statement) so multi-minute ANALYZE over 26 GB
             # moves the bar instead of freezing at the loading pct.
             for i, (t, _) in enumerate(tables):
                 hold()
@@ -739,7 +728,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
 
     # "Up to date" keys on the VERSION marker + DB contents, NOT the archive —
     # which is deleted after each successful load — so a re-"Update" on the
-    # current version does nothing instead of re-downloading 7 GB.
+    # current version does nothing instead of re-downloading 8 GB.
     if not force and not cut and loaded_version() == version and stats().get("loaded"):
         missing = missing_tables()
         if not missing:
@@ -937,7 +926,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
 def load_genre_list(progress_cb: ProgressCb = _noop) -> int:
     """Populate mb_genre from MusicBrainz's curated genre vocabulary
     (ws/2/genre/all). Genres aren't in the streamed dump archives (they live in
-    the 7 GB core, not worth re-fetching for a ~2k-row static list). Names only —
+    the 8 GB core, not worth re-fetching for a ~2k-row static list). Names only —
     that's all the genre filter needs (tag.name ∈ genre.name). Idempotent."""
     import musicbrainz
     from psycopg2.extras import execute_values
@@ -1017,8 +1006,8 @@ def disk_budget() -> Dict:
 
     Fresh install peak = archive + loaded tables coexisting through
     stream-load. A table that holds rows already gives its space to the new
-    ones only when they commit, so the largest is there twice (SWAP_GB): over
-    a whole dump, beside what the new one is larger by; over the part a first
+    ones only when they commit, so the largest is there twice: over a whole
+    dump, beside what the new one is larger by; over the part a first
     load that was cut brought, before the tables it had not come to are — so
     the larger of the two, not both. Bytes already on disk count toward the
     download (resume; another version's are freed before it:
@@ -1032,19 +1021,19 @@ def disk_budget() -> Dict:
                     have_archive += os.path.getsize(os.path.join(_DATA, name)) / 1e9
                 except OSError:
                     pass
-    download_gb = max(0.0, ARCHIVE_GB - have_archive)
+    download_gb = max(0.0, SIZES.archive - have_archive)
     if download_gb < 0.3:
-        # ARCHIVE_GB is nominal; a fully-downloaded archive (~7.4 real vs
-        # 7.5 nominal) must read as "nothing left", not "0.1 GB left".
+        # Measured on one dump; another's archives, whole on the disk, must
+        # read as "nothing left", not "0.1 GB left".
         download_gb = 0.0
     held = stats()
     held_gb = held.get("size_bytes", 0) / 1e9
-    to_come, twice = max(0.0, TABLES_GB - held_gb), min(SWAP_GB, held_gb)
+    to_come, twice = max(0.0, SIZES.tables - held_gb), min(SIZES.twice, held_gb)
     tables_gb = to_come + twice if held.get("loaded") else max(to_come, twice)
-    required_gb = download_gb + tables_gb + SPOOL_GB + MARGIN_GB
+    required_gb = SIZES.needs(download_gb, tables_gb)
     return {
         "download_gb": round(download_gb, 1),
-        "required_gb": round(required_gb, 1),
+        "required_gb": required_gb,
         "free_gb": round(free_gb, 1),
         "kept_gb": round(kept_gb, 1),
         "can_fit": free_gb >= required_gb,

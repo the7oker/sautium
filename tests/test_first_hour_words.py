@@ -2,13 +2,14 @@
 installers' notes said "Choose Music Folder…" and "Scan Library", buttons the
 launcher's window has not, and the wizard sent people to "Settings" for the
 network, the output and the assistant, which are pages under More. The sizes
-the notes name are the wizard's."""
+the notes name are the loads' own."""
 
 import ast
 import re
 
 import pytest
 
+from desktop import dump_sizes
 from tests.conftest import REPO_ROOT
 
 DESKTOP = REPO_ROOT / "desktop"
@@ -28,7 +29,7 @@ def _note(name: str) -> str:
     tree = ast.parse((DESKTOP / name).read_text(encoding="utf-8"))
     [note] = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
               and node.targets[0].id == "FIRST_LAUNCH_NOTE"]
-    return note
+    return note.format(gatekeeper="", **dump_sizes.MUSICBRAINZ.said())
 
 
 def _pages() -> set:
@@ -56,17 +57,15 @@ def test_the_wizard_sends_nobody_to_settings():
 
 
 @pytest.mark.parametrize("name", ["build_windows.py", "build_macos.py"])
-def test_the_installers_note_names_the_windows_buttons_and_the_wizards_sizes(name):
+def test_the_installers_note_names_the_windows_buttons_and_the_loads_sizes(name):
     note = re.sub(r"\s+", " ", _note(name))
     buttons = {"Add Music Folder…", "Open Web UI", "Quit"}
     for button in buttons:
         assert button in _strings("launcher.py") and f'"{button}"' in note
     quoted = set(re.findall(r'"([^"]+)"', note))
     assert quoted - buttons <= {"Windows Command Processor"}
-    wizard = (DESKTOP / "wizard.py").read_text(encoding="utf-8")
-    archive, needed = (re.search(rf"^    {const} = ([\d.]+)", wizard, re.M)[1]
-                       for const in ("_MB_ARCHIVE_GB", "_MB_NEEDED_GB"))
-    assert f"about {archive} GB to download, {needed} GB free" in note
+    size = dump_sizes.MUSICBRAINZ.said()
+    assert f"about {size['archive_gb']} GB to download, {size['needs_gb']} GB free while it installs" in note
     assert "does not go to sleep by itself" in note
 
 

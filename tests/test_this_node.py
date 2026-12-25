@@ -1042,18 +1042,46 @@ def test_the_pointers_to_offline_databases_name_the_network_alone_where_none_is_
     assert "if (!dumpsOffered(data)) {" in SOURCE
 
 
+DUMP_SIZE = {"archive_gb": 8.4, "kept_gb": 26, "needs_gb": 42, "update_gb": 21,
+             "catalogue": {"albums": 4_659_347, "recordings": 41_044_428, "artists": 3_048_084}}
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
+    """What it holds, what it keeps and the free room it asks for, as the
+    node has them (desktop/dump_sizes.py): the page kept its own, 21 GB kept
+    where the tables took 26."""
+    fns = (_block("function fmtCompact(n) {") + _block("const DUMP_FAMILIES = {", "\n  };\n")
+           + _block("function _dumpFailed(d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
+    d = {"loaded": False, "cut": False, "catalogue": {}, "update": {}}
+    lb = {"archive_gb": 25, "kept_gb": 1, "needs_gb": 37, "update_gb": 37, "catalogue": None}
+    stubs = "const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, _dumpCheckHTML = () => '';\n"
+    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([_dumpBlockHTML('mb', %s), "
+                          "_dumpBlockHTML('lb', %s)]));" % (json.dumps({**d, "size": DUMP_SIZE}),
+                                                            json.dumps({**d, "size": lb}))],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    mb, stats = json.loads(out.stdout)
+    assert ("Puts <b>4.7M albums</b> and <b>41M recordings</b> by <b>3M artists</b> next to your library" in mb)
+    assert ("Optional · ~26 GB in the database once loaded. Needs ~42 GB free while it installs: the ~8.4 GB archive is "
+            "deleted afterwards. A later update needs ~21 GB free while it runs." in mb)
+    assert ("Optional · ~1 GB in the database once loaded. Needs ~37 GB free while it installs: the ~25 GB archive is "
+            "deleted afterwards." in stats)
+
+
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_screen_says_what_in_the_machine_stands_against_the_databases():
     """Reached by its address: the machine's memory or its card, in the words
     of what it is, never a word of Nano, of a profile or of the AI models."""
     fns = _block("function dumpsObstacleWords(o) {")
-    out = subprocess.run([NODE, "-e", fns + "console.log(JSON.stringify(%s.map(dumpsObstacleWords)));"
+    out = subprocess.run([NODE, "-e", fns + f"const size = {json.dumps(DUMP_SIZE)};"
+                          + "console.log(JSON.stringify(%s.map(o => dumpsObstacleWords(o, size))));"
                           % json.dumps([MEMORY, CARD])], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     memory, card = json.loads(out.stdout)
     rest = (" This node settles artist and album names, and listening statistics, from other Sautium nodes' answers "
             "instead.")
-    size = ("The MusicBrainz catalogue alone is a 7.5 GB download that takes about 21 GB in the database and hours to "
+    size = ("The MusicBrainz catalogue alone is an 8.4 GB download that takes about 26 GB in the database and hours to "
             "load — more than ")
     assert memory == ("Not offered on this machine: it has 3.8 GB of memory. " + size
                       + "a machine with under 8 GB of memory can carry." + rest)
@@ -1076,6 +1104,7 @@ def test_a_databases_row_says_a_load_that_was_cut():
              {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},
              {"loaded": True, "cut": True, "update": {"error": "insufficient disk"}},
              {"loaded": False, "cut": True, "update": {"error": "insufficient disk"}}]
+    cases = [{"size": DUMP_SIZE, "catalogue": {}, **d} for d in cases]
     stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, fmtCompact = String,"
              "fmtRelative = String, _dumpCheckHTML = () => '';\n")
     out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(d => _dumpBlockHTML('mb', d))));"

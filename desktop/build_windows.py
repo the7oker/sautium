@@ -36,6 +36,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from desktop import dump_sizes  # noqa: E402
 from desktop.build_common import (  # noqa: E402
     APP_NAME, BUILD_DIR, CACHE_DIR, DIST_DIR, VERSION, run, stage_payload,
     unpack_runtime,
@@ -82,8 +83,8 @@ good connection, and needs the internet:
   1. Sautium fetches its current version from GitHub, or takes the copy that
      came with this installer when GitHub cannot be reached.
   2. A short wizard asks for your account, whether you want an AI assistant,
-     and whether to download the music catalogue: about 7.5 GB to download,
-     33 GB free while it installs. It downloads in the background. Untick it
+     and whether to download the music catalogue: about {archive_gb} GB to download,
+     {needs_gb} GB free while it installs. It downloads in the background. Untick it
      if you just want to look around; you can download it later.
   3. PostgreSQL and the Python runtime download, about 0.7 GB, and the
      database is made.
@@ -184,7 +185,8 @@ def stage_git() -> None:
 def stage_static() -> None:
     shutil.copy2(BOOTSTRAP, STAGE / "bootstrap.py")
     write_ico(STAGE / f"{APP_NAME}.ico")
-    (STAGE / "First launch.txt").write_text(FIRST_LAUNCH_NOTE, encoding="utf-8")
+    (STAGE / "First launch.txt").write_text(
+        FIRST_LAUNCH_NOTE.format(**dump_sizes.MUSICBRAINZ.said()), encoding="utf-8")
 
 
 # ================================================================
