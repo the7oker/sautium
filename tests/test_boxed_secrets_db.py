@@ -541,16 +541,12 @@ def mailbox(node, worker, monkeypatch):
         def sign(message):
             return key.sign(message).signature
 
-    async def born():
-        return True
-
     async def cert(refresh=False):
         return json.loads(urllib.request.urlopen(f"{worker}/birth-certificate?pubkey={pub}").read())
     monkeypatch.setattr(p2p, "VERIFY_WORKER_URL", worker)
     monkeypatch.setattr(p2p, "_get_identity", identity)
     monkeypatch.setattr(p2p, "_get_private_key", lambda: Key)
-    monkeypatch.setattr(p2p, "_born", born)
-    monkeypatch.setattr(p2p, "_get_own_birth_cert", cert)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
 
     def mailed_code(to):
         mails = json.loads(urllib.request.urlopen(worker + "/__harness/mails", timeout=10).read())
@@ -1323,8 +1319,8 @@ def _an_invite_to_send(node, monkeypatch) -> dict:
     async def verified():
         return {"email": "owner@example.org", "verified": True}
 
-    async def born():
-        return True
+    async def cert(refresh=False):
+        return {"pubkey": "ab" * 32}
 
     async def send(path, payload):
         node.sent.append(path)
@@ -1334,7 +1330,7 @@ def _an_invite_to_send(node, monkeypatch) -> dict:
         "invite_code": node_identity.make_invite_code("owner", bytes.fromhex("ab" * 32)),
         "public_key_hex": "ab" * 32, "username": "owner", "email": "owner@example.org"})
     monkeypatch.setattr(p2p, "email_status", verified)
-    monkeypatch.setattr(p2p, "_born", born)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
     monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
     monkeypatch.setattr(p2p, "_worker_post", send)
     return {}

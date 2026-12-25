@@ -42,14 +42,14 @@ def _account(monkeypatch, verified: bool, identity_dir) -> list:
         sent.append(path)
         return {"status": "sent", "verified_sender": True, "invite_id": "9e114e70-db9a-664c-1804-84e25be59859"}
 
-    async def born():
-        return True
+    async def cert(refresh=False):
+        return {"pubkey": "ab" * 32}
 
     monkeypatch.setattr(p2p, "_get_identity", lambda: {
         "invite_code": "alice#ABCD-EF01-2345", "public_key_hex": "ab" * 32,
         "email": "alice@example.org", "username": "alice"})
     monkeypatch.setattr(p2p, "email_status", status)
-    monkeypatch.setattr(p2p, "_born", born)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
     monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
     monkeypatch.setattr(p2p, "_worker_post", post)
     monkeypatch.setattr(p2p, "_db_execute", lambda *a, **k: {"id": 1})     # the reservation's row
@@ -211,6 +211,60 @@ def test_a_node_whose_key_the_worker_cannot_certify_now_holds_no_certificate(mon
     assert asyncio.run(p2p._get_own_birth_cert(refresh=True)) is None
 
 
+class _ByRoute(_Refusing):
+    """httpx.AsyncClient answering by the request's method and path."""
+    answers = {}
+
+    async def post(self, url, json=None, headers=None):
+        return self._of("POST", url)
+
+    async def get(self, url, params=None, headers=None):
+        return self._of("GET", url)
+
+    def _of(self, method, url):
+        answer = self.answers[method, httpx.URL(url).path]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+_WAITED_ON = {
+    "send-code": lambda: p2p.email_send_code(opened=(p2p.EmptyPayload(), lambda answer: answer)),
+    "verify-code": lambda: p2p.email_verify_code(opened=(p2p.VerifyCodeRequest(code="ABC123"), lambda answer: answer)),
+    "invite": lambda: p2p.invite_by_email(HOST, p2p.InviteByEmailRequest(to_email="friend@example.net")),
+}
+
+
+@pytest.mark.parametrize("route", list(_WAITED_ON))
+@pytest.mark.parametrize("issuance, status, said", [
+    (httpx.Response(503, json={"error": "temporarily unavailable"}), 502,
+     "The verification service is closed for a while. Try again later."),
+    (httpx.Response(403, json={"error": "invalid signature"}), 400,
+     "The verification service refused this: invalid signature."),
+    (httpx.ConnectError("no route"), 502,
+     "The verification service cannot be reached. Check the internet connection and try again."),
+    (httpx.Response(200, json={"pubkey": "ab" * 32, "signature": "00"}), 502, p2p._NOT_BORN),
+])
+def test_a_node_not_born_yet_hears_why_from_the_routes_a_person_waits_on(monkeypatch, tmp_path, route, issuance,
+                                                                         status, said):
+    """No certificate yet, and the Worker issues none — closed by the owner's
+    brake, which lets the read go on: its reason, not a word on a connection
+    that works. The caller nobody waits on holds no certificate, as before."""
+    kept = p2p._worker_post, p2p._own_birth_cert
+    _account(monkeypatch, verified=True, identity_dir=tmp_path)
+    monkeypatch.setattr(p2p, "_worker_post", kept[0])
+    monkeypatch.setattr(p2p, "_own_birth_cert", kept[1])
+    monkeypatch.setattr(p2p.httpx, "AsyncClient", _ByRoute)
+    monkeypatch.setattr(_ByRoute, "answers", {
+        ("GET", "/birth-certificate"): httpx.Response(404, json={"error": "not issued"}),
+        ("POST", "/birth-certificate"): issuance})
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(_WAITED_ON[route]())
+    assert (refused.value.status_code, refused.value.detail) == (status, said)
+    assert asyncio.run(p2p._get_own_birth_cert()) is None and asyncio.run(p2p._born()) is False
+    assert asyncio.run(p2p._worker_check_email(p2p._get_identity())) is None       # the status's own road
+
+
 def test_the_friends_screen_asks_the_worker_once_a_minute_and_forty_times_a_day(monkeypatch):
     from collections import deque
     clock = [1000.0]
@@ -278,20 +332,20 @@ def test_a_refusal_of_this_node_without_a_date_is_no_word_on_the_clock(monkeypat
     assert _accept(monkeypatch, 404, {"reason": "not_found", "error": "no such invite"}) == "not_found"
 
 
-async def _busy_cert():
+async def _busy_cert(refresh=False):
     raise HTTPException(429, "The verification service is busy — please try again in a minute.")
 
 
 def test_a_key_is_born_when_its_certificate_is_held_and_a_busy_worker_says_so_where_a_person_waits(monkeypatch):
-    async def held():
+    async def held(refresh=False):
         return {"pubkey": "ab" * 32}
 
-    async def none():
+    async def none(refresh=False):
         return None
     for cert, born in ((held, True), (none, False)):
-        monkeypatch.setattr(p2p, "_get_own_birth_cert", cert)
+        monkeypatch.setattr(p2p, "_own_birth_cert", cert)
         assert asyncio.run(p2p._born()) is born and asyncio.run(p2p._born_quietly()) is born
-    monkeypatch.setattr(p2p, "_get_own_birth_cert", _busy_cert)
+    monkeypatch.setattr(p2p, "_own_birth_cert", _busy_cert)
     with pytest.raises(HTTPException) as busy:
         asyncio.run(p2p._born())
     assert busy.value.status_code == 429
@@ -300,7 +354,7 @@ def test_a_key_is_born_when_its_certificate_is_held_and_a_busy_worker_says_so_wh
 
 def test_a_busy_worker_is_busy_to_the_person_and_no_answer_to_a_background_call(monkeypatch):
     from desktop.p2p import chat_wire
-    monkeypatch.setattr(p2p, "_get_own_birth_cert", _busy_cert)
+    monkeypatch.setattr(p2p, "_own_birth_cert", _busy_cert)
     monkeypatch.setattr(p2p, "_get_identity", lambda: {
         "invite_code": "alice#ABCD-EF01-2345", "public_key_hex": "ab" * 32,
         "email": "alice@example.org", "username": "alice"})
