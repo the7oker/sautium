@@ -818,7 +818,7 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     assert states == [["idle"], []]
 
 
-def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch):
+def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch, tmp_path):
     mb = pytest.importorskip("mb_dump_load")
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
@@ -841,7 +841,7 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     def transaction():
         yield SimpleNamespace(execute=lambda *a: None, rowcount=0)
     monkeypatch.setattr("db_pool.transaction", transaction)
-    monkeypatch.setattr(mb, "VERSION_PATH", os.devnull)
+    monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()
     assert steps[:len(archives)] == [("download", a) for a in archives]

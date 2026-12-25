@@ -48,9 +48,11 @@ import subprocess
 import tarfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Callable, Dict, Optional
 
 from desktop import db_init, dump_sizes, tls_trust
+from desktop.config_manager import write_whole
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 import dump_common
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
@@ -900,8 +902,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     # would pass for its own, its presence telling a timed asker what this node
     # once fetched.
     db_execute("DELETE FROM mb_slice_blobs WHERE dump_version <> %s OR match_key IS NULL", (version,))
-    with open(VERSION_PATH, "w") as f:
-        f.write(version)
+    write_whole(Path(VERSION_PATH), version.encode(), mode=0o644)
     # Completion marker IN THE DB — the per-DSN truth that a FULL load
     # finished here. The VERSION file alone can't carry that: it is shared
     # between runtimes on a dev host, and slice imports populate mb_artist

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import subprocess
 import sys
 import tarfile
@@ -267,6 +268,24 @@ def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
     assert not mb.cut_short()
     ddl = dump_common.collect_index_ddl(node.conn, ["mb_artist"], str(saved))
     assert json.loads(saved.read_text()) == ddl and len(ddl["mb_artist"]) == len(node.whole["mb_artist"])
+
+
+def test_the_versions_file_is_kept_whole_or_not_at_all(node, job, monkeypatch):
+    """The power went as it was written: an empty file beside a catalogue
+    loaded whole had the next check fetch the 8 GB again."""
+    from desktop import config_manager
+    real = config_manager.sync_file
+
+    def sync(fd):
+        if ".VERSION." in os.readlink(f"/proc/self/fd/{fd}"):
+            raise Cut()
+        real(fd)
+    with monkeypatch.context() as m:
+        m.setattr(config_manager, "sync_file", sync)
+        node.cut_at("nothing")
+    assert mb.loaded_version() == OLD and [p.name for p in node.data.glob("*VERSION*")] == ["VERSION"]
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
 
 
 def _keys(node):

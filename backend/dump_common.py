@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, node_backup, tls_trust
+from desktop.config_manager import write_whole
 from desktop.dump_sizes import Dump, gb_asked, gb_free
 
 logger = logging.getLogger("dump_common")
@@ -502,12 +503,7 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
            for table, live in live_index_ddl(conn, tables).items()}
     # On the disk before the first drop commits: a power cut that keeps the
     # commit must keep this
-    part = saved_ddl_path + ".part"
-    with open(part, "w") as f:
-        json.dump(ddl, f, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(part, saved_ddl_path)
+    write_whole(Path(saved_ddl_path), json.dumps(ddl, indent=1).encode())
     return ddl
 
 
