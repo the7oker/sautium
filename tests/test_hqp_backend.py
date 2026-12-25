@@ -14168,6 +14168,87 @@ def test_a_stream_landed_in_another_shape_takes_no_entry_of_theirs(fake, monkeyp
         b.shutdown()
 
 
+def test_a_restart_amid_the_attachs_hand_over_is_read_though_the_rest_is_refused(fake, monkeypatch):
+    """HQPlayer restarts after the first track of the attach's hand-over, and
+    refuses the rest: its share is not mounted yet. Nothing it takes says that
+    its playlist is gone — the restart does: it gets the queue at its next
+    answer, what it refuses then a gap."""
+    from playback import manager as manager_mod
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    adds, real = [], HQPlayerClient.playlist_add
+
+    def added(self, uri, **kw):
+        took = real(self, uri, **kw)
+        adds.append(uri)
+        if len(adds) == 1:
+            fake.restart()
+            fake.refuse.update(("A/02", "A/03"))
+        elif len(adds) == 3:
+            fake.refuse.clear()
+        return took
+    monkeypatch.setattr(HQPlayerClient, "playlist_add", added)
+    b = _attach(mgr)
+    try:
+        assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                     timeout=20), (b._mirror, b._lost_by, fake.playlist)
+    finally:
+        b.shutdown()
+
+
+def test_a_restart_amid_the_attachs_hand_over_leaves_the_spot_where_it_was(fake, monkeypatch):
+    """The output is switched to a stopped HQPlayer with the queue at the
+    second track's 90 s, and HQPlayer restarts amid the hand-over: the next
+    Play goes on from there."""
+    from playback import manager as manager_mod
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    _restarts_amid(fake, monkeypatch, 1)
+    b = _attach(mgr)
+    try:
+        b.resume_at(2, 90.0)
+        assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                     timeout=20), (b._mirror, fake.playlist)
+        assert b._spot_at() == (2, 90), b._spot_at()
+    finally:
+        b.shutdown()
+
+
+def test_a_restart_between_the_two_parts_of_a_presss_hand_over_starts_no_other_track(
+        fake, output, monkeypatch):
+    """A track is added while a tap on the first one hands HQPlayer the queue,
+    and goes behind it as that is over. HQPlayer restarted between: the track
+    added lands alone in its playlist, at the place of the one tapped. It is
+    not started, and HQPlayer gets the queue whole."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    adds, real, played = [], HQPlayerClient.playlist_add, []
+
+    def added(self, uri, **kw):
+        took = real(self, uri, **kw)
+        adds.append(uri)
+        if len(adds) == 3:
+            grown = threading.Thread(target=lambda: mgr.append([_item("E:/Music/A/04.flac", 4)]), daemon=True)
+            grown.start()
+            grown.join(10)
+            fake.restart()
+        return took
+    monkeypatch.setattr(HQPlayerClient, "playlist_add", added)
+    sounds = fake._took
+
+    def took(*a, **kw):
+        sounds(*a, **kw)
+        played.append(fake.playlist[fake.track - 1] if 1 <= fake.track <= len(fake.playlist) else None)
+    monkeypatch.setattr(fake, "_took", took)
+    assert b.select(1, "track-1")
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)] and b._mirror == "step",
+                 timeout=20), (b._mirror, fake.playlist)
+    assert _A.format(4) not in played, played
+
+
 def test_a_rebuild_checks_the_entry_read_in_the_playlist_hqplayer_holds_not_the_one_it_hands(
         fake, output, monkeypatch):
     """HQPlayer's Status names no URI (HQPlayer 5): its place says which

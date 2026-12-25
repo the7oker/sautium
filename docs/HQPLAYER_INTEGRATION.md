@@ -1360,7 +1360,10 @@ comes after the control port answers again — so neither can end the wait.
   request, only then: still holding what it took, the rest follows behind;
   without it, HQPlayer restarted, and the hand-over ends as one it answered
   nothing of — the mirror lost, the queue handed back at its next answer, a
-  new queue refused as before its first track, no start by a place. Until
+  new queue refused as before its first track, no start by a place. So does
+  the second part of a play press's, the tracks added while it went. A
+  restart whose rest HQPlayer refuses, none taken to look for, is read at the
+  poller's first answer, at an attach too. Until
   then the rest landed in the empty playlist and the mirror was called in
   step: the first tracks missing, the start on the second.
 - **What HQPlayer refuses whole** — every file it was handed (the disk or

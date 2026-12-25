@@ -381,8 +381,8 @@ def _poll_interval(failures: int) -> float:
     return 1.0 if failures <= 0 else min(2.0 ** min(failures, 4), 15.0)
 
 
-def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
-                         clear_first: bool = False) -> tuple[list, int]:
+def _add_uris_with_retry(link: HqpLink, uris: list[str], *, clear_first: bool = False,
+                         behind: Optional[tuple] = None) -> tuple[list, int]:
     """Append URIs to the HQPlayer playlist, one PlaylistAdd each. MUST be
     called inside a command sequence on `link` (HqpLink.command); its
     refusals — a build, an item superseded, a link let go — end the batch
@@ -407,7 +407,8 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
     is read, and one without what it had taken is a restart's — the batch
     ends there with nothing of it handed over, for HQPlayer to get the queue
     back; added to on, it would be a queue without its first tracks, and a
-    start by place another track.
+    start by place another track. `behind`: the hand-over this batch goes on
+    with — (losses as it began, the URIs HQPlayer took of it).
 
     Returns one flag per URI, in order — taken or not — and where the batch
     stopped because HQPlayer did not answer or could not be reached: the
@@ -427,7 +428,7 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
     # HQPlayer's connections ended as the batch's first entry went, and as its
     # playlist was read since: taken before the request, which another thread's
     # may find the connection ended right after
-    run = None
+    run, before = behind or (None, [])
     for i, uri in enumerate(uris):
         clear = clear_first and not any(taken)
         ok = answered = False
@@ -464,7 +465,7 @@ def _add_uris_with_retry(link: HqpLink, uris: list[str], *,
             run = ended
         elif ok and hqp.losses != run:
             run = hqp.losses
-            if not _in_playlist(hqp, [u for u, t in zip(uris, taken) if t]):
+            if not _in_playlist(hqp, before + [u for u, t in zip(uris, taken) if t]):
                 logger.warning("HQPlayer restarted while it was handed %d tracks — what it had taken "
                                "is gone", len(uris))
                 return [False] * len(uris), 0
@@ -1384,6 +1385,9 @@ class _Press(_Words):
         self.spot_gen = spot_gen
         # Its rebuild's Stop went: HQPlayer is stopped whatever follows
         self.stopped = False
+        # What HQPlayer took of it, and its connections ended as it began
+        # (_add_uris_with_retry: `behind`)
+        self.took: tuple = (0, [])
         # Begun while another controller held HQPlayer (_taken): a Stop the
         # node did not send while its start goes is that controller's
         # (diag.Attempt.taken_back, ROON-COEX §6.2 P6) — and whether it held
@@ -1498,8 +1502,8 @@ class HqpBackend(PlayerBackend):
         # poller last had an answer — at the start, the link's last answer
         # (losses_seen), read by the attachment before: one more since is
         # HQPlayer back — a restart drops the connection — never a reconnect
-        # of our own
-        self._losses = 0
+        # of our own. As the attach began to hand it the queue, where it did
+        self._losses: Optional[int] = None
         # HQPlayer restarted: every status says so (`restarted`) until one is
         # said with HQPlayer sounding or holding a track, or stopped with the
         # queue handed back — no one's stop of the listen, and no end of the
@@ -1933,7 +1937,8 @@ class HqpBackend(PlayerBackend):
             # frames it shows wakes the poller
             self._meter_attachment = hqp_meter.meter.attach(link.host, link.port + 1, self._sound_began)
             seen = link.losses_seen
-            self._losses = link.client.losses if seen is None else seen
+            if seen is not None or self._losses is None:
+                self._losses = link.client.losses if seen is None else seen
             self._running = True
             self._thread = threading.Thread(target=self._poll_loop, daemon=True,
                                             name="hqp-status-poller")
@@ -2006,6 +2011,7 @@ class HqpBackend(PlayerBackend):
             # first slot, unless the output before stood on another (resume_at)
             self._set_spot(self._queue.item_at(1), 0)
             return True
+        self._losses = self._link.client.losses     # a restart from here on is read as one
         try:
             self._remirror()
             return True             # what it did not get of it, it gets at its next answer
@@ -7305,8 +7311,10 @@ class HqpBackend(PlayerBackend):
                         self._clears_for(uris)
                         if _hqp_safe(self._link, lambda h: h.stop(), "Stop"):
                             press.stopped = True
+                        run = self._link.client.losses
                         taken, unsent = _add_uris_with_retry(self._link, uris,
                                                              clear_first=True)
+                        press.took = run, [u for u, t in zip(uris, taken) if t]
                         # Nothing of the queue for this HQPlayer — emptied
                         # while the press waited its turn, every slot a gap
                         # here — has no add to carry the clear: a PlaylistClear
@@ -7453,11 +7461,12 @@ class HqpBackend(PlayerBackend):
         rest = now[len(holds):]
         if rest:
             uris = [self._uri_for(it) for it in rest]
-            added, unsent = self._cmd(lambda h: _add_uris_with_retry(self._link, uris),
+            added, unsent = self._cmd(lambda h: _add_uris_with_retry(self._link, uris, behind=press.took),
                                       item=press.item)
             self.poke()
             if not self._took(rest, added, unsent, "queued while HQPlayer took the queue"):
-                return holds
+                # Restarted since it took the queue: no place in it to start from
+                return holds if self._link.client.losses == press.took[0] else []
             holds += [it for it, t in zip(rest, added) if t]
         self._in_step()
         return holds
