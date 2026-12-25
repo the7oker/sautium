@@ -14097,10 +14097,11 @@ def test_a_press_a_restart_falls_into_starts_no_track_by_a_place_that_moved(fake
 
 
 @pytest.mark.parametrize("state", ["paused", "playing"])
-@pytest.mark.parametrize("after", [1, 3])
+@pytest.mark.parametrize("after", [1, 3, 4])
 def test_a_new_order_a_restart_cuts_keeps_the_place(fake, output, monkeypatch, state, after):
     """HQPlayer rests paused in the third track of four, or plays it, and gets
-    a new order as a whole: it restarts amid that. It gets the queue back,
+    a new order as a whole: it restarts amid that, or once it took the last
+    track of it, before the start. It gets the queue back,
     stopped, and the next Play goes on in that track at the second it was at
     — not from the top of the queue."""
     mgr, b = output
@@ -14124,6 +14125,24 @@ def test_a_new_order_a_restart_cuts_keeps_the_place(fake, output, monkeypatch, s
     _settled(fake)
     assert ("Seek", {"position": str(at)}) in fake.commands[n:], fake.commands[n:]
     assert fake.track == 4 and fake.state == int(PlaybackState.PLAYING)
+
+
+@pytest.mark.parametrize("after", [1, 3])
+def test_a_tap_a_restart_cuts_keeps_its_track(fake, output, monkeypatch, after):
+    """A tap hands HQPlayer the queue, and HQPlayer restarts after the first
+    track of it, or after the last, before the start goes. It gets the queue
+    back, stopped, and the next Play starts the track tapped."""
+    mgr, b = output
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    adds = _restarts_amid(fake, monkeypatch, after)
+    assert b.select(2, "track-2")
+    assert _wait(lambda: len(adds) > after and fake.playlist == [_A.format(i) for i in (1, 2, 3)]
+                 and b._mirror == "step", timeout=60), (b._mirror, fake.playlist)
+    _settled(fake)
+    assert fake.state == int(PlaybackState.STOPPED) and b._spot_at() == (2, 0), b._spot_at()
+    assert b.play()
+    _settled(fake)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
 
 
 def test_a_connection_lost_amid_a_hand_over_goes_on_where_hqplayer_kept_what_it_took(

@@ -5991,6 +5991,20 @@ class HqpBackend(PlayerBackend):
             return self._leave_spot(att, item, second)
         return False
 
+    def _start_lost_to_a_restart(self) -> None:
+        """HQPlayer restarted under a start sent and watched still: that run
+        is gone with it, so it is on its way no more (_start_on_its_way), and
+        the spot stays where it was to start — the next Play goes there, not
+        to the top of the queue. Called on the poller."""
+        att = self._attempt
+        if att is None or att.t0 is None or att.target is None:
+            return
+        att.request_end("superseded")
+        item, second = att.target
+        with self._spot_lock:
+            if self._spot is None:
+                self._spot, self._spot_gen = (item, int(second)), self._spot_gen + 1
+
     def _leave_spot(self, att: diag.Attempt, item: QueueItem, second: float) -> bool:
         """The spot a start HQPlayer did not play leaves at its track and
         second, unless one was set since: whether it did. Called on the
@@ -6534,8 +6548,10 @@ class HqpBackend(PlayerBackend):
             self._drifted("HQPlayer came back with its playlist emptied, its take counting on", expect=expect,
                           only_from=("step", "tail", "lost"), theirs=True)
         elif self._verify_mirror and self._return_may_be_restart:
-            return self.lose_mirror("HQPlayer came back with a different playlist (restarted?)",
-                                    expect=expect)
+            if not self.lose_mirror("HQPlayer came back with a different playlist (restarted?)",
+                                    expect=expect):
+                return False
+            self._start_lost_to_a_restart()
         elif self._mirror == "tail" and self._tail_holds(playlist, layout, status):
             return True
         elif self._mirror in ("step", "tail"):
