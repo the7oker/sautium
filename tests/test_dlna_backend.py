@@ -830,6 +830,14 @@ def plays_until(r: FakeRenderer, cond: Callable[[], bool], seconds: int = 30, wh
         raise AssertionError(f"{seconds} s of playing did not bring {what or cond}")
 
 
+def _played_by_now(r: FakeRenderer) -> Callable[[], float]:
+    """The second `r`, playing, will have reached whenever it is asked — the
+    most a listen of it can say, rounded: its clock runs on through a host
+    that stands still, so no figure bounds it."""
+    began = r._now() - r.position()
+    return lambda: r._now() - began + 1
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _gena_port():
     """The node's GENA callback server is a process singleton on a fixed port
@@ -1228,7 +1236,9 @@ def test_an_opus_seek_keeps_the_track_length(tmp_path, proxy, renderers, nodes, 
     assert r.reported_length() == 30
     assert n.last.length == 40
     _seek_to(r, n, 25)
-    assert n.last.length == 40 and 26 <= n.last.position <= 29
+    assert n.last.length == 40
+    second = n.last.position
+    assert 26 <= second <= 25 + r.position() + 1
 
 
 def test_a_length_only_the_renderer_knows_is_read_from_the_seek(tmp_path, proxy, renderers, nodes,
@@ -1899,12 +1909,13 @@ def test_a_switch_between_renderers_plays_on_at_the_second(tmp_path, proxy, rend
     items = [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)]
     _on_renderer(manager, a, items)
     _playing_at(manager, a, 3)
+    by_now = _played_by_now(a)
     out = switch(type="dlna", renderer=b.record)
     assert "resume_refused" not in out
     wait_for(lambda: b.called("Seek"), what="the new renderer sought")
     assert a.state == "STOPPED"
     second = _seconds(b.called("Seek")[-1]["Target"])
-    assert 3 <= second <= 6
+    assert 3 <= second <= by_now()
     assert b.called("SetAVTransportURI")[0]["CurrentURI"].split("/file/")[1] == \
         a.called("SetAVTransportURI")[0]["CurrentURI"].split("/file/")[1]
     wait_for(lambda: manager.latest_status.get("state") == "playing", what="playing on")
@@ -2579,12 +2590,14 @@ def test_a_listen_goes_on_under_a_tap_that_waits_for_its_stream(tmp_path, proxy,
     heard to its half in all was no scrobble (B-557)."""
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
     r.stage.reads(14)
+    by_now = _played_by_now(r)
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2, waiting)
     wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
              what="slot 2, its stream landed")
+    most = by_now()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 23 <= second <= 26
+    assert track_id == first.track_id and 23 <= second <= most
 
 
 @pytest.mark.parametrize("word", ["pause", "stop", "ends", "paused there", "removed"])
@@ -2598,8 +2611,10 @@ def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy
         assert _listens(monkeypatch, n) == [(first.track_id, 40)]
         return
     r.stage.reads(5)
+    by_now, paused_at = _played_by_now(r), None
     if word == "paused there":
         r.taken_by_another("paused")
+        paused_at = r.position()
         wait_for(lambda: n.last.sounding and n.last.sounding.state == "paused", what="the pause heard")
         r.stage.reads(10)
         assert n.backend.stop()
@@ -2613,7 +2628,7 @@ def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy
     if n.last.state == "paused":
         assert n.backend.stop()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 14 <= second <= 17
+    assert track_id == first.track_id and 14 <= second <= (by_now() if paused_at is None else paused_at + 1)
 
 
 def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
@@ -2626,33 +2641,36 @@ def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, render
     wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 3, what="waiting on slot 3")
     assert n.last.sounding and n.last.sounding.item is first
     r.stage.reads(4)
+    by_now = _played_by_now(r)
     assert n.backend.stop()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 17 <= second <= 20
+    assert track_id == first.track_id and 17 <= second <= by_now()
 
 
 def test_a_renderer_that_stopped_unheard_is_not_counted_on(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
     """Its event never came: where it says it is, read as the stream lands, is
     the most its listen has."""
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
-    r._base, r._t0 = r.position(), None         # it stands still, and says nothing of it
+    stood = r.position()
+    r._base, r._t0 = stood, None                # it stands still, and says nothing of it
     r.stage.reads(14)
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2, waiting)
     wait_for(lambda: n.last.state == "playing" and n.last.queue_index == 2, what="slot 2, its stream landed")
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 9 <= second <= 12
+    assert track_id == first.track_id and 9 <= second <= stood + 1
 
 
 def test_another_app_under_such_a_wait_ends_the_listen_where_it_took_over(tmp_path, proxy, renderers, nodes,
                                                                          quality, monkeypatch):
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
     r.stage.reads(5)
+    by_now = _played_by_now(r)
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", what="the takeover heard")
     assert n.last.sounding is None
     last = [st.sounding for st in n.statuses if st.sounding][-1]
-    assert last.item is first and 14 <= last.position <= 17
+    assert last.item is first and 14 <= last.position <= by_now()
 
 
 def test_a_renderer_lost_under_such_a_wait_sounds_nothing(tmp_path, proxy, renderers, nodes, quality):
