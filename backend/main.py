@@ -2699,6 +2699,8 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             said, outcome = req["removal"]
             state["progress"] = f"{said.rstrip('.')}. {state['progress']}"
             state["result"] = {**outcome, **state["result"]}
+            if "prune" in outcome:      # a Rescan's own figures beside the removal's: the page says its refusal
+                state["result"]["prune"] = {**outcome["prune"], **state["result"]["prune"]}
         if replaces_plan:
             with _scan_lock:
                 state["prune_plan"] = plan
@@ -2798,10 +2800,11 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         with _scan_lock:
             state["prune_plan"] = again
             state["running"] = False
-            if _scan_pending is not None:
+            if _scan_pending is not None and not (again and _scan_pending["prune"]):
                 # A round waits — the one this removal asked for, or the
                 # watcher's — and takes the screen in a moment: its outcome
-                # holds this one, or nobody reads what was removed
+                # holds this one, or nobody reads what was removed. Not a
+                # question asked again, before a Rescan: it asks its own
                 _scan_pending["removal"] = (state["progress"], state["result"])
         notify_library_subscribers()
         _announce_done()

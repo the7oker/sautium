@@ -808,6 +808,39 @@ def test_a_removal_that_asks_for_no_round_keeps_its_outcome_beside_the_watchers(
     assert state["progress"].startswith(f"{said}. ") and held(state["result"])
 
 
+@pytest.mark.parametrize("ends", ["refused", "grew"])
+def test_a_rescan_that_waits_behind_a_removal_says_its_own_question(
+        cur, library, template, main_module, monkeypatch, ends):
+    """Asked for by another page: it has figures of its own (`prune`), beside
+    which the removal's refusal stays; and a question the removal asked again
+    is the Rescan's to ask."""
+    import scanner
+    two, three = (_flac(template, library / "Live" / f"{t}.flac", t, "Aurora", "Live") for t in ("Two", "Three"))
+    _round(main_module)
+    held = two.read_bytes()
+    two.unlink()
+    _round(main_module, prune=True)
+    plan = main_module._scan_state["prune_plan"]
+    remove = scanner.prune_missing_files
+
+    def meanwhile(ids, counts, *a, **kw):
+        out = ({"refused": scanner.REMOVAL_UNREACHABLE} if ends == "refused" else
+               remove(ids, dict.fromkeys(counts, 0), *a, **kw))       # more than the question named
+        assert bool(out.get("grew")) is (ends == "grew")
+        two.write_bytes(held)                       # back before the Rescan looks
+        assert main_module.request_scan(prune=True, by_person=True)
+        return out
+    monkeypatch.setattr(scanner, "prune_missing_files", meanwhile)
+    asyncio.run(main_module.scan_prune(plan["id"], True))
+    _job_ended(main_module)
+    state = main_module._scan_state
+    assert state["prune_plan"] is None and "prune_plan" not in state["result"]
+    assert "wait for your answer" not in state["progress"] and "Scan complete" in state["progress"]
+    if ends == "refused":
+        assert (state["result"]["plan_id"], state["result"]["prune"]["refused"]) == (
+            plan["id"], scanner.REMOVAL_UNREACHABLE)
+
+
 def test_a_damaged_copy_of_two_is_an_uncut_image_not_a_copy_that_went(cur, library, main_module, live):
     shutil.copytree(library / "Live", library / "Live copy")
     _round(main_module)
