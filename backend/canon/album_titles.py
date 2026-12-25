@@ -12,7 +12,8 @@ things came of it, and each has its part here, in the order they are undone:
             folder rule of today;
   names     an album MusicBrainz does not know took the release group, and with
             it the name, of another album of its artist (canon.content's
-            attach): it drops the group and takes its own title back.
+            attach): it drops the group and takes its own title back, unless
+            another card has that title (leaving_in_turn).
 
 The step reads the stored tags and no file, and moves rows through the one
 mover (scanner.move_albums) and the one settle (canon.occurrence.
@@ -31,7 +32,7 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from sqlalchemy import text
 
@@ -43,7 +44,7 @@ from db_pool import db_query, id_batches
 from discography import release_match_key
 from models import Album
 from release_groups import names_edition
-from scanner import (LOCAL_FILES, FileSink, _own_assignment, bound_files, derive_filetag_genres,
+from scanner import (LOCAL_FILES, FileSink, _Albums, _own_assignment, bound_files, derive_filetag_genres,
                      move_albums, read_again)
 from uuid_utils import album_uuid, normalize
 
@@ -326,8 +327,8 @@ def _give_names_back(st: dict) -> None:
     the editions step parted from such a one shows its confidence and is not
     bound by it), nor a pick of the seed's."""
     rows = db_query(f"""
-        SELECT al.id::text AS album, rg.id AS grp, rg.name, array_agg(av.raw_title ORDER BY av.id) AS titles,
-               array_agg(av.raw_artist ORDER BY av.id) AS credits
+        SELECT al.id::text AS album, rg.gid::text AS rg, rg.name, array_agg(av.id ORDER BY av.id) AS copies,
+               array_agg(av.raw_title ORDER BY av.id) AS titles, array_agg(av.raw_artist ORDER BY av.id) AS credits
           FROM albums al JOIN mb_release_group rg ON rg.gid = al.musicbrainz_id
           JOIN album_variants av ON av.album_id = al.id
          WHERE al.mb_match_confidence IN ('overlap_verified', 'positional')
@@ -337,61 +338,138 @@ def _give_names_back(st: dict) -> None:
         HAVING bool_or({_REREAD.format(c='av.raw_title')}) AND NOT bool_or(av.positional_bound)
            AND bool_and(av.raw_title IS NOT NULL AND av.raw_artist IS NOT NULL)
          ORDER BY al.id""")
-    together: Dict[tuple, List[str]] = defaultdict(list)
+    together: Dict[tuple, List[dict]] = defaultdict(list)
     for r in rows:
         if all(old_names_edition(t, r["name"]) and not names_edition(t, r["name"]) for t in r["titles"]):
-            together[(r["grp"], group_key(r["titles"][0], r["credits"][0]))].append(r["album"])
+            together[(r["rg"], group_key(r["titles"][0], r["credits"][0]))].append(r)
+    given = []
     for albums in together.values():
-        held = copies_of(albums)
-        said = [s for sink, mine, _files in held for s in _on_group(sink, [c["id"] for c in mine]).values()]
+        said = [s for r in albums for sink, mine, _files in _copies_of(r["album"])
+                for s in _on_group(sink, [c["id"] for c in mine]).values()]
         if sum(said) * 2 >= len(said):
             st["groups_kept"] += len(albums)
             continue
-        give_own_titles(albums, held, st)
-        st["names_given_back"] += len(albums)
+        given += [{"album": r["album"], "rg": r["rg"], "v": v, "title": t, "credit": c}
+                  for r in albums for v, t, c in zip(r["copies"], r["titles"], r["credits"])]
+    for leaving in leaving_in_turn(given):
+        leave(leaving, st)
+        st["names_given_back"] += len(leaving)
 
 
-def copies_of(albums: List[str]) -> list:
-    """The albums' copies by who holds their files: (sink, copies, files)."""
+def _copies_of(album: str) -> list:
+    """The album's copies by who holds their files: (sink, copies, files)."""
     copies: Dict[Optional[int], list] = defaultdict(list)
-    for c in db_query("""SELECT id, raw_title AS title, raw_artist AS credit, hqp_endpoint_id AS e
-                           FROM album_variants WHERE album_id = ANY(CAST(%(a)s AS uuid[]))
-                          ORDER BY directory_path, id""", {"a": albums}):
+    for c in db_query("""SELECT id, raw_title AS title, raw_artist AS credit, directory_path AS dir, hqp_endpoint_id AS e
+                           FROM album_variants WHERE album_id = CAST(%(a)s AS uuid)
+                          ORDER BY directory_path, id""", {"a": album}):
         copies[c["e"]].append(c)
     held = []
     for e in sorted(copies, key=lambda e: (e is not None, e or 0)):
         sink = LOCAL_FILES if e is None else FileSink("hqplayer", e)
-        held.append((sink, copies[e], _copy_files(sink, [c["id"] for c in copies[e]])))
+        files = _copy_files(sink, [c["id"] for c in copies[e]])
+        held.append((sink, [c for c in copies[e] if files[c["id"]]], files))
     return held
 
 
-def give_own_titles(albums: List[str], held: list, st: dict) -> None:
-    """The albums without their release group and what came with it, each copy
-    under the title its files' tags gave it."""
-    with get_db_context() as db:
-        lock_credits(db)
-        slots, *rest = _UNGROUP_SQL
-        for album in albums:
-            tracks = list(db.execute(text(slots), {"a": album}).scalars())
-            for sql in rest:
-                db.execute(text(sql), {"a": album})
-            db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
-                            f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": tracks})
+# An album some of whose copies go to the album their own tags name: its id,
+# its copies (_copies_of), whether it goes whole, and those that are to go. It
+# goes whole where none of its copies is the group's, or the row is by its id
+# the one of a copy that goes: one of the group's own finds its group again.
+Leaving = Tuple[str, list, bool, List[dict]]
+
+
+def card_stands(db, album: str) -> bool:
+    """Whether a card has this id: an album he owns, one the discography
+    lists, one another node sent."""
+    return db.execute(text("SELECT EXISTS (SELECT 1 FROM albums WHERE id = CAST(:a AS uuid))"), {"a": album}).scalar()
+
+
+def _with_no_card_to_go_to(db, leaving: List[Leaving], movers: Set[int]) -> Set[int]:
+    """Those of `movers`, the copies that go at once, whose own title would
+    put them on a card that stands: another record's of the same name, or by
+    the folder rule one that holds a disc of theirs. Nothing says the two are
+    one, and the card has its own group, cover and tracks. A card that is
+    itself given up whole stands no more."""
+    given_up = {album for album, _held, whole, _going in leaving if whole}
+    albums: Dict[FileSink, _Albums] = {}
+    out = set()
+    for album, held, _whole, _going in leaving:
         for sink, mine, files in held:
-            _move(sink, {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
-                         for c in mine if files[c["id"]]}, st, apart=[c["id"] for c in mine], db=db)
-        db.commit()
+            if sink not in albums:
+                albums[sink] = _Albums(db, sink)
+                albums[sink].apart = movers
+            for c in mine:
+                if c["id"] not in movers:
+                    continue
+                if not (c["title"] and c["credit"]):
+                    out.add(c["id"])
+                    continue
+                target, minted = albums[sink].resolve(
+                    c["dir"], c["title"], c["credit"], {d or 1 for _f, d in files[c["id"]]}, exclude_variant=c["id"])
+                if target != album and target not in given_up and (not minted or card_stands(db, target)):
+                    out.add(c["id"])
+    return out
 
 
-def who_leaves(album: str, copies: List[dict]) -> Tuple[list, list, List[dict]]:
-    """Of `copies` (`v`, `title`, `credit`) that are not of the album's group,
-    those that leave it, after its copies by who holds them (copies_of) and
-    those that stay. A disc of bonus tracks, or another copy, is of the album
-    its tag names, whichever of that album's copies the songs are on."""
-    held, gone = copies_of([album]), {r["v"] for r in copies}
-    stay = [c for _sink, mine, files in held for c in mine if files[c["id"]] and c["id"] not in gone]
-    theirs = {group_key(c["title"], c["credit"]) for c in stay if c["title"] and c["credit"]}
-    return held, stay, [r for r in copies if group_key(r["title"], r["credit"]) not in theirs]
+def _who_leaves(albums: Dict[str, List[dict]]) -> Tuple[List[Leaving], List[dict]]:
+    """Of the copies ({album: copies}) that are not of their albums' one
+    group, those that leave, at once, and those a card of their title keeps.
+    A disc of bonus tracks, or another copy, is of the album its tag names,
+    whichever of that album's copies the songs are on."""
+    held = {album: _copies_of(album) for album in albums}
+    mine = {album: {c["id"]: c for _sink, cs, _files in parts for c in cs} for album, parts in held.items()}
+    kept: Set[int] = set()
+    with get_db_context() as db:
+        while True:
+            leaving: List[Leaving] = []
+            movers: Dict[str, Set[int]] = {}
+            for album, copies in albums.items():
+                going = {r["v"]: r for r in copies if r["v"] in mine[album] and r["v"] not in kept}
+                theirs = {group_key(c["title"], c["credit"]) for v, c in mine[album].items()
+                          if v not in going and c["title"] and c["credit"]}
+                going = {v: r for v, r in going.items() if group_key(r["title"], r["credit"]) not in theirs}
+                if not going:
+                    continue
+                whole = len(going) == len(mine[album]) or any(
+                    _minted(r["title"], r["credit"]) == album for r in going.values())
+                leaving.append((album, held[album], whole, list(going.values())))
+                movers[album] = set(mine[album] if whole else going)
+            lost = _with_no_card_to_go_to(db, leaving, set().union(*movers.values()))
+            if not lost:
+                return leaving, [r for copies in albums.values() for r in copies if r["v"] in kept]
+            for album, _held, _whole, going in leaving:
+                own = {r["v"] for r in going}
+                # where one of the group's own would have none, all of the album stays
+                kept |= own if lost & movers[album] - own else lost & own
+
+
+def leaving_in_turn(copies: List[dict]) -> Iterator[List[Leaving]]:
+    """The copies (`album`, its group `rg`, `v`, `title`, `credit`) that leave
+    their albums for those their own tags name, for the caller to move (leave)
+    before the next are asked for. The albums of one group go at once: two
+    cards of one record, by two spellings of its artist, may each be the other
+    copy's by its id. The groups go in turn, always the first that can: a card
+    a move made or took away decides the rest anew, so of two records that
+    would have one title the first has it, and a run cut short ends as a whole
+    one. What stays because a card stands is said once, at the end."""
+    waiting: Dict[str, Dict[str, List[dict]]] = defaultdict(lambda: defaultdict(list))
+    for r in copies:
+        waiting[r["rg"]][r["album"]].append(r)
+    while True:
+        stay: List[dict] = []
+        for group in sorted(waiting):
+            leaving, kept = _who_leaves(waiting[group])
+            if leaving:
+                break
+            stay += kept
+        else:
+            for r in stay:
+                logger.info("%s: %r stays in the album %s, not of its title: a card of that title, or of one that "
+                            "would go with it, stands already", r["credit"], r["title"], r["album"])
+            return
+        gone = {r["v"] for _album, _held, _whole, going in leaving for r in going}
+        waiting[group] = {album: [r for r in rs if r["v"] not in gone] for album, rs in waiting[group].items()}
+        yield leaving
 
 
 # An album's credit to an artist none of whose files, and no copy of whose
@@ -408,30 +486,44 @@ _STRAY_CREDITS = """
                         WHERE av.album_id = aa.album_id AND ta.artist_id = ar.id)"""
 
 
-def leave(album: str, copies: List[dict], held: list, stay: list, st: dict) -> None:
-    """The copies who_leaves named leave the album for the one their files'
-    tags name; where none stays, the album drops its group with them."""
-    gone = {r["v"] for r in copies}
-    if not stay or any(_minted(r["title"], r["credit"]) == album for r in copies):
-        # none is the group's, or the row is by its id the one that goes:
-        # a copy of the group's own finds its group again
-        give_own_titles([album], held, st)
-        return
-    artists = {r["a"] for r in db_query("""
-        SELECT DISTINCT ta.artist_id::text AS a FROM owned_files f
-          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-         WHERE f.album_variant_id = ANY(%(v)s)""", {"v": sorted(gone)})}
+def leave(leaving: List[Leaving], st: dict) -> None:
+    """The copies leaving_in_turn named go to the albums their files' tags
+    name, in one transaction: an album that goes whole drops its release group
+    first, and what came with it."""
+    movers = {album: {c["id"] for _sink, mine, _files in held for c in mine} if whole else {r["v"] for r in going}
+              for album, held, whole, going in leaving}
+    moves: Dict[FileSink, Moves] = defaultdict(dict)
     with get_db_context() as db:
         lock_credits(db)
-        db.execute(text("UPDATE album_variants SET release_mbid = NULL, edition = NULL WHERE id = ANY(:v)"),
-                   {"v": sorted(gone)})
-        for sink, mine, files in held:
-            going = {c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
-                     for c in mine if c["id"] in gone}
+        artists = {album: list(db.execute(text("""
+            SELECT DISTINCT ta.artist_id::text FROM owned_files f
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE f.album_variant_id = ANY(:v)"""), {"v": sorted(movers[album])}).scalars())
+            for album, _held, whole, _going in leaving if not whole}
+        for album, held, whole, _going in leaving:
+            if whole:
+                _ungroup(db, album)
+            else:
+                db.execute(text("UPDATE album_variants SET release_mbid = NULL, edition = NULL WHERE id = ANY(:v)"),
+                           {"v": sorted(movers[album])})
+            for sink, mine, files in held:
+                moves[sink].update({c["id"]: [(f, c["title"], c["credit"], d) for f, d in files[c["id"]]]
+                                    for c in mine if c["id"] in movers[album]})
+        for sink, going in moves.items():
             if going:
                 _move(sink, going, st, apart=sorted(going), db=db)
-        db.execute(text(_STRAY_CREDITS), {"a": album, "artists": sorted(artists)})
+        for album, theirs in artists.items():
+            db.execute(text(_STRAY_CREDITS), {"a": album, "artists": theirs})
         db.commit()
+
+
+def _ungroup(db, album: str) -> None:
+    slots, *rest = _UNGROUP_SQL
+    tracks = list(db.execute(text(slots), {"a": album}).scalars())
+    for sql in rest:
+        db.execute(text(sql), {"a": album})
+    db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
+                    f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": tracks})
 
 
 # ── moving ───────────────────────────────────────────────────────────────────

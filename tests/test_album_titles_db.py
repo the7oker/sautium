@@ -555,6 +555,21 @@ def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
     assert _groups(cur) == {"Берег": grp["Берег"], "Повінь (Live)": None}
 
 
+def test_a_title_another_card_has_is_not_given_back(cur, old_node):
+    """The discography lists another record of that title: the album would have its group and its tracks."""
+    grp = _mb(cur, BAND, {"Берег": KNOWN})
+    with old_node():
+        _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN) + _album(f"/music/{BAND}/Повінь", "Повінь (Live)", UNKNOWN))
+        _canon()
+    listed = str(album_uuid("Повінь (Live)", BAND))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                "VALUES (%s, 'Повінь (Live)', gen_random_uuid(), 'phantom')", (listed,))
+    before = _state(cur)
+    assert album_titles.run()["names_given_back"] == 0 and _state(cur) == before
+    cur.execute("DELETE FROM albums WHERE id = %s", (listed,))
+    assert album_titles.run()["names_given_back"] == 1 and _groups(cur) == {"Берег": grp["Берег"], "Повінь (Live)": None}
+
+
 def test_the_discs_of_one_album_are_judged_together(cur, old_node):
     """Each disc had taken the group as a card of its own, and one of them
     holds more of its songs than not: they are one album again, of its own

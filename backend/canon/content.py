@@ -663,17 +663,29 @@ _RG_FAR_S = 10           # this far off its recording's length a file holds anot
                          # whose name is not the album's (_bare) stands on the lengths too (_RG_BY_LENGTHS)
 _RG_MIN_CONTENT = 3      # the content-only path needs this many matched tracks — 1-2 track fragments
                          # trivially "cover" any release holding that track, so they must match by name
+_RG_PLACED_SHARE = 0.4   # this much of an album at a release's lengths AND at its places in the tracklist is
+                         # that release, whatever the rest is off (_RG_BY_LENGTHS). Neither says it alone: two
+                         # best-ofs share takes, two evenings of a tour their order. Of 3,043 pairs of records
+                         # with names alike and half their songs far apart one reaches it (CANON-MEND-3)
 # The lengths' word on a group whose name is not the album's, over a row `n`:
 # under a name somewhat alike (a transliteration, "… CDS", another pressing's)
-# fewer than half of the songs it covers may be far off; under one unlike it
-# fewer than a third, and half of them must have a length in MusicBrainz at all
+# fewer than half of the songs it covers may be far off, unless enough stand
+# `placed` (a bonus disc "In the Mix" has the plain songs' lengths copied onto
+# it in MusicBrainz); under one unlike it fewer than a third may, and half of
+# them must have a length in MusicBrainz at all
 _RG_BY_LENGTHS = (f"(n.so_named OR CASE WHEN n.namesim >= {_RG_NAME_MIN} THEN n.far * 2 < n.owned_cov"
+                  f" OR n.placed >= {_RG_MIN_CONTENT} AND n.placed >= {_RG_PLACED_SHARE} * n.owned_cov"
                   " ELSE n.far * 3 < n.owned_cov AND n.unsaid * 2 <= n.owned_cov END)")
+# The numbers of an album's song `t` on its files, one copy's or all, of both kinds of copy
+_RG_NUMBERS = """ARRAY(SELECT f.track_number FROM album_variants v JOIN (
+               SELECT track_id, album_variant_id, track_number FROM media_files UNION ALL
+               SELECT track_id, album_variant_id, track_number FROM hqp_library_files) f ON f.album_variant_id = v.id
+             WHERE f.track_id = t.id AND v.album_id = a.id AND (%(copy)s::int IS NULL OR v.id = %(copy)s::int))"""
 _RG_SQL = f"""
 WITH owned AS (
     SELECT a.id::text AS album_id, t.id::text AS track_id, {_norm('t.title')} AS ntitle,
            {versions.of_track(called=_CALLED)},
-           mf.duration_seconds::float AS dur
+           mf.duration_seconds::float AS dur, {_RG_NUMBERS} AS numbers
     FROM albums a
     JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
         AND aa.artist_id=%(artist)s::uuid
@@ -696,12 +708,12 @@ atitle AS (   -- each name the album is asked by (_abase): atitle, normalized; a
 cand AS (   -- title candidates within a GENEROUS duration band (the band is a perf bound on
             -- mega-bootlegged artists, not a correctness lever — studio recordings sit within
             -- seconds of the owned file); exact (=) and fuzzy (%%) each use their _recs index
-    SELECT o.album_id, o.track_id, o.dur, r.id AS rec_id, r.length AS rlen
+    SELECT o.album_id, o.track_id, o.dur, o.numbers, r.id AS rec_id, r.length AS rlen
       FROM owned o JOIN _recs r ON r.rname = o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= {_RG_DURTOL})
         AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
     UNION
-    SELECT o.album_id, o.track_id, o.dur, r.id, r.length FROM owned o JOIN _recs r ON r.rname %% o.ntitle
+    SELECT o.album_id, o.track_id, o.dur, o.numbers, r.id, r.length FROM owned o JOIN _recs r ON r.rname %% o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= {_RG_DURTOL})
         AND {versions.same('o', 'r', 'abs(r.length/1000.0 - o.dur)')}
 ),
@@ -713,7 +725,9 @@ fit AS (   -- per (owned album, owned track, release): how close the release's c
     SELECT c.album_id, c.track_id, md.release AS rel_id,
            min(coalesce(abs(coalesce(mt.length, c.rlen) - round(c.dur * 1000)::int),
                         {_RG_DURTOL} * 1000)) AS d,
-           bool_or(coalesce(mt.length, c.rlen) IS NULL) AS unsaid   -- one of its tracks for it has no length
+           bool_or(coalesce(mt.length, c.rlen) IS NULL) AS unsaid,   -- one of its tracks for it has no length
+           bool_or(mt.position = ANY(c.numbers) AND abs(coalesce(mt.length, c.rlen) - round(c.dur * 1000)::int)
+                   <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS placed   -- one is of its length and has, on its disc, its number
     FROM cand c
     JOIN mb_track mt ON mt.recording = c.rec_id
     JOIN mb_medium md ON md.id = mt.medium
@@ -725,11 +739,12 @@ rel_cov AS (   -- per (owned album, OFFICIAL release of ANY studio-primary type 
                -- of being forced onto a studio/live album it merely shares songs with. Early-cut to
                -- releases covering >= half the owned album: that is half the bidirectional gate, and
                -- it bounds the "a hit song rides hundreds of comps" join blow-up.
-    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, off, far, unsaid, lendiff, total, is_comp, rgn FROM (
+    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, placed, off, far, unsaid, lendiff, total, is_comp, rgn FROM (
         SELECT c.album_id, rg.gid::text AS rg_mbid, r.id AS rel_id, nt.total,
                f_unaccent({_norm('rg.name')}) AS rgn,
                count(*) AS owned_cov, sum(c.d) AS lendiff,
                count(*) FILTER (WHERE c.d <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS fits,
+               count(*) FILTER (WHERE c.placed) AS placed,
                count(*) FILTER (WHERE c.d > {round(TRACK_LENGTH_FIT_S * 1000)} AND NOT c.unsaid) AS off,
                count(*) FILTER (WHERE c.d > {_RG_FAR_S * 1000} AND NOT c.unsaid) AS far,
                count(*) FILTER (WHERE c.d > {_RG_FAR_S * 1000} AND c.unsaid) AS unsaid,
@@ -758,7 +773,8 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     GROUP BY d.rel_id
 ),
 named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
-    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.far, rc.unsaid, rc.lendiff, rc.total, rc.is_comp,
+    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.placed, rc.off, rc.far, rc.unsaid, rc.lendiff,
+           rc.total, rc.is_comp,
            rt.n AS rel_total,
            max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
            rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name,
@@ -766,7 +782,8 @@ named AS (   -- the group's name against the album's: how like the likest, and w
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
-    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.far, rc.unsaid, rc.lendiff, rc.total, rc.is_comp,
+    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.placed, rc.off, rc.far, rc.unsaid, rc.lendiff,
+             rc.total, rc.is_comp,
              rt.n, rc.rgn
 ),
 valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break

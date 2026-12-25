@@ -378,7 +378,9 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
     (`cov`), and what the names and lengths say (`borne_out`). None for a
     release that is no candidate."""
     from canon import versions
-    from canon.content import _RG_BY_LENGTHS, _RG_DURTOL, _RG_FAR_S, _RG_SIM, _TAGGED_AS, _bare, _norm
+    from canon.content import (_RG_BY_LENGTHS, _RG_DURTOL, _RG_FAR_S, _RG_NUMBERS, _RG_SIM, _TAGGED_AS, _bare,
+                               _norm)
+    from canon.occurrence import TRACK_LENGTH_FIT_S
     from discography import base_title
     group = rel.get("group") or {}
     tracks = rel["tracks"]
@@ -399,13 +401,14 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
     called = f"(CASE WHEN {_NAMED_AS_IT} THEN (SELECT {versions.mostly('claims')} FROM theirs) ELSE 0 END)"
     row = db_query_one(f"""
         WITH theirs AS (
-            SELECT {_norm('v.title')} AS rname, v.length, {versions.claims('v.title')} AS claims,
+            SELECT {_norm('v.title')} AS rname, v.length, v.position, {versions.claims('v.title')} AS claims,
                    {versions.says('v.title')} | {versions.says('CAST(%(release)s AS text)')}
                    | {versions.heard_of('CAST(v.recording AS uuid)')} AS says
-              FROM unnest(CAST(%(titles)s AS text[]), CAST(%(lengths)s AS int[]), CAST(%(recs)s AS text[]))
-                   AS v(title, length, recording)),
+              FROM unnest(CAST(%(titles)s AS text[]), CAST(%(lengths)s AS int[]), CAST(%(recs)s AS text[]),
+                          CAST(%(positions)s AS int[])) AS v(title, length, recording, position)),
         owned AS (
-            SELECT t.id, {_norm('t.title')} AS ntitle, mf.duration_seconds::float AS dur, {versions.of_track(called=called)}
+            SELECT t.id, {_norm('t.title')} AS ntitle, mf.duration_seconds::float AS dur, {versions.of_track(called=called)},
+                   {_RG_NUMBERS} AS numbers
               FROM albums a
               JOIN album_variants av ON av.album_id = a.id
               JOIN owned_files mf ON mf.album_variant_id = av.id
@@ -413,9 +416,11 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
               JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
                                    AND ta.artist_id = %(artist)s::uuid
              WHERE a.id = %(album)s::uuid AND (%(copy)s::int IS NULL OR av.id = %(copy)s::int)
-             GROUP BY t.id, mf.duration_seconds),
+             GROUP BY a.id, t.id, mf.duration_seconds),
         fit AS (
-            SELECT o.id, min(abs(r.length / 1000.0 - o.dur)) FILTER (WHERE a.take) AS apart, bool_or(a.take) AS take
+            SELECT o.id, min(abs(r.length / 1000.0 - o.dur)) FILTER (WHERE a.take) AS apart, bool_or(a.take) AS take,
+                   bool_or(a.take AND r.position = ANY(o.numbers)
+                           AND abs(r.length / 1000.0 - o.dur) <= {TRACK_LENGTH_FIT_S}) AS placed
               FROM owned o JOIN theirs r
                 ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
                AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)
@@ -426,6 +431,7 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
                    (SELECT count(*) FROM fit) AS titled,
                    (SELECT count(*) FROM fit WHERE take) AS owned_cov,
                    (SELECT count(*) FROM fit WHERE apart > {_RG_FAR_S}) AS far,
+                   (SELECT count(*) FROM fit WHERE placed) AS placed,
                    (SELECT count(*) FROM fit WHERE take AND apart IS NULL) AS unsaid,
                    (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('w.title')})),
                                         similarity({rgn}, f_unaccent({_norm('w.base')}))))
@@ -439,6 +445,7 @@ def _weigh(album_id: str, artist_id: str, rel: dict, copy: Optional[int] = None)
                         "titles": [t["title"] or "" for t in tracks],
                         "lengths": [t["length_ms"] for t in tracks],
                         "recs": [t["recording"] for t in tracks],
+                        "positions": [t["position"] for t in tracks],
                         "release": release_words(rel),
                         "sim": _RG_SIM, "durtol": _RG_DURTOL, "gtitle": group.get("title") or "",
                         "names": album["tags"], "bases": [base_title(t) for t in album["tags"]],
@@ -471,6 +478,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
             if t["recording"] and (credited(t["credit"], mbids) or credited(rel["credit"], mbids))]
     if not recs:
         return False
+    named = named_as(rel, owned[2])     # a read of its own: before this one holds its connection
     import psycopg2.extras
     with get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(_RECS_DROP)
@@ -491,7 +499,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
                         SELECT av.id, (SELECT {versions.mostly('claims')} FROM _recs)
                           FROM album_variants av JOIN albums a ON a.id = av.album_id
                          WHERE a.id = %(album)s::uuid AND {_NAMED_AS_IT}""",
-                    {"album": str(album_id), "named": named_as(rel, owned[2])})
+                    {"album": str(album_id), "named": named})
         # one release's tracklist: no group to rank by (_MATCH_SQL reads an empty one)
         cur.execute(_AGROUP_DROP)
         cur.execute(_AGROUP_SQL)
