@@ -1663,6 +1663,66 @@ def test_a_file_of_the_persons_own_stays_through_an_update_and_a_cut_one(world):
     assert updater.settle() == tip and own.exists()
 
 
+@pytest.fixture
+def met(monkeypatch):
+    """Set as somebody has to wait for the tree."""
+    came, lock = threading.Event(), updater._turn
+
+    class Turn:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                came.set()
+                lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+    monkeypatch.setattr(updater, "_turn", Turn())
+    return came
+
+
+def test_two_looks_at_once_take_the_tree_in_turn(copy, met, monkeypatch):
+    """The start's look still waits for origin as the person presses Check for
+    Updates, then Update Now. It went on with the version it had read, and
+    the tree was at the old release again."""
+    world, asking, real = copy.world, threading.Event(), updater.survey
+    newer = world.commit("v3\n", version="0.3.0")
+    world.tag("v0.3.0", newer)
+
+    def lagging(*args, **how):
+        found = real(*args, **how)
+        if threading.current_thread() is start:
+            asking.set()
+            met.wait(30)            # the button's look is there: it waits, or is through with the tree
+        return found
+
+    def button():
+        updater.check_for_updates()
+        updater.perform_update(Services(), {})
+        met.set()
+    monkeypatch.setattr(updater, "survey", lagging)
+    start, second = threading.Thread(target=updater.check_for_updates), threading.Thread(target=button)
+    start.start()
+    assert asking.wait(30)
+    second.start()
+    for thread in (start, second):
+        thread.join(60)
+    assert world.head() == newer and (copy.tree / "app.txt").read_text() == "v3\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_an_update_stops_nothing_before_its_turn(world, met):
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    world.use(world.managed)
+    services = Services()
+    update = threading.Thread(target=lambda: (updater.perform_update(services, {}), met.set()))
+    with updater._turn:
+        update.start()
+        assert met.wait(30) and services.calls == []
+    update.join(60)
+    assert services.calls and world.head() == tip
+
+
 def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
     (copy.tree / "app.txt").write_text("patched by hand\n")
     assert copy.world.check().installed.name == "v0.2.0"

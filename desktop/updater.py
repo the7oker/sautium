@@ -28,6 +28,7 @@ After update: run pending DB migrations, restart the backend. Dependency
 installs are not done here — see perform_update.
 """
 
+import functools
 import hashlib
 import itertools
 import json
@@ -39,6 +40,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1413,6 +1415,23 @@ def _done(args: List[str], stdin: bytes = b"") -> None:
         raise UpdateError(f"git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
 
 
+# The launcher looks for updates at its start and by the button, on a thread
+# each, and the tree takes one at a time: a look that lagged went on with the
+# version it had read, over the update the person had taken meanwhile, and put
+# the old release back (until 2026-12-26). The second waits, then judges the
+# tree as it is.
+_turn = threading.Lock()
+
+
+def _in_turn(step):
+    @functools.wraps(step)
+    def taken(*args, **how):
+        with _turn:
+            return step(*args, **how)
+    return taken
+
+
+@_in_turn
 def check_for_updates() -> Optional[Survey]:
     """Fetch the releases and judge them against this checkout; None when
     there is nothing to judge (not a checkout of ours, or the fetch failed —
@@ -1578,6 +1597,7 @@ def install_release(app_dir: str, signers_file: str) -> Optional[Release]:
     return release
 
 
+@_in_turn
 def perform_update(
     service_manager,
     config: dict,
