@@ -477,3 +477,82 @@ def test_the_canon_undone_leaves_the_set_whole(cur, shelf):
     _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
     assert mb_split_editions.revert_editions()["reverted"] == 2
     assert [dirs for _a, dirs in _cards(cur).values()] == [["CD1", "CD2"]]
+
+
+# ---------------------------------------------------------------------------
+# The nodes that have such albums (disc_names_v1)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def before(monkeypatch):
+    """A scan as it was until 2026-12-25: nothing names an album again."""
+    m = pytest.MonkeyPatch()
+    m.setattr(scanner, "name_by_discs", lambda *a, **k: 0)
+    yield m.undo
+    m.undo()
+
+
+def _step(cur):
+    import db_migrate
+    return db_migrate._name_disc_sets(cur.connection)
+
+
+def test_the_step_names_what_a_first_scan_would(cur, shelf, before, caplog):
+    """... with what names each album, one line an album, and once."""
+    _import(_disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"), _disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"),
+            _disc(f"{shelf}/Quay", 1, "Quay CD1", songs=("Three",)))
+    assert _cards(cur) == {**_one_card("Harbour (CD2)", "CD1", "CD2"), **_one_card("Quay CD1", "CD1")}
+    cur.execute("UPDATE albums SET user_rating = 4.5 WHERE title = 'Harbour (CD2)'")
+    cur.execute("""WITH s AS (INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at)
+                              SELECT 'album', 'An evening', id, now() FROM albums WHERE title = 'Harbour (CD2)' RETURNING *)
+                   INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id)
+                   SELECT s.id, row_number() OVER (ORDER BY f.id), f.track_id, f.id, s.origin_album_id
+                     FROM s, media_files f JOIN album_variants av ON av.id = f.album_variant_id
+                    WHERE av.album_id = s.origin_album_id AND f.track_number = 1""")
+    before()
+    with caplog.at_level("INFO", logger="scanner"):
+        assert _step(cur) == {"asked": 2, "named": 1}
+    said = [r.getMessage() for r in caplog.records if "is called" in r.getMessage()]
+    assert said == ["album 'Harbour (CD2)' is called 'Harbour' now, by its discs' tags"]
+    named = {**_one_card("Harbour", "CD1", "CD2"), **_one_card("Quay CD1", "CD1")}
+    assert _cards(cur) == named
+    assert (_kept(cur)["rating"], _kept(cur)["session"], _kept(cur)["slots"]) == (["Harbour"], ["Harbour"], ["Harbour"] * 2)
+    assert _step(cur) == {"asked": 2, "named": 0} and _cards(cur) == named
+
+
+@pytest.mark.parametrize("said", [
+    "UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'",
+    "UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'ai'",
+    "UPDATE albums SET mb_match_confidence = 'user'",
+    "UPDATE albums SET imported = true",
+    "INSERT INTO ai_album_refusals (album_id, mbid) SELECT id, gen_random_uuid() FROM albums",
+    "INSERT INTO seed_picks (album_id, tier, rank) SELECT id, 1, 1 FROM albums"])
+def test_the_step_leaves_an_album_someone_decided_on(cur, shelf, before, said):
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    cur.execute(said)
+    before()
+    assert _step(cur) == {"asked": 0, "named": 0}
+    assert _cards(cur) == _one_card("Harbour (CD1)", "CD1", "CD2")
+
+
+def test_a_step_cut_short_goes_on_at_the_next_start(cur, shelf, before, monkeypatch):
+    import db_migrate
+    import db_pool
+    for name in ("Harbour", "Quay", "Haven"):
+        _import(*(_disc(f"{shelf}/{name}", n, f"{name} (CD{n})", songs=(name,)) for n in (1, 2)))
+    before()
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    real, left = scanner.name_by_discs, iter([1, 1])
+
+    def cut(db, albums, *a):
+        n = real(db, albums, *a)
+        next(left)                                                      # the third is named, and not committed
+        return n
+    monkeypatch.setattr(scanner, "name_by_discs", cut)
+    with pytest.raises(StopIteration):
+        db_migrate._name_disc_sets(cur.connection)
+    assert sum("(CD1)" in title for title in _cards(cur)) == 1
+    monkeypatch.setattr(scanner, "name_by_discs", real)
+    assert _step(cur)["named"] == 1
+    assert _cards(cur) == {k: v for name in ("Harbour", "Quay", "Haven")
+                           for k, v in _one_card(name, "CD1", "CD2").items()}
