@@ -500,8 +500,26 @@ def test_an_album_given_its_own_title_back_has_the_set_s(cur, shelf):
     port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
     cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
     st = {"files": 0, "tracks_settled": 0, "albums": set()}
-    album_titles.give_own_titles([port], album_titles.copies_of([port]), st)
+    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
+    leaving, = album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
+                                             for v, title, credit in cur.fetchall()])
+    album_titles.leave(leaving, st)
     assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+
+
+def test_a_set_given_its_title_back_is_not_put_on_another_record_s_card(cur, shelf):
+    """The set ends under the name its discs share: that card is asked for too."""
+    from canon import album_titles
+    from tests.test_library_reread_db import _canon_rename
+    from uuid_utils import album_uuid
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
+    listed = str(album_uuid("Harbour", BAND))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Harbour', gen_random_uuid())", (listed,))
+    cur.execute("SELECT id, raw_title, raw_artist FROM album_variants WHERE album_id = %s", (port,))
+    assert not list(album_titles.leaving_in_turn([{"album": port, "rg": "a group", "v": v, "title": title, "credit": credit}
+                                                  for v, title, credit in cur.fetchall()]))
 
 
 def test_the_canon_undone_leaves_the_set_whole(cur, shelf):

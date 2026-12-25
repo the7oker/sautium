@@ -36,7 +36,7 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from sqlalchemy import text
 
-from album_identity import LOOSE, _album_key, assign_dir_albums, group_key
+from album_identity import LOOSE, _album_key, assign_dir_albums, group_key, shared_title
 from canon.identity import AUTHORED_ELSEWHERE, ORPHAN_TRACK_SQL
 from credits import lock_credits
 from database import get_db_context
@@ -408,6 +408,16 @@ def _with_no_card_to_go_to(db, leaving: List[Leaving], movers: Set[int]) -> Set[
                     c["dir"], c["title"], c["credit"], {d or 1 for _f, d in files[c["id"]]}, exclude_variant=c["id"])
                 if target != album and target not in given_up and (not minted or card_stands(db, target)):
                     out.add(c["id"])
+            # the discs of a set end under the name they share (scanner.name_by_discs)
+            discs: Dict[str, List[dict]] = defaultdict(list)
+            for c in mine:
+                if c["id"] in movers and c["title"] and c["credit"]:
+                    discs[c["credit"]].append(c)
+            for credit, copies in discs.items():
+                name = shared_title([c["title"] for c in copies]) if len(copies) > 1 else None
+                target = _minted(name, credit) if name else album
+                if target != album and target not in given_up and card_stands(db, target):
+                    out.update(c["id"] for c in copies)
     return out
 
 
