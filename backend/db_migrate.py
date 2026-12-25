@@ -407,7 +407,9 @@ copies are one card, whose the plain title is, what the others are called, and
 which disc of its album a file is on. Until then a name was what stood when the
 album came, and discs of one set lay on several cards. After the step above,
 whose albums it names. An artist is one transaction and what stands as it
-should is not written, so a run cut short goes on at the next start. On a node
+should is not written, so a run cut short goes on at the next start. An artist
+an album of whose left its group has a canon pass before the step ends, for
+the album's own group. On a node
 fed by slices the release groups are MusicBrainz's to confirm, and the canon
 deals: the artists of the albums the slices' rows would change are due again.
 It touches no file; what the owner gave a card (a rating, sessions, a
