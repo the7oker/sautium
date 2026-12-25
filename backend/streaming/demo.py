@@ -99,9 +99,10 @@ def mark_consumed(track_id: str, provider_id: str) -> None:
     preview_events.ping()   # the open album page re-reads availability → the row's heard line
 
 
-def database_answers() -> None:
-    """The database is back (the files listener's connect): what it did not
-    take is written."""
+def write_what_is_owed() -> None:
+    """What the database did not take is tried once more: it is back (the
+    files listener's connect), or the node stops and the debt would go with
+    the process (PlaybackManager.persist_owed)."""
     with _lock:
         owes = bool(_owed)
     if owes:

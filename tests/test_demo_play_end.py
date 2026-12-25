@@ -12,6 +12,7 @@ throwaway database."""
 
 import sys
 import threading
+import time
 import types
 import uuid
 from pathlib import Path
@@ -330,7 +331,7 @@ def test_a_listen_the_database_did_not_take_is_spent_all_the_same(node, fake, mo
     cur.execute("SELECT count(*) FROM demo_plays")
     assert cur.fetchone() == (0,)
     monkeypatch.setattr(demo, "transaction", taken)
-    demo.database_answers()
+    demo.write_what_is_owed()
     assert tracker.written(5)
     cur.execute("SELECT track_id::text, provider FROM demo_plays")
     assert cur.fetchall() == [(t[0], "youtube")]
@@ -386,7 +387,7 @@ def test_a_listen_of_a_track_renamed_before_its_row_is_written_is_spent_under_bo
     assert _ledger(node) == [] and demo.consumed([old, new, other]) == {old, new}
     assert not _asks(node, old) and not _asks(node, new)
     monkeypatch.setattr(demo, "transaction", taken)
-    demo.database_answers()
+    demo.write_what_is_owed()
     assert tracker.written(5)
     assert _ledger(node) == [(new, "youtube")] and demo._owed == {}
     assert demo.consumed([old, new, other]) == {old, new}
@@ -443,6 +444,52 @@ def test_a_spent_listen_with_no_track_left_to_name_counts_while_the_node_runs(no
     demo.mark_consumed(node["tracks"][0], "youtube")
     assert tracker.written(5) and demo._owed == {}
     assert sorted(_ledger(node)) == sorted((t, "youtube") for t in (gone, node["tracks"][0]))
+
+
+def _stops(mgr, within: float = 6.0) -> float:
+    """The node's stop as it lets the player go, its output gone already
+    (main._stop_playback), and how long it took."""
+    began = time.monotonic()
+    mgr.persist_owed()
+    tracker.stop(within)
+    return time.monotonic() - began
+
+
+def test_what_is_still_owed_is_tried_once_more_at_the_stop(node, monkeypatch, caplog):
+    """The database is back and nobody has said so yet, the files listener
+    between two of its tries: the debt went with the process, and the track
+    streamed in full once more after the start."""
+    mgr, t, taken, tried = node["mgr"], node["tracks"], demo.transaction, []
+
+    def away(*_a, **_kw):
+        tried.append(1)
+        raise AWAY[0]
+    monkeypatch.setattr(demo, "transaction", away)
+    for track in t[:2]:
+        demo.mark_consumed(track, "youtube")
+        assert tracker.written(5)
+    known = len(tried)
+    assert _stops(mgr) < 1 and len(tried) == known + 1 and _ledger(node) == []      # away still: tried once
+    monkeypatch.setattr(demo, "transaction", taken)
+    assert _stops(mgr) < 5
+    assert sorted(_ledger(node)) == sorted((track, "youtube") for track in t[:2]) and demo._owed == {}
+    assert "not written within the stop's bound" not in caplog.text
+
+
+def test_a_database_that_neither_answers_nor_refuses_holds_the_stop_no_longer_than_its_bound(node, monkeypatch, caplog):
+    held, taken = threading.Event(), demo.transaction
+
+    def hangs(*a, **kw):
+        assert held.wait(10)
+        return taken(*a, **kw)
+    monkeypatch.setitem(demo._owed, node["tracks"][0], "youtube")
+    monkeypatch.setattr(demo, "transaction", hangs)
+    try:
+        assert 0.3 <= _stops(node["mgr"], 0.3) < 1.3
+        assert "1 other write(s)" in caplog.text and "a spent demo listen" in caplog.text
+    finally:
+        held.set()
+        assert tracker.written(10)
 
 
 def test_the_files_listeners_connect_writes_what_is_owed(node, monkeypatch):

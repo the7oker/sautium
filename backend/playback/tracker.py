@@ -659,8 +659,8 @@ def stop(timeout: float) -> None:
             listens = sum(isinstance(s, _PlaySession) for s in _saving)
             others = len(_saving) - listens
         logger.error("%d finished listen(s) and %d other write(s) (listening sessions, the first listen's "
-                     "note) not written within the stop's bound (%.1f s left of it): lost unless written "
-                     "before the connections close",
+                     "note, a spent demo listen) not written within the stop's bound (%.1f s left of it): "
+                     "lost unless written before the connections close",
                      listens, others, timeout)
 
 

@@ -2736,8 +2736,10 @@ mechanism.
   slot a start waits on waits for the files listener's return, and with that
   connection up it reads "couldn't be fetched", or a silent browser tab stood
   at "loading" for good; the next press asks again. A listen spent while it was away counts from that moment
-  and is written when it answers; the process ending in between loses that
-  row, and the track may stream once more.
+  and is written when it answers, tried once more at an ordinary stop
+  (B-643); the database away then still, or a process that died, loses that
+  row, and the track may stream once more. One of a track that is gone has no
+  row to have, and counts while the process runs.
 
 ### One full listen, then nothing: the excerpts went (2026-12-21, PREVIEW-OUT-1)
 
