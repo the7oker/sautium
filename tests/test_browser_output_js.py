@@ -591,8 +591,7 @@ const scenarios = {
   }
   painted.length = 0;
   await scenarios[scenario]();
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })().catch(e => { process.stderr.write(String(e && e.stack)); process.exit(1); });
 """
 
