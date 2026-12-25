@@ -1542,26 +1542,27 @@ def _lift(artist_id, c: dict) -> str:
 
 
 def _unmint(album: dict, artist_id: str, name: str) -> bool:
-    """The minted tracklist of another record off an album, the one of the
-    group the plan verified in its place (the plan's `unmint`). The old slots
-    go first: the mint writes a tracklist over another as the same songs
-    respelt, and would turn the old record's tracks, their listens with them,
-    into the new one's. Before the album takes the group, so a pass cut here
-    finds it as it was. False while MusicBrainz's answer for the new one is
-    missing (a node without the dump)."""
+    """The minted tracklist of another record off an album, and the group the
+    plan verified with its tracklist in its place (the plan's `unmint`), in one
+    transaction (discography._persist_phantom_tracklist, `another_record`). A
+    group no release of which can be minted leaves the album its files alone.
+    False while MusicBrainz's answer for the new one is missing (a node without
+    the dump): the album stays as it is."""
     from credits import CREDITS_LOCK_KEY
-    from discography import _confirmed_release, _persist_phantom_tracklist
-    covering = frozenset(album["recordings"].values())
-    if confirm.required():
-        asks = mb_answers.Asks("owned_artist", artist_id, mb_answers.PRIORITY_OWNED)
-        if _confirmed_release(album["rg_mbid"], asks, covering) is confirm.WAIT:
-            asks.flush()
-            return False
-    with transaction() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
-        cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid", (album["album_id"],))
-    _persist_phantom_tracklist(album["album_id"], artist_id, name, album["rg_mbid"],
-                               keep_agreeing=True, covering=covering)
+    from discography import _persist_phantom_tracklist
+    asks = mb_answers.Asks("owned_artist", artist_id, mb_answers.PRIORITY_OWNED) if confirm.required() else None
+    slots = _persist_phantom_tracklist(album["album_id"], artist_id, name, album["rg_mbid"], asks,
+                                       covering=frozenset(album["recordings"].values()), another_record=True)
+    if asks:
+        asks.flush()
+    if slots is None:
+        return False
+    if not slots:
+        with transaction() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
+            cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid", (album["album_id"],))
+            cur.execute("UPDATE albums SET musicbrainz_id = %s::uuid, mb_match_confidence = 'overlap_verified' "
+                        "WHERE id = %s::uuid", (album["rg_mbid"], album["album_id"]))
     return True
 
 
@@ -1664,9 +1665,11 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
         if verdict is not True:
             loose = None
     for a in albums:
-        if a.get("unmint") and not _unmint(a, aid, name):
-            st["waiting"] = True
-            a["unmint"] = False
+        if a.get("unmint"):
+            if _unmint(a, aid, name):
+                st["albums"] += 1
+            else:
+                st["waiting"] = True
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -1685,11 +1688,10 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                         cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
                                                mb_match_confidence = 'overlap_verified'
                                          WHERE a.id = %(al)s::uuid
-                                           AND ({_APPLY_OWNS_GROUP.format(a='a')}
-                                                OR %(unmint)s AND {_MINTS_GROUP.format(a='a')})
+                                           AND {_APPLY_OWNS_GROUP.format(a='a')}
                                            AND (a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid
                                                 OR a.mb_match_confidence = 'ai')""",
-                                    {"rg": a["rg_mbid"], "al": a["album_id"], "unmint": a.get("unmint", False)})
+                                    {"rg": a["rg_mbid"], "al": a["album_id"]})
                         st["albums"] += cur.rowcount
                         kept = bool(a["held_rg"]) and a["held_rg"] != a["rg_mbid"]
                     else:

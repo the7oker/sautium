@@ -594,8 +594,9 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   and where he rips the other, the copy's recordings (it needs one at least)
   stand neither on that row's places nor on any release of its group: the
   plan's group replaces it
-  and the places are that group's (`_ANOTHER_RECORDS_GROUP_SQL`, `_unmint`;
-  the old places go first, or their tracks' listens would be the new
+  and the places are that group's (`_ANOTHER_RECORDS_GROUP_SQL`, `_unmint`:
+  the group and its places in one transaction, and nothing carried from the
+  old places' tracks, or their listens would be the new
   tracks'). A best-of that shares some of them stays, and so does a seed
   pick. The positional
   tier's, the person's and one another node gave

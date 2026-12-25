@@ -900,7 +900,7 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
 
 def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, rg_mbid: str,
                                asks=None, keep_agreeing: bool = False,
-                               covering: frozenset = frozenset()) -> Optional[int]:
+                               covering: frozenset = frozenset(), another_record: bool = False) -> Optional[int]:
     """Persist the canonical MB tracklist of one phantom album as
     tracks + track_artists + album_tracks rows — deliberately NO files
     (owned_files is the owned/phantom discriminator; a later rip, or a
@@ -927,6 +927,11 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
     is written where the album's slots already are the release's places
     (_agrees) — 0; the write takes the derives' lock first. `covering`, the
     recordings of its copy here, picks the release (_pick_order).
+
+    `another_record` (canon.content._unmint): the album's places are another
+    record's of its title, not this one's respelt. None of what they gathered
+    comes along, and the album takes the group in the one transaction with
+    its tracklist: a node stopped between the two would not know them apart.
     """
     from transliterate import latinize
     from canon import confirm
@@ -970,14 +975,15 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
         return 0
     if keep_agreeing and _agrees(album_id, slot_rows):
         return 0
-    _carry_rekeyed_slots(album_id, slot_rows, slot_artists, {r[0]: r[3] for r in track_rows})
+    if not another_record:
+        _carry_rekeyed_slots(album_id, slot_rows, slot_artists, {r[0]: r[3] for r in track_rows})
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            if keep_agreeing:
-                # A pick may hold a copy, whose slots the settles move under
-                # the derives' lock: taken first, as every writer of those
-                # slots takes it (credits.lock_credits).
+            if keep_agreeing or another_record:
+                # The album may hold a copy, whose slots the settles move
+                # under the derives' lock: taken first, as every writer of
+                # those slots takes it (credits.lock_credits).
                 from credits import CREDITS_LOCK_KEY
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
             if credit_rows:
@@ -1028,6 +1034,9 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
             """, {"al": album_id,
                   "discs": [row[2] for row, _ in slot_rows],
                   "positions": [row[3] for row, _ in slot_rows]})
+            if another_record:
+                cur.execute("UPDATE albums SET musicbrainz_id = %s::uuid, mb_match_confidence = 'overlap_verified' "
+                            "WHERE id = %s::uuid", (rg_mbid, album_id))
         conn.commit()
     return len(slot_rows)
 

@@ -655,12 +655,15 @@ def _slots(node) -> tuple:
     return row["grp"], row["tier"], row["songs"]
 
 
-@pytest.mark.parametrize("cut", (False, True), ids=("whole", "cut after the old slots went"))
+@pytest.mark.parametrize("cut", (None, "discography._persist_phantom_tracklist", "canon.content._bind"),
+                         ids=("whole", "cut before the tracklist", "cut after it"))
 @pytest.mark.parametrize("ripped, key", ((BLUE, "blue"), (GREEN, "green")))
 def test_the_shelfs_row_becomes_the_record_of_its_title_he_rips(scratch_dsn, monkeypatch, library, ripped, key, cut):  # noqa: F811
     """His two self-titled records are one row, for an album's id is its
     title's and its artist's: the shelf gave it the first, and the rip of the
-    second kept the first one's group and songs (S2 of PRECHECK-4)."""
+    second kept the first one's group and songs (S2 of PRECHECK-4). A node
+    stopped on the way ends as the others do, one too that holds no release of
+    the first (its slice gone)."""
     for conn in dump_fed(scratch_dsn, monkeypatch):
         node = Node(conn, None)
         for k, songs in (("blue", BLUE), ("green", GREEN)):
@@ -671,9 +674,11 @@ def test_the_shelfs_row_becomes_the_record_of_its_title_he_rips(scratch_dsn, mon
                          "WHERE title = 'Blue 1'")
         node.bring(BAND, BAND, ripped)
         if cut:
-            import discography
+            if key == "green":
+                node.cur.execute("DELETE FROM mb_track t USING mb_medium m, mb_release r, mb_release_group g WHERE t.medium = m.id "
+                                 "AND m.release = r.id AND r.release_group = g.id AND g.gid = %s", (gid("group blue"),))
             with monkeypatch.context() as m:
-                m.setattr(discography, "_persist_phantom_tracklist", lambda *a, **k: 1 / 0)
+                m.setattr(cut, lambda *a, **k: 1 / 0)
                 node.canon()
             node.cur.execute("UPDATE artists SET last_mb_sync = NULL")
         node.canon()
