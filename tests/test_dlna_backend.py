@@ -2854,7 +2854,9 @@ def test_a_stop_the_renderer_refuses_is_no_stop_of_the_listen(tmp_path, proxy, r
     assert "stopped" not in [st.state for st in n.statuses[said:]]
     assert n.last.state == "playing" and "stop failed" in n.backend._error
     assert n.backend.healthy()
-    assert n.backend.stop() and r.state == "STOPPED" and n.last.state == "stopped"
+    assert n.backend.stop() and r.state == "STOPPED"
+    # An event the renderer sent as it began may land after the Stop's own word
+    wait_for(lambda: n.last.state == "stopped", what="stopped")
 
 
 def test_a_spot_carried_at_its_first_second_is_held_as_any_other(tmp_path, proxy, renderers, nodes,
