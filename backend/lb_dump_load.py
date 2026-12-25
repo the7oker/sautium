@@ -532,12 +532,18 @@ def stats() -> Dict:
     }
 
 
-def disk_budget() -> Dict:
+def to_write() -> Tuple[int, int]:
+    """What a load queued or running has still to add (dump_common.to_write)."""
+    held = stats()
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), held["size_bytes"] + held["working_bytes"])
+
+
+def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
     staging + the new tables, built beside the old ones until the swap."""
     held = stats()
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"])
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
 
 
 def delete_dump() -> Dict:

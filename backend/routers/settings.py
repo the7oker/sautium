@@ -4925,7 +4925,7 @@ def _dump_status(job: DumpJob) -> Dict[str, Any]:
     """Dump state + disk budget in one read — what the assistant's
     *_dump_status tool quotes before offering (or declining) a download —
     and what in the machine stands against it, if anything."""
-    return {**job.section(), "disk": {**job.loader.disk_budget(), "obstacle": dump_common.obstacle()}}
+    return {**job.section(), "disk": {**job.disk_budget(), "obstacle": dump_common.obstacle()}}
 
 
 def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:

@@ -270,8 +270,11 @@ class _Loader(types.ModuleType):
         super().__init__(name)
         self.latest, self.loaded, self.loads = latest, loaded, []
 
-    def disk_budget(self):
+    def disk_budget(self, *ahead):
         return {"can_fit": True, "required_gb": 1, "free_gb": 10}
+
+    def to_write(self):
+        return 0, 0
 
     def cut_short(self):
         return False

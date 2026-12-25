@@ -49,7 +49,7 @@ import tarfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from desktop import db_init, dump_sizes, tls_trust
 from desktop.config_manager import write_whole
@@ -1015,7 +1015,13 @@ def missing_tables() -> list:
     return list(stats().get("missing_tables") or [])
 
 
-def disk_budget() -> Dict:
+def to_write() -> Tuple[int, int]:
+    """What a load queued or running has still to add (dump_common.to_write)."""
+    held = stats()
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, _SPOOLS), held["size_bytes"] + held["working_bytes"])
+
+
+def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? The archive and
     the Postgres datadir are the two big consumers.
 
@@ -1031,7 +1037,7 @@ def disk_budget() -> Dict:
     to_come, twice = max(0.0, SIZES.tables - begun_gb), min(SIZES.twice, begun_gb)
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, _SPOOLS),
                                    to_come + twice if held["loaded"] else max(to_come, twice),
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"])
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
 
 
 def delete_dump() -> Dict:

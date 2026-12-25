@@ -20,7 +20,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, node_backup, tls_trust
 from desktop.config_manager import write_whole
-from desktop.dump_sizes import Dump, gb_asked, gb_free
+from desktop.dump_sizes import GROWTH, Dump, gb_asked, gb_free
 
 logger = logging.getLogger("dump_common")
 
@@ -107,15 +107,34 @@ def _one_disk(a: Optional[int], b: Optional[int]) -> bool:
 
 def _models_to_write(free: int) -> int:
     """What a launcher's model stack on its way in has still to write on the
-    disk that has `free` bytes (ml_stack.to_write). Each priced the disk alone,
-    and the later of the two met it full — the dump hours in."""
+    disk that has `free` bytes (ml_stack.to_write)."""
     import ml_stack
     from desktop.python_env import ml_dir
     rest = ml_stack.to_write()
     return rest if rest and _one_disk(free, free_beside(ml_dir())) else 0
 
 
-def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int) -> Dict:
+def to_write(sizes: Dump, data_dir: str, files: Tuple[str, ...], in_database: int) -> Tuple[int, int]:
+    """What a load of the whole dump has still to add to the disk for good,
+    beside its archive and in the database: what its tables take in the end
+    less what of its own is there now, `in_database` and its `files`, which go
+    as it ends. Less than nothing where it gives back more than it adds."""
+    return (-sum(bytes_of(data_dir, pattern) for pattern in files),
+            int(sizes.tables * GROWTH * 10 ** 9) - in_database)
+
+
+def _kept_from(room: int, where: Optional[str], ahead: Tuple[Tuple[str, Tuple[int, int]], ...]) -> Dict[str, int]:
+    """Of the `room` free on a disk, what others on their way in are to take
+    before a load begins, by whose it is: the models, and the loads that run
+    before it. `where`: the disk, as disk_budget names it."""
+    kept = {"models": _models_to_write(room)}
+    for family, (beside, within) in ahead:
+        kept[family] = {None: beside + within, "archive": beside, "database": within}[where]
+    return {whose: rest for whose, rest in kept.items() if rest > 0}
+
+
+def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int,
+                ahead: Tuple[Tuple[str, Tuple[int, int]], ...] = ()) -> Dict:
     """Is there room for a load of `tables_gb` of tables: beside its archive in
     `data_dir`, and where the database is kept. One disk takes both, or each
     its own, and then the numbers are of the one with the least to spare, which
@@ -127,6 +146,11 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     database (its loader's stats). Nor is one that has begun asked for its
     spare again, which is there for what others wrote meanwhile. So a load
     that was let in once is let in again on the same disk, wherever it was cut.
+
+    What others are to take before it begins is taken off what is free:
+    `kept_gb`, `kept_for` whom — the AI models being installed, and the loads
+    `ahead` of it (a family and its loader's to_write). Each priced the disk
+    alone, and the later met it full, hours in.
 
     Of a disk that does not say what it has free nothing is asked, as by a
     restore: `unknown` names it, and `free_gb` is None where neither says."""
@@ -147,15 +171,17 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     said = []
     for where, need, room in zip(disks, needs, free):
         if room is not None:
-            kept = _models_to_write(room)
-            said.append((max(0, room - kept) - need, where, need, max(0, room - kept), kept))
+            kept = _kept_from(room, where, ahead)
+            left = max(0, room - sum(kept.values()))
+            said.append((left - need, where, need, left, kept))
     _spare, where, need, room, kept = (min(said, key=lambda disk: disk[0]) if said
-                                       else (0, None, sum(needs), None, 0))
+                                       else (0, None, sum(needs), None, {}))
     return {
         "download_gb": round(download_gb, 1),
         "required_gb": gb_asked(need / 1e9),
         "free_gb": None if room is None else gb_free(room / 1e9),
-        "kept_gb": round(kept / 1e9, 1),
+        "kept_gb": round(sum(kept.values()) / 1e9, 1),
+        "kept_for": list(kept),
         "where": where,
         "unknown": [where for where, room in zip(disks, free) if room is None],
         "can_fit": room is None or room >= need,

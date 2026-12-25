@@ -189,5 +189,5 @@ def test_disk_budget_shape(monkeypatch):
     monkeypatch.setattr("dump_common.free_in_database", lambda: None)
     monkeypatch.setattr(L, "stats", lambda: {"size_bytes": 0, "begun_bytes": 0, "working_bytes": 0})
     b = L.disk_budget()
-    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "where", "unknown", "can_fit"}
+    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "kept_for", "where", "unknown", "can_fit"}
     assert b["where"] == "archive" and b["required_gb"] >= L.SIZES.archive

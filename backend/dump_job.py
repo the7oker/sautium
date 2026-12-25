@@ -32,7 +32,7 @@ import queue
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import dump_common
 from desktop.node_backup import BACKUP_WAIT
@@ -63,13 +63,24 @@ class InsufficientDisk(RuntimeError):
 _ON_ITS_DISK = {"archive": " where it is downloaded", "database": " where the database is kept"}
 
 
+# Whose the room is that a load is not given (dump_common.disk_budget)
+_KEPT_FOR = {"models": "the AI models being installed", "musicbrainz": "the music catalogue being loaded",
+             "listenbrainz": "the listening statistics being loaded"}
+
+
 def _short_of_disk(budget: Dict[str, Any]) -> str:
-    kept = budget.get("kept_gb")
+    whose = budget.get("kept_for")
     return (f"insufficient disk: needs ~{budget['required_gb']} GB{_ON_ITS_DISK.get(budget.get('where'), '')}, "
             f"{budget['free_gb']} GB free"
-            + (f" beside the {kept} GB the AI models being installed still take" if kept else ""))
+            + (f" beside the {budget['kept_gb']} GB {' and '.join(_KEPT_FOR[w] for w in whose)} still "
+               f"take{'s' if whose == ['musicbrainz'] else ''}" if whose else ""))
 
 
+# The jobs queued and the one that runs, in the order they do
+_line: List["DumpJob"] = []
+# One job at a time asks for its room and stands in the line: of two asked for
+# together the later counts the earlier
+_asks = threading.Lock()
 _queue: "queue.Queue" = queue.Queue()
 _worker_lock = threading.Lock()
 _worker: Optional[threading.Thread] = None
@@ -81,6 +92,7 @@ def _drain() -> None:
         try:
             job.run(force)
         finally:
+            _line.remove(job)
             _queue.task_done()
 
 
@@ -112,9 +124,10 @@ class Music(dump_common.Hold):
 
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
-    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``,
-    ``cut_short()``, ``to_mend()``, ``mend(progress_cb)``, ``delete_dump()`` and
-    ``SIZES`` (desktop/dump_sizes.py) — the contract both loaders implement."""
+    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget(*ahead)``,
+    ``to_write()``, ``cut_short()``, ``to_mend()``, ``mend(progress_cb)``,
+    ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
+    loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
 
@@ -225,15 +238,24 @@ class DumpJob:
             if until is None:
                 self._until = None
             self._refuse_if_running()
-        budget = self.loader.disk_budget()
-        if not budget["can_fit"] and not self.loader.to_mend():
-            msg = _short_of_disk(budget)
-            with self.lock:
-                self._refuse_if_running()
-                self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
-            self._notify()
-            raise InsufficientDisk(msg)
-        self._enqueue(force, until)
+        with _asks:
+            budget = self.disk_budget()
+            if budget["can_fit"] or self.loader.to_mend():
+                return self._enqueue(force, until)
+        msg = _short_of_disk(budget)
+        with self.lock:
+            self._refuse_if_running()
+            self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
+        self._notify()
+        raise InsufficientDisk(msg)
+
+    def disk_budget(self) -> Dict[str, Any]:
+        """The loader's, less what the jobs that run before this one have
+        still to write: jobs run one at a time, and each asks the disk as it
+        is asked for, hours before the earlier has written its tables."""
+        line = tuple(_line)
+        before = line[:line.index(self)] if self in line else line
+        return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before))
 
     def finish_cut(self) -> None:
         """At the backend's start: a load the end of the last one cut — the
@@ -254,6 +276,7 @@ class DumpJob:
             self._until = until
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
+        _line.append(self)
         _queue.put((self, bool(force)))
         _ensure_worker()
         self._notify()
@@ -274,7 +297,7 @@ class DumpJob:
                 loader.mend(self.progress)
                 with self.lock:
                     self.state["finishes_cut"] = True
-            budget = loader.disk_budget()
+            budget = loader.disk_budget()          # nothing runs before it now
             if not budget["can_fit"]:
                 raise RuntimeError(_short_of_disk(budget))
             # Held before the job while HQPlayer plays here or the quiet

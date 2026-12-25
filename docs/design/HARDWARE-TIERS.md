@@ -726,7 +726,7 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   stage has still to write as taken (`ml_stack.to_write`,
   `dump_common.disk_budget`), and the wizard ticks the catalogue beforehand only
   where the disk holds both: a CUDA node's stage writes about 13 GB, the
-  catalogue asks 33, and each used to price the disk alone.
+  catalogue asked 33 then, and each used to price the disk alone.
 - **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
   GPU that answers and cannot run it — is replaced by the processor's
   build, and This machine says which. A GPU out of memory or held by
@@ -1162,14 +1162,18 @@ part, and a refusal names the disk that is short. In every compose file the
 archive is in the checkout and the database in a volume, and Docker Desktop
 keeps its volumes on a virtual disk: what that says is free is its own, not the
 drive's under it. A disk that does not say what it has is not read as a full
-one: nothing is asked of it. What a load has written already is taken off what
-it asks, byte for byte: its archive, what it parked beside it, its working
-tables, and what its tables grew by since it began (the record says what it
-found). So a load that was let in once is let in again on the same disk,
-wherever the machine went off in it, and `tests/test_dump_cut_room_db.py` cuts
-it at every step to hold that. A first load of MusicBrainz that was cut empties
-each table of what it had brought before the rows come again: twice at once,
-the largest would not fit. Before DUMP-ROOM-1 the archive's disk was asked for
-all of it, an installed launcher, whose folder for the archives nobody had
+one: nothing is asked of it. Before DUMP-ROOM-1 the archive's disk was asked
+for all of it, an installed launcher, whose folder for the archives nobody had
 made, read 0 GB free and could load neither database, and a cut load was
 refused the disk it was let onto.
+
+What a load has written already is taken off what it asks, byte for byte: its
+archive, what it parked beside it, its working tables, and what its tables grew
+by since it began (the record says what it found). So a load that was let in
+once is let in again on the same disk, wherever the machine went off in it, and
+`tests/test_dump_cut_room_db.py` cuts it at every step to hold that. A first
+load of MusicBrainz that was cut empties each table of what it had brought
+before the rows come again: twice at once, the largest would not fit. Of two
+loads asked for together the second counts what the first has still to write as
+taken (`dump_job.DumpJob.disk_budget`), as either counts the AI models being
+installed, and a refusal says whose that room is.

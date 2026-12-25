@@ -5,9 +5,11 @@ where PostgreSQL keeps them. An installed launcher has no data folder, so from
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -141,6 +143,91 @@ def test_the_models_still_to_come_are_kept_from_their_own_disk(monkeypatch, disk
     disks.update(archive=60 * GB)
     budget = mb.disk_budget()
     assert (budget["where"], budget["free_gb"], budget["kept_gb"], budget["can_fit"]) == ("database", 35.0, 0.0, True)
+
+
+@pytest.fixture
+def line(monkeypatch):
+    """The two jobs on a node that holds neither database, asked for and never begun."""
+    monkeypatch.setattr(dump_job, "_line", [])
+    monkeypatch.setattr(dump_job, "_queue", queue.Queue())
+    monkeypatch.setattr(dump_job, "_ensure_worker", lambda: None)
+    monkeypatch.setattr("ml_stack.to_write", lambda: 0)
+    jobs = []
+    for loader, family in ((mb, "musicbrainz"), (lb, "listenbrainz")):
+        monkeypatch.setattr(loader, "stats", lambda: NOTHING)
+        monkeypatch.setattr(loader, "to_mend", lambda: False)
+        jobs.append(dump_job.DumpJob(family, loader.__name__, family, read=lambda k: None, write=lambda k, v: None,
+                                     notify=lambda: None))
+    return jobs
+
+
+def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, tmp_path):
+    """Both asked for on a disk that takes either: the second was let in, and
+    met it full hours later, with 26 GB of the first's tables in."""
+    catalogue, statistics = line
+    disks.update(archive=60 * GB, database=60 * GB)
+    assert statistics.disk_budget()["can_fit"]              # alone
+    catalogue.start()
+    with pytest.raises(dump_job.InsufficientDisk) as refused:
+        statistics.start()
+    assert str(refused.value) == ("insufficient disk: needs ~37 GB, 32.1 GB free beside the 27.8 GB the music "
+                                  "catalogue being loaded still takes")
+    assert catalogue.disk_budget()["kept_for"] == []        # which counts nobody behind it
+    # Its archive goes as it ends, and what is in of its tables is in
+    folder = Path(mb._DATA)
+    folder.mkdir()
+    with open(folder / "mbdump-20261215-000000.tar.bz2", "wb") as archive:
+        archive.truncate(8 * GB)
+    monkeypatch.setattr(mb, "stats", lambda: {**NOTHING, "size_bytes": 15 * GB})
+    assert statistics.disk_budget()["kept_gb"] == 4.8
+    statistics.start()
+    assert dump_job._line == [catalogue, statistics]
+
+
+def test_the_firsts_tables_are_kept_on_the_disk_they_go_to(monkeypatch, disks, line):
+    catalogue, statistics = line
+    disks.update(archive=40 * GB, database=30 * GB)
+    catalogue.start()
+    budget = statistics.disk_budget()
+    assert (budget["where"], budget["free_gb"], budget["kept_for"], budget["can_fit"]) == (
+        "database", 2.1, ["musicbrainz"], False)
+    monkeypatch.setattr("ml_stack.to_write", lambda: 1 * GB)
+    disks.update(archive=60 * GB, database=60 * GB)
+    with pytest.raises(dump_job.InsufficientDisk, match="beside the 28.8 GB the AI models being installed and the "
+                                                        "music catalogue being loaded still take$"):
+        statistics.start()
+
+
+def test_two_asked_for_at_the_same_moment_are_one_after_the_other(monkeypatch, line):
+    catalogue, statistics = line
+    asking, answer, ahead = threading.Event(), threading.Event(), []
+
+    def first(*_):
+        asking.set()
+        answer.wait(10)
+        return {"can_fit": True}
+    monkeypatch.setattr(mb, "disk_budget", first)
+    monkeypatch.setattr(lb, "disk_budget", lambda *before: ahead.extend(before) or {"can_fit": True})
+    threads = [threading.Thread(target=job.start, daemon=True) for job in line]
+    threads[0].start()
+    assert asking.wait(10)
+    threads[1].start()
+    threads[1].join(0.3)
+    answer.set()
+    for thread in threads:
+        thread.join(10)
+    assert [family for family, _ in ahead] == ["musicbrainz"] and dump_job._line == [catalogue, statistics]
+
+
+def test_a_job_leaves_the_line_with_its_end(monkeypatch, line):
+    catalogue, _ = line
+    monkeypatch.setattr(mb, "disk_budget", lambda *_: {"can_fit": True})
+    monkeypatch.setattr(mb, "cut_short", lambda: False)
+    monkeypatch.setattr(mb, "download_and_load", lambda *a, **k: 1 / 0)
+    catalogue.start()
+    threading.Thread(target=dump_job._drain, daemon=True).start()
+    dump_job._queue.join()
+    assert dump_job._line == [] and "division" in catalogue.state["error"]
 
 
 def test_a_refusal_never_names_as_free_what_it_asks_for(monkeypatch, disks):
