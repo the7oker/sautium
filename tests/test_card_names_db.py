@@ -99,7 +99,8 @@ class Shelf:
         """A life of its own for the card of a tag: everything that names an album, once."""
         self.n += 1
         n, album, cur = self.n, self.album(tag), self.cur
-        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (n, f"cover {n}", album))
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s",
+                    (n if n <= 5 else n - 4.5, f"cover {n}", album))
         cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'lastfm', %s)",
                     (album, f"about {n}"))
         cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, str(n) * 32))
@@ -338,6 +339,35 @@ def test_a_card_of_another_record_leaves_the_group_and_is_called_by_its_tag(edit
     s.stays()
 
 
+@pytest.mark.parametrize("tag", ["Tidewater (Bonus Tracks)", "Tidewater - Symphonic Version (Single Edit)"])
+@pytest.mark.parametrize("beside", [False, True])
+def test_songs_musicbrainz_does_not_list_stay_where_their_tag_says(shelf, tag, beside):
+    """The canon gives such a copy its neighbour's group, so the deal takes it
+    from none: a pass would bring back what the step took out. A copy alone
+    MusicBrainz's answers are no witness of, and it leaves for good."""
+    group = shelf.group("Tidewater", ("Tidewater", STUDIO))
+    shelf.copy(tag, DEMOS, "Tidewater", group, tier=None)
+    if beside:
+        shelf.copy("Tidewater (Super Deluxe Edition)", STUDIO, "Tidewater (Alt)", group)
+    shelf.step()
+    assert shelf.names()[tag][1] == (None if shelf.node.fake and not beside else "Tidewater")
+    shelf.stays()
+
+
+@pytest.mark.parametrize("tier", [None, "overlap_verified"])
+def test_a_tag_that_says_another_record_s_title_is_no_edition(shelf, tier):
+    """A copy on the album's card by the first words of its tag, whose others
+    are a record of its own with the very songs."""
+    group = shelf.group("Tidewater", ("Tidewater", STUDIO))
+    shelf.group("Night Boat", ("Night Boat", NIGHT))
+    shelf.copy("Tidewater", STUDIO, "Tidewater", group)
+    shelf.copy("Tidewater - Night Boat", NIGHT, "Tidewater (Night Boat)", group, tier=tier)
+    shelf.step()
+    shelf.node.whole_pass()
+    assert shelf.names() == {"Tidewater": ("Tidewater", "Tidewater"), "Tidewater - Night Boat": ("Night Boat", "Night Boat")}
+    shelf.stays()
+
+
 def test_two_groups_of_one_name_are_told_apart_by_what_musicbrainz_says(shelf):
     """The better known has the name; the other its comment, on a node with no
     dump as on one with it."""
@@ -522,8 +552,8 @@ def test_a_step_that_dies_leaves_no_card_without_its_genres(node, monkeypatch): 
     def until_it_is_off(db, changes, cards):
         if done:
             raise Off
-        write(db, changes, cards)
         done.append(changes[0].credit)
+        return write(db, changes, cards)
     monkeypatch.setattr(card_names, "_write", until_it_is_off)
     with pytest.raises(Off):
         ours.step()

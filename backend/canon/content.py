@@ -2366,7 +2366,8 @@ def _attach_to_group(db, album_id: str, dry_run: bool, st: dict, rel_cache: dict
     holds (_cluster_rg): where half of its songs are the group's, or its tag
     says which edition of it it is (canon.card_names.is_of_the_group). A title
     alone proves nothing, for two records have one; nor is it an edition where
-    it names a version the group has none of (_another_version). On a node
+    it names a version the group has none of (_another_version), or another of
+    the artist's groups, which has more of its songs. On a node
     without the dump the group is re-made on MusicBrainz's answers
     (_confirmed_group); one waiting for an answer leaves the album as it is
     and its artist in `waiting`."""
@@ -2378,7 +2379,8 @@ def _attach_to_group(db, album_id: str, dry_run: bool, st: dict, rel_cache: dict
                                  WHERE album_id = :a AND role = 'primary' ORDER BY artist_id LIMIT 1"""),
                         {"a": album_id}).scalar()
     variants = _variant_fingerprints(album_id)
-    if not group or artist is None or not variants or _another_version([v["raw_title"] for v in variants], rg):
+    if (not group or artist is None or not variants or _another_version([v["raw_title"] for v in variants], rg)
+            or card_names.is_of_another_title(db, album_id, rg)):
         return
     if confirm.required():
         asks = mb_answers.Asks("owned_artist", artist, mb_answers.PRIORITY_OWNED)

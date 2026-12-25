@@ -74,7 +74,11 @@ class Shelf:
         return n
 
     def weights(self):
-        return cn._Weights(self.groups, lambda recordings, n, group: (group, tuple(recordings)) in self.elsewhere)
+        return cn._Weights(
+            self.groups, lambda recordings, n, group: (group, tuple(recordings)) in self.elsewhere,
+            lambda titles, group: any("(Live)" in t for t in titles),
+            lambda said, group: {g: x for g, x in self.groups.items() if g != group
+                                 and any(cn.names_edition(x.name, words) for words in said)})
 
     def deal(self, seed=0, **kw):
         cards = list(self.cards)
@@ -226,6 +230,33 @@ def test_songs_that_are_not_the_group_s_leave_it(shelf, tidewater):
     b = shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=None)
     assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {
         (a,): ("Tidewater", tidewater), (b,): ("Quarry", None)}
+
+
+@pytest.mark.parametrize("tag", ["Tidewater (Bonus Tracks)", "Tidewater - Symphonic Version (Single Edit)"])
+@pytest.mark.parametrize("beside", [False, True])
+def test_songs_that_are_not_the_group_s_stay_where_their_tag_says(shelf, tidewater, tag, beside):
+    """content._attach_to_group gives such a copy the group: one test for both."""
+    a = shelf.own(tag, OTHERS, tidewater, tier=None)
+    if beside:
+        shelf.own("Tidewater", SONGS, tidewater)
+    assert next(e.group for e in shelf.deal() if a in ids(e)) == tidewater
+    assert shelf.weights().is_edition(shelf.copies[tag], tidewater)
+
+
+def test_a_version_the_group_has_none_of_leaves_it(shelf, tidewater):
+    a = shelf.own("Tidewater (Live)", OTHERS, tidewater, tier=None)
+    b = shelf.own("Tidewater", SONGS, tidewater)
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {
+        (a,): ("Tidewater (Live)", None), (b,): ("Tidewater", tidewater)}
+
+
+@pytest.mark.parametrize("tier", [None, "overlap_verified"])
+@pytest.mark.parametrize("songs, leaves", [(OTHERS, True), (SONGS, False), (["Lamp", "Wick", "Oil"], False)])
+def test_a_tag_that_says_another_group_s_title_is_of_it_with_its_songs(shelf, tidewater, tier, songs, leaves):
+    shelf.group("Quarry", [("Quarry", [OTHERS], 2006)], key="quarry")
+    a = shelf.own("Tidewater - Quarry", songs, tidewater, tier=tier)
+    (e,) = shelf.deal()
+    assert (ids(e), e.group) == ((a,), None if leaves else tidewater)
 
 
 @pytest.mark.parametrize("tier", ["overlap_verified", "positional", "user", "ai"])
