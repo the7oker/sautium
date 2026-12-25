@@ -37,7 +37,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 from config import settings
 from hqplayer_client import format_time
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, Sounding, WalkedPast, new_id, not_opened
+from playback.base import (Capabilities, PlaybackStatus, PlayerBackend, Sounding, WalkedPast, new_id, not_opened,
+                           stream_quality)
 from playback.queue import CanonicalQueue, QueueItem, place_behind
 from streaming import transcode
 from streaming.media_host import media_host, through_tunnel
@@ -2484,7 +2485,7 @@ class DlnaBackend(PlayerBackend):
         # _url_for equivalent never appends this, so its previews (same
         # /preview route) stay lossless.
         if quality is None:
-            quality = self._quality()
+            quality = stream_quality()
         if src["kind"] == "file":
             proxy = streaming_service.ensure_proxy()
             path = settings.translate_to_local_path(src["path"])
@@ -2512,11 +2513,6 @@ class DlnaBackend(PlayerBackend):
             return proxy.url_for(src["token"], host=host) + self._tier(
                 None, quality, recode=False)
         return None   # foreign URIs (file:// passthrough) aren't renderer-reachable
-
-    @staticmethod
-    def _quality() -> str:
-        from routers.settings import _read
-        return _read("output.stream_quality") or "lossless"
 
     def _sink(self) -> Optional[dict]:
         """The renderer's sink list as sink_formats reads it. The library
@@ -2588,10 +2584,16 @@ class DlnaBackend(PlayerBackend):
     @staticmethod
     def _load_cover_jpeg(cover_id: str) -> Optional[bytes]:
         """Cover bytes from the covers table as JPEG. Runs in a worker
-        thread (blocking DB + PIL)."""
+        thread (blocking DB + PIL). None where the database does not answer,
+        as in CanonicalQueue.read_covers: the track plays without."""
+        import psycopg2
         from db_pool import db_query_one
-        row = db_query_one("SELECT data FROM covers WHERE id = %(id)s::uuid",
-                           {"id": cover_id})
+        try:
+            row = db_query_one("SELECT data FROM covers WHERE id = %(id)s::uuid",
+                               {"id": cover_id})
+        except psycopg2.Error as e:
+            logger.warning("DLNA: a cover was not read, its track is handed over without: %s", e)
+            return None
         if not row or not row["data"]:
             return None
         return DlnaBackend._to_jpeg(bytes(row["data"]), cover_id)
@@ -3152,7 +3154,7 @@ class DlnaBackend(PlayerBackend):
         edits)."""
         if not url:
             return []
-        base, quality = url.split("?")[0], self._quality()
+        base, quality = url.split("?")[0], stream_quality()
         return [i for i, it in enumerate(self._queue.snapshot(), start=1)
                 if (self._url_for(it, quality=quality) or "").split("?")[0] == base]
 

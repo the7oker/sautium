@@ -2274,14 +2274,11 @@ class PlaybackManager:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
-            try:
-                self.queue.read_covers()
-            finally:
-                if moved or reread:
-                    # heard in the mutation that wrote it: never a way in the
-                    # output has not heard of while the lock is let go (B-334),
-                    # nor for a picture that could not be read
-                    self._rebound(backend)
+            self.queue.read_covers()
+            if moved or reread:
+                # heard in the mutation that wrote it: never a way in the
+                # output has not heard of while the lock is let go (B-334)
+                self._rebound(backend)
         if raced or stale:
             # the read wrote nothing: made again, whole — for the output
             # attached, where it was for the one before (B-285 O4)

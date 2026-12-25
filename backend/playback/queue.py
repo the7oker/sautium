@@ -22,6 +22,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Optional
 
+import psycopg2
+
 from db_pool import db_query as _db_query
 from hqplayer_client import file_path_to_uri
 from sql_queries import HERE, album_cover, best_rip_order, shown_cover
@@ -375,13 +377,19 @@ class CanonicalQueue:
         the queue keeps none: a stored one names no cover, and none is kept for
         it (covers.UNWORN_SQL). All of them, or `items`; a slot of no file and
         no album has what it was queued with. No new version of the playlist:
-        whoever shows it next reads them again."""
+        whoever shows it next reads them again. Where the database does not
+        answer — every connection in use, its restart — they stay as last
+        read: the queue and the music wait for no picture."""
         rows = [(it, it.media_file_id, it.album_id)
                 for it in (self.snapshot() if items is None else items)
                 if it.media_file_id is not None or it.album_id is not None]
         if not rows:
             return
-        read = _db_query(_COVERS_SQL, {"mids": [r[1] for r in rows], "aids": [r[2] for r in rows]})
+        try:
+            read = _db_query(_COVERS_SQL, {"mids": [r[1] for r in rows], "aids": [r[2] for r in rows]})
+        except psycopg2.Error as e:
+            logger.warning("the covers of %d queued slot(s) were not read, shown as last read: %s", len(rows), e)
+            return
         with self._lock:
             for r in read:
                 it, mid, album_id = rows[r["slot"] - 1]

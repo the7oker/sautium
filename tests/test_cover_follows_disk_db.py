@@ -17,6 +17,7 @@ import shutil
 import threading
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -711,6 +712,59 @@ def test_the_queue_s_rows_follow_their_files_covers(node, player, since, restart
         assert [it.cover_id for it in manager.queue.snapshot()] == [now] * 2      # what its first status says
     assert rows(manager) == [now] * 2
     assert [t["id"] for t in manager.playlist()["tracks"]] == files(node)       # a row with none asks by its file
+
+
+@contextmanager
+def _no_connection_left():
+    """Every connection of the shared pool in use: it refuses at once."""
+    taken = []
+    with pytest.raises(pools.PoolError):
+        while True:
+            taken.append(db_pool._get_pool().getconn())
+    try:
+        yield
+    finally:
+        for conn in taken:
+            db_pool._get_pool().putconn(conn)
+
+
+def test_a_queue_is_shown_whole_where_its_covers_cannot_be_read(node, player, caplog):
+    """With the pictures it had, and a line in the log; the next read has
+    what its files wear."""
+    node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    manager = player.queue("LP")
+    node.cur.execute("DELETE FROM covers WHERE id = %s", (cover_of(picture("old")),))
+    with _no_connection_left(), caplog.at_level("WARNING", logger="playback.queue"):
+        shown = manager.playlist()["tracks"]
+    assert [(t["id"], t["cover_id"]) for t in shown] == [(mf, cover_of(picture("old"))) for mf in files(node)]
+    [said] = caplog.records
+    assert "connection pool exhausted" in said.getMessage() and not said.exc_info
+    assert rows(manager) == [None] * 2
+
+
+def test_a_queue_is_restored_whole_where_its_covers_cannot_be_read(node, player, monkeypatch):
+    from playback import queue
+    node.album("LP", picture("old"))
+    _scan()
+    for mf in files(node):
+        show(mf)
+    player.queue("LP")
+    ask, refused = queue._db_query, []
+
+    def busy(sql, params=None):
+        if sql is not queue._COVERS_SQL or refused:
+            return ask(sql, params)
+        refused.append(1)
+        with _no_connection_left():
+            return ask(sql, params)
+    monkeypatch.setattr(queue, "_db_query", busy)
+    manager = player.after_a_restart()
+    assert refused
+    assert [(it.media_file_id, it.cover_id) for it in manager.queue.snapshot()] == [(mf, None) for mf in files(node)]
+    assert rows(manager) == [cover_of(picture("old"))] * 2
 
 
 def test_a_queue_keeps_no_picture_its_files_wear_no_more(node, player):
