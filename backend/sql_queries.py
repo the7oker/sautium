@@ -684,6 +684,10 @@ def _in_latin(name: str) -> str:
     return f"({name} ~ '[{_LATIN_LETTERS}]' AND NOT {_beyond_latin(name)})"
 
 
+def _words(name: str) -> str:
+    return rf"ARRAY(SELECT w FROM regexp_split_to_table(f_unaccent({name}), '\s+') w ORDER BY w)"
+
+
 def mb_latin_name(m: str, name: str) -> str:
     """SQL expression: the Latin form MusicBrainz has for `name`, the name as
     the card writes it, by its artist's mb_artist row `m`. NULL for a name in
@@ -693,8 +697,12 @@ def mb_latin_name(m: str, name: str) -> str:
     under; his own name, where the card wears an alias of it; his sort name.
     A person's is turned round ("Vysotsky, Vladimir"), and for a name in Han,
     kana or Hangul only loses its comma ("Ikeda, Masanori": the family name
-    stands first there too); the apostrophe of a soft sign goes ("Troll'")."""
+    stands first there too), but where the legal name has the very same words:
+    that is their order in English ("Yumi Matsutoya"). The apostrophe of a
+    soft sign goes ("Troll'")."""
     sort = f"{m}.sort_name"
+    english = (f"SELECT lna.name FROM mb_artist_alias lna WHERE lna.artist = {m}.id "
+               "AND lna.locale = 'en' AND lna.primary_for_locale")
     plain = (f"CASE WHEN {name} ~ '[ьъЬЪ]' AND {name} !~ '[{_SIGNS}]' "
              f"THEN translate({sort}, '{_SIGNS}', '') ELSE {sort} END")
     return rf"""CASE WHEN {_beyond_latin(name)}
@@ -702,15 +710,16 @@ def mb_latin_name(m: str, name: str) -> str:
                    OR EXISTS (SELECT 1 FROM mb_artist_alias lna
                                WHERE lna.artist = {m}.id AND f_unaccent(lna.name) = f_unaccent({name})))
          THEN coalesce(
-              (SELECT lna.name FROM mb_artist_alias lna
-                WHERE lna.artist = {m}.id AND lna.locale = 'en' AND lna.primary_for_locale
-                  AND lna.type IS DISTINCT FROM 2 AND {_in_latin("lna.name")}
+              ({english} AND lna.type IS DISTINCT FROM 2 AND {_in_latin("lna.name")}
                 ORDER BY lna.id LIMIT 1),
               CASE WHEN {_in_latin(f"{m}.name")} THEN {m}.name END,
               CASE WHEN NOT {_in_latin(sort)} THEN NULL
                    WHEN {sort} !~ ',' THEN {plain}
                    WHEN coalesce({m}.type, 1) <> 1 OR {sort} ~ ',.*,' THEN NULL
-                   WHEN {name} ~ '{_HAN_KANA_HANGUL}' THEN regexp_replace({sort}, '\s*,\s*', ' ')
+                   WHEN {name} ~ '{_HAN_KANA_HANGUL}' THEN coalesce(
+                        ({english} AND {_words("lna.name")} = {_words(f"replace({sort}, ',', ' ')")}
+                          ORDER BY lna.id LIMIT 1),
+                        regexp_replace({sort}, '\s*,\s*', ' '))
                    ELSE regexp_replace({plain}, '^\s*(.*?)\s*,\s*(.*?)\s*$', '\2 \1') END)
          END"""
 

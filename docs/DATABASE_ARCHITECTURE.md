@@ -1813,6 +1813,40 @@ open item of B-348.
 once the set holds a NULL. `album_credits.artist_id` is nullable and is
 filtered in the set, and the anti-join stays exact without that filter.
 
+### An artist's name in Latin letters is MusicBrainz's, read and never stored
+
+**An artist whose name is in another script has its Latin form beside it**
+(since 2026-12-25, LATIN-NAME-1, B-656), for who cannot read the script:
+巫娜 (Wu Na). It is display alone: the name, the id, the tags and every order
+are as they were. `sql_queries.ARTIST_LATIN` says it for a row of `artists`,
+`sql_queries.mb_latin_name` for one of `mb_artist`; a page reads it with the
+rows it reads anyway, and a name in Latin letters costs no read. It is a
+fragment and not an SQL function, so the rule changes with the code and no
+migration. The queue, Now Playing, the track rows, the album tiles and the
+assistant's tools name the artist without it.
+
+**Which form**, the first there is, and only in Latin letters:
+
+1. MusicBrainz's primary English alias, but for a legal name (alias type 2),
+   which is often not the one he plays under;
+2. MusicBrainz's own name, where the card wears an alias of it
+   (ガブリエル・フォーレ: Gabriel Fauré);
+3. the sort name. A person's is turned round (Vysotsky, Vladimir: Vladimir
+   Vysotsky), a group's stands where it has no comma. For a name in Han, kana
+   or Hangul it is not turned and only loses its comma, except that a legal
+   name of the very same words gives their order in English (Yumi Matsutoya).
+   The apostrophe a soft or a hard sign leaves goes, one of the name's own
+   stays.
+
+**Where there is none.** The name on the card must be MusicBrainz's name for
+that artist or an alias of it, so a joint credit bound to one of its people
+and a garbled tag show nothing. An artist bound to several MBIDs has a form
+where each of them gives the same one; an MBID this node has no row for gives
+none. A node with no dump that searches another node's catalogue is given
+none. It is never our own transliteration (`artists.name_latin` and
+`artist_name_aliases` are the search's), and MusicBrainz's mistakes show as
+they are.
+
 ### Autovacuum per table, and what a crash recovery takes from it
 
 **The churned product tables vacuum at a share of their rows** (since
