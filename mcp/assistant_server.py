@@ -84,7 +84,7 @@ def _backend_get(path: str, params: dict, timeout: float = 30.0) -> dict:
     clean = {k: v for k, v in params.items() if v not in (None, "", [], ())}
     qs = urllib.parse.urlencode(clean, doseq=True)
     path_q = f"{path}?{qs}" if qs else path
-    with httpx.Client(base_url=BACKEND_URL, timeout=timeout) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=timeout, trust_env=False) as client:
         resp = client.get(path_q, headers=_signed("GET", path_q, b""))
         resp.raise_for_status()
         return resp.json()
@@ -118,7 +118,7 @@ class BackendRefused(RuntimeError):
 def _backend_post(path: str, body: dict, timeout: float = 30.0) -> dict:
     """Signed POST to the FastAPI backend (JSON body covered by the signature)."""
     payload = json.dumps(body).encode("utf-8")
-    with httpx.Client(base_url=BACKEND_URL, timeout=timeout) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=timeout, trust_env=False) as client:
         resp = client.post(path, content=payload,
                            headers={**_signed("POST", path, payload),
                                     "content-type": "application/json"})

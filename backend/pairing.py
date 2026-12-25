@@ -61,6 +61,7 @@ def main() -> int:
     import device_links
     from auth_hmac import sign
     from config import settings
+    from desktop import proxies
     try:
         secret = (Path(settings.p2p_identity_dir) / ".api_secret").read_bytes().strip()
     except FileNotFoundError:
@@ -73,9 +74,8 @@ def main() -> int:
         f"http://127.0.0.1:{os.getenv('UVICORN_PORT', '8000')}{path}",
         headers={"X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce, "X-Sautium-Body-Sha256": digest,
                  "X-Sautium-Sig": signature})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=10) as response:
+        with proxies.opener().open(request, timeout=10) as response:
             code = json.loads(response.read(65536))["code"]
     except urllib.error.HTTPError as e:
         print(f"The node gave no pairing code ({e.code}): {e.read(400).decode('utf-8', 'replace')}",

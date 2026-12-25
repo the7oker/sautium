@@ -88,6 +88,7 @@ def _backend(method: str, path_and_query: str) -> dict:
     import urllib.error
     import urllib.request
     from auth_hmac import secret_path, sign
+    from desktop import proxies
     secret = secret_path().read_text(encoding="ascii").strip().encode("ascii")
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     headers = {"X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce,
@@ -95,8 +96,8 @@ def _backend(method: str, path_and_query: str) -> dict:
                "X-Sautium-Sig": sign(secret, method, path_and_query, ts, b"", nonce)}
     url = f"http://127.0.0.1:{os.getenv('UVICORN_PORT', '8000')}{path_and_query}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers),
-                                    timeout=30) as resp:
+        with proxies.opener().open(urllib.request.Request(url, method=method, headers=headers),
+                                   timeout=30) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise click.ClickException(json.loads(e.read().decode("utf-8") or "{}").get("detail")

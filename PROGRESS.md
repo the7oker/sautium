@@ -1861,6 +1861,18 @@ proxy, a long path, a first start with no network.
   of their own, and the catalogue keeps the path as a person writes it.
   HQPlayer is given that plain path: whether it opens one so long is its own
   affair, not seen yet.
+- **An address of this machine or of its network is never asked of a proxy**
+  (`desktop/proxies.py`). A work or a school machine names one, and Python's
+  clients take it for the loopback too (urllib heeds Windows' "not for local
+  addresses" alone, httpx only NO_PROXY): the launcher asked the proxy for its
+  own backend, was refused, and never saw it start though it ran; the
+  assistant's tools, the CLI, HQPlayer Embedded's log and a model
+  server of the owner's own went the same way. Loopback, private, link-local
+  and shared (a tailnet's) addresses and names only a home network has go
+  straight, a peer among them; everything else goes as the system says.
+  Everything aiohttp asks (chat, the relay, the mailbox) reads no proxy at all
+  and goes straight to the internet: behind a proxy that lets nothing past
+  itself a node has no chat, as before.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
