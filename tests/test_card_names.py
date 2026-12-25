@@ -360,12 +360,38 @@ def test_the_files_own_numbers_come_before_musicbrainz_s(shelf):
 @pytest.mark.parametrize("folders, tags", [
     (("/m/Tidewater/CD1", "/m/Tidewater/CD2"), ("Tidewater", "Tidewater")),
     (("/m/Tidewater CD", "/m/Tidewater DVD"), ("Tidewater (CD)", "Tidewater (DVD)")),
-    (("/m/a", "/m/b"), ("Tidewater (CD1)", "Tidewater (CD2)"))])
+    (("/m/Tidewater/CD1", "/m/Quay"), ("Tidewater", "Tidewater (CD2)")),
+    (("/m/a film", "/m/b"), ("Tidewater (DVD)", "Tidewater")),
+    (("/m/b", "/m/a"), ("Tidewater (CD1)", "Tidewater (CD2)"))])
 def test_the_folder_or_the_tag_tells_two_discs_musicbrainz_takes_for_one(shelf, folders, tags):
     group = shelf.group("Tidewater", [("Tidewater", [SONGS, OTHERS], 2004)])
     one, two = (shelf.own(tag, SONGS, group, key, card="card", folder=folder)
                 for tag, folder, key in zip(tags, folders, ("Tidewater", "live, a good deal longer")))
-    assert discs_of(shelf.copies["card"], group, shelf.weights()) == {one: 1, two: 2}
+    first, second = (one, two) if tags[0] != "Tidewater (DVD)" else (two, one)
+    assert discs_of(shelf.copies["card"], group, shelf.weights()) == {first: 1, second: 2}
+
+
+def test_what_no_source_tells_is_counted_on_from_what_one_does(shelf):
+    a, b, c = (shelf.own("Tidewater", titles, card="card", folder=f"/m/Tidewater/{folder}")
+               for titles, folder in ((SONGS, "CD3"), (OTHERS, "CD2"), (MORE, "Lost tapes")))
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {a: 3, b: 2, c: 1}
+
+
+def test_two_discs_of_one_copy_are_two_whatever_is_on_them(shelf):
+    """An album and its instrumentals under the same titles, and a bonus disc
+    that has a song of it."""
+    a = shelf.own("Tidewater", {1: SONGS, 2: SONGS}, card="card", folder="/m/Tidewater")
+    b = shelf.own("Tidewater", OTHERS + SONGS[:1], card="card", folder="/m/Tidewater Bonus")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {(a, 1): 1, (a, 2): 2, b: 3}
+
+
+def test_a_copy_whose_discs_are_one_to_another_s_keeps_its_numbers(shelf):
+    """An album and its remaster with the same titles, the album by itself in
+    another folder, and a third disc: nothing tells them apart as its files do."""
+    a = shelf.own("Tidewater", {1: SONGS, 2: SONGS}, card="card", folder="/m/Tidewater")
+    b = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater [Vinyl]")
+    c = shelf.own("Tidewater", OTHERS, card="card", disc=3, folder="/m/Tidewater Demos")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {(a, 1): None, (a, 2): None, b: None, c: None}
 
 
 def test_two_discs_of_one_song_are_said_though_the_files_number_them(shelf):
@@ -399,12 +425,34 @@ def test_a_disc_ripped_again_under_a_number_of_its_own_is_that_disc(shelf):
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: 1, two: 2, again: 2}
 
 
-def test_a_rip_whose_titles_are_cut_short_is_the_disc_its_lengths_are(shelf):
-    one = shelf.own("Tidewater", SONGS, card="card", folder="/m/a")
-    two = shelf.own("Tidewater", SONGS, card="card", folder="/m/b")
-    copy = shelf.copies["card"][1]
-    copy.songs = [s._replace(title=s.title[:2] + "…", recording=None) for s in copy.songs]
-    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: None, two: None}
+@pytest.mark.parametrize("what, tags, folders, other, one", [
+    # a rip of one disc, whatever the folders number
+    ("a bonus song", ("Tidewater", "Tidewater"), ("/m/Tidewater/CD1", "/m/Box/CD5"), lambda s: s, True),
+    ("titles cut short", ("Tidewater", "Tidewater"), ("/m/a", "/m/b"),
+     lambda s: s._replace(title=s.title[:1] + "…", recording=None), True),
+    ("another master", ("Tidewater", "Tidewater"), ("/m/a", "/m/b"),
+     lambda s: s._replace(seconds=s.seconds + 9, recording=None), True),
+    # a concert of the same songs
+    ("the folders say", ("Tidewater", "Tidewater"), ("/m/Tidewater/CD1", "/m/Box/CD2"),
+     lambda s: s._replace(seconds=s.seconds + 40, recording=None), False),
+    ("the tags say", ("Tidewater (CD1)", "Live from the Quay (CD2)"), ("/m/a", "/m/b"),
+     lambda s: s._replace(seconds=s.seconds + 40, recording=None), False)])
+def test_two_rips_of_one_disc_or_two_discs(shelf, what, tags, folders, other, one):
+    a = shelf.own(tags[0], SONGS, card="card", folder=folders[0])
+    b = shelf.own(tags[1], SONGS + ["Wake"] * (what == "a bonus song"), card="card", folder=folders[1])
+    shelf.copies["card"][1].songs = [other(s) for s in shelf.copies["card"][1].songs]
+    shelf.own("Tidewater", OTHERS + SONGS[:1], card="card", folder="/m/Tidewater Bonus")
+    discs = discs_of(shelf.copies["card"], None, shelf.weights())
+    assert None not in discs.values() and (discs[a] == discs[b]) == one
+
+
+def test_musicbrainz_tells_a_disc_from_another_of_most_of_its_titles(shelf):
+    live = SONGS[:4] + OTHERS[:2]
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS, live], 2004)])
+    a = shelf.own("Tidewater", SONGS, group, card="card", folder="/m/a")
+    b = shelf.own("Live from the Quay", live, group, card="card", folder="/m/b")
+    shelf.copies["card"][1].songs = [s._replace(seconds=s.seconds + 40, recording=None) for s in shelf.copies["card"][1].songs]
+    assert discs_of(shelf.copies["card"], group, shelf.weights()) == {a: 1, b: 2}
 
 
 def test_a_whole_rip_beside_a_rip_of_each_disc_is_no_disc_of_them(shelf):
@@ -415,6 +463,11 @@ def test_a_whole_rip_beside_a_rip_of_each_disc_is_no_disc_of_them(shelf):
     held = shelf.copies["card"][0]
     held.songs = [s._replace(seconds=s.seconds + 9) if n % 2 else s for n, s in enumerate(held.songs)]
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == {whole: None, left: None, right: None}
+    # … and a concert of its songs is a disc beside them all
+    film = shelf.own("Tidewater (DVD)", SONGS, key="live", card="card", folder="/m/Tidewater/DVD")
+    held = shelf.copies["card"][-1]
+    held.songs = [s._replace(seconds=s.seconds + 60) for s in held.songs]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {whole: 1, left: 1, right: 1, film: 2}
 
 
 def test_a_record_cut_in_two_discs_and_whole_is_one_disc(shelf):

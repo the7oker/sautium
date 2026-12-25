@@ -635,13 +635,18 @@ def _one_disc(a: _Disc, b: _Disc) -> bool:
     return a.shares(b, lambda x, y: bool(x.title and x.title == y.title) or _one_take(x, y)) >= _HALF
 
 
-def _a_whole(discs: List[List[_Disc]]) -> bool:
-    """A copy's disc is, by its recordings, what two others are in other
-    copies: a whole rip beside a rip of each disc, and no disc of theirs."""
+def _with_the_whole(discs: List[List[_Disc]]) -> List[List[_Disc]]:
+    """A rip of a whole set as one disc is, by its recordings, two of them at
+    least: no disc beside them, and they none beside it."""
     def within(d: _Disc, whole: _Disc) -> bool:
         return d.copy.id != whole.copy.id and len(d.songs) < len(whole.songs) and d.shares(
             whole, lambda a, b: bool(a.recording and a.recording == b.recording) or _one_take(a, b)) >= _HALF
-    return any(sum(any(within(d, whole) for d in disc) for disc in discs) > 1 for part in discs for whole in part)
+    for whole in [d for disc in discs for d in disc]:
+        its = [disc for disc in discs if any(within(d, whole) for d in disc)]
+        if len(its) > 1:
+            its += [disc for disc in discs if whole in disc and disc not in its]
+            discs = [disc for disc in discs if disc not in its] + [[d for disc in its for d in disc]]
+    return discs
 
 
 def _most_said(numbers: Iterable[Optional[int]]) -> Optional[int]:
@@ -656,8 +661,10 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
     rips of one disc have one number. The files' own numbers stand where no
     two discs have the same; else MusicBrainz's mediums, on the release most
     of them are discs of, else the folders, else the tags, where the sides of
-    one folder's record are its disc; and what none of them tells apart is
-    counted on, a mark that is no number ("DVD") last."""
+    one folder's record are its disc. What none of them tells apart keeps the
+    number its files have where that is free, a set in one copy before a disc
+    by itself, and is counted on where not, a mark that is no number ("DVD")
+    last."""
     parts = [p for c in copies for p in c.parts]
     mine = [_Disc(p, n) for p in parts for n in sorted(p.discs)]
     as_the_files_say: Dict[Tuple[Copy, int], Optional[int]] = {d.key: None for d in mine}
@@ -670,7 +677,10 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
         for d in mine:
             d.medium = on[d.copy].get(release, {}).get(d.number)
     discs = _joined(mine, _one_disc)
-    if len(discs) < 2 or any(len({d.copy.id for d in disc}) < len(disc) for disc in discs) or _a_whole(discs):
+    if any(len({d.copy.id for d in disc}) < len(disc) for disc in discs):
+        return as_the_files_say
+    discs = _with_the_whole(discs)
+    if len(discs) < 2:
         return as_the_files_say
     # A song on two copies' discs is one track, and a list has a track once on
     # each disc this says; one copy's own are told apart (tracks.occurrence)
@@ -707,11 +717,15 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
             told.update(apart({i: source(disc) for i, disc in enumerate(discs) if i not in told}, told))
         if not told and not any(d.mark for d in mine) and not twice:
             return as_the_files_say
-        for i in sorted(set(range(len(discs))) - told.keys(), key=lambda i: min(
-                (bool(d.mark and _number(d.mark) is None), d.number, d.copy.folder, d.copy.tag, d.copy.id)
-                for d in discs[i])):
+        rest = sorted(set(range(len(discs))) - told.keys(), key=lambda i: min(
+            (bool(d.mark and _number(d.mark) is None), len(d.copy.discs) == 1, d.number, d.copy.folder, d.copy.tag,
+             d.copy.id) for d in discs[i]))
+        for i in rest:
             n = by_files(discs[i])
-            told[i] = n if n not in told.values() else max(told.values()) + 1
+            if n not in told.values():
+                told[i] = n
+        for i in rest:
+            told.setdefault(i, max(told.values()) + 1)
     out = {d.key: told[i] for i, disc in enumerate(discs) for d in disc}
     return out if twice or any(out[d.key] != d.number for d in mine) else as_the_files_say
 
