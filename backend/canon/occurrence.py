@@ -1374,7 +1374,8 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
 def _key_parts(db: Session, track: str) -> Optional[dict]:
     """A track's title, place and credit, as a slot's key reads them (None
     without a primary credit) — its guests less those only a file's tag names,
-    who are on no other track than the file's."""
+    who are on no other track than the file's, and less its first artist, whom
+    a move that made him so may have left a guest till the settle's derive."""
     t = db.execute(text("SELECT title, occurrence FROM tracks WHERE id = :t"), {"t": track}).mappings().one()
     credits = db.execute(text("""
         SELECT ta.role::text AS role, a.id::text AS id, a.name FROM track_artists ta
@@ -1384,9 +1385,10 @@ def _key_parts(db: Session, track: str) -> Optional[dict]:
     head = next((dict(c) for c in credits if c["role"] == "primary"), None)
     if head is None:
         return None
-    return {"title": t["title"], "occurrence": t["occurrence"], "head": head,
-            "primaries": [c["id"] for c in credits if c["role"] == "primary"],
-            "featured": [(c["id"], c["name"]) for c in credits if c["role"] == "featured"]}
+    primaries = [c["id"] for c in credits if c["role"] == "primary"]
+    return {"title": t["title"], "occurrence": t["occurrence"], "head": head, "primaries": primaries,
+            "featured": [(c["id"], c["name"]) for c in credits
+                         if c["role"] == "featured" and c["id"] not in primaries]}
 
 
 # Two MBIDs that are not one recording: neither merged into the other nor

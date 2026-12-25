@@ -489,21 +489,24 @@ where a file alone does; delta 136), and no
 other row carries one: the derive takes over a row it also names and lets its
 own go once no file names them — to the mint (source NULL) where a slot of
 the track names the guest, else off, with the artist nothing names any more.
-The mint and a slot's credit write and take off the rows with no source
-alone. It runs at the end of every settle, over each track of the settled
-copies and each a file left (the canon's pass settles the copies the
-positional tier bound too), and at each removal of files
-(`credits.derive_left`); a track that fails waits alone in `credits_due`, as
-the composers' batch does. On a node fed by slices the slice nominates and MusicBrainz
-decides: a recording with no answer is asked for, unless the slice credits it
-to one artist (it nominates no guest), and a guest's name counts as
-MusicBrainz's answer for its artist bears it out; the track keeps its rows
-until the answer's arrival wakes the artist. A slice's arrival wakes the
-artists whose titles name the name as it does those whose tags do. **A guest
-only a file names never leaves the node**: the share and the seed leave out a
-'tag' row and an artist only such a row names, an album is no guest's of a tag
-in the share's by-artist scope, and a file-less track takes no such guest from
-another's credit.
+The mint and a slot's credit write and take off the rows with no source alone.
+A track's first artist is no guest of its, whoever wrote him one (since
+2026-12-25): the derive takes such a row off (a file moved to an artist its
+old track held as a guest left him both), no merge of tracks or of artists
+brings one, and the mint writes none. It runs at the end of every settle, over
+each track of the settled copies and each a file left (the canon's pass
+settles the copies the positional tier bound too), and at each removal of
+files (`credits.derive_left`); a track that fails waits alone in
+`credits_due`, as the composers' batch does. On a node fed by slices the slice
+nominates and MusicBrainz decides: a recording with no answer is asked for,
+unless the slice credits it to one artist (it nominates no guest), and a
+guest's name counts as MusicBrainz's answer for its artist bears it out; the
+track keeps its rows until the answer's arrival wakes the artist. A slice's
+arrival wakes the artists whose titles name the name as it does those whose
+tags do. **A guest only a file names never leaves the node**: the share and
+the seed leave out a 'tag' row and an artist only such a row names, an album
+is no guest's of a tag in the share's by-artist scope, and a file-less track
+takes no such guest from another's credit.
 `featured_credits_v1` (2026-12-23) derived every owned track once and took
 off the older rows nothing bears out (`credits.drop_unnamed_featured`).
 

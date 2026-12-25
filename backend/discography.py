@@ -891,7 +891,9 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
         out.append({"disc": tr["disc"] or 1, "position": tr["position"], "title": title,
                     "occurrence": occurrence, "track_id": str(track_uuid(title, head_name, occurrence)),
                     "head_id": head_id, "head": head_name, "head_new": head_new,
-                    "featured": [(str(artist_uuid(n)), n) for n in featured],
+                    # a credit that names its head again names one artist
+                    "featured": [(fid, n) for fid, n in ((str(artist_uuid(n)), n) for n in featured)
+                                 if fid != head_id],
                     "recording_mbid": tr["recording_mbid"], "length_ms": tr["length_ms"]})
     return out
 

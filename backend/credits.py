@@ -667,6 +667,15 @@ _TRACK_CREDITS_SQL = """
      WHERE ta.track_id = ANY(CAST(%(t)s AS uuid[]))
      ORDER BY 1, 2, 3"""
 
+# A track's first artist is on it once. A featured row of his was written while
+# the track had another first artist, or came with the credits of a track that
+# had one: what made him the first here leaves it to the derive.
+_OWN_AGAIN_SQL = """
+    DELETE FROM track_artists g USING track_artists p
+     WHERE g.track_id = ANY(CAST(:t AS uuid[])) AND g.role = 'featured'
+       AND p.track_id = g.track_id AND p.artist_id = g.artist_id AND p.role = 'primary'
+    RETURNING g.track_id::text"""
+
 _RECS = "unnest(CAST(%(r)s AS uuid[])) AS x(rec)"
 
 # The dump's credit of each recording; a gid MusicBrainz merged reads the
@@ -736,7 +745,8 @@ def derive_featured(db: Session, track_ids: Iterable, read=None, waiting: Option
     the rows a file names written or taken over (`source`), the derive's own
     rows none names any more let go — a row a slot of the track still names is
     the mint's again (source NULL), any other leaves, swept with `sweep` as a
-    composer is. Never a row with no source that no file names. A track no
+    composer is. Never a row with no source that no file names — but the
+    track's own first artist's, whoever wrote it (_OWN_AGAIN_SQL). A track no
     owned file is on keeps MusicBrainz's word as the mint would have written
     it, and no tag's. Idempotent: a second run writes nothing.
 
@@ -932,6 +942,9 @@ def _derive_guests(db: Session, part: List[str], read,
     names whom a slot of the track names too is MusicBrainz's word ('mb': it
     travels); where a slot's key is not held, a row there keeps the source it
     stands with."""
+    # before the read, and of a track that waits for MusicBrainz's answer too:
+    # no answer makes him his own guest
+    again = db.execute(text(_OWN_AGAIN_SQL), {"t": part}).scalars().all()
     with _dict_cursor(db) as cur:
         held: Dict[str, List[dict]] = defaultdict(list)
         for c in _rows(cur, _TRACK_CREDITS_SQL, {"t": part}):
@@ -978,7 +991,8 @@ def _derive_guests(db: Session, part: List[str], read,
             ON CONFLICT (track_id, role, artist_id) DO UPDATE SET source = EXCLUDED.source"""),
             {"t": [w[0] for w in write], "a": [w[1] for w in write], "s": [w[2] for w in write]})
     dropped = _let_go(db, let_go) if let_go else set()
-    return ({"written": len(write), "let_go": len(let_go), "tracks": len({r[0] for r in write + let_go})},
+    return ({"written": len(write), "let_go": len(again) + len(let_go),
+             "tracks": len({*again, *(r[0] for r in write + let_go)})},
             dropped, {w[1] for w in write})
 
 
@@ -1031,8 +1045,8 @@ def drop_unnamed_featured(db: Session, read) -> Dict[str, int]:
     """Once (db_migrate's featured_credits_v1, after derive_featured ran over
     every owned track): the featured credits with no source an owned track
     still holds, which no derive judges, taken off where nothing bears them
-    out (TAG-CREDITS-1 Q9, the owner's yes for that named step):
-    - `self`: the track's own first artist, featured on it again;
+    out (TAG-CREDITS-1 Q9, the owner's yes for that named step; its first
+    artist, featured on it again, the derive took off):
     - `contradicted`: a piece of an act MusicBrainz knows whole
       (canon.occurrence.settle_featured, over every track);
     - `spoken`: beside MusicBrainz's credit of the file's artist and others,
@@ -1047,12 +1061,6 @@ def drop_unnamed_featured(db: Session, read) -> Dict[str, int]:
     kept too."""
     from canon.occurrence import settle_featured
     lock_credits(db)
-    st = {"self": db.execute(text("""
-        DELETE FROM track_artists ta
-         WHERE ta.role = 'featured' AND ta.source IS NULL
-           AND EXISTS (SELECT 1 FROM track_artists p WHERE p.track_id = ta.track_id
-                          AND p.role = 'primary' AND p.artist_id = ta.artist_id)
-           AND EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)""")).rowcount}
     unsourced = text("""
         SELECT ta.track_id::text AS track, ta.artist_id::text AS artist, a.name
           FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
@@ -1060,9 +1068,9 @@ def drop_unnamed_featured(db: Session, read) -> Dict[str, int]:
            AND EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)
            AND NOT EXISTS (SELECT 1 FROM credits_due d WHERE d.track_id = ta.track_id)
          ORDER BY 1, 2""")
-    st["contradicted"] = settle_featured(db, {r.track for r in db.execute(unsourced)}, read)
+    st = {"contradicted": settle_featured(db, {r.track for r in db.execute(unsourced)}, read),
+          "spoken": 0, "nobody": 0, "kept_waiting": 0, "kept_slot": 0, "kept_unkeyed": 0, "kept_text": 0}
     rows = db.execute(unsourced).all()
-    st.update({"spoken": 0, "nobody": 0, "kept_waiting": 0, "kept_slot": 0, "kept_unkeyed": 0, "kept_text": 0})
     on = defaultdict(list)
     for r in rows:
         on[r.track].append(r)
