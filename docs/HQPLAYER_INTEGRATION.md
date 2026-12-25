@@ -1000,7 +1000,17 @@ comes after the control port answers again — so neither can end the wait.
     at a time (since 2026-11-29: before, its end asked for the next read at
     once, and a playlist refused while Status was answered was asked over a
     thousand times a second; a Status it left unanswered ended it due no
-    more, the mirror lost until a Play). Lost too
+    more, the mirror lost until a Play). The hand-back has one owner at a
+    time (since 2026-12-25, B-649, B-528): a play press under way; else the
+    words and the start of the queue mutation that lost the mirror, until they
+    are carried out — a hand-back in between was a rebuild newer than they
+    were, and dropped a Play made while a radio's clear was on its way — else
+    the reconverge, which leaves it to either and is asked for at their end.
+    It stays due until the queue is handed over (HQPlayer refusing that
+    hand-over ends it: the next Play), a press takes it on, or the playlist
+    proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
+    due, as the queue it was for stays. With the backend detached it is over.
+    Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
     after its Stop: no slot becomes a gap (every slot a gap would read as an
     empty queue held), and the next Play hands the queue over again. Lost
@@ -1312,7 +1322,9 @@ comes after the control port answers again — so neither can end the wait.
   queue that did not commit — is said with that queue's refusal; a new queue
   HQPlayer refused whole is answered as one (`QueueRefused`, in HQPlayer's
   words). A play press asked while a mutation holds words is one of them,
-  and the reconverge yields to a press asked before it.
+  and the reconverge yields to a press asked before it, and to a mutation's
+  words until they are carried out (since 2026-12-25; the mirror's state,
+  above).
 - **Gaps** (since 2026-10-13). HQPlayer's playlist is the queue without its
   gaps, in the same order: a gap is a slot this HQPlayer does not hold —
   nothing it can open (a slot whose stream failed — before 2026-11-22 also

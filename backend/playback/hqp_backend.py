@@ -1524,7 +1524,16 @@ class HqpBackend(PlayerBackend):
         # What the mirror was when it was lost: only a tail mirror's playlist
         # holds HQPlayer's own entries beside ours (_follow_queue)
         self._lost_from = "step"
+        # HQPlayer is to get the queue back at its next answer: made by a loss
+        # through a silence or an owed add, over once a hand-over of the queue
+        # begins (its outcome says what is next), a play press takes it on, or
+        # the playlist proves another's. One owner at a time: a press under
+        # way, else the mutations whose words and starts are still to be
+        # carried out (_carrying, under _press_lock: queue_start and the
+        # threads it leaves), else the reconverge (_follow_queue asks)
         self._reconverge_due = False
+        self._carrying = 0
+        self._left_to_carry = False     # a reconverge left it to them: their end asks for it (_carried)
         # One reconverge at a time (_start_reconverge): whether one runs, and
         # a play press's (its repair of a drift) kept for a later pass — asked
         # for while one ran or HQPlayer owed an add, or refused (_due_again)
@@ -2956,7 +2965,10 @@ class HqpBackend(PlayerBackend):
                      expect: Optional[int] = None) -> bool:
         """Every change of the mirror's state (_mirror), under one lock: to
         `state` — `by`, what a lost one was lost through; a reconverge is due
-        after a silence — from one of `only_from` when given, and with
+        after a silence, and stays due when HQPlayer refuses something else
+        meanwhile (a new queue, whole): what it did not get it still has not;
+        a play press's that it did not get is a person's Play still
+        (_repair_tail) — from one of `only_from` when given, and with
         `expect`, the count of changes a verdict was read at, never over a
         change made since (compare-and-set). Returns whether it moved."""
         with self._mirror_lock:
@@ -2972,6 +2984,10 @@ class HqpBackend(PlayerBackend):
                 state, by, asked = "lost", "owed", False
             if state == "lost" and by == "owed" and (self._mirror, self._lost_by) == ("lost", "owed"):
                 return False
+            if state == "lost" and by == "refusal" and self._reconverge_due:
+                by = self._lost_by
+            if (state, self._mirror, self._lost_by) == ("lost", "lost", "press") and by in ("silence", "owed"):
+                self._reconverge_press = True   # what a person's Play did not hand over is still its own
             if state == "lost" and self._mirror != "lost":
                 self._lost_from = self._mirror
             self._mirror, self._lost_by = state, by
@@ -2993,6 +3009,7 @@ class HqpBackend(PlayerBackend):
         `expect`: see _move_mirror. Returns whether it was lost here."""
         if not self._move_mirror("lost", by=by, expect=expect):
             return False
+        by = self._lost_by
         logger.warning("%s — %s", why, "HQPlayer gets the queue back once it answers again"
                        if by == "silence" else "HQPlayer gets the queue back once it answers the add "
                        "it owes" if by == "owed" else "the next play press hands it over again")
@@ -3054,9 +3071,10 @@ class HqpBackend(PlayerBackend):
         ours it stays lost, and the play press re-mirrors. After a Play that resumed
         a pause (`press`) a drifted playlist is repaired the same way. Its end
         asks the poller for a read at once — of what it sent or found — but
-        not where HQPlayer refused it what it asked (_due_again)."""
+        not where it stays due (_due_again): HQPlayer refused it what it
+        asked, or the hand-back is another's, whose end asks."""
         from playback.manager import manager
-        self._local.refused, self._local.press = False, press
+        self._local.waits, self._local.press = False, press
 
         def step() -> None:
             try:
@@ -3073,7 +3091,7 @@ class HqpBackend(PlayerBackend):
         finally:
             with self._reconverge_lock:
                 self._reconverging = False
-            if not self._local.refused:
+            if not self._local.waits:
                 self.poke()
 
     def _start_reconverge(self, press: bool = False) -> None:
@@ -3090,7 +3108,6 @@ class HqpBackend(PlayerBackend):
                 return
             self._reconverging = True
             press, self._reconverge_press = press or self._reconverge_press, False
-            self._reconverge_due = False
         threading.Thread(target=self._reconverge, kwargs={"press": press}, daemon=True,
                          name="hqp-reconverge").start()
 
@@ -3106,14 +3123,24 @@ class HqpBackend(PlayerBackend):
         self._reconverge_due = self._lost_by in ("silence", "owed")
         if getattr(self._local, "press", False):
             self._reconverge_press = True       # a drift's repair is due by no loss: kept as asked
-        self._local.refused = True
+        self._local.waits = True
 
     def _follow_queue(self, press: bool = False) -> None:
         """_reconverge's step, under the queue lock. A read HQPlayer does not
         give leaves the mirror lost — due again (_due_again); a play
         press under way takes the queue to HQPlayer itself — one a new queue
-        overtook takes none."""
-        if self._live(self._pressed) is not None:
+        overtook takes none — and so may the words a mutation held, or a
+        start it owes, once they are carried out (_carrying): a hand-back in
+        between is a rebuild newer than they are, which drops them (B-528).
+        It stays due, for their end to ask for."""
+        with self._press_lock:
+            pressed = self._live(self._pressed) is not None
+            carried = self._left_to_carry = not pressed and self._carrying > 0
+        if pressed:
+            self._local.waits = True
+            return
+        if carried:
+            self._due_again()
             return
         if self._mirror != "lost" and not (press and self._mirror == "drift"):
             return              # in step again meanwhile (a replace, the canary)
@@ -3128,7 +3155,8 @@ class HqpBackend(PlayerBackend):
             playlist = h.get_playlist()
             return status, (playlist if h.last_error is None else None)
         status, playlist = self._cmd(read)
-        if status is None or playlist is None or not status.state.known:
+        if (status is None or playlist is None or not status.state.known
+                or status.state == PlaybackState.STOPREQ):
             self._due_again()
             return
         if (len(playlist) == len(layout.handed)
@@ -3137,7 +3165,8 @@ class HqpBackend(PlayerBackend):
             self._in_step()                             # it holds the queue as it is
             return
         if status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
-            self._follow_behind(status, playlist, press=press)   # not one entry of ours: the play press re-mirrors
+            if self._follow_behind(status, playlist, press=press) is None:
+                self._reconverge_due = False    # not one entry of ours: the play press re-mirrors
         elif status.state == PlaybackState.STOPPED:
             playing = self._playing(status, mutating=True)
             # The same file at more than one slot it holds: which one HQPlayer
@@ -3247,6 +3276,7 @@ class HqpBackend(PlayerBackend):
                           only_from=("step", "tail", "lost"))
             return False
         items = want[keep:]
+        self._reconverge_due = False        # handed over from here: what comes of it says what is next
         uris = [self._uri_for(it) for it in items]
 
         def repair(hq: HQPlayerClient):
@@ -3327,7 +3357,9 @@ class HqpBackend(PlayerBackend):
                            base=(at, position) if at is not None else None, owes=False,
                            intent="rebuild", yields=True) as n:
             if n is None:
+                self._local.waits = True
                 return False        # a play press asked meanwhile takes the queue to it
+            self._reconverge_due = False    # handed over from here: what comes of it says what is next
             refused = None
             try:
                 fresh = self._afresh([self._uri_for(it) for it in layout.handed], "rebuild",
@@ -5292,6 +5324,39 @@ class HqpBackend(PlayerBackend):
         person made while the mutation handed HQPlayer its playlist are
         carried out first, the queue committed or not (_carry_out). Returns
         what of them could not be carried out, in words, or None."""
+        carries, self._local.carries = getattr(self._local, "carries", False), False
+        try:
+            return self._queue_start()
+        finally:
+            if carries:
+                self._carried()
+
+    def _carried(self) -> None:
+        """The words and the start one mutation left are carried out, or
+        dropped (_carrying): the hand-back a reconverge left to them is asked
+        for, where none of them took it on."""
+        with self._press_lock:
+            self._carrying -= 1
+            asks = self._left_to_carry and self._carrying == 0
+            if asks:
+                self._left_to_carry = False
+        if asks:
+            self.poke()
+
+    def _carry_later(self, carry: Callable[[], Any]) -> None:
+        """A start or words a build holds off, sent once it is done, on a
+        thread of their own: still to be carried out till then (_carrying)."""
+        with self._press_lock:
+            self._carrying += 1
+
+        def run() -> None:
+            try:
+                carry()
+            finally:
+                self._carried()
+        threading.Thread(target=run, daemon=True, name="hqp-start").start()
+
+    def _queue_start(self) -> Optional[str]:
         words = getattr(self._local, "words", None)
         self._local.words = None
         said = (self._carry_out(words, committed=self._local.committed)
@@ -5326,8 +5391,7 @@ class HqpBackend(PlayerBackend):
             self._local.start = None
             self.poke()
         if later:
-            threading.Thread(target=self._start_after_build, args=(owed,), daemon=True,
-                             name="hqp-start").start()
+            self._carry_later(lambda: self._start_after_build(owed))
         return said
 
     @contextmanager
@@ -5337,7 +5401,8 @@ class HqpBackend(PlayerBackend):
         gives it up: the person's play intents made while it hands HQPlayer
         its playlist are held (_hold_words), and queue_start carries them
         out once the queue lock is let go — on the queue it left, when it
-        gave up."""
+        gave up. From before that lock is let go until they are, no
+        reconverge hands HQPlayer the queue between (_carrying)."""
         self._local.mutating = True
         committed = False
         try:
@@ -5345,9 +5410,12 @@ class HqpBackend(PlayerBackend):
             committed = True
         finally:
             self._local.mutating = False
+            owes = getattr(self._local, "start", None) is not None
             with self._press_lock:
                 words, self._inflight = self._inflight, None
-            self._local.words, self._local.committed = words, committed
+                carries = owes or words is not None
+                self._carrying += carries
+            self._local.words, self._local.committed, self._local.carries = words, committed, carries
 
     def _hold_words(self, items: list, *, stops: bool, base: Optional[tuple],
                     owes: bool, intent: Optional[str] = None,
@@ -5599,11 +5667,9 @@ class HqpBackend(PlayerBackend):
         try:
             send()
         except Building:
-            threading.Thread(target=background, daemon=True, name="hqp-start",
-                             args=(f"{what} not sent after the build", send),
-                             kwargs={"needed": lambda: link.superseded(item),
-                                     "until": lambda: link.superseded(item) is not None}
-                             ).start()
+            self._carry_later(lambda: background(
+                f"{what} not sent after the build", send, needed=lambda: link.superseded(item),
+                until=lambda: link.superseded(item) is not None))
         except Dropped as e:
             logger.info("%s not sent: %s", what, e)
         except (BrokenPipeError, ConnectionError, OSError) as e:
