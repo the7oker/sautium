@@ -481,9 +481,8 @@ def test_a_merge_leaves_the_first_artist_once(songs):
     with database.SessionLocal() as db:
         _update_track_uuid(db, three, guest)
         db.commit()
-    songs.cur.execute("SELECT 1 FROM track_artists g WHERE role = 'featured' AND track_id = %s "
-                      "AND artist_id = %s", (guest, str(artist_uuid("Orbital"))))
-    assert songs.cur.fetchone() is None
+    # the two were on both, each the other way round: they stay as the survivor has them
+    assert (songs.credited(guest, "primary"), songs.credited(guest)) == ({"Orbital": None}, {"Sasha": None})
 
 
 def test_a_credit_that_names_its_head_again_mints_him_once():

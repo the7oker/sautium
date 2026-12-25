@@ -337,14 +337,14 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         # its seal on the track_id change.
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
-        # its first artist a guest on the old one: here he is the first
+        # An artist on both in two roles has the survivor's: its first artist
+        # is no guest of its, and its guest no first artist of its
         db.execute(text("""
             INSERT INTO track_artists (track_id, artist_id, role, source)
             SELECT :new, o.artist_id, o.role, o.source FROM track_artists o
              WHERE o.track_id = :old
-               AND NOT (o.role = 'featured' AND EXISTS (
-                        SELECT 1 FROM track_artists p WHERE p.track_id = :new
-                           AND p.artist_id = o.artist_id AND p.role = 'primary'))
+               AND NOT EXISTS (SELECT 1 FROM track_artists n WHERE n.track_id = :new
+                                  AND n.artist_id = o.artist_id AND n.role <> o.role)
             ON CONFLICT (track_id, role, artist_id) DO UPDATE
                     SET source = GREATEST(track_artists.source, EXCLUDED.source)
                   WHERE EXCLUDED.source IS NOT NULL"""), p)
