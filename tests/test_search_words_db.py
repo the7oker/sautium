@@ -11,6 +11,7 @@ search_tracks on a real database.
 - A title and its artist, a word from each, in any order.
 - A name of initials (R.E.M.) or with signs for letters (P!nk) by its plain
   spelling, and what has no Latin form ("!!!", "÷") typed exactly.
+- No part of a question is put again for each of the tracks he owns.
 Skipped without a cluster."""
 
 import sys
@@ -390,3 +391,107 @@ def test_the_assistants_own_are_cut_among_his_own(ask, scratch_dsn):
     finally:
         cur.execute("DELETE FROM tracks WHERE id = ANY(%s::uuid[])", (ids,))
         conn.close()
+
+
+def _nodes(plan):
+    yield plan
+    for part in plan.get("Plans", ()):
+        yield from _nodes(part)
+
+
+def _most_handled(plan):
+    """The most rows a step of the plan went through, all its runs together."""
+    return max(n["Actual Loops"] * max(1, n["Actual Rows"] + sum(
+        n.get(f"Rows Removed by {by}", 0) for by in ("Filter", "Join Filter", "Index Recheck"))) for n in _nodes(plan))
+
+
+OWNED_MANY, NAMED_YOU = 1000, 200
+
+
+@pytest.fixture(scope="module")
+def many_named_you(scratch_dsn, library):
+    """A thousand owned tracks, and artists he does not own who hold one word,
+    sixty tracks each, one of them "for" something. The planner expects a few
+    such artists and 200 owned tracks."""
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    sizes = {"owned": OWNED_MANY, "you": NAMED_YOU}
+    cur.execute("INSERT INTO artists (id, name, name_latin) SELECT md5('you' || g)::uuid, 'You Beside ' || g, "
+                "'you beside ' || g FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO tracks (id, title, title_latin) "
+                "SELECT md5('mine' || g)::uuid, 'Slow Piece ' || g, 'slow piece ' || g FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('theirs' || a || '-' || g)::uuid, w || ' ' || g, lower(w) || ' ' || g "
+                "FROM generate_series(1, %(you)s) a, generate_series(1, 60) g, "
+                "LATERAL (SELECT CASE g WHEN 1 THEN 'Lines for' ELSE 'Lines of' END) t(w)", sizes)
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) "
+                "SELECT md5('mine' || g)::uuid, (SELECT id FROM artists WHERE name = 'Nina Vale'), 'primary'::credit_role "
+                "FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('theirs' || a || '-' || g)::uuid, md5('you' || a)::uuid, 'primary' "
+                "FROM generate_series(1, %(you)s) a, generate_series(1, 60) g", sizes)
+    cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, file_format, track_number, duration_seconds) "
+                "SELECT md5('mine' || g)::uuid, (SELECT min(id) FROM album_variants), '/lib/many/' || g || '.flac', 'FLAC', g, 200 "
+                "FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("INSERT INTO albums (id, title, title_latin) "
+                "SELECT md5('shelf' || g)::uuid, 'Slow Shelf ' || g, 'slow shelf ' || g FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('volume' || g)::uuid, 'Pages for ' || g, 'pages for ' || g FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) "
+                "SELECT md5('shelf' || g)::uuid, (SELECT id FROM artists WHERE name = 'Nina Vale'), 'primary'::credit_role "
+                "FROM generate_series(1, %(owned)s) g "
+                "UNION ALL SELECT md5('volume' || g)::uuid, md5('you' || g)::uuid, 'primary' FROM generate_series(1, %(you)s) g", sizes)
+    cur.execute("INSERT INTO album_genres (album_id, genre_id, source) SELECT md5('shelf' || g)::uuid, "
+                "(SELECT id FROM genres WHERE name = %(genre)s), 'musicbrainz' FROM generate_series(1, %(owned)s) g",
+                {**sizes, "genre": GENRE})
+    cur.execute("INSERT INTO track_credits (track_id, artist_id, role, position, source) "
+                "SELECT md5('mine' || g)::uuid, md5('you' || 1 + g %% %(you)s)::uuid, 'composer', 1, 'tag' "
+                "FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("INSERT INTO album_variants (album_id, directory_path) "
+                "SELECT md5('shelf' || g)::uuid, '/lib/shelf/' || g FROM generate_series(1, %(owned)s) g", sizes)
+    cur.execute("ANALYZE")
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize("table, owned", [("tracks", "track"), ("albums", "album")])
+def test_what_title_and_artist_share_is_asked_once_whatever_it_is_joined_with(many_named_you, table, owned):
+    from sql_queries import OWNED_IDS, Typed
+    typed = Typed("for you", "for you", style="psycopg")
+    with many_named_you.cursor() as cur:
+        cur.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT t.id FROM {table} t JOIN ({OWNED_IDS[owned]}) own ON own.id = t.id "
+                    f"WHERE {typed.halves(table, 't').retrieve}", typed.params)
+        nodes = _nodes(cur.fetchone()[0][0]["Plan"])
+    # the one scan for the one word that tells an artist
+    assert [n["Actual Loops"] for n in nodes if n.get("Relation Name") == "artists" and n["Alias"].startswith("hn")] == [1]
+
+
+def _assistants_plan(conn, corpus, *off, **terms):
+    import assistant_queries
+    asked = []
+    assistant_queries.search_tracks(lambda sql, params=None: asked.append((sql, params)) or [], corpus=corpus, **terms)
+    with conn.cursor() as cur:
+        for way in off:
+            cur.execute(f"SET enable_{way} = off")
+        cur.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + asked[-1][0], asked[-1][1])
+        plan = cur.fetchone()[0][0]["Plan"]
+        cur.execute("RESET ALL")
+    return plan
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+@pytest.mark.parametrize("off", [(), ("hashjoin", "mergejoin")], ids=["the planner's way", "loops alone"])
+def test_no_part_of_a_question_is_put_again_for_each_track_he_owns(many_named_you, corpus, off):
+    """"for you" looked for the artists who hold a word again beside every
+    owned track, 295 s on a library of 38 000, for the planner's guess of
+    their number (SEARCH-WORDS-2). It has no such way to take, and where it
+    has nothing but loops it loops over what was found."""
+    plan = _assistants_plan(many_named_you, corpus, *off, query="for you")
+    halves = next(n for n in _nodes(plan) if n.get("Subplan Name") == "CTE hlv")
+    assert _most_handled(halves) < OWNED_MANY * NAMED_YOU / 4
+
+
+@pytest.mark.parametrize("corpus", ["owned", "all"])
+@pytest.mark.parametrize("narrowed", [{"album": "slow"}, {"composer": "you"}, {"genre": "chamber"}],
+                         ids=["album", "composer", "genre"])
+def test_what_narrows_is_not_gone_through_for_each_track_found(many_named_you, corpus, narrowed):
+    plan = _assistants_plan(many_named_you, corpus, query="slow", **narrowed)
+    assert _most_handled(plan) < OWNED_MANY * NAMED_YOU / 4

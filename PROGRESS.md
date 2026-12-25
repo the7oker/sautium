@@ -574,6 +574,14 @@ implementation details live in the code, DB and git history.
     does not), those holding more of the words and the shortest ahead. Not for
     one word typed without a space in a script that has none (周杰倫晴天).
     10–110 ms, up to 0.4 s for three words every classical name holds.
+    What they share is read once, as an array (2026-12-25, SEARCH-WORDS-2):
+    as an `IN (SELECT …)` it was a join like any other, which the planner,
+    expecting 200 owned tracks where there were 38 317, made anew beside each:
+    the assistant's "for you" took 295 s, and takes 0.4.
+  - *A second term of the assistant's search starts from the tracks found*
+    (2026-12-25): their albums, genres and composers are looked at. Asked the
+    other way round every album named so was gone through for every track:
+    "love" on an album of "the" ran over 20 s, and takes 0.5.
   - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
     and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
     few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.

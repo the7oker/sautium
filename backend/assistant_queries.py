@@ -61,9 +61,13 @@ def _track_match(typed: Typed) -> str:
 
 
 def _halves_match(typed: Typed) -> str | None:
-    """The tracks whose title and artist hold the words between them."""
+    """The tracks whose title and artist hold the words between them. A few
+    hundred, so whether one is owned is asked of each (the fence): joined, the
+    planner could read all the owned tracks again for each of them."""
     halves = typed.halves("tracks", "t")
-    return halves and _titled(halves, "track", "t", 100)
+    return halves and _matched(halves, "tracks", "t", "title", "own.has", 100,
+                               "CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM owned_files f "
+                               "WHERE f.track_id = t.id) AS has OFFSET 0) own")
 
 
 # Tracks OF a matched album, both layers: an owned album reaches them through its
@@ -75,6 +79,15 @@ _ALB_TRACKS = """
     SELECT f.track_id, alb.s, alb.mine, false FROM alb
       JOIN album_variants av ON av.album_id = alb.id
       JOIN owned_files f ON f.album_variant_id = av.id"""
+
+# The albums a found track (`best`) is on, by the same two layers. A term that
+# only narrows starts from them: asked the other way round, every album a word
+# names (26 000 of "the") was gone through for every track found.
+_ITS_ALBUMS = """
+    SELECT atr.album_id FROM album_tracks atr WHERE atr.track_id = best.track_id
+    UNION ALL
+    SELECT av.album_id FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
+     WHERE f.track_id = best.track_id"""
 
 # One row per track with both layers resolved: the owned file that would play
 # (if any — a local rip or a copy in the HQPlayer's library, the one the active
@@ -454,7 +467,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM track_credits tc
                 WHERE tc.track_id = best.track_id AND tc.role = 'composer'
-                  AND tc.artist_id IN (SELECT id FROM ({_artist_match(typed)}) cm))""")
+                  AND tc.artist_id = ANY(ARRAY(SELECT id FROM ({_artist_match(typed)}) cm)))""")
 
     if album:
         typed = _typed(album, "b_")
@@ -463,29 +476,20 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
             ctes.append(f"alb AS MATERIALIZED ({_album_match(typed)})")
             cand.append(_ALB_TRACKS)
         else:
-            filters.append(f"""EXISTS (SELECT 1 FROM albums al
-                WHERE {typed.title("al.title_latin", "al.title").retrieve}
-                  AND (EXISTS (SELECT 1 FROM album_tracks atr
-                               WHERE atr.album_id = al.id AND atr.track_id = best.track_id)
-                    OR EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f
-                                 ON f.album_variant_id = av.id
-                               WHERE av.album_id = al.id AND f.track_id = best.track_id)))""")
+            filters.append(f"""EXISTS (SELECT 1 FROM ({_ITS_ALBUMS}) its JOIN albums al ON al.id = its.album_id
+                WHERE {typed.title("al.title_latin", "al.title").retrieve})""")
 
     if genre:
         params["genre_like"] = f"%{genre}%"
-        genre_albums = """SELECT ag.album_id FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
-                          WHERE g.name ILIKE %(genre_like)s"""
         if seed == "genre":
-            ctes.append(f"alb AS (SELECT album_id AS id, 0.5::float AS s, false AS mine "
-                        f"FROM ({genre_albums}) ga LIMIT 200)")
+            ctes.append("""alb AS (SELECT ag.album_id AS id, 0.5::float AS s, false AS mine
+                FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
+                WHERE g.name ILIKE %(genre_like)s LIMIT 200)""")
             cand.append(_ALB_TRACKS)
         else:
-            filters.append(f"""EXISTS (SELECT 1 FROM ({genre_albums}) ga
-                WHERE EXISTS (SELECT 1 FROM album_tracks atr
-                              WHERE atr.album_id = ga.album_id AND atr.track_id = best.track_id)
-                   OR EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f
-                                ON f.album_variant_id = av.id
-                              WHERE av.album_id = ga.album_id AND f.track_id = best.track_id))""")
+            filters.append(f"""EXISTS (SELECT 1 FROM ({_ITS_ALBUMS}) its
+                JOIN album_genres ag ON ag.album_id = its.album_id JOIN genres g ON g.id = ag.genre_id
+                WHERE g.name ILIKE %(genre_like)s)""")
 
     where_extra = "".join(f" AND {f}" for f in filters)
     sql = f"""

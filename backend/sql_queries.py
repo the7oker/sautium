@@ -565,11 +565,14 @@ class Typed:
                  f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql')}))) "
                  f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
                  f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
-        found = (f"{row}.id IN (SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
+        # An array, which is read once whatever the row is joined with: as an IN
+        # it is a join of its own, and the planner made the set anew for every
+        # owned track ("for you", 295 s of a library's 38 000)
+        found = (f"{row}.id = ANY(ARRAY(SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
                  f"JOIN artists ha ON ha.id = hn.id "
                  f"JOIN {link} hl ON hl.artist_id = ha.id AND hl.role = 'primary' "
                  f"JOIN {table} ht ON ht.id = hl.{col} "
-                 f"WHERE {shared('ht.title_latin')})")
+                 f"WHERE {shared('ht.title_latin')}))")
         return Match(score, found, score, "false")
 
 
