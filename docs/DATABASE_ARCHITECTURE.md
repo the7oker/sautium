@@ -1839,8 +1839,10 @@ only the counters), each statement its own transaction, `SKIP_LOCKED`, one
 process at autovacuum's cost pace, a 30 s `lock_timeout`. One item's
 failure is said and the pass goes on, naming what it left; the database
 going away ends it, and the reconnect runs it again. The backend's stop
-cancels the statement under way, and one a killed backend left running in
-the server is ended at the next start, before the deltas. It removes dead row versions only, no row anyone sees. The master's
+ends the pass's session in the server (since 2026-12-25, B-651: a cancel that
+came between two statements was dropped, and the next one ran on after the
+node), and one a killed backend left running there is ended at the next
+start, before the deltas. It removes dead row versions only, no row anyone sees. The master's
 whole-database VACUUM took 140 s on an x86 lab copy, 93 of them
 `embedding_segments`' HNSW index: about 7–15 min on the Pi.
 

@@ -352,7 +352,7 @@ def _until(pred, timeout=WAIT) -> bool:
     return False
 
 
-def test_the_backends_stop_cancels_the_statement_under_way(dsn, monkeypatch):
+def test_the_backends_stop_ends_the_statement_under_way(dsn, monkeypatch):
     """A REINDEX waiting on a lock another session holds: the stop ends it in
     the server, and the listener's thread with it."""
     from config import settings
@@ -374,6 +374,55 @@ def test_the_backends_stop_cancels_the_statement_under_way(dsn, monkeypatch):
     assert time.monotonic() - started < 5
     assert not any(t.name == "database-maintenance" for t in threading.enumerate())
     assert _until(lambda: _maintenance_sessions(cur) == 0)
+    holder.rollback()
+    holder.close()
+    conn.close()
+
+
+def test_a_stop_that_falls_between_two_statements_is_kept(dsn, monkeypatch):
+    """The pass asked whether the node stops, was told no, and the stop comes
+    before its next statement reaches the server: that one began after it and
+    ran to its end there, whatever became of the node (B-651)."""
+    import db_pool
+    from config import settings
+    monkeypatch.setattr(settings, "postgres_db", DBNAME)
+    monkeypatch.setattr(db_migrate, "_LOCK_TIMEOUT", "120s")
+    ended = queue.Queue()
+    run = db_migrate.recover_maintenance
+    monkeypatch.setattr(db_migrate, "recover_maintenance", lambda dsn, stop: ended.put(run(dsn, stop=stop)))
+    held, join = db_migrate._held, db_pool.Listener.stop
+    asked, said = threading.Event(), threading.Event()
+
+    def told_no(stop):
+        over = held(stop)
+        if not asked.is_set():
+            asked.set()
+            assert said.wait(WAIT)
+        return over
+
+    def after_the_word(listener):
+        said.set()
+        join(listener)
+
+    monkeypatch.setattr(db_migrate, "_held", told_no)
+    monkeypatch.setattr(db_pool.Listener, "stop", after_the_word)
+    holder = _connect(DBNAME)
+    holder.autocommit = False
+    with holder.cursor() as cur:
+        cur.execute("SELECT relid::regclass::text FROM pg_stat_user_tables")
+        for (table,) in cur.fetchall():
+            cur.execute(f"LOCK TABLE {table} IN SHARE UPDATE EXCLUSIVE MODE")
+    db_migrate.start_maintenance()
+    try:
+        assert asked.wait(WAIT)
+    finally:
+        started = time.monotonic()
+        db_migrate.stop_maintenance()
+    assert time.monotonic() - started < 5
+    conn = _connect(DBNAME)
+    assert _maintenance_sessions(conn.cursor()) == 0
+    assert ended.get(timeout=WAIT) == NONE
+    assert not any(t.name == "database-maintenance" for t in threading.enumerate())
     holder.rollback()
     holder.close()
     conn.close()

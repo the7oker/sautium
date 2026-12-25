@@ -52,6 +52,7 @@ HOLDERS = {
     ("desktop/p2p/load_meter.py", "LockSession.__init__"): ("backend", 4),
     ("desktop/p2p/load_meter.py", "LockSession._end_in_server"): ("backend", 1),
     ("backend/db_migrate.py", "recover_maintenance"): ("backend", 1),
+    ("backend/db_migrate.py", "_end_in_server"): ("backend", 1),      # at the node's stop
     ("backend/db_pool.py", "WaitedPool._end_in_server"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
     ("backend/main.py", "test_db_connection"): ("backend", 1),

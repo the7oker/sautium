@@ -2697,8 +2697,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
     done, named when it was not — and goes at autovacuum's pace. One item's
     failure is said and the pass goes on; the database going away ends it
     with its error, and the maintenance listener (start_maintenance) runs
-    it again when the database answers. A stop cancels the statement under
-    way."""
+    it again when the database answers. A stop ends its session, whatever
+    it does then."""
     global _pass_conn
     started = time.monotonic()
     out = {"rebuilt": 0, "analyzed": 0, "vacuumed": 0}
@@ -2795,7 +2795,7 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                     else:
                         _mark(conn, built)
                     _rebuild_over()
-    except errors.QueryCanceled:
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
         if not stop():
             raise
         return out
@@ -2878,19 +2878,32 @@ def start_maintenance() -> None:
     _maintenance.start()
 
 
+def _end_in_server(pid: int) -> None:
+    """The pass's session ended in the server, and waited for there. Ended,
+    not cancelled: a cancel that comes between two statements is dropped, and
+    the next one — an hour's VACUUM — ran on after the node (B-651)."""
+    try:
+        conn = psycopg2.connect(settings.database_url, connect_timeout=5)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,))
+        finally:
+            conn.close()
+    except psycopg2.Error as e:
+        # The server away or stopping: nothing runs there, and the next
+        # start ends what a killed one left
+        logger.warning("database maintenance: its session was not ended in the server: %s", str(e).strip())
+
+
 def stop_maintenance() -> None:
-    """The pass ends: a wait at once, a statement under way cancelled."""
+    """The pass ends: a wait at once, its session in the server whatever it
+    does there. One that has no session yet finds the stop said before its
+    first item."""
     if _maintenance_stop is None:
         return
     _maintenance_stop.set()
     load_meter.listening.interrupt()
     with _pass_lock:
         if _pass_conn is not None:
-            try:
-                _pass_conn.cancel()
-            except psycopg2.Error as e:
-                # The server away or stopping: nothing runs there to cancel,
-                # and the next start ends what a killed one left
-                logger.warning("database maintenance: the statement under way was not cancelled: %s",
-                               str(e).strip())
+            _end_in_server(_pass_conn.info.backend_pid)
     _maintenance.stop()
