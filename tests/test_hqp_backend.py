@@ -14175,6 +14175,35 @@ def test_a_hand_back_hqplayer_refuses_is_asked_once(fake, output, monkeypatch, f
                  and fake.state == int(PlaybackState.PLAYING), timeout=8), fake.playlist
 
 
+@pytest.mark.parametrize("state", ["playing", "stopped"])
+def test_a_hand_back_whose_uri_the_node_cannot_make_is_not_asked_again(fake, output, monkeypatch, state):
+    """HQPlayer missed a track; the node cannot make a URI to hand it over —
+    the media proxy's port is taken, its secret unreadable. That is no
+    silence of HQPlayer's: the hand-back is over, asked once and not at every
+    read, and the next Play hands the queue over."""
+    mgr, b = output
+    if state == "stopped":
+        _stopped(mgr, fake)
+    _unpolled(b)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    asked = []
+
+    def fails(item):
+        asked.append(item)
+        raise OSError(98, "Address already in use")
+    with monkeypatch.context() as m:
+        m.setattr(b, "_uri_for", fails)
+        n = len(fake.commands)
+        _polled(b)
+        assert _read_on(fake, lambda: _statuses_after(fake, n, 8), limit=12)
+        assert len(asked) == 1 and b._mirror == "lost" and not b._reconverge_due, (
+            len(asked), b._mirror, b._reconverge_due)
+    assert b.select(4, "track-4")
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)] and b._mirror == "step"), (
+        b._mirror, fake.playlist)
+
+
 def test_a_hand_back_hqplayer_goes_away_from_comes_when_it_is_back(fake, output, monkeypatch):
     """HQPlayer answers a read, and is gone as the hand-back that read brings
     begins: it stays due, and HQPlayer, back with what it held, gets the

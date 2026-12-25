@@ -1007,7 +1007,8 @@ comes after the control port answers again — so neither can end the wait.
     were, and dropped a Play made while a radio's clear was on its way — else
     the reconverge, which leaves it to either and is asked for at their end.
     It stays due until the queue is handed over (HQPlayer refusing that
-    hand-over ends it: the next Play), a press takes it on, or the playlist
+    hand-over ends it: the next Play; so does a fault of the node's own, a URI
+    it cannot make), a press takes it on, or the playlist
     proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
     due, as the queue it was for stays, and so does a silence, a build it
     waited out in vain or an owed add that cuts the hand-back short. What a

@@ -3106,15 +3106,16 @@ class HqpBackend(PlayerBackend):
         def step() -> None:
             try:
                 manager.mirror_step(self, self._follow_queue)
-            except OSError as e:
+            except ConnectionError as e:
                 # The link's own refusals: a build, waited out and asked again
                 # (through); a silence begun since the pass that heard
                 # HQPlayer, an add it owes now, a connection or the link gone
                 self._local.waits = not isinstance(e, Building)
                 raise
             except Exception:
-                # The node's own fault, and the next pass would meet it again:
-                # the next play press hands the queue over
+                # The node's own fault — a URI it could not make, an OSError
+                # among them — and the next pass would meet it again: the next
+                # play press hands the queue over
                 self._reconverge_due = None
                 raise
         try:
