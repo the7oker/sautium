@@ -352,14 +352,21 @@ def _discs(copies: Sequence[Copy]) -> List[List[Copy]]:
     return _joined(copies, _discs_of_one, lambda c: {("in", c.parent), ("tag", c.base)})
 
 
+def _one_length_each(a: Sequence[Song], b: Sequence[Song]) -> bool:
+    """The songs of two lists have the same lengths, place by place: one
+    tagger cut their names short ("FFWF")."""
+    return len(a) == len(b) >= 4 and all(
+        x.seconds and y.seconds and abs(x.seconds - y.seconds) <= _LENGTH_FIT_S for x, y in zip(a, b))
+
+
+def _in_order(copies: Iterable[Copy]) -> List[Song]:
+    return [s for c in sorted(copies, key=lambda c: (c.folder, c.id))
+            for s in sorted(c.songs, key=lambda s: (s.disc, s.number or 0))]
+
+
 def _one_edition(a: _Copies, b: _Copies) -> bool:
-    if a.tracks == b.tracks or len(a.tags) == 1 and a.tags == b.tags or _alike(a, b) >= _WHOLE:
-        return True
-    # its songs' names cut short by one tagger ("FFWF"), the same lengths
-    # place by place
-    x, y = ([s.seconds for c in sorted(v.copies, key=lambda c: (c.folder, c.id))
-             for s in sorted(c.songs, key=lambda s: (s.disc, s.number or 0))] for v in (a, b))
-    return len(x) == len(y) >= 4 and all(i and j and abs(i - j) <= _LENGTH_FIT_S for i, j in zip(x, y))
+    return (a.tracks == b.tracks or len(a.tags) == 1 and a.tags == b.tags or _alike(a, b) >= _WHOLE
+            or _one_length_each(_in_order(a.copies), _in_order(b.copies)))
 
 
 def _editions(copies: Sequence[Copy], group: Group, artist: str) -> List[_Copies]:
@@ -581,19 +588,29 @@ class _Disc(_Held):
 
 def _one_disc(a: _Disc, b: _Disc) -> bool:
     """Two rips of one disc: the same recordings, or the same titles where
-    nothing says otherwise. A mark, the folders or MusicBrainz's mediums do:
-    a concert is the same titles on each of its discs; and beside a DVD the
-    lengths are asked too, for one may be the CD's songs or a film of them."""
+    nothing says otherwise. The folders' numbers, the tags' and MusicBrainz's
+    mediums do; and beside a DVD, or a disc its folder sets apart, the lengths
+    are asked too: a concert has the same titles on each of its discs."""
     if a.copy.id == b.copy.id:
         return False
-    if a.shares(b, _one_recording) >= _WHOLE:
+    if a.shares(b, _one_recording) >= _WHOLE or _one_length_each(
+            *(sorted(d.songs, key=lambda s: s.number or 0) for d in (a, b))):
         return True
-    said = ((a.copy.folder_disc, b.copy.folder_disc), (a.mark, b.mark), (a.medium, b.medium))
-    if _discs_of_one(a.copy, b.copy) or any(x and y and x != y for x, y in said):
+    if any(x and y and x != y for x, y in ((a.copy.folder_disc, b.copy.folder_disc), (a.mark, b.mark),
+                                           (a.medium, b.medium))):
         return False
-    if (a.mark == "dvd") != (b.mark == "dvd"):
+    if _discs_of_one(a.copy, b.copy) or (a.mark == "dvd") != (b.mark == "dvd"):
         return a.shares(b, _one_take) >= _WHOLE
     return a.shares(b, lambda x, y: bool(x.title and x.title == y.title) or _one_take(x, y)) >= _HALF
+
+
+def _a_whole(discs: List[List[_Disc]]) -> bool:
+    """A copy's disc is, by its recordings, what two others are in other
+    copies: a whole rip beside a rip of each disc, and no disc of theirs."""
+    def within(d: _Disc, whole: _Disc) -> bool:
+        return d.copy.id != whole.copy.id and len(d.songs) < len(whole.songs) and d.shares(
+            whole, lambda a, b: bool(a.recording and a.recording == b.recording) or _one_take(a, b)) >= _HALF
+    return any(sum(any(within(d, whole) for d in disc) for disc in discs) > 1 for part in discs for whole in part)
 
 
 def _most_said(numbers: Iterable[Optional[int]]) -> Optional[int]:
@@ -607,8 +624,9 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
     number): the disc}; None for them all where their own numbers say it. Two
     rips of one disc have one number. The files' own numbers stand where no
     two discs have the same; else MusicBrainz's mediums, on the release most
-    of them are discs of, else the folders, else the tags; and what none of
-    them tells apart is counted on, a mark that is no number ("DVD") last."""
+    of them are discs of, else the folders, else the tags, where the sides of
+    one folder's record are its disc; and what none of them tells apart is
+    counted on, a mark that is no number ("DVD") last."""
     parts = [p for c in copies for p in c.parts]
     mine = [_Disc(p, n) for p in parts for n in sorted(p.discs)]
     as_the_files_say: Dict[Tuple[Copy, int], Optional[int]] = {d.key: None for d in mine}
@@ -621,7 +639,7 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
         for d in mine:
             d.medium = on[d.copy].get(release, {}).get(d.number)
     discs = _joined(mine, _one_disc)
-    if len(discs) < 2 or any(len({d.copy.id for d in disc}) < len(disc) for disc in discs):
+    if len(discs) < 2 or any(len({d.copy.id for d in disc}) < len(disc) for disc in discs) or _a_whole(discs):
         return as_the_files_say
     # A song on two copies' discs is one track, and a list has a track once on
     # each disc this says; one copy's own are told apart (tracks.occurrence)
@@ -638,17 +656,23 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
     sources = [by_files, lambda disc: _most_said(d.medium for d in disc),
                lambda disc: _most_said(_number(d.copy.folder_disc) for d in disc),
                lambda disc: _most_said(_number(d.mark) for d in disc)]
+    held = [{d.copy.id for d in disc} for disc in discs]
+
+    def apart(numbers: Dict[int, Optional[int]], told: Dict[int, int]) -> Dict[int, int]:
+        """The numbers no disc of another copy has: the sides of one folder's
+        record are that folder's disc, one after the other."""
+        every = {**told, **numbers}
+        return {i: n for i, n in numbers.items() if n and not any(
+            m == n and held[i].isdisjoint(held[j]) for j, m in every.items() if j != i)}
     told: Dict[int, int] = {}
     for source in sources:
-        numbers = [source(disc) for disc in discs]
-        if None not in numbers and len(set(numbers)) == len(numbers):
-            told = dict(enumerate(numbers))
+        told = apart({i: source(disc) for i, disc in enumerate(discs)}, {})
+        if len(told) == len(discs):
             break
     else:
+        told = {}
         for source in sources[1:]:
-            numbers = {i: source(disc) for i, disc in enumerate(discs) if i not in told}
-            said = Counter(numbers.values())
-            told.update({i: n for i, n in numbers.items() if n and said[n] == 1 and n not in told.values()})
+            told.update(apart({i: source(disc) for i, disc in enumerate(discs) if i not in told}, told))
         if not told and not any(d.mark for d in mine) and not twice:
             return as_the_files_say
         for i in sorted(set(range(len(discs))) - told.keys(), key=lambda i: min(

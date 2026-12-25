@@ -319,6 +319,41 @@ def test_what_nothing_tells_apart_is_counted_on_where_a_song_is_on_both(shelf):
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: 1, two: 2}
 
 
+def test_the_sides_of_a_folder_s_record_are_its_disc(shelf):
+    """Each folder's files number the sides, 1 and 2; the folder is the disc."""
+    one = shelf.own("Tidewater", {1: SONGS[:5], 2: SONGS[5:]}, card="card", folder="/m/Tidewater/LP1")
+    two = shelf.own("Tidewater", {1: OTHERS, 2: MORE}, card="card", folder="/m/Tidewater/LP2")
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {
+        (one, 1): 1, (one, 2): 1, (two, 1): 2, (two, 2): 2}
+
+
+def test_a_disc_ripped_again_under_a_number_of_its_own_is_that_disc(shelf):
+    one = shelf.own("Tidewater (CD1)", SONGS, card="card", folder="/m/Tidewater/Left")
+    two = shelf.own("Tidewater (CD2)", OTHERS, card="card", folder="/m/Tidewater/Right")
+    again = shelf.own("Tidewater", OTHERS, card="card", disc=2, folder="/m/Tidewater/Right, complete")
+    for copy in shelf.copies["card"]:
+        copy.songs = [s._replace(recording=None) for s in copy.songs]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: 1, two: 2, again: 2}
+
+
+def test_a_rip_whose_titles_are_cut_short_is_the_disc_its_lengths_are(shelf):
+    one = shelf.own("Tidewater", SONGS, card="card", folder="/m/a")
+    two = shelf.own("Tidewater", SONGS, card="card", folder="/m/b")
+    copy = shelf.copies["card"][1]
+    copy.songs = [s._replace(title=s.title[:2] + "…", recording=None) for s in copy.songs]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {one: None, two: None}
+
+
+def test_a_whole_rip_beside_a_rip_of_each_disc_is_no_disc_of_them(shelf):
+    """Another master: half its songs are of other lengths, and its recordings the same."""
+    whole = shelf.own("Tidewater", SONGS + OTHERS, card="card", folder="/m/Tidewater [Vinyl]")
+    left, right = (shelf.own(f"Tidewater (CD{n})", titles, card="card", folder=f"/m/Tidewater/CD{n}")
+                   for n, titles in enumerate((SONGS, OTHERS), 1))
+    held = shelf.copies["card"][0]
+    held.songs = [s._replace(seconds=s.seconds + 9) if n % 2 else s for n, s in enumerate(held.songs)]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {whole: None, left: None, right: None}
+
+
 def test_a_record_cut_in_two_discs_and_whole_is_one_disc(shelf):
     lp = shelf.own("Tidewater", {1: SONGS[:5], 2: SONGS[5:]}, card="card", folder="/m/Tidewater [LP]")
     cd = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater [CD]")
