@@ -45,10 +45,60 @@ _algo_wants_lock = threading.Lock()
 # What runs when the last algorithmic run lets go, by name: the AI work it
 # preempted (routers.settings resumes the artists a yielded AI run gave up).
 _on_algo_released: dict = {}
+_on_algo_wrote: dict = {}             # ... and what only a run that wrote something is a word to
+_algo_passes = 0                      # passes of several runs under way (algo_pass)
+_let_go = _wrote = False              # a run let go, one of them wrote, since those were last called
 
 
-def on_algo_released(name: str, fn) -> None:
-    _on_algo_released[name] = fn
+def on_algo_released(name: str, fn, *, wrote: bool = False) -> None:
+    """`fn` follows the last algorithmic run's end (a pass's, algo_pass);
+    `wrote`: only where a run wrote something."""
+    (_on_algo_wrote if wrote else _on_algo_released)[name] = fn
+
+
+class _Run:
+    """What algo_canon gives its block: true where the run may go. `wrote` is
+    True until the run says otherwise, so one that says nothing is a word to
+    everyone."""
+
+    def __init__(self, may: bool) -> None:
+        self.may = self.wrote = may
+
+    def __bool__(self) -> bool:
+        return self.may
+
+
+def _released() -> None:
+    """What follows a run's end, called once the last run and the last pass
+    are over: on the thread that ends them, its locks let go. A failure there
+    is its own, never the caller's."""
+    global _let_go, _wrote
+    with _algo_wants_lock:
+        if not _let_go or _algo_wants or _algo_passes:
+            return
+        due = {**_on_algo_released, **(_on_algo_wrote if _wrote else {})}
+        _let_go = _wrote = False
+    for name, fn in due.items():
+        try:
+            fn()
+        except Exception:
+            logging.getLogger(__name__).exception("on_algo_released %s failed", name)
+
+
+@contextmanager
+def algo_pass():
+    """Runs that are one pass's, the canon's lock let go between them (a batch
+    of imported names): what follows a run's end follows the pass's, once —
+    the pictures' re-check alone is a second on a library with thousands."""
+    global _algo_passes
+    with _algo_wants_lock:
+        _algo_passes += 1
+    try:
+        yield
+    finally:
+        with _algo_wants_lock:
+            _algo_passes -= 1
+        _released()
 
 
 @contextmanager
@@ -111,34 +161,30 @@ def _take_mutate(stop) -> bool:
 @contextmanager
 def algo_canon(stop=None):
     """Algorithmic canon: priority over the AI tier (preempts it) AND holds the dump
-    lock for its whole (short) run so a dump load started mid-run waits. Yields True
-    if it may run, False if a dump load holds the lock (caller skips — the dump's
-    own post-load canon covers it) or `stop` said the pass is stopped while it
+    lock for its whole (short) run so a dump load started mid-run waits. Yields its
+    _Run, true if it may run, false if a dump load holds the lock (caller skips — the
+    dump's own post-load canon covers it) or `stop` said the pass is stopped while it
     waited for another canon run (wake_waiters)."""
-    global _algo_wants
+    global _algo_wants, _let_go, _wrote
+    run = _Run(False)
     with _algo_wants_lock:
         _algo_wants += 1
     try:
         if not _take_mutate(stop):
-            yield False
+            yield run
             return
         try:
             with _dump_lock_held() as got:
-                yield got
+                run = _Run(got)
+                yield run
         finally:
             _release_mutate()
     finally:
         with _algo_wants_lock:
             _algo_wants -= 1
-            released = _algo_wants == 0
-        if released:
-            # On the algorithmic caller's thread, its locks let go: a
-            # callback's failure is its own, never the caller's
-            for name, fn in list(_on_algo_released.items()):
-                try:
-                    fn()
-                except Exception:
-                    logging.getLogger(__name__).exception("on_algo_released %s failed", name)
+            _let_go = True
+            _wrote = _wrote or run.wrote
+        _released()
 
 
 @contextmanager

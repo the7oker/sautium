@@ -464,6 +464,18 @@ its user alone; a save the disk refuses is said in the window that asked for
 it. Notes of a start wait in the file (`_start_notes`) until a window showed
 them.
 
+**Its ports** (since 2026-12-25). A node being made takes ports its machine
+has free: PostgreSQL's, the Web UI's, the media pair's, each its default or
+the next that can be bound, kept in the file (`db_init.settle_ports`, by the
+set-up and by a start that makes the cluster) — a second account of one
+computer runs its own Sautium beside the first. On a node that stands a port
+is its owner's to change, in Settings & Tools; a taken one is said with that
+advice. PostgreSQL runs at the port of the file or not at all:
+`start_postgres` moves a server that runs at another
+(`postmaster.pid`'s own line), and Save starts the services whole where it is
+not there (`ServiceManager.restart`). P2P's port draws its own spare
+(P2P_NETWORK.md).
+
 ### HQPlayer Desktop's data folder
 
 HQPlayer Desktop's data folder: `${HQPLAYER_DATA_DIR}` → `/hqplayer:ro` in

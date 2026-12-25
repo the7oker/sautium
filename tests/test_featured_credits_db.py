@@ -409,6 +409,93 @@ def test_a_merge_of_artists_or_tracks_keeps_who_says_the_credit(songs):
     assert songs.credited(two) == {"Orbital": "mb", "Guest": "tag"}
 
 
+# -- the first artist once ------------------------------------------------------
+
+BOTH_AT_ONCE = """
+    SELECT t.title, a.name FROM track_artists g JOIN track_artists p USING (track_id, artist_id)
+      JOIN tracks t ON t.id = g.track_id JOIN artists a ON a.id = g.artist_id
+     WHERE g.role = 'featured' AND p.role = 'primary' ORDER BY 1, 2"""
+
+
+def test_the_name_a_move_makes_the_first_is_a_guest_no_more(songs, monkeypatch):
+    """A track of "Gabriel Le Mar" that holds the tag's whole name as a guest
+    of no file's (an earlier reading's), its files moved to that name: until
+    2026-12-25 he was its first artist and its guest at once, and so was he on
+    the track made for a phantom slot the move sent on."""
+    from canon.occurrence import _ArtistReading
+    whole = "Gabriel Le Mar vs. Cylancer"
+    songs.knows(whole, "Gabriel Le Mar", "Cylancer", "George Din")
+    with monkeypatch.context() as m:
+        m.setattr(_ArtistReading, "_registered", lambda self, names: set())
+        track = songs.file(whole, "Azure-Te", songs.recording(whole, "George Din", title="Azure-Te"))
+        songs.feature(track, whole)
+        songs.slot(track, songs.recording("Gabriel Le Mar", title="Azure-T\u00e8"), "Gabriel Le Mar")
+        # a release this node holds no more: the slot goes by its track's credit
+        songs.cur.execute("DELETE FROM mb_release")
+    assert (songs.credited(track, "primary"), songs.credited(track)) == (
+        {"Gabriel Le Mar": None}, {"Cylancer": "tag", whole: None})
+    songs.settle()
+    songs.cur.execute("SELECT track_id::text AS t FROM media_files")
+    track = songs.cur.fetchone()["t"]
+    assert (songs.credited(track, "primary"), songs.credited(track)) == ({whole: None}, {"George Din": "mb"})
+    songs.cur.execute("SELECT t.title, a.name FROM album_tracks s JOIN tracks t ON t.id = s.track_id "
+                      "JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary' "
+                      "JOIN artists a ON a.id = ta.artist_id")
+    assert [dict(r) for r in songs.cur.fetchall()] == [{"title": "Azure-T\u00e8", "name": whole}]
+    songs.cur.execute(BOTH_AT_ONCE)
+    assert songs.cur.fetchall() == []
+
+
+@pytest.mark.parametrize("source", (None, "tag", "mb"))
+def test_the_derive_takes_off_a_first_artist_an_earlier_release_left_a_guest(songs, source):
+    songs.knows("Sasha", "Orbital")
+    track = songs.file("Sasha", rec=songs.recording("Sasha", "Orbital"))
+    songs.feature(track, "Sasha", source)
+    # a slot whose key is not held keeps MusicBrainz's word, not that he is his own guest
+    songs.slot(track, mbid(), "Sasha", "Orbital")
+    songs.cur.execute("DELETE FROM mb_release")
+    assert songs.derive(track) == {"written": 0, "let_go": 1, "tracks": 1}
+    assert (songs.credited(track, "primary"), songs.credited(track)) == ({"Sasha": None}, {"Orbital": "mb"})
+    assert songs.derive(track) == {"written": 0, "let_go": 0, "tracks": 0}
+
+
+def test_a_merge_leaves_the_first_artist_once(songs):
+    """Neither of artists (one track's first, the other its guest) nor of
+    tracks (the survivor's first the other's guest): no derive follows either."""
+    import database
+    from canon.identity import _update_track_uuid, repoint_track_artists
+    songs.knows("Sasha", "Orbital")
+    first, guest = songs.file("Sasha", "One"), songs.file("Orbital", "Two", copy="Two")
+    spelt = songs.feature(first, "Sascha", "mb")
+    songs.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Three')", (three := str(uuid.uuid4()),))
+    songs.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                      (three, spelt))
+    songs.feature(three, "Sasha")
+    songs.feature(guest, "Sascha")
+    with database.SessionLocal() as db:
+        repoint_track_artists(db, spelt, str(artist_uuid("Sasha")))
+        db.commit()
+    assert [(songs.credited(t, "primary"), songs.credited(t)) for t in (first, three, guest)] == [
+        ({"Sasha": None}, {}), ({"Sasha": None}, {}), ({"Orbital": None}, {"Sasha": None})]
+    songs.feature(three, "Orbital")
+    with database.SessionLocal() as db:
+        _update_track_uuid(db, three, guest)
+        db.commit()
+    # the two were on both, each the other way round: they stay as the survivor has them
+    assert (songs.credited(guest, "primary"), songs.credited(guest)) == ({"Orbital": None}, {"Sasha": None})
+
+
+def test_a_credit_that_names_its_head_again_mints_him_once():
+    from discography import slot_keys
+    lso, name, gid = str(artist_uuid("London Symphony Orchestra")), "London Symphony Orchestra", mbid()
+    slot, = slot_keys("", lso, name, [{
+        "disc": 1, "position": 1, "title": "Song", "recording_mbid": None, "length_ms": 240000,
+        "credit_names": [{"name": "The LSO", "gid": gid}, {"name": "Orbital", "gid": mbid()},
+                         {"name": name, "gid": gid}]}],
+        album_rows=[{"id": lso, "name": name, "mbid": gid}])
+    assert (slot["head"], [n for _id, n in slot["featured"]]) == (name, ["Orbital"])
+
+
 def test_a_re_read_stopped_half_way_leaves_no_guest_of_a_moved_file(songs, monkeypatch):
     """A re-read commits what it read every 100 files; the settle that follows
     the last may never come."""
@@ -560,6 +647,7 @@ def test_a_slice_node_waits_for_musicbrainz_s_answer_and_keeps_its_rows_meanwhil
                                              ("Orbital", songs.kept["Orbital"][1])))
     track = songs.file("Sasha", rec=rec)
     songs.feature(track, "Guest", "tag")
+    songs.feature(track, "Sasha")               # his own guest, whatever the answer says
     songs.derive(track)
     assert songs.credited(track) == {"Guest": "tag"}
     songs.cur.execute("SELECT count(*) AS n FROM mbws_queue WHERE kind = 'recording' AND mbid = %s", (rec,))
@@ -649,8 +737,8 @@ def test_the_step_credits_the_library_once_and_takes_off_what_nothing_bears_out(
     songs.feature(whole, "A Stranger")          # nowhere
     songs.feature(slotted, "Slot Guest")
     st = db_migrate._featured_credits(songs.conn)
-    assert st["written"] == 2 and st["let_go"] == 0
-    assert Counter(st["old"]) == Counter({"self": 1, "spoken": 1, "contradicted": 1, "nobody": 1, "kept_slot": 1,
+    assert st["written"] == 2 and st["let_go"] == 1
+    assert Counter(st["old"]) == Counter({"spoken": 1, "contradicted": 1, "nobody": 1, "kept_slot": 1,
                                           "kept_text": 1})
     after = {t: songs.credited(t) for t in (bound, duo, whole, slotted)}
     assert after == {bound: {"Orbital": "mb", "Yuki Resnick": "mb"}, duo: {}, whole: {"Bobby Womack": None},

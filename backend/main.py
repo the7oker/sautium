@@ -1128,13 +1128,14 @@ async def lifespan(app: FastAPI):
     on_algo_released("artist_kin", artist_kin.kin.wake)
     # Whose photos the pictures in the library's folders are, and which
     # namesake a row shows, are derived again on the library's word (a scan's
-    # end, files removed, the listener's connect) and a canon run's end
-    # (artist_photo.recheck); a dump load's end calls it itself
+    # end, files removed, the listener's connect) and the end of a canon run
+    # that wrote something (artist_photo.recheck); a dump load's end calls it
+    # itself
     import artist_photo
     import library_counts
     library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED,
                              picks=library_counts.files_word)
-    on_algo_released("artist_photo", artist_photo.recheck)
+    on_algo_released("artist_photo", artist_photo.recheck, wrote=True)
     # The list of artist pictures on Wikimedia Commons, where this release
     # pins another than the node holds
     import commons
@@ -2373,16 +2374,13 @@ def _merge_scopes(into: Dict[str, bool], scopes: Dict[str, bool]) -> None:
 
 
 def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = False,
-                 reread: bool = False, explicit: bool = True, by_person: bool = False,
-                 removal: Optional[Dict[str, Any]] = None) -> bool:
+                 reread: bool = False, explicit: bool = True, by_person: bool = False) -> bool:
     """Queue a scan. `scopes` maps folders (stored paths) to whether each is
     walked whole; None is every folder of the library. `explicit` is a
     person's or the start's: the canon then takes albums still arriving
     (canon.content.arriving_albums). `by_person`: a person asked for it now
     (Scan, a folder added) — it runs while HQPlayer plays here, where the
     watcher's and the start's wait for the stop (LISTEN-YIELD-1 Q6).
-    `removal`: the outcome of the removal that asks for this round — the
-    round's own outcome holds it, or its figures would be gone in a second.
     Returns True when it waits behind a running job, which takes it when
     done."""
     global _scan_pending, _scan_thread
@@ -2397,7 +2395,6 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
         p["reread"] = p["reread"] or reread
         p["explicit"] = p["explicit"] or explicit
         p["by_person"] = p["by_person"] or by_person
-        p["removal"] = p["removal"] or removal
         _scan_pending = p
         if _scan_state["running"]:
             return True
@@ -2690,9 +2687,6 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # fetch from Last.fm. A Docker node has no listener: harmless.
             if result.get("added"):
                 db_execute("NOTIFY sautium_sync_request")
-        if req["removal"]:
-            result.update({k: v for k, v in req["removal"].items() if k != "said"})
-            state["progress"] = f"{req['removal']['said']}. {state['progress']}"
         state["result"] = result
         return result
     except LibraryUnreachable as e:
@@ -2701,6 +2695,12 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         state["result"] = {"error": str(e)}
         return None
     finally:
+        if req["removal"] and state["result"] is not None:      # not one that failed: _scan_loop's words
+            said, outcome = req["removal"]
+            state["progress"] = f"{said.rstrip('.')}. {state['progress']}"
+            state["result"] = {**outcome, **state["result"]}
+            if "prune" in outcome:      # a Rescan's own figures beside the removal's: the page says its refusal
+                state["result"]["prune"] = {**outcome["prune"], **state["result"]["prune"]}
         if replaces_plan:
             with _scan_lock:
                 state["prune_plan"] = plan
@@ -2738,7 +2738,6 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
     from routers.settings import notify_library_subscribers
     state = _scan_state
     again = None
-    removal: Dict[str, Any] = {}        # its outcome, for the round it asks after itself
 
     def progress(msg):
         state["progress"] = msg
@@ -2767,8 +2766,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
                 plan["file_ids"], plan["counts"], plan["uncut_ids"], progress_cb=progress,
                 cancel_check=lambda: state["cancel_requested"],
                 # queued behind this job, which starts it at its end
-                read_again=lambda folders: request_scan(dict.fromkeys(folders, False), by_person=True,
-                                                        removal=removal),
+                read_again=lambda folders: request_scan(dict.fromkeys(folders, False), by_person=True),
             )
         # The result names the plan it answers: the page that said yes says
         # a refusal (`prune.refused`) once
@@ -2790,7 +2788,6 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
             state["progress"] = (f"Forgotten — {stats['pruned']} file(s) removed from the library"
                                  if plan["kind"] == "folder" else
                                  f"Removal complete — {stats['pruned']} file(s) removed")
-            removal.update(state["result"], said=state["progress"])
         logger.info(f"Prune results: {stats}")
     except Exception as e:
         if folder is not None:
@@ -2803,6 +2800,12 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         with _scan_lock:
             state["prune_plan"] = again
             state["running"] = False
+            if _scan_pending is not None and not (again and _scan_pending["prune"]):
+                # A round waits — the one this removal asked for, or the
+                # watcher's — and takes the screen in a moment: its outcome
+                # holds this one, or nobody reads what was removed. Not a
+                # question asked again, before a Rescan: it asks its own
+                _scan_pending["removal"] = (state["progress"], state["result"])
         notify_library_subscribers()
         _announce_done()
         resume_scans()

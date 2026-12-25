@@ -670,12 +670,16 @@ def _job_ended(main_module):
     job says its end (NOTIFY sautium_scan_done) after it clears `running`, and
     a teardown that closed the pool under that word left the next test a
     PoolError from the job's thread. A job that hands the queue on
-    (resume_scans) names the next before it exits, so each is joined."""
-    while (job := main_module._scan_thread) is not None and job.is_alive():
+    (resume_scans) names the next before it exits, so each is joined — read
+    under the queue's lock: between its name and its start it is not alive."""
+    while True:
+        with main_module._scan_lock:
+            job = main_module._scan_thread
+        if job is None or not job.is_alive():
+            return True
         job.join(60)
         if job.is_alive():
             return False
-    return True
 
 
 def _answer(main_module, plan_id, remove):

@@ -93,7 +93,7 @@ def test_postgres_does_not_start_after_close(sm, monkeypatch):
     monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: "/nonexistent")
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
-    monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: False)
+    monkeypatch.setattr(db_init, "cluster_made", lambda: True)
     monkeypatch.setattr(db_init, "start_postgres", lambda *a, **k: started.append(1) or True)
 
     sm.close()

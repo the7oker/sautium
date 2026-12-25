@@ -1300,14 +1300,35 @@ def _log_server_log_tail(data_dir: Path, lines: int = 15) -> None:
         logger.error("PostgreSQL server.log (tail):\n%s", "\n".join(tail))
 
 
-def start_postgres(port: int = 5432) -> bool:
-    """Whether a server runs on the node's data folder, started now unless
-    one does. Running is not yet taking connections (wait_until_accepting)."""
+def running_port() -> Optional[int]:
+    """The port the node's server listens on, by its own word (the fourth line
+    of postmaster.pid, there from its first write), or None where none runs."""
     data_dir = get_pg_data_dir()
-    _ensure_conf_settings(data_dir)
+    if _running_postmaster(data_dir) is None:
+        return None
+    try:
+        return int((data_dir / "postmaster.pid").read_text().split("\n")[3])
+    except (FileNotFoundError, ValueError, IndexError):
+        return None             # it ended since
+
+
+def start_postgres(port: int = 5432) -> bool:
+    """Whether a server runs on the node's data folder at `port`, started now
+    unless one does. One that runs at another port is stopped and started
+    again at this: a server takes its port at its start alone, and one left
+    where it was made every start after the port's change in Settings & Tools
+    wait at the new one for nobody (until 2026-12-25). Running is not yet
+    taking connections (wait_until_accepting)."""
+    data_dir = get_pg_data_dir()
     if _running_postmaster(data_dir) is not None:
-        logger.info("PostgreSQL is already running")
-        return True
+        at = running_port()
+        if at == port:
+            logger.info("PostgreSQL is already running")
+            return True
+        logger.info("PostgreSQL runs at port %s, and is to run at %d: stopping it", at, port)
+        if not stop_postgres():
+            return False
+    _ensure_conf_settings(data_dir)
 
     pid_file = data_dir / "postmaster.pid"
     if pid_file.exists():
@@ -2045,6 +2066,23 @@ def run_migrations(
         conn.close()
 
 
+def settle_ports(config: dict) -> None:
+    """A new node's ports, each one its server can listen on at this machine:
+    those of the settings where they are free, else the next that are, kept
+    in the settings. A second account of a computer with a Sautium of its own
+    runs beside the first, and is told of no port. For the set-up, and a start
+    that makes the database a set-up cut short did not; on a node that stands
+    a port is its owner's to change: its phones and its firewall know it."""
+    from desktop.utils import free_port
+    ports = config["ports"]
+    before = dict(ports)
+    for name, host in (("postgres", LOOPBACK), ("web", "0.0.0.0"), ("media", "0.0.0.0"), ("gena", "0.0.0.0")):
+        ports[name] = free_port(ports[name], host, {p for other, p in ports.items() if other != name})
+    if ports != before:
+        logger.info("Ports taken on this machine: the new node's are %s, not %s", ports, before)
+        save_config(config)
+
+
 def full_init(
     config: dict,
     progress_cb: Optional[Callable] = None,
@@ -2055,11 +2093,11 @@ def full_init(
     service_manager._start_postgres, the same steps):
     0. PostgreSQL's binaries from this release's pin (Windows, macOS)
     1. Initialize cluster (if needed)
-    2. Start PostgreSQL
+    2. Start PostgreSQL, at a port that is free (settle_ports)
     3. Create database/role/pgvector (if needed), fit it to the engine
     4. Run migrations
     """
-    password, port = config["postgres_password"], config["ports"]["postgres"]
+    password = config["postgres_password"]
     if IS_WINDOWS or IS_MACOS:
         failure = ensure_postgres(progress_cb)
         if failure is not None:
@@ -2072,12 +2110,16 @@ def full_init(
     failure = initialize_cluster(password, progress_cb=progress_cb, notes=notes)
     if failure is not None:
         raise RuntimeError(failure)
-    from desktop.utils import port_refusal
     await_closing(progress_cb)
     if progress_cb:
         progress_cb("Starting PostgreSQL...")
+    # One of a set-up cut short runs already, at the port that one took
+    if not is_postgres_running():
+        settle_ports(config)
+    port = config["ports"]["postgres"]
+    # A port taken since it was found free is found again at the next try
     if not start_postgres(port=port):
-        raise RuntimeError(port_refusal(port, LOOPBACK) or "PostgreSQL did not start")
+        raise RuntimeError("PostgreSQL did not start")
     if not wait_until_accepting(port, progress_cb):
         raise RuntimeError("PostgreSQL does not accept connections")
     failure = settle_password(config, port)

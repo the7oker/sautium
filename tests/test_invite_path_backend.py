@@ -116,10 +116,10 @@ def nodes(worker, scratch_dsn, tmp_path, monkeypatch):
     async def verified():
         return {"email": "masha@example.org", "verified": True}
 
-    async def born():                 # every node is born on this Worker below
-        return True
+    async def cert(refresh=False):    # every node is born on this Worker below
+        return {"pubkey": p2p._get_identity()["public_key_hex"]}
     monkeypatch.setattr(p2p, "email_status", verified)
-    monkeypatch.setattr(p2p, "_born", born)
+    monkeypatch.setattr(p2p, "_own_birth_cert", cert)
     monkeypatch.setattr(p2p, "_screen_pickups", deque())
     monkeypatch.setattr(p2p, "SCREEN_PICKUP_INTERVAL_S", 0)
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:

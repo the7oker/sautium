@@ -337,9 +337,14 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         # its seal on the track_id change.
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
+        # An artist on both in two roles has the survivor's: its first artist
+        # is no guest of its, and its guest no first artist of its
         db.execute(text("""
             INSERT INTO track_artists (track_id, artist_id, role, source)
-            SELECT :new, artist_id, role, source FROM track_artists WHERE track_id = :old
+            SELECT :new, o.artist_id, o.role, o.source FROM track_artists o
+             WHERE o.track_id = :old
+               AND NOT EXISTS (SELECT 1 FROM track_artists n WHERE n.track_id = :new
+                                  AND n.artist_id = o.artist_id AND n.role <> o.role)
             ON CONFLICT (track_id, role, artist_id) DO UPDATE
                     SET source = GREATEST(track_artists.source, EXCLUDED.source)
                   WHERE EXCLUDED.source IS NOT NULL"""), p)
@@ -739,7 +744,8 @@ def repoint_track_artists(db: Session, source: str, target: str) -> None:
     """An artist merging into another takes along the tracks it is on, in
     every role. Where the target is on a track in the same role, the two rows
     are one: whoever says either says it (track_artists.source, MusicBrainz
-    before a tag)."""
+    before a tag). On a track one of them is the first artist of and the other
+    a guest on, he is the first alone."""
     p = {"s": source, "t": target}
     db.execute(text("""
         INSERT INTO track_artists (track_id, artist_id, role, source)
@@ -747,6 +753,10 @@ def repoint_track_artists(db: Session, source: str, target: str) -> None:
         ON CONFLICT (track_id, role, artist_id) DO UPDATE
                 SET source = GREATEST(track_artists.source, EXCLUDED.source)
               WHERE EXCLUDED.source IS NOT NULL"""), p)
+    db.execute(text("""
+        DELETE FROM track_artists g USING track_artists p
+         WHERE g.artist_id = :t AND g.role = 'featured'
+           AND p.track_id = g.track_id AND p.artist_id = g.artist_id AND p.role = 'primary'"""), p)
     db.execute(text("DELETE FROM track_artists WHERE artist_id = :s"), p)
 
 
