@@ -247,10 +247,6 @@ the Linux side can reach (on WSL that needs `usbipd`):
    The archives' sizes are the mirrors' listings', the spool's the load's own
    log lines ("spooled …"). ListenBrainz's two tables are both built beside
    the old ones, so its `twice` is its `tables`.
-
-   The first real MusicBrainz load of 0.3.22 or later is watched once: its
-   tables are copied frozen since 2026-12-25 (`stream_load`), and the free
-   room it took at its peak is held against `Dump.needs`.
 2. The agent CLIs the release carries (`backend/agents/`):
 
        python scripts/agent_pins.py check
