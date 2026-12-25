@@ -2621,9 +2621,12 @@ class DlnaBackend(PlayerBackend):
         phantom covers fetched once from their provider/CAA URL. A cover the
         node could not fetch itself is none at all: its provider's address
         would send the renderer to the internet, which a phone renderer must
-        never reach and a DAP's stack cannot (HTTPS, a redirect)."""
+        never reach and a DAP's stack cannot (HTTPS, a redirect). The slot's
+        cover is read again as its track is handed over (CanonicalQueue.
+        read_covers)."""
         from streaming import service as streaming_service
         proxy = streaming_service.ensure_proxy()
+        await asyncio.to_thread(self._queue.read_covers, [item])
         if item.cover_id:
             sources = [(item.cover_id, partial(asyncio.to_thread, self._load_cover_jpeg))]
         elif item.stream_token or item.cover_url:

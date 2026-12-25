@@ -385,7 +385,6 @@
     return '/api/covers/art?url=' + encodeURIComponent(url)
       .replace(/['()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   }
-  window.artSrc = artSrc;   // player.js: the Media Session's artwork
 
   // The cover id of a file whose disk has none (covers.SENTINEL_COVER_ID): no
   // picture, and its album may have one at the Cover Art Archive.
@@ -403,6 +402,8 @@
     }
     return '';
   }
+
+  window.coverUrl = coverUrl;   // player.js: the Media Session's artwork
 
   // The covers to try for an item, in order: its own, then the provider's
   // art of a streamed track — the fallback for a phantom CAA cover: ~a quarter

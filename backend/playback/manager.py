@@ -2270,6 +2270,7 @@ class PlaybackManager:
             moved = self.queue.rebind(rebind_origins, plays, retracked, tracker.follow)
             reread, raced = self._reread_ways_in(backend, read) if backend is not None else ([], [])
             stale = backend is not None and read[0] is not backend
+            self.queue.read_covers()
             if moved:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
@@ -2434,13 +2435,15 @@ class PlaybackManager:
             update = {"playlist_version": self.queue.version}
             item = self.queue.item_at(status.get("track_index"))
             if item is not None:
-                update.update(media_file_id=item.media_file_id,
-                              track_id=item.track_id)
+                update.update(media_file_id=item.media_file_id, track_id=item.track_id,
+                              cover_id=item.cover_id, cover_url=item.cover_url)
             self._push_status({**status, **update})
 
     def playlist(self) -> dict:
-        """The queue as /api/player/playlist serves it: each slot the active
-        output does not hold named with why (PlayerBackend.gap)."""
+        """The queue as /api/player/playlist serves it: each slot in the cover
+        it wears now, and one the active output does not hold named with why
+        (PlayerBackend.gap)."""
+        self.queue.read_covers()
         b = self._active
         return self.queue.payload(gap=b.gap if b is not None else None, states=self.lane.slots)
 
@@ -2583,7 +2586,7 @@ class PlaybackManager:
                 from routers.settings import _write
                 kept = [it for it in self.queue.snapshot()
                         if it.source.get("kind") in ("file", "track", "hqp")]
-                items = [{**asdict(it), "play": None,
+                items = [{**asdict(it), "play": None, "cover_id": None,
                           **({"provider": None} if it.source.get("kind") == "track" else {})}
                          for it in kept]
                 stored = {"items": items}

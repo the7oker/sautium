@@ -95,21 +95,28 @@ def loose_artist(album: str) -> str:
 NO_COVER = "00000000-0000-0000-0000-000000000000"
 
 
+def album_cover(album: str, copy: str = "NULL") -> str:
+    """SQL expression: the covers(id) most files of the album `album` (an
+    albums.id expression) wear, those of the copy `copy` (an album_variants.id)
+    first. NULL where they have none, and for an artist's loose tracks, which
+    share no sleeve (loose_artist)."""
+    return (f"(SELECT scf.cover_id FROM album_variants scv JOIN media_files scf ON scf.album_variant_id = scv.id "
+            f"JOIN albums sca ON sca.id = scv.album_id AND NOT sca.loose "
+            f"WHERE scv.album_id = {album} AND scf.cover_id <> '{NO_COVER}' "
+            f"GROUP BY scf.cover_id ORDER BY count(*) FILTER (WHERE scv.id = {copy}) DESC, count(*) DESC, "
+            f"scf.cover_id LIMIT 1)")
+
+
 def shown_cover(mf: str = "mf", av: str = "av", bare: str = "FALSE") -> str:
     """SQL expression: the covers(id) a media_files row aliased `mf`, joined to
     its copy `av`, is shown with: its own, and where its disk has none — a
     damaged file, one nobody gave a picture — the one its album's other files
-    wear, most of them, its own copy's first. It is read here each time and
+    wear (album_cover), its own copy's first. It is read here each time and
     never stored on the file: it follows them. NO_COVER where they have none
-    either, and for an artist's loose tracks, which share no sleeve
-    (loose_artist). `bare`: when a NULL, a file still to look for, is one its
-    disk gave nothing for."""
-    return (f"CASE WHEN {mf}.cover_id = '{NO_COVER}' OR ({mf}.cover_id IS NULL AND {bare}) THEN COALESCE(("
-            f"SELECT scf.cover_id FROM album_variants scv JOIN media_files scf ON scf.album_variant_id = scv.id "
-            f"JOIN albums sca ON sca.id = scv.album_id AND NOT sca.loose "
-            f"WHERE scv.album_id = {av}.album_id AND scf.cover_id <> '{NO_COVER}' "
-            f"GROUP BY scf.cover_id ORDER BY count(*) FILTER (WHERE scv.id = {av}.id) DESC, count(*) DESC, "
-            f"scf.cover_id LIMIT 1), {mf}.cover_id) ELSE {mf}.cover_id END")
+    either. `bare`: when a NULL, a file still to look for, is one its disk
+    gave nothing for."""
+    return (f"CASE WHEN {mf}.cover_id = '{NO_COVER}' OR ({mf}.cover_id IS NULL AND {bare}) "
+            f"THEN COALESCE({album_cover(f'{av}.album_id', f'{av}.id')}, {mf}.cover_id) ELSE {mf}.cover_id END")
 
 
 def owned_rank(alias: str, style: str = "psycopg") -> str:

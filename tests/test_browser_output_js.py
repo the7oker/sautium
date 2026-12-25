@@ -22,7 +22,10 @@ STATIC = REPO_ROOT / "backend" / "static"
 _PAGE = r"""
 'use strict';
 const fs = require('node:fs'), vm = require('node:vm');
-const [shaPath, authPath, playerPath, scenario] = process.argv.slice(-4);
+const [shellPath, shaPath, authPath, playerPath, scenario] = process.argv.slice(-5);
+const shell = fs.readFileSync(shellPath, 'utf8');
+const coverUrl = vm.runInNewContext('const window = {};' + shell.slice(shell.indexOf('  const CAA_FRONT = '),
+  shell.indexOf('  // The covers to try for an item')) + '; coverUrl');
 const ORIGIN = 'http://node.test:8800';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now(), now = () => Date.now() - t0;
@@ -139,8 +142,9 @@ const g = {
   Request: class extends Request { constructor(i, o) { super(new URL(String(i), ORIGIN), o); } },
   Response, TextEncoder, TextDecoder, CustomEvent, Event, DOMException, AbortController,
   Audio: class extends Audio { constructor() { super(); audio = this; } },
-  MediaMetadata: class {}, navigator: { mediaSession: { setActionHandler: (k, fn) => { keys[k] = fn; } } },
-  setTimeout, clearTimeout, Promise, artSrc: u => u, Sautium: {}, __SAUTIUM_BUILD: 1,
+  MediaMetadata: class { constructor(m) { Object.assign(this, m); } },
+  navigator: { mediaSession: { setActionHandler: (k, fn) => { keys[k] = fn; } } },
+  setTimeout, clearTimeout, Promise, coverUrl, Sautium: {}, __SAUTIUM_BUILD: 1,
   console: { log() {}, debug() {}, warn() {}, error() {} },
   reportPlaybackResult: async (resp, body, word) => { toasts.push([word, resp ? resp.status : null]); return false; },
 };
@@ -164,6 +168,20 @@ const LOADING = { ...TRACK, state: 'loading', track_index: 3, song: 'Three', pos
 
 const out = {};
 const scenarios = {
+  // The lock screen's picture, of a list that may be hours old
+  async lock_screen() {
+    let epoch = 8;
+    const art = async meta => {
+      epoch += 1;
+      tell({ cmd: 'load', url: '/m/2', play: true, position: 0, queue_index: 2, media: 'f2', epoch, meta, queue: [] });
+      await sleep(20);
+      return g.navigator.mediaSession.metadata.artwork.map(a => a.src);
+    };
+    out.file = await art({ media_file_id: 7, cover_id: 'gone', cover_url: null });
+    out.held = await art({ media_file_id: null, cover_id: 'album', cover_url: null });
+    out.streamed = await art({ media_file_id: null, cover_id: null, cover_url: 'https://img.test/a.jpg' });
+    out.none = await art({ title: 'T' });
+  },
   // The owner's smoke: the node crashes under a playing tab, Pause, then Play
   async outage() {
     crash(); await sleep(20);
@@ -580,8 +598,9 @@ const scenarios = {
 
 
 def _run(scenario: str) -> dict:
-    proc = subprocess.run([NODE, "-e", _PAGE, "--", str(STATIC / "sha256.js"), str(STATIC / "auth.js"),
-                           str(STATIC / "player.js"), scenario], capture_output=True, timeout=30)
+    proc = subprocess.run([NODE, "-e", _PAGE, "--", str(STATIC / "app-shell.js"), str(STATIC / "sha256.js"),
+                           str(STATIC / "auth.js"), str(STATIC / "player.js"), scenario],
+                          capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     return json.loads(proc.stdout)
 
@@ -826,6 +845,13 @@ def test_only_a_persons_pick_claims_the_output():
     assert out["play"] == ["1", None]
     assert out["played"] == ["1", None] and out["there"] == [None]
     assert out["volume"] == ["100", "30"]           # what its element plays at, at each opening
+
+
+def test_the_lock_screen_shows_what_the_track_s_file_wears():
+    """By the file's own address, as Now Playing's rows ask: the cover the
+    list named may have gone since, and the browser asks for one picture."""
+    assert _run("lock_screen") == {"file": ["/api/covers/by-media/7?v=2"], "held": ["/api/covers/album"],
+                                   "streamed": ["/api/covers/art?url=https%3A%2F%2Fimg.test%2Fa.jpg"], "none": []}
 
 
 def test_a_pause_from_a_page_that_plays_nothing_is_said_when_the_node_is_away():

@@ -1993,10 +1993,14 @@ B-606), in the transaction of the event that took it off: the scan that read a
 file with another picture, the walk that met another sleeve, the owner's own
 removal of the files. Asked are the files, the sessions, the owner's and the
 friends' avatars, the artists' photos and the folders' pictures (every foreign
-key to `covers`, `covers._WORN_BY`), and the stored queue, whose rows name
-theirs. No start and no timer sweeps, and no event takes a picture it did not
+key to `covers`, `covers._WORN_BY`). The queue is not asked, it stores no
+cover: its rows, a renderer's track and the queue a start restores
+read what their files wear at that moment (`playback.queue.read_covers`, since
+2026-12-25, PLAY-MEND-2), as every other row does; until then the stored queue
+named the covers it was queued with, and showed none where delta 139 had taken
+one. No start and no timer sweeps, and no event takes a picture it did not
 take off itself: one nobody wears may be one a look has just found. So what was
-left behind before stays, as does one a queue held at that event.
+left behind before stays.
 
 **Artist photos** (since 2026-12-22, PHOTO-FREE-2, B-560; `artist_photo.py`).
 What an artist wears in his round place is, in this order: a photo the owner

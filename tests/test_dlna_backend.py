@@ -862,9 +862,10 @@ def proxy(monkeypatch, tmp_path):
 def renderers(monkeypatch):
     """Fake renderers on the test's stage (playback_clocks.stage: one a
     test, its clock the one a fake HQPlayer's fixture installed where the
-    test has both)."""
+    test has both). No library is behind their queues."""
     started = []
     stage = playback_clocks.stage(monkeypatch)
+    monkeypatch.setattr(CanonicalQueue, "read_covers", lambda self, items=None: None)
 
     def make(**kw) -> FakeRenderer:
         r = FakeRenderer(stage=stage, **kw).start()

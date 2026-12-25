@@ -801,6 +801,7 @@ class BrowserBackend(PlayerBackend):
             "title": item.title,
             "artist": item.artist,
             "album": item.album,
+            "media_file_id": item.media_file_id,
             "cover_id": item.cover_id,
             "cover_url": item.cover_url,
         }
