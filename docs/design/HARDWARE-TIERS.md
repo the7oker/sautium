@@ -724,9 +724,9 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   both numbers and waits for Try again or the next start. Since
   2026-12-22 (B-556) an offline database's download beside it counts what the
   stage has still to write as taken (`ml_stack.to_write`,
-  `dump_common.disk_room`), and the wizard ticks the catalogue beforehand only
+  `dump_common.disk_budget`), and the wizard ticks the catalogue beforehand only
   where the disk holds both: a CUDA node's stage writes about 13 GB, the
-  catalogue asks 33, and each used to price the disk alone.
+  catalogue asked 33 then, and each used to price the disk alone.
 - **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
   GPU that answers and cannot run it — is replaced by the processor's
   build, and This machine says which. A GPU out of memory or held by
@@ -1126,9 +1126,10 @@ the automatic update off: it is the job the owner asked for. The load leaves
 three things for it: a record of its version and its archives' checksums
 (`musicbrainz.load_under_way`, written before the first COPY, deleted in the
 completion marker's transaction), the archives, removed only after that
-marker, and the definitions of the indexes it dropped. The start builds the
-lost indexes first, before the disk is asked and before any wait
-(`mb_dump_load.mend_indexes`) — a table without them is read whole at each
+marker, and the definitions of the indexes it dropped. The start first drops
+the tables the load had begun to fill (since 2026-12-25) and builds the lost
+indexes, before the disk is asked and before any wait
+(`mb_dump_load.mend`) — a table without them is read whole at each
 lookup —, then the job loads the version again from the archives on the disk,
 checked against their checksums, no network asked; where one is gone it takes
 the mirror's newest. While the record stands the catalogue holds two versions:
@@ -1140,3 +1141,39 @@ off. It waits there for a backup under way alone (since 2026-12-25), before
 the new table takes the old one's place: the old one is whole and in use
 until then. An update asks the disk for the room its largest table takes twice
 (`desktop/dump_sizes.py`): its old rows stand until the new ones commit.
+
+**A ListenBrainz load is finished the same way** (since 2026-12-25,
+DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
+left, its archive of 25 GB and up to 6 GB of working tables, was said by
+nothing and taken by no Delete until then. Its tables change place both at
+once, so the older statistics stand whole, are served to peers all the while,
+and the row says a cut load only where there are none. A download of either
+database that was cut is said by the row too, where the database is not held:
+its partial archive counts as fetched, Download goes on from it, and Delete
+removes it. No start goes on with a download by itself: until its load begins
+there is no record of it.
+
+**A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
+`dump_common.disk_budget`): the archive's on the disk of the nearest folder
+above its own that is there, the tables' where PostgreSQL keeps its data, asked
+as a restore asks it (`node_backup.free_where_kept`). Where both read the same
+free bytes it is one disk and the sum is asked of it; else each is asked its
+part, and a refusal names the disk that is short. In every compose file the
+archive is in the checkout and the database in a volume, and Docker Desktop
+keeps its volumes on a virtual disk: what that says is free is its own, not the
+drive's under it. A disk that does not say what it has is not read as a full
+one: nothing is asked of it. Before DUMP-ROOM-1 the archive's disk was asked
+for all of it, an installed launcher, whose folder for the archives nobody had
+made, read 0 GB free and could load neither database, and a cut load was
+refused the disk it was let onto.
+
+What a load has written already is taken off what it asks, byte for byte: its
+archive, what it parked beside it, its working tables, and what its tables grew
+by since it began (the record says what it found). So a load that was let in
+once is let in again on the same disk, wherever the machine went off in it, and
+`tests/test_dump_cut_room_db.py` cuts it at every step to hold that. A first
+load of MusicBrainz that was cut empties each table of what it had brought
+before the rows come again: twice at once, the largest would not fit. Of two
+loads asked for together the second counts what the first has still to write as
+taken (`dump_job.DumpJob.disk_budget`), as either counts the AI models being
+installed, and a refusal says whose that room is.

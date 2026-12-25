@@ -34,13 +34,12 @@ pytestmark = pytest.mark.lastfm_asks
 @pytest.fixture
 def cur(scratch_dsn, monkeypatch):
     import psycopg2
-    import psycopg2.pool
     import db_pool
     from sqlalchemy.orm import sessionmaker
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(lastfm, "_asked", {})
     monkeypatch.setattr(lastfm, "_asking", set())

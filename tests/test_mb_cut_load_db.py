@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import subprocess
 import sys
 import tarfile
@@ -64,8 +65,7 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     """A node holding version OLD, whose update to NEW is on the disk."""
     import db_pool
     import psycopg2
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 6, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
@@ -137,13 +137,11 @@ def node(scratch_dsn, tmp_path, monkeypatch):
 
 @pytest.fixture
 def job(node, monkeypatch):
-    settings_router = pytest.importorskip("routers.settings")
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
     store = {}
     j = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=store.get,
-                         write=store.__setitem__, notify=lambda: None,
-                         pre_load=settings_router._mb_pre_load)
+                         write=store.__setitem__, notify=lambda: None)
     return j
 
 
@@ -272,6 +270,24 @@ def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
     assert json.loads(saved.read_text()) == ddl and len(ddl["mb_artist"]) == len(node.whole["mb_artist"])
 
 
+def test_the_versions_file_is_kept_whole_or_not_at_all(node, job, monkeypatch):
+    """The power went as it was written: an empty file beside a catalogue
+    loaded whole had the next check fetch the 8 GB again."""
+    from desktop import config_manager
+    real = config_manager.sync_file
+
+    def sync(fd):
+        if ".VERSION." in os.readlink(f"/proc/self/fd/{fd}"):
+            raise Cut()
+        real(fd)
+    with monkeypatch.context() as m:
+        m.setattr(config_manager, "sync_file", sync)
+        node.cut_at("nothing")
+    assert mb.loaded_version() == OLD and [p.name for p in node.data.glob("*VERSION*")] == ["VERSION"]
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+
+
 def _keys(node):
     return node.one("SELECT array_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) "
                     "ORDER BY 1) FROM pg_constraint WHERE contype IN ('p', 'u') AND conrelid = ANY(%s::regclass[])",
@@ -385,7 +401,7 @@ def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, 
     Path(mb._saved_ddl_path("mbdump")).write_text(json.dumps(ddl))
     node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
     if then == "mended":
-        mb.mend_indexes()
+        mb.mend()
     else:
         node.publish(NEW)
         mb.stream_load("mbdump", NEW)
@@ -401,6 +417,18 @@ def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(no
     assert not spool.exists()
     assert node.indexes() == node.whole
     assert not mb.stats()["cut"] and not mb.stats()["loaded"] and not mb.cut_short()
+
+
+def test_a_first_download_that_was_cut_is_said_and_deleted(node, job):
+    """Gigabytes of an archive under a row that read "Not downloaded"."""
+    mb.delete_dump()
+    assert not job.section()["cut"]
+    partial = node.data / f"mbdump-{NEW}.tar.bz2"
+    partial.write_bytes(b"BZh9" * 100)
+    row = job.section()
+    assert row["cut"] and not row["loaded"]
+    job.delete()
+    assert not partial.exists() and not job.section()["cut"]
 
 
 def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_load(node, job, monkeypatch):
@@ -422,16 +450,18 @@ def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_lo
 @pytest.mark.parametrize("whole,held,needs", [
     (True, 26.0, 6.9), (True, 28.0, 6.9),
     (True, 23.5, 9.4),              # an older dump: what the new one is larger by, and the table twice
-    # a first load, and one that was cut: its tables are replaced before the others come
+    # a first load, and one over a part of a catalogue that no record says is a cut load's
     (False, 0.0, 26.0), (False, 3.0, 23.0), (False, 16.0, 10.0), (False, 22.0, 6.9)])
 def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
                                                                    needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
-    old rows until it commits; a disk with 11 GB free was let in. A first
-    load that was cut takes no more in the end than it would have uncut: with
-    12 GB of it in, the disk it began on was refused its rest."""
+    old rows until it commits; a disk with 11 GB free was let in. What a cut
+    load asks: test_dump_cut_room_db."""
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
-    monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
-    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
-    grows, stays = (dump_sizes.MUSICBRAINZ.archive + needs) * dump_sizes.GROWTH, dump_sizes.MUSICBRAINZ.working
+    monkeypatch.setattr(dump_common, "free_beside", lambda folder: 10 ** 11)
+    monkeypatch.setattr(dump_common, "free_in_database", lambda: 10 ** 11)
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9),
+                                              "begun_bytes": int(held * 1e9), "working_bytes": 0})
+    sizes = dump_sizes.MUSICBRAINZ
+    grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
     assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))

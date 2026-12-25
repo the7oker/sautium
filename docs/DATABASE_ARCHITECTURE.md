@@ -156,7 +156,9 @@ listener counts aggregated from the ListenBrainz statistics dump (CC0).
 They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
 not every listen — so consumers rank by them and never quote them as
 totals. A dump node (`backend/lb_dump_load.py`, opt-in like the MB
-dump, its own `listenbrainz.db_version` marker) serves per-artist-MBID
+dump, its own `listenbrainz.db_version` marker, a load that was cut
+finished at the next start: HARDWARE-TIERS § A dump's automatic update runs
+at night) serves per-artist-MBID
 signed slices (`desktop/p2p/lb_slice_queries.py`, context
 `sautium-lb-slice-v1:`); every other node runs the shared cycle
 (`desktop/p2p/lb_slice_cycle.py` — launcher AND Docker) for its owned

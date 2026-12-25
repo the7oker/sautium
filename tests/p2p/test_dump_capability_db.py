@@ -26,7 +26,6 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 psycopg2 = pytest.importorskip("psycopg2")
-import psycopg2.pool  # noqa: E402
 
 lt = pytest.importorskip("libtorrent")
 
@@ -84,7 +83,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     import db_pool
     import mb_dump_load
     from canon import genres
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 8, dsn=scratch_dsn, options="-c timezone=UTC")
+    pool = db_pool.WaitedPool(1, 8, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(db_pool, "_lane_pools", {"chat": pool, "peer": pool})
     conn = psycopg2.connect(scratch_dsn)

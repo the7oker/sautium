@@ -26,19 +26,21 @@ def test_a_load_asks_for_the_room_its_row_named(monkeypatch, tmp_path, family, l
     mod = pytest.importorskip(loader)
     dump_job = pytest.importorskip("dump_job")
     monkeypatch.setattr(mod, "_DATA", str(tmp_path))
-    held, free = {"loaded": False}, [0.0, 0.0]
-    monkeypatch.setattr(mod, "stats", lambda: held)
-    monkeypatch.setattr(mod, "disk_room", lambda folder: tuple(free))
+    held, free = {"loaded": False, "size_bytes": 0}, [0]
+    monkeypatch.setattr(mod, "stats", lambda: {**held, "begun_bytes": held["size_bytes"], "working_bytes": 0})
+    monkeypatch.setattr(mod, "to_mend", lambda: False)
+    monkeypatch.setattr("dump_common.free_beside", lambda folder: free[0])
+    monkeypatch.setattr("dump_common.free_in_database", lambda: free[0])
     job = dump_job.DumpJob(family, loader, family, read=lambda key: None, write=lambda key, value: None,
                            notify=lambda: None)
     said = job.section()["size"]
-    for held, needs in (({"loaded": False}, said["needs_gb"]),
+    for held, needs in (({"loaded": False, "size_bytes": 0}, said["needs_gb"]),
                         ({"loaded": True, "size_bytes": int(sizes.tables * 1e9)}, said["update_gb"])):
-        free[0] = needs - 0.1
+        free[0] = needs * 10 ** 9 - 10 ** 8
         assert not mod.disk_budget()["can_fit"]
         with pytest.raises(dump_job.InsufficientDisk, match=rf"needs ~{needs} GB, "):
             job.start()
-        free[0] = float(needs)
+        free[0] = needs * 10 ** 9
         assert mod.disk_budget()["can_fit"]
 
 

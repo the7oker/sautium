@@ -1,10 +1,11 @@
 """Mechanics shared by the dump loaders (``mb_dump_load`` for the MusicBrainz
 subset, ``lb_dump_load`` for the ListenBrainz statistics): the resumable
-mirror download, the progress-counting file wrapper, checksum verification
-and the index drop/rebuild helpers. One copy — a Range/resume or watcher fix
-lands in both loaders at once.
+mirror download, the progress-counting file wrapper, checksum verification,
+the room on the disk and the index drop/rebuild helpers. One copy — a
+Range/resume or watcher fix lands in both loaders at once.
 """
 
+import glob
 import hashlib
 import json
 import logging
@@ -14,9 +15,12 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, node_backup, tls_trust
+from desktop.config_manager import write_whole
+from desktop.dump_sizes import GROWTH, Dump, gb_asked, gb_free
 
 logger = logging.getLogger("dump_common")
 
@@ -57,19 +61,142 @@ ProgressCb = Callable[[Dict], None]
 def noop(_: Dict) -> None: ...
 
 
-def disk_room(data_dir: str) -> Tuple[float, float]:
-    """(the GB a dump finds free, the GB kept from it) on the volume of its
-    archive dir, which holds the database too in every shipped layout: what a
-    launcher's model stack on its way in has still to write there
-    (ml_stack.to_write) is counted as taken. Each priced the disk alone, and
-    the later of the two met it full — the dump hours in."""
-    import ml_stack
+# Two places read one right after the other whose free bytes differ by less
+# than this are on one disk: what is written at the one is gone at the other.
+# Their device numbers would not say it — the subvolumes of one btrfs and the
+# volumes of one APFS container have each its own
+_ONE_DISK = 1 << 28
+
+
+def free_beside(folder: str) -> Optional[int]:
+    """The bytes free on the disk of `folder`, or of the nearest folder above
+    it that is there: a loader's own is made as it downloads, and an installed
+    launcher has none above it but the application's (0.3.0 to 0.3.21 read
+    that as a full disk). None: the disk does not say."""
     try:
-        free = shutil.disk_usage(data_dir if os.path.isdir(data_dir) else os.path.dirname(data_dir)).free
-    except OSError:
-        return 0.0, 0.0
-    kept = ml_stack.to_write()
-    return max(0, free - kept) / 1e9, kept / 1e9
+        there = Path(folder).absolute()
+        while not there.is_dir() and there != there.parent:
+            there = there.parent
+        return shutil.disk_usage(there).free
+    except OSError as e:
+        logger.warning("the free space beside %s is not known: %s", folder, e)
+        return None
+
+
+def free_in_database() -> Optional[int]:
+    """The bytes free where PostgreSQL keeps its data, asked as a restore asks
+    it (node_backup.free_where_kept): in Docker it is a volume, on another
+    disk than the checkout's folders may be. None: it does not say."""
+    import backup
+    import psycopg2
+    target = backup.pg_target()
+    try:
+        conn = target.connect(target.maintenance_db, admin=True)
+    except psycopg2.Error as e:
+        logger.warning("the free space where the database is kept is not known: %s", str(e).strip())
+        return None
+    try:
+        return node_backup.free_where_kept(conn)
+    finally:
+        conn.close()
+
+
+def _one_disk(a: Optional[int], b: Optional[int]) -> bool:
+    return a is not None and b is not None and abs(a - b) < _ONE_DISK
+
+
+def _models_to_write(free: int) -> int:
+    """What a launcher's model stack on its way in has still to write on the
+    disk that has `free` bytes (ml_stack.to_write)."""
+    import ml_stack
+    from desktop.python_env import ml_dir
+    rest = ml_stack.to_write()
+    return rest if rest and _one_disk(free, free_beside(ml_dir())) else 0
+
+
+def to_write(sizes: Dump, data_dir: str, files: Tuple[str, ...], in_database: int) -> Tuple[int, int]:
+    """What a load of the whole dump has still to add to the disk for good,
+    beside its archive and in the database: what its tables take in the end
+    less what of its own is there now, `in_database` and its `files`, which go
+    as it ends. Less than nothing where it gives back more than it adds."""
+    return (-sum(bytes_of(data_dir, pattern) for pattern in files),
+            int(sizes.tables * GROWTH * 10 ** 9) - in_database)
+
+
+def _kept_from(room: int, where: Optional[str], ahead: Tuple[Tuple[str, Tuple[int, int]], ...]) -> Dict[str, int]:
+    """Of the `room` free on a disk, what others on their way in are to take
+    before a load begins, by whose it is: the models, and the loads that run
+    before it. `where`: the disk, as disk_budget names it."""
+    kept = {"models": _models_to_write(room)}
+    for family, (beside, within) in ahead:
+        kept[family] = {None: beside + within, "archive": beside, "database": within}[where]
+    return {whose: rest for whose, rest in kept.items() if rest > 0}
+
+
+def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: float, written: int,
+                ahead: Tuple[Tuple[str, Tuple[int, int]], ...] = ()) -> Dict:
+    """Is there room for a load of `tables_gb` of tables: beside its archive in
+    `data_dir`, and where the database is kept. One disk takes both, or each
+    its own, and then the numbers are of the one with the least to spare, which
+    `where` names ("archive", "database").
+
+    What the load has on the disk already is taken off what it asks, byte for
+    byte: its `files` (globs, the archives' first), whichever version they are
+    of (discard_other_versions), and `written`, what a cut one left in the
+    database (its loader's stats). Nor is one that has begun asked for its
+    spare again, which is there for what others wrote meanwhile. So a load
+    that was let in once is let in again on the same disk, wherever it was cut.
+
+    What others are to take before it begins is taken off what is free:
+    `kept_gb`, `kept_for` whom — the AI models being installed, and the loads
+    `ahead` of it (a family and its loader's to_write). Each priced the disk
+    alone, and the later met it full, hours in.
+
+    Of a disk that does not say what it has free nothing is asked, as by a
+    restore: `unknown` names it, and `free_gb` is None where neither says."""
+    fetched, *beside = [bytes_of(data_dir, pattern) for pattern in files]
+    download_gb = max(0.0, sizes.archive - fetched / 1e9)
+    if download_gb < 0.3:
+        # Measured on one dump; another's archive, whole on the disk, must
+        # read as "nothing left", not "0.1 GB left"
+        download_gb = 0.0
+    in_database = free_in_database()        # first: a connection takes its time, and the two are compared
+    disks, free = ["archive", "database"], [free_beside(data_dir), in_database]
+    asks, held = sizes.asks(tables_gb), [fetched + sum(beside), written]
+    if any(held):
+        held[1] += int(sizes.spare * 10 ** 9)
+    if _one_disk(*free):
+        disks, free, asks, held = [None], [min(free)], [sum(asks)], [sum(held)]
+    needs = [max(0, gb_asked(gb) * 10 ** 9 - has) for gb, has in zip(asks, held)]
+    said = []
+    for where, need, room in zip(disks, needs, free):
+        if room is not None:
+            kept = _kept_from(room, where, ahead)
+            left = max(0, room - sum(kept.values()))
+            said.append((left - need, where, need, left, kept))
+    _spare, where, need, room, kept = (min(said, key=lambda disk: disk[0]) if said
+                                       else (0, None, sum(needs), None, {}))
+    return {
+        "download_gb": round(download_gb, 1),
+        "required_gb": gb_asked(need / 1e9),
+        "free_gb": None if room is None else gb_free(room / 1e9),
+        "kept_gb": round(sum(kept.values()) / 1e9, 1),
+        "kept_for": list(kept),
+        "where": where,
+        "unknown": [where for where, room in zip(disks, free) if room is None],
+        "can_fit": room is None or room >= need,
+    }
+
+
+def bytes_of(folder: str, pattern: str) -> int:
+    """The bytes of the files in `folder` that `pattern`, a glob, names."""
+    total = 0
+    for path in glob.glob(os.path.join(glob.escape(folder), pattern)):
+        try:
+            total += os.path.getsize(path)
+        except FileNotFoundError:
+            pass                        # a load ended meanwhile, and removed it
+    return total
 
 
 class Hold:
@@ -263,6 +390,21 @@ def verify_sha256(path: str, expected_hex: str,
                            f"expected {expected_hex}, got {got}")
 
 
+def verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> str:
+    """`path`, once its bytes are the mirror's. A mismatch deletes the file:
+    the next attempt starts over instead of resuming into a corrupt archive."""
+    size = os.path.getsize(path)
+    progress_cb({"phase": "verifying", "pct": 0})
+    try:
+        verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
+            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
+            hold=hold)
+    except RuntimeError:
+        os.remove(path)
+        raise
+    return path
+
+
 # ── a table's change of place ────────────────────────────────────────────────
 
 @contextmanager
@@ -270,20 +412,21 @@ def change_place(conn, progress_cb: ProgressCb = noop):
     """A cursor in the transaction where a table in use is dropped, renamed,
     emptied whole or given a key, no backup under way
     (node_backup.take_tables). A backup may wait an evening for the music, and
-    this for it: nobody who reads the table waits meanwhile, `progress_cb`
-    hears the wait begin and end, and the node's stop ends it. ``conn``: the
-    shared pool's, in autocommit."""
+    this for it: nobody who reads the table waits meanwhile, and `progress_cb`
+    hears the wait begin and end. The node's stop ends this one, and one for
+    any other who reads the table, a pg_dump by hand or a psql left open: the
+    transaction takes nothing by halves. ``conn``: the shared pool's, in
+    autocommit."""
     from db_pool import ends_with_node
 
     @contextmanager
     def waiting():
         progress_cb({"backup_first": True})
         try:
-            with ends_with_node(conn):
-                yield
+            yield
         finally:
             progress_cb({"backup_first": False})
-    with _in_transaction(conn) as cur:
+    with ends_with_node(conn), _in_transaction(conn) as cur:
         node_backup.take_tables(cur, waiting)
         yield cur
 
@@ -291,8 +434,9 @@ def change_place(conn, progress_cb: ProgressCb = noop):
 @contextmanager
 def empty_tables(conn):
     """change_place for a Delete: a person's request, refused where a load of
-    the other dump or a backup has the tables, never left waiting."""
-    with _in_transaction(conn) as cur:
+    the other dump or a backup has the tables, never left waiting for them."""
+    from db_pool import ends_with_node
+    with ends_with_node(conn), _in_transaction(conn) as cur:
         if not node_backup.try_tables(cur):
             raise RuntimeError("A backup is being made. Wait until it has finished, or cancel it, then "
                                "delete the database." if node_backup.backup_under_way(cur)
@@ -385,12 +529,7 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
            for table, live in live_index_ddl(conn, tables).items()}
     # On the disk before the first drop commits: a power cut that keeps the
     # commit must keep this
-    part = saved_ddl_path + ".part"
-    with open(part, "w") as f:
-        json.dump(ddl, f, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(part, saved_ddl_path)
+    write_whole(Path(saved_ddl_path), json.dumps(ddl, indent=1).encode())
     return ddl
 
 
@@ -476,6 +615,41 @@ def unlock_all(conn) -> None:
             cur.execute("ROLLBACK")
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_unlock_all()")
+
+
+# ── a cut load's working tables ──────────────────────────────────────────────
+
+def begun_with(held: int, loaded: bool, cut: Optional[Dict]) -> int:
+    """The bytes a load's tables took as it began: `held`, what they take
+    now, unless `cut`, the record of one that has not ended, names another.
+    What they grew by since is that load's own. A record of 0.3.20 or 0.3.21
+    does not say: an update found them about as large, a first load empty."""
+    if cut is None:
+        return held
+    return cut.get("held", held if loaded else 0)
+
+
+def drop_working(lock_key: int, tables, parked=()) -> None:
+    """The working tables a cut load left, and the files it had `parked`,
+    gone before the disk is asked for the next: gigabytes no page shows. Not
+    while a load runs in another process, whose they are then: its lock,
+    `lock_key`, is asked for as the readers of the tables hold it, shared, and
+    never waited for."""
+    from db_pool import get_conn
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
+        if not cur.fetchone()[0]:
+            return
+        try:
+            for path in parked:
+                os.remove(path)
+            left = table_stats(tables)
+            if left:
+                cur.execute("DROP TABLE " + ", ".join(left))
+                logger.warning("dropped what a load that was cut left: %s (%.1f GB)", ", ".join(sorted(left)),
+                               sum(t["bytes"] for t in left.values()) / 1e9)
+        finally:
+            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (lock_key,))
 
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:

@@ -104,6 +104,13 @@ def test_an_older_dumps_partial_is_never_resumed_with_a_newer_dumps_bytes(mirror
         [*kept, f"mbdump-{NEW}.tar.bz2"])
 
 
+def test_the_download_makes_its_folder_and_those_above_it(mirror, monkeypatch, tmp_path):
+    """An installed launcher has no data folder."""
+    _publish(mirror, NEW, CORE_NEW)
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path / "app" / "data" / "mbdump"))
+    assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+
+
 def test_an_interrupted_download_of_the_same_version_resumes(mirror):
     _publish(mirror, NEW, CORE_NEW)
     (mirror.data / f"mbdump-{NEW}.tar.bz2").write_bytes(CORE_NEW[:123_456])
@@ -150,8 +157,7 @@ def test_no_checksum_no_download(mirror):
 @pytest.fixture
 def pool(scratch_dsn, monkeypatch):
     import db_pool
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     yield scratch_dsn
     pool.closeall()
@@ -223,10 +229,9 @@ def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_
     import db_pool
     import mb_local
     import psycopg2
-    import psycopg2.pool
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     # a wait for a lock is an error here, never a test that hangs
-    impatient = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=pool, options="-c lock_timeout=5s")
+    impatient = db_pool.WaitedPool(1, 4, dsn=pool, options="-c lock_timeout=5s")
     monkeypatch.setattr(db_pool, "_pool", impatient)
     conn = psycopg2.connect(pool)
     conn.autocommit = True

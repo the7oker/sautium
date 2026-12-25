@@ -29,6 +29,12 @@ ONE completion marker: ``user_settings['listenbrainz.db_version']``, the only
 value ever signed into a slice and the only "loaded here" truth (the MB
 loader's file + key pair is what let its signed version and its serve gate
 disagree). The archive name carries the version for download resume.
+
+A load the end of its process cuts is finished at the next start, as the
+MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
+runs again from the archive, which stays on the disk until it is done. Its
+record (LOADING_KEY) says nothing of the tables in use, which stood whole all
+the while.
 """
 
 import argparse
@@ -40,10 +46,11 @@ import tarfile
 import time
 from typing import Dict, Optional, Tuple
 
+import dump_common
 from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         disk_room, download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
-                         unlock_all, verify_sha256)
+                         download_resumable, empty_tables, noop as _noop, rebuild_indexes, table_stats,
+                         unlock_all, verified)
 
 logger = logging.getLogger("lb_dump_load")
 
@@ -54,8 +61,8 @@ _DATA = os.environ.get("LB_DUMP_DIR") or os.path.normpath(os.path.join(_HERE, ".
 # master, 2026-09-20, dump 20260915-000002: staging 5.0 GB (29.6 M artist
 # rows + 39.1 M recording rows from 84 850 users). The archive, the
 # staging tables and BOTH generations of the tables coexist at peak (the
-# swap keeps the old ones until the new ones are indexed), on ONE volume in
-# every shipped layout. Wall time: 17 min download at ~24 MB/s, 3 min
+# swap keeps the old ones until the new ones are indexed), on one disk or on
+# two (disk_budget). Wall time: 17 min download at ~24 MB/s, 3 min
 # checksum, 7 min stage + aggregate + swap.
 SIZES = dump_sizes.LISTENBRAINZ
 
@@ -87,6 +94,14 @@ LB_LOAD_LOCK_KEY = 0x6C626C64  # "lbld"
 # two statements instead of after the whole member.
 STAGE_BATCH_DOCS = 5000
 DB_VERSION_KEY = "listenbrainz.db_version"
+# A load begun and not ended: {"version", "sha256" of its archive, "held", what
+# the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
+LOADING_KEY = "listenbrainz.load_under_way"
+
+
+# What a load fills before its tables take the old ones' places (_stage, _aggregate)
+_WORKING = ("lb_stage_recording", "lb_stage_artist", "lb_recording_new", "lb_artist_new")
+_ARCHIVES = "*.tar.zst"
 
 
 def _archive_path(version: str) -> str:
@@ -155,26 +170,15 @@ def expected_sha256(url: str) -> str:
     return tokens[0].lower()
 
 
-def download(version: str, url: str, progress_cb: ProgressCb = _noop,
+def download(version: str, url: str, expected: str, progress_cb: ProgressCb = _noop,
              hold: Hold = NO_HOLD) -> str:
-    """Resumable download of the statistics archive, verified against the
-    mirror's .sha256 before anything reads it. A mismatch deletes the file:
-    the next attempt must start over, never resume into a corrupt archive."""
+    """Resumable download of the statistics archive, verified against
+    ``expected``, the mirror's .sha256, before anything reads it."""
     path = _archive_path(version)
-    expected = expected_sha256(url)   # before the 25 GB, not after
     discard_other_versions(_DATA, _ANY_VERSION, path)
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
                        headers=_HEADERS, hold=hold)
-    size = os.path.getsize(path)
-    progress_cb({"phase": "verifying", "pct": 0})
-    try:
-        verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
-            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
-            hold=hold)
-    except RuntimeError:
-        os.remove(path)
-        raise
-    return path
+    return verified(path, expected, progress_cb, hold)
 
 
 # ── the JSONL → COPY reader ──────────────────────────────────────────────────
@@ -407,16 +411,45 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
 
 # ── orchestrator ─────────────────────────────────────────────────────────────
 
+def load_cut() -> Optional[Dict]:
+    """The load this node began and has not ended (LOADING_KEY). A cut one
+    where no load runs."""
+    from db_pool import db_query_one
+    row = db_query_one("SELECT value FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
+    return row["value"] if row else None
+
+
+def cut_short() -> bool:
+    """Whether a load was cut by the end of its process: asked at the
+    backend's start, before one can run. Its working tables say it too — of
+    one cut before the record was kept."""
+    return load_cut() is not None or to_mend()
+
+
+def to_mend() -> bool:
+    """Whether a load left the database something to put right (mend): one
+    that was cut, or that failed in a process that lives on."""
+    return bool(table_stats(_WORKING))
+
+
+def mend(progress_cb: ProgressCb = _noop) -> None:
+    """The working tables of a load that was cut go; the tables in use it
+    never touched."""
+    dump_common.drop_working(LB_LOAD_LOCK_KEY, _WORKING)
+
+
 def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
-    """One transaction: the completion marker, and the slice ledgers cleared —
-    a node that holds the whole dump has nothing to ask for, and its cached
-    blobs are at an old version (rebuilt lazily by the slice server)."""
+    """One transaction: the completion marker, the load's record gone, and the
+    slice ledgers cleared — a node that holds the whole dump has nothing to ask
+    for, and its cached blobs are at an old version (rebuilt lazily by the
+    slice server)."""
     from db_pool import get_conn
     with get_conn() as conn:
         with change_place(conn, progress_cb) as cur:
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (DB_VERSION_KEY, json.dumps(version)))
+            cur.execute("DELETE FROM user_settings WHERE key = %s", (LOADING_KEY,))
             cur.execute("DELETE FROM lb_slice_fetches")
             cur.execute("DELETE FROM lb_slice_requests")
             cur.execute("TRUNCATE lb_slice_blobs")
@@ -429,17 +462,29 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
                       hold: Hold = NO_HOLD) -> Dict:
     """Full update: newest complete dump, download if needed, stage +
     aggregate + swap, stamp the marker; ``hold`` is where it gives way to the
-    music. Returns ``{version, loaded, up_to_date}``."""
+    music. A load that was cut is finished first, from the archive it left on
+    the disk where it is whole, the network not asked (as mb_dump_load's).
+    Returns ``{version, loaded, up_to_date}``."""
     from db_pool import db_execute
     progress_cb({"phase": "checking"})
-    latest = latest_version()
-    if not latest:
-        raise RuntimeError("could not reach the ListenBrainz mirror")
-    version, url = latest
-    if not force and loaded_version() == version and stats().get("loaded"):
-        progress_cb({"phase": "done", "version": version})
-        return {"version": version, "loaded": True, "up_to_date": True}
-    path = download(version, url, progress_cb, hold)  # resumes a partial; complete → 416, instant
+    cut = load_cut()
+    if cut and os.path.exists(_archive_path(cut["version"])):
+        version, expected = cut["version"], cut["sha256"]
+        path = verified(_archive_path(version), expected, progress_cb, hold)
+    else:
+        latest = latest_version()
+        if not latest:
+            raise RuntimeError("could not reach the ListenBrainz mirror")
+        version, url = latest
+        if not force and not cut and loaded_version() == version and stats()["loaded"]:
+            progress_cb({"phase": "done", "version": version})
+            return {"version": version, "loaded": True, "up_to_date": True}
+        expected = expected_sha256(url)   # before the 25 GB, not after
+        path = download(version, url, expected, progress_cb, hold)  # resumes a partial; complete → 416, instant
+    db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
+               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+               {"k": LOADING_KEY, "v": json.dumps({"version": version, "sha256": expected,
+                                                   "held": stats()["begun_bytes"]})})
     kept = stream_load(version, progress_cb, hold)
     _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
@@ -461,14 +506,24 @@ def stats() -> Dict:
     """reltuples estimates + on-disk size + loaded version. No count(*) scans.
     ``loaded`` needs the marker too: a slice node's lb_recording has rows
     (its artists' slices) and no dump."""
-    by = table_stats(TABLES)
+    by, working = table_stats(TABLES), table_stats(_WORKING)
     version = loaded_version()
     recordings = by.get("lb_recording", {}).get("est_rows", 0)
+    size, cut = sum(v["bytes"] for v in by.values()), load_cut()
+    loaded = version is not None and recordings > 0
     return {
-        "loaded": version is not None and recordings > 0,
+        "loaded": loaded,
         "version": version,
         "total_records": sum(v["est_rows"] for v in by.values()),
-        "size_bytes": sum(v["bytes"] for v in by.values()),
+        "size_bytes": size,
+        # A load begun and not ended, or what one left on the disk: where none
+        # runs now it was cut. Not of an update, whose old tables stand whole:
+        # the page's words for that one are of a catalogue of two versions
+        "cut": not loaded and bool(cut or working or dump_common.bytes_of(_DATA, _ARCHIVES)),
+        # What size_bytes was as the last load that has not ended began, and
+        # what its working tables take beside it (disk_budget)
+        "begun_bytes": dump_common.begun_with(size, loaded, cut),
+        "working_bytes": sum(v["bytes"] for v in working.values()),
         "tables": len(by),
         "catalogue": {
             "recordings": recordings,
@@ -477,36 +532,23 @@ def stats() -> Dict:
     }
 
 
-def disk_budget() -> Dict:
-    """Can this volume take the dump (dump_common.disk_room)? Peak = archive +
-    staging + the new tables (built beside the old ones until the swap);
-    bytes already on disk count toward the download (another version's are
-    freed before it: discard_other_versions)."""
-    free_gb, kept_gb = disk_room(_DATA)
-    have_archive = 0.0
-    if os.path.isdir(_DATA):
-        for name in os.listdir(_DATA):
-            if name.endswith(".tar.zst"):
-                try:
-                    have_archive += os.path.getsize(os.path.join(_DATA, name)) / 1e9
-                except OSError:
-                    pass
-    download_gb = max(0.0, SIZES.archive - have_archive)
-    if download_gb < 0.3:
-        download_gb = 0.0   # measured on one dump; a complete archive reads as "nothing left"
-    required_gb = SIZES.needs(download_gb, SIZES.tables)
-    return {
-        "download_gb": round(download_gb, 1),
-        "required_gb": required_gb,
-        "free_gb": round(free_gb, 1),
-        "kept_gb": round(kept_gb, 1),
-        "can_fit": free_gb >= required_gb,
-    }
+def to_write() -> Tuple[int, int]:
+    """What a load queued or running has still to add (dump_common.to_write)."""
+    held = stats()
+    return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), held["size_bytes"] + held["working_bytes"])
+
+
+def disk_budget(*ahead) -> Dict:
+    """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
+    staging + the new tables, built beside the old ones until the swap."""
+    held = stats()
+    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
+                                   max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"], ahead)
 
 
 def delete_dump() -> Dict:
-    """Remove the local statistics: TRUNCATE the lb_* tables, the marker and
-    the archives. The reverse of the wizard's opt-in. The slice ledgers go
+    """Remove the local statistics: TRUNCATE the lb_* tables, drop those a cut
+    load left, the marker and the archives. The reverse of the wizard's opt-in. The slice ledgers go
     too — the node is a slice node again and its cycle refills what its
     artists need (NOTIFY sautium_lb_pending wakes it). Refused while a backup
     is made (dump_common.empty_tables)."""
@@ -519,10 +561,12 @@ def delete_dump() -> Dict:
                 raise RuntimeError("a dump load is running")
             try:
                 with empty_tables(conn) as cur:
+                    cur.execute("DROP TABLE IF EXISTS " + ", ".join(_WORKING))
                     cur.execute("TRUNCATE lb_recording, lb_artist, lb_slice_blobs")
                     cur.execute("DELETE FROM lb_slice_fetches")
                     cur.execute("DELETE FROM lb_slice_requests")
-                    cur.execute("DELETE FROM user_settings WHERE key = %s", (DB_VERSION_KEY,))
+                    cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
+                                ([DB_VERSION_KEY, LOADING_KEY],))
             finally:
                 unlock_all(conn)
     for name in os.listdir(_DATA) if os.path.isdir(_DATA) else []:

@@ -1062,10 +1062,13 @@ class LockSession:
 
     def ask(self, statement: str, params=None) -> Optional[tuple]:
         """The statement's first row, or None; Stopped at the word."""
+        import psycopg2
         try:
             return self._ask(statement, params, self._word)
-        except Stopped:
-            self._left_waiting = True
+        except BaseException as e:
+            # All but the server's own answer leaves the statement there: the
+            # word, and a Ctrl-C in a backup made by hand
+            self._left_waiting = not isinstance(e, psycopg2.Error)
             raise
 
     def _ask(self, statement: str, params, word: Optional[StopWord]) -> Optional[tuple]:
@@ -1101,7 +1104,7 @@ class LockSession:
 
     def close(self, *last: Tuple[str, tuple]) -> None:
         """The session's end, `last` (a statement and its parameters, each)
-        said on it before it goes. A session the word left waiting is ended in
+        said on it before it goes. A session left waiting (ask) is ended in
         the server by another, which says them in its place: a client that
         only goes leaves it waiting there, its locks with it."""
         import psycopg2

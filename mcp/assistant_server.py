@@ -692,9 +692,9 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                            the MusicBrainz database. Do NOT claim the
                            artist is missing.
       status "no_dump"  -> no local dump AND peer discovery found nothing;
-                           payload carries download_gb/required_gb/free_gb/
-                           can_fit/obstacle for quoting the user before any
-                           download.
+                           payload carries the disk budget and obstacle, as
+                           mb_dump_status does, for quoting the user before
+                           any download.
       status "kept_to_library" -> the owner keeps the assistant to his own
                            library (his switch, More › Beyond your library):
                            nothing beyond it is looked up. Say so; never
@@ -772,7 +772,8 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                 "status": "no_dump",
                 "dump_running": False,
                 **{k: disk.get(k) for k in
-                   ("download_gb", "required_gb", "free_gb", "kept_gb", "can_fit", "obstacle")},
+                   ("download_gb", "required_gb", "free_gb", "kept_gb", "kept_for", "where", "unknown", "can_fit",
+                    "obstacle")},
             })
         artists = data.get("artists") or []
         remote = bool(data.get("remote"))
@@ -872,9 +873,15 @@ def mb_dump_status() -> str:
     """MusicBrainz dump state: loaded/version, live download+load progress
     (phase, pct), and — only while NO operation is running — the disk budget
     (download_gb/required_gb/free_gb/can_fit) for offering mb_dump_download,
-    with `kept_gb`: what the AI models being installed still write, already
-    taken off free_gb; and `obstacle`: what makes this machine too small for it (its memory, a
-    memory card under its database), null where nothing does.
+    with `kept_gb`: what is already taken off free_gb for those `kept_for`
+    names, which still write to that disk: "models", the AI models being
+    installed, or the other database being loaded; `where`: null where one disk
+    takes the download and the database, else the one of the two disks
+    required_gb and free_gb are of, "archive" (the download's) or "database";
+    `unknown`: the disks whose free space could not be read, free_gb null where
+    neither could — say that it is not known, never that it is 0; and
+    `obstacle`: what makes this machine too small for it (its memory, a memory
+    card under its database), null where nothing does.
     Use for "how is the download going?" follow-ups. Duration discipline:
     the database-load phase after the download takes tens of minutes; NEVER
     estimate remaining time from download numbers — report phase + pct."""
@@ -934,12 +941,12 @@ def mb_dump_download(confirm: bool = False) -> str:
 def lb_dump_status() -> str:
     """ListenBrainz listening-statistics dump state: loaded/version, live
     download+load progress (phase, pct), and — only while NO operation is
-    running — the disk budget (download_gb/required_gb/free_gb/can_fit, and
-    `kept_gb` and `obstacle` as in mb_dump_status) for offering lb_dump_download. Separate from the MusicBrainz dump: a node
-    without it still gets per-artist statistics from the network, so its
-    absence is never a reason to offer the download unprompted. Duration
-    discipline: the aggregation after the download takes tens of minutes;
-    NEVER estimate remaining time from download numbers — report phase + pct."""
+    running — the disk budget (its keys as in mb_dump_status) for offering
+    lb_dump_download. Separate from the MusicBrainz dump: a node without it
+    still gets per-artist statistics from the network, so its absence is never
+    a reason to offer the download unprompted. Duration discipline: the
+    aggregation after the download takes tens of minutes; NEVER estimate
+    remaining time from download numbers — report phase + pct."""
     try:
         st = _backend_get("/api/settings/listenbrainz/status", {})
         upd = st.get("update") or {}

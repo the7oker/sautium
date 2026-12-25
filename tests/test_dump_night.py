@@ -270,8 +270,16 @@ class _Loader(types.ModuleType):
         super().__init__(name)
         self.latest, self.loaded, self.loads = latest, loaded, []
 
-    def disk_budget(self):
+    def disk_budget(self, *ahead):
         return {"can_fit": True, "required_gb": 1, "free_gb": 10}
+
+    def to_write(self):
+        return 0, 0
+
+    def cut_short(self):
+        return False
+
+    to_mend = cut_short
 
     def latest_version(self):
         return self.latest
@@ -574,7 +582,7 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
         def cursor(self): return Cur()
 
     loader = types.ModuleType("_night_lb_loader")
-    loader.disk_budget = lambda: {"can_fit": True}
+    loader.disk_budget, loader.cut_short = lambda: {"can_fit": True}, lambda: False
     def load(progress, force, hold):
         progress({"phase": "loading", "pct": 0})
         return L._stage(Conn(), str(path), progress, hold)
@@ -774,9 +782,8 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
                                                                            monkeypatch):
     import db_pool
     import psycopg2
-    import psycopg2.pool
     mb = pytest.importorskip("mb_dump_load")
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     row = b"1\t7a0e6a7c-0000-4000-8000-000000000001\tUkraine\t1\t0\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\tf\t\n"
@@ -814,12 +821,14 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     assert states == [["idle"], []]
 
 
-def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch):
+def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch, tmp_path):
     mb = pytest.importorskip("mb_dump_load")
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
-    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
+    monkeypatch.setattr(mb, "load_cut", lambda: None)
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None
     content = types.ModuleType("canon.content")
@@ -835,7 +844,7 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     def transaction():
         yield SimpleNamespace(execute=lambda *a: None, rowcount=0)
     monkeypatch.setattr("db_pool.transaction", transaction)
-    monkeypatch.setattr(mb, "VERSION_PATH", os.devnull)
+    monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()
     assert steps[:len(archives)] == [("download", a) for a in archives]

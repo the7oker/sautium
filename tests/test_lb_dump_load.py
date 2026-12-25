@@ -179,13 +179,15 @@ def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatc
     def fetch(url, path, *a, **k):
         assert not old.exists() and Path(path) == new and new.exists()
         new.write_bytes(body)
-    monkeypatch.setattr(L, "expected_sha256", lambda url: hashlib.sha256(body).hexdigest())
     monkeypatch.setattr(L, "download_resumable", fetch)
-    assert L.download("20261215-000003", "http://mirror/new.tar.zst") == str(new)
+    digest = hashlib.sha256(body).hexdigest()
+    assert L.download("20261215-000003", "http://mirror/new.tar.zst", digest) == str(new)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([new.name, "notes.txt"])
 
 
-def test_disk_budget_shape():
+def test_disk_budget_shape(monkeypatch):
+    monkeypatch.setattr("dump_common.free_in_database", lambda: None)
+    monkeypatch.setattr(L, "stats", lambda: {"size_bytes": 0, "begun_bytes": 0, "working_bytes": 0})
     b = L.disk_budget()
-    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "can_fit"}
-    assert b["required_gb"] >= L.SIZES.tables + L.SIZES.working
+    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "kept_for", "where", "unknown", "can_fit"}
+    assert b["where"] == "archive" and b["required_gb"] >= L.SIZES.archive

@@ -527,10 +527,11 @@ from the sketch above, each for a reason found while building:
   (`dump_common.change_place`), and each file of the migration runner. A load
   waits with the old table whole and in use, its new one beside it, and its
   row says so; the node's stop ends the wait
-  (`db_pool.WaitedPool.waits_in_server`). A Delete of a database does not wait: it is
-  refused with the reason (`dump_common.empty_tables`). The tables a load
-  fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are in no backup:
-  neither read, nor locked, nor carried.
+  (`db_pool.WaitedPool.waits_in_server`), as it ends one for anybody else who
+  reads the table (DUMP-ROOM-1). A Delete of a database does not wait for a
+  backup: it is refused with the reason (`dump_common.empty_tables`). The
+  tables a load fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are
+  in no backup: neither read, nor locked, nor carried.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
   table by name; `library_left_out`, which a scan makes again, with them since
   2026-12-23), the slice ledgers and caches included: MusicBrainz facts
@@ -640,7 +641,8 @@ from the sketch above, each for a reason found while building:
   database before the swap, makes it read as the machine it lands on, and
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
-    `listenbrainz.db_version`) is removed — its tables never ride — with
+    `listenbrainz.db_version`) is removed, and the record of a load that was
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride — with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that
@@ -739,7 +741,9 @@ from the sketch above, each for a reason found while building:
   (B-650). The playback signal and the launcher's follower of it wait the
   same way for their own stop. The node's stop is the same Cancel, and waits
   for the job's end (`backup_job`), as the launcher's does for the jobs it
-  runs.
+  runs. A Ctrl-C in a backup made by hand ends its sessions the same way
+  (DUMP-ROOM-1): one that came in the wait for the music left the making's
+  lock held until the music ended, and every backup of the node refused.
 - **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
   again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where
