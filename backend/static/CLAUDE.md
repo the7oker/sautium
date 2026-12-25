@@ -491,7 +491,12 @@ event stream by its node path. An artist's round place is
 `artistAvatarInner`'s everywhere (since 2026-12-22, PHOTO-FREE-2): his photo
 over his initials, and where he has none the sleeve of his best-known own
 album (`covers/own-album`), drawn square inside the circle so that nobody
-takes it for his face; no payload names a cover for it. Every `<img>` of a
+takes it for his face; no payload names a cover for it. His name under it,
+and in every list of artists, is `artistNameHtml`'s (since 2026-12-25,
+LATIN-NAME-1): where the payload has a `latin` (`sql_queries.ARTIST_LATIN`)
+it stands after the name in brackets, dimmed, each in its own `<bdi>`; the
+name gives up no room for it, and with none there is no empty place. On his
+own page it is a line under the name (`pageNameHtml`). Every `<img>` of a
 photo is built by `photoImg` (`data-photo` its artist). **A photo that is
 not there keeps its place** (since 2026-12-22, PHOTO-FILL-1): its `<img>`
 hides, or wears its `data-cover`, `data-away` on it either way, and is never

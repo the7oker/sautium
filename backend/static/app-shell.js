@@ -580,6 +580,23 @@
       cover: '/api/covers/own-album/' + encodeURIComponent(artistId), attrs: 'loading="lazy"' });
   }
 
+  // An artist's name under his picture, the one way everywhere. A name in
+  // another script has its Latin form after it (`latin`, the node's word:
+  // sql_queries.ARTIST_LATIN), in brackets and dimmed — on the same line where
+  // the two fit there, else under it: the name gives up no room for it. Each
+  // keeps its own direction (<bdi>). `cls` is the tile's own class for a name.
+  function artistNameHtml(cls, name, latin) {
+    if (!latin) return `<div class="${cls}">${escapeHtml(name || '')}</div>`;
+    return `<div class="name-pair"><div class="${cls}"><bdi>${escapeHtml(name)}</bdi></div>`
+      + ` <div class="latin-name">(<bdi>${escapeHtml(latin)}</bdi>)</div></div>`;
+  }
+  // On his own page the form is a line under the name, with no brackets
+  function pageNameHtml(name, latin) {
+    return latin
+      ? `<bdi>${escapeHtml(name)}</bdi><span class="latin-line"><bdi>${escapeHtml(latin)}</bdi></span>`
+      : escapeHtml(name || '');
+  }
+
   /* ---------- Lightweight markdown ----------
      Line-oriented parser sized for the prose the AI assistant emits in
      practice: headings, horizontal rules, bullet/numbered lists,
@@ -4112,7 +4129,7 @@
       <div class="artist-avatar" style="background: ${ph.bg};">${
         artistAvatarInner(item.id, initials)
       }</div>
-      <div class="artist-name">${escapeHtml(name)}</div>
+      ${artistNameHtml('artist-name', name, item.latin)}
     `;
     if (item.id) {
       tile.addEventListener('click', () => navigateToEntity('artist', item.id));
@@ -5601,7 +5618,7 @@
         <button type="button" class="genre-suggest-item"
                 data-id="${escapeHtml(a.artist_id)}"
                 data-name="${escapeHtml(a.artist)}">
-          <span>${escapeHtml(a.artist)}</span>
+          ${artistNameHtml('', a.artist, a.latin)}
         </button>`,
       item => {
         const id = item.getAttribute('data-id');
@@ -5922,7 +5939,7 @@
                   data-local-artist-id="${escapeHtml(a.local_artist_id || '')}">
             <div class="d-artist-avatar" style="background: ${ph.bg};">
               <span class="d-artist-initials">${escapeHtml(ph.initials)}</span></div>
-            <div class="d-artist-name">${escapeHtml(a.name)}</div>
+            ${artistNameHtml('d-artist-name', a.name, a.latin)}
             <div class="d-artist-sub">${escapeHtml(sub)}</div>
           </button>`;
       }).join('')
@@ -6124,7 +6141,7 @@
                   data-artist-id="${escapeHtml(a.artist_id || '')}">
             <div class="d-artist-avatar"
                  style="background: ${ph.bg};">${inner}</div>
-            <div class="d-artist-name">${escapeHtml(a.artist || a.name || '')}</div>
+            ${artistNameHtml('d-artist-name', a.artist || a.name, a.latin)}
             ${a.composer_only ? '<div class="d-artist-sub">Composer</div>' : ''}
           </button>`;
       }).join('')
@@ -7008,7 +7025,7 @@
         return `${label}
           <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
             <div class="similar-avatar">${inner}</div>
-            <div class="similar-name">${escapeHtml(s.name || '')}</div>${
+            ${artistNameHtml('similar-name', s.name, s.latin)}${
               reason ? `<div class="similar-reason">${escapeHtml(reason)}</div>` : ''}
           </button>`;
       }).join('');
@@ -7108,7 +7125,7 @@
           </button>` : ''}
         </div>
         <div class="hero-meta lean">
-          <h1 class="lean-name">${escapeHtml(d.name || '')}</h1>
+          <h1 class="lean-name">${pageNameHtml(d.name, d.latin)}</h1>
           ${ns && ns.about ? `<p class="lean-caption">${escapeHtml(ns.about)}</p>` : ''}
           ${tagsHtml ? `<div class="tag-row">${tagsHtml}</div>` : ''}
         </div>
@@ -7130,7 +7147,7 @@
             ${d.photo ? `<button class="icon-btn" type="button" data-action="photo-menu"
               aria-haspopup="dialog" aria-label="Photo of ${escapeHtml(d.name || '')}">${SVG_PICTURE}</button>` : ''}
           </div>
-          <h1 class="artist-hero-name">${escapeHtml(d.name || '')}</h1>
+          <h1 class="artist-hero-name">${pageNameHtml(d.name, d.latin)}</h1>
         </div>
         <div style="height: calc(14 * var(--px));"></div>
         <div data-artist-about>${aboutHtml(tagsHtml, bioHtml)}</div>
@@ -7467,7 +7484,7 @@
         <button class="similar-artist${a.is_owned === false ? ' is-phantom' : ''}" type="button"
                 data-artist-id="${escapeHtml(a.id)}">
           <div class="similar-avatar">${artistAvatarInner(a.id, initials)}</div>
-          <div class="similar-name">${escapeHtml(a.name || '')}</div>
+          ${artistNameHtml('similar-name', a.name, a.latin)}
         </button>`;
     }).join('');
     return `
@@ -9953,7 +9970,7 @@
           <div class="artist-avatar" style="background: ${ph.bg};">${
             artistAvatarInner(a.id, initials)
           }</div>
-          <div class="artist-name">${escapeHtml(a.name || '')}</div>
+          ${artistNameHtml('artist-name', a.name, a.latin)}
         </button>`;
     }).join('');
     // The page brings the first artists of the genre and the count of them
