@@ -1,35 +1,38 @@
 """A load of an offline database that was let onto a disk is let onto it again
-at the next start, wherever the machine went off in it, and takes no more of
-it than it would have uncut. An update cut before a table's change of place
-left 6.9 GB no page showed, and every later try was refused its 12; a first
-load cut with 22 GB in was refused the disk it was let onto.
+at the next start, wherever the machine went off in it, and never writes more
+than that disk holds. An update cut before a table's change of place left
+6.9 GB no page showed, and every later try was refused its 12; a first load cut
+with 22 GB in was refused the disk it was let onto.
 
-The real loaders, over a database of the test's own and archives of a few
-hundred kB. The disk is a model that starts with exactly the room the load
-asks for, less what really stands: the folder's files, the tables, the working
-ones; half a GB of it goes to others while the load runs."""
+The real loaders over a database of the test's own, on a model of a disk: a
+byte of the archives and of the tables here stands for some ten thousand, so
+that the whole of each family is as large as desktop/dump_sizes.py says, and
+the disk has the room the load asks for, to the byte."""
 
 import types
 from contextlib import contextmanager
 
 import pytest
 
-from tests import test_mb_cut_load_db as cut_db
+from tests import test_lb_cut_load_db as lb_db, test_mb_cut_load_db as cut_db
+from tests.test_lb_cut_load_db import statistics  # noqa: F401 (fixture)
 from tests.test_mb_cut_load_db import NEW, OLD, Cut, _ended, node  # noqa: F401 (fixture)
 
 import dump_common  # noqa: E402
 import dump_job  # noqa: E402
 
-mb = cut_db.mb
+mb, lb = cut_db.mb, lb_db.lb
+GB = 10 ** 9
+OTHERS = GB // 2                # what the rest of the machine writes while the load runs: under its spare
 
 
 class Steps(dump_common.Hold):
     """The steps of a load as it makes them — each hold, each change of place,
     each run of index builds, before and after —, the machine going off at the
-    `cut`th, and the most the load took of the disk at any."""
+    `cut`th, and the most the load had on the disk at any."""
 
     def __init__(self, used):
-        self._used, self.cut = used, None
+        self._used = used
         self.begin()
 
     def begin(self, cut=None):
@@ -47,6 +50,9 @@ class Steps(dump_common.Hold):
 def musicbrainz(node, monkeypatch):  # noqa: F811
     """The loader, a version of its archives on the disk whenever it is asked for."""
     monkeypatch.setattr(cut_db, "ROWS", 3000)
+    # Rows, not indexes, are most of a table there: a comment of 250 letters each
+    monkeypatch.setattr(cut_db, "_artist", lambda n, version, row=cut_db._artist: row(n, version).replace(
+        "\t\t0\t", f"\t{'A comment. ' * 22}\t0\t"))
     sums = {}
 
     def publish(version):
@@ -63,25 +69,30 @@ def musicbrainz(node, monkeypatch):  # noqa: F811
         """What a killed process leaves of the members it had parked."""
         (node.data / "spool_mb_l_artist_url.tsv").write_bytes(b"1\t2\n" * 50_000)
     return types.SimpleNamespace(loader=mb, family="musicbrainz", node=node, data=node.data, publish=publish,
-                                 empty=empty, parked=parked, tables="mb\\_%", version=lambda: mb.loaded_version())
+                                 empty=empty, parked=parked, tables="mb\\_%", old=OLD, new=NEW, largest="mb_artist")
+
+
+@pytest.fixture
+def listenbrainz(statistics):  # noqa: F811
+    """The loader of the listening statistics, the same."""
+    def empty():
+        statistics.cur.execute("DELETE FROM user_settings WHERE key LIKE 'listenbrainz.%'")
+        statistics.cur.execute("TRUNCATE lb_recording, lb_artist")
+    return types.SimpleNamespace(loader=lb, family="listenbrainz", node=statistics, data=statistics.data,
+                                 publish=lambda version: statistics.publish(version, 500), empty=empty,
+                                 parked=lambda: None, tables="lb\\_%", old=lb_db.OLD, new=lb_db.NEW, largest=None)
 
 
 @pytest.fixture
 def load(request, monkeypatch):
-    """The family's load on its model of a disk, stepped."""
+    """The family's load, stepped, on its model of a disk."""
     f = request.getfixturevalue(request.param)
-    assert f.node.one("SELECT count(*) FROM pg_class WHERE relkind = 'r' AND relname LIKE %s", f.tables)
 
-    def used():
-        return (sum(p.stat().st_size for p in f.data.iterdir())
-                + int(f.node.one("SELECT sum(pg_total_relation_size(oid)) FROM pg_class "
-                                 "WHERE relkind = 'r' AND relname LIKE %s", f.tables)))
-    f.steps, f.disk = Steps(used), {}
-    disk = f.disk
-    monkeypatch.setattr("ml_stack.to_write", lambda: 0)
-    monkeypatch.setattr(dump_common, "free_beside", lambda folder: disk["size"] - used())
-    monkeypatch.setattr(dump_common, "free_in_database", lambda: disk["size"] - used())
-    real = {"change_place": f.loader.change_place, "rebuild_indexes": f.loader.rebuild_indexes}
+    def takes(like):
+        return int(f.node.one("SELECT coalesce(sum(pg_total_relation_size(oid)), 0) FROM pg_class "
+                              "WHERE relkind = 'r' AND relname LIKE %s", like))
+    f.steps = Steps(lambda: takes(f.tables))
+    real = {name: getattr(f.loader, name) for name in ("change_place", "rebuild_indexes", "table_stats")}
 
     @contextmanager
     def change_place(conn, progress_cb):
@@ -96,19 +107,47 @@ def load(request, monkeypatch):
         f.steps()
     monkeypatch.setattr(f.loader, "change_place", change_place)
     monkeypatch.setattr(f.loader, "rebuild_indexes", rebuild_indexes)
+    monkeypatch.setattr("ml_stack.to_write", lambda: 0)
+
+    # The scale, off a first load nothing cuts
+    f.empty()
+    f.publish(f.new)
+    archives = sum(p.stat().st_size for p in f.data.iterdir())
+    before, sizes = takes(f.tables), f.loader.SIZES
+    f.loader.download_and_load(hold=f.steps)
+    whole = f.loader.stats()["size_bytes"]
+    of_tables, of_files = sizes.tables * GB / whole, sizes.archive * GB / archives
+    if f.largest:
+        sizes = sizes._replace(twice=takes(f.largest) * of_tables / GB)
+    else:
+        # The staging tables are of a few listeners here: as much as they took, and the old ones beside the new
+        staged = max(0, f.steps.peak - before - whole)
+        sizes = sizes._replace(working=staged * of_tables / GB + sizes.tables + sizes.spare)
+    monkeypatch.setattr(f.loader, "SIZES", sizes)
+
+    def bytes_of(folder, pattern, count=dump_common.bytes_of):
+        return int(count(folder, pattern) * (sizes.parked * GB / 200_000 if pattern.startswith("spool") else of_files))
+    monkeypatch.setattr(dump_common, "bytes_of", bytes_of)
+    monkeypatch.setattr(f.loader, "table_stats", lambda tables: {
+        name: {**t, "bytes": int(t["bytes"] * of_tables)} for name, t in real["table_stats"](tables).items()})
+
+    def used():
+        return int(takes(f.tables) * of_tables) + bytes_of(str(f.data), "*.tar.*") + bytes_of(str(f.data), "spool*")
+    f.steps, f.disk = Steps(used), {}
+    monkeypatch.setattr(dump_common, "free_beside", lambda folder: f.disk["size"] - used())
+    monkeypatch.setattr(dump_common, "free_in_database", lambda: f.disk["size"] - used())
 
     def begin(first):
         """The node as the load finds it — nothing of the family there, or its
-        older version —, on a disk with the room it asks for, to the byte."""
-        f.steps.begin()
+        older version —, on a disk with the room it asks for."""
         f.empty()
         if not first:
-            f.publish(OLD)
-            disk["size"] = 10 ** 12
+            f.publish(f.old)
+            f.disk["size"] = 1000 * GB
             f.loader.download_and_load(force=True)
-        disk["size"] = used() + 10 ** 12
-        disk["size"] = used() + f.loader.disk_budget()["required_gb"] * 10 ** 9
-        f.publish(NEW)
+        f.disk["size"] = used() + 1000 * GB
+        f.disk["size"] = used() + f.loader.disk_budget()["required_gb"] * GB
+        f.publish(f.new)
         assert f.loader.disk_budget()["can_fit"]
         f.steps.begin()
     f.begin = begin
@@ -119,21 +158,22 @@ def load(request, monkeypatch):
 
 
 @pytest.mark.parametrize("first", [True, False], ids=["a first load", "an update"])
-@pytest.mark.parametrize("load", ["musicbrainz"], indirect=True)
+@pytest.mark.parametrize("load", ["musicbrainz", "listenbrainz"], indirect=True)
 def test_a_load_let_in_once_is_let_in_again_wherever_it_was_cut(load, first):
     load.begin(first)
     load.loader.download_and_load(hold=load.steps)
-    steps, peak = load.steps.count, load.steps.peak
-    assert steps > 10 and load.version() == NEW
+    steps = load.steps.count
+    assert steps > 10 and load.loader.loaded_version() == load.new and load.steps.peak <= load.disk["size"]
 
     for cut in range(1, steps + 1):
         load.begin(first)
         load.steps.begin(cut)
         with pytest.raises(Cut):
             load.loader.download_and_load(hold=load.steps)
+        done = load.loader.loaded_version() == load.new and not load.loader.cut_short()
         if load.loader.cut_short():
             load.parked()
-        load.disk["size"] -= 500_000_000
+        load.disk["size"] -= OTHERS
         budget = load.loader.disk_budget()
         assert budget["can_fit"], f"cut at step {cut} of {steps}: {budget}"
         load.steps.begin()
@@ -143,10 +183,12 @@ def test_a_load_let_in_once_is_let_in_again_wherever_it_was_cut(load, first):
             load.job.start()
         assert _ended(load.job) and load.job.state["error"] is None, (cut, load.job.state)
         held = load.loader.stats()
-        assert load.version() == NEW and held["loaded"] and not held["cut"] and not held["working_bytes"], cut
-        # Its largest table twice, where the load it finishes had it once, is over by all of it
-        assert load.steps.peak < peak + held["size_bytes"] / 4, (cut, load.steps.peak, peak)
-        assert not [p.name for p in load.data.iterdir() if p.name != "VERSION"], cut
+        assert load.loader.loaded_version() == load.new and held["loaded"], cut
+        assert not held["cut"] and not held["working_bytes"], cut
+        over = (load.steps.peak - load.disk["size"]) / GB
+        assert over <= 0, f"cut at step {cut} of {steps}: what finished it wrote {over:.1f} GB more than there is"
+        # Cut after its last word is written, it has its archive left to remove: the next version's does it
+        assert done or not [p.name for p in load.data.iterdir() if p.name != "VERSION"], cut
 
 
 def test_a_load_that_failed_leaves_nothing_to_refuse_the_next_for(node, monkeypatch):  # noqa: F811

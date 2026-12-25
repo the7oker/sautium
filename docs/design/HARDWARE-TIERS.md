@@ -1142,6 +1142,17 @@ the new table takes the old one's place: the old one is whole and in use
 until then. An update asks the disk for the room its largest table takes twice
 (`desktop/dump_sizes.py`): its old rows stand until the new ones commit.
 
+**A ListenBrainz load is finished the same way** (since 2026-12-25,
+DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
+left, its archive of 25 GB and up to 6 GB of working tables, was said by
+nothing and taken by no Delete until then. Its tables change place both at
+once, so the older statistics stand whole, are served to peers all the while,
+and the row says a cut load only where there are none. A download of either
+database that was cut is said by the row too, where the database is not held:
+its partial archive counts as fetched, Download goes on from it, and Delete
+removes it. No start goes on with a download by itself: until its load begins
+there is no record of it.
+
 **A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
 `dump_common.disk_budget`): the archive's on the disk of the nearest folder
 above its own that is there, the tables' where PostgreSQL keeps its data, asked

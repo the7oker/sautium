@@ -130,7 +130,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
 
     Of a disk that does not say what it has free nothing is asked, as by a
     restore: `unknown` names it, and `free_gb` is None where neither says."""
-    fetched, *beside = [_bytes_of(data_dir, pattern) for pattern in files]
+    fetched, *beside = [bytes_of(data_dir, pattern) for pattern in files]
     download_gb = max(0.0, sizes.archive - fetched / 1e9)
     if download_gb < 0.3:
         # Measured on one dump; another's archive, whole on the disk, must
@@ -162,7 +162,8 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     }
 
 
-def _bytes_of(folder: str, pattern: str) -> int:
+def bytes_of(folder: str, pattern: str) -> int:
+    """The bytes of the files in `folder` that `pattern`, a glob, names."""
     total = 0
     for path in glob.glob(os.path.join(glob.escape(folder), pattern)):
         try:
@@ -361,6 +362,21 @@ def verify_sha256(path: str, expected_hex: str,
     if got != expected_hex.strip().lower():
         raise RuntimeError(f"checksum mismatch for {os.path.basename(path)}: "
                            f"expected {expected_hex}, got {got}")
+
+
+def verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> str:
+    """`path`, once its bytes are the mirror's. A mismatch deletes the file:
+    the next attempt starts over instead of resuming into a corrupt archive."""
+    size = os.path.getsize(path)
+    progress_cb({"phase": "verifying", "pct": 0})
+    try:
+        verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
+            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
+            hold=hold)
+    except RuntimeError:
+        os.remove(path)
+        raise
+    return path
 
 
 # ── a table's change of place ────────────────────────────────────────────────

@@ -401,6 +401,18 @@ def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(no
     assert not mb.stats()["cut"] and not mb.stats()["loaded"] and not mb.cut_short()
 
 
+def test_a_first_download_that_was_cut_is_said_and_deleted(node, job):
+    """Gigabytes of an archive under a row that read "Not downloaded"."""
+    mb.delete_dump()
+    assert not job.section()["cut"]
+    partial = node.data / f"mbdump-{NEW}.tar.bz2"
+    partial.write_bytes(b"BZh9" * 100)
+    row = job.section()
+    assert row["cut"] and not row["loaded"]
+    job.delete()
+    assert not partial.exists() and not job.section()["cut"]
+
+
 def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_load(node, job, monkeypatch):
     """A load that failed in a process that lives on (the disk full as it
     built the indexes): Update was refused for its disk and mended nothing.

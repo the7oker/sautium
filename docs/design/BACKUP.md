@@ -640,7 +640,8 @@ from the sketch above, each for a reason found while building:
   database before the swap, makes it read as the machine it lands on, and
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
-    `listenbrainz.db_version`) is removed — its tables never ride — with
+    `listenbrainz.db_version`) is removed, and the record of a load that was
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride — with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that

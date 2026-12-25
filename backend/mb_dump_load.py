@@ -55,7 +55,7 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_
 import dump_common
 from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
                          NO_HOLD, Hold, download_resumable, empty_tables, is_key, live_index_ddl,
-                         noop as _noop, rebuild_indexes, saved_index_ddl, table_stats, unlock_all, verify_sha256)
+                         noop as _noop, rebuild_indexes, saved_index_ddl, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -340,29 +340,14 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     verified against the mirror's SHA-256 before anything reads it. The
     version in the file name is what makes the resume safe: under one fixed
     name an older dump's interrupted download was resumed with a newer
-    dump's bytes, and the spliced archive failed mid-load (2026-10-20). A
-    mismatch deletes the file: the next attempt starts over instead of
-    resuming into a corrupt archive. ``expected``: that checksum, where the
-    caller asked for it already."""
+    dump's bytes, and the spliced archive failed mid-load (2026-10-20).
+    ``expected``: that checksum, where the caller asked for it already."""
     path = _dump_path(archive, version)
     expected = expected or expected_sha256(version, archive)   # before the 8 GB, not after
     discard_other_versions(_DATA, _any_version(archive), path)
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
                        progress_cb, label=f"MB {archive}", hold=hold)
-    return _verified(path, expected, progress_cb, hold)
-
-
-def _verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> str:
-    size = os.path.getsize(path)
-    progress_cb({"phase": "verifying", "pct": 0})
-    try:
-        verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
-            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
-            hold=hold)
-    except RuntimeError:
-        os.remove(path)
-        raise
-    return path
+    return verified(path, expected, progress_cb, hold)
 
 
 # ── streaming load ───────────────────────────────────────────────────────────
@@ -400,7 +385,9 @@ def _ensure_schema(cur, tables) -> None:
 _COPY_FRAC = 0.75
 
 
-# The members parked beside the archives until their dependency lands
+# The files a load keeps in _DATA: its archives, whatever the version, and the
+# members parked beside them until their dependency lands
+_ARCHIVES = "*.tar.bz2"
 _SPOOLS = "spool_*.tsv"
 
 
@@ -864,7 +851,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     fetched. A cut load begins anew: which tables it had loaded is not kept,
     for a node without the dump may have taken peers' slices beside them."""
     if on_disk:
-        paths = [_verified(_dump_path(archive, version), on_disk[archive], progress_cb, hold)
+        paths = [verified(_dump_path(archive, version), on_disk[archive], progress_cb, hold)
                  for archive in _archives()]
         sums = on_disk
     else:
@@ -873,14 +860,14 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
                  for archive in _archives()]
     take_lock()
     from db_pool import db_execute
-    held = stats()
+    held, again = stats(), load_cut() is not None
     db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                {"k": LOADING_KEY, "v": json.dumps({"version": version, "sha256": sums,
                                                    "held": held["begun_bytes"]})})
     for archive in _archives():
         stream_load(archive, version, progress_cb, locked=True, hold=hold,
-                    anew=held["cut"] and not held["loaded"])
+                    anew=again and not held["loaded"])
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync, under the vocabulary held (asked
     # again below). Non-fatal.
@@ -1003,8 +990,9 @@ def stats() -> Dict:
         "size_bytes": size,
         "tables": len(by),
         "missing_tables": missing,
-        # A load begun and not ended: where none runs now it was cut
-        "cut": cut is not None,
+        # A load begun and not ended: where none runs now it was cut. One that
+        # never came to a table left no record: its archives tell of it
+        "cut": cut is not None or not loaded and dump_common.bytes_of(_DATA, _ARCHIVES) > 0,
         # What size_bytes was as the last load that has not ended began, and
         # what its working tables take beside it (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
@@ -1040,7 +1028,7 @@ def disk_budget() -> Dict:
     held = stats()
     begun_gb = held["begun_bytes"] / 1e9
     to_come, twice = max(0.0, SIZES.tables - begun_gb), min(SIZES.twice, begun_gb)
-    return dump_common.disk_budget(SIZES, _DATA, ("*.tar.bz2", _SPOOLS),
+    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, _SPOOLS),
                                    to_come + twice if held["loaded"] else max(to_come, twice),
                                    max(0, held["size_bytes"] - held["begun_bytes"]) + held["working_bytes"])
 
