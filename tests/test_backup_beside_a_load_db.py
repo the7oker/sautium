@@ -15,6 +15,7 @@ join and a lock_timeout have a limit so that a red test ends.
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tarfile
@@ -36,6 +37,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 mb = pytest.importorskip("mb_dump_load")
 lb = pytest.importorskip("lb_dump_load")
+bk = pytest.importorskip("backup")
 import db_pool  # noqa: E402
 import dump_common  # noqa: E402
 import dump_job  # noqa: E402
@@ -517,7 +519,37 @@ def test_a_backup_that_fails_leaves_no_session_of_its_pg_dump(node, held):
     _only_the_holder(node)
 
 
+def test_a_ctrl_c_ends_a_backup_made_by_hand_as_a_cancel_does(node, tmp_path):
+    """Paused for the music. Its program was gone, and its session waited on
+    in the server with the lock of the making: the node's next backup was
+    refused, one being made, until the music stopped."""
+    node.cur.execute("SELECT pg_advisory_lock(%s)", (bk.PLAYBACK_LOCK_KEY,))
+    maker = subprocess.Popen([sys.executable, "-m", "backup", "create"], cwd=BACKEND, stdout=subprocess.PIPE,
+                             env=_environment(node, tmp_path), stderr=subprocess.PIPE, text=True)
+    try:
+        _until(lambda: node.waiting() or maker.poll() is not None, "its wait for the music")
+        assert maker.poll() is None, maker.communicate()
+        maker.send_signal(signal.SIGINT)
+        assert "KeyboardInterrupt" in maker.communicate(timeout=LIMIT)[1]
+    finally:
+        maker.kill()
+    _until(lambda: not node.others(), "the end of the backup's sessions")
+    assert node.one("SELECT pg_try_advisory_lock(%s)", bk.MAKING_LOCK_KEY)
+
+
 # ── the node's stop ──────────────────────────────────────────────────────────
+
+def _environment(node, tmp_path) -> dict:
+    """That of a node's process, on this database and with an identity of its own."""
+    key, folder = ni.key_from_seed(SEED), tmp_path / "identity"
+    ni.write_account(folder, ni.new_account("made-up", "", source="form", anonymous=True))
+    (folder / "node_ed25519.key").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ni.write_info(folder, {"node_id": "ab" * 32, "public_key_hex": ni.public_hex(key), "username": "made-up",
+                           "invite_code": "made-up#0000-0000-0000"})
+    return {**os.environ, "POSTGRES_DB": node.target.dbname, "P2P_IDENTITY_DIR": str(folder),
+            "BACKUP_DIR": str(node.out), "DATA_DIR": str(tmp_path), "PYTHONPATH": f"{BACKEND}:{BACKEND.parent}"}
+
 
 NODE = r"""
 import sys, time, types
@@ -539,19 +571,11 @@ sys.stdin.readline()                                    # the node's stop
 def test_the_nodes_end_ends_its_backup_and_whatever_that_waits_for(node, held, tmp_path, end):
     """The Web UI's job, its own CLI and pg_dump. Stopped, the node waits for
     it: in a container its end is every process's, killed as it stands."""
-    key = ni.key_from_seed(SEED)
-    folder = tmp_path / "identity"
-    ni.write_account(folder, ni.new_account("made-up", "", source="form", anonymous=True))
-    (folder / "node_ed25519.key").write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    ni.write_info(folder, {"node_id": "ab" * 32, "public_key_hex": ni.public_hex(key), "username": "made-up",
-                           "invite_code": "made-up#0000-0000-0000"})
+    env = _environment(node, tmp_path)
     # What pg_dump alone asks for: the count reads the node's own schema
     node.cur.execute("CREATE SCHEMA made_up; CREATE TABLE made_up.held (n int)")
     try:
         held("made_up.held")
-        env = {**os.environ, "POSTGRES_DB": node.target.dbname, "P2P_IDENTITY_DIR": str(folder),
-               "BACKUP_DIR": str(node.out), "DATA_DIR": str(tmp_path), "PYTHONPATH": f"{BACKEND}:{BACKEND.parent}"}
         parent = subprocess.Popen([sys.executable, "-c", NODE], cwd=BACKEND, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True)
         assert parent.stdout.readline() == "dumping\n"

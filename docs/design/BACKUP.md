@@ -741,7 +741,9 @@ from the sketch above, each for a reason found while building:
   (B-650). The playback signal and the launcher's follower of it wait the
   same way for their own stop. The node's stop is the same Cancel, and waits
   for the job's end (`backup_job`), as the launcher's does for the jobs it
-  runs.
+  runs. A Ctrl-C in a backup made by hand ends its sessions the same way
+  (DUMP-ROOM-1): one that came in the wait for the music left the making's
+  lock held until the music ended, and every backup of the node refused.
 - **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
   again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where
