@@ -60,7 +60,7 @@ from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
 from hqplayer_client import connect_address, read_xml
 from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, audio_format, fit_tags, folder_stripes,
-                     import_metadata, without_rights_societies)
+                     import_metadata, name_by_discs, without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import is_lossless
 
@@ -1102,8 +1102,10 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
             UNION
             SELECT artist_id FROM track_credits WHERE track_id = ANY(CAST(:tids AS uuid[]))
         """), {"tids": part}))
-    album_ids = []
+    album_ids, named = [], set()
     for part in id_batches(variant_ids):
+        named.update(db.execute(text("SELECT DISTINCT album_id::text FROM album_variants WHERE id = ANY(:v)"),
+                                {"v": part}).scalars())
         album_ids += [str(r[0]) for r in db.execute(text("""
             DELETE FROM album_variants
             WHERE id = ANY(CAST(:vids AS int[])) AND location = 'hqplayer'
@@ -1126,6 +1128,7 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
             DELETE FROM tracks t
             WHERE t.id = ANY(CAST(:tids AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}
         """), {"tids": part}).rowcount
+    name_by_discs(db, named)
     # what this library's copies named is no longer theirs to name: the
     # tracks left keep the composers and the guests their other copies give;
     # an artist that leaves uncredited goes here, or — for an import being

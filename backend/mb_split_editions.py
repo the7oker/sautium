@@ -11,7 +11,7 @@ albums untouched.
 Idempotent — a re-run lands on the same edition rows (0 changes). Reverse with
 the pre-migration SQL dump (the project's ``backup_pre_*.sql`` convention);
 ``--revert`` is a code-level escape hatch that resets every owned album to its
-scan-time ``raw_title`` identity (un-canon), from which ``canonicalize_pending``
+scan-time identity (un-canon), from which ``canonicalize_pending``
 rebuilds deterministically. Never touches media_files / tracks / recording_mbid.
 
     python mb_split_editions.py --dry-run     # preview the plan
@@ -24,7 +24,6 @@ import logging
 
 import mb_backend as mb
 from database import SessionLocal
-from db_pool import db_execute, db_query
 from canon.content import apply_editions
 from canon.identity import recanonicalize_album_variants
 from sqlalchemy import text as _sql
@@ -35,20 +34,21 @@ logger = logging.getLogger(__name__)
 
 
 def revert_editions(dry_run: bool = False) -> dict:
-    """Reset every owned album to ``album_uuid(raw_title, primary artist)`` — the
-    scan-time identity — undoing all canon renames/splits. Deterministic and
-    content-preserving; re-run ``canonicalize_pending`` afterwards to rebuild.
+    """Reset every owned album to ``album_uuid(title, primary artist)`` — the
+    scan-time identity, under the title its discs' tags give it
+    (scanner.disc_titles) — undoing all canon renames/splits. Deterministic
+    and content-preserving; re-run ``canonicalize_pending`` afterwards to rebuild.
     A copy of an artist's loose tracks (raw title LOOSE) is at its scan-time
     identity already: no canon rename moves one."""
-    vids = [r["vid"] for r in db_query(
-        "SELECT id AS vid FROM album_variants WHERE raw_title IS NOT NULL AND raw_title <> %(loose)s "
-        "ORDER BY id", {"loose": LOOSE})]
-    st = {"scanned": len(vids), "reverted": 0}
+    from scanner import disc_titles
+    st = {"scanned": 0, "reverted": 0}
     db = SessionLocal()
     try:
-        for vid in vids:
+        titles = {vid: title for vid, title in sorted(disc_titles(db).items()) if title != LOOSE}
+        st["scanned"] = len(titles)
+        for vid, title in titles.items():
             row = db.execute(_sql("""
-                SELECT av.raw_title, av.album_id::text, ar.name
+                SELECT av.album_id::text, ar.name
                 FROM album_variants av
                 JOIN album_artists aa ON aa.album_id = av.album_id AND aa.role = 'primary'
                 JOIN artists ar ON ar.id = aa.artist_id
@@ -56,12 +56,12 @@ def revert_editions(dry_run: bool = False) -> dict:
             """), {"v": vid}).fetchone()
             if not row:
                 continue
-            raw, aid, artist = row
-            if str(album_uuid(raw, artist)) == aid:
+            aid, artist = row
+            if str(album_uuid(title, artist)) == aid:
                 continue
             st["reverted"] += 1
             if not dry_run:
-                recanonicalize_album_variants(db, aid, [vid], raw, None)
+                recanonicalize_album_variants(db, aid, [vid], title, None)
                 db.commit()
         if dry_run:
             db.rollback()

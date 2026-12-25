@@ -5197,6 +5197,16 @@ finished callback, and nothing watched the count of frames it took.
   its files name, and leaves one that a single song named. Where the old rule had numbered a folder's files anew no
   row holds their own numbers any more: the step marks them for the next walk
   instead of guessing.
+- **An album's title is an input of its id, so it may not depend on which of
+  its files came first** (2026-12-25, DISC-NAME-1, B-648). Two folders tagged
+  "Harbour (CD1)" and "Harbour (CD2)" joined into one album, which was called,
+  and keyed, by whichever disc the tag readers' thread pool handed over first.
+  The title is derived from all the album's files now, by whatever changes
+  them and in its transaction (`scanner.name_by_discs`), as the filetag genres
+  and the credits are. A set named "Harbour" beside a plain "Harbour" of the
+  same artist is one card of two copies, as two folders of one tag are. Such a
+  rename frees the first disc's id, and the same import may mint it again for
+  another folder: the import drops every row it had read once it renamed.
 - **Content hashing dedups files, not refetches.** `covers` keys on a BLAKE2
   of the bytes, which is exact for a file on disk and useless for anything
   pulled over a CDN: Deezer re-encodes on the fly, so the same artist photo

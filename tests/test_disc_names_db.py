@@ -1,0 +1,479 @@
+"""An album of several discs is called what its discs' tags share, never
+after one of them (DISC-NAME-1, B-648).
+
+"Harbour (CD1)" and "Harbour (CD2)" are one album, and until 2026-12-25 it was
+called after the disc a scan happened to read first. The title is a function
+of the files the album holds now (scanner.name_by_discs): whichever disc came
+first, alone or together, imported here or at an HQPlayer, re-tagged or
+removed. What names the album follows it.
+
+On a real PostgreSQL — the module's scratch database; the re-read, the removal
+and the CUE sheets with real FLAC files (test_library_reread_db's)."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+if str(REPO / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO / "backend"))
+
+psycopg2 = pytest.importorskip("psycopg2")
+pytest.importorskip("mutagen.flac")
+
+import scanner  # noqa: E402
+from album_identity import disc_names, folder_title, shared_title  # noqa: E402
+from tests.test_album_titles_db import _album  # noqa: E402
+from tests.test_library_reread_db import _clean, _flac, _started, _tag, pytestmark, template  # noqa: E402,F401
+from tests.test_library_reread_db import _scan as _walk  # noqa: E402
+from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
+from uuid_utils import album_uuid  # noqa: E402
+
+BAND = "Aurora"
+FORMS = [("Harbour Disc 1", "Harbour Disc 2"), ("Harbour [CD1]", "Harbour [CD2]"),
+         ("Harbour, Disc 1", "Harbour, Disc 2"), ("Harbour CD1", "Harbour CD2"),
+         ("Harbour (CD1)", "Harbour (CD2)")]
+
+
+# ---------------------------------------------------------------------------
+# The title
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tags,title", [
+    *((form, "Harbour") for form in FORMS),
+    (["Harbour (CD2)"], "Harbour (CD2)"),                               # one disc keeps its tag
+    (["Harbour (CD1)", "Harbour"], "Harbour"),
+    (["Harbour", "Harbour (DVD)"], "Harbour"),
+    (["Harbour CD1 The Concert", "Harbour CD2 The Studio"], "Harbour"),
+    (["Harbour (Disc 1: The Concert)", "Harbour (Disc 2: Remixes)"], "Harbour"),
+    (["Harbour [Mono] (CD1)", "Harbour [Mono] (CD2)"], "Harbour [Mono]"),
+    (["Harbour (CD1) [Mono]", "Harbour (CD2) [Mono]"], "Harbour [Mono]"),
+    (["Harbour (Limited Edition CD1)", "Harbour (Limited Edition CD2)"], "Harbour (Limited Edition)"),
+    (["Harbour Disc 1 of 2", "Harbour Disc 2 of 2"], "Harbour"),
+    (["Гавань (Диск 1)", "Гавань (Диск 2)"], "Гавань"),
+    (["Harbour Disc One", "Harbour Disc Two"], "Harbour"),
+    (["Harbour / Part 1", "Harbour / Part 2"], "Harbour"),
+    (["Harbour Vol. 1 CD1", "Harbour Vol. 1 CD2"], "Harbour Vol. 1"),
+    (["Harbour Vol. 1", "Harbour Vol. 2"], None),                       # a volume is an album of its own
+    (["Harbour (Deluxe) CD1", "Harbour CD2"], None),
+    (["Harbour (CD1)", "Harbour [CD 01]"], None),                       # one disc, said twice
+    (["Disc 1", "Disc 2"], ""),
+    ([], None)])
+def test_the_title_the_tags_share(tags, title):
+    assert shared_title(tags) == title == shared_title(reversed(list(tags)))
+
+
+def test_what_a_title_is_told_by():
+    assert disc_names("Harbour (CD1)") & disc_names("harbour") and not disc_names("Harbour (CD1)") & disc_names("Haven")
+
+
+@pytest.mark.parametrize("path,title", [
+    ("/m/Aurora/Collected Works", "Collected Works"), ("/m/Aurora/Collected Works/[FLAC]", "Collected Works"),
+    ("/m/Aurora", None),                    # his own name
+    ("/m/CD 1", None), ("/m/[FLAC]", None), ("/m", None), ("", None)])
+def test_the_folder_that_names_an_album(path, title):
+    assert folder_title(path, BAND, lambda p: p.startswith("/m/")) == title
+
+
+# ---------------------------------------------------------------------------
+# The scan
+# ---------------------------------------------------------------------------
+
+def _import(*entries, sink=scanner.LOCAL_FILES):
+    stats = {}
+    scanner.import_metadata([e for part in entries for e in part], sink=sink, stats=stats)
+    assert not stats["errors"]
+
+
+def _disc(root, n, title, folder=None, songs=("One", "Two"), **kw):
+    return _album(f"{root}/{folder or f'CD{n}'}", title, [f"{s} {n}" for s in songs], artist=BAND, disc=n, **kw)
+
+
+def _cards(cur):
+    """{album title: (its id, its copies' folders)} of the albums with files."""
+    cur.execute("""SELECT al.title, al.id::text, array_agg(DISTINCT av.directory_path ORDER BY av.directory_path)
+                     FROM albums al JOIN album_variants av ON av.album_id = al.id
+                    WHERE EXISTS (SELECT 1 FROM owned_files f WHERE f.album_variant_id = av.id)
+                    GROUP BY al.id, al.title""")
+    rows = cur.fetchall()
+    assert len({r[0] for r in rows}) == len(rows)
+    return {title: (album, [d.rsplit("/", 1)[-1] for d in dirs]) for title, album, dirs in rows}
+
+
+def _one_card(title, *folders, credit=BAND):
+    return {title: (str(album_uuid(title, credit)), sorted(folders))}
+
+
+@pytest.fixture
+def shelf(cur, library):
+    """The folder of the library its files' rows are stored under."""
+    _clean(cur)
+    cur.execute("DELETE FROM hqp_endpoints")
+    return _started()
+
+
+@pytest.mark.parametrize("order", ["together", "first", "second"])
+@pytest.mark.parametrize("tags", FORMS)
+def test_two_discs_are_called_what_they_share(cur, shelf, tags, order):
+    """Whichever disc came first, or both at once; a second look moves nothing."""
+    discs = [_disc(f"{shelf}/Harbour", n, tag) for n, tag in enumerate(tags, 1)]
+    if order == "together":
+        _import(*discs)
+    else:
+        first, later = discs if order == "first" else reversed(discs)
+        _import(first)
+        tag = first[0][1]["album"]
+        assert list(_cards(cur)) == [tag]                               # alone, it keeps its tag
+        _import(later)
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    with scanner.get_db_context() as db:
+        assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
+
+
+def test_the_discs_of_one_folder(cur, shelf):
+    both = _disc(shelf, 1, "Harbour (CD1)", "Harbour") + _disc(shelf, 2, "Harbour (CD2)", "Harbour", ("One", "Two", "Three"))
+    _import(both)
+    assert _cards(cur) == _one_card("Harbour", "Harbour")
+
+
+def test_a_part_and_a_volume_of_their_own_folders_stay_two_albums(cur, shelf):
+    """Two parts are one album only where the folder rule makes them one."""
+    for kind in ("Part", "Vol."):
+        _import(_disc(shelf, 1, f"Harbour {kind} 1", f"{kind} one"))
+        _import(_disc(shelf, 1, f"Harbour {kind} 2", f"{kind} two", ("Three", "Four")))
+    assert set(_cards(cur)) == {"Harbour Part 1", "Harbour Part 2", "Harbour Vol. 1", "Harbour Vol. 2"}
+    _clean(cur)
+    cur.execute("DELETE FROM albums")
+    _import(_disc(shelf, 1, "Harbour Part 1", "both") + _disc(shelf, 2, "Harbour Part 2", "both"))
+    assert _cards(cur) == _one_card("Harbour", "both")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_discs_whose_tags_name_no_album_take_their_folder_s_name(cur, shelf, order):
+    """... where it names one: not the artist's own folder, nor the library's.
+    Then the first of the discs' tags stays, whichever came first."""
+    for root, title in ((f"{shelf}/{BAND}/Collected Works", "Collected Works"), (f"{shelf}/{BAND}", "Disc 1"),
+                        (shelf, "Disc 1")):
+        cur.execute("DELETE FROM media_files")
+        cur.execute("DELETE FROM albums")
+        for n in (1, 2)[::order]:
+            _import(_disc(root, n, f"Disc {n}"))
+        assert _cards(cur) == _one_card(title, "CD1", "CD2")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_discs_that_differ_by_more_than_the_mark_are_named_the_same_from_either(cur, shelf, order):
+    for n, tag in ((1, "Harbour (Deluxe) CD1"), (2, "Harbour CD2"))[::order]:
+        _import(_disc(f"{shelf}/Harbour", n, tag))
+    assert _cards(cur) == _one_card("Harbour (Deluxe) CD1", "CD1", "CD2")
+
+
+def test_an_album_of_a_group_and_one_the_canon_named_keep_their_names(cur, shelf):
+    from tests.test_library_reread_db import _canon_rename
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"))
+    _canon_rename(cur, _cards(cur)["Harbour (CD1)"][0], "Port", BAND)
+    _import(_disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    assert _cards(cur) == _one_card("Port", "CD1", "CD2")
+    _import(_disc(f"{shelf}/Quay", 1, "Quay (CD1)", songs=("Three",)))
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified' "
+                "WHERE title = 'Quay (CD1)'")
+    _import(_disc(f"{shelf}/Quay", 2, "Quay (CD2)", songs=("Three",)))
+    assert set(_cards(cur)) == {"Port", "Quay (CD1)"}
+
+
+def test_an_import_of_many_goes_on_after_a_rename(cur, shelf):
+    """The commit every 100 files names what it holds; the import then goes on
+    with the albums as they are called now — the first one's third disc, and
+    another copy of its first disc alone, whose id the rename left free."""
+    many = [f"T{i}" for i in range(60)]
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)", songs=many),
+            _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)", songs=many),
+            _disc(f"{shelf}/Harbour", 3, "Harbour (CD3)"),
+            _disc(f"{shelf}/spare", 1, "Harbour (CD1)", "Harbour one"))
+    assert _cards(cur) == {**_one_card("Harbour", "CD1", "CD2", "CD3"), **_one_card("Harbour (CD1)", "Harbour one")}
+    cur.execute("SELECT al.title, ar.name FROM albums al JOIN album_artists aa ON aa.album_id = al.id "
+                "JOIN artists ar ON ar.id = aa.artist_id ORDER BY 1")
+    assert cur.fetchall() == [("Harbour", BAND), ("Harbour (CD1)", BAND)]
+
+
+def test_an_import_cut_after_a_commit_left_it_named(cur, shelf, monkeypatch):
+    many = [f"T{i}" for i in range(60)]
+    cuts = iter([False] * 100 + [True])
+    monkeypatch.setattr(scanner, "settle_copies", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        scanner.import_metadata(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)", songs=many)
+                                + _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)", songs=many),
+                                sink=scanner.LOCAL_FILES, stats={}, cancel_check=lambda: next(cuts))
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+
+
+# ---------------------------------------------------------------------------
+# What names the album
+# ---------------------------------------------------------------------------
+
+def _life(cur, album):
+    """What the owner and the node keep of an album, each once."""
+    cur.execute("UPDATE albums SET user_rating = 4.5 WHERE id = %s", (album,))
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (album,))
+    cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, gen_random_uuid())", (album,))
+    cur.execute("""INSERT INTO ai_album_abstentions (album_id, digest, kind, conf) VALUES (%s, 'd', 'skip', 'low')""",
+                (album,))
+    cur.execute("INSERT INTO album_residue_asked (album_id, digest, reason) VALUES (%s, 'd', 'no_fit')", (album,))
+    cur.execute("""WITH f AS (SELECT f.id, f.track_id FROM media_files f JOIN album_variants av
+                                  ON av.id = f.album_variant_id WHERE av.album_id = %s),
+                        s AS (INSERT INTO listening_sessions (origin, title, origin_album_id, track_count, ended_at)
+                              SELECT 'album', 'An evening', %s, count(*), now() FROM f RETURNING id)
+                   INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id)
+                   SELECT s.id, row_number() OVER (ORDER BY f.id), f.track_id, f.id, %s FROM s, f""", (album,) * 3)
+
+
+def _kept(cur):
+    """{what: the titles of the albums it is of}"""
+    out = {}
+    for what, sql in {
+            "rating": "SELECT al.title FROM albums al WHERE al.user_rating = 4.5",
+            "pick": "SELECT al.title FROM seed_picks x JOIN albums al ON al.id = x.album_id",
+            "refusal": "SELECT al.title FROM ai_album_refusals x JOIN albums al ON al.id = x.album_id",
+            "session": "SELECT al.title FROM listening_sessions x JOIN albums al ON al.id = x.origin_album_id",
+            "slots": """SELECT al.title FROM session_tracks x JOIN albums al ON al.id = x.album_id
+                          JOIN media_files f ON f.id = x.media_file_id
+                          JOIN album_variants av ON av.id = f.album_variant_id AND av.album_id = al.id"""}.items():
+        cur.execute(sql)
+        out[what] = [r[0] for r in cur.fetchall()]
+    return out
+
+
+def _all_on(title):
+    return {"rating": [title], "pick": [title], "refusal": [title], "session": [title], "slots": [title] * 2}
+
+
+def test_what_names_the_album_follows_it(cur, shelf):
+    _import(_disc(f"{shelf}/Harbour", 2, "Harbour (CD2)", year="1998"))
+    _life(cur, _cards(cur)["Harbour (CD2)"][0])
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)", year="1998"))
+    assert _kept(cur) == _all_on("Harbour")
+    cur.execute("SELECT (SELECT count(*) FROM ai_album_abstentions), (SELECT count(*) FROM album_residue_asked), "
+                "(SELECT array_agg(release_year) FROM albums), (SELECT array_agg(title_latin) FROM albums)")
+    assert cur.fetchone() == (1, 1, [1998], ["harbour"])
+
+
+def _slot(cur, title):
+    """A slot of the queue as an album's Play all makes it."""
+    from playback.queue import items_for_media_ids
+    cur.execute("SELECT f.id FROM media_files f JOIN album_variants av ON av.id = f.album_variant_id "
+                "JOIN albums al ON al.id = av.album_id WHERE al.title = %s ORDER BY f.id LIMIT 1", (title,))
+    (item,) = items_for_media_ids([cur.fetchone()[0]])
+    return item
+
+
+def _snapshot(cur, item):
+    """The queue's slot in Listening history, archived now."""
+    from psycopg2.extras import RealDictCursor
+    from playback import sessions
+    cur.execute("INSERT INTO listening_sessions (origin, title) VALUES ('mix', 'Tonight') RETURNING id")
+    session = cur.fetchone()[0]
+    with cur.connection.cursor(cursor_factory=RealDictCursor) as c:
+        sessions._write_snapshot(
+            c, {"id": session, "origin": "mix", "title": "Tonight", "origin_album_id": None, "seed_track_id": None},
+            [(item.track_id, item.media_file_id, item.album_id)], None, ends=True)
+    cur.execute("SELECT al.title, st.media_file_id FROM session_tracks st LEFT JOIN albums al ON al.id = st.album_id "
+                "WHERE st.session_id = %s", (session,))
+    (row,) = cur.fetchall()
+    return row
+
+
+@pytest.mark.parametrize("lived", ["discs", "plain"])
+@pytest.mark.parametrize("came_first", ["discs", "plain"])
+def test_a_set_and_a_plain_album_of_that_name_are_one_card(cur, shelf, came_first, lived):
+    """As two folders tagged alike are, whichever came first; the rating, the
+    sessions and the queue of either are the one card's."""
+    one, two = (_disc(f"{shelf}/box", n, f"Harbour (CD{n})") for n in (1, 2))
+    plain = _disc(shelf, 1, "Harbour", "Harbour", ("Five", "Six"))
+    steps = [one, plain, two] if came_first == "discs" else [plain, one, two]
+    item = None
+    for entries in steps:
+        _import(entries)
+        if entries is (one if lived == "discs" else plain):
+            title = "Harbour (CD1)" if lived == "discs" else "Harbour"
+            _life(cur, _cards(cur)[title][0])
+            item = _slot(cur, title)
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2", "Harbour")
+    assert _kept(cur) == _all_on("Harbour")
+    assert _snapshot(cur, item) == ("Harbour", item.media_file_id)
+    from playback.queue import rebind_origins
+    assert rebind_origins([item]) == [None]                             # the slot plays the file it named
+
+
+def test_two_copies_of_an_album_part_where_one_is_a_disc_alone(cur, shelf):
+    """A copy of the first disc alone is that disc's album: the card goes with
+    the larger part, and what was played from the other's files follows it."""
+    _import(_disc(f"{shelf}/spare", 1, "Harbour (CD1)", "Harbour one"), _disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"))
+    assert _cards(cur) == _one_card("Harbour (CD1)", "CD1", "Harbour one")
+    cur.execute("""INSERT INTO listening_sessions (origin, title, origin_album_id, seed_track_id, seed_media_file_id, ended_at)
+                   SELECT 'track', 'One', av.album_id, f.track_id, f.id, now()
+                     FROM media_files f JOIN album_variants av ON av.id = f.album_variant_id""")
+    _import(_disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    assert _cards(cur) == {**_one_card("Harbour", "CD1", "CD2"), **_one_card("Harbour (CD1)", "Harbour one")}
+    cur.execute("SELECT count(*) FROM listening_sessions s JOIN media_files f ON f.id = s.seed_media_file_id "
+                "JOIN album_variants av ON av.id = f.album_variant_id AND av.album_id = s.origin_album_id")
+    assert cur.fetchone() == (4,)
+
+
+def test_two_copies_of_one_folder_stay_two(cur, shelf):
+    """"Harbour [Live]" beside "Harbour CD1 [Live]" and its second disc in one
+    folder: the folder rule reads two albums there, and a name makes them no
+    one copy."""
+    _import(_disc(shelf, 1, "Harbour [Live]", "all", ("Five",))
+            + _disc(shelf, 1, "Harbour CD1 [Live]", "all") + _disc(shelf, 2, "Harbour CD2 [Live]", "all"))
+    assert sorted(len(dirs) for _a, dirs in _cards(cur).values()) == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# An HQPlayer's own library
+# ---------------------------------------------------------------------------
+
+def test_the_discs_at_an_hqplayer_and_one_forgotten(cur, shelf):
+    import hqp_library
+    cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
+    sink = scanner.FileSink("hqplayer", cur.fetchone()[0])
+    _import(_disc("/music/Harbour", 2, "Harbour (CD2)"), sink=sink)
+    _import(_disc("/music/Harbour", 1, "Harbour (CD1)"), sink=sink)
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    cur.execute("SELECT id FROM hqp_library_files WHERE hqp_path LIKE '%/CD1/%'")
+    with scanner.get_db_context() as db:
+        hqp_library._forget(db, [r[0] for r in cur.fetchall()])
+        db.commit()
+    assert _cards(cur) == _one_card("Harbour (CD2)", "CD2")
+
+
+# ---------------------------------------------------------------------------
+# Files on the disk
+# ---------------------------------------------------------------------------
+
+def _files(template, library, n, tag, folder=None, name="Harbour"):
+    return [_flac(template, library / BAND / name / (folder or f"CD{n}") / f"{i:02d}.flac", f"T{n}{i}", BAND, tag,
+                  track=i, disc=n) for i in (1, 2)]
+
+
+def test_a_disc_that_goes_leaves_the_other_its_name(cur, shelf, library, template):
+    """Away, the disc keeps its rows and the album its name; removed, the disc
+    left is the album its own tag names, as a first scan of it would make it."""
+    import shutil
+    for n in (1, 2):
+        _files(template, library, n, f"Harbour (CD{n})")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    assert _walk()["added"] == 0 and _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    shutil.rmtree(library / BAND / "Harbour" / "CD1")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    assert not scanner.plan_prune()["file_ids"]                         # a Rescan sets it aside, no more
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    plan = scanner.plan_away_removal()
+    scanner.prune_missing_files(plan["file_ids"], scanner.prune_counts(plan), plan["uncut_ids"])
+    assert _cards(cur) == _one_card("Harbour (CD2)", "CD2")
+
+
+def test_a_retag_of_the_mark_alone_names_the_album_again(cur, shelf, library, template):
+    """The disc's mark is no part of the folder rule's key: no file moves, and
+    the album is called what its tags say now."""
+    one = _files(template, library, 1, "Harbour (CD1)")
+    _walk()
+    for f in one:
+        _tag(f, album="Harbour")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1")
+    for f in one:
+        _tag(f, album="Harbour [CD1]")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour [CD1]", "CD1")
+    _tag(one[0], album="Harbour [CD2]")                                 # half of it
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1")
+
+
+def test_a_disc_retagged_into_a_set_names_it(cur, shelf, library, template):
+    """A copy moved by its tags (move_albums) into its sibling's album."""
+    _files(template, library, 1, "Harbour (CD1)")
+    two = _files(template, library, 2, "Something Else")
+    _walk()
+    assert set(_cards(cur)) == {"Harbour (CD1)", "Something Else"}
+    for f in two:
+        _tag(f, album="Harbour (CD2)")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    for f in two:
+        _tag(f, album="Something Else")
+    _walk()
+    assert _cards(cur) == {**_one_card("Harbour (CD1)", "CD1"), **_one_card("Something Else", "CD2")}
+
+
+def test_the_discs_of_cue_sheets(cur, shelf, library, template):
+    """An image a disc, each with its sheet; and a sheet that goes with its
+    disc's slices leaves the image, tagged as another album, by itself."""
+    sheets = []
+    for n in (1, 2):
+        d = library / BAND / "Harbour" / f"CD{n}"
+        _flac(template, d / "image.flac", f"Side {n}", BAND, f"Image {n}", track=1, disc=n)
+        sheets.append(d / "image.cue")
+        sheets[-1].write_text(f'PERFORMER "{BAND}"\nTITLE "Harbour (CD{n})"\nFILE "image.flac" WAVE\n'
+                              f'  TRACK 01 AUDIO\n    TITLE "A{n}"\n    INDEX 01 00:00:00\n'
+                              f'  TRACK 02 AUDIO\n    TITLE "B{n}"\n    INDEX 01 00:01:00\n')
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+    sheets[0].unlink()
+    _walk()
+    assert _cards(cur) == {**_one_card("Harbour (CD2)", "CD2"), **_one_card("Image 1", "CD1")}
+
+
+def _genres(cur):
+    cur.execute("SELECT al.title, g.name, ag.count FROM album_genres ag JOIN albums al ON al.id = ag.album_id "
+                "JOIN genres g ON g.id = ag.genre_id WHERE ag.source = 'filetag' ORDER BY 1, 2")
+    return cur.fetchall()
+
+
+def test_the_genres_of_a_card_two_albums_became(cur, shelf, library, template):
+    for f in _files(template, library, 1, "Harbour", folder="plain") + _files(template, library, 1, "Harbour (CD1)", name="Box"):
+        _tag(f, genre="Jazz")
+    _walk()
+    assert _genres(cur) == [("Harbour", "Jazz", 2), ("Harbour (CD1)", "Jazz", 2)]
+    for f in _files(template, library, 2, "Harbour (CD2)", name="Box"):
+        _tag(f, genre="Jazz")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2", "plain") and _genres(cur) == [("Harbour", "Jazz", 6)]
+
+
+def test_files_read_again_after_the_rename_count_for_the_album(cur, shelf, library, template):
+    """A re-read of more than one commit renames the album at the first; the
+    genres of the files read after it are that album's."""
+    files = [_flac(template, library / BAND / "Harbour" / "CD1" / f"{i:03d}.flac", f"T{i}", BAND, "Harbour (CD1)",
+                   track=i, disc=1, genre="Rock") for i in range(1, 104)]
+    _walk()
+    for f in files:
+        _tag(f, album="Harbour", genre="Jazz")
+    _walk()
+    assert _cards(cur) == _one_card("Harbour", "CD1") and _genres(cur) == [("Harbour", "Jazz", 103)]
+
+
+def test_an_album_given_its_own_title_back_has_the_set_s(cur, shelf):
+    """album_titles_v1 and trigram_letters_v1 undo a group an album took."""
+    from canon import album_titles
+    from tests.test_library_reread_db import _canon_rename
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    port = _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified'")
+    st = {"files": 0, "tracks_settled": 0, "albums": set()}
+    album_titles.give_own_titles([port], album_titles.copies_of([port]), st)
+    assert _cards(cur) == _one_card("Harbour", "CD1", "CD2")
+
+
+def test_the_canon_undone_leaves_the_set_whole(cur, shelf):
+    """mb_split_editions --revert: the scan-time identity of a disc is its set's."""
+    import mb_split_editions
+    from tests.test_library_reread_db import _canon_rename
+    _import(_disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    assert mb_split_editions.revert_editions()["reverted"] == 0
+    _canon_rename(cur, _cards(cur)["Harbour"][0], "Port", BAND)
+    assert mb_split_editions.revert_editions()["reverted"] == 2
+    assert [dirs for _a, dirs in _cards(cur).values()] == [["CD1", "CD2"]]

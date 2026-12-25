@@ -23,6 +23,11 @@ one album (`uuid_utils.loose_album_uuid`), each folder one copy of it. The
 canon's binding of a copy to a release is an input here, never a second
 writer: a copy it bound stays, or leaves the loose tracks, as that album.
 
+An album of several discs, in one folder or in sibling ones, is called what
+its discs' tags share, never after one of them (``shared_title``, DISC-NAME-1):
+the title this module gives a folder's files is their copy's own, and what the
+copies of an album make of its name is ``scanner.name_by_discs``.
+
 Per-track artist/title stay from each file's own tags, so track identity and
 dedupe are unchanged; a VA-credited fold falls out of the MB release-group canon,
 which is what stops a mix from stealing a real album's identity. Best-effort:
@@ -35,7 +40,7 @@ the scanner, for every folder it imports, and by the canon (``dir_disc``,
 import os
 import re
 from collections import Counter, defaultdict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from discography import release_match_key
 from uuid_utils import normalize
@@ -69,11 +74,14 @@ _BRACKET_MARK_RE = re.compile(r"^\[[^\]]*\]$")
 # marker is deliberately NOT here — "Vol.1"/"Vol.2" denote separate releases in a
 # series (Ambient Highway), which must stay distinct.
 # No word boundary after the marker — "CD1" has none between "cd" and "1".
-_DISC_TAIL_RE = re.compile(
-    r"[\s\-–—/.,:]*[\(\[（［]?\s*\b(?:cd|disc|disk|lp|pt|part|диск)\s*\.?\s*"
-    r"(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b.*$",
-    re.IGNORECASE,
+_DISC_HEAD = (
+    r"[\s\-–—/.,:]*(?P<open>[\(\[（［])?\s*\b(?:cd|disc|disk|lp|pt|part|диск)\s*\.?\s*"
+    r"(?P<disc>\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b"
 )
+_DISC_TAIL_RE = re.compile(_DISC_HEAD + r".*$", re.IGNORECASE)
+# The marker alone, "of 2" with it, and the bracket it closes where it opened one
+_DISC_MARK_RE = re.compile(
+    _DISC_HEAD + r"(?P<of>\s*(?:of|/|из)\s*\d+\b)?(?P<close>\s*[\)\]）］])?", re.IGNORECASE)
 _DVD_TAIL_RE = re.compile(
     r"[\s\-–—/.,:]*[\(\[（［]\s*(?:dvd|blu-?ray|bonus\s+dvd)\s*[\)\]）］]\s*$",
     re.IGNORECASE,
@@ -90,6 +98,71 @@ def dir_disc(directory_path: str):
     last = (directory_path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     m = _DIR_DISC_RE.match(last.strip())
     return m.group(1).lower() if m else None
+
+
+_CLOSES = dict(zip("([（［", ")]）］"))
+
+
+def _closed(title: str) -> str:
+    """The title with the brackets a cut left open closed ("What Sound
+    (Limited Edition" of "What Sound (Limited Edition CD1)")."""
+    due: List[str] = []
+    for c in title:
+        if c in _CLOSES:
+            due.append(_CLOSES[c])
+        elif due and c == due[-1]:
+            due.pop()
+    return title + "".join(reversed(due))
+
+
+class _Unmarked(NamedTuple):
+    disc: str       # what the mark says: "2", "two", "dvd"; "" for a title with none
+    without: str    # the title less the mark alone: "X (CD1) [Mono]" → "X [Mono]"
+    before: str     # the title up to the mark: "X CD1 The Concert" → "X"
+
+
+def _unmarked(title: Optional[str]) -> _Unmarked:
+    whole = " ".join((title or "").split())
+    t = _DVD_TAIL_RE.sub("", whole)
+    m = _DISC_MARK_RE.search(t)
+    if m is None:
+        return _Unmarked("dvd" if t != whole else "", t, t)
+    before = _closed(t[:m.start()])
+    if m["open"] and not m["close"]:        # "(Disc 1: The Concert)": its subtitle is in the mark's bracket
+        without = before
+    else:
+        without = _closed(t[:m.start()] + t[m.end() if m["open"] else max(m.end("disc"), m.end("of")):])
+    return _Unmarked(m["disc"].lstrip("0").lower(), without.lstrip(" -–—/.,:"), before)
+
+
+def shared_title(titles: Iterable[str]) -> Optional[str]:
+    """The title of an album whose files' album tags are ``titles``: the one
+    tag, or, of the discs of one album ("X (CD1)", "X (CD2)"), what their tags
+    share once each has lost its disc's mark (DISC-NAME-1, B-648) — with what
+    follows the mark where they share that too ("X (CD1) [Mono]"), else up to
+    the mark: a disc's own subtitle ("X CD1 The Concert") names the disc.
+    "" where nothing is left ("Disc 1", "Disc 2"): they name no album. None
+    where the tags differ by more than the mark, or say one disc alone — what
+    names such an album is not theirs to say. A part is a disc here as it is to
+    the album key: an album that holds both parts is named by neither."""
+    tags = sorted({t.strip() for t in titles})
+    if len(tags) < 2:
+        return tags[0] if tags else None
+    read = [_unmarked(t) for t in tags]
+    if len({r.disc for r in read}) < 2:
+        return None
+    for form in ("without", "before"):
+        left = [getattr(r, form) for r in read]
+        if len({normalize(t) for t in left}) == 1:
+            return min(left)
+    return None
+
+
+def disc_names(title: Optional[str]) -> Set[str]:
+    """What a title may be told by once its disc's mark is off, as identity
+    compares it: two titles that share one differ by a disc's mark at most."""
+    r = _unmarked(title)
+    return {normalize(r.without), normalize(r.before)}
 
 
 def group_key(album_title: Optional[str], album_credit: Optional[str]) -> Tuple[str, str]:
@@ -122,6 +195,21 @@ def lifted_title(directory_path: str) -> str:
     which names the release where a mark names its format."""
     names = _folder_names(directory_path)
     return next((n for n in names if not bracket_mark(n)), names[0] if names else "")
+
+
+def folder_title(directory_path: str, credit: Optional[str],
+                 in_library: Callable[[str], bool]) -> Optional[str]:
+    """The album a folder names whose discs' tags name none (_album_key's "":
+    "Disc 1", "Disc 2"): its lifted_title. None where the folder names none
+    either: a disc's or a bracket's mark, the artist's own name (_loose_credit
+    reads it so), or no folder inside the library — its root, or one above it."""
+    name = lifted_title(directory_path)
+    if not _album_key(name) or bracket_mark(name) or normalize(name) == normalize(credit or ""):
+        return None
+    path = directory_path.replace("\\", "/").rstrip("/")
+    while _basename(path) != name:
+        path = path.rpartition("/")[0]
+    return name if in_library(path) else None
 
 
 def _numbered_tracklist(group: List[dict]) -> bool:

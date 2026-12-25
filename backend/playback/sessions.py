@@ -360,7 +360,9 @@ def _write_snapshot(cur, active: dict, snapshot: list, stop_at: Optional[tuple[i
     # after the fact, so a file or an album that left the catalogue while
     # queued is NULL (ON DELETE SET NULL) and a track that did is no row (ON
     # DELETE CASCADE) — what those deletes would have left of a row written
-    # before them. The queue re-binds a slot whose file went
+    # before them; the album of a file that is here is the file's own, where
+    # the one it was queued from goes by another id now (a rename is a new
+    # id). The queue re-binds a slot whose file went
     # (PlaybackManager.rebind_files); this covers the moment before that
     # lands. A track the canon rewrote is the one _slots_now read.
     execute_values(
@@ -368,12 +370,13 @@ def _write_snapshot(cur, active: dict, snapshot: list, stop_at: Optional[tuple[i
         "INSERT INTO session_tracks "
         "(session_id, position, track_id, media_file_id, album_id, "
         " stop_seconds) "
-        "SELECT v.session_id, v.position, t.id, mf.id, al.id, v.stop "
+        "SELECT v.session_id, v.position, t.id, mf.id, COALESCE(al.id, av.album_id), v.stop "
         "FROM (VALUES %s) AS v(session_id, position, track_id, "
         "                      media_file_id, album_id, stop) "
         "JOIN tracks t ON t.id = v.track_id "
         "LEFT JOIN media_files mf ON mf.id = v.media_file_id "
-        "LEFT JOIN albums al ON al.id = v.album_id",
+        "LEFT JOIN albums al ON al.id = v.album_id "
+        "LEFT JOIN album_variants av ON av.id = mf.album_variant_id",
         [(active["id"], i, tid, mid, aid,
           stop_at[1] if stop_at is not None and stop_at[0] == i else None)
          for i, (tid, mid, aid) in enumerate(snapshot)],
