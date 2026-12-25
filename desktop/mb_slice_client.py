@@ -76,8 +76,10 @@ _NAMED = ("mb_artist", "mb_release_group")
 # questions, nor for a rebuild's.
 CLASHES_ASKED = 3
 # Of an answer that won those against the held one, the clashes asked about at
-# once: each is a question or two, and the name waits a run for every such lot.
-_CLASHES_AT_ONCE = 25
+# once, a question or two each: the name waits a run for every such lot, and the
+# few answers of one author that are asked about (slice_trust.asked_about) are
+# spent on it. Behind everything else MusicBrainz is asked.
+_CLASHES_AT_ONCE = 500
 
 # The column kinds of the slice tables (001_initial.sql), what a cell must be
 # before it reaches SQL: an MBID in its canonical form, a string PostgreSQL
@@ -990,25 +992,26 @@ def _lacks(conn, nk: str, held: _Held, core: dict, rows: Dict[str, list]) -> Opt
         if word is None:
             need.append(("release", release))
         elif word[0] != "unknown":
-            # Which recordings a release's tracks are of, and whose group it is
-            # in, is MusicBrainz's to say: that it knows a recording, or the
-            # release, says nothing of this place.
+            # Which recordings a release's tracks are of, and whose it is, is
+            # MusicBrainz's to say: that it knows a recording, or the release,
+            # says nothing of this place. In another group it counts when it is
+            # by an artist this answer names: the held group was merged into
+            # that one, or the release moved there.
             left_out = stay[group, release] - has
             with conn.cursor() as cur:
-                cur.execute("""SELECT r.release_group::text, count(DISTINCT t.recording)
+                cur.execute("""SELECT count(DISTINCT t.recording),
+                                      r.release_group = %(group)s::uuid OR EXISTS (
+                                          SELECT 1 FROM mbws_credits c
+                                           WHERE c.owner_kind = 'release' AND c.owner = r.mbid
+                                             AND c.artist = ANY(%(artists)s::uuid[]))
                                  FROM mbws_tracks t JOIN mbws_releases r ON r.mbid = t.release
-                                WHERE t.release = %s::uuid AND t.recording = ANY(%s::uuid[]) GROUP BY 1""",
-                            (word[1] or release, sorted(left_out)))
-                its_group, on_it = cur.fetchone() or (group, 0)
-            if 2 * on_it <= len(left_out):
+                                WHERE t.release = %(release)s::uuid AND t.recording = ANY(%(left_out)s::uuid[])
+                                GROUP BY r.mbid""",
+                            {"group": group, "artists": sorted(artists), "release": word[1] or release,
+                             "left_out": sorted(left_out)})
+                on_it, counts = cur.fetchone() or (0, False)
+            if 2 * on_it <= len(left_out) or not counts:
                 continue
-            if its_group != group:
-                merged = mb_asks.answer(conn, "release_group", group)
-                if merged is None:
-                    need.append(("release_group", group))
-                    continue
-                if merged[1] != its_group:
-                    continue
             return why, []
     return (why, need) if need else None
 

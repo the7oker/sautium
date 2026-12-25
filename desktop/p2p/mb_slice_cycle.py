@@ -237,6 +237,7 @@ class MbSliceCycle:
         # for, and source → the dump of its refused answer: that source is asked
         # no more about this event, while another is still to be heard on it
         self._refused: dict[str, tuple[str, dict[str, str]]] = {}
+        self._dropped: set[str] = set()         # the sources that failed since the last search
 
     # ------------------------------------------------------------ lifecycle
 
@@ -373,6 +374,7 @@ class MbSliceCycle:
         dumps = [(api, node) for api, node, health in sources if health.get("mb_dump")]
         self._dumps = {node for _api, node in dumps}
         if probed:
+            self._dropped.clear()
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, write_settings, self.db_dsn, {
                 SOURCES_KEY: [{"url": api.base_url, "kind": "replica", "node": api.peer_pubkey}
@@ -520,7 +522,7 @@ class MbSliceCycle:
                         logger.warning("MB slice: %s refuses this node's requests: %s",
                                        node[:16], stats["refused"])
                         reasons.add("error")
-                        self._sources.drop(node)
+                        self._drop(node)
                         leftovers.extend(rest(i + 1))
                         break
                     if "retry_after" in stats:
@@ -530,7 +532,7 @@ class MbSliceCycle:
                         leftovers.extend(rest(i + 1))
                         break
                     reasons.add("error")
-                    self._sources.drop(node)
+                    self._drop(node)
                     continue
                 imported_any = True
                 # A dump node has every name it is asked for: one it leaves
@@ -553,14 +555,15 @@ class MbSliceCycle:
             remaining = leftovers
         if remaining:
             logger.info(f"MB slice: {len(remaining)} name(s) not served this cycle — they stay pending")
-        # What every source that holds the dump said of a name may not take the
-        # held answer's place: it is closed for that dump. One a source's answer
-        # waits for is asked again, whatever the others said, and so is one that
-        # a source has not answered for: of that source alone.
+        # What every source said of a name may not take the held answer's place:
+        # it is closed for that dump. One a source's answer waits for is asked
+        # again, whatever the others said, and so is one that a source has not
+        # answered for — of that source alone: a node whose own dump is not so
+        # late yet is one, and so is one that failed, until a search is without it.
         closed = {x: max(refused[x].values()) for x in remaining
-                  if refused.get(x) and x not in waiting
+                  if refused.get(x) and x not in waiting and not self._dropped
                   and all(node in refused[x] or x in heard.get(node, ())
-                          for _api, node in peers if holds.get(node, "") >= outdated[x])}
+                          for _api, node in peers if node in self._dumps or holds.get(node, "") >= outdated[x])}
         if closed:
             await loop.run_in_executor(None, close_outdated, self.db_dsn, closed)
         for x in needs:
@@ -583,6 +586,11 @@ class MbSliceCycle:
             # More waits than one run draws: the stream goes on, at its pace.
             self.request("stream")
         return total
+
+    def _drop(self, node: str) -> None:
+        """The source failed: out of the runs until the next search finds it."""
+        self._sources.drop(node)
+        self._dropped.add(node)
 
     async def _paced(self, node: str) -> None:
         """Wait until this node may ask `node` again: PACKET_GAP after its
@@ -608,7 +616,7 @@ class MbSliceCycle:
         except Exception as e:
             logger.warning("MB slice: source %s failed (%s) — skipped this run", str(node)[:16], e,
                            exc_info=True)
-            self._sources.drop(node)
+            self._drop(node)
             return None
 
     async def _publish(self, *, pending: int, served: int, unserved: int, reason: str,

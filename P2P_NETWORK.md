@@ -2174,8 +2174,9 @@ MusicBrainz's word either:
   say it had any;
 - one that lacks more than half of the held recordings of the groups that stay
   does when MusicBrainz's tracklists of three of the releases they were on are
-  without them too, or have the release in another group: that it knows a
-  recording says nothing of where it is;
+  without them too, or the release is in another group and by none of the
+  artists this answer names (one of theirs moved there, or its group was
+  merged): that it knows a recording says nothing of where it is;
 - one whose rows clash with rows here does when it is right in each clash
   judged and its author has a win left that day (three, a rebuild each). Then
   what carries the false rows loses whole, and the rebuild lands it; so past
@@ -2188,21 +2189,24 @@ MusicBrainz's word either:
   node's own.
 
 Each is a question MusicBrainz can answer, and it is asked then — ten at most
-at a time (for the clashes past the first three, once those are won, 25 rows'),
+at a time (for the clashes past the first three, once those are won, 500 rows'),
 and about three answers of one author to one name a month. Every source of the
 run is heard first. A name one of whose answers waits for MusicBrainz stays
-open for the next run, and so does one that a source which holds the dump has
-not answered for (it was limited, or its build budget was spent): that source
-is asked again, one whose answer was refused is not, until the next event or
-the process's next start. Refused by all, the name is closed for that dump. What
-this node passes on stays the held answer. What is left: a source can keep one
-new group of an artist from a node for a month, by an answer that leaves it out
-while no other source is reachable; two rows of one id that MusicBrainz knows
-both as MBIDs of its own cannot be told apart, and the held one stays; an answer
-too large to be kept takes no place while its rows clash; an artist MusicBrainz
-renamed with no alias left keeps his held answer, as he did before; and what a
-false first answer put into a table nothing can be asked about (a credit) goes
-only with the next rebuild.
+open for the next run, and so does one that a source has not answered for: it
+was limited, its build budget was spent, it failed and no search has been
+without it since, or it is a dump node that has no dump so late yet. That
+source is asked again; one whose answer was refused is not, until the next event
+or the process's next start. Refused by all, the name is closed for that dump.
+What this node passes on stays the held answer.
+
+What is left: a source can keep one new group of an artist from a node for a
+month, by an answer that leaves it out while no other source that holds the
+dump is reachable; two rows of one id that MusicBrainz knows both as MBIDs of
+its own cannot be told apart, and the held one stays; an answer too large to be
+kept takes no place while its rows clash; an artist MusicBrainz renamed with no
+alias left keeps his held answer, as he did before; and what a false first
+answer put into a table nothing can be asked about (a credit) goes only with the
+next rebuild.
 
 A listed group that an answer leaves out or names without tracks is asked of the
 next source too, and again after the next list, whoever said so before: a few

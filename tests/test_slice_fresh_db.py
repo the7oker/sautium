@@ -16,6 +16,7 @@ lacks what the held one says does not take its place, unless MusicBrainz says
 the same."""
 
 import asyncio
+import functools
 import json
 import sys
 import threading
@@ -39,7 +40,8 @@ from desktop.mb_slice_client import MBSliceClient  # noqa: E402
 from desktop.p2p import mb_slice_cycle, mb_slice_queries as q, slice_rebuild  # noqa: E402
 from desktop.p2p.sync_walk import DeadAddresses  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Library, Slice, credit, drain, gid  # noqa: E402
-from tests.slice_certs import certificate, dump_version, pub, trust  # noqa: E402
+from tests import slice_certs  # noqa: E402
+from tests.slice_certs import certificate, pub, trust  # noqa: E402
 
 A = gid("sade")
 SONGS = {title: [(f"{title} {w}", 200 + i * 9 + len(title)) for i, w in enumerate(words)]
@@ -47,6 +49,12 @@ SONGS = {title: [(f"{title} {w}", 200 + i * 9 + len(title)) for i, w in enumerat
                               "Second Album": ["fern", "gorse", "hazel", "iris", "juniper"],
                               "Third Album": ["kelp", "larch", "maple", "nettle", "olive"],
                               "Fourth Album": ["pine", "quince", "rowan", "sedge", "thyme"]}.items()}
+
+
+@functools.cache
+def dump_version(days_ago: int) -> str:
+    """One dump a day: asked twice, a second apart, it is the same one."""
+    return slice_certs.dump_version(days_ago)
 
 
 @pytest.fixture(scope="module")
@@ -90,13 +98,14 @@ class Net:
     def __init__(self, conn, dsn, fake, dump):
         self.conn, self.dsn, self.fake, self.dump, self.sources = conn, dsn, fake, dump, [dump]
         self.published: list = []
+        self.searched = False                   # the next runs' sources are of a new search
         with dump.conn.cursor() as cur:
             s = Slice(cur)
             self.credit = s.credit((s.artist(A, "Sade"), "Sade"))
         fake.artist(A, "Sade")
 
         async def find():
-            return [(s, s.peer_pubkey, s.says) for s in self.sources], False
+            return [(s, s.peer_pubkey, s.says) for s in self.sources], self.searched
 
         async def publish(**state):
             self.published.append(state)
@@ -183,7 +192,7 @@ def net(scratch_dsn, dump_dsn, monkeypatch):
     with conn.cursor() as cur:
         cur.execute("TRUNCATE mb_slice_fetches, mb_slice_blobs, slice_index, slice_clashes, slice_penalties, "
                     "p2p_identities, listening_history, " + ", ".join(q.SLICE_TABLES) + " CASCADE")
-        cur.execute("DELETE FROM user_settings WHERE key LIKE 'mb_slice.%'")
+        cur.execute("DELETE FROM user_settings WHERE key LIKE 'mb_slice.%' OR key = 'mb.search_sources'")
     dump = Source(holder, dump_version(60))
     monkeypatch.setattr(q, "local_dump_available", lambda c: dump.version)
     monkeypatch.setattr(q, "dump_version_file", lambda: dump.version)
@@ -880,7 +889,16 @@ def _another_s_release(cur) -> None:
                        [(f"foreign {n}", 200000, gid(f"foreign {n}")) for n in range(10)])
 
 
-@pytest.mark.parametrize("honest, false", [(True, None), (False, _on_other_recordings), (False, _another_s_release)])
+def _another_s_release_under_his_name(cur) -> None:
+    """The same, that somebody named as he is."""
+    _another_s_release(cur)
+    other = Slice(cur).artist(_OTHER, "Sade")
+    cur.execute("INSERT INTO mb_artist_credit_name (artist_credit, position, artist, name) "
+                "SELECT artist_credit, 5, %s, 'Sade' FROM mb_release WHERE gid = %s", (other, gid("release alien")))
+
+
+@pytest.mark.parametrize("honest, false", [(True, None), (False, _on_other_recordings), (False, _another_s_release),
+                                           (False, _another_s_release_under_his_name)])
 def test_recordings_the_tracks_are_not_on_any_more_keep_no_answer_out(net, honest, false):
     """MusicBrainz knows them, and that says nothing of these albums: its
     editors put the tracks on other recordings of his — or his first answer
@@ -918,21 +936,27 @@ def test_recordings_the_tracks_are_not_on_any_more_keep_no_answer_out(net, hones
     assert net.sql(_TRACKS, gid("group Third Album")) == [(5,)]
 
 
-def test_recordings_left_out_of_a_group_musicbrainz_merged_since_are_missed_too(net):
-    """Its release is another group's now: MusicBrainz is asked whose."""
+@pytest.mark.parametrize("known", [False, True])
+def test_recordings_left_out_of_a_group_musicbrainz_merged_since_are_missed_too(net, known):
+    """Its release is another group's now, and still his — also where his list
+    was read before the merge and names the old one."""
     net.releases("First Album")
     net.copy("First Album")
     net.ask()
     net.canon()
     net.days(58)
+    net.releases("Third Album")
+    if known:
+        net.canon()
     group, into = gid("group First Album"), gid("an older entry")
     net.fake.release_group(into, "First Album", credit(("Sade", A)), first_release_date="1984")
     net.fake.merge("release_group", group, into)
     net.fake.credited[A].remove(group)
     net.fake.entities["release"][gid("release First Album")]["release-group"] = net.fake.entities["release_group"][into]
-    net.releases("Third Album")
-    net.canon()
+    if not known:
+        net.canon()
     net.days(12)
+    net.sql("DELETE FROM mbws_answers WHERE kind = 'release'")
     held = net.held()
     net.dump.version = dump_version(2)
     liar = Rewritten(net, _on_other_recordings, "DELETE FROM mb_track t USING mb_medium m, mb_release r "
@@ -942,6 +966,7 @@ def test_recordings_left_out_of_a_group_musicbrainz_merged_since_are_missed_too(
         net.ask()
         drain()
     assert liar.asked and net.held()[1:] == held[1:]
+    assert net.outdated() == {}                 # nothing waits: MusicBrainz still has them
 
 
 def test_two_authors_who_name_an_album_without_its_tracks_do_not_keep_it_from_a_third(net):
@@ -1189,9 +1214,27 @@ def test_a_source_that_never_answers_costs_the_others_one_request_an_event(net):
     net.sql("UPDATE mbws_artist_release_groups SET browsed_at = browsed_at + interval '3 days'")
     net.ask()                                   # his list was read again
     assert len(liar.asked) == 2
-    net.sources = [liar]                        # the other is gone: everyone there was heard
+    net.sources = [liar]                        # the one that failed is left out until the next search
+    net.ask()
+    assert set(net.outdated()) == {"sade"}
+    net.searched = True                         # which is without it: everyone there was heard
     net.ask()
     assert len(liar.asked) == 2 and net.outdated() == {}
+
+
+def test_a_name_refused_waits_for_a_dump_node_whose_dump_is_not_so_late_yet(net):
+    _outrun(net)
+    held = net.held()
+    liar, behind = Rewritten(net, _SOMEONE), Says(net, {"mb_dump": dump_version(6)})
+    net.sql("UPDATE mbws_artist_release_groups SET browsed_at = now() - interval '4 days'")
+    net.sources = [liar, behind]
+    net.ask()
+    net.ask()
+    assert net.held() == held and set(net.outdated()) == {"sade"}
+    assert (len(liar.asked), behind.asked) == (1, [])
+    net.sources[1] = net.dump                   # it loaded one
+    net.ask()
+    assert net.held()[1] == net.dump.peer_pubkey
 
 
 def _kept_up_to(monkeypatch, size: int) -> None:
@@ -1200,8 +1243,8 @@ def _kept_up_to(monkeypatch, size: int) -> None:
 
 
 def _long(net) -> None:
-    """MusicBrainz and the dump node have an album of thirty songs of his."""
-    songs = [(f"long {n}", 100) for n in range(30)]
+    """MusicBrainz and the dump node have an album of many songs of his."""
+    songs = [(f"long {n}", 100) for n in range(200)]
     with net.dump.conn.cursor() as cur:
         mb_fakes.record(Slice(cur), net.credit, "Long", songs)
     cr = credit(("Sade", A))
@@ -1210,8 +1253,8 @@ def _long(net) -> None:
 
 
 def test_the_rows_of_a_false_answer_too_large_to_keep_hold_no_other_up_for_long(net, monkeypatch):
-    """Thirty false rows no blob tells of: MusicBrainz is asked about three,
-    then about the rest at once."""
+    """Two hundred false rows no blob tells of: MusicBrainz is asked about
+    three, then about the rest at once, while its author's dumps are few."""
     _long(net)
     net.releases("First Album", "Second Album")
     net.copy("First Album")
@@ -1226,13 +1269,11 @@ def test_the_rows_of_a_false_answer_too_large_to_keep_hold_no_other_up_for_long(
     net.sql("DELETE FROM slice_clash_wins")
     net.sql("DELETE FROM mbws_answers WHERE kind = 'recording'")
     _a_month_on(net)
-    for _ in range(3):
-        if net.held()[1] == first.peer_pubkey:
-            net.ask()
-            drain()
+    drain()
+    net.ask()
     assert net.held()[1] == net.dump.peer_pubkey
     slice_rebuild.rebuild(net.conn)
-    assert net.sql(_TRACKS, gid("group Long")) == [(30,)]
+    assert net.sql(_TRACKS, gid("group Long")) == [(200,)]
 
 
 def test_the_rows_nobody_s_answer_brought_go_with_the_rebuild(net):
@@ -1256,7 +1297,7 @@ def test_the_rows_nobody_s_answer_brought_go_with_the_rebuild(net):
     assert net.held()[1] == net.dump.peer_pubkey
     assert net.sql("SELECT count(*) FROM mbws_answers WHERE kind = 'recording' AND status = 'unknown'") == [(3,)]
     slice_rebuild.rebuild(net.conn)
-    assert net.sql(_TRACKS, gid("group Long")) == [(30,)]
+    assert net.sql(_TRACKS, gid("group Long")) == [(200,)]
 
 
 _GUEST = gid("a guest")
