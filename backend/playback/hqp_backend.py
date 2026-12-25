@@ -3161,8 +3161,9 @@ class HqpBackend(PlayerBackend):
         resume of a DSP change that stops HQPlayer, once they are carried out
         (_carrying): a hand-back in between is a rebuild newer than they are,
         which drops them (B-528). It stays due, for their end to ask for; so
-        it does where HQPlayer did not say what it holds, a stop is under way
-        or a start is (_start_on_its_way): the poller's reads see that end."""
+        it does where HQPlayer did not say what it holds, gives no verdict on
+        the entry it opens (_playing), a stop is under way or a start is
+        (_start_on_its_way): the poller's reads see that end."""
         with self._press_lock:
             pressed = self._live(self._pressed) is not None
             carried = self._left_to_carry = not pressed and self._carrying > 0
@@ -3178,7 +3179,8 @@ class HqpBackend(PlayerBackend):
         def read(h: HQPlayerClient) -> tuple:
             status = h.get_status()
             if (status is None or not status.state.known or status.state == PlaybackState.STOPREQ
-                    or (status.state == PlaybackState.STOPPED and self._start_on_its_way())):
+                    or (status.state == PlaybackState.STOPPED and self._start_on_its_way())
+                    or self._playing(status, mutating=True) is None):
                 return None, None       # nor asked into the silence: its gate would refuse it
             playlist = h.get_playlist()
             return status, (playlist if h.last_error is None else None)

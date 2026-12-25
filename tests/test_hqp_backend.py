@@ -14903,6 +14903,30 @@ def test_a_hand_back_between_two_tracks_never_stops_the_music(fake, output, monk
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
 
 
+def test_a_hand_back_that_meets_an_entry_hqplayer_opens_comes_at_a_later_answer(fake, output, monkeypatch):
+    """HQPlayer is to get back a track it missed. As the hand-back asks, it
+    opens an entry of ours: playing, on no entry, named by nothing. That is
+    no verdict — not another controller's entry — and HQPlayer gets the track
+    at an answer that gives one, no Play needed."""
+    mgr, b = output
+    _unpolled(b)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    follow, met = b._follow_queue, []
+
+    def as_it_opens():
+        if not met:
+            met.append(1)
+            fake.opening = 1
+        return follow()
+    monkeypatch.setattr(b, "_follow_queue", as_it_opens)
+    n = len(fake.commands)
+    _polled(b)
+    assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)] and b._mirror == "step",
+                 timeout=20), (b._mirror, b._reconverge_due, fake.playlist)
+    assert _edits_sent(fake, n) == ["PlaylistAdd"], _edits_sent(fake, n)
+
+
 def test_the_music_a_filter_change_stopped_goes_on_before_a_hand_back(fake, output, monkeypatch):
     """HQPlayer is to get back a track it missed; the person changes the
     filter, and HQPlayer stops for its build. The hand-back finds it stopped
