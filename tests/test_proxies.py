@@ -198,6 +198,7 @@ def test_the_updaters_git_goes_as_the_nodes_clients_do(server, proxy, monkeypatc
         monkeypatch.delenv(name.upper())
     named = proxy.url.replace("http://", "http://me:a-password@")
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": named, "https": named})      # the settings do
+    monkeypatch.setattr(updater, "_answered", None)
     ls_remote("http://updates.example.com/x.git")
     assert proxy.asked[0].startswith("http://updates.example.com/x.git/info/refs?")
     assert "a-password" not in str(commands)            # which every account of the machine can read
@@ -213,9 +214,9 @@ def test_windows_git_takes_a_certificate_whose_revocation_nobody_answers_for(mon
     monkeypatch.setattr(updater.sys, "platform", "win32")
     monkeypatch.setattr(updater.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(updater.subprocess, "Popen", popen)
-    for asks in (None, "https://github.com/x/y.git"):
+    for road in (None, {}):
         with pytest.raises(OSError):
-            updater._git_bytes(["fetch"], str(tmp_path), asks=asks)
+            updater._git_bytes(["fetch"], str(tmp_path), road=road)
     assert asked == [["git", "fetch"], ["git", "-c", "http.schannelCheckRevoke=best-effort", "fetch"]]
 
 

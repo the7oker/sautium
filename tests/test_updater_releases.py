@@ -7,11 +7,13 @@ move itself when the tree carries edits: the tree a carrier installed —
 Real git repositories in a temp dir, `origin` a bare one, throwaway keys."""
 
 import errno
+import http.server
 import os
 import subprocess
 import sys
 import threading
 import types
+import urllib.request
 from pathlib import Path
 
 import psutil
@@ -708,6 +710,91 @@ def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
     assert world.check() is None
     # what it ran ended with it
     assert not [p for p in psutil.process_iter(["cmdline"]) if str(hanging) in (p.info["cmdline"] or [])]
+
+
+@pytest.fixture
+def behind_a_proxy(world, monkeypatch):
+    """The managed tree's origin on the web, and settings of the system that
+    name a proxy which takes no git; what each was asked."""
+    asked = {"origin": 0, "proxy": 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path.startswith("http://"):
+                asked["proxy"] += 1
+                self.send_error(403)
+                return
+            asked["origin"] += 1
+            path, _, query = self.path.partition("?")
+            told = {"GIT_PROJECT_ROOT": str(world.tmp), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+                    "QUERY_STRING": query, "REQUEST_METHOD": self.command,
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                    "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                    "GIT_PROTOCOL": self.headers.get("Git-Protocol", "")}
+            said = subprocess.run(["git", "http-backend"], input=body, env={**os.environ, **told},
+                                  capture_output=True).stdout
+            head, _, content = said.partition(b"\r\n\r\n")
+            headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+            self.send_response(int(headers.pop("Status", "200").split()[0]))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_GET = do_POST = _any
+
+        def log_message(self, *args):
+            pass
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    here = f"http://127.0.0.1:{web.server_address[1]}"
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": here})
+    monkeypatch.setattr(updater.proxies, "near", lambda host: False)
+    monkeypatch.setattr(updater, "_answered", None)
+    git(world.managed, "remote", "set-url", "origin", f"{here}/origin.git")
+    yield asked
+    web.shutdown()
+    web.server_close()
+
+
+def test_updates_arrive_past_a_proxy_that_takes_no_git(world, behind_a_proxy, caplog):
+    """git never read the system's settings, so where their proxy refuses it
+    a launcher before 0.3.22 updated all the same."""
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    assert world.check().offered.name == "v0.2.0"
+    assert behind_a_proxy["proxy"] == 1             # gone round once, not at each question
+    assert updater.perform_update(Services(), {})[0] is True and world.head() == tip
+    git(world.managed, "remote", "set-url", "origin", git(world.managed, "remote", "get-url", "origin") + ".gone")
+    updater._answered = None
+    assert world.check() is None
+    assert "403" in caplog.records[-1].getMessage()         # the first road's word, not the second's 404
+
+
+def test_the_two_roads_to_origin_share_one_wait(monkeypatch):
+    clock, waits = [0.0], []
+
+    def hangs(args, cwd, stdin, timeout, flushed, road):
+        clock[0] += timeout
+        waits.append((road, timeout))
+        raise updater.UpdateError(f"no answer by {road}")
+    monkeypatch.setattr(updater, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(updater, "_origin", lambda cwd: "https://origin")
+    monkeypatch.setattr(updater.proxies, "for_child", lambda url: [{"https_proxy": "p"}, {}])
+    monkeypatch.setattr(updater, "_git_bytes", hangs)
+    monkeypatch.setattr(updater, "_answered", None)
+    for how, taken in (({"timeout": 120, "patience": 60}, [({"https_proxy": "p"}, 60), ({}, 60)]),
+                       ({"timeout": 1800}, [({"https_proxy": "p"}, 1800)])):
+        waits.clear()
+        with pytest.raises(updater.UpdateError, match="by {'https_proxy'"):
+            updater._ask_origin([], None, **how)
+        assert waits == taken
 
 
 def test_a_check_with_no_room_says_so(world, monkeypatch):

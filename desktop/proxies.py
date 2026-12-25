@@ -20,6 +20,7 @@ client in the tree to it.
 import ipaddress
 import urllib.parse
 import urllib.request
+from typing import List
 
 from desktop.p2p.addrs import canon_host, is_internet_vantage
 
@@ -70,13 +71,18 @@ def _plain_http() -> urllib.request.OpenerDirector:
 BACKEND = _plain_http()
 
 
-def for_child(url: str) -> dict:
-    """What a program that reads the environment and not the system's settings
-    (git) needs there to go to `url` as the node's own clients do."""
+def for_child(url: str) -> List[dict]:
+    """The roads to `url` of a program that reads the environment and not the
+    system's settings (git), each as what to put there, in the order to try
+    them: as the node's own clients go, and where that is by a proxy the
+    program would not have found by itself, without it."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     if near(host):
-        return {"no_proxy": "*"}
+        return [{"no_proxy": "*"}]
     named = {} if urllib.request.proxy_bypass(host) else urllib.request.getproxies()
     proxy = named.get(parts.scheme) or named.get("all")
-    return {f"{parts.scheme}_proxy": proxy} if proxy else {}
+    if not proxy:
+        return [{}]
+    by_proxy = {f"{parts.scheme}_proxy": proxy}
+    return [by_proxy] if urllib.request.getproxies_environment() else [by_proxy, {}]

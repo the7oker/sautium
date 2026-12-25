@@ -42,6 +42,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -238,21 +239,21 @@ def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30,
 
 
 def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeout: int = 60,
-               flushed: bool = False, asks: Optional[str] = None) -> subprocess.CompletedProcess:
+               flushed: bool = False, road: Optional[dict] = None) -> subprocess.CompletedProcess:
     """A git command whose output stays the bytes git wrote: a signature
     covers a tag object byte for byte, and a text decode may alter it.
     `flushed`: what it wrote under .git — objects, index, refs — is on the
-    disk when it ends, which git does not see to by itself. `asks`: the
-    address it goes to, by the system's proxy where one is named."""
+    disk when it ends, which git does not see to by itself. `road`: it goes
+    to origin, by this of proxies.for_child's (_ask_origin)."""
     if cwd is None:
         from desktop.utils import get_project_root
         cwd = str(get_project_root())
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     own = ["-c", "core.fsync=all"] if flushed else []
-    if asks:
+    if road is not None:
         # In the environment, never on the command line, which every account
         # of the machine can read: a proxy's address may hold a password
-        kwargs["env"] = dict(os.environ, **proxies.for_child(asks))
+        kwargs["env"] = dict(os.environ, **road)
         if sys.platform == "win32":
             # The bundled git verifies through Windows (schannel is its only
             # TLS), and by itself refuses a certificate whose revocation
@@ -265,11 +266,54 @@ def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeou
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             _end(proc)
-            raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
+            raise UpdateError(f"git {args[0]} gave no answer in {timeout:.0f} s") from exc
         except BaseException:
             _end(proc)
             raise
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+# The road to origin that answered last. A check asks origin several times: one
+# whose proxy refuses git, or is gone, goes round it once, not at each.
+_answered: Optional[dict] = None
+
+
+def _ask_origin(args: List[str], cwd: Optional[str], stdin: bytes = b"", *, timeout: int,
+                patience: Optional[int] = None, flushed: bool = False) -> subprocess.CompletedProcess:
+    """A git command that goes to origin: by the system's proxy, and where
+    that fails once more without it, as every launcher before 0.3.22 asked. A
+    proxy that takes no git, or one a program that is gone left in the
+    settings, must not end the updates that arrive past it. Both within
+    `timeout`, the first road within `patience` of it: a fetch, which may be
+    long, has none, for it goes by a road that has just answered. Where
+    neither does, the first one's word is the one told."""
+    global _answered
+    roads = proxies.for_child(_origin(cwd))
+    if _answered == roads[-1]:
+        roads.reverse()
+    over = time.monotonic() + timeout
+    said = None
+    for road in roads:
+        left = over - time.monotonic()
+        if left <= 0:
+            break
+        if patience and road is not roads[-1]:
+            left = min(left, patience)
+        try:
+            answer = _git_bytes(args, cwd, stdin, left, flushed=flushed, road=road)
+        except UpdateError as exc:
+            answer = exc
+        if isinstance(answer, subprocess.CompletedProcess) and answer.returncode == 0:
+            if said is not None:
+                logger.info(f"git goes to origin {'by' if road else 'without'} the system's proxy: "
+                            "the other road failed")
+            _answered = road
+            return answer
+        said = said or answer
+    _answered = None
+    if isinstance(said, UpdateError):
+        raise said
+    return said
 
 
 def _end(proc: subprocess.Popen) -> None:
@@ -648,7 +692,7 @@ def _remote_releases(cwd: Optional[str]) -> List[Tuple[Tuple[int, int, int], str
     with whether it is annotated (ls-remote prints its peeled `^{}` line):
     a lightweight tag is no release and is never fetched. Names are matched
     as bytes: nothing else a pusher names is ever decoded."""
-    result = _git_bytes(["ls-remote", "origin", "refs/tags/v*"], cwd, timeout=120, asks=_origin(cwd))
+    result = _ask_origin(["ls-remote", "origin", "refs/tags/v*"], cwd, timeout=120, patience=60)
     if result.returncode != 0:
         raise UpdateError(f"git ls-remote failed: {result.stderr.decode(errors='replace').strip()}")
     names, annotated = [], set()
@@ -712,8 +756,8 @@ def _probe(names: List[str], cwd: Optional[str]) -> dict:
     the long timeout lets a slow line finish it rather than fail every check."""
     git = _probe_repository(cwd)
     refspecs = "".join(f"+refs/tags/{name}:refs/tags/{name}\n" for name in names).encode()
-    fetched = _git_bytes(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
-                                "origin"], cwd, refspecs, timeout=1800, asks=_origin(cwd))
+    fetched = _ask_origin(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
+                                 "origin"], cwd, refspecs, timeout=1800)
     if fetched.returncode != 0:
         raise UpdateError(f"git fetch of the release tags failed: {fetched.stderr.decode(errors='replace').strip()}")
     objects = _objects([f"refs/tags/{name}" for name in names], git, cwd)
@@ -723,8 +767,8 @@ def _probe(names: List[str], cwd: Optional[str]) -> dict:
 def _fetch_release(name: str, oid: str, cwd: Optional[str]) -> bool:
     """Fetch a release that verified in the probe, history and all; False
     when origin's tag is no longer the object that verified."""
-    result = _git_bytes(["fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{name}:{RELEASE_REFS}{name}"],
-                        cwd, timeout=1800, flushed=True, asks=_origin(cwd))
+    result = _ask_origin(["fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{name}:{RELEASE_REFS}{name}"],
+                         cwd, timeout=1800, flushed=True)
     if result.returncode != 0:
         raise UpdateError(f"git fetch of {name} failed: {result.stderr.decode(errors='replace').strip()}")
     return _rev(f"{RELEASE_REFS}{name}", cwd) == oid
