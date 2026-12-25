@@ -317,18 +317,15 @@ _CALLED_SQL = f"""
 INSERT INTO _called
 WITH tag AS (
     SELECT DISTINCT v.variant, f_unaccent({_norm('v.name')}) AS name
-      FROM unnest(%(variants)s::int[], %(names)s::text[]) AS v(variant, name)),
-told AS (
-    SELECT DISTINCT md.release FROM _recs r JOIN mb_track mt ON mt.recording = r.id JOIN mb_medium md ON md.id = mt.medium
-     WHERE r.claims <> 0)
+      FROM unnest(%(variants)s::int[], %(names)s::text[]) AS v(variant, name))
 SELECT x.variant, bit_or(x.bits)
   FROM (SELECT tag.variant, {versions.mostly(versions.claims('mt.name'))} AS bits
-          FROM told
-          JOIN mb_release rl ON rl.id = told.release AND (rl.status IS NULL OR rl.status NOT IN (3, 4))
+          FROM mb_release rl
           JOIN mb_release_group g ON g.id = rl.release_group
           JOIN tag ON tag.name IN (f_unaccent({_norm('rl.name')}), f_unaccent({_norm('g.name')}))
           JOIN mb_medium md ON md.release = rl.id
           JOIN mb_track mt ON mt.medium = md.id
+         WHERE rl.id = ANY(%(releases)s::int[]) AND (rl.status IS NULL OR rl.status NOT IN (3, 4))
          GROUP BY tag.variant, rl.id) x
  WHERE x.bits <> 0 GROUP BY x.variant"""
 
@@ -345,15 +342,18 @@ def _load_recs(cur, cands: list, artist_id) -> None:
     cur.execute("CREATE INDEX ON _recs (rname)")                       # exact (=)
     cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")  # fuzzy (%)
     cur.execute(_CALLED_TABLE)
-    cur.execute("SELECT 1 FROM _recs WHERE claims <> 0 LIMIT 1")
-    if not cur.fetchone():
+    # by their ids: over a join with _recs the planner reads mb_medium and mb_release whole
+    cur.execute("SELECT DISTINCT md.release FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium "
+                "WHERE mt.recording = ANY(ARRAY(SELECT id FROM _recs WHERE claims <> 0))")
+    releases = [r["release"] for r in cur.fetchall()]
+    if not releases:
         return
     cur.execute("""SELECT DISTINCT av.id AS variant, coalesce(av.raw_title, a.title) AS tag
                      FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                      JOIN album_variants av ON av.id = f.album_variant_id JOIN albums a ON a.id = av.album_id
                     WHERE ta.artist_id = %s::uuid AND ta.role = 'primary'""", (str(artist_id),))
     names = [(r["variant"], n) for r in cur.fetchall() if r["tag"] for n in {r["tag"], base_title(r["tag"])}]
-    cur.execute(_CALLED_SQL, {"variants": [v for v, _n in names], "names": [n for _v, n in names]})
+    cur.execute(_CALLED_SQL, {"variants": [v for v, _n in names], "names": [n for _v, n in names], "releases": releases})
 
 
 # The album group's own tracks — the rule "a copy MusicBrainz grouped takes its

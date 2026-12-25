@@ -68,7 +68,9 @@ _SAYS = (
     (_VOICE_ALONE, _A_CAPPELLA + "|vocals? only|vocals"),
     (_UNPLUGGED, "unplugged|acoustic|live|concert"),        # said either way
 )
-# A word some claim is made of: most names have none, and are read no further.
+# Most names have no such word, and are read no further
+_SAID = "|".join(words for _bit, words in _SAYS)
+# A word some claim is made of
 ANY = "live|unplugged|concerts?|demos?|acoustic|instrumentals?|karaoke|" + _A_CAPPELLA
 # A tag that speaks of a part of its songs: a bonus disc's, a collection's
 # ("Demos & Rarities", "Live/Remix", "Listen Without Prejudice / MTV Unplugged").
@@ -82,7 +84,8 @@ def _bits(text: str, kinds) -> str:
 
 def says(text: str) -> str:
     """The versions `text` has a word of, as bits."""
-    return "(" + _bits(text, [(bit, rf"\m({words})\M") for bit, words in _SAYS]) + ")"
+    return (rf"(CASE WHEN lower({text}) ~ '\m({_SAID})\M' THEN "
+            + _bits(text, [(bit, rf"\m({words})\M") for bit, words in _SAYS]) + " ELSE 0 END)")
 
 
 def claims(text: str) -> str:
@@ -128,10 +131,11 @@ def mostly(claims_of_tracks: str) -> str:
 
 def release_says(release: str = "rl", group: str = "g") -> str:
     """What a release of a group says of all it holds."""
-    return says(f"""concat_ws(' ', {release}.name, {release}.comment, {group}.name, {group}.comment, (
-        SELECT string_agg(st.name, ' ') FROM mb_release_group_secondary_type_join j
-          JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
-         WHERE j.release_group = {group}.id))""")
+    return f"""(SELECT {says('told.words')} FROM (
+        SELECT concat_ws(' ', {release}.name, {release}.comment, {group}.name, {group}.comment, (
+                   SELECT string_agg(st.name, ' ') FROM mb_release_group_secondary_type_join j
+                     JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
+                    WHERE j.release_group = {group}.id)) AS words OFFSET 0) told)"""      # OFFSET 0: read once, not for each bit
 
 
 def same(o: str, r: str, apart: str) -> str:
