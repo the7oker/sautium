@@ -14562,14 +14562,16 @@ def test_a_plays_repair_hqplayer_did_not_answer_is_a_plays_still(fake, output, m
 
 
 @pytest.mark.parametrize("play", ["a tap", "a Play on a pause"])
-@pytest.mark.parametrize("state", ["playing", "stopped"])
+@pytest.mark.parametrize("state", ["playing", "stopped", "emptied"])
 def test_a_play_that_failed_takes_nothing_of_a_list_made_after_it(fake, output, monkeypatch, play, state):
     """HQPlayer goes away as a tap hands it the queue, or refuses the playlist
     a Play on a pause was to mend. It is started again, and in its own window
-    the person makes a list of their own, tracks of the queue among it: the
-    Play from before is no word on that list, and nothing is sent."""
+    the person makes a list of their own, tracks of the queue among it, or
+    empties it: the Play from before is no word on that, and nothing is sent."""
     monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
     mgr, b = output
+    fake.track_serial = 3               # takes counted: afresh by a restart, on by a run whose list was emptied
+    _polls(fake, 2)
     if play == "a tap":
         b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
         add, met = HQPlayerClient.playlist_add, []
@@ -14594,9 +14596,10 @@ def test_a_play_that_failed_takes_nothing_of_a_list_made_after_it(fake, output, 
         fake.close()
         assert _wait(lambda: b._failures >= 1, timeout=30)
         del fake.replies["PlaylistGet"]
-    left = [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)]
+    left = [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)] if state != "emptied" else []
     with fake._lock:
-        fake.playlist, fake.track, fake.track_serial, fake.position = list(left), 1, 1, 5.0
+        fake.playlist, fake.track, fake.position = list(left), 1 if left else 0, 5.0 if left else 0.0
+        fake.track_serial = 1 if left else 4
         fake.state = int(PlaybackState.PLAYING if state == "playing" else PlaybackState.STOPPED)
     n = len(fake.commands)
     fake.come_back()
