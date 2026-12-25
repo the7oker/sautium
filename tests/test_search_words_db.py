@@ -15,6 +15,7 @@ search_tracks on a real database.
 - No part of a question is put again for each of the tracks he owns.
 Skipped without a cluster."""
 
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -206,6 +207,26 @@ def test_one_word_said_over_is_looked_for_as_it_was_said(search, ask):
     assert ask("no no", corpus="all")[0] == ("No No", False)
 
 
+@pytest.mark.parametrize("q", ["no no no", "no way no way out no", "moon moon", "la la de la", "Ода Ода"])
+def test_a_word_said_over_is_likened_once(scratch_dsn, library, q):
+    """The likeness of a text is of its set of trigrams, so each word is given
+    to it once and says the same: 255 letters of "a a a …" were read again for
+    each of a million titles, 16 s on a large library."""
+    typed = discovery_typed(q)
+    assert typed.params["ql_once"].split() == list(dict.fromkeys(typed.ql.split()))
+    assert typed.params["q_once"].split() == list(dict.fromkeys(q.split()))
+    conn = psycopg2.connect(scratch_dsn)
+    with conn.cursor() as cur:
+        for whole, once, col in (("ql", "ql_once", "title_latin"), ("q", "q_once", "title")):
+            cur.execute(f"SELECT count(*), count(*) FILTER (WHERE similarity({col}, %(whole)s) = similarity({col}, %(once)s) "
+                        f"AND strict_word_similarity(%(whole)s, {col}) = strict_word_similarity(%(once)s, {col})) "
+                        f"FROM tracks WHERE {col} IS NOT NULL", {"whole": typed.params[whole], "once": typed.params[once]})
+            assert len(set(cur.fetchone())) == 1
+    conn.close()
+    clauses = " ".join(part for match in (typed.name("n", "c"), typed.title("n", "c")) for part in match)
+    assert {name for pair in re.findall(r"similarity\([^)]*:(\w+)|% :(\w+)", clauses) for name in pair if name} == {"ql_once", "q_once"}
+
+
 def test_a_filter_leaves_the_order_as_it_was(search):
     """Under a genre no name brings a candidate by itself, and whose name says
     so is read of those the genre's tracks bring."""
@@ -365,6 +386,61 @@ def test_what_has_no_latin_form_is_found_typed_exactly(search):
     assert search("track", "!!!") == [("!!!", 1.0)]
     assert search("album", "!!!")[0] == ("!!!", 1.0)
     assert _names(search("artist", "÷")) == ["Ed"]              # who has it
+
+
+TOO_LONG = "the search took too long"
+
+
+@pytest.fixture
+def too_slow(scratch_dsn, search, monkeypatch):
+    """A catalogue the limit is too short for; `left()` counts what still runs."""
+    import database
+    import discovery_engine
+    import assistant_queries
+    monkeypatch.setattr(database, "SEARCH_LIMIT", "200ms")
+    slept = "(SELECT 'x' AS sleeper FROM pg_sleep(4))"
+    monkeypatch.setattr(discovery_engine, "build", lambda *a, **k: {"track": (f"SELECT * FROM {slept} s", {})})
+    monkeypatch.setattr(assistant_queries, "_COMPOSERS", slept)
+
+    def left():
+        with psycopg2.connect(scratch_dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND state = 'active' AND query LIKE '%sleeper%' AND pid <> pg_backend_pid()")
+            return cur.fetchone()[0]
+    return left
+
+
+def test_a_search_nobody_waits_for_ends_in_the_database(search, too_slow, monkeypatch):
+    """The list has no answer, which is what the page then says; the next
+    search on the same connection is whole."""
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        search("track", "moon")
+    assert refused.value.status_code == 503 and TOO_LONG in refused.value.detail
+    assert too_slow() == 0
+    monkeypatch.undo()
+    assert "Under the Moon" in _names(search("track", "moon"))
+
+
+def test_the_assistant_reads_that_a_search_was_ended_whatever_model_asks(search, too_slow, scratch_dsn, monkeypatch):
+    """Never an empty list, which would read as nothing found; the same words
+    from the MCP server, whose login ends the statement itself."""
+    import importlib.util
+    from tools.executor import execute_tool
+    api = execute_tool("search_tracks", {"query": "moon"})
+    assert TOO_LONG in api and "Name an artist" in api and "Traceback" not in api and "SELECT" not in api
+    assert too_slow() == 0
+    spec = importlib.util.spec_from_file_location("assistant_server_limit", REPO / "mcp" / "assistant_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    conn = psycopg2.connect(scratch_dsn, options="-c statement_timeout=200ms")
+    conn.autocommit = True
+    monkeypatch.setattr(server, "_db_conn", conn)
+    monkeypatch.setattr(server, "_backend_get", lambda path, params: {"shown": {"assistant": True}})
+    assert server.search_tracks(query="moon") == api
+    monkeypatch.undo()
+    assert "Under the Moon" in execute_tool("search_tracks", {"query": "moon"})
+    conn.close()
 
 
 @pytest.fixture(scope="module")

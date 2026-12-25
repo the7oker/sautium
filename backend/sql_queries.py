@@ -359,6 +359,16 @@ _BY_SOUND = re.compile("[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 _AND_BETWEEN = re.compile(r"(?<=\S) and(?= \S)")
 
 
+class SearchTooLong(Exception):
+    """The database ended a search at its limit (database.search_session, the
+    assistant's login). Said to the assistant as it stands: an empty list
+    would read as nothing found."""
+
+    def __str__(self) -> str:
+        return ("the search took too long and was ended, so what it would have found is not known. "
+                "Name an artist, an album or a longer phrase")
+
+
 def _spellings(words: list[str]) -> list[str]:
     """The Latin forms of a name spelt with its letters apart, or together."""
     if not words or len(words) > _SPELT_WORDS:
@@ -418,7 +428,9 @@ class Typed:
 
     def __init__(self, q: str, ql: Optional[str], key: str = "", style: str = "sqlalchemy"):
         self.ql, self._key, self._psycopg = ql, key, style == "psycopg"
-        self.params = {f"{key}q": q}
+        # The likeness is of a text's set of trigrams, each found for every row it
+        # is read beside: a word said over adds nothing to it but its letters
+        self.params = {f"{key}q": q, f"{key}q_once": " ".join(dict.fromkeys(q.split()))}
         words = list(dict.fromkeys(ql.split()))[:_WORDS_MAX] if ql else []
         # Asked for side by side alone: one word said over ("no no" is no title
         # with a "no"), and one typed word that reads as several, as those of a
@@ -431,6 +443,7 @@ class Typed:
         self._by_sound = bool(_BY_SOUND.search(q))
         if not ql:
             return
+        self.params[f"{key}ql_once"] = " ".join(dict.fromkeys(ql.split()))
         # As it was typed, and with a sign for its "and"
         said = {"": ql, "_and": _AND_BETWEEN.sub("", ql)}
         self._said = ("", "_and") if said["_and"] != ql else ("",)
@@ -501,14 +514,14 @@ class Typed:
             same = self._itself(col or latin)
             if not any(c.isalnum() for c in self.params[f"{self._key}q"]):
                 return same     # signs have no trigram, and `%` would scan the table for none
-            score = f"GREATEST({same.score}, similarity({col or latin}, {p('q')}))"
-            return Match(score, f"({same.retrieve} OR {col or latin} {like} {p('q')})", score, same.whole)
+            score = f"GREATEST({same.score}, similarity({col or latin}, {p('q_once')}))"
+            return Match(score, f"({same.retrieve} OR {col or latin} {like} {p('q_once')})", score, same.whole)
         style = "psycopg" if self._psycopg else "sqlalchemy"
-        scores = [f"similarity({latin}, {p('ql')})",
+        scores = [f"similarity({latin}, {p('ql_once')})",
                   f"CASE WHEN {self._begins(latin)} THEN {WORD_ARM_WEIGHT} ELSE 0 END",
-                  word_arm(p("ql"), latin)]
-        found = [f"{latin} {like} {p('ql')}", self._begins(latin),
-                 word_retrieve(p("ql"), latin, style)]
+                  word_arm(p("ql_once"), latin)]
+        found = [f"{latin} {like} {p('ql_once')}", self._begins(latin),
+                 word_retrieve(p("ql_once"), latin, style)]
         whole = [self._begins(latin), f"({self._every(latin)})"]
         if len(self._said) > 1:
             scores.append(f"CASE WHEN {latin} = {p('ql_and')} THEN 1.0 "
@@ -524,8 +537,8 @@ class Typed:
             found.append(spelt)
             whole.append(spelt)
         if col:
-            scores.append(f"similarity({col}, {p('q')})")
-            found.append(f"{col} {like} {p('q')}")
+            scores.append(f"similarity({col}, {p('q_once')})")
+            found.append(f"{col} {like} {p('q_once')}")
             if self._signs:
                 held = " OR ".join(f"{latin} LIKE {p(f'insigns{i}')}" for i in range(len(self._signs)))
                 signed = f"({held}) AND {col} ~ '[!¡$]' AND {col} ~* "
@@ -548,8 +561,8 @@ class Typed:
                 f"WHEN {self._begins(latin)} OR {self._phrase(latin)} THEN {WORD_ARM_WEIGHT} "
                 f"{apart}ELSE 0 END")
         by_words = f"{self._begins(latin)} OR ({every})"
-        alike = f"{latin} {like} {p('ql')}"
-        likeness = f"similarity({latin}, {p('ql')})"
+        alike = f"{latin} {like} {p('ql_once')}"
+        likeness = f"similarity({latin}, {p('ql_once')})"
         score = f"GREATEST({likeness}, {tier})"
         named = self._named(by_words, col)
         # A title twice as long is not likelier than its words say, unless it is
@@ -591,7 +604,7 @@ class Typed:
             return f"{each} AND NOT ({self._every('ha.name_latin')}) AND NOT ({self._every(title)})"
 
         score = (f"COALESCE((SELECT max(GREATEST({WORDS_APART}, "
-                 f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql')}))) "
+                 f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql_once')}))) "
                  f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
                  f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
         # An array, which is read once whatever the row is joined with: as an IN

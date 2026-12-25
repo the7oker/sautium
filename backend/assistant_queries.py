@@ -17,10 +17,12 @@ import json
 import re
 import uuid as _uuid
 
+import psycopg2.errors
+
 import outside_text
 from ensemble_instruments import present_instruments
 from hqplayer_client import format_time
-from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, Typed, best_rip_order, owned_rank
+from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, SearchTooLong, Typed, best_rip_order, owned_rank
 
 # Lexical candidate sources, each behind its trigram GIN index (`%` — a bare
 # `similarity(col, q) > x` cannot use one and seq-scans 3M rows). A name and a
@@ -526,7 +528,10 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
                  artist, album, t.title, t.id
         LIMIT %(limit)s
     """
-    return q(sql, params)
+    try:
+        return q(sql, params)
+    except psycopg2.errors.QueryCanceled as e:      # the MCP server's own connection
+        raise SearchTooLong from e
 
 
 def track_info(q, track_uuid: str):

@@ -595,6 +595,14 @@ implementation details live in the code, DB and git history.
     on the tracks for little.
   - *Ownership in the first sort key is a join, not a guard*: as an EXISTS it
     took the parallel plan away ("you" 236 → 559 ms).
+  - *A word said over is likened once, and a search ends at 30 s* (2026-12-25,
+    SEARCH-WORDS-2). The likeness is of a text's set of trigrams, so 255
+    letters of "a a a …" say what "a" says, and cost each of a million titles
+    the reading of all of them: 16 s, now 3. What runs over 30 s, the limit of
+    the assistant's own login, the database ends (`database.search_session`,
+    of Discovery and of an API provider's `search_tracks`): the page says the
+    search did not answer, the assistant reads that it was ended, never an
+    empty list.
 - **An empty answer of one node is not the last word (2026-12-25).** A
   MusicBrainz search over the network asks a second node when the first found
   nothing, within the five seconds the first had (`mb_discovery.remote_search`).
