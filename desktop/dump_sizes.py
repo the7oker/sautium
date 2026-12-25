@@ -18,6 +18,17 @@ from typing import NamedTuple, Optional, Tuple
 GROWTH = 1.07
 
 
+def gb_asked(gb: float) -> int:
+    """The room asked for as a person reads it: whole GB, up. With gb_free, so
+    that no refusal names as free what it asks for."""
+    return math.ceil(gb)
+
+
+def gb_free(gb: float) -> float:
+    """The room there is as a person reads it: a tenth of a GB, down."""
+    return math.floor(gb * 10) / 10
+
+
 class Dump(NamedTuple):
     archive: float      # the download
     tables: float       # its tables with their indexes, loaded
@@ -34,10 +45,9 @@ class Dump(NamedTuple):
         return self.archive * GROWTH + self.parked, tables * GROWTH + self.working
 
     def needs(self, tables: float) -> int:
-        """The free room it asks for where one disk takes all of it. Whole
-        GB, up: the number the gate holds a load to is the one a person
-        reads."""
-        return math.ceil(sum(self.asks(tables)))
+        """The free room it asks for where one disk takes all of it: the
+        number the gate holds a load to is the one a person reads."""
+        return gb_asked(sum(self.asks(tables)))
 
     def said(self) -> dict:
         """The numbers a person reads before he decides."""

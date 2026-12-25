@@ -9,7 +9,6 @@ import glob
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -20,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 from desktop import machine_tier, node_backup, tls_trust
-from desktop.dump_sizes import Dump
+from desktop.dump_sizes import Dump, gb_asked, gb_free
 
 logger = logging.getLogger("dump_common")
 
@@ -143,7 +142,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
         held[1] += int(sizes.spare * 10 ** 9)
     if _one_disk(*free):
         disks, free, asks, held = [None], [min(free)], [sum(asks)], [sum(held)]
-    needs = [max(0, math.ceil(gb) * 10 ** 9 - has) for gb, has in zip(asks, held)]
+    needs = [max(0, gb_asked(gb) * 10 ** 9 - has) for gb, has in zip(asks, held)]
     said = []
     for where, need, room in zip(disks, needs, free):
         if room is not None:
@@ -153,8 +152,8 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
                                        else (0, None, sum(needs), None, 0))
     return {
         "download_gb": round(download_gb, 1),
-        "required_gb": math.ceil(need / 1e9),
-        "free_gb": room if room is None else round(room / 1e9, 1),
+        "required_gb": gb_asked(need / 1e9),
+        "free_gb": None if room is None else gb_free(room / 1e9),
         "kept_gb": round(kept / 1e9, 1),
         "where": where,
         "unknown": [where for where, room in zip(disks, free) if room is None],

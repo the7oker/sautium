@@ -143,6 +143,19 @@ def test_the_models_still_to_come_are_kept_from_their_own_disk(monkeypatch, disk
     assert (budget["where"], budget["free_gb"], budget["kept_gb"], budget["can_fit"]) == ("database", 35.0, 0.0, True)
 
 
+def test_a_refusal_never_names_as_free_what_it_asks_for(monkeypatch, disks):
+    """"needs ~42 GB, 42.0 GB free": there were 41.96."""
+    job, queued = _job(monkeypatch, mb, "musicbrainz")
+    for free in (41_960_000_000, 41_999_999_999):
+        disks.update(archive=free, database=free)
+        with pytest.raises(dump_job.InsufficientDisk) as refused:
+            job.start()
+        assert str(refused.value) == "insufficient disk: needs ~42 GB, 41.9 GB free"
+    disks.update(archive=42 * GB, database=42 * GB)
+    job.start()
+    assert queued
+
+
 # ── a disk that does not say ─────────────────────────────────────────────────
 
 def test_a_disk_that_does_not_say_is_not_a_full_one(monkeypatch, disks):

@@ -1767,7 +1767,7 @@ class SetupWizard(ctk.CTkToplevel):
             chk.configure(state="disabled")
         self._sentence(
             f, f"Needs ~{self._MB['needs_gb']} GB while it installs, ~{self._MB['kept_gb']} GB kept · "
-               f"{free:.0f} GB free.",
+               f"{dump_sizes.gb_free(free):g} GB free.",
             "It runs in the background after start, and can be removed any time in More › Offline databases."
             if enough else "You can download it later in More › Offline databases.",
             color=DIM if enough else "#C86450")
