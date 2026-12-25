@@ -1823,8 +1823,9 @@ def _disc_names_due(db: Session, album_ids: Iterable[str], shared_only: bool = F
     they are called. One called something no disc of it says has that name
     from the canon, and keeps it. The title is part of the id, made with the
     credit the album's own id was made with: its artist's name, else the
-    tags'."""
-    due = {}
+    tags'. ``shared_only`` is name_by_discs's."""
+    due: Dict[str, _Renaming] = {}
+    taken: Set[str] = set()     # the free names given here, to the first album by its id
     for part in id_batches(sorted({str(a) for a in album_ids})):
         rows = defaultdict(list)
         for r in db.execute(text(_TAG_NAMED_SQL), {"a": part}):
@@ -1852,9 +1853,19 @@ def _disc_names_due(db: Session, album_ids: Iterable[str], shared_only: bool = F
                 to[target] += s.copies
                 size[target] += s.files
             names.setdefault(album, title)
-            if set(to) != {album} or names[album] != title:
-                order = sorted(to, key=lambda a: (-size[a], a != album, a))
-                due[album] = _Renaming(title, [(a, names[a], to[a]) for a in order])
+            if set(to) == {album} and names[album] == title:
+                continue
+            order = sorted(to, key=lambda a: (-size[a], a != album, a))
+            if shared_only:
+                stands = order[0] in taken or db.execute(
+                    text("SELECT 1 FROM albums WHERE id = :a"), {"a": order[0]}).scalar()
+                if stands or len(order) > 1:
+                    logger.info("album %r stays called so, not %s: %s", title,
+                                " and ".join(repr(names[a]) for a in order if a != album),
+                                "its copies would be two albums" if len(order) > 1 else "a card has that name")
+                    continue
+                taken.add(order[0])
+            due[album] = _Renaming(title, [(a, names[a], to[a]) for a in order])
     return due
 
 
@@ -1887,8 +1898,11 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     release group is called what MusicBrainz calls it, and is not asked.
     Tags that spell the shared name two ways give one id: it is spelled as the
     first of them by the alphabet.
-    ``shared_only`` is the one-time step's: it renames an album only where its
-    discs' tags share another name than it has. The first of titles that share
+    ``shared_only`` is the one-time step's, which changes a name and nothing
+    more: an album is renamed only where its discs' tags share another name
+    than it has, for all its copies, and no card has that name — anyone's,
+    owned or only listed, for it may stand for another record, and what it
+    took in would not be parted from it again. The first of titles that share
     none is no better a name, and a spelling is no other name. Returns how many
     albums were renamed."""
     from canon.album_titles import _sessions_follow
@@ -1924,7 +1938,7 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
             touched_albums.update(now)
         logger.info("album %r is called %s now, by its discs' tags", title,
                     " and ".join(repr(name) for _a, name, _copies in to))
-    if met and not shared_only:         # spelled by all the discs it has now
+    if met:                     # spelled by all the discs it has now
         name_by_discs(db, met, touched_albums)
     return len(due)
 

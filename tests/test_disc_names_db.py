@@ -590,24 +590,92 @@ def test_the_step_leaves_a_name_that_is_only_spelled_otherwise(cur, shelf):
     assert _cards(cur) == _one_card("Harbour: Tides", "CD1", "CD2")
 
 
-def test_a_step_cut_short_goes_on_at_the_next_start(cur, shelf, before, monkeypatch):
+def _card_beside(cur, shelf, kind):
+    """A card called "Harbour" that is not the set's: as the discography lists
+    it (its group, its cover, its places, no file), with no group yet, as
+    another node sent it, or the owner's, a plain album of that tag."""
+    if kind == "owned":
+        return _import(_disc(f"{shelf}/plain", 1, "Harbour", "Harbour", ("Five", "Six")))
+    card = _one_card("Harbour")["Harbour"][0]
+    cur.execute("""INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence, cover_url, imported)
+                   VALUES (%s, 'Harbour', CASE WHEN %s THEN gen_random_uuid() END,
+                           CASE WHEN %s THEN 'phantom'::mb_match_confidence END, 'https://example.org/harbour.jpg', %s)""",
+                (card, kind != "no group", kind != "no group", kind == "imported"))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists WHERE name = %s",
+                (card, BAND))
+    for n in range(1, 11):
+        cur.execute("""WITH t AS (INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), %s) RETURNING id)
+                       INSERT INTO album_tracks (album_id, track_id, position) SELECT %s, id, %s FROM t""",
+                    (f"Listed {n}", card, n))
+
+
+def _stands(cur):
+    """Every card, owned or listed, with what it says and what is on it."""
+    cur.execute("""SELECT al.id::text, al.title, al.musicbrainz_id::text, al.mb_match_confidence, al.cover_url, al.imported,
+                          al.user_rating::float,
+                          (SELECT count(*) FROM album_tracks t WHERE t.album_id = al.id),
+                          (SELECT array_agg(f.file_path ORDER BY f.file_path) FROM album_variants av
+                             JOIN media_files f ON f.album_variant_id = av.id WHERE av.album_id = al.id)
+                     FROM albums al ORDER BY al.id""")
+    return [tuple(r) for r in cur.fetchall()]
+
+
+@pytest.mark.parametrize("kind", ["listed", "no group", "imported", "owned"])
+def test_the_step_takes_no_name_a_card_has(cur, shelf, before, caplog, kind):
+    """The card may stand for another record, and nothing would part the set
+    from it again: the set stays as it is called, and the card as it was."""
+    _import(_disc(f"{shelf}/box", 1, "Harbour (CD1)"), _disc(f"{shelf}/box", 2, "Harbour (CD2)"),
+            _disc(f"{shelf}/Quay", 1, "Quay (CD1)", songs=("Three",)), _disc(f"{shelf}/Quay", 2, "Quay (CD2)", songs=("Three",)))
+    _card_beside(cur, shelf, kind)
+    before()
+    stood = _stands(cur)
+    with caplog.at_level("INFO", logger="scanner"):
+        assert _step(cur) == {"asked": 3 if kind == "owned" else 2, "named": 1}
+    assert "album 'Harbour (CD1)' stays called so, not 'Harbour': a card has that name" in caplog.messages
+    quay = _one_card("Quay (CD1)")["Quay (CD1)"][0], _one_card("Quay")["Quay"][0]
+    assert sorted(_stands(cur)) == sorted((quay[1], "Quay", *r[2:]) if r[0] == quay[0] else r for r in stood)
+    assert _step(cur)["named"] == 0
+
+
+def test_the_step_parts_no_album(cur, shelf, before, caplog):
+    """A scan makes the copy of a disc alone a card of its own: more than a name."""
+    _import(_disc(f"{shelf}/spare", 1, "Harbour (CD1)", "Harbour one"),
+            _disc(f"{shelf}/Harbour", 1, "Harbour (CD1)"), _disc(f"{shelf}/Harbour", 2, "Harbour (CD2)"))
+    before()
+    stood = _stands(cur)
+    with caplog.at_level("INFO", logger="scanner"):
+        assert _step(cur) == {"asked": 1, "named": 0} and _stands(cur) == stood
+    assert "album 'Harbour (CD1)' stays called so, not 'Harbour': its copies would be two albums" in caplog.messages
+
+
+@pytest.mark.parametrize("cut_at", [None, 1, 2, 3])
+def test_a_step_cut_short_gives_the_same_names_at_the_next_start(cur, shelf, before, monkeypatch, cut_at):
+    """Two rips of one set would take one name: the first by its id has it. The
+    set that would be called as one of them is now does not get the name that
+    one leaves, wherever the run was cut."""
     import db_migrate
     import db_pool
-    for name in ("Harbour", "Quay", "Haven"):
-        _import(*(_disc(f"{shelf}/{name}", n, f"{name} (CD{n})", songs=(name,)) for n in (1, 2)))
+    for root, form in (("one", "Harbour (CD%d)"), ("two", "Harbour [Disc %d]"), ("three", "Harbour CD1 Vol. %d"),
+                       ("Quay", "Quay (CD%d)"), ("Haven", "Haven (CD%d)")):
+        _import(*(_disc(f"{shelf}/{root}", n, form % n, songs=(root,)) for n in (1, 2)))
     before()
     monkeypatch.setattr(db_pool, "ID_BATCH", 1)
-    real, left = scanner.name_by_discs, iter([1, 1])
+    was = _cards(cur)
+    assert set(was) == {"Harbour (CD1)", "Harbour [Disc 1]", "Harbour CD1 Vol. 1", "Quay (CD1)", "Haven (CD1)"}
+    first, second = sorted(("Harbour (CD1)", "Harbour [Disc 1]"), key=lambda title: was[title][0])
+    if cut_at:
+        real, calls = scanner.derive_filetag_genres, iter(range(1, 9))
 
-    def cut(*a, **k):
-        n = real(*a, **k)
-        next(left)                                                      # the third is named, and not committed
-        return n
-    monkeypatch.setattr(scanner, "name_by_discs", cut)
-    with pytest.raises(StopIteration):
-        db_migrate._name_disc_sets(cur.connection)
-    assert sum("(CD1)" in title for title in _cards(cur)) == 1
-    monkeypatch.setattr(scanner, "name_by_discs", real)
-    assert _step(cur)["named"] == 1
-    assert _cards(cur) == {k: v for name in ("Harbour", "Quay", "Haven")
-                           for k, v in _one_card(name, "CD1", "CD2").items()}
+        def cut(*a):
+            if next(calls) == cut_at:
+                raise KeyboardInterrupt
+            return real(*a)
+        with monkeypatch.context() as m:
+            m.setattr(scanner, "derive_filetag_genres", cut)
+            with pytest.raises(KeyboardInterrupt):
+                db_migrate._name_disc_sets(cur.connection)
+        assert _cards(cur) == was
+    assert _step(cur) == {"asked": 5, "named": 3}
+    assert _cards(cur) == {
+        **_one_card("Harbour", "CD1", "CD2"), second: was[second], "Harbour CD1 Vol. 1": was["Harbour CD1 Vol. 1"],
+        **_one_card("Quay", "CD1", "CD2"), **_one_card("Haven", "CD1", "CD2")}

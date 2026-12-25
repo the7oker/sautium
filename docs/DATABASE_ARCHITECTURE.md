@@ -297,7 +297,12 @@ MusicBrainz calls it and is not asked, nor is one the canon called something
 no disc says. `disc_names_v1` names once the albums a node had before
 (`db_migrate._name_disc_sets`), for a scan opens only a file that changed:
 those with no release group that no person (a refused group, a seed pick) and
-no other node said anything of, less one whose tags share no name, or only spell it otherwise. **A file's title and
+no other node said anything of. It changes a name and nothing more: an album
+whose tags share no name, or only spell it otherwise, stays as it is called,
+and so does one whose new name a card has already, anyone's, owned or only
+listed, with a group or without; of two that would take one name the first by
+id takes it. A scan has no such rule: a set new to it meets the card of its
+name as a plain album of that tag does. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,
