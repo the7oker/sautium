@@ -11,6 +11,7 @@ search_tracks on a real database.
 - A title and its artist, a word from each, in any order.
 - A name of initials (R.E.M.) or with signs for letters (P!nk) by its plain
   spelling, and what has no Latin form ("!!!", "÷") typed exactly.
+- "and" finds the "&" and the "+" a title is written with.
 - No part of a question is put again for each of the tracks he owns.
 Skipped without a cluster."""
 
@@ -45,6 +46,7 @@ OWNED = (
     ("Marsh Choir", "Reeds", ("Marsh",)),
     ("Aina Holm", "Opera", ("Aida", "愛の歌")),
     ("Etta Quill", "Symphony No 5 in C", ("Symphony No 5 in C Allegro", "No Way Out of Here", "Say No")),
+    ("Ilse Marrow & Tobin Fell", "Songs of Rain & Snow (Live)", ("Salt & Smoke Revisited", "On & On Again", "Reed and Wind")),
 )
 # and what he does not
 PHANTOM = (
@@ -67,6 +69,8 @@ PHANTOM = (
     ("Lindholm", "Fjord", ("Ferry",)),
     ("Marsh", "Marsh", ("Marsh",)),
     ("Tall Order", "No No", ("No No", "No No No")),
+    ("Corin Tull & Hester Vane with the Quarry Street Orchestra", "Pewter", ("Rolling Home On & On",)),
+    ("Vera + the Lamps", "Kiln", ("Bread + Butter", "Smoke Rises, Salt Falls", "On the Shore and the Lamp")),
 ) + tuple((f"The Band {n}", f"No No {n}", (f"No No {n}",)) for n in ("Alba", "Birch", "Cedar", "Dune"))
 GENRE = "Chamber Pop"       # of the albums of these
 OF_GENRE = ("Marsh Choir", "Marsh")
@@ -305,6 +309,41 @@ def test_the_artist_a_word_names_brings_his_title_and_no_one_elses(search):
     assert "Sad But True" not in _names(search("track", "metallica"))
     assert not {"Time", "Brain Damage"} & set(_names(search("track", "pink floyd")))
     assert _names(search("track", "pink floyd time"))[0] == "Time"
+
+
+def test_and_finds_the_sign_a_title_is_written_with(search, ask):
+    """Whose Latin form has nothing for it: a "+" too, in a part of a title as
+    in all of it, for a name as for a title."""
+    assert search("album", "rain and snow")[0] == ("Songs of Rain & Snow (Live)", _norm(0.85))
+    assert search("track", "salt and smoke")[0] == ("Salt & Smoke Revisited", _norm(0.85))
+    assert dict(search("track", "smoke and salt"))["Salt & Smoke Revisited"] == _norm(0.7)     # apart
+    assert dict(search("track", "smoke and salt"))["Smoke Rises, Salt Falls"] == _norm(0.7)
+    assert dict(search("album", "and snow"))["Songs of Rain & Snow (Live)"] >= _norm(0.7)
+    assert search("track", "bread and butter")[0] == ("Bread + Butter", 1.0)
+    assert search("artist", "vera and the lamps")[0] == ("Vera + the Lamps", 1.0)
+    assert search("artist", "marrow and fell")[0] == ("Ilse Marrow & Tobin Fell", _norm(0.7))
+    assert search("artist", "marrow and tobin")[0] == ("Ilse Marrow & Tobin Fell", _norm(0.85))
+    # of a long name, which is not alike what was typed
+    assert _names(search("artist", "tull and vane")) == ["Corin Tull & Hester Vane with the Quarry Street Orchestra"]
+    assert ask("salt and smoke")[0] == ("Salt & Smoke Revisited", True)
+    # shared with its artist
+    assert ask("marrow and fell revisited")[0] == ("Salt & Smoke Revisited", True)
+
+
+def test_a_title_written_with_and_is_found_as_it_was(search):
+    assert search("track", "reed and wind")[0] == ("Reed and Wind", 1.0)
+    assert dict(search("track", "reed & wind"))["Reed and Wind"] >= _norm(0.7)
+
+
+def test_and_is_a_word_where_no_other_tells(search):
+    assert dict(search("track", "and"))["Reed and Wind"] == _norm(0.85)
+    assert "Salt & Smoke Revisited" not in _names(search("track", "and"))
+    assert "Under the Moon" not in _names(search("track", "and the"))
+    on = dict(search("track", "on and on"))
+    assert on["On & On Again"] == on["Rolling Home On & On"] == _norm(0.85)
+    assert on.get("On the Shore and the Lamp") == _norm(0.7)     # which has them both
+    # one word is left of it: nothing for a title and its artist to share
+    assert discovery_typed("moon and").halves("tracks", "t") is None
 
 
 @pytest.mark.parametrize("q, name", [

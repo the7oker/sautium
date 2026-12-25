@@ -352,6 +352,13 @@ _SIGN_FOR = {"i": "[i!¡]", "s": "[s$]"}
 _BY_SOUND = re.compile("[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
 
+# The Latin form drops the sign of "Rain & Snow", as it drops a "+": no word of
+# the title answers a typed "and". So it is a word a title may lack, while
+# another tells one, and between two words it is read both ways. English alone:
+# "und" and "et" would each have to be named here.
+_AND_BETWEEN = re.compile(r"(?<=\S) and(?= \S)")
+
+
 def _spellings(words: list[str]) -> list[str]:
     """The Latin forms of a name spelt with its letters apart, or together."""
     if not words or len(words) > _SPELT_WORDS:
@@ -412,17 +419,24 @@ class Typed:
     def __init__(self, q: str, ql: Optional[str], key: str = "", style: str = "sqlalchemy"):
         self.ql, self._key, self._psycopg = ql, key, style == "psycopg"
         self.params = {f"{key}q": q}
-        # The longest first: of the titles another arm brings, most lack it
-        self._words = sorted(list(dict.fromkeys(ql.split()))[:_WORDS_MAX], key=len, reverse=True) if ql else []
+        words = list(dict.fromkeys(ql.split()))[:_WORDS_MAX] if ql else []
         # Asked for side by side alone: one word said over ("no no" is no title
         # with a "no"), and one typed word that reads as several, as those of a
         # script without spaces do (aoi is "qing i")
-        self._joined = len(self._words) < 2 or len(re.findall(r"\w+", q)) < 2
+        self._joined = len(words) < 2 or len(re.findall(r"\w+", q)) < 2
+        if any(w not in _NO_ONES for w in words):
+            words = [w for w in words if w != "and"]
+        # The longest first: of the titles another arm brings, most lack it
+        self._words = sorted(words, key=len, reverse=True)
         self._by_sound = bool(_BY_SOUND.search(q))
         if not ql:
             return
-        self.params |= {f"{key}ql": ql, f"{key}pfx": ql + "%"}
-        for slot, words in [("p", ql), *enumerate(self._words)]:
+        # As it was typed, and with a sign for its "and"
+        said = {"": ql, "_and": _AND_BETWEEN.sub("", ql)}
+        self._said = ("", "_and") if said["_and"] != ql else ("",)
+        for form in self._said:
+            self.params |= {f"{key}ql{form}": said[form], f"{key}pfx{form}": said[form] + "%"}
+        for slot, words in [*((f"p{form}", said[form]) for form in self._said), *enumerate(self._words)]:
             self.params[f"{key}in{slot}"] = f"%{words}%"
             self.params[f"{key}w{slot}"] = f"(^| ){words}( |$)"
         # Of what was typed in Latin letters: a reading (qing tian) is no initials
@@ -456,8 +470,19 @@ class Typed:
         return " AND ".join([f"{latin} LIKE {self._p(f'in{s}')}" for s in slots]
                             + [f"{latin} ~ {self._p(f'w{s}')}" for s in slots])
 
+    def _begins(self, latin: str) -> str:
+        return " OR ".join(f"{latin} LIKE {self._p(f'pfx{form}')}" for form in self._said)
+
+    def _phrase(self, latin: str) -> str:
+        """The words side by side."""
+        return " OR ".join(f"({self._holds(latin, f'p{form}')})" for form in self._said)
+
     def _every(self, latin: str) -> str:
-        return self._holds(latin, *(("p",) if self._joined else range(len(self._words))))
+        if self._joined:
+            return self._phrase(latin)
+        words = self._holds(latin, *range(len(self._words)))
+        # "on and on", where no other word tells a title, is "On & On" too
+        return f"{words} OR {self._phrase(latin)}" if "and" in self._words else words
 
     def _named(self, held: str, col: Optional[str]) -> str:
         if not self._by_sound:
@@ -480,11 +505,15 @@ class Typed:
             return Match(score, f"({same.retrieve} OR {col or latin} {like} {p('q')})", score, same.whole)
         style = "psycopg" if self._psycopg else "sqlalchemy"
         scores = [f"similarity({latin}, {p('ql')})",
-                  f"CASE WHEN {latin} LIKE {p('pfx')} THEN {WORD_ARM_WEIGHT} ELSE 0 END",
+                  f"CASE WHEN {self._begins(latin)} THEN {WORD_ARM_WEIGHT} ELSE 0 END",
                   word_arm(p("ql"), latin)]
-        found = [f"{latin} {like} {p('ql')}", f"{latin} LIKE {p('pfx')}",
+        found = [f"{latin} {like} {p('ql')}", self._begins(latin),
                  word_retrieve(p("ql"), latin, style)]
-        whole = [f"{latin} LIKE {p('pfx')}", f"({self._every(latin)})"]
+        whole = [self._begins(latin), f"({self._every(latin)})"]
+        if len(self._said) > 1:
+            scores.append(f"CASE WHEN {latin} = {p('ql_and')} THEN 1.0 "
+                          f"WHEN {self._phrase(latin)} THEN {WORD_ARM_WEIGHT} ELSE 0 END")
+            found.append(whole[-1])
         if not self._joined:
             scores.append(f"CASE WHEN {self._every(latin)} THEN {WORDS_APART} ELSE 0 END")
         if self._spelt:
@@ -515,10 +544,10 @@ class Typed:
         p, like = self._p, "%%" if self._psycopg else "%"
         every = self._every(latin)
         apart = f"WHEN {every} THEN {WORDS_APART} " if not self._joined else ""
-        tier = (f"CASE WHEN {latin} = {p('ql')} THEN 1.0 "
-                f"WHEN {latin} LIKE {p('pfx')} OR ({self._holds(latin, 'p')}) THEN {WORD_ARM_WEIGHT} "
+        tier = (f"CASE WHEN {latin} IN ({', '.join(p(f'ql{form}') for form in self._said)}) THEN 1.0 "
+                f"WHEN {self._begins(latin)} OR {self._phrase(latin)} THEN {WORD_ARM_WEIGHT} "
                 f"{apart}ELSE 0 END")
-        by_words = f"{latin} LIKE {p('pfx')} OR ({every})"
+        by_words = f"{self._begins(latin)} OR ({every})"
         alike = f"{latin} {like} {p('ql')}"
         likeness = f"similarity({latin}, {p('ql')})"
         score = f"GREATEST({likeness}, {tier})"
@@ -544,7 +573,7 @@ class Typed:
         artist's name together; None where there is nothing to halve. An
         artist's name is matched in the title's stead, so the row is not
         named by what was typed (`whole` is never true)."""
-        if not self.ql or self._joined or len(self._words) > _HALVES_WORDS:
+        if not self.ql or self._joined or not 2 <= len(self._words) <= _HALVES_WORDS:
             return None
         link, col = _HALVES[table]
         slots = range(len(self._words))

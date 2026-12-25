@@ -582,6 +582,12 @@ implementation details live in the code, DB and git history.
     (2026-12-25): their albums, genres and composers are looked at. Asked the
     other way round every album named so was gone through for every track:
     "love" on an album of "the" ran over 20 s, and takes 0.5.
+  - *A typed "and" is a word a title may lack* (2026-12-25, SEARCH-WORDS-2):
+    the Latin form has nothing for the sign of "Rain & Snow" or "Bread +
+    Butter", so a part of such a title typed with "and" found nothing. Between
+    two words it is read both ways, and beside a word that tells a title it is
+    not asked for; alone, or in "on and on" and "and the", it is a word as any
+    other. English alone: "und" and "et" would each need naming in a list.
   - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
     and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
     few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.
