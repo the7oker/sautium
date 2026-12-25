@@ -1286,7 +1286,7 @@ _REREAD_ROWS_SQL = text("""
            mf.cue_start_seconds, mf.raw_track_name, mf.raw_artist, mf.raw_album_artist,
            mf.raw_album, mf.raw_genre, mf.raw_composers, mf.duration_seconds, mf.sample_rate,
            mf.bit_depth, mf.is_lossless, mf.stat_mtime_ns, mf.file_size_bytes, mf.tags_read_rev,
-           av.raw_title AS v_title, av.raw_artist AS v_artist
+           av.raw_title AS v_title, av.raw_artist AS v_artist, av.album_id::text AS album_id
       FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
      WHERE mf.file_path = ANY(CAST(:paths AS text[]))
 """)
@@ -1405,7 +1405,6 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     from canon.identity import rehome_file_track
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
-    regenred: Set[int] = set()      # the copies a file of which has another genre
     retagged: Dict[int, str] = {}   # the copies a file of which has another album tag: the title it gives them
     vacated: Set[str] = set()       # the tracks a file left
     outworn: Set[str] = set()       # the pictures a file wears no more
@@ -1539,7 +1538,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                           and disc_names(title) & disc_names(row.v_title)):
                         retagged[row.album_variant_id] = title
                     if (row.raw_genre or None) != (md.get("genre") or None):
-                        regenred.add(row.album_variant_id)
+                        touched_albums.add(row.album_id)
                 # the file's composers changed, it moved (a re-home: both tracks
                 # name what their files say now), its rank among the track's
                 # copies did (the best copy's order leads), or it was read
@@ -1576,7 +1575,6 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
         settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True, vacated=vacated)
         covers.let_go(db, outworn)
         name_retagged(db)
-        touched_albums.update(_albums_of(db, regenred))
         db.commit()
 
 
@@ -1769,6 +1767,7 @@ class _DiscSet(NamedTuple):
     copies: List[int]
     files: int
     title: str          # what their files' tags call the album
+    shared: bool        # ... each of them, or their folder; else it is the first of the discs' titles
     told_by: Set[str]   # what those tags call it disc by disc (disc_names)
 
 
@@ -1801,7 +1800,7 @@ def _disc_sets(copies: Sequence[Any]) -> List[_DiscSet]:
                 told_by.add(normalize(folder))
                 named = folder if named == "" else named
         out.append(_DiscSet([c.copy for c in discs], sum(c.files for c in discs),
-                            named or min(c.raw_title for c in discs), told_by))
+                            named or min(c.raw_title for c in discs), bool(named), told_by))
     return out
 
 
@@ -1817,7 +1816,7 @@ class _Renaming(NamedTuple):
     to: List[Tuple[str, str, List[int]]]    # (album id, title, copies) it is to be, the largest part first
 
 
-def _disc_names_due(db: Session, album_ids: Iterable[str]) -> Dict[str, _Renaming]:
+def _disc_names_due(db: Session, album_ids: Iterable[str], shared_only: bool = False) -> Dict[str, _Renaming]:
     """The albums of ``album_ids`` whose files' tags name them otherwise than
     they are called. One called something no disc of it says has that name
     from the canon, and keeps it. The title is part of the id, made with the
@@ -1842,7 +1841,8 @@ def _disc_names_due(db: Session, album_ids: Iterable[str]) -> Dict[str, _Renamin
             to: Dict[str, List[int]] = defaultdict(list)
             size: Counter = Counter()
             for s in _disc_sets(copies):
-                target = str(album_uuid(s.title, credit)) if s.told_by & disc_names(title) else album
+                asked = s.told_by & disc_names(title) and (s.shared or not shared_only)
+                target = str(album_uuid(s.title, credit)) if asked else album
                 if target != album and db.execute(text(_BESIDE_SQL), {"v": s.copies, "a": target}).scalar():
                     target = album
                 names.setdefault(target, s.title)
@@ -1863,7 +1863,8 @@ def _albums_of(db: Session, copies: Iterable[int]) -> Set[str]:
     return out
 
 
-def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optional[Set[str]] = None) -> int:
+def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optional[Set[str]] = None,
+                  shared_only: bool = False) -> int:
     """The albums whose files changed, each under the title its files' tags
     give it (DISC-NAME-1, B-648): the first disc read made the album under its
     own tag, "X (CD2)", and the disc that joined it left the name as it was.
@@ -1880,11 +1881,13 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     part, and the others get their own with the sessions played from their
     files. ``touched_albums`` takes the ids they have now. An album of a
     release group is called what MusicBrainz calls it, and is not asked.
-    Returns how many albums were renamed."""
+    ``shared_only`` leaves one whose discs' tags share no name as it is called:
+    the first of their titles is no better a name, only the same one whichever
+    disc came first. Returns how many albums were renamed."""
     from canon.album_titles import _sessions_follow
     from canon.identity import _merge_album_variants, _update_album_uuid
     from transliterate import latinize
-    due = _disc_names_due(db, album_ids)
+    due = _disc_names_due(db, album_ids, shared_only)
     for album, (title, to) in due.items():
         (main, called, _copies), *others = to
         if main != album:

@@ -284,10 +284,11 @@ discs come in says nothing, and an album one of whose discs is removed for
 good is called by the disc left; a disc that is only away keeps its rows, and
 the name. Tags that name no album ("Disc 1", "Disc 2") leave it to the folder
 the discs lie in (`album_identity.folder_title`: not a disc's or a bracket's
-mark, not the artist's own folder, not the library's); tags that differ by
-more than the mark, to the first of the discs' titles. A part is a disc here
-where the folder rule makes it one (two parts in one folder, or in sibling
-folders with two disc numbers), a volume never. The album is re-keyed and what
+mark, not the artist's own folder, not the library's); tags that share no
+name, differing by more than the mark, to the first of the discs' titles. A
+part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of the
+part as "CD 2" is among files the folder rule has made one album; it joins
+nothing, and two volumes that are two albums stay two. The album is re-keyed and what
 names it follows; where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what

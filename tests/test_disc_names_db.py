@@ -55,7 +55,11 @@ FORMS = [("Harbour Disc 1", "Harbour Disc 2"), ("Harbour [CD1]", "Harbour [CD2]"
     (["Harbour Disc One", "Harbour Disc Two"], "Harbour"),
     (["Harbour / Part 1", "Harbour / Part 2"], "Harbour"),
     (["Harbour Vol. 1 CD1", "Harbour Vol. 1 CD2"], "Harbour Vol. 1"),
-    (["Harbour Vol. 1", "Harbour Vol. 2"], None),                       # a volume is an album of its own
+    (["Harbour: Bonus Disc - Takes Vol. 1", "Harbour: Bonus Disc - Takes Vol. 2"], "Harbour: Bonus Disc - Takes"),
+    (["Harbour (Volume I)", "Harbour (Volume II)"], "Harbour"),
+    (["Гавань, том 1", "Гавань, том 2"], "Гавань"), (["Гавань. Часть 1", "Гавань. Часть 2"], "Гавань"),
+    (["Harbour Vol. 1 Tides", "Harbour Vol. 2 Winds"], None),           # it ends neither
+    (["Harbour Vol. 1 CD1", "Harbour Vol. 2 CD2"], None),               # two things tell them apart
     (["Harbour (Deluxe) CD1", "Harbour CD2"], None),
     (["Harbour (CD1)", "Harbour [CD 01]"], None),                       # one disc, said twice
     (["Disc 1", "Disc 2"], ""),
@@ -160,6 +164,16 @@ def test_discs_whose_tags_name_no_album_take_their_folder_s_name(cur, shelf, ord
         for n in (1, 2)[::order]:
             _import(_disc(root, n, f"Disc {n}"))
         assert _cards(cur) == _one_card(title, "CD1", "CD2")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_volumes_that_are_one_album_are_named_by_none_of_them(cur, shelf, order):
+    """The folder rule reads "Harbour: Bonus Disc - …" as an edition of
+    "Harbour", so three disc folders tagged so are one album; a name of theirs
+    joins nothing."""
+    for n in (1, 2, 3)[::order]:
+        _import(_disc(f"{shelf}/Harbour", n, f"Harbour: Bonus Disc - Takes Vol. {n}"))
+    assert _cards(cur) == _one_card("Harbour: Bonus Disc - Takes", "CD1", "CD2", "CD3")
 
 
 @pytest.mark.parametrize("order", [1, -1])

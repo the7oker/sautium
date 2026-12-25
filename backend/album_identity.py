@@ -74,14 +74,20 @@ _BRACKET_MARK_RE = re.compile(r"^\[[^\]]*\]$")
 # marker is deliberately NOT here — "Vol.1"/"Vol.2" denote separate releases in a
 # series (Ambient Highway), which must stay distinct.
 # No word boundary after the marker — "CD1" has none between "cd" and "1".
-_DISC_HEAD = (
-    r"[\s\-–—/.,:]*(?P<open>[\(\[（［])?\s*\b(?:cd|disc|disk|lp|pt|part|диск)\s*\.?\s*"
+_MARK_HEAD = (
+    r"[\s\-–—/.,:]*(?P<open>[\(\[（［])?\s*\b(?:%s)\s*\.?\s*"
     r"(?P<disc>\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b"
 )
+_DISC_HEAD = _MARK_HEAD % "cd|disc|disk|lp|pt|part|диск"
 _DISC_TAIL_RE = re.compile(_DISC_HEAD + r".*$", re.IGNORECASE)
 # The marker alone, "of 2" with it, and the bracket it closes where it opened one
 _DISC_MARK_RE = re.compile(
     _DISC_HEAD + r"(?P<of>\s*(?:of|/|из)\s*\d+\b)?(?P<close>\s*[\)\]）］])?", re.IGNORECASE)
+# What numbers the parts of ONE album as a disc does, where it ends their
+# titles (shared_title). It is no disc to the album key above: two volumes are
+# two albums, and nothing joins them by this
+_VOLUME_END_RE = re.compile(
+    _MARK_HEAD % "vol|volume|том|часть|частина" + r"\s*[\)\]）］]?\s*$", re.IGNORECASE)
 _DVD_TAIL_RE = re.compile(
     r"[\s\-–—/.,:]*[\(\[（［]\s*(?:dvd|blu-?ray|bonus\s+dvd)\s*[\)\]）］]\s*$",
     re.IGNORECASE,
@@ -121,6 +127,16 @@ class _Unmarked(NamedTuple):
     before: str     # the title up to the mark: "X CD1 The Concert" → "X"
 
 
+def _unnumbered(title: Optional[str]) -> _Unmarked:
+    """As _unmarked, of the volume's mark a title ends in."""
+    whole = " ".join((title or "").split())
+    m = _VOLUME_END_RE.search(whole)
+    if m is None:
+        return _Unmarked("", whole, whole)
+    before = _closed(whole[:m.start()])
+    return _Unmarked(m["disc"].lstrip("0").lower(), before, before)
+
+
 def _unmarked(title: Optional[str]) -> _Unmarked:
     whole = " ".join((title or "").split())
     t = _DVD_TAIL_RE.sub("", whole)
@@ -140,29 +156,31 @@ def shared_title(titles: Iterable[str]) -> Optional[str]:
     tag, or, of the discs of one album ("X (CD1)", "X (CD2)"), what their tags
     share once each has lost its disc's mark (DISC-NAME-1, B-648) — with what
     follows the mark where they share that too ("X (CD1) [Mono]"), else up to
-    the mark: a disc's own subtitle ("X CD1 The Concert") names the disc.
-    "" where nothing is left ("Disc 1", "Disc 2"): they name no album. None
-    where the tags differ by more than the mark, or say one disc alone — what
-    names such an album is not theirs to say. A part is a disc here as it is to
-    the album key: an album that holds both parts is named by neither."""
+    the mark: a disc's own subtitle ("X CD1 The Concert") names the disc. A
+    part or a volume that ends the titles is such a mark here: the files are
+    one album already, and it is named by none of its parts. "" where nothing
+    is left ("Disc 1", "Disc 2"): they name no album. None where the tags
+    differ by more than the mark, or say one disc alone: they share no name."""
     tags = sorted({t.strip() for t in titles})
     if len(tags) < 2:
         return tags[0] if tags else None
-    read = [_unmarked(t) for t in tags]
-    if len({r.disc for r in read}) < 2:
-        return None
-    for form in ("without", "before"):
-        left = [getattr(r, form) for r in read]
-        if len({normalize(t) for t in left}) == 1:
-            return min(left)
+    for unmarked in (_unmarked, _unnumbered):
+        read = [unmarked(t) for t in tags]
+        if len({r.disc for r in read}) < 2:
+            continue
+        for form in ("without", "before"):
+            left = [getattr(r, form) for r in read]
+            if len({normalize(t) for t in left}) == 1:
+                return min(left)
     return None
 
 
 def disc_names(title: Optional[str]) -> Set[str]:
-    """What a title may be told by once its disc's mark is off, as identity
-    compares it: two titles that share one differ by a disc's mark at most."""
+    """What a title may be told by once its disc's mark, or its volume's, is
+    off, as identity compares it: two titles that share one differ by a mark at
+    most."""
     r = _unmarked(title)
-    return {normalize(r.without), normalize(r.before)}
+    return {normalize(t) for t in (r.without, r.before, _unnumbered(title).before)}
 
 
 def group_key(album_title: Optional[str], album_credit: Optional[str]) -> Tuple[str, str]:
