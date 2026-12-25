@@ -10433,13 +10433,13 @@ def test_one_request_at_a_time_reaches_hqplayer_whoever_asks(fake, listens, monk
         for t in threads:
             t.start()
         time.sleep(2.0)
+        assert _wait(lambda: len(fake.arrivals) > 50, timeout=60)       # on any host
     finally:
         stop.set()
         for t in threads:
             t.join(10)
         b.shutdown()
     assert errors == []
-    assert len(fake.arrivals) > 50
     assert fake.max_outstanding() == 1
 
 
@@ -10524,16 +10524,18 @@ def test_a_start_that_meets_someone_elses_build_waits_and_a_switch_drops_it(fake
     never sent."""
     mgr, b = output
     _picker(monkeypatch, fake)
-    fake.build("SetFilter", 1.5)
+    _limit(monkeypatch, 120.0)
+    fake.build("SetFilter", 60.0)               # until the test ends it, on any host
     began = _build_after_the_commit(monkeypatch, b, fake)
-    t0 = time.monotonic()
+    link = b._link
     added, _ = mgr.replace_queue([_item("E:/Music/B/01.flac", 11), _item("E:/Music/B/02.flac", 12)],
                                  play=True)
-    assert added == 2 and time.monotonic() - t0 < 1.4
+    assert added == 2 and link.build.state is not None          # answered, and it builds yet
     assert began and began[0][0]["building"] is not None
     wall_step()
     if switched:
         mgr.activate(None)
+    fake.end_silence(0.5)
     playback_clocks.passes(2.5)
     played = [c for _, c in fake.arrivals[began[0][1]:]]
     if switched:
