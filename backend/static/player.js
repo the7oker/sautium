@@ -1281,15 +1281,13 @@
 
     _mediaSession(meta) {
       if (!('mediaSession' in navigator)) return;
-      const artwork = [];
-      if (meta.cover_id) {
-        artwork.push({ src: '/api/covers/' + meta.cover_id,
-                       sizes: '500x500', type: 'image/webp' });
-      } else if (meta.cover_url) {
-        // The browser (and the OS's media controls) fetch this themselves:
-        // an outside cover goes through the node like every other (artSrc).
-        artwork.push({ src: window.artSrc(meta.cover_url) });
-      }
+      // A file by its own address, what it wears as the track starts: the
+      // list the tab goes on by may be hours old. The browser and the OS's
+      // media controls fetch it themselves, an outside cover through the node
+      // like every other
+      const file = meta.media_file_id != null;
+      const src = window.coverUrl(file ? { media_file_id: meta.media_file_id } : meta);
+      const artwork = !src ? [] : [file || meta.cover_id ? { src, sizes: '500x500', type: 'image/webp' } : { src }];
       navigator.mediaSession.metadata = new MediaMetadata({
         title: meta.title || '',
         artist: meta.artist || '',

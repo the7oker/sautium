@@ -183,6 +183,16 @@ def _session(node):
     return node["cur"].fetchone()
 
 
+def _live(node) -> str:
+    """The id of the session that plays: what the next play archives. A test
+    names the session it asks of, never the last by its end: the machine's
+    clock is stepped as the suite runs, and the one archived later may end
+    earlier."""
+    _written(node)
+    node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NULL")
+    return node["cur"].fetchone()[0]
+
+
 def _sessions(node) -> int:
     _written(node)
     node["cur"].execute("SELECT count(*) FROM listening_sessions")
@@ -782,10 +792,10 @@ def _filled(node, n):
     assert _wait(lambda: len(node["mgr"].queue) == n and player._radio_filling is None)
 
 
-def _archived_last(node):
+def _ended(node, session):
     _written(node)
     node["cur"].execute("SELECT origin::text, title, subtitle, seed_track_id::text FROM listening_sessions "
-                        "WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1")
+                        "WHERE id = %s AND ended_at IS NOT NULL", (session,))
     return node["cur"].fetchone()
 
 
@@ -815,8 +825,9 @@ def test_a_radio_played_again_runs_on_as_its_station(station, start):
 def test_the_station_played_again_is_archived_as_a_radio_under_its_seed(station):
     node = station
     _replay(node, node["session"], (1, 40.0))
+    played = _live(node)
     _another(node)
-    assert _archived_last(node) == ("radio", "Owned 1", "Radio", node["tracks"][0])
+    assert _ended(node, played) == ("radio", "Owned 1", "Radio", node["tracks"][0])
 
 
 def test_a_radio_whose_seed_is_gone_runs_on_from_its_own_tracks_under_its_name(station):
@@ -832,8 +843,9 @@ def test_a_radio_whose_seed_is_gone_runs_on_from_its_own_tracks_under_its_name(s
     _heard(node, 5, 5.0)
     _filled(node, 8)
     assert node["fills"] == [node["tracks"][4]]
+    played = _live(node)
     _another(node)
-    assert _archived_last(node)[:2] == ("radio", "Owned 1")
+    assert _ended(node, played)[:2] == ("radio", "Owned 1")
 
 
 def test_the_queues_mode_is_set_in_its_commit(station, monkeypatch):
@@ -958,8 +970,9 @@ def test_a_mix_played_again_is_a_fixed_list_as_before(station):
     assert _session(node) == ("mix", None, node["tracks"][4])
     _heard(node, 3, 5.0)
     assert node["fills"] == [] and len(mgr.queue) == 3
+    played = _live(node)
     _another(node)
-    assert _archived_last(node)[:2] == ("mix", title)
+    assert _ended(node, played)[:2] == ("mix", title)
 
 
 def test_queue_on_a_radio_session_appends_its_slots_and_leaves_radio_as_it_is(station):
@@ -1151,8 +1164,10 @@ def test_a_session_that_names_a_file_twice_is_played_again_slot_by_slot(node):
     for f in (a, c):
         p.queue_tracks(p.QueueTracksRequest(track_ids=[f]))
     _heard(node, 3, 75.0)
+    played = _live(node)
     _another(node)
-    p.play_session(p.PlaySessionRequest(session_id=_archived_session(node),
+    _written(node)
+    p.play_session(p.PlaySessionRequest(session_id=played,
                                         start=p.SessionStart(position=2, seconds=75.0)))
     assert node["out"].starts[-1] == (3, 75.0)
     _heard(node, 3, 80.0)
@@ -1234,13 +1249,6 @@ def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = Tru
     return {**node, "mgr": fresh, "out": out}
 
 
-def _archived_session(node) -> str:
-    _written(node)
-    node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NOT NULL "
-                        "ORDER BY ended_at DESC LIMIT 1")
-    return node["cur"].fetchone()[0]
-
-
 def _stopped_then_restarted(kept, monkeypatch) -> dict:
     """B-353 as the master met it: the album stopped at its third track at
     1:15 (a person's Stop), then the node restarted."""
@@ -1258,9 +1266,10 @@ def test_a_stop_survives_a_restart_and_the_next_play_archives_it(kept, monkeypat
     node = _stopped_then_restarted(kept, monkeypatch)
     assert node["mgr"].latest_status["heard"] == {"index": 3, "track_id": node["tracks"][2],
                                                   "position": 75.0}
+    played = _live(node)
     _another(node)
     assert _stops(node) == [(2, 75.0)]
-    assert get_listening_session(_archived_session(node))["stop"] == {"position": 2, "seconds": 75.0}
+    assert get_listening_session(played)["stop"] == {"position": 2, "seconds": 75.0}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1281,8 +1290,10 @@ def test_after_a_restart_the_session_pages_say_resume(kept, monkeypatch):
     live = [{"track_id": it.track_id} for it in node["mgr"].queue.snapshot()]
     resting = page(node["tracks"], live, node["mgr"].latest_status, None)
     assert (resting["dot"], resting["resume"]) == ({"position": 2, "seconds": 75.0}, True)
+    played = _live(node)
     _another(node)
-    d = get_listening_session(_archived_session(node))
+    _written(node)
+    d = get_listening_session(played)
     live = [{"track_id": it.track_id} for it in node["mgr"].queue.snapshot()]
     archived = page([t["track_id"] for t in d["tracks"]], live, node["mgr"].latest_status, d["stop"])
     assert (archived["dot"], archived["resume"]) == ({"position": 2, "seconds": 75.0}, True)

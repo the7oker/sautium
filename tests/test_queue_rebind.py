@@ -217,6 +217,24 @@ def test_a_moved_file_rebinds_to_the_copy_on_its_album(conn, mgr):
     assert (mgr.queue.version, mgr.persisted) == (v + 1, 1)
 
 
+def test_the_output_hears_a_rebind_whose_covers_could_not_be_read(conn, mgr, monkeypatch):
+    """The slots have moved: the next pass would find nothing to tell."""
+    from playback.queue import items_for_media_ids
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        f = lib.file(lib.track(), lib.album(), OLD)
+        mgr.queue.replace(items_for_media_ids([f]))
+        cur.execute("DELETE FROM media_files WHERE id = %s", (f,))
+    mgr._active = browser = StubOutput("browser")
+
+    def away(items=None):
+        raise psycopg2.OperationalError("the database went away")
+    monkeypatch.setattr(mgr.queue, "read_covers", away)
+    with pytest.raises(psycopg2.OperationalError):
+        mgr.rebind_files()
+    assert browser.changed == ["rebind"]
+
+
 def test_no_copy_left_makes_the_slot_the_track_itself(conn, mgr):
     from playback.queue import items_for_media_ids
     from playback.substitute import native_plays

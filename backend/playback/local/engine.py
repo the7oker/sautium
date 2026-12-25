@@ -192,6 +192,7 @@ class _Ring:
 class Command:
     kind: str                        # play|pause|stop|select|seek|seed|slot_ready|volume|resync|stream_over|quit
     index: Optional[int] = None      # select, seed: 1-based queue slot
+    item: Optional[QueueItem] = None  # seed: the slot's track
     seconds: Optional[float] = None  # seek target; seed, select: the second play starts at
     level: Optional[float] = None    # volume 0..100
     run: Optional[int] = None        # stream_over: the start of the stream that ended (Engine._run)
@@ -212,22 +213,28 @@ class Engine:
         self._running = False
 
         # player-loop state
-        self._state = "stopped"          # stopped|paused|playing
+        self._state = "stopped"          # stopped|loading|paused|playing
+        # The track playback is on, sounding or not. With nothing open it is
+        # the spot the next play starts, at `_resume`: another output's, taken
+        # over; one that waits for its stream, or was paused in that wait; one
+        # its card left; a Stop's. `_index` is where it sits (_follow).
         self._current: Optional[QueueItem] = None
         self._index = 0                  # 1-based; 0 = nothing selected
         self._length: float = 0.0
         self._position_offset = 0.0      # seek base of the active track
-        self._resume = 0.0               # the second the next play starts the slot at (seed)
-        # A start waiting on a slot whose stream is on its way
-        # (playback.substitute): (its item — the slot follows it through
-        # queue edits — and the second); slot_ready starts it.
-        self._parked: Optional[tuple[QueueItem, float]] = None
-        # The spot of a playback its card ended, or whose card did not open:
-        # (its item, the event the page is told — None for a refusal, said as
-        # `error`), stopped at `_resume` until the next play starts it there.
-        self._held: Optional[tuple[QueueItem, Optional[dict]]] = None
+        self._resume = 0.0               # the second the next play starts the slot at
+        # The start waits: the slot's stream is on its way
+        # (playback.substitute); slot_ready sends it on.
+        self._waits = False
+        # The spot is of a playback its card ended, or whose card did not
+        # open: what the status says of it besides — the event of a card that
+        # went; nothing of a refusal, said as `error`.
+        self._held: Optional[dict] = None
         self._volume: float = 100.0
         self._error: Optional[str] = None
+        # The tracks walked past (WalkedPast.event), by the start or the last
+        # line-up: said until the next of them, whatever the state does
+        self._skipped: Optional[dict] = None
 
         # audio pipeline (player-loop owned)
         self._stream = None
@@ -327,6 +334,7 @@ class Engine:
         if cmd.kind == "quit":
             self._running = False
         elif cmd.kind == "play":
+            self._resync_index()            # an edit whose word comes behind this press
             if self._state == "paused" and self._stream is not None:
                 self._from_pause = True
                 try:
@@ -336,18 +344,17 @@ class Engine:
                     return
                 self._set_state("playing")
             elif self._state != "playing":
-                self._start_at(self._index if self._index >= 1 else 1, seek_to=self._resume)
+                self._start_at(self._index or 1, seek_to=self._resume)
         elif cmd.kind == "pause":
             if self._state == "playing" and self._stream is not None:
                 self._stop_stream()
                 self._set_state("paused")
-            elif self._parked is not None:
-                # The wait for the slot's stream ends: paused at its second
-                self._parked = None
+            elif self._waits:
+                self._waits = False
                 self._set_state("paused")
         elif cmd.kind == "stop":
             self._teardown_pipeline()
-            self._resume, self._parked, self._held = 0.0, None, None
+            self._resume, self._waits, self._held = 0.0, False, None
             self._set_state("stopped")
         elif cmd.kind == "select":
             self._start_at(cmd.index, seek_to=cmd.seconds or 0.0)
@@ -356,16 +363,13 @@ class Engine:
         elif cmd.kind == "seed":
             # An output switch's spot: shown paused there, nothing opened
             # until the play press, which starts the slot at that second
-            item = self._queue.item_at(cmd.index)
-            self._index = cmd.index
-            self._length = (item.duration_seconds or 0.0) if item is not None else 0.0
-            self._resume, self._held = cmd.seconds or 0.0, None
+            self._on(cmd.index, cmd.item, at=cmd.seconds or 0.0)
             self._set_state("paused")       # held, at 0 s as at any second
         elif cmd.kind == "slot_ready":
             # The parked slot's stream landed, or it is unplayable here:
             # the start goes on — there, or past it
-            if self._parked is not None and self._queue.index_of(self._parked[0]) == cmd.index:
-                self._start_at(cmd.index, seek_to=self._parked[1])
+            if self._waits and self._queue.index_of(self._current) == cmd.index:
+                self._start_at(cmd.index, seek_to=self._resume)
         elif cmd.kind == "volume":
             self._volume = max(0.0, min(100.0, cmd.level))
             self._emit_status()
@@ -381,44 +385,45 @@ class Engine:
     def _start_at(self, index: int, seek_to: float = 0.0) -> None:
         """(Re)start playback from queue slot `index` (1-based). Skips
         unplayable tracks forward, stopping loudly after the failure cap."""
-        self._resume, self._parked, self._held = 0.0, None, None
+        self._resume, self._waits, self._held = 0.0, False, None
         self._teardown_pipeline()
-        walked = WalkedPast()
+        walked, self._skipped = WalkedPast(), None
+        # The queue the slot is read in: one edited while the file is opened
+        # says so behind this start, and is followed from here
+        order = self._queue.snapshot()
         while True:
-            item = self._queue.item_at(index)
-            if item is None:
-                self._set_state("stopped", error=walked.word)
+            if not 1 <= index <= len(order):
+                self._set_state("stopped")
                 return
+            item = order[index - 1]
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
                 # waits on the slot, slot_ready sends it on — walked past, an
                 # output switch's play skipped every slot only a stream serves
-                self._index, self._current = index, None
-                self._length = item.duration_seconds or 0.0
-                self._resume, self._parked = seek_to, (item, seek_to)
-                self._set_state("loading", error=walked.word)
+                self._on(index, item, at=seek_to, order=order)
+                self._waits = True
+                self._set_state("loading")
                 return
-            self._head, self._passed = self._queue.snapshot()[:index - 1], []
             src = self._source_url(item)
             probed = _probe(src) if src else None
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
             seek_to = 0.0
-            if walked.add(item):
-                self._set_state("stopped", error=walked.word)
+            stop, self._skipped = walked.add(item), walked.event
+            if stop:
+                self._set_state("stopped")
                 return
-            index += 1
+            now = self._queue.snapshot()
+            index, order = place_behind(order[:index], now) + 1, now
         rate, channels, duration = probed
 
         cue_start = item.opener().get("cue_start") or 0.0
         cue_end = item.opener().get("cue_end")
         cue_dur = (cue_end - cue_start) if cue_end is not None else None
         # Named before the card is opened: what a refusal holds (_hold)
-        self._current = item
-        self._index = index
-        self._length = item.duration_seconds or cue_dur or duration or 0.0
-        self._resume = seek_to
+        self._on(index, item, at=seek_to, order=order)
+        self._length = self._length or cue_dur or duration or 0.0
         if not self._open_stream(rate, channels):
             return
         self._position_offset = seek_to
@@ -428,7 +433,7 @@ class Engine:
         if not self._prefill_and_start():
             return
         self._resume = 0.0
-        self._set_state("playing", error=walked.word)
+        self._set_state("playing")
 
     def _prefill_and_start(self) -> bool:
         """Block (player-loop only) until ~1 s of audio is buffered — or the
@@ -665,7 +670,7 @@ class Engine:
         wait on its thread (WASAPI exclusive, up to 10 s)."""
         event = {"id": new_id(), "kind": "gone"} if error is None else None
         self._resume = self._position()
-        self._held, self._current = (self._current, event), None
+        self._held = {"output_event": event} if event is not None else {}
         self._set_state("stopped", error=error)
         self._teardown_pipeline()
 
@@ -678,13 +683,6 @@ class Engine:
         if self._ring is None or self._state == "stopped":
             return
 
-        # Pending rate switch: wait (non-blocking — we re-check every tick)
-        # for the ring to drain, then reopen at the new rate.
-        if self._pending_switch is not None:
-            if self._state == "playing" and self._ring.available_read() == 0:
-                self._start_at(self._pending_switch)
-            return
-
         # Current decode finished → queue up the next track.
         if (self._state == "playing"
                 and self._ffmpeg is not None and self._ffmpeg.poll() is not None):
@@ -693,11 +691,21 @@ class Engine:
             self._ffmpeg = None
             self._line_up_next()
 
+        # Read before the walk: what drained the ring is walked, however short
+        # the track it began and ended with
+        drained = self._ring.available_read() == 0
         self._walk_boundaries()
 
-        if self._ring.closed and self._ring.available_read() == 0:
+        # Pending rate switch: wait (non-blocking — we re-check every tick)
+        # for the ring to drain, then reopen at the new rate.
+        if self._pending_switch is not None:
+            if self._state == "playing" and drained:
+                self._start_at(self._pending_switch)
+            return
+
+        if self._ring.closed and drained:
             self._teardown_pipeline()
-            self._set_state("stopped", error=self._error)       # what _line_up_next walked past
+            self._set_state("stopped")
 
     def _walk_boundaries(self) -> None:
         """Consumed frames → current slot + position."""
@@ -721,8 +729,9 @@ class Engine:
         """After the current ffmpeg finished: find the next playable queue
         item; same format → gapless append into the live ring, different
         format, or a stream still to come → park a pending switch; end of
-        queue → close the ring."""
-        walked, self._error = WalkedPast(), None
+        queue → close the ring. Looked at again after an edit, a track this
+        run passed over already is no news: it is told of once."""
+        walked, told, self._skipped = WalkedPast(), self._skipped, None
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
@@ -739,8 +748,11 @@ class Engine:
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
-            self._passed.append(item)
-            stop, self._error = walked.add(item), walked.word
+            stop = walked.add(item)
+            if not any(item is it for it in self._passed):
+                self._passed.append(item)
+                told = walked.event
+            self._skipped = told
             if stop:
                 self._ring.closed = True
                 return
@@ -760,16 +772,12 @@ class Engine:
             self._pending_switch = index
 
     def _seek(self, seconds: float) -> None:
-        if self._current is None:
-            # A seeded spot, one a lost card left, or a slot waiting for its
-            # stream: nothing open to seek in — the second it starts at moves
-            if self._index >= 1 and (self._state in ("paused", "loading") or self._held is not None):
-                self._resume = max(0.0, seconds)
-                if self._parked is not None:
-                    self._parked = (self._parked[0], self._resume)
-                self._emit_status()
-            return
         if self._index < 1:
+            return
+        if self._ring is None and (self._state != "stopped" or self._held is not None):
+            # Nothing open to seek in: the second the spot starts at moves
+            self._resume = max(0.0, seconds)
+            self._emit_status()
             return
         was_playing = self._state == "playing"
         index = self._index
@@ -782,22 +790,11 @@ class Engine:
         """The canonical queue mutated: re-locate the current item by object
         identity (queue mutations move item refs, never copy them), decode
         again what follows it now where the ring holds another track, un-close
-        a drained tail when new items were appended past it, and if the
-        current item was removed play whatever took its slot — or stop at
-        the queue end."""
+        a drained tail when new items were appended past it. If the current
+        item was removed, what took its slot plays where it was playing — or
+        playback stops at the queue end — and waits for the next play where it
+        was not."""
         if self._current is None:
-            waits = self._parked or self._held
-            if waits is not None:
-                # A start waiting on its stream, a spot waiting for the next
-                # play: its slot follows its track
-                slot = self._queue.index_of(waits[0])
-                if slot is None:
-                    self._parked, self._held, self._resume = None, None, 0.0
-                    self._index = min(self._index, len(self._queue.snapshot()))
-                    self._set_state("stopped")
-                elif slot != self._index:
-                    self._index = slot
-                    self._emit_status()
             return
         was = self._index
         self._renumber()
@@ -805,35 +802,56 @@ class Engine:
             self._walk_boundaries()     # the card may have gone on since the last tick
         located = self._queue.index_of(self._current)
         if located is None:
-            if self._state != "stopped":
-                self._start_at(min(self._index, len(self._queue)))
+            slot = min(self._index, len(self._queue))
+            if self._state == "playing":
+                self._start_at(slot)
+            else:
+                self._teardown_pipeline()
+                self._on(slot, self._queue.item_at(slot))
+                self._set_state("stopped")
             return
         self._index = located
         if located != was:
             self._emit_status()
-        if self._drop_overtaken():
+        if self._ring is None or self._drop_overtaken():
             return
         # End-of-queue reached but items were appended behind it (radio
-        # refill, queue-tracks): reopen the tail while the stream is alive.
-        if (self._ring is not None and self._ring.closed and self._ffmpeg is None
-                and self._state == "playing"):
+        # refill, queue-tracks): reopen the tail while the stream is alive, a
+        # paused one too: its Play goes on with what the ring holds.
+        if self._ring.closed and self._ffmpeg is None:
             last = self._boundaries[-1][0] if self._boundaries else self._index
             if self._queue.item_at(last + 1) is not None:
                 if self._ring.reopen():
                     self._line_up_next()
-                else:
+                elif self._state == "playing":
                     # The stream ended before this tick saw it
                     self._start_at(last + 1)
+
+    def _on(self, index: int, item: Optional[QueueItem], at: float = 0.0,
+            order: Optional[list[QueueItem]] = None) -> None:
+        """Playback is on that slot, by its track, from that second — the slot
+        of `order`, the queue it was looked up in (None: as it is now)."""
+        self._index, self._current = index, item
+        self._length = (item.duration_seconds or 0.0) if item is not None else 0.0
+        self._resume, self._waits, self._held = at, False, None
+        order = self._queue.snapshot() if order is None else order
+        self._head, self._passed = order[:max(0, index - 1)], []
+
+    def _follow(self) -> None:
+        """`_index` where the current track sits now, sounding or held — one
+        the queue let go at the slot of what took its place."""
+        order = self._queue.snapshot()
+        self._index = (next((n for n, it in enumerate(order, 1) if it is self._current), None)
+                       or place_behind(self._head, order) + 1)
+        self._head = order[:self._index - 1]
 
     def _renumber(self) -> None:
         """Each track in the ring, the playing one first, at the slot it sits
         in now — one the queue let go at the slot of what took its place."""
-        order, slot = self._queue.snapshot(), self._index
+        self._follow()
+        slot = self._index
         for j, (_was, start, length, item) in enumerate(self._boundaries):
             at = self._queue.index_of(item)
-            if j == 0:
-                slot = self._index = at or place_behind(self._head, order) + 1
-                self._head = order[:slot - 1]
             slot = at or slot
             self._boundaries[j] = (slot, start, length, item)
             slot += at is not None
@@ -908,7 +926,7 @@ class Engine:
 
     def _position(self) -> float:
         if self._ring is None:
-            return self._resume         # a seeded spot, one a lost card left, else 0
+            return self._resume
         start = None
         for b in self._boundaries:
             if b[0] == self._index:
@@ -932,14 +950,14 @@ class Engine:
         extra = {}
         if self._error:
             extra["error"] = self._error
+        if self._skipped:
+            extra["skipped"] = self._skipped
         if self._underruns:
             extra["underruns"] = self._underruns
         if self._held is not None:
-            item, event = self._held
-            extra["resume"] = {"index": self._index, "position": self._resume, "item": item}
+            extra["resume"] = {"index": self._index, "position": self._resume, "item": self._current}
             extra["away"] = True        # the listen goes on with the play that starts here
-            if event is not None:
-                extra["output_event"] = event
+            extra.update(self._held)
         self._emit(PlaybackStatus(
             state=self._state,
             position=self._position(),

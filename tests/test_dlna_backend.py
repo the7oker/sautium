@@ -862,9 +862,10 @@ def proxy(monkeypatch, tmp_path):
 def renderers(monkeypatch):
     """Fake renderers on the test's stage (playback_clocks.stage: one a
     test, its clock the one a fake HQPlayer's fixture installed where the
-    test has both)."""
+    test has both). No library is behind their queues."""
     started = []
     stage = playback_clocks.stage(monkeypatch)
+    monkeypatch.setattr(CanonicalQueue, "read_covers", lambda self, items=None: None)
 
     def make(**kw) -> FakeRenderer:
         r = FakeRenderer(stage=stage, **kw).start()
@@ -2368,7 +2369,7 @@ def test_a_seeded_slot_starts_the_local_engine_at_its_second(tmp_path):
     engine = Engine(q, statuses.append, None, False)
     started = []
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
-    engine._handle(Command("seed", index=2, seconds=33.0))
+    engine._handle(Command("seed", index=2, item=q.item_at(2), seconds=33.0))
     st = statuses[-1]
     assert (st.state, st.queue_index, st.position, st.length) == ("paused", 2, 33.0, 40.0)
     engine._handle(Command("play"))
@@ -2718,7 +2719,7 @@ def test_a_spot_carried_at_its_first_second_is_held_as_any_other(tmp_path, proxy
     assert (n.last.state, n.last.position, n.last.queue_index) == ("paused", 0.0, 1)
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=0.0))
+    engine._handle(Command("seed", index=1, item=q.item_at(1), seconds=0.0))
     assert (statuses[-1].state, statuses[-1].position) == ("paused", 0.0)
 
 
@@ -2732,7 +2733,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     q.replace([waiting])
     statuses = []
     engine = Engine(q, statuses.append, None, False)
-    engine._handle(Command("seed", index=1, seconds=20.0))
+    engine._handle(Command("seed", index=1, item=waiting, seconds=20.0))
     engine._handle(Command("play"))
     assert (statuses[-1].state, statuses[-1].position) == ("loading", 20.0)
     engine._handle(Command("seek", seconds=25.0))
@@ -2748,7 +2749,7 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     engine._handle(Command("play"))
     assert statuses[-1].state == "loading"
     engine._handle(Command("pause"))
-    assert (statuses[-1].state, engine._parked) == ("paused", None)
+    assert (statuses[-1].state, statuses[-1].position) == ("paused", 25.0)
     engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
     engine._handle(Command("slot_ready", index=1))
     assert started == [(1, 25.0)]
@@ -4049,6 +4050,12 @@ def test_an_edit_while_the_second_of_two_slots_plays_stays_on_it(tmp_path, proxy
     assert n.last.queue_index == 2
 
 
+def _skip(n) -> Optional[str]:
+    """What the status says of the tracks walked past — an event, no error."""
+    assert not ("skipped" in n.last.extra and "error" in n.last.extra)
+    return (n.last.extra.get("skipped") or {}).get("text")
+
+
 @pytest.mark.parametrize("action", ["SetAVTransportURI", "Play"])
 def test_a_next_track_the_renderer_refuses_is_walked_past_and_said(tmp_path, proxy, renderers, nodes, quality, action):
     """It stood "loading" for good, with no word. No listen of it, and no skip:
@@ -4056,7 +4063,7 @@ def test_a_next_track_the_renderer_refuses_is_walked_past_and_said(tmp_path, pro
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
     r.faults[action] = [714]
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=14, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
     assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
     plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
     assert n.last.queue_index == 3
@@ -4070,16 +4077,16 @@ def test_a_tail_the_renderer_refuses_ends_the_queue_with_a_word(tmp_path, proxy,
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=refused + 1)
     r.faults["SetAVTransportURI"] = [704] * 20
     before = len(r.called("SetAVTransportURI"))
-    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=12, what="the word")
+    plays_until(r, lambda: n.last.state == "stopped" and _skip(n), seconds=12, what="the word")
     assert len(r.called("SetAVTransportURI")) - before == asked
     assert n.last.queue_index == stands
-    assert n.last.extra["error"] == {1: "“Track 2” doesn't play here — skipped",
+    assert _skip(n) == {1: "“Track 2” doesn't play here — skipped",
                                      3: "3 tracks don't play here — skipped"}.get(asked, "too many unplayable tracks")
     r.faults["SetAVTransportURI"] = []
     last = _file(r)
     assert n.backend.play()
     plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
-    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+    assert r.uri == last and n.last.queue_index == stands and not {"error", "skipped"} & set(n.last.extra)
 
 
 @pytest.mark.parametrize("code", [705, 402])
@@ -4101,7 +4108,7 @@ def test_a_walk_that_ends_at_a_slot_waiting_for_its_stream_is_said(tmp_path, pro
     q.item_at(3).play = {"kind": "pending"}
     r.faults["SetAVTransportURI"] = [716]
     plays_until(r, lambda: n.last.queue_index == 3, seconds=12, what="the wait")
-    assert (n.last.state, n.last.extra["error"]) == ("loading", "“Track 2” doesn't play here — skipped")
+    assert (n.last.state, _skip(n)) == ("loading", "“Track 2” doesn't play here — skipped")
 
 
 def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy, renderers, nodes, quality):
@@ -4113,7 +4120,7 @@ def test_a_walk_goes_on_past_a_track_that_waited_for_its_stream(tmp_path, proxy,
     r.faults["SetAVTransportURI"] = [716]
     n.backend.slot_ready(2, waits)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=8, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 # -- a track the renderer takes and then reports an error on (B-610 b) -----------
@@ -4134,7 +4141,7 @@ def test_a_next_track_the_renderer_reports_an_error_on_is_walked_past_and_said(
     r.notifying = events
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3 and n.last.position >= 1, seconds=30,
                 what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
     if first != "PLAYING":
         assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}     # no listen, no skip
     plays_until(r, lambda: n.last.state == "stopped", seconds=10, what="the queue's end")
@@ -4166,13 +4173,13 @@ def test_a_tail_the_renderer_reports_errors_on_ends_the_queue_with_a_word(
     again the one it stands on."""
     r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, tracks=max(failing))
     r.fails = _cannot_open(*failing, first=first)
-    plays_until(r, lambda: n.last.state == "stopped" and n.last.extra.get("error"), seconds=60, what="the word")
-    assert (n.last.queue_index, n.last.extra["error"]) == (stands, word)
+    plays_until(r, lambda: n.last.state == "stopped" and _skip(n), seconds=60, what="the word")
+    assert (n.last.queue_index, _skip(n)) == (stands, word)
     last = _file(r)
     r.fails = lambda meta: None
     assert n.backend.play()
     plays_until(r, lambda: n.last.state == "playing", seconds=6, what="playing")
-    assert r.uri == last and n.last.queue_index == stands and "error" not in n.last.extra
+    assert r.uri == last and n.last.queue_index == stands and not {"error", "skipped"} & set(n.last.extra)
 
 
 @pytest.mark.parametrize("events", [True, False])
@@ -4203,7 +4210,7 @@ def test_a_track_moved_on_to_gaplessly_that_cannot_open_is_walked_past(
     assert 2 not in {s.queue_index for s in n.statuses if s.state == "playing"}
     # With no event the poll reads slot 1 over, and loads slot 2 itself
     assert len(r.called("SetAVTransportURI")) == (2 if events else 3)
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 def test_a_refusal_and_an_error_after_it_are_one_run(tmp_path, proxy, renderers, nodes, quality):
@@ -4211,7 +4218,7 @@ def test_a_refusal_and_an_error_after_it_are_one_run(tmp_path, proxy, renderers,
     r.faults["SetAVTransportURI"] = [716]
     r.fails = _cannot_open(3)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 4, seconds=25, what="slot 4 playing")
-    assert n.last.extra["error"] == "2 tracks don't play here — skipped"
+    assert _skip(n) == "2 tracks don't play here — skipped"
 
 
 def test_an_error_kept_from_the_track_before_is_no_word_of_this_one(tmp_path, proxy, renderers, nodes, quality):
@@ -4222,7 +4229,7 @@ def test_an_error_kept_from_the_track_before_is_no_word_of_this_one(tmp_path, pr
     broken, slow = _cannot_open(2), _cannot_open(3, heals=9.0)
     r.fails = lambda meta: slow(meta) if slow(meta) is not None else broken(meta)
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=40, what="slot 3 playing")
-    assert n.last.extra["error"] == "“Track 2” doesn't play here — skipped"
+    assert _skip(n) == "“Track 2” doesn't play here — skipped"
 
 
 def test_play_again_on_a_renderer_that_keeps_its_error_waits_for_the_track(
@@ -4245,10 +4252,10 @@ def test_a_refused_track_with_nothing_playable_after_it_stays_stopped(tmp_path, 
     q.item_at(3).play = {"kind": "unplayable", "reason": "no provider has it"}
     r.fails = _cannot_open(2)
     plays_until(r, lambda: n.last.state == "stopped", seconds=20, what="the stop")
-    word = n.last.extra["error"]
+    said = n.last.extra["skipped"]
     asyncio.run_coroutine_threadsafe(n.backend._handle_state_change(), n.backend._loop).result(5)
     r.stage.rest()
-    assert (n.last.state, n.last.extra.get("error")) == ("stopped", word) and "skipped" in word
+    assert (n.last.state, n.last.extra.get("skipped")) == ("stopped", said) and _skip(n) == said["text"]
 
 
 @pytest.mark.parametrize("events", [True, False])

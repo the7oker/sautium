@@ -833,7 +833,11 @@ and stop for the design session.
   ahead of the answer goes back:
   a switch through **`flipSwitch(el, key, write, …)`** (to what the node
   last said, never to the opposite of the last tap; a refusal is said as
-  "Not changed"), a row or a button through **`drawnAhead(back, send)`**.
+  "Not changed"), a row or a button through **`drawnAhead(back, send, { key,
+  title })`**. A press says a refusal, in the node's words: the way is
+  `takenOrSaid(r, key, title)`, which those two call. An answer thrown away
+  is a press that did nothing and said nothing (until 2026-12-25,
+  PLAY-MEND-2, a database's Download refused for want of room was one).
   **Two clocks more than a minute apart are not silence** (since 2026-12-23,
   PRECHECK-1 B3: the door refuses every signed request as `stale-ts`, and
   the page called the link lost). A request refused as old while this
@@ -994,6 +998,14 @@ B-600) is under the same key, in a refused command's own words
 (`outputUnavailable`), with the events' rule: a page opened later says nothing.
 A Play refused meanwhile, here or over a waiting queue, leaves its own toast in
 the place, and that one goes by itself as any refusal's.
+
+Whether an event the status carries is news is one question, `newsOnce()`: an
+id above the connection's floor that the page has not met. The tracks an output
+walked past are such an event too (`skipped`, `playback.base.WalkedPast`, since
+2026-12-25, PLAY-MEND-2): said as an `error`, which a page tells whenever it
+finds one, "… doesn't play here — skipped" came back after each lost link and on
+a page opened during the next track. An `error` is a state's: a device that did
+not open, no playback device.
 
 `title` and `text` are HTML — escape anything user-controlled, exactly
 as for the dialogs. A transport command (next, previous, volume) that went

@@ -91,6 +91,11 @@ _WORD = {1: "“t” doesn't play here — skipped", 2: "2 tracks don't play her
          4: "4 tracks don't play here — skipped", 5: "too many unplayable tracks", 6: "too many unplayable tracks"}
 
 
+def _skip(status) -> str:
+    assert "error" not in status.extra
+    return (status.extra.get("skipped") or {}).get("text")
+
+
 def _engine(monkeypatch, opens: list):
     """An engine over a queue of slots, each opening or not (`opens`), with no
     device and no decoder: what it says, and the slots it decodes."""
@@ -112,14 +117,14 @@ def test_a_queue_that_opens_nowhere_says_so(monkeypatch, bad):
     """Fewer than five files that do not open ended in a plain stop (B-599)."""
     engine, _queue, said, opened = _engine(monkeypatch, [False] * bad)
     engine._handle(engine_mod.Command("select", index=1))
-    assert (said[-1].state, said[-1].extra.get("error")) == ("stopped", _WORD[bad])
+    assert (said[-1].state, _skip(said[-1])) == ("stopped", _WORD[bad])
     assert not opened
 
 
 def test_tracks_walked_past_on_the_way_to_one_that_opens_are_said(monkeypatch):
     engine, _queue, said, opened = _engine(monkeypatch, [False, False, True])
     engine._handle(engine_mod.Command("select", index=1))
-    assert (said[-1].state, said[-1].queue_index, said[-1].extra.get("error")) == ("playing", 3, _WORD[2])
+    assert (said[-1].state, said[-1].queue_index, _skip(said[-1])) == ("playing", 3, _WORD[2])
     assert opened == [3]
 
 
@@ -132,7 +137,7 @@ def test_a_tail_that_does_not_open_says_so_as_the_last_track_ends(monkeypatch, b
     engine._boundaries = [(1, 0, 100.0, queue.item_at(1))]
     engine._ffmpeg = types.SimpleNamespace(poll=lambda: 0, kill=lambda: None)
     engine._advance()
-    assert (said[-1].state, said[-1].extra.get("error")) == \
+    assert (said[-1].state, _skip(said[-1])) == \
         ("stopped", _WORD.get(bad))
 
 
@@ -235,6 +240,43 @@ def test_an_edit_near_a_tracks_end_decides_what_plays_next(monkeypatch, edit, pl
     assert deck.hears(3000)[-1] == plays[1]
     deck.e._advance()
     assert deck.at[:2] == ("playing", slot + 1)
+
+
+@pytest.mark.parametrize("rates", [{}, {5: 2 * RATE}], ids=["in the ring", "waits for it to drain"])
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_track_added_as_the_last_one_ends_plays_after_it(monkeypatch, paused, rates):
+    """Its end was in the ring already. Added while it was paused there, the
+    track was not looked at: Play heard the last seconds out and stopped."""
+    deck = Deck(monkeypatch, tracks=4, rates=rates)
+    deck.ends()
+    deck.ends()
+    assert deck.opened == [2, 3, 4] and deck.e._ring.closed
+    deck.hears(4500)
+    deck.e._advance()
+    assert deck.at == ("playing", 4, 1.5)
+    monkeypatch.setattr(deck.e, "_stream", types.SimpleNamespace(start=lambda: None, stop=lambda: None))
+    if paused:
+        deck.e._handle(engine_mod.Command("pause"))
+    deck.edited(lambda q: q.append([_new(5)]))
+    assert deck.at == ("paused" if paused else "playing", 4, 1.5)
+    deck.e._handle(engine_mod.Command("play"))
+    assert deck.hears(500) == [4]
+    deck.e._advance()
+    deck.e._advance()
+    assert deck.opened == [2, 3, 4, 5] and deck.at == ("playing", 5, 0.0)
+
+
+def test_a_track_added_after_a_pause_at_the_last_ones_very_end_waits_for_play(monkeypatch):
+    """The card was told the stream is over: nothing sounds, and Play is the
+    person's."""
+    deck = Deck(monkeypatch, tracks=3)
+    deck.ends()
+    deck.hears(3000)
+    assert deck.e._ring.end()
+    deck.e._state = "paused"
+    deck.edited(lambda q: q.append([_new(4)]))
+    deck.e._advance()
+    assert deck.at[0] == "stopped" and deck.opened == [2, 3]
 
 
 @pytest.mark.parametrize("rates", [{}, {4: 2 * RATE}], ids=["in the ring", "waits for it to drain"])

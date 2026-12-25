@@ -385,7 +385,6 @@
     return '/api/covers/art?url=' + encodeURIComponent(url)
       .replace(/['()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   }
-  window.artSrc = artSrc;   // player.js: the Media Session's artwork
 
   // The cover id of a file whose disk has none (covers.SENTINEL_COVER_ID): no
   // picture, and its album may have one at the Cover Art Archive.
@@ -403,6 +402,8 @@
     }
     return '';
   }
+
+  window.coverUrl = coverUrl;   // player.js: the Media Session's artwork
 
   // The covers to try for an item, in order: its own, then the provider's
   // art of a streamed track — the fallback for a phantom CAA cover: ~a quarter
@@ -3036,21 +3037,12 @@
       // Universal track UUIDs — media ids are null for phantom (radio)
       // rows and made the permutation check reject the whole reorder.
       const order = newTracks.map(t => t.track_id);
-      const resp = await drawnAhead(back, () => fetch('/api/player/reorder', {
+      // A queue that moved meanwhile (400, 409) is read again below
+      await drawnAhead(back, () => fetch('/api/player/reorder', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({order}),
-      }));
-      // A new order the output did not take (503: HQPlayer refused a
-      // step) says why.
-      if (resp.status === 503) {
-        const out = await resp.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'queue.edit', title: 'Order not changed',
-                        text: escapeProfileHtml(out.detail || 'The output did not take it.') });
-      } else if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        console.warn('reorder rejected:', err.detail || resp.status);
-      }
+      }), { key: 'queue.edit', title: 'Order not changed', shown: [400, 409] });
       // Either way, sync with HQP so any drift between optimistic
       // local state and authoritative playlist is corrected.
       if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
@@ -3084,19 +3076,13 @@
         .concat(this.tracks.slice(index)));
       // The slot's identity rides along: a queue that moved under us
       // (radio refill, another device) makes the server refuse rather
-      // than remove whatever now sits at that index — the refresh below
-      // shows it. A removal the output did not take (503: HQPlayer
-      // refused it) comes back too, and says why.
-      const resp = await drawnAhead(back, () => fetch('/api/player/remove', {
+      // than remove whatever now sits at that index (409) — the refresh
+      // below shows it.
+      await drawnAhead(back, () => fetch('/api/player/remove', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({index, track_id: (victim && victim.track_id) || null}),
-      }));
-      if (resp.status === 503) {
-        const out = await resp.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'queue.edit', title: 'Not removed',
-                        text: escapeProfileHtml(out.detail || 'The output did not take it.') });
-      }
+      }), { key: 'queue.edit', title: 'Not removed', shown: [409] });
       // Force a refresh — the SSE poller picks up the change
       // within ~1s but tapping refresh removes the visible delay.
       if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
@@ -4024,7 +4010,9 @@
     },
 
     async deleteSession(id) {
-      await fetch('/api/chat/sessions/' + id, { method: 'DELETE' });
+      const r = await fetch('/api/chat/sessions/' + id, { method: 'DELETE' });
+      // 404: gone already
+      if (r.status !== 404 && !await takenOrSaid(r, 'chat.delete', 'Not deleted')) return;
       // Dropped here too, so the row disappears even if the next
       // fetch hiccups. Stay in whatever view the user is currently
       // in — deleting from the list shouldn't yank them into a
@@ -7247,11 +7235,11 @@
       sortBtn.addEventListener('click', () => {
         openAlbumsSortPicker(d.albums_sort || 'release_year', async (picked) => {
           if (!picked || picked === d.albums_sort) return;
-          await fetch('/api/settings/albums-sort', {
+          await takenOrSaid(await fetch('/api/settings/albums-sort', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sort: picked }),
-          });
+          }), 'albums.sort', 'Not changed');
           // Re-fetch the whole artist payload so the tiles get the
           // metric formatted server-side for the new sort.
           renderArtist(root, artistId, selectedMbid);
@@ -8404,6 +8392,13 @@
     });
   }
 
+  /* A change the node refused: why, in its own words. Gives whether the node
+     took it. */
+  async function takenOrSaid(r, key, title) {
+    if (!r.ok) notices.toast({ kind: 'error', key, title, text: escapeHtml(await refusalWords(r)) });
+    return r.ok;
+  }
+
   /* A switch flips at the tap, ahead of the node's answer, and shows the
      wish while its writes are in flight (chained under `key`). When the
      last of them has settled it shows what the node last said: the wish
@@ -8428,11 +8423,8 @@
       let taken = false;
       try {
         const r = await write(want);
-        taken = r.ok;
+        taken = await takenOrSaid(r, key, 'Not changed');
         if (taken) flip.said = want;
-        else {
-          notices.toast({ kind: 'error', key, title: 'Not changed', text: escapeHtml(await refusalWords(r)) });
-        }
       } finally {
         flip.writes -= 1;
         if (!flip.writes) {
@@ -8447,12 +8439,14 @@
   /* An act drawn at the tap, ahead of the node's answer (a row that became
      its progress, a button that reads "Queued…"): one the node refused or
      did not answer is undrawn by `back`, and the screen says no more than
-     the node did. Why is the caller's to say, from the answer given back.
-     `standing`: refusals what is drawn holds for ("already running"). */
-  async function drawnAhead(back, send, standing = []) {
+     the node did. A refusal is said here, under the act's `key` and `title`.
+     Two kinds are not: `standing`, what is drawn holds for ("already
+     running"), and `shown`, undrawn and seen in what the page reads next. */
+  async function drawnAhead(back, send, { key, title, standing = [], shown = [] }) {
     let r = null;
     try { r = await send(); }
     finally { if (!r || !(r.ok || standing.includes(r.status))) back(); }
+    if (![...standing, ...shown].includes(r.status)) await takenOrSaid(r, key, title);
     return r;
   }
   // What it draws, each giving its `back`: a button that says the act is on
@@ -8647,22 +8641,32 @@
     el.querySelector('[data-close]').focus();
   }
 
-  const outputEventsMet = new Set();
-  let outputEventFloor = 0;
+  // Is this event of the status news to the page? One that happened during its
+  // connection — an id above the floor the connection opened with
+  // (`event_floor`) — and that it has not met. Each connection's floor is its
+  // own: a backend that came back counting lower (its clock set back) is not
+  // held to the one before it.
+  function newsOnce() {
+    const met = new Set();
+    let floor = 0;
+    return (data, ev) => {
+      if (data.event_floor != null) floor = data.event_floor;
+      const news = !!ev && ev.id > floor && !met.has(ev.id);
+      if (ev) met.add(ev.id);
+      return news;
+    };
+  }
+
+  const outputEventIsNews = newsOnce();
   const outputEventsTold = new Map();  // the events this page told while they ride the status: id → kind
   const outputEventToast = statusToast('player.other_app');
   function onOutputEvent(data) {
     if (!data) return;
-    // Each connection's floor is its own: a backend that came back counting
-    // lower (its clock set back) is not held to the one before it
-    if (data.event_floor != null) outputEventFloor = data.event_floor;
     const ev = data.output_event;
+    const news = outputEventIsNews(data, ev);
     // No event on the status: the toast goes, and whatever comes back (an
     // outage between) is no news — the floor's rule, for a page that told it
     if (!ev) { outputEventToast.end(); outputEventsTold.clear(); return; }
-    // News once: an id above the connection's floor this page has not met.
-    const news = ev.id > outputEventFloor && !outputEventsMet.has(ev.id);
-    outputEventsMet.add(ev.id);
     if (news) outputEventsTold.set(ev.id, ev.kind);
     // An event this page told keeps its words true to the status (the
     // spot's second after a Seek there) and stands again in the toast when
@@ -8698,16 +8702,12 @@
   // the status, playback.manager._slot_failed): its first slots failed with
   // nothing played — said at once, with why, while the queue goes on to the
   // first slot that does; once more when every slot failed. Told once per
-  // page: an id above this connection's floor not met before
-  // (QUEUE-STREAM-DESIGN §7).
-  const streamEventsMet = new Set();
-  let streamEventFloor = 0;
+  // page (QUEUE-STREAM-DESIGN §7).
+  const streamEventIsNews = newsOnce();
   function onStreamEvent(data) {
     if (!data) return;
-    if (data.event_floor != null) streamEventFloor = data.event_floor;
     const ev = data.stream_event;
-    if (!ev || ev.id <= streamEventFloor || streamEventsMet.has(ev.id)) return;
-    streamEventsMet.add(ev.id);
+    if (!streamEventIsNews(data, ev)) return;
     const album = ev.album ? `“${escapeHtml(ev.album)}”` : 'This album';
     const why = escapeHtml(streamReason(ev.reason));
     // A listen spent is nothing wrong: said, not raised as an error
@@ -8719,6 +8719,14 @@
           text: `${why}. Playing from the first track that does.` });
   }
   document.addEventListener('np-update', (e) => onStreamEvent(e.detail));
+
+  // Tracks the output could not play and went on past (`skipped`,
+  // playback.base.WalkedPast): its words stand on the status while the next
+  // track plays, and are told once per page.
+  const skipIsNews = newsOnce();
+  document.addEventListener('np-update', ({ detail: data }) => {
+    if (data && skipIsNews(data, data.skipped)) playerErrorToast(data.skipped.text);
+  });
 
   // A condition the output is in for a while, each a lasting toast of its
   // own while the status says it. One that ends by itself takes no taps and
@@ -8865,16 +8873,20 @@
   // [Play all] on a wedged renderer produced no music and no explanation.
   // The status repeats the error on every emit, so show each distinct text
   // once and re-arm when the backend clears the field (next successful
-  // command / load).
+  // command / load) — not when the link is lost, which is no word of the
+  // backend's.
   let lastPlayerErrorShown = null;
   document.addEventListener('np-update', (e) => {
+    if (e.detail && e.detail.state === 'disconnected') return;
     const err = e.detail && e.detail.error;
     if (!err) { lastPlayerErrorShown = null; return; }
     if (err === lastPlayerErrorShown) return;
     lastPlayerErrorShown = err;
-    notices.toast({ kind: 'error', key: 'player.error', title: 'Playback error',
-                    text: escapeProfileHtml(err) });
+    playerErrorToast(err);
   });
+  function playerErrorToast(words) {
+    notices.toast({ kind: 'error', key: 'player.error', title: 'Playback error', text: escapeProfileHtml(words) });
+  }
 
   // The play attempts whose failure this tab has said: HQPlayer's words in a
   // route's answer (`attempt`) and the attempt's diagnosis say one failure in
@@ -10788,7 +10800,8 @@
       });
       if (!ok) { close(); return; }
       const r = await fetch(`/api/p2p/friends/${friend.id}`, {method: 'DELETE'});
-      if (r.ok && onChanged) onChanged();
+      if (r.status !== 404 && !await takenOrSaid(r, 'friend.delete', 'Not deleted')) return;
+      if (onChanged) onChanged();
       close();
     }));
   }
@@ -11013,7 +11026,9 @@
         });
         close();
         if (!ok) return;
-        await fetch(`/api/p2p/tokens/${token.id}/revoke`, {method: 'POST'});
+        const r = await fetch(`/api/p2p/tokens/${token.id}/revoke`, {method: 'POST'});
+        // 404: revoked already
+        if (r.status !== 404) await takenOrSaid(r, 'invite.revoke', 'Not changed');
         if (onSaved) onSaved();
       }));
     }
@@ -11465,11 +11480,7 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({content: text}),
       });
-      if (!r.ok) {
-        notices.toast({ kind: 'error', key: 'chat.send', title: 'Not sent',
-                        text: escapeHtml(await refusalWords(r)) });
-        return;
-      }
+      if (!await takenOrSaid(r, 'chat.send', 'Not sent')) return;
       const held = typedHere.get(typedKey);
       typedHere.hold(typedKey, held.startsWith(typed) ? held.slice(typed.length) : held);
       // This screen's field, or that of the same chat left and opened again
@@ -13823,7 +13834,8 @@
             message: 'Its library is read again and files it no longer lists are forgotten here. Analysis, listening history and the music itself stay; an album stays wherever other files still hold it.',
             confirmText: 'Rescan',
           });
-          if (ok) await fetch('/api/settings/library/hqp-rescan' + endpointQ, { method: 'POST' });
+          if (ok) await takenOrSaid(await fetch('/api/settings/library/hqp-rescan' + endpointQ, { method: 'POST' }),
+                                    'hqp-rescan', 'Scan not started');
         },
         'forget-library': async () => {
           const ok = await window.confirmDestructive({
@@ -13880,10 +13892,10 @@
             currentId: s.benchmark.cuda || 'unknown',
           });
           if (picked == null) return;
-          await fetch('/api/hqplayer/cuda', {
+          await takenOrSaid(await fetch('/api/hqplayer/cuda', {
             method: 'PUT', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({ value: picked === 'unknown' ? null : picked }),
-          });
+          }), 'hqp.cuda', 'Not changed');
         },
       };
       // The marks are drawn again in place at every notice: one listener on
@@ -16094,7 +16106,7 @@
     root.querySelectorAll('[data-registry-want]').forEach(btn => {
       btn.addEventListener('click', async () => {
         await drawnAhead(drawLabel(btn, 'Queued…'), () => fetch('/api/profile/gear/registry/' + btn.dataset.registryWant + '/want',
-                                                      { method: 'POST' }));
+                                                      { method: 'POST' }), { key: 'gear.want', title: 'Not added' });
         renderGearAdvisor(root, opts);
       });
     });
@@ -16628,11 +16640,7 @@
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
       });
-      if (!r.ok) {
-        notices.toast({ kind: 'error', key: 'profile.avatar', title: 'Photo not changed',
-                        text: escapeHtml(await refusalWords(r)) });
-        return;
-      }
+      if (!await takenOrSaid(r, 'profile.avatar', 'Photo not changed')) return;
       render();
     });
   }
@@ -19317,11 +19325,7 @@
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ status: btn.dataset.status }),
           });
-          if (!r.ok) {
-            notices.toast({ kind: 'error', key: 'gear.status', title: 'Not changed',
-                            text: escapeHtml(await refusalWords(r)) });
-            return;
-          }
+          if (!await takenOrSaid(r, 'gear.status', 'Not changed')) return;
           g.status = btn.dataset.status;
           paintGearDetail(root, modelId, g);
         }));
@@ -19339,11 +19343,7 @@
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ notes: typed.trim() }),
           });
-          if (!r.ok) {
-            notices.toast({ kind: 'error', key: 'gear.notes', title: 'Notes not saved',
-                            text: escapeHtml(await refusalWords(r)) });
-            return;
-          }
+          if (!await takenOrSaid(r, 'gear.notes', 'Notes not saved')) return;
           g.notes = typed;
           typedHere.taken(notesKey, typed);
         });
@@ -19364,22 +19364,15 @@
         });
         if (!ok) return;
         const r = await fetch('/api/profile/gear/' + g.id, { method: 'DELETE' });
-        if (!r.ok) {
-          notices.toast({ kind: 'error', key: 'gear.remove', title: 'Not removed',
-                          text: escapeHtml(await refusalWords(r)) });
-          return;
-        }
+        if (!await takenOrSaid(r, 'gear.remove', 'Not removed')) return;
         goBack('more/gear');
       }));
       const retryBtn = root.querySelector('[data-retry-research]');
       if (retryBtn) retryBtn.addEventListener('click', async () => {
-        const r = await drawnAhead(drawLabel(retryBtn, 'Queued…'), () => fetch('/api/gear-models/' + modelId + '/retry-research',
-                                                                                { method: 'POST' }), [409]);
         // 409: queued or under way already, which the page says itself
-        if (!r.ok && r.status !== 409) {
-          notices.toast({ kind: 'error', key: 'gear.research', title: 'Research not started',
-                          text: escapeHtml(await refusalWords(r)) });
-        }
+        await drawnAhead(drawLabel(retryBtn, 'Queued…'), () => fetch('/api/gear-models/' + modelId + '/retry-research',
+                                                                     { method: 'POST' }),
+                         { key: 'gear.research', title: 'Research not started', standing: [409] });
         renderGearDetail(root, modelId);
       });
       const signinBtn = root.querySelector('[data-open-ai]');
@@ -21478,7 +21471,7 @@
     }));
     stop.addEventListener('click', () => onceInFlight(stop, async () => {
       const r = await fetch('/api/backup/cancel', { method: 'POST' });
-      if (r.ok) paint(await r.json());
+      if (await takenOrSaid(r, 'backup.cancel', 'Not stopped')) paint(await r.json());
     }));
     keep.addEventListener('click', () => onceInFlight(keep, async () => {
       const b = await (await fetch('/api/backup')).json();
@@ -23108,13 +23101,18 @@
     return `<div class="form-row"><span class="form-label">Nightly check</span><span class="form-value">${[next, last].filter(Boolean).join(' · ')}</span></div>`;
   }
 
+  // Why the last download of a family failed, while none runs
+  function _dumpFailed(d) {
+    return d.update && !d.update.running && d.update.error ? 'Failed: ' + d.update.error : '';
+  }
+
   function _dumpBlockHTML(family, d, w) {
     const copy = DUMP_FAMILIES[family];
     d = d || {};
     const running = !!(d.update && d.update.running);
     const progress = String((d.update && d.update.progress) || '');
     const pct = (d.update && typeof d.update.pct === 'number') ? d.update.pct : null;
-    const err = (!running && d.update && d.update.error) ? d.update.error : '';
+    const failed = _dumpFailed(d);
     // Reference tables the code gained after this dump was loaded: Update
     // fetches just those, and the button asks for it like a first download.
     const incomplete = d.loaded && (d.missing_tables || []).length > 0;
@@ -23126,7 +23124,7 @@
       <div class="action-progress" data-progress-for="${family}">${escapeProfileHtml(progress || 'Working…')}</div>
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
-      ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
+      ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
       ${cut ? `<div class="action-progress">${d.loaded
         ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
         : 'The last load was cut short. Download finishes it.'}</div>` : ''}
@@ -23157,7 +23155,7 @@
       // Button → progress UI in place; SSE animates from here. No render().
       await drawnAhead(drawProgress(root.querySelector(`[data-${family}-actions]`),
         `<div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
-        () => fetch(`${base}/update`, { method: 'POST' }));
+        () => fetch(`${base}/update`, { method: 'POST' }), { key: 'dump.update', title: 'Could not start' });
     });
     onA(`[data-action="${family}-delete"]`, (e) => onceInFlight(e.currentTarget, async () => {
       const ok = await window.confirmDestructive({
@@ -23181,11 +23179,11 @@
   }
 
   function _wireDumpWindow(root, w) {
-    const put = (change) => serialized('dumps.window', () => fetch('/api/settings/databases/window', {
+    const put = (change) => serialized('dumps.window', async () => takenOrSaid(await fetch('/api/settings/databases/window', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       // The hours are the person's, read in this browser's zone from now on
       body: JSON.stringify({ start: w.start, hours: w.hours, zone: _browserZone(), ...change }),
-    }));
+    }), 'dumps.window', 'Not changed'));
     const onA = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onA('[data-action="dump-window-start"]', (e) => onceInFlight(e.currentTarget, async () => {
       const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) }));
@@ -23381,9 +23379,11 @@
         // A progress line on screen with the job gone = it just finished; a
         // job with no line = one started elsewhere, or here by a tap whose
         // answer was lost: re-render the block so the counts and the action
-        // row catch up.
+        // row catch up. So is one whose last failure is another by now: a
+        // download refused before it ran.
         const block = root.querySelector(`[data-${family}-block]`);
-        if (block && !!line !== running) {
+        const failed = block && block.querySelector('.action-progress.failed');
+        if (block && (!!line !== running || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
           block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
         }
@@ -24354,7 +24354,7 @@
         await readHw();
       },
       'host-check': async () => {
-        await fetch('/api/host/check', { method: 'POST' });
+        await takenOrSaid(await fetch('/api/host/check', { method: 'POST' }), 'host.check', 'Not checked');
         await readHw();
       },
       'host-update': async el => {
@@ -24365,7 +24365,7 @@
           confirmText: 'Update', confirmKind: 'primary',
         });
         if (!ok) return;
-        await fetch('/api/host/update', { method: 'POST' });
+        await takenOrSaid(await fetch('/api/host/update', { method: 'POST' }), 'host.update', 'Not started');
         await readHw();
       },
       'restart-node': async () => {
@@ -24611,7 +24611,7 @@
     const sync = holder.querySelector('[data-action="hist-sync"]');
     if (sync) sync.addEventListener('click', () => onceInFlight(sync, async () => {
       const r = await fetch(src.api + '/sync', { method: 'POST' });
-      if (r.ok) _paintHistory(holder, src, await r.json(), user);
+      if (await takenOrSaid(r, 'history.sync', 'Not started')) _paintHistory(holder, src, await r.json(), user);
     }));
     const remove = holder.querySelector('[data-action="hist-remove"]');
     if (remove) remove.addEventListener('click', () => onceInFlight(remove, async () => {
@@ -24896,15 +24896,13 @@
           `<div class="btn-row single"><button class="btn btn-danger" data-action="phantom-cancel">Cancel</button></div><div class="action-progress" data-progress-for="phantoms">Starting…</div><div class="enrich-bar indeterminate" data-phantom-bar><div class="fill"></div></div>`);
         // 409 = already running: the progress UI just painted is right,
         // and the wake refresh keeps it current.
-        const r = await drawnAhead(back, () => fetch('/api/settings/phantoms/prune', { method: 'POST' }), [409]);
-        if (!r.ok && r.status !== 409) {
-          const d = await r.json().catch(() => ({}));
-          notices.toast({ kind: 'error', title: 'Could not start',
-                          text: escapeProfileHtml(d.detail || 'Unknown error') });
-        }
+        await drawnAhead(back, () => fetch('/api/settings/phantoms/prune', { method: 'POST' }),
+                         { key: 'phantom.prune', title: 'Could not start', standing: [409] });
         });
       } else if (action === 'phantom-cancel') {
-        await drawnAhead(drawLabel(el, 'Cancelling…'), () => fetch('/api/settings/phantoms/prune/cancel', { method: 'POST' }));
+        // 409: the removal is over, and its own end draws the block again
+        await drawnAhead(drawLabel(el, 'Cancelling…'), () => fetch('/api/settings/phantoms/prune/cancel', { method: 'POST' }),
+                         { key: 'phantom.prune', title: 'Not stopped', shown: [409] });
       }
     });
   }
@@ -25862,7 +25860,10 @@
     // A folder's Rescan: only it is walked, and only its removals asked
     root.querySelectorAll('[data-action="rescan-folder"]').forEach(el => el.addEventListener('click',
       startScan(`?prune=true&folder_id=${encodeURIComponent(el.dataset.folderId)}`)));
-    onAction('[data-action="enrich"]',     async () => { await fetch('/api/settings/library/enrich',        { method: 'POST' }); render(); });
+    onAction('[data-action="enrich"]', async () => {
+      await takenOrSaid(await fetch('/api/settings/library/enrich', { method: 'POST' }), 'library.enrich', 'Not started');
+      render();
+    });
     // Re-analyze synced audio (a sharing setting, drawn here beside the
     // analysis it governs)
     onAction('[data-action="toggle-reanalyze"]', e => flipSwitch(e.currentTarget, 'sync.settings', want =>
@@ -26424,7 +26425,7 @@
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     const writeSync = (body) =>
       fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
-    const putSync = async (body) => { await writeSync(body); render(); };
+    const putSync = async (body) => { await takenOrSaid(await writeSync(body), 'sync.settings', 'Not changed'); render(); };
 
     // The value comes from the switch itself, not from the state captured
     // at render: a second tap before the re-render used to send the same

@@ -49,24 +49,23 @@ def not_opened(src: dict) -> str:
 
 class WalkedPast:
     """The tracks in a row an output could not play and went on past: one
-    rule for every output that does, and its words. An album left playing
-    survives an odd file; an output none of them play on is not led through
-    the whole queue."""
+    rule for every output that does, and what the page is told of them, once
+    (`event`: its id and its words, on the status as `skipped`; None of
+    none). An album left playing survives an odd file; an output none of them
+    play on is not led through the whole queue."""
     LIMIT = 5
 
     def __init__(self):
         self._items: "list[QueueItem]" = []
+        self.event: Optional[dict] = None
 
     def add(self, item: "QueueItem") -> bool:
         """`item` did not play: whether to stop there."""
         self._items.append(item)
+        self.event = {"id": new_id(), "text": self._words()}
         return len(self._items) >= self.LIMIT
 
-    @property
-    def word(self) -> Optional[str]:
-        """What the page is told of them; None of none."""
-        if not self._items:
-            return None
+    def _words(self) -> str:
         if len(self._items) >= self.LIMIT:
             return "too many unplayable tracks"
         if len(self._items) > 1:
@@ -77,9 +76,9 @@ class WalkedPast:
 def new_id() -> int:
     """An id for what an output says of itself once — a play attempt
     (playback.hqp_diagnostics), an event another controller caused or a sound
-    card that went (`output_event`): the clock's milliseconds, never the same
-    twice in a process, a later one larger. A page tells an event by it,
-    whichever output said it."""
+    card that went (`output_event`), tracks walked past (`skipped`): the
+    clock's milliseconds, never the same twice in a process, a later one
+    larger. A page tells an event by it, whichever output said it."""
     global _last_id
     with _id_lock:
         _last_id = max(_last_id + 1, int(time.time() * 1000))

@@ -84,6 +84,7 @@ function page(cap) {
   vm.runInNewContext([
     cut('  const notices = {', '\n  window.notices = notices;'),
     cut("  /* ---- The output's words: what happened is a toast", "\n  /* ---- The output's words: end"),
+    cut('  let lastPlayerErrorShown = null;', '\n  // The play attempts whose failure this tab has said'),
     cut('  let diagnosisSeen = false;', '\n  // A DSP change that went through a build answered its caller'),
     'this.notices = notices;',
   ].join('\n'), ctx);

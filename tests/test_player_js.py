@@ -456,6 +456,7 @@ def test_a_play_the_browser_cannot_start_is_said_once(monkeypatch):
     mgr._active = b
     b._channel = object()                     # a tab holds the output: the tap claims nothing
     monkeypatch.setattr(b, "_push", lambda directive: None)
+    monkeypatch.setattr(mgr.queue, "read_covers", lambda: None)     # no library here
     b.resume_at(1)
     monkeypatch.setattr(player, "manager", mgr)
     before = dict(mgr.latest_status)
@@ -604,7 +605,7 @@ const handlers = {}, store = {}, painted = [];
 let onMessage = null;
 const ctx = {
   window: { addEventListener() {}, dispatchEvent() {}, reportPlaybackResult: async () => false,
-            sseStream: (url, fn) => { onMessage = fn; return { abort() {} }; } },
+            coverUrl: () => '', sseStream: (url, fn) => { onMessage = fn; return { abort() {} }; } },
   navigator: { mediaSession: { metadata: null, setActionHandler(a, fn) { handlers[a] = fn; } } },
   MediaMetadata: class { constructor(m) { Object.assign(this, m); } },
   document: { readyState: 'complete', visibilityState: 'visible', body: { classList: { add() {}, remove() {} } },

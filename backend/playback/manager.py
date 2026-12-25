@@ -1455,10 +1455,14 @@ class PlaybackManager:
             # loaded with and reload themselves on mismatch (player.js).
             "ui_build": ui_build(),
         }
-        # Engine failure surface (device open/start failed, unplayable
-        # tracks) — additive; absent when everything is healthy.
+        # Engine failure surface (device open/start failed) — additive;
+        # absent when everything is healthy.
         if s.extra.get("error"):
             new_data["error"] = s.extra["error"]
+        # Tracks an output walked past: an event, told once per page by its id
+        # while its words stand here (playback.base.WalkedPast)
+        if s.extra.get("skipped"):
+            new_data["skipped"] = s.extra["skipped"]
         # The output is playing something that is not ours (HQPlayer's
         # playlist edited in its own GUI, another source): additive, and
         # the slot above is 0 so nothing is tracked against a wrong track.
@@ -2270,10 +2274,14 @@ class PlaybackManager:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
-            if moved or reread:
-                # heard in the mutation that wrote it: never a way in the
-                # output has not heard of while the lock is let go (B-334)
-                self._rebound(backend)
+            try:
+                self.queue.read_covers()
+            finally:
+                if moved or reread:
+                    # heard in the mutation that wrote it: never a way in the
+                    # output has not heard of while the lock is let go (B-334),
+                    # nor for a picture that could not be read
+                    self._rebound(backend)
         if raced or stale:
             # the read wrote nothing: made again, whole — for the output
             # attached, where it was for the one before (B-285 O4)
@@ -2430,13 +2438,15 @@ class PlaybackManager:
             update = {"playlist_version": self.queue.version}
             item = self.queue.item_at(status.get("track_index"))
             if item is not None:
-                update.update(media_file_id=item.media_file_id,
-                              track_id=item.track_id)
+                update.update(media_file_id=item.media_file_id, track_id=item.track_id,
+                              cover_id=item.cover_id, cover_url=item.cover_url)
             self._push_status({**status, **update})
 
     def playlist(self) -> dict:
-        """The queue as /api/player/playlist serves it: each slot the active
-        output does not hold named with why (PlayerBackend.gap)."""
+        """The queue as /api/player/playlist serves it: each slot in the cover
+        it wears now, and one the active output does not hold named with why
+        (PlayerBackend.gap)."""
+        self.queue.read_covers()
         b = self._active
         return self.queue.payload(gap=b.gap if b is not None else None, states=self.lane.slots)
 
@@ -2579,7 +2589,7 @@ class PlaybackManager:
                 from routers.settings import _write
                 kept = [it for it in self.queue.snapshot()
                         if it.source.get("kind") in ("file", "track", "hqp")]
-                items = [{**asdict(it), "play": None,
+                items = [{**asdict(it), "play": None, "cover_id": None,
                           **({"provider": None} if it.source.get("kind") == "track" else {})}
                          for it in kept]
                 stored = {"items": items}
