@@ -1844,7 +1844,9 @@ proxy, a long path, a first start with no network.
   downloads. The names they get are the short ones NTFS keeps
   (`C:\Users\7D52~1`), or, on a volume that keeps none (`fsutil
   8dot3name query` says), a junction to the data folder in a
-  folder of ProgramData this account alone may write. `SHOW data_directory`
+  folder of ProgramData this account alone may write; one this account cannot
+  read (made by a start as administrator, or for another account) is replaced,
+  the old one left where it lies. `SHOW data_directory`
   is then ASCII too: the old answer came in the machine's code page, which the
   UTF-8 connection refused in the middle of a restore. Where neither name can
   be had the start says so before it downloads.
@@ -1870,6 +1872,9 @@ proxy, a long path, a first start with no network.
   server of the owner's own went the same way. Loopback, private, link-local
   and shared (a tailnet's) addresses and names only a home network has go
   straight, a peer among them; everything else goes as the system says.
+  The node's own backend is asked by one opener a process with no TLS handler
+  (`proxies.BACKEND`): one made at each call read the machine's certificates
+  each time, 39 ms on Windows.
   Everything aiohttp asks (chat, the relay, the mailbox) reads no proxy at all
   and goes straight to the internet: behind a proxy that lets nothing past
   itself a node has no chat, as before.
@@ -1879,16 +1884,29 @@ proxy, a long path, a first start with no network.
   read "Refresh Registries" and only another installer moved it. Now the
   launcher's own check at each start, beside the start, makes a repository
   beside the files, fetches and verifies the release they are of by the same
-  chain a first clone walks, and names HEAD last; the files stay as they lie,
-  since the node runs on them, and so does everything beside them. From then on
-  it is any launcher's checkout. Both bootstraps lay the tree in place too: a
-  Mac's used to delete the whole folder first, PostgreSQL and Node with it,
-  before it knew whether a release could be had.
+  chain a first clone walks, and names HEAD last; the files an installer
+  carries (`backend`, `desktop`, `mcp`) stay as they lie, since the node runs
+  on them, and so does everything that is none of the release's. The release's
+  other files are written, again where they differ: a full disk or a power cut
+  left empty ones, which the next check took for the person's edits. From then
+  on it is any launcher's checkout. Both bootstraps lay the tree in place too:
+  a Mac's used to delete the whole folder first, PostgreSQL and Node with it,
+  before it knew whether a release could be had. What the copy has under those
+  three folders and the release has not is removed, its list in the
+  bootstrap's log (`updater._clear_the_copy`), nothing git ignores among it: a
+  migration taken back would have been run.
+- **The looks for updates and the update take the tree in turn**
+  (`updater._in_turn`). The look at the start does not take the button; one
+  that lagged went on after the update the person had made meanwhile and put
+  the old release back.
 - **git goes by the system's proxy** (`proxies.for_child`), which it reads from
-  the environment alone, and on Windows takes a certificate whose revocation
-  nobody answers for (`http.schannelCheckRevoke=best-effort`), as every other
-  client of the node does: an antivirus or an office that reads TLS signs such
-  ones. Either is enough to leave a first start with the copy.
+  the environment alone, and where that fails once more without it
+  (`updater._ask_origin`), as every launcher before asked: a proxy that takes
+  no git must not end the updates that arrive past it. Both within one wait,
+  and the road that answered goes first at the check's next question. On
+  Windows git takes a certificate whose revocation nobody answers for
+  (`http.schannelCheckRevoke=best-effort`), as every other client of the node
+  does: an antivirus or an office that reads TLS signs such ones.
 - **A launcher's node says its release, not a commit.** Each check for updates
   dropped the ref of the release it is on, which `updater.head_release` reads:
   from the second start after an update on, the start line, the diagnostics, a

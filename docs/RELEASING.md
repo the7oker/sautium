@@ -72,7 +72,9 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
   is whole. One the power, a kill or git's own time cut is finished by whoever
   comes next (the updater, the launcher's start, an installer's bootstrap), or
   undone where it cannot be finished, with what is already fetched
-  (`updater.settle`); the tree's own edits are set aside as at any update.
+  (`updater.settle`); the tree's own edits are set aside as at any update. A
+  first checkout laid over the bundled copy ends, cut or not, with the copy's
+  files the release has not removed from the folders an installer carries.
   Where neither works nothing starts, and the window says so with Try Again.
   An installed bootstrap gains this with a newer installer only: under one
   from before 0.3.20, a cut that leaves a new `launcher.py` without a module
