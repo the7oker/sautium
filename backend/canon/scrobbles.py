@@ -72,6 +72,9 @@ from uuid_utils import artist_uuid, track_uuid
 logger = logging.getLogger(__name__)
 
 _BIND_CHUNK = 2000        # waiting scrobbles read and bound per transaction
+# The bytes of an artist and a title pending_scrobbles' key holds: an index
+# row is 2,704 at most, the listen's time and the row's own frame among them.
+_KEY_BYTES = 2600
 _RESOLVE_PER_PASS = 200   # artist names decided per pass
 _MINT_PER_PASS = 25       # discographies minted per pass
 # Titles that name a place on a record rather than a song — evidence from them
@@ -370,6 +373,15 @@ def _commit_binds(cur, binds: List[Row]) -> List[datetime]:
     return [r["started_at"] for r in rows]
 
 
+def _keyed(artist: str, title: str) -> Tuple[str, str]:
+    """A listen's names as the waiting room's key holds them (_KEY_BYTES):
+    whole wherever the two fit, else each cut to half of it. A function of the
+    names alone, so the listen read again is the row that waits."""
+    if len(artist.encode()) + len(title.encode()) <= _KEY_BYTES:
+        return artist, title
+    return tuple(v.encode()[:_KEY_BYTES // 2].decode(errors="ignore").rstrip() for v in (artist, title))
+
+
 def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
     """One page of an import's scrobbles into the waiting room, under
     `source` — their names, then the scrobbles no record here already holds
@@ -380,7 +392,10 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
     service has none). Called under the listens lock; returns the name keys
     that received scrobbles."""
     from lastfm_history import name_key
-    keyed = [dict(i, name_key=name_key(i["artist"])) for i in items]
+    keyed = []
+    for i in items:
+        artist, title = _keyed(i["artist"], i["title"])
+        keyed.append(dict(i, artist=artist, title=title, name_key=name_key(artist)))
     names = sorted({i["name_key"] for i in keyed})
     if not names:
         return []

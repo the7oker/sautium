@@ -292,6 +292,41 @@ def test_one_listen_in_both_histories_is_one_listen_under_the_first_placed(db):
         assert scrobbles.enter_waiting_room(cur, [again], "lastfm") == []
 
 
+def _long(n: int, letter: int) -> str:
+    """`n` characters no compression makes small, from the block at `letter`."""
+    import random
+    r = random.Random(n + letter)
+    return "".join(chr(letter + r.randrange(0x3000)) for _ in range(n))
+
+
+@pytest.mark.parametrize("source", ["lastfm", "listenbrainz"])
+@pytest.mark.parametrize("artist, title", [(_long(460, 0x4E00), _long(460, 0x5E00)),
+                                           (_long(500, 0x20000), _long(500, 0x21000)),
+                                           (_long(20, 0x4E00), _long(500, 0x20000))])
+def test_a_listen_of_very_long_names_stops_no_import(db, source, artist, title):
+    """Names of three- and four-byte letters may be longer than the waiting
+    room's key holds: the listen comes in, cut to it, with the ones around
+    it, and is the same listen when the history is read again."""
+    import lastfm
+    import listenbrainz_history
+    at = int(T0.timestamp())
+    heard = [("Sade", "Kiss of Life"), (artist, title), ("Ж" * 500, "Щ" * 500)]
+    if source == "lastfm":
+        page = lastfm._recent_tracks({"total": 3, "listens": [
+            {"played_at": at + 60 * i, "artist": a, "title": t} for i, (a, t) in enumerate(heard)]})["items"]
+    else:
+        page = [listenbrainz_history.item({"listened_at": at + 60 * i, "track_metadata": {
+            "artist_name": a, "track_name": t}}) for i, (a, t) in enumerate(heard)]
+    with db.cursor() as cur:
+        assert len(scrobbles.enter_waiting_room(cur, page, source)) == 3
+        assert scrobbles.enter_waiting_room(cur, page, source) == []
+        cur.execute("SELECT artist, title FROM pending_scrobbles ORDER BY played_at")
+        first, cut, last = cur.fetchall()
+    assert (first, last) == (heard[0], heard[2])
+    assert artist.startswith(cut[0]) and title.startswith(cut[1])
+    assert len("".join(cut).encode()) > 1500
+
+
 def test_stage_b_takes_the_namesake_the_evidence_names(db):
     with db.cursor() as cur:
         _wait(cur, 0, "Kiss of Life")
