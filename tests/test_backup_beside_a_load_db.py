@@ -34,6 +34,7 @@ import psycopg2.extensions  # noqa: E402
 mb = pytest.importorskip("mb_dump_load")
 lb = pytest.importorskip("lb_dump_load")
 import db_pool  # noqa: E402
+import dump_job  # noqa: E402
 import musicbrainz  # noqa: E402
 from desktop import db_init, node_backup as nb  # noqa: E402
 
@@ -242,6 +243,29 @@ def _database_member(path) -> bytes:
         return next(m.read() for m in reader.members() if m.name == nb.DB_MEMBER)
 
 
+# ── a reader, while a backup runs and a load wants to finish a table ─────────
+
+def test_a_reader_answers_while_a_load_waits_for_a_backup(node):
+    """pg_dump holds every table to its end; a DROP that waited for it held
+    everyone who came to read the table after."""
+    node.stand_at = "dumping"
+    backup = node.backup()
+    row = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=lambda key: None,
+                           write=lambda key, value: None, notify=lambda: None)
+    row.state["running"] = True
+    load = node.load(progress_cb=row.progress)
+    (pid, whom), = _until(node.waiting, "the load's wait").items()
+    # It waits for the backup's snapshot session, and holds no table meanwhile
+    assert node.one("SELECT state FROM pg_stat_activity WHERE pid = %s", *whom) == "idle in transaction"
+    assert node.holds(pid) == []
+    assert node.names() == ["Contemporary Noise Ensemble"]
+    assert load.is_alive() and row.load_active()
+    assert (row.state["progress"], row.state["waiting"]) == (nb.BACKUP_WAIT, True)
+    node.go.set()
+    _ended(backup, load)
+    assert node.names() == [NEW] and not row.state["waiting"] and row.state["progress"].startswith("Analyzing")
+
+
 def test_a_backup_the_music_holds_from_its_start_holds_nobody(node):
     """The weekly one waits an evening through before it takes anything."""
     node.stand_at = "start"
@@ -272,6 +296,38 @@ def test_a_backup_that_begins_waits_for_a_change_of_place_before_its_snapshot(no
 
 
 # ── the others who want a table to themselves ────────────────────────────────
+
+RECORDING = "11111111-1111-4111-8111-111111111111"
+
+
+def _staged(node):
+    """ListenBrainz's archive read, its counts not made yet; and an older one's row in use."""
+    node.cur.execute("INSERT INTO lb_recording (recording_mbid, listen_count, user_count, artist_mbids, dump_version) "
+                     "VALUES (%s, 1, 1, '{}', 'old')", (RECORDING,))
+    node.cur.execute("CREATE TABLE lb_stage_recording (recording_mbid uuid, listen_count bigint, artist_mbids uuid[])")
+    node.cur.execute("CREATE TABLE lb_stage_artist (artist_mbid uuid, listen_count bigint)")
+    node.cur.execute("INSERT INTO lb_stage_recording VALUES (%s, 7, '{}')", (RECORDING,))
+
+
+def _listenbrainz():
+    with db_pool.get_conn() as conn:
+        lb._aggregate(conn, VERSION, lb._noop)
+    lb._mark_loaded(VERSION)
+
+
+def test_both_databases_loads_wait_for_one_backup_and_nobody_for_them(node):
+    _staged(node)
+    node.stand_at = "dumping"
+    backup = node.backup()
+    loads = node.load(), Job(_listenbrainz)
+    _until(lambda: len(node.waiting()) == 2, "both waits")
+    assert node.names() == ["Contemporary Noise Ensemble"]
+    assert node.one("SELECT dump_version FROM lb_recording") == "old"
+    node.go.set()
+    _ended(backup, *loads)
+    assert node.names() == [NEW] and node.one("SELECT listen_count FROM lb_recording") == 7
+    assert lb.loaded_version() == VERSION
+
 
 @pytest.mark.parametrize("loader", [mb, lb], ids=["MusicBrainz", "ListenBrainz"])
 def test_a_delete_beside_a_backup_is_refused_at_once_and_takes_nothing(node, loader, monkeypatch):
