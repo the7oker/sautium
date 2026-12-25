@@ -579,12 +579,15 @@ class IdentityGate:
     """The identity-gated admission of one process (module doc)."""
 
     def __init__(self, conn_factory: Callable, verify_certificate: Callable[[dict], bool], *,
+                 in_thread: Callable = asyncio.to_thread,
                  mem_available_kib: Callable[[], Optional[int]] = identity_pow.mem_available_kib,
                  mem_limit_kib: Callable[[], Optional[int]] = machine_tier.memory_limit_kib,
                  mem_guard_kib: int = identity_proof.MEM_GUARD_KIB):
         """`conn_factory()` returns a context manager yielding a psycopg2
-        connection; `verify_certificate` is the surface's authority mirror."""
+        connection, asked for where `in_thread` runs what it is given;
+        `verify_certificate` is the surface's authority mirror."""
         self._conn_factory = conn_factory
+        self._in_thread = in_thread
         self._verify_certificate = verify_certificate
         self._mem_available_kib = mem_available_kib
         self._mem_guard_kib = mem_guard_kib
@@ -637,7 +640,7 @@ class IdentityGate:
                 return None
             return observe(conn, cert, proof=proof, addr=addr)
 
-        row = await asyncio.to_thread(self._db, _observe)
+        row = await self._in_thread(self._db, _observe)
         if row is None:
             return Admission("banned", "identity banned")
         if row["anomaly"]:
@@ -684,10 +687,10 @@ class IdentityGate:
             self._queue.release()
 
         if ok:
-            await asyncio.to_thread(self._db, lambda c: mark_verified(c, pubkey, proof["nonce"]))
+            await self._in_thread(self._db, lambda c: mark_verified(c, pubkey, proof["nonce"]))
             logger.info("identity %s verified (E=%s)", pubkey[:8], cert["difficulty"])
             return Admission("verified")
-        await asyncio.to_thread(self._db, lambda c: mark_failed(c, pubkey, addr, "pow_failed"))
+        await self._in_thread(self._db, lambda c: mark_failed(c, pubkey, addr, "pow_failed"))
         self._note_failure(addr)
         logger.warning("identity %s presented an invalid proof — banned", pubkey[:8])
         return Admission("failed", "identity proof invalid")
