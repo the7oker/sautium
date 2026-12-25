@@ -580,7 +580,7 @@ DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _fun
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
-              " fmtNum = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
+              " fmtNum = String, fmtCompact = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
               " let wake = null; const libraryWake = { on: f => { wake = f; return { abort() {} }; } };"
               " let dumps = null; const _fetchDumps = async () => dumps;"]
 

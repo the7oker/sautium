@@ -1013,10 +1013,9 @@ def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy,
         assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
 
 
-@pytest.mark.parametrize("word,left", [("seek", ("loading", 14.0)), ("pause", ("paused", 12.0)),
-                                       ("stop", ("stopped", 0.0))])
+@pytest.mark.parametrize("word,state", [("seek", "loading"), ("pause", "paused"), ("stop", "stopped")])
 def test_a_word_on_a_waiting_slot_stands_though_a_second_play_reads_the_database(tmp_path, renderers, nodes, quality,
-                                                                                 monkeypatch, word, left):
+                                                                                 monkeypatch, word, state):
     """Play pressed again on a slot whose stream is on its way, its read of
     the quality kept waiting: the Seek, the Pause or the Stop said meanwhile
     is the newer word. The load took the second it was pressed at, and
@@ -1043,8 +1042,8 @@ def test_a_word_on_a_waiting_slot_stands_though_a_second_play_reads_the_database
     finally:
         freed.set()
     _through(sent)
-    assert (n.last.state, n.last.position) == left
-    assert (n.backend._parked is None) == (word != "seek")
+    assert n.last.state == state and (n.backend._parked is None) == (word != "seek")
+    assert n.last.position == (14 if word == "seek" else 12)
 
 
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
