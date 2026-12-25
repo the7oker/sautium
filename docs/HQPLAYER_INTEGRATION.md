@@ -645,8 +645,8 @@ comes after the control port answers again — so neither can end the wait.
   (`restarted`, since 2026-12-09, B-286) until it sounds or holds a track
   again, or holds the queue: the restart is no one's Stop — the play tracker
   holds the listen as a switch's carried one (its track played again, from
-  the top or where it was, goes on with it; anything else ends it, never as
-  a skip) and the end-of-queue archive takes no end there. An outage past
+  where it was — the next Play's place — or the top, goes on with it;
+  anything else ends it, never as a skip) and the end-of-queue archive takes no end there. An outage past
   the poller's failure threshold (`disconnected`, which the tracker never
   hears) is judged the same at the return: the listen open through it, its
   seconds HQPlayer's position — a play that sounded on is one listen. A
@@ -783,7 +783,7 @@ comes after the control port answers again — so neither can end the wait.
   own stop rests on no entry, and Play then started HQPlayer's first entry.
   Now Playing keeps that track with its diagnosis, Play starts it, Next and
   Previous move from it; HQPlayer playing another entry of ours on a take no
-  command of the node's made — the person's start in HQPlayer's own window —
+  command of the node's made since — the person's start in HQPlayer's own window —
   spends it (since 2026-11-09, Roon coexistence: Pause then Play restarted
   the refused track), never a takeover's; on HQPlayer 6 the take that plays
   tells who made it, so a filter change of the node's at the spot before the
@@ -962,13 +962,14 @@ comes after the control port answers again — so neither can end the wait.
     no slot of yet), when it left a
     removal or the radio's clear unanswered within its wait (it carries
     them out once its silence is over: the slot leaves the queue, the radio
-    goes on), when a replace was cut short by a silence (the queue takes
+    goes on) or their connection ended before the answer (since 2026-12-25:
+    it may have carried them out, and such an end is no refusal, in any step
+    of a hand-over), when a replace was cut short by a silence (the queue takes
     every track of it), when a radio began while HQPlayer was stopped (its
     clear keeps no entry of the seed the queue keeps) or had moved on from
     the slot the queue keeps since its last status, when a step of a new
-    order or of this repair went unanswered within its wait — a Play's
-    repair of a drifted playlist included (HQPlayer carries it out once its
-    silence is over; the repair is then due again),
+    order or of this repair went unanswered so — a Play's
+    repair of a drifted playlist included (the repair is then due again),
     when a re-bind's read of HQPlayer's playlist went unanswered or was
     refused, when a new order was made while a start waits for its stream —
     it is planned around the slot that waits, no entry HQPlayer reads, and its
@@ -1014,7 +1015,10 @@ comes after the control port answers again — so neither can end the wait.
     the queue taken afresh sent a Stop into each — else
     the reconverge, which leaves it to any of them and is asked for at their end.
     A stream that came back in another shape is handed to a stopped HQPlayer
-    by the same rule: a start on its way hands the queue over itself.
+    by the same rule: a start that waits for those very bytes hands the queue
+    over itself, and behind any other the entry is handed again once that
+    start is over (`_converge_due`, since 2026-12-25: it waited for the next
+    hand-over that read the playlist, which none need bring).
     It stays due until the queue is handed over (HQPlayer refusing that
     hand-over ends it: the next Play; so does a fault of the node's own, a URI
     it cannot make), a press takes it on, or the playlist
@@ -1022,9 +1026,13 @@ comes after the control port answers again — so neither can end the wait.
     due, as the queue it was for stays, and so does a silence, a build it
     waited out in vain or an owed add that cuts the hand-back short, or a read
     that names no entry while HQPlayer opens one. What a
-    person's Play had still to repair is a Play's still when it comes again —
-    but not over a playlist of another's HQPlayer comes back with: that list
-    was made after the Play, and is left as it is, drifted.
+    person's Play had still to repair is a Play's still when it comes again,
+    on the playlist that Play found or what the repair left of it
+    (`_Found`, read right behind a Play that takes a pause off, else as last
+    judged): however long HQPlayer was away, and cut at any step of the
+    repair. Any other playlist was made since: a drifted one is left as it
+    is, a lost one gets the queue back as the node's own hand-back does,
+    nothing of another's taken out.
     With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
@@ -1059,6 +1067,10 @@ comes after the control port answers again — so neither can end the wait.
     its stream (the playlist is marked no mirror, and that start hands the
     queue over as a play press) or is under way (the playlist follows once
     it is over); on an HQPlayer another controller holds nothing is sent.
+    A start that waits goes at once where its slot opens a file again —
+    the folder back, or found by the end of a scan
+    (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a
+    stream nobody fetched any more).
     An edit behind it while HQPlayer reads no slot of the queue's, or a file
     queued at more than one slot it holds, lands on no entry by a guess: it
     is the queue's, the mirror lost. The entry it counts from is placed in
@@ -1316,8 +1328,8 @@ comes after the control port answers again — so neither can end the wait.
   owed before any) — with no start made and HQPlayer at a spot (a rebuild
   that does not resume leaves it at one, or it stands at one) they only move
   the spot, as with nothing in flight; with nothing to count from — no
-  start, no spot, the queue handed afresh to an HQPlayer back from a restart
-  — they move nothing (since 2026-10-14); a held Next or Previous that finds
+  start, no spot, the queue handed afresh to an HQPlayer that played none of
+  it — they move nothing (since 2026-10-14); a held Next or Previous that finds
   a slot among what HQPlayer is handed counts on the queue as it stands from
   where it began — the layout HQPlayer was handed once the mutation changed
   the queue, the queue it left when it did not (a "play next" HQPlayer
@@ -1378,7 +1390,7 @@ comes after the control port answers again — so neither can end the wait.
   nothing of — the mirror lost, the queue handed back at its next answer, a
   new queue refused as before its first track, no start by a place — a
   rebuild leaves its place to the next Play, and so does a start sent once
-  the last track was taken, the restart read after it. So does
+  the last track was taken, before the restart was read or after it. So does
   the second part of a play press's, the tracks added while it went. A
   restart whose rest HQPlayer refuses, none taken to look for, is read at the
   poller's first answer, at an attach too. Before,
@@ -2248,13 +2260,20 @@ reads the playlist at once and, when it differs from the queue, marks the
 mirror lost; HQPlayer, back and stopped, takes the queue afresh at once (the
 mirror's state, above), and the play press rebuilds whatever is left. Only a
 return with a restart's evidence is read so (since 2026-12-10,
-SUITE-FLAKES-2, B-338): a connection HQPlayer ended; a burst of polls it
-did not answer — the one the node says it is not answering after
-(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart); on HQPlayer
+SUITE-FLAKES-2, B-338): on HQPlayer
 6, its take counted afresh (`track_serial` lower than the one read last: a
 restart between two polls, after the node dropped its own connection at the
-poll's wait, refuses nothing and ends nothing); and the reads an attach or a
-build whose held answer broke leaves due. Fewer answers late on the
+poll's wait, refuses nothing and ends nothing); where HQPlayer names no take —
+HQPlayer 5, or none taken yet — a connection it ended, or a burst of polls it
+did not answer — the one the node says it is not answering after
+(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart); and the
+reads an attach or a
+build whose held answer broke leaves due. A take that counts on is HQPlayer's
+word that it never restarted, whatever connection was lost meanwhile (since
+2026-12-25; asked of an empty playlist alone before): a moment without the
+network stops no music between two tracks, and leaves the node's own tracks in
+the order a person gave them in HQPlayer's window. A restarted HQPlayer that took as many entries as before until the
+node read it counts on by that number, and is judged as no restart. Fewer answers late on the
 connections it kept are HQPlayer
 slow, not restarted: what it holds is judged as at any canary tick (a
 playlist of the node's own that is not the queue drifts, a mirror lost by a
@@ -2266,10 +2285,10 @@ restart (since 2026-11-09; at an attach to a stopped HQPlayer too, since
 cycle went on while HQPlayer answered nothing past the client's timeout, a
 heavy engine's Stop — so the mirror drifts and nothing is sent, a mirror lost
 in the silence (an add owed, an edit's hand-over) too, its reconverge given up;
-only an empty playlist, or one of the node's own, is a restart — and on
-HQPlayer 6 an empty one only where its take counts afresh (since 2026-11-09, the
-design session's evening note): one whose `track_serial` counts on from the one
-read before the silence is Roon's Clear read before its add, and drifts too.
+only an empty playlist, or one of the node's own, is a restart — and an
+empty one whose take counts on from the one read before the silence is Roon's
+Clear read before its add, and drifts too (since 2026-11-09, the design
+session's evening note).
 HQPlayer 5, which names no take, and one that had taken nothing yet to count on
 read an empty playlist as a restart still where the return carries a restart's
 evidence; back from answers late on the connections it kept, an empty playlist
@@ -2291,6 +2310,21 @@ stops every 30 minutes and must be restarted — its control port stays open
 but closes every connection, which is why the play-intent probe asks
 `GetInfo` instead of trusting a TCP connect. Auto-resume after such a
 restart is deliberately not done.
+
+**The place outlasts the restart** (since 2026-12-25, B-649;
+`HqpBackend._keep_the_place`). HQPlayer comes back stopped, with no playlist
+or, a Desktop, with the one it had saved. Whichever it holds, the spot is the
+last place the node knew: the track and second of the start that was under
+way — which is over, and no Play waits for it — else the track and second
+read last, a stopped one's from its start; a spot that stands already stays.
+So the next Play goes on where the music was, not at the top of the queue. A
+start still to go when the restart is read is not sent into a playlist the
+restart took (`_found_nothing`): its place stays the same way. One HQPlayer
+answered on the connection it came back on is the new run's, and goes on
+while the playlist there is the queue. A spot left so, or by a play press
+that failed, goes once HQPlayer plays another entry of the node's on a take
+the node did not make since — the person's start in its window, or a Stop
+that never reached it.
 
 ### The HQPlayer library as a catalog source (researched 2026-09-27)
 

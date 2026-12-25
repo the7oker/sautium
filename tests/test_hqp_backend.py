@@ -645,9 +645,11 @@ class FakeHqp:
 
     def end_now(self) -> None:
         """The entry it plays ends now, whatever its Status says of the
-        position — a short one whose position its Status kept at 0."""
+        position — a short one whose position its Status kept at 0. Between
+        two entries already, it goes on as it was."""
         with self._lock:
-            self._end_of_track()
+            if self.track:
+                self._end_of_track()
 
     def _took(self) -> None:
         """A Play or a jump took an entry: track_serial one more. Under the lock."""
@@ -960,6 +962,24 @@ class FakeHqp:
         self._srv.shutdown()
         self._srv.server_close()
         self.restart()
+
+    def drop(self, *, away: bool = False) -> None:
+        """The network between them goes for a moment — `away`: until
+        come_back, the port refusing: every connection ends, and HQPlayer
+        goes on, its playlist, its transport and its take what they were."""
+        if away:
+            self._down = True
+            self._srv.shutdown()
+            self._srv.server_close()
+        with self._lock:
+            conns, self._conns = self._conns, []
+            self._epoch += 1
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            c.close()
 
     def come_back(self) -> None:
         """Booted again on the same port — playlist and transport empty."""
@@ -2379,17 +2399,20 @@ def test_a_return_holding_only_entries_of_ours_is_a_restart(fake, monkeypatch):
         b.shutdown()
 
 
-@pytest.mark.parametrize("evidence", [None, "burst", "afresh"],
-                         ids=["one late answer", "a burst", "a take counted afresh"])
+@pytest.mark.parametrize("evidence", [None, "burst", "counts on", "afresh"],
+                         ids=["one late answer", "a burst", "a burst, its take counting on",
+                              "a take counted afresh"])
 def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_on_a_restarts_evidence(
         fake, monkeypatch, evidence):
     """HQPlayer silent on the connections it keeps, then answering with a
     playlist that is not the queue. After a burst of polls it did not
     answer — the node said it not answering: a hang the person ended by a
-    restart — or, on HQPlayer 6, with its take counted afresh (restarted
+    restart (HQPlayer 5, which names no take) — or, on HQPlayer 6, with its
+    take counted afresh (restarted
     between two polls, empty: nothing refused, nothing ended), the return
     is a restart: the mirror lost, the queue handed back. After one late
-    answer it is HQPlayer slow, never restarted: a playlist of the node's
+    answer, or a burst its take counts on through, it is HQPlayer slow,
+    never restarted: a playlist of the node's
     own is judged as at any canary tick — drift, nothing sent (B-338: read
     as a restart, a mirror lost by a refusal went to a stopped HQPlayer
     with no press)."""
@@ -2398,16 +2421,17 @@ def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_on_a_restar
     mgr = PlaybackManager()
     monkeypatch.setattr(manager_mod, "manager", mgr)
     mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)])
-    fake.track_serial = 2                            # two takes counted: a restart counts afresh
+    # two takes counted: a restart counts afresh
+    fake.track_serial = None if evidence == "burst" else 2
     b = _attach(mgr)
     try:
         queue = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
         assert fake.playlist == queue
-        assert _poked(lambda: b, lambda: b._serial_seen == 2)
+        assert _poked(lambda: b, lambda: b._serial_seen == fake.track_serial and b._before is not None)
         losses = b.mirror_losses
         release = fake.hold("Status")
         try:
-            assert _wait(lambda: b._failures >= (3 if evidence == "burst" else 1), timeout=30)
+            assert _wait(lambda: b._failures >= (3 if evidence in ("burst", "counts on") else 1), timeout=30)
             with fake._lock:
                 if evidence == "afresh":
                     fake.playlist, fake.track_serial = [], 0
@@ -2416,7 +2440,7 @@ def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_on_a_restar
             k = len(fake.commands)
         finally:
             release()
-        if evidence is not None:
+        if evidence in ("burst", "afresh"):
             assert _poked(lambda: b, lambda: b.mirror_losses > losses, timeout=15.0), \
                 "a return with a restart's evidence was not read as a restart"
             assert _wait(lambda: fake.playlist == queue, timeout=10.0)
@@ -8066,9 +8090,10 @@ def test_only_the_rest_rules_spot_goes_when_another_entry_of_ours_plays_on_a_tak
     """_spot_played's P8 arm on its own: HQPlayer plays entry 1 of ours while
     the spot holds entry 2. The rest rule's spot goes when the take that
     plays is not the node's — HQPlayer 6 says whose it is; HQPlayer 5, which
-    names no take, by no take command of the node's since the rest — and
-    stays on the node's own take; any other spot, a takeover's among them,
-    stays whatever made the take."""
+    names no take, by no take command of the node's since the rest — or is
+    the node's from before the rest: HQPlayer never stopped. It
+    stays on a take the node made since; any other spot, a takeover's among
+    them, stays whatever made the take."""
     q = PlaybackManager().queue
     one, two = _item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)
     q.replace([one, two])
@@ -8082,7 +8107,8 @@ def test_only_the_rest_rules_spot_goes_when_another_entry_of_ours_plays_on_a_tak
             b._take_by_node = by_node
             b._spot_played((1, one, False))
             return b._spot is None
-        assert spent(True, False) and not spent(True, True)
+        assert spent(True, False) and spent(True, False, took_since_rest=True)
+        assert spent(True, True) and not spent(True, True, took_since_rest=True)
         assert not spent(False, False) and not spent(False, True)
         assert spent(True, None) and not spent(True, None, took_since_rest=True)
     finally:
@@ -8710,8 +8736,7 @@ def test_a_plays_repair_of_a_drift_hqplayer_refuses_its_playlist_is_kept_for_a_l
                          "file:///E:/Music/X/10.flac", "file:///E:/Music/A/03.flac"]
         fake.track, fake.state, fake.position = 2, int(PlaybackState.PAUSED), 10.0
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused"
-                    and mgr._latest_status.get("track_index") == 2)
-    b._drifted("an edit made outside this node")
+                    and mgr._latest_status.get("track_index") == 2 and b._mirror == "drift", limit=40)
     world = fake.world
     with world.stepping():
         fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
@@ -11906,18 +11931,18 @@ def test_one_refused_file_with_the_mirror_lost_costs_one_handover_not_a_loop(fak
 
 
 @pytest.mark.parametrize("kept", [False, True], ids=["back empty", "its playlist kept"])
+@pytest.mark.parametrize("word", ["Play", "a tap"])
 @pytest.mark.parametrize("slot", [1, 3])
 def test_a_restart_of_hqplayer_under_a_listen_is_no_skip_and_no_end_of_the_queue(fake, output, listens,
-                                                                                  monkeypatch, slot, kept):
+                                                                                  monkeypatch, slot, word, kept):
     """B-286: HQPlayer restarted under the listen — the person's Restart on
     its screen, the node's of a wedged HQPlayer, a crash — was said
     `stopped`, and every reader took it as the person's Stop: the listen
     written as a skip at its second, and under the last slot the session
     archived as the queue's end. Its statuses are marked `restarted` until
     it holds the queue again: the listen is held, and the archive takes no
-    end. The person's Play after it plays the queue from its top (the
-    hand-over kept no spot): the listen's own track goes on with it — one
-    listen — and another track ends it at its seconds, no skip."""
+    end. The person's Play after it goes on in that track at its second,
+    one listen; a tap on another track ends it at its seconds, no skip."""
     from playback import manager as manager_mod
     mgr, b = output
     player_router = _routes_on(monkeypatch, mgr)
@@ -11938,17 +11963,22 @@ def test_a_restart_of_hqplayer_under_a_listen_is_no_skip_and_no_end_of_the_queue
     _settled(fake)
     assert tracker.written(10) and writes == [] and archived == []
     assert tracker._play_session.track_id == f"track-{slot}"           # held
-    _quick(player_router.play)
+    if word == "Play":
+        _quick(player_router.play)
+    else:
+        assert b.select(2, "track-2")
+    now = slot if word == "Play" else 2
     assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == now
                  and mgr._latest_status.get("position", 0) > 0)
     _settled(fake)
-    assert mgr._latest_status["track_index"] == 1 and tracker._play_session.track_id == "track-1"
+    assert tracker._play_session.track_id == f"track-{now}"
     assert tracker.written(10) and archived == []
-    if slot == 1:
+    if word == "Play":
         assert writes == [] and tracker._play_session.started_at == started
     else:
         assert [(p["tid"], p["dur"], p["comp"], p["skip"]) for _, p in writes] == [
-            ("track-3", 42.0, False, False)]
+            (f"track-{slot}", 42.0, False, False)]
 
 
 @pytest.mark.parametrize("back", ["playing on", "stopped, its playlist gone"])
@@ -12959,6 +12989,37 @@ def test_the_pollers_let_go_never_drops_a_removal_recorded_meanwhile(fake, outpu
     assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._passing is second and not mgr._latest_status.get("source"), (
         b._passing, mgr._latest_status.get("source"))
+
+
+@pytest.mark.parametrize("road", ["the reconverge", "a play press"])
+def test_a_clear_of_its_own_that_never_reached_hqplayer_goes_again(fake, output, monkeypatch, road):
+    """The queue holds nothing, and HQPlayer is to be emptied: by the
+    reconverge, or by a play press whose slots were removed while it waited
+    its turn. The network goes before HQPlayer has the clear, and comes back,
+    the take counting on: no refusal and no restart, and the clear goes again
+    at HQPlayer's next answer."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _polls(fake, 2)
+    assert b.stop()
+    _stopped(mgr, fake)
+    met = _answer_lost(fake, monkeypatch, "PlaylistClear", away=True, carried=False)
+    if road == "a play press":
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks", by="refusal")
+        with mgr._mutate_lock:                          # the press waits its turn behind the edits
+            assert b.select(2, "track-2")
+            for tid in ("track-1", "track-2", "track-3"):
+                assert mgr.remove(1, tid)
+    else:
+        with mgr._mutate_lock:
+            mgr.queue.replace([])
+        b.lose_mirror("HQPlayer did not answer a removal (test)")
+    assert _wait(lambda: met and b._pressed is None and not b._reconverging, timeout=20), (met, b._mirror)
+    assert len(fake.playlist) == 3
+    fake.come_back()
+    assert _wait(lambda: fake.playlist == [] and b._mirror == "step", timeout=40), (
+        b._mirror, b._lost_by, fake.playlist)
 
 
 def test_an_empty_queue_taken_afresh_clears_hqplayers_playlist(fake, output):
@@ -14221,6 +14282,305 @@ def test_a_hand_back_hqplayer_refuses_is_asked_once(fake, output, monkeypatch, f
                  and fake.state == int(PlaybackState.PLAYING), timeout=8), fake.playlist
 
 
+@pytest.mark.parametrize("kept", [False, True], ids=["empty after it", "its list saved"])
+@pytest.mark.parametrize("was, second", [
+    ("tapped a moment ago", 1), ("tapped, HQPlayer still building it", 0), ("playing, long into it", 100),
+    ("paused", 100), ("stopped", 0), ("HQPlayer on its way to it from track 1", 0)])
+def test_a_restart_keeps_the_place(fake, output, monkeypatch, was, second, kept):
+    """Track 2 plays, rests paused or stopped, or is on its way, and HQPlayer
+    restarts: it comes back stopped, with no playlist or (Desktop) the one it
+    had saved. The place is the last the node knew — the start's under way,
+    else the track and the second, a stopped one's from its start — and one
+    Play goes on there, taken at once."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.track_serial, fake.takes_seek = 3, True
+    _polls(fake, 2)
+    if was.startswith("HQPlayer on its way"):
+        fake.advance_polls = 10
+        fake.length = int(fake.position) + 3
+        assert _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED), limit=10)
+    else:
+        if was.endswith("still building it"):
+            assert b.stop()
+            _stopped(mgr, fake)
+            fake.cuda_polls = 20
+        assert b.select(2, "track-2")
+        _polls(fake, 3)
+    if was in ("playing, long into it", "paused", "stopped"):
+        with fake._lock:
+            fake.position = 100.0
+        _polls(fake, 16)                    # the tap's watch is over
+        if was != "playing, long into it":
+            assert b.pause() if was == "paused" else b.stop()
+            _polls(fake, 3)
+    fake.restart(playlist_kept=kept)
+    fake.length, fake.cuda_polls = 300, 0
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=30), (b._mirror, fake.playlist)
+    _polls(fake, 3)
+    slot, at = b._spot_at() or (None, None)
+    assert slot == 2 and (second <= at <= second + 25 if second else at == 0), b._spot_at()
+    assert (mgr._latest_status["state"], mgr._latest_status["track_index"]) == ("stopped", 2)
+    n = len(fake.commands)
+    player_router.play()
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=10), fake.commands[n:]
+    assert fake.track == 2 and (("Seek", {"position": str(at)}) in fake.commands[n:]) == bool(second), (
+        fake.commands[n:])
+
+
+def test_a_start_of_the_run_that_came_back_goes_on(fake, output, monkeypatch):
+    """HQPlayer restarts, its list saved, and a tap goes to it before the node
+    read the restart: that start is the new run's, under way still — nothing
+    else is sent, and it plays."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _polls(fake, 16)
+    with fake.world.stepping():
+        fake.restart(playlist_kept=True)
+        fake.cuda_polls = 20
+        n = len(fake.commands)
+        assert b.select(2, "track-2")
+        fake.world.reads(2)
+        assert fake.state == int(PlaybackState.STOPPED) and b._start_on_its_way()
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=30)
+    _polls(fake, 3)
+    assert (fake.track, b._mirror, b._spot_at()) == (2, "step", None) and _edits_sent(fake, n) == []
+
+
+def test_a_tap_sent_as_a_restart_is_read_keeps_its_track(fake, output, monkeypatch):
+    """HQPlayer came back with no playlist, and a tap's SelectTrack goes to
+    it as the node judges what it holds, its Play after that: nothing plays,
+    and the track tapped is where the next Play goes on."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _polls(fake, 16)
+    judge, select = b._judge_mirror, HQPlayerClient.select_track
+    judging, sent, judged = threading.Event(), threading.Event(), threading.Event()
+
+    def judge_met(*a, **kw):
+        if judging.is_set():
+            return judge(*a, **kw)
+        judging.set()
+        assert sent.wait(10)
+        stands = judge(*a, **kw)
+        judged.set()
+        return stands
+
+    def select_met(self, *a, **kw):
+        took = select(self, *a, **kw)
+        sent.set()
+        assert judged.wait(10)
+        return took
+    monkeypatch.setattr(b, "_judge_mirror", judge_met)
+    monkeypatch.setattr(HQPlayerClient, "select_track", select_met)
+    fake.restart()
+    b.poke()
+    assert judging.wait(10)
+    b.select(2, "track-2")
+    assert judged.is_set()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=30), (b._mirror, fake.playlist)
+    _polls(fake, 3)
+    assert b._spot_at() == (2, 0) and fake.state == int(PlaybackState.STOPPED), b._spot_at()
+
+
+def test_a_restart_read_as_a_tap_waits_its_turn_leaves_the_tap_its_place(fake, output, monkeypatch):
+    """Track 1 plays, on a playlist that is no mirror. A tap on track 2 waits
+    behind an edit of the queue, and HQPlayer's restart is read meanwhile. The
+    network goes before the tap's turn: the next Play goes on where the
+    person tapped, not where the music was."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _polls(fake, 16)
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    with mgr._mutate_lock:
+        assert b.select(2, "track-2") and b.pressing() is not None
+        fake.restart()
+        n = len(fake.commands)
+        assert _wait(lambda: _statuses_after(fake, n, 3)), fake.commands[n:]
+        fake.drop(away=True)
+    assert _wait(lambda: b._pressed is None, timeout=40)
+    assert b._spot_at() == (2, 0), b._spot_at()
+
+
+def test_a_start_whose_turn_comes_after_a_restart_was_read_is_not_sent(fake, output, monkeypatch):
+    """A new order is handed over, and HQPlayer restarts before the start
+    behind it: the node reads the empty playlist first. That start would find
+    nothing there and hold the hand-back up for the time a build may take:
+    it is not sent, and the place stays for the next Play."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.track_serial = 3
+    assert b.select(3, "track-3")
+    _polls(fake, 16)
+    second = int(mgr._latest_status["position"])
+
+    def restarted():
+        fake.restart()
+        b.poke()
+        assert _wait(lambda: b._mirror == "lost", timeout=10)
+        fake.commands.clear()
+    met = _once(monkeypatch, b, "_start_item", restarted)
+    player_router.reorder(player_router.ReorderRequest(order=["track-2", "track-1", "track-3"]))
+    assert met and _wait(lambda: fake.playlist == [_A.format(i) for i in (2, 1, 3)] and b._mirror == "step",
+                         timeout=10), (met, b._mirror, fake.playlist)
+    _polls(fake, 3)
+    assert not any(c in ("SelectTrack", "Play") for c, _ in fake.commands), fake.commands
+    slot, at = b._spot_at() or (None, None)
+    assert slot == 3 and second <= at <= second + 2, b._spot_at()
+
+
+def test_a_restart_leaves_the_place_the_person_set(fake, output, monkeypatch):
+    """HQPlayer rests stopped at a spot the person moved to with Next, and
+    restarts: that place stays, not the track it stopped on."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    assert b.select(2, "track-2")
+    _polls(fake, 16)
+    b._set_spot(mgr.queue.item_at(3), 7)
+    assert b.stop()
+    _polls(fake, 3)
+    fake.restart()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step", timeout=30)
+    _polls(fake, 3)
+    assert b._spot_at() == (3, 7), b._spot_at()
+
+
+def test_a_place_a_restart_left_is_spent_by_what_the_person_starts_there(fake, output, monkeypatch):
+    """HQPlayer restarts with its list saved, and the person starts another
+    track of it in HQPlayer's own window: a Pause and a Play here resume that
+    one, never the place from before the restart."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    assert b.select(2, "track-2")
+    _polls(fake, 16)
+    fake.restart(playlist_kept=True)
+    assert _read_on(fake, lambda: b._spot_at() is not None, limit=10)
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 3, 1.0
+        fake.track_serial = 1
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                    and (mgr._latest_status.get("position") or 0) >= 3, limit=10)
+    assert b.pause()
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused", limit=5)
+    n = len(fake.commands)
+    assert b.play()
+    _settled(fake)
+    assert fake.track == 3 and not any(c == "SelectTrack" for c, _ in fake.commands[n:]), fake.commands[n:]
+
+
+def test_a_play_as_the_queue_goes_back_after_a_restart_starts_at_its_second(fake, output, monkeypatch):
+    """HQPlayer restarts long into a track and is given the queue back. A Play
+    made while that runs goes on at the track's second, not from its start."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial, fake.takes_seek = 3, True
+    assert b.select(2, "track-2")
+    with fake._lock:
+        fake.position = 100.0
+    _polls(fake, 16)
+    second = int(mgr._latest_status["position"])
+    played = _once(monkeypatch, b, "_afresh", lambda: b.play())
+    n = len(fake.commands)
+    fake.restart()
+    assert _wait(lambda: played and fake.state == int(PlaybackState.PLAYING), timeout=30), fake.commands[n:]
+    _settled(fake)
+    seeks = [int(a["position"]) for c, a in fake.commands[n:] if c == "Seek"]
+    assert fake.track == 2 and len(seeks) == 1 and second <= seeks[0] <= second + 2, (second, fake.commands[n:])
+
+
+@pytest.mark.parametrize("answer", ["given", "lost"])
+def test_a_tap_keeps_its_track_though_the_answer_to_its_stop_was_lost(fake, output, monkeypatch, answer):
+    """A tap hands HQPlayer the queue: HQPlayer stops, and the network goes
+    for some seconds, the answer to that Stop lost or just given. HQPlayer
+    did not restart. The next Play starts the track tapped."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _polls(fake, 2)
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    real, met = fake._dispatch, []
+
+    def dispatch(cmd, attrs):
+        if met or cmd != ("Stop" if answer == "lost" else "PlaylistAdd"):
+            return real(cmd, attrs)
+        reply = real(cmd, attrs) if answer == "lost" else None
+        met.append(1)
+        fake.drop(away=True)
+        return reply
+    monkeypatch.setattr(fake, "_dispatch", dispatch)
+    assert b.select(2, "track-2")
+    assert _wait(lambda: met and b._pressed is None, timeout=40)
+    fake.come_back()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step", timeout=60), (
+        b._mirror, b._reconverge_due)
+    _polls(fake, 3)
+    assert fake.state == int(PlaybackState.STOPPED) and b._spot_at() == (2, 0), b._spot_at()
+    assert b.play()
+    _settled(fake)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+
+
+def test_a_tap_whose_stop_never_reached_hqplayer_leaves_nothing_over_what_plays(fake, output, monkeypatch):
+    """The network goes just before a tap that hands the queue over: HQPlayer
+    got none of it and plays track 1 on. Once it answers again, a Pause and a
+    Play resume that track, not the one tapped."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    assert b.select(1, "track-1")
+    _polls(fake, 16)
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    fake.drop(away=True)
+    assert b.select(2, "track-2")
+    assert _wait(lambda: b._pressed is None, timeout=40)
+    fake.come_back()
+    assert _wait(lambda: b._mirror == "step" and mgr._latest_status.get("state") == "playing", timeout=60), (
+        b._mirror, mgr._latest_status)
+    _polls(fake, 3)
+    assert b._spot_at() is None and mgr._latest_status["track_index"] == 1, b._spot_at()
+    assert b.pause()
+    _polls(fake, 2)
+    n = len(fake.commands)
+    assert b.play()
+    _settled(fake)
+    assert fake.track == 1 and not any(c == "SelectTrack" for c, _ in fake.commands[n:]), fake.commands[n:]
+
+
+@pytest.mark.parametrize("state, build", [("playing", False), ("paused", False), ("stopped", False),
+                                          ("playing", True)])
+def test_our_own_tracks_in_the_persons_order_outlast_a_lost_connection(fake, output, monkeypatch, state, build):
+    """In HQPlayer's own window the person puts the album's tracks in another
+    order. The connection ends for a moment, HQPlayer's take counting on —
+    amid a build of HQPlayer's too, whose broken answer says it may have
+    restarted: no restart, and nothing is sent — their order stays till a
+    Play here."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    fake.track_serial = 3
+    _polls(fake, 2)
+    theirs = [_A.format(i) for i in (1, 3, 2)]
+    with fake._lock:
+        fake.playlist, fake.track, fake.position = list(theirs), 1, 10.0
+        fake.state = int(PlaybackState[state.upper()])
+    assert _read_on(fake, lambda: b._mirror == "drift", limit=70), b._mirror
+    n = len(fake.commands)
+    if build:
+        b._verify_return()
+    fake.drop()
+    _polls(fake, 6)
+    assert fake.playlist == theirs and b._mirror == "drift" and _edits_sent(fake, n) == [], (
+        b._mirror, fake.playlist, _edits_sent(fake, n))
+
+
 @pytest.mark.parametrize("state", ["playing", "stopped"])
 def test_a_hand_back_whose_uri_the_node_cannot_make_is_not_asked_again(fake, output, monkeypatch, state):
     """HQPlayer missed a track; the node cannot make a URI to hand it over —
@@ -14559,6 +14919,237 @@ def test_a_plays_repair_hqplayer_did_not_answer_is_a_plays_still(fake, output, m
     assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3)], timeout=30), (
         b._mirror, b._lost_by, fake.playlist)
     assert fake.state == int(PlaybackState.PLAYING)
+
+
+_THEIR_MORE = _THEIR_ENTRY.replace("theirs", "more")
+
+
+def _paused_on_theirs(fake, mgr, b, playlist, track=1):
+    """HQPlayer rests paused on its entry `track` of `playlist`, entries the
+    person put there among it, takes counted since it was started."""
+    fake.track_serial = 3
+    _polls(fake, 2)
+    with fake._lock:
+        fake.playlist = list(playlist)
+        fake.track, fake.state, fake.position = track, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused" and b._mirror == "drift",
+                    limit=40), b._mirror
+
+
+def _once(monkeypatch, b, name, first):
+    """`first` runs as the backend's `name` is called the first time;
+    returned: filled once it has run."""
+    real, begun, met = getattr(b, name), [], []
+
+    def called(*a, **kw):
+        if not begun:
+            begun.append(1)
+            first()
+            met.append(1)
+        return real(*a, **kw)
+    monkeypatch.setattr(b, name, called)
+    return met
+
+
+@pytest.mark.parametrize("breaks", ["the connection ends", "the network is away for 5 s", "silent for 20 s"])
+def test_a_plays_repair_goes_on_over_the_list_that_play_found(fake, output, monkeypatch, breaks):
+    """HQPlayer rests paused, entries of the person's own behind our track.
+    Play here resumes it and takes the playlist back; as that begins, the
+    connection goes, or HQPlayer answers nothing for a while. It comes back
+    with the very list the Play was pressed on: that Play's word still, and
+    the queue is whole behind the track that plays."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _THEIR_MORE, _A.format(3)])
+    met = _once(monkeypatch, b, "_repair_tail", {
+        "the connection ends": fake.drop,
+        "the network is away for 5 s": lambda: fake.drop(away=True),
+        "silent for 20 s": lambda: fake.silence(20)}[breaks])
+    n = len(fake.commands)
+    assert b.play()
+    assert _read_on(fake, lambda: met, limit=10)
+    if breaks == "the network is away for 5 s":
+        fake.world.reads(5)
+        fake.come_back()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=60), (b._mirror, b._reconverge_due, fake.playlist)
+    assert fake.state == int(PlaybackState.PLAYING) and "Stop" not in _edits_sent(fake, n)
+
+
+@pytest.mark.parametrize("since, order", [("the network was away", (1, 0, 2, 3)),
+                                          ("HQPlayer did not say what it holds", (1, 0, 2, 3)),
+                                          ("HQPlayer did not say what it holds", (1, 3, 2))],
+                         ids=["the network was away", "HQPlayer did not say what it holds",
+                              "theirs taken out too"])
+def test_a_plays_repair_leaves_a_list_made_since_that_play(fake, output, monkeypatch, since, order):
+    """Play here is to take back a playlist with an entry of the person's in
+    it. Before the node reads it again the person puts that list in another
+    order in HQPlayer's own window — while the network was away, HQPlayer not
+    restarted, or with HQPlayer refusing to say its playlist, no silence at
+    all; their own entry in it still, or none but ours: the Play is no word
+    on that list, and nothing is sent."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)])
+    left = [_A.format(i) if i else _THEIR_ENTRY for i in order]
+    if since == "the network was away":
+        met = _once(monkeypatch, b, "_repair_tail", lambda: fake.drop(away=True))
+        assert b.play()
+        assert _read_on(fake, lambda: met, limit=10)
+    else:
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+        assert b.play()
+        _settled(fake)
+    assert b._reconverge_due == "press", b._reconverge_due
+    with fake._lock:
+        fake.playlist = list(left)
+    n = len(fake.commands)
+    if since == "the network was away":
+        fake.come_back()
+    else:
+        del fake.replies["PlaylistGet"]
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 6), limit=30)
+    assert _edits_sent(fake, n) == [] and fake.playlist == left, (fake.commands[n:], fake.playlist)
+    assert b._mirror == "drift" and not b._reconverge_due, (b._mirror, b._reconverge_due)
+
+
+def test_a_plays_repair_goes_on_over_a_list_no_read_had_told_of(fake, output, monkeypatch):
+    """The person changes HQPlayer's playlist once more, and Play is pressed
+    here before the node has read it. The connection ends as the repair
+    begins: the list that Play found is this one, and the queue is whole."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)])
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist = [_A.format(1), _THEIR_ENTRY, _A.format(2), _THEIR_MORE, _A.format(3)]
+    met = _once(monkeypatch, b, "_repair_tail", fake.drop)
+    assert b.play()
+    _polled(b)
+    assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=40), (b._mirror, b._reconverge_due, fake.playlist)
+
+
+def test_a_play_pressed_as_an_older_one_is_judged_is_a_word_on_the_list_there_is(fake, output, monkeypatch):
+    """A Play's repair is held up, and the person changes the playlist in
+    HQPlayer's own window: that Play is no word on it. Play is pressed again
+    just as the node finds so: this one is, and the queue is whole."""
+    mgr, b = output
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)])
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    assert b.play()
+    _settled(fake)
+    left, again = hb._Found.left, []
+
+    def judged(found, uris):
+        out = left(found, uris)
+        if not out and not again:
+            again.append(1)
+            b._listed = list(uris)
+            b._start_reconverge(press=True)
+        return out
+    monkeypatch.setattr(hb._Found, "left", judged)
+    with fake._lock:
+        fake.playlist = [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)]
+    del fake.replies["PlaylistGet"]
+    assert _wait(lambda: again and fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
+                 timeout=40), (b._mirror, b._reconverge_due, fake.playlist)
+
+
+def _answer_lost(fake, monkeypatch, command, at=1, *, away=False, carried=True):
+    """HQPlayer carries out the `at`-th `command` from here on — or, not
+    `carried`, never has it — and the answer is lost with its connection
+    (`away`: and with the network)."""
+    real, met = fake._dispatch, []
+
+    def dispatch(cmd, attrs):
+        if cmd == command:
+            met.append(1)
+        lost = cmd == command and len(met) == at
+        reply = real(cmd, attrs) if carried or not lost else ""
+        if lost:
+            fake.drop(away=away)
+        return reply
+    monkeypatch.setattr(fake, "_dispatch", dispatch)
+    return met
+
+
+@pytest.mark.parametrize("theirs_before", [False, True], ids=["theirs behind", "theirs before it too"])
+@pytest.mark.parametrize("command, at", [("PlaylistRemove", 1), ("PlaylistRemove", 2), ("PlaylistRemove", 3),
+                                         ("PlaylistAdd", 1)])
+def test_a_plays_repair_cut_midway_is_no_ones_edit(fake, output, monkeypatch, command, at, theirs_before):
+    """The connection ends amid the repair behind a Play, an answer lost with
+    it: a removal or an add HQPlayer carried out. What it holds then is the
+    node's own half-done work, and no refusal of its own: the rest goes at its
+    next answer, and the queue plays on to its end."""
+    mgr, b = output
+    head = [_THEIR_ENTRY.replace("theirs", "before")] if theirs_before else []
+    _paused_on_theirs(fake, mgr, b, head + [_A.format(1), _A.format(2), _THEIR_ENTRY, _THEIR_MORE, _A.format(3)],
+                      track=1 + len(head))
+    met = _answer_lost(fake, monkeypatch, command, at)
+    n = len(fake.commands)
+    assert b.play()
+    assert _wait(lambda: len(met) >= at and fake.playlist == head + [_A.format(i) for i in (1, 2, 3)]
+                 and b._mirror == ("tail" if head else "step"), timeout=40), (
+        b._mirror, b._reconverge_due, fake.playlist)
+    assert fake.state == int(PlaybackState.PLAYING) and "Stop" not in _edits_sent(fake, n)
+
+
+@pytest.mark.parametrize("theirs_before", [False, True], ids=["theirs behind", "theirs before it too"])
+def test_a_plays_repair_the_network_cuts_between_two_adds_goes_on(fake, output, monkeypatch, theirs_before):
+    """The network goes as the repair behind a Play has added the first of two
+    tracks. HQPlayer comes back with what that repair left, and gets the
+    other — with an entry of the person's before the one that plays too,
+    where the playlist reads as edited by them."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    head = [_THEIR_ENTRY.replace("theirs", "before")] if theirs_before else []
+    _paused_on_theirs(fake, mgr, b, head + [_A.format(1), _THEIR_ENTRY, _A.format(2), _A.format(3)],
+                      track=1 + len(head))
+    met = _answer_lost(fake, monkeypatch, "PlaylistAdd", away=True)
+    assert b.play()
+    assert _read_on(fake, lambda: met and b._mirror == "lost", limit=20), b._mirror
+    assert fake.playlist == head + [_A.format(1), _A.format(2)], fake.playlist
+    fake.come_back()
+    assert _wait(lambda: fake.playlist == head + [_A.format(i) for i in (1, 2, 3)]
+                 and b._mirror == ("tail" if head else "step"), timeout=40), (
+        b._mirror, b._reconverge_due, fake.playlist)
+
+
+@pytest.mark.parametrize("edit", ["a removal", "play next", "a new order", "a radio", "an emptied queue"])
+def test_an_edit_whose_answer_went_with_its_connection_is_no_refusal(fake, output, monkeypatch, edit):
+    """HQPlayer carries out a removal or a clear and the answer is lost with
+    the connection, its take counting on: not a refusal, and nobody else's
+    edit. The queue takes the edit, and HQPlayer gets the queue as it stands
+    at its next answer."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.track_serial = 3
+    _polls(fake, 2)
+    met = _answer_lost(fake, monkeypatch, "PlaylistClear" if edit in ("a radio", "an emptied queue")
+                       else "PlaylistRemove")
+    if edit == "a removal":
+        assert mgr.remove(3, "track-3")
+        want = [1, 2]
+    elif edit == "play next":
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)], position="next") == 1
+        want = [1, 4, 2, 3]
+    elif edit == "a new order":
+        player_router.reorder(player_router.ReorderRequest(order=["track-1", "track-3", "track-2"]))
+        want = [1, 3, 2]
+    elif edit == "a radio":
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        want = [1]
+    else:
+        assert b.stop()
+        _stopped(mgr, fake)
+        with mgr._mutate_lock:
+            mgr.queue.replace([])
+        b.lose_mirror("HQPlayer did not answer a removal")
+        want = []
+    assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in want] and b._mirror == "step",
+                 timeout=40), (met, b._mirror, b._reconverge_due, fake.playlist)
+    assert [it.track_id for it in mgr.queue.snapshot()] == [f"track-{i}" for i in want]
 
 
 @pytest.mark.parametrize("play", ["a tap", "a Play on a pause"])
@@ -15102,6 +15693,90 @@ def test_a_hand_back_between_two_tracks_never_stops_the_music(fake, output, monk
     assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=40), (b._mirror, fake.playlist)
     assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+
+
+def test_a_connection_lost_between_two_tracks_never_stops_the_music(fake, output, monkeypatch):
+    """Track 2 plays on a tail mirror — track 1, played already, opens another
+    copy now — and HQPlayer stops on no entry between it and the next. The
+    connection ends for a moment then, the take counting on: no restart, and
+    the music goes on."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    assert b.select(2, "track-2") and _named(mgr, "track-2")
+    _move(mgr, 1, "E:/Music/B/01.flac", 10)
+    b.queue_changed("rebind")
+    b.queue_start()
+    assert b._mirror == "tail", b._mirror
+    _polls(fake, 16)                        # the tap's watch is over
+    fake.advance_polls = 8
+    fake.length = int(fake.position) + 3
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED), limit=10)
+    _polls(fake, 2)
+    n = len(fake.commands)
+    fake.drop()
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=10)
+    assert _edits_sent(fake, n) == [] and not mgr._latest_status.get("restarted"), fake.commands[n:]
+    assert fake.state == int(PlaybackState.STOPPED) and b._spot_at() is None, (fake.state, b._spot_at())
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=20)
+    assert fake.track == 3 and b._mirror == "tail" and _edits_sent(fake, n) == [], (fake.track, b._mirror)
+
+
+@pytest.mark.parametrize("at", ["between two tracks", "as a tap's start is built"])
+def test_a_stream_back_in_another_shape_is_handed_again_once_the_start_is_over(fake, monkeypatch, at):
+    """A stream's bytes come back in another shape — HQPlayer is to take its
+    entry again — while HQPlayer stands stopped on no entry: between two
+    tracks, or building a start. Nothing stops that start; once it sounds, the
+    entry is handed again behind it."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4)
+    try:
+        _polls(fake, 2)
+        if at == "between two tracks":
+            fake.advance_polls = 6
+            fake.length = int(fake.position) + 3
+            assert _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED), limit=10)
+        else:
+            assert b.stop()
+            _stopped(mgr, fake)
+            fake.cuda_polls = 8
+            assert b.select(2, "stream-2")
+        _polls(fake, 2)
+        assert fake.state == int(PlaybackState.STOPPED)
+        n = len(fake.commands)
+        b.stream_landed(toks[4], True)
+        assert _wait(lambda: [a["uri"] for c, a in fake.commands[n:]
+                              if c == "PlaylistAdd" and toks[4] in a["uri"]], timeout=30), fake.commands[n:]
+        assert _edits_sent(fake, n) == ["PlaylistRemove", "PlaylistAdd"], _edits_sent(fake, n)
+        assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+        assert _wait(lambda: b._mirror == "step" and not b._reshaped), (b._mirror, b._reshaped)
+    finally:
+        prov.go.set()
+        b.shutdown()
+
+
+def test_a_stream_back_in_another_shape_goes_again_though_the_start_was_stopped(fake, monkeypatch):
+    """The same as HQPlayer builds a tap's start, and the person stops it:
+    nothing sounds, HQPlayer holds the queue but for that entry's shape, and
+    it gets the queue again."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4)
+    try:
+        _polls(fake, 2)
+        assert b.stop()
+        _stopped(mgr, fake)
+        fake.cuda_polls = 8
+        assert b.select(2, "stream-2")
+        _polls(fake, 2)
+        n = len(fake.commands)
+        b.stream_landed(toks[4], True)
+        assert _wait(lambda: toks[4] in b._reshaped), b._reshaped
+        assert b.stop()
+        assert _wait(lambda: [a["uri"] for c, a in fake.commands[n:]
+                              if c == "PlaylistAdd" and toks[4] in a["uri"]], timeout=30), fake.commands[n:]
+        assert _wait(lambda: b._mirror == "step" and not b._reshaped), (b._mirror, b._reshaped)
+        assert fake.state == int(PlaybackState.STOPPED), fake.state
+    finally:
+        prov.go.set()
+        b.shutdown()
 
 
 def test_a_hand_back_that_meets_an_entry_hqplayer_opens_comes_at_a_later_answer(fake, output, monkeypatch):
@@ -19035,7 +19710,7 @@ def test_a_restarted_hqplayer_gets_the_queue_back_once_the_manager_holds_its_sta
     n = _slow_adds(fake)
     fake.restart()
     assert _poked(lambda: b, lambda: b._inflight is not None, timeout=10)
-    assert held[0] == ("stopped", 0)
+    assert held[0] == ("stopped", 1)
     assert _quick(player_router.previous_track)["ok"]
     _settled(fake)
     assert _wait(lambda: fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)])
