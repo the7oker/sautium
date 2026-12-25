@@ -21,7 +21,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 import dump_job  # noqa: E402
-from tests.test_mb_cut_load_db import ByHand, Cut, _ended  # noqa: E402
+from tests.test_mb_cut_load_db import ByHand, Cut, _ended, _refused  # noqa: E402
 
 lb = pytest.importorskip("lb_dump_load")
 zstandard = pytest.importorskip("zstandard")
@@ -159,6 +159,28 @@ def test_a_cut_load_whose_archive_is_gone_or_spoiled_takes_the_newest_version(st
     statistics.publish(NEWER)
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER and _nothing_left(statistics)
+
+
+@pytest.mark.parametrize("bad", ["a member missing", "a listener short", "a broken stream", "no archive"])
+def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(statistics, job, monkeypatch, bad):
+    """Its checksum is the mirror's. The older statistics are whole, so nothing is left to finish."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.publish(NEW)
+    path = Path(lb._archive_path(NEW))
+    text = zstandard.ZstdDecompressor().decompress(path.read_bytes())
+    path.write_bytes({"a member missing": lambda: zstandard.compress(text.replace(b"recordings_all", b"recordings_not")),
+                      "a listener short": lambda: zstandard.compress(text.replace(b'{"user_id": 3', b'{"user_id" 33')),
+                      "a broken stream": lambda: path.read_bytes()[:200] + bytes(200),
+                      "no archive": lambda: b"<html>Not found</html>"}[bad]())
+    monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
+    job.start()
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
+    assert lb.loaded_version() == OLD and lb.load_cut() is None and lb.stats()["loaded"]
+    statistics.publish(NEWER)
+    job.start()
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER
+    assert _nothing_left(statistics) and _refused(statistics) is None
 
 
 @pytest.mark.parametrize("place", ["lb_dump_load.rebuild_indexes", "lb_dump_load._mark_loaded"],

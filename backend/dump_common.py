@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import tarfile
 import threading
 import time
 from contextlib import contextmanager
@@ -386,7 +387,7 @@ def verify_sha256(path: str, expected_hex: str,
     """Fail closed: a mismatch raises, the caller decides about the file."""
     got = sha256_file(path, on_bytes, hold)
     if got != expected_hex.strip().lower():
-        raise RuntimeError(f"checksum mismatch for {os.path.basename(path)}: "
+        raise BadArchive(f"checksum mismatch for {os.path.basename(path)}: "
                            f"expected {expected_hex}, got {got}")
 
 
@@ -399,10 +400,81 @@ def verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> s
         verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
             {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
             hold=hold)
-    except RuntimeError:
+    except BadArchive:
         os.remove(path)
         raise
     return path
+
+
+# ── an archive that is no good ───────────────────────────────────────────────
+
+class BadArchive(RuntimeError):
+    """The archive's own fault, not the machine's: its bytes are not the
+    mirror's, they are no archive, it lacks a member, or its rows are none of
+    the table's. A full disk, one that cannot be read and a database that went
+    away are no fault of its."""
+
+
+@contextmanager
+def refusing(refused_key: str, version: str, path: str, *gone: str):
+    """A bad archive of `version` is removed, for the next load to take the
+    mirror's newest: kept, it would fail each load to come, and nothing but
+    Delete would end that. `refused_key` keeps which version it was, so that a
+    night's check does not fetch it anew each night (DumpJob.nightly_check);
+    the settings `gone` go with it."""
+    from db_pool import transaction
+    try:
+        yield
+    except BadArchive:
+        Path(path).unlink(missing_ok=True)
+        with transaction() as cur:
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (refused_key, json.dumps(version)))
+            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+        raise
+
+
+@contextmanager
+def reading(path: str, *broken: type):
+    """The archive at `path` read as one: the stream that breaks in it is its
+    fault. `broken`: the errors its compression has of its own; bz2's is an
+    OSError the system gave no number."""
+    try:
+        yield
+    except (tarfile.TarError, EOFError, OSError, *broken) as e:
+        if isinstance(e, OSError) and e.errno is not None:
+            raise
+        raise BadArchive(f"{os.path.basename(path)} cannot be read: {e}") from e
+
+
+class _Rows:
+    """A COPY's source that keeps its own error: psycopg2 makes one of the
+    server's of it."""
+
+    def __init__(self, fh):
+        self._fh, self.failed = fh, None
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._fh.read(size)
+        except Exception as e:
+            self.failed = e
+            raise
+
+
+def copy_rows(cur, statement: str, rows, path: str) -> None:
+    """COPY from the archive at `path`, under `reading`. Rows the parser or
+    the server cannot take are the archive's fault."""
+    import psycopg2
+    source = _Rows(rows)
+    try:
+        cur.copy_expert(statement, source)
+    except psycopg2.Error as e:
+        fault = source.failed or e
+        if not isinstance(fault, (ValueError, LookupError, TypeError, AttributeError,
+                                  psycopg2.DataError, psycopg2.IntegrityError)):
+            raise fault
+        raise BadArchive(f"{os.path.basename(path)} cannot be read: {(str(fault) or repr(fault)).splitlines()[0]}") from fault
 
 
 # ── a table's change of place ────────────────────────────────────────────────

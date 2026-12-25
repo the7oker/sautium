@@ -282,6 +282,85 @@ def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(node, job, mon
     assert node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
 
 
+def _mirror(monkeypatch, version, sums):
+    """The mirror's newest, its archives on the disk already."""
+    monkeypatch.setattr(mb, "latest_version", lambda: version)
+    monkeypatch.setattr(mb, "expected_sha256", lambda _version, archive: sums[archive])
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+
+
+def _refused(node):
+    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
+
+
+@pytest.mark.parametrize("bad", ["a member missing", "a row short", "a broken stream", "no archive"])
+def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job, monkeypatch, bad):
+    """Its checksum is the mirror's. Kept, it was the one each later Update and each start tried, a newer one or
+    none, and nothing but Delete ended that."""
+    path = Path(mb._dump_path("mbdump-derived", NEW))
+    sums = node.publish(NEW)
+    if bad == "a broken stream":
+        path.write_bytes(path.read_bytes()[:-30])
+    elif bad == "no archive":
+        path.write_text("<html>Not found</html>")
+    else:
+        with tarfile.open(path, "w:bz2") as tar:
+            info = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw"))
+            info.size = 7
+            tar.addfile(info, io.BytesIO(b"1\trock\n"))
+    sums["mbdump-derived"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _mirror(monkeypatch, NEW, sums)
+    job.start()
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
+    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
+
+    fetched = []
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    job._write("musicbrainz.refused", _refused(node))
+    assert not job.nightly_check(time.time() + 60)                  # nor is it fetched anew each night
+    assert job._read("musicbrainz.last_check")["outcome"] == "failed" and not fetched
+
+    _mirror(monkeypatch, NEWER, node.publish(NEWER))
+    job.start()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEWER
+    assert not mb.stats()["cut"] and _refused(node) is None and not list(node.data.glob("*.tar.bz2"))
+
+
+def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
+    """A file begun before may have been spoiled on this disk, so it is fetched whole once more."""
+    sums, fetched = node.publish(NEW), []
+    core = Path(mb._dump_path("mbdump", NEW))
+    whole = core.read_bytes()
+    core.write_bytes(whole[:100])
+    _mirror(monkeypatch, NEW, {**sums, "mbdump": "0" * 64})
+    monkeypatch.setattr(mb, "download_resumable",
+                        lambda url, path, *a, **k: (fetched.append(url), Path(path).write_bytes(whole)))
+    for refused in (None, NEW):
+        assert _refused(node) is None
+        job.start()
+        assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
+        assert _refused(node) == refused
+    job._write("musicbrainz.refused", _refused(node))
+    assert not job.nightly_check(time.time() + 60) and len(fetched) == 2 and mb.loaded_version() == OLD
+
+
+@pytest.mark.parametrize("fault", ["the disk is full", "the unpacker is stopped", "a statement of our own"])
+def test_an_archive_that_did_nothing_wrong_is_kept(node, job, monkeypatch, fault):
+    import psycopg2
+    _mirror(monkeypatch, NEW, node.publish(NEW))
+    with monkeypatch.context() as m:
+        if fault == "the unpacker is stopped":
+            m.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", "kill -9 $$"])
+        else:
+            m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
+                psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
+        job.start()
+        assert _ended(job) and job.state["error"] is not None
+    assert len(list(node.data.glob("*.tar.bz2"))) == 2 and _refused(node) is None
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+
+
 def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):
     node.cut_at("mb_artist")
     spoiled = node.data / f"mbdump-{NEW}.tar.bz2"

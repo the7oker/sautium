@@ -156,6 +156,8 @@ WORKING_TABLE_LIKES = ["mb\\_%\\_loading", "lb\\_stage\\_%", "lb\\_%\\_new"]
 DUMP_MARKERS = {"musicbrainz.db_version": "MusicBrainz", "listenbrainz.db_version": "ListenBrainz"}
 # A load of a dump under way when the backup was made: its tables are not here
 DUMP_LOADING = ("musicbrainz.load_under_way", "listenbrainz.load_under_way")
+# ...and the version whose archive was no good on this machine (dump_common.refusing)
+DUMP_REFUSED = ("musicbrainz.refused", "listenbrainz.refused")
 SLICE_LEDGERS = {"mb_slice_fetches": "musicbrainz.db_version",
                  "lb_slice_fetches": "listenbrainz.db_version"}
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -1296,7 +1298,7 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         cur.execute("SELECT count(*) FROM user_settings")
         before = cur.fetchone()[0]
         cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key",
-                    ([*DUMP_MARKERS, *DUMP_LOADING, SETTLED_REPORT],))
+                    ([*DUMP_MARKERS, *DUMP_LOADING, *DUMP_REFUSED, SETTLED_REPORT],))
         markers = sorted({r[0] for r in cur.fetchall()} & set(DUMP_MARKERS))
         for key in markers:
             notes.append(f"The {DUMP_MARKERS[key]} dump was not in the backup; load it again here.")

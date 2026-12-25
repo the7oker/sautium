@@ -44,13 +44,15 @@ import os
 import re
 import tarfile
 import time
+from contextlib import nullcontext
 from typing import Dict, Optional, Tuple
 
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, discard_other_versions,
-                         download_resumable, empty_tables, load_lock, noop as _noop, rebuild_indexes,
-                         record_load, standing, table_stats, unlock_all, verified)
+from dump_common import (NO_HOLD, BadArchive, Hold, ProgressCb, ProgressReader, change_place, copy_rows,
+                         discard_other_versions, download_resumable, empty_tables, load_lock, noop as _noop,
+                         reading, rebuild_indexes, record_load, refusing, standing, table_stats, unlock_all,
+                         verified)
 
 logger = logging.getLogger("lb_dump_load")
 
@@ -97,6 +99,9 @@ DB_VERSION_KEY = "listenbrainz.db_version"
 # A load begun and not ended: {"version", "sha256" of its archive, "held", what
 # the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
 LOADING_KEY = "listenbrainz.load_under_way"
+# The version whose archive was no good (dump_common.refusing), until a load
+# ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
+REFUSED_KEY = "listenbrainz.refused"
 
 
 # What a load fills before its tables take the old ones' places (_stage, _aggregate)
@@ -176,9 +181,11 @@ def download(version: str, url: str, expected: str, progress_cb: ProgressCb = _n
     ``expected``, the mirror's .sha256, before anything reads it."""
     path = _archive_path(version)
     discard_other_versions(_DATA, _ANY_VERSION, path)
+    resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the mirror
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
                        headers=_HEADERS, hold=hold)
-    return verified(path, expected, progress_cb, hold)
+    with nullcontext() if resumed else refusing(REFUSED_KEY, version, path):
+        return verified(path, expected, progress_cb, hold)
 
 
 # ── the JSONL → COPY reader ──────────────────────────────────────────────────
@@ -291,7 +298,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
         # useful members end and the phase flips to aggregating.
         progress_cb({"phase": "loading", "pct": min(99, round(n / size * 100)) if size else 0})
 
-    with open(path, "rb") as raw:
+    with open(path, "rb") as raw, reading(path, zstandard.ZstdError):
         reader = ProgressReader(raw, _on_bytes)
         with zstandard.ZstdDecompressor().stream_reader(reader, read_across_frames=True) as z:
             with tarfile.open(fileobj=z, mode="r|") as tar:
@@ -308,7 +315,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
                     while not rows.ended:
                         hold()
                         with conn.cursor() as cur:
-                            cur.copy_expert(f"COPY {table} FROM STDIN", rows)
+                            copy_rows(cur, f"COPY {table} FROM STDIN", rows, path)
                         rows.next_batch()
                     kept[name] = rows.kept
                     logger.info("%s: %d users, %d of %d items kept in %.0fs", name,
@@ -317,7 +324,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
                         break
     missing = [m for m in _MEMBERS if m not in kept]
     if missing:
-        raise RuntimeError(f"archive lacks {missing}")
+        raise BadArchive(f"archive lacks {missing}")
     return kept
 
 
@@ -460,7 +467,7 @@ def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (DB_VERSION_KEY, json.dumps(version)))
-            cur.execute("DELETE FROM user_settings WHERE key = %s", (LOADING_KEY,))
+            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([LOADING_KEY, REFUSED_KEY],))
             cur.execute("DELETE FROM lb_slice_fetches")
             cur.execute("DELETE FROM lb_slice_requests")
             cur.execute("TRUNCATE lb_slice_blobs")
@@ -499,7 +506,10 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         meanwhile = not force and held["loaded"] and held["version"] == version and load_cut() is None
         if not meanwhile:
             record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
-            kept = stream_load(version, progress_cb, hold, locked=True)
+            # The tables in use were never touched: a load of a bad archive is
+            # over, not one to finish
+            with refusing(REFUSED_KEY, version, path, LOADING_KEY):
+                kept = stream_load(version, progress_cb, hold, locked=True)
             _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
@@ -586,7 +596,7 @@ def delete_dump() -> Dict:
                     cur.execute("DELETE FROM lb_slice_fetches")
                     cur.execute("DELETE FROM lb_slice_requests")
                     cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
-                                ([DB_VERSION_KEY, LOADING_KEY],))
+                                ([DB_VERSION_KEY, LOADING_KEY, REFUSED_KEY],))
             finally:
                 unlock_all(conn)
     for name in os.listdir(_DATA) if os.path.isdir(_DATA) else []:

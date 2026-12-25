@@ -47,6 +47,7 @@ import shutil
 import subprocess
 import tarfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -54,10 +55,10 @@ from desktop import db_init, dump_sizes, tls_trust
 from desktop.config_manager import write_whole
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 import dump_common
-from dump_common import (ProgressCb, ProgressReader, change_place, collect_index_ddl, discard_other_versions,
-                         NO_HOLD, Hold, download_resumable, empty_tables, is_key, live_index_ddl,
-                         load_lock, noop as _noop, rebuild_indexes, record_load, saved_index_ddl, standing,
-                         table_stats, unlock_all, verified)
+from dump_common import (BadArchive, ProgressCb, ProgressReader, change_place, collect_index_ddl, copy_rows,
+                         discard_other_versions, NO_HOLD, Hold, download_resumable, empty_tables, is_key,
+                         live_index_ddl, load_lock, noop as _noop, reading, rebuild_indexes, record_load,
+                         refusing, saved_index_ddl, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -347,9 +348,11 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     path = _dump_path(archive, version)
     expected = expected or expected_sha256(version, archive)   # before the 8 GB, not after
     discard_other_versions(_DATA, _any_version(archive), path)
+    resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the mirror
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
                        progress_cb, label=f"MB {archive}", hold=hold)
-    return verified(path, expected, progress_cb, hold)
+    with nullcontext() if resumed else refusing(REFUSED_KEY, version, path):
+        return verified(path, expected, progress_cb, hold)
 
 
 # ── streaming load ───────────────────────────────────────────────────────────
@@ -364,6 +367,9 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
 # beside them read "a load is running" and stopped. DB-level so it works no
 # matter which process (backend thread, docker exec, launcher) runs the load.
 MB_LOAD_LOCK_KEY = 0x6D626C64  # "mbld"
+# The version one of whose archives was no good (dump_common.refusing), until a
+# load ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
+REFUSED_KEY = "musicbrainz.refused"
 
 
 def _ensure_schema(cur, tables) -> None:
@@ -534,18 +540,17 @@ def stream_load(archive: str, version: str,
     total_w = sum(_LOAD_WEIGHT.get(t, 0.01) for t, _ in tables) or 1.0
 
     decomp = _decompressor()
-    proc = None
-    if decomp:
-        proc = subprocess.Popen(decomp + [path], stdout=subprocess.PIPE)
-        tar = tarfile.open(fileobj=proc.stdout, mode="r|")
-    else:
-        tar = tarfile.open(path, mode="r:bz2")  # Python bz2, single-thread
-
+    proc = tar = None
     counts: Dict[str, int] = {}
     spooled: list = []   # (table, path, size) parked until their dependency lands
     t0 = time.monotonic()
     try:
-        with get_conn() as conn:
+        with reading(path), get_conn() as conn:
+            if decomp:
+                proc = subprocess.Popen(decomp + [path], stdout=subprocess.PIPE)
+                tar = tarfile.open(fileobj=proc.stdout, mode="r|")
+            else:
+                tar = tarfile.open(path, mode="r:bz2")  # Python bz2, single-thread
             conn.autocommit = True
             with conn.cursor() as cur:
                 _ensure_schema(cur, tables)
@@ -593,7 +598,7 @@ def stream_load(archive: str, version: str,
                         cur.execute("BEGIN")
                         cur.execute(f"CREATE TABLE {table}_loading "
                                     f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
-                        cur.copy_expert(f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader)
+                        copy_rows(cur, f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader, path)
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,
@@ -659,6 +664,16 @@ def stream_load(archive: str, version: str,
                         _load_table(table, fh, size)
             finally:
                 unlock_all(conn)
+        if len(counts) != expected:
+            raise BadArchive(f"loaded only {len(counts)}/{expected} tables from {archive}")
+    except BadArchive as e:
+        # A stream that ends early because the system ended who unpacked it (it
+        # takes gigabytes of memory to do it on many cores) says nothing of
+        # the archive
+        if proc and not proc.stdout.read(1) and proc.wait() < 0:
+            raise RuntimeError(f"{os.path.basename(decomp[0])} was stopped by the system "
+                               f"as it unpacked {os.path.basename(path)}") from e
+        raise
     finally:
         try:
             tar.close()
@@ -676,9 +691,6 @@ def stream_load(archive: str, version: str,
                 os.remove(spath)
             except FileNotFoundError:
                 pass
-
-    if len(counts) != expected:
-        raise RuntimeError(f"loaded only {len(counts)}/{expected} tables from {archive}")
 
     progress_cb({"phase": "analyzing"})
     with get_conn() as conn:
@@ -750,12 +762,14 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             if not subset:
                 continue
             path = download(version, archive, progress_cb, hold)
-            stream_load(archive, version, progress_cb, tables=subset, hold=hold)
+            with refusing(REFUSED_KEY, version, path):
+                stream_load(archive, version, progress_cb, tables=subset, hold=hold)
             try:
                 os.remove(path)
             except OSError:
                 pass
         from db_pool import db_execute
+        db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": REFUSED_KEY})
         if "mb_recording_gid_redirect" in missing:
             # the one added table the canon reads: the owned artists whose
             # files are stamped with a merged recording's MBID read them again
@@ -869,9 +883,11 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     from db_pool import db_execute
     held, again = stats(), load_cut() is not None
     record_load(LOADING_KEY, version, sums, held["begun_bytes"], paths)
-    for archive in _archives():
-        stream_load(archive, version, progress_cb, locked=True, hold=hold,
-                    anew=again and not held["loaded"])
+    for archive, path in zip(_archives(), paths):
+        # The record stays, for the tables may hold two versions by now
+        with refusing(REFUSED_KEY, version, path):
+            stream_load(archive, version, progress_cb, locked=True, hold=hold,
+                        anew=again and not held["loaded"])
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync, under the vocabulary held (asked
     # again below). Non-fatal.
@@ -921,7 +937,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
             "('musicbrainz.db_version', %s::jsonb) "
             "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             (json.dumps(version),))
-        cur.execute("DELETE FROM user_settings WHERE key = %s", (LOADING_KEY,))
+        cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([LOADING_KEY, REFUSED_KEY],))
         cur.execute(WAKE_OWNED_SQL)
         woken = cur.rowcount
     logger.info("MB dump %s marked loaded; %d owned artist(s) due for the canon again", version, woken)
@@ -1072,7 +1088,7 @@ def delete_dump() -> Dict:
                     cur.execute("DELETE FROM mb_slice_fetches")
                     cur.execute("DELETE FROM mb_slice_blobs")
                     cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)",
-                                (["musicbrainz.db_version", LOADING_KEY],))
+                                (["musicbrainz.db_version", LOADING_KEY, REFUSED_KEY],))
             finally:
                 unlock_all(conn)
     # What a load that was cut took from the tables: peers' slices land in
