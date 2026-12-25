@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 from xml.etree import ElementTree as ET
@@ -858,6 +859,9 @@ def proxy(monkeypatch, tmp_path):
     p._httpd.server_close()
 
 
+_READ_COVERS = CanonicalQueue.read_covers
+
+
 @pytest.fixture
 def renderers(monkeypatch):
     """Fake renderers on the test's stage (playback_clocks.stage: one a
@@ -956,6 +960,36 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
     return QueueItem(track_id=track_id, media_file_id=None, source={"kind": "proxy", "token": tok},
                      title=f"Stream {n}", artist="Artist", album="Album", duration_seconds=seconds,
                      cover_url=cover_url, preview=True, provider="test")
+
+
+@pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
+@pytest.mark.parametrize("preload", [True, False])
+def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,
+                                                                  monkeypatch, preload, picture):
+    """Every connection in use: the pool refuses at once. The renderer was
+    handed no next track, for want of a cover."""
+    import db_pool
+    from psycopg2.pool import PoolError
+    r = renderers(sink=AK_CONNECT_SINK)
+    if not preload:
+        r.faults["SetNextAVTransportURI"] = [602] * 50
+    monkeypatch.setattr(CanonicalQueue, "read_covers", _READ_COVERS)
+    refused = []
+
+    def getconn():
+        refused.append(1)
+        raise PoolError("connection pool exhausted")
+    monkeypatch.setattr(db_pool, "_get_pool", lambda: SimpleNamespace(getconn=getconn))
+    items = [track(tmp_path, k, seconds=12.0) for k in (1, 2)]
+    for it in items:
+        it.cover_id = str(uuid.uuid4())
+        if picture == "handed out before":
+            proxy.register_blob(it.cover_id, b"\xff\xd8", "image/jpeg")
+    _on_renderer(manager, r, items)
+    plays_until(r, lambda: _shown(manager) == "Track 1", what="the first track playing")
+    _plays_next(r, manager, "Track 2")
+    assert refused
+    assert ("albumArtURI" in r.meta) == (picture == "handed out before")
 
 
 def _hosts(xml: str) -> set:

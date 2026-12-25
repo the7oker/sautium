@@ -2588,10 +2588,16 @@ class DlnaBackend(PlayerBackend):
     @staticmethod
     def _load_cover_jpeg(cover_id: str) -> Optional[bytes]:
         """Cover bytes from the covers table as JPEG. Runs in a worker
-        thread (blocking DB + PIL)."""
+        thread (blocking DB + PIL). None where the database does not answer,
+        as in CanonicalQueue.read_covers: the track plays without."""
+        import psycopg2
         from db_pool import db_query_one
-        row = db_query_one("SELECT data FROM covers WHERE id = %(id)s::uuid",
-                           {"id": cover_id})
+        try:
+            row = db_query_one("SELECT data FROM covers WHERE id = %(id)s::uuid",
+                               {"id": cover_id})
+        except psycopg2.Error as e:
+            logger.warning("DLNA: a cover was not read, its track is handed over without: %s", e)
+            return None
         if not row or not row["data"]:
             return None
         return DlnaBackend._to_jpeg(bytes(row["data"]), cover_id)
