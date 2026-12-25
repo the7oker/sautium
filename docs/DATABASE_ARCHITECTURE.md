@@ -467,6 +467,25 @@ only) and `whole_names_v1` (2026-12-24, CANON-MEND-2: once, the copies whose
 tag artist was cut inside a name MB registers whole; the featured credits of
 each of their tracks).
 
+**A bound artist wears MusicBrainz's capitals** (since 2026-12-25,
+ARTIST-CASE-1, B-641): "PINK FLOYD" bound to MusicBrainz's "Pink Floyd" is
+written "Pink Floyd". The id folds the case, so to the canon's rename the two
+were one name, and every mint leaves the row it finds: the first tag's
+capitals stayed for good. `canon.content.write_mb_capitals` is the one place
+that writes them, `artists.name` with its Latin form: at the end of every
+canon pass (`canonicalize_pending`) over all bound artists, whoever was due,
+which is also what heals a node that was there before, and after the phantom
+layer's own binds. Capitals alone: a name that differs by an accent or a mark
+too stays as it goes above, and an artist nobody bound keeps his tag's form.
+Whose name: the dump's, or on a node fed by slices MusicBrainz's own answer,
+never a peer's row. An artist of several MBIDs keeps a name one of them has;
+where every one is his name but for capitals he takes the first by code
+points, and where one is another name, or not known here yet, nothing is
+written, for the row may hold two people. The AI canon's memos of a name
+(`ai_artist_verdicts`, `ai_artist_abstentions`, `ai_artist_refusals`), kept by
+its letters, follow it. What was written down as text before stays as it was:
+a queued or sent scrobble, a listen's card, the composer a file names.
+
 **Who else is on an owned track is derived from its files**
 (`credits.derive_featured`, since 2026-12-23, TAG-CREDITS-2, B-539; until
 then the tag wrote no featured credit from 2026-12-02 on, when CANON-SYNC-1
