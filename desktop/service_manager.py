@@ -161,9 +161,10 @@ class ServiceManager:
         # close() took it — and close() stops it — or finds _closed set.
         self._lifecycle = threading.Lock()
         self._closed = False
-        # One start of the services at a time: settings saved while one is
-        # under way (a recovering database takes minutes) start them after it,
-        # never beside it. A quit does not wait for it (close)
+        # One whole start of the services at a time: settings saved while one
+        # is under way (a recovering database takes minutes) start them after
+        # it, never beside it. A quit does not wait for it (close); the
+        # watchdog's restart of a crashed backend is no such start
         self._starting = threading.RLock()
         # What stopped listening in this process (its P2PManager's loops),
         # told to every backend it starts (B-390)
