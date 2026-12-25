@@ -309,6 +309,17 @@ move, so it is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays
 2: `normalize` and `album_uuid` did not change, only which title a file's
 folder gives them.
 
+The disc-names step (`disc_names_v1`, 2026-12-25, DISC-NAME-1 B-648) gives
+once an album of several discs the title their album tags share: until then it
+was called after the disc a scan read first ("X (CD2)"), and a scan opens a
+file that changed alone, so nothing would name such an album again. The rule
+and its one writer are the scan's (scanner.name_by_discs): the album is
+re-keyed, and what names it follows. It asks the owned albums with no release
+group that no person and no other node decided anything of (_DISC_NAMED_SQL),
+and leaves one whose discs' tags share no name as it is called.
+Rows the owner sees change their name, so it is his yes for this named step.
+`IDENTITY_RULE` stays 2: only which title an album's files give it changed.
+
 The name-spellings step (`name_spellings_v1`, 2026-12-23, NAME-SPELL-1 B-540)
 reads once more the copies whose tag artist the reading cuts otherwise now
 that it looks a name up with accents, apostrophes and hyphens aside: "U2 &
@@ -1929,6 +1940,13 @@ def apply_pending() -> dict:
                         "once: %s", out["album_titles"])
             _mark(conn, "album_titles_v1")
 
+        # After the albums' titles, whose mover puts the discs together
+        if not _marked(conn, "disc_names_v1"):
+            out["disc_names"] = _name_disc_sets(conn)
+            logger.info("albums called after one of their discs, given the name the discs share once: %s",
+                        out["disc_names"])
+            _mark(conn, "disc_names_v1")
+
         # After the albums' titles, which part the copies it settles; before
         # the seed, as every step that settles copies
         if not _marked(conn, "name_spellings_v1"):
@@ -2184,6 +2202,43 @@ def _replay_name_spellings(conn) -> dict:
         logger.info("name_spellings_v1: settling %d copies of %d tag artists", len(variants), len(names))
         with get_db_context() as db:
             out.update(settle_copies(db, sorted(variants), complete=True))
+            db.commit()
+    return out
+
+
+# The albums disc_names_v1 asks: of the owner's files, with no release group,
+# and with nothing a person or another node said of them — a seed's or a
+# share's row, a group the owner refused, a pick for the seed
+_DISC_NAMED_SQL = """
+    SELECT al.id::text FROM albums al
+     WHERE al.musicbrainz_id IS NULL AND al.mb_match_confidence IS NULL AND NOT al.loose AND NOT al.imported
+       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM ai_album_refusals r WHERE r.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = al.id)
+     ORDER BY al.id"""
+
+
+def _name_disc_sets(conn) -> dict:
+    """disc_names_v1 (DISC-NAME-1, B-648): the albums called after one of
+    their discs, under the title the discs' tags share; one whose tags share
+    none stays: another disc's title is no better a name. A part of the albums
+    a transaction, so a run cut short goes on at the next start with those
+    still to be named. Idempotent: an album called by its files' tags is not
+    due."""
+    from credits import lock_credits
+    from database import get_db_context
+    from db_pool import id_batches
+    from scanner import name_by_discs
+
+    with conn.cursor() as cur:
+        cur.execute(_DISC_NAMED_SQL)
+        albums = [r[0] for r in cur.fetchall()]
+    conn.commit()
+    out = {"asked": len(albums), "named": 0}
+    for part in id_batches(albums):
+        with get_db_context() as db:
+            lock_credits(db)
+            out["named"] += name_by_discs(db, part, shared_only=True)
             db.commit()
     return out
 

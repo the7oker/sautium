@@ -555,8 +555,8 @@ def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
 
 def test_the_discs_of_one_album_are_judged_together(cur, old_node):
     """Each disc had taken the group as a card of its own, and one of them
-    holds more of its songs than not: they are one album again, of its own
-    title, for the two together are not the group's."""
+    holds more of its songs than not: they are one album again, called what
+    the two tags share, for the two together are not the group's."""
     grp = _mb(cur, BAND, {"Берег": KNOWN + UNKNOWN})
     discs = _album(f"/music/{BAND}/Найкраще/CD1", "Повінь CD1", [f"Рідна {w}" for w in ("річ", "ніч", "путь", "мить", "мова")]) \
         + _album(f"/music/{BAND}/Найкраще/CD2", "Повінь CD2", KNOWN[:2] + ["Інша пісня"], disc=2)
@@ -568,14 +568,14 @@ def test_the_discs_of_one_album_are_judged_together(cur, old_node):
         two = cur.fetchone()["id"]
         cur.execute("""INSERT INTO albums (id, title) VALUES (gen_random_uuid(), 'Берег (Повінь CD2)') RETURNING id""")
         cur.execute("UPDATE album_variants SET album_id = %s WHERE id = %s", (cur.fetchone()["id"], two))
-    cur.execute("UPDATE albums SET title = 'Берег (Повінь CD1)', id = gen_random_uuid() WHERE title = 'Повінь CD1'")
+    cur.execute("UPDATE albums SET title = 'Берег (Повінь CD1)', id = gen_random_uuid() WHERE title = 'Повінь'")
     cur.execute("""UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified'
                     WHERE title LIKE 'Берег (%%'""", (grp["Берег"],))
     cur.execute("""UPDATE media_files f SET recording_mbid = r.gid FROM mb_recording r
                     WHERE r.name = f.raw_track_name AND f.file_path LIKE '%/CD2/%'""")
     st = album_titles.run()
     assert (st["names_given_back"], st["groups_kept"]) == (2, 0)
-    assert _shelf(cur) == {"Берег": 9, "Повінь CD1": 8} and _groups(cur)["Повінь CD1"] is None
+    assert _shelf(cur) == {"Берег": 9, "Повінь": 8} and _groups(cur)["Повінь"] is None
     assert album_titles.run()["files"] == 0
 
 

@@ -270,7 +270,34 @@ primary artists) and the missing albums (`last_album_sync`, every credited
 one) of the owners of an album whose tag's or card's title has another key
 than before (`album_titles._read_otherwise`: any title of another script, an
 accented one; not one whose only sign outside ASCII is an apostrophe or a
-dash). **A file's title and
+dash). **An album of several discs is called what its discs' album tags
+share** (since 2026-12-25, DISC-NAME-1 B-648; `album_identity.shared_title`):
+"Harbour (CD1)" and "Harbour (CD2)" are "Harbour", less the mark, the
+separator before it and a subtitle the tags do not share; an album of which
+one disc is here keeps that disc's tag. Until then it was called after the
+disc a scan read first, and as the title is an input of the id, the id was
+that disc's too. The title is worked out again from the tags of every file the
+album holds by whatever changes those files or tags, in the same transaction
+(`scanner.name_by_discs`: the import, the re-read, the mover, the CUE
+supersede, a removal, an HQPlayer library's forgetting), so the order the
+discs come in says nothing, and an album one of whose discs is removed for
+good is called by the disc left; a disc that is only away keeps its rows, and
+the name. Tags that name no album ("Disc 1", "Disc 2") leave it to the folder
+the discs lie in (`album_identity.folder_title`: not a disc's or a bracket's
+mark, not the artist's own folder, not the library's); tags that share no
+name, differing by more than the mark, to the first of the discs' titles. A
+part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of the
+part as "CD 2" is among files the folder rule has made one album; it joins
+nothing, and two volumes that are two albums stay two. A name the tags spell
+two ways is one id, spelled as the first by the alphabet. The album is re-keyed and what
+names it follows; where another card has the name already the two are one
+album in two copies, and copies whose tags name two albums part, the card
+staying with the larger part. An album of a release group is called what
+MusicBrainz calls it and is not asked, nor is one the canon called something
+no disc says. `disc_names_v1` names once the albums a node had before
+(`db_migrate._name_disc_sets`), for a scan opens only a file that changed:
+those with no release group that no person (a refused group, a seed pick) and
+no other node said anything of, less one whose tags share no name, or only spell it otherwise. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,

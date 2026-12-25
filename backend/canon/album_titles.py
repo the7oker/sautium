@@ -44,7 +44,7 @@ from discography import release_match_key
 from models import Album
 from release_groups import names_edition
 from scanner import (LOCAL_FILES, FileSink, _own_assignment, bound_files, derive_filetag_genres,
-                     move_albums, read_again)
+                     move_albums, name_by_discs, read_again)
 from uuid_utils import album_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -465,6 +465,7 @@ def _move(sink: FileSink, moves: Moves, st: dict, apart=(), numbers=(), retitled
     _sessions_follow(db, sink, moved, sorted(touched))
     db.execute(text(_YEARS_SQL.format(files=sink.files_table)), {"a": sorted(touched)})
     derive_filetag_genres(db, touched)
+    name_by_discs(db, touched, touched)
     settled = settle_copies(db, sorted(variants), complete=True, parted=frozenset(variants))
     st["tracks_settled"] += settled["moved"]
     st["albums"] |= touched
