@@ -640,6 +640,7 @@ def test_a_tap_that_waits_for_its_stream_is_not_dropped_by_a_hand_back(fake, lan
         n = len(fake.commands)
         assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 6), fake.commands[n:]
         assert mgr._latest_status.get("state") == "loading" and b._parked_now() is not None
+        assert b._spot_at() is None, b._spot_at()
         prov.land("stream-4")
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4
                      and "/preview/" in fake.playlist[3], timeout=20), (fake.state, fake.track, fake.playlist)
@@ -740,6 +741,11 @@ def test_a_tap_that_waits_for_a_stream_goes_on_its_file_once_that_is_here_again(
         assert b.select(3, "track-3")
         assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
         assert mgr.queue.item_at(3).opener()["kind"] == "pending" and fake.track == 1
+        park = b._parked_now()
+        getattr(mgr, road)()                    # nothing here changed: the tap waits on
+        n = len(fake.commands)
+        assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 3), fake.commands[n:]
+        assert park is not None and b._parked_now() is park, b._parked_now()
         here.append(1)
         getattr(mgr, road)()
         assert mgr.queue.item_at(3).opener()["kind"] == "file"
