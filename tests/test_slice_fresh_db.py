@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey 
 
 import mb_fakes  # noqa: E402
 from desktop.mb_slice_client import MBSliceClient  # noqa: E402
-from desktop.p2p import mb_slice_cycle, mb_slice_queries as q, slice_checks, slice_rebuild  # noqa: E402
+from desktop.p2p import mb_slice_cycle, mb_slice_queries as q, slice_rebuild  # noqa: E402
 from desktop.p2p.sync_walk import DeadAddresses  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Library, Slice, credit, drain, gid  # noqa: E402
 from tests.slice_certs import certificate, dump_version, pub, trust  # noqa: E402
@@ -428,12 +428,17 @@ def test_an_answer_without_a_group_an_album_here_is_bound_to_replaces_nothing(ne
     _without(net, "First Album")
     net.sql("UPDATE mbws_answers SET answered_at = now() - interval '90 days'")
     net.ask()
-    assert net.held()[1:] == held[1:]
-    assert "lacks 1 artist(s) or group(s) this node binds to" in caplog.text
+    assert net.held() == held                   # not closed: MusicBrainz is asked first
+    assert "lacks 1 of the 3 artists and groups held: MusicBrainz is asked" in caplog.text
     assert net.sql("SELECT count(*) FROM mb_release_group WHERE gid = %s", gid("group Third Album")) == [(0,)]
     # what would tell a merge is asked at once: his list, not each group
     assert net.sql("SELECT kind::text, mbid::text FROM mbws_queue WHERE kind IN "
                    "('artist_release_groups', 'release_group')") == [("artist_release_groups", A)]
+    drain()                                     # his list has it: the next dump's hole is one
+    net.days(3)
+    net.dump.version = dump_version(1)
+    net.ask()
+    assert net.held() == (net.dump.version, *held[1:]) and net.outdated() == {}
 
 
 def test_an_answer_without_a_group_musicbrainz_merged_takes_the_held_one_s_place(net):
@@ -485,6 +490,14 @@ def test_an_answer_that_leaves_out_what_musicbrainz_lists_goes_on_to_the_next_so
     assert net.sql("SELECT count(*) FROM mb_release_group WHERE gid = %s", third) == [(1,)]
 
 
+def _known_recordings(net) -> None:
+    """MusicBrainz was asked about each of the held recordings today."""
+    import mb_answers
+    mb_answers.enqueue([("recording", gid(f"{t}/{s}")) for t in ("First Album", "Second Album") for s, _l in SONGS[t]],
+                       mb_answers.PRIORITY_OWNED)
+    drain()
+
+
 _TRACKS = "SELECT count(*) FROM mb_release_group g JOIN mb_release r ON r.release_group = g.id " \
           "JOIN mb_medium m ON m.release = r.id JOIN mb_track t ON t.medium = m.id WHERE g.gid = %s"
 
@@ -508,10 +521,15 @@ def test_a_new_album_named_without_its_tracks_is_asked_of_the_next_source_and_ag
 
 @pytest.mark.parametrize("change, why", [
     (["DELETE FROM mb_track", "DELETE FROM mb_medium", "DELETE FROM mb_release", "DELETE FROM mb_recording"],
-     "lacks 2 artist(s) or group(s) this node binds to"),
-    (["DELETE FROM mb_track WHERE position > 2"], "carries under half of the 10 tracks held")])
+     "lacks 2 of the 3 artists and groups held"),
+    (["DELETE FROM mb_track WHERE position > 2"], "lacks 6 of the 10 recordings held"),
+    # as many tracks, and none of them his
+    (["UPDATE mb_recording SET id = id + 700000, gid = gen_random_uuid()",
+      "UPDATE mb_track SET id = id + 700000, gid = gen_random_uuid(), recording = recording + 700000"],
+     "lacks 10 of the 10 recordings held")])
 def test_an_answer_that_leaves_out_the_tracks_held_replaces_nothing(net, change, why, caplog):
     _outrun(net)
+    _known_recordings(net)
     held = net.held()
     net.sources = [thin := Rewritten(net, *change), net.dump]
     net.ask()
@@ -627,6 +645,7 @@ def test_an_answer_that_clashes_with_the_rows_held_takes_no_place_until_musicbra
     amber = gid("First Album/First Album amber")
     clashing = Rewritten(net, _renamed(amber, _FALSE_TRACK))
     net.sources = [clashing]
+    net.sql("DELETE FROM mbws_answers WHERE kind = 'recording'")
     net.ask()
     assert net.held() == held                   # not closed: his question is with MusicBrainz
     assert net.sql("SELECT void FROM mb_slice_fetches") == [(False,)]
@@ -667,10 +686,9 @@ def test_an_answer_musicbrainz_says_is_right_in_a_clash_takes_the_held_one_s_pla
     assert net.sql(_TRACKS, gid("group Third Album")) == [(5,)]
 
 
-def test_a_false_first_answer_is_checked_once_an_honest_one_is_refused_for_it(net):
+def test_a_false_first_answer_gives_way_once_musicbrainz_is_asked(net):
     """An artist without an MBID, his first answer invented: the honest one
-    lacks its groups. MusicBrainz is asked about the held one then, and it
-    keeps no one from the name's place after that."""
+    lacks its artist and groups, and MusicBrainz knows neither."""
     net.releases("First Album")
     net.copy("First Album")
     invented = Rewritten(net,
@@ -685,20 +703,147 @@ def test_a_false_first_answer_is_checked_once_an_honest_one_is_refused_for_it(ne
     net.sources = [invented]
     net.ask()
     net.canon()
-    false = net.held()
-    net.sources = [net.dump]
-    for month in range(2):
-        net.a_month()
-        net.dump.version = dump_version(1)
-        assert set(net.outdated()) == {"sade"}
-        net.ask()
-        assert (net.held()[2] == false[2]) is (month == 0)
-        while drain():
-            slice_checks.evaluate(net.conn, "mb", "sade")
+    _a_month_on(net)
+    assert net.held()[1] == net.dump.peer_pubkey
     # what the false one left in the tables goes with the next rebuild
     slice_rebuild.rebuild(net.conn)
     net.canon()
     assert net.albums()["First Album"] == (True, gid("group First Album"))
+
+
+def _a_month_on(net) -> None:
+    """His list is read anew, the dump node has a later dump, and the cycle
+    runs twice, MusicBrainz's answers between."""
+    net.a_month()
+    net.canon()
+    net.days(5)
+    net.dump.version, net.sources = dump_version(1), [net.dump]
+    net.ask()
+    drain()
+    net.ask()
+
+
+def test_the_merge_of_the_group_with_most_of_the_tracks_keeps_no_answer_out(net):
+    net.releases("First Album")
+    net.copy("First Album")
+    net.ask()
+    net.canon()
+    net.days(58)
+    first, target = gid("group First Album"), gid("group First Album, the older entry")
+    group = net.fake.release_group(target, "First Album", credit(("Sade", A)), first_release_date="1984")
+    net.fake.merge("release_group", first, target)
+    net.fake.credited[A].remove(first)
+    net.fake.entities["release"][gid("release First Album")]["release-group"] = group
+    with net.dump.conn.cursor() as cur:
+        cur.execute("UPDATE mb_release_group SET gid = %s, id = id + 700000", (target,))
+        cur.execute("UPDATE mb_release SET release_group = release_group + 700000")
+    net.releases("Third Album")
+    _a_month_on(net)
+    assert net.held()[1] == net.dump.peer_pubkey and net.held()[0] == net.dump.version
+    assert net.sql(_TRACKS, gid("group Third Album")) == [(5,)]
+
+
+_OTHER = gid("the other")
+
+
+def _namesake(cur, name="Sade") -> None:
+    s = Slice(cur)
+    c = s.credit((s.artist(_OTHER, name), name))
+    for n in range(3):
+        mb_fakes.record(s, c, f"His {n}", [(f"his {n} {i}", 100 + i) for i in range(3)])
+
+
+@pytest.mark.parametrize("honest", [True, False])
+def test_another_artist_who_does_not_bear_the_name_keeps_no_answer_out(net, honest):
+    """MusicBrainz renamed a namesake since the held answer — or his first
+    answer gave him another real artist under his name."""
+    for n in range(3):
+        cr = credit(("Another Artist", _OTHER))
+        net.fake.release_group(gid(f"group His {n}"), f"His {n}", cr)
+    net.releases("First Album", "Second Album")
+    net.copy("First Album")
+    first = Rewritten(net)
+    first._says = net.dump.says
+
+    def answer(names, min_version=None):
+        with net.dump.conn.cursor() as cur:
+            cur.execute("BEGIN")
+            _namesake(cur)
+            try:
+                return Source.mb_slice(first, names, min_version)
+            finally:
+                cur.execute("ROLLBACK")
+    first.mb_slice = answer
+    net.sources = [first]
+    net.fake.artist(_OTHER, "Sade" if honest else "Another Artist")
+    net.ask()
+    net.canon()
+    net.fake.artist(_OTHER, "Another Artist")
+    net.days(58)
+    held = net.held()
+    net.releases("Third Album")
+    _a_month_on(net)
+    assert net.held()[2] != held[2] and net.held()[1] == net.dump.peer_pubkey
+
+
+def test_an_answer_of_four_false_rows_keeps_no_other_out(net):
+    """More clashes than are asked about: the first few tell of the rest."""
+    net.releases("First Album", "Second Album")
+    net.copy("First Album")
+    net.sources = [Rewritten(net, "UPDATE mb_recording SET gid = gen_random_uuid() "
+                                  "WHERE id IN (SELECT id FROM mb_recording ORDER BY id LIMIT 4)")]
+    net.sources[0]._says = net.dump.says
+    net.ask()
+    net.canon()
+    net.days(58)
+    net.releases("Third Album")
+    net.sql("DELETE FROM slice_clash_wins")
+    _a_month_on(net)
+    assert net.held()[1] == net.dump.peer_pubkey
+    slice_rebuild.rebuild(net.conn)
+    assert [net.sql(_TRACKS, gid(f"group {t}")) for t in ("First Album", "Third Album")] == [[(5,)], [(5,)]]
+
+
+@pytest.mark.parametrize("spent, replicas", [(0, 4), (3, 1)])
+def test_an_author_s_wins_of_a_day_never_cost_a_name_its_answer(net, spent, replicas):
+    """Several replicas pass on the one right answer in one run, or its author
+    has no win left today: the held one keeps its place or gives it up once."""
+    net.releases("First Album", "Second Album")
+    net.copy("First Album")
+    amber = gid("First Album/First Album amber")
+    net.sources = [Rewritten(net, _renamed(amber, _FALSE_TRACK))]
+    net.sources[0]._says = net.dump.says
+    net.ask()
+    net.canon()
+    net.days(58)
+    net.releases("Third Album")
+    net.canon()
+    net.days(12)
+    false = net.held()
+    net.sql("DELETE FROM slice_clash_wins")
+    if spent:
+        net.sql("INSERT INTO slice_clash_wins VALUES (current_date, %s, %s)", net.dump.peer_pubkey, spent)
+    net.dump.version = dump_version(2)
+    net.sources = [SimpleNamespace(peer_pubkey=f"{n:02x}" * 32, base_url=f"https://198.51.100.{50 + n}:21000",
+                                   session_deadline=None, mb_slice=net.dump.mb_slice,
+                                   says={"mb_slices": 5, "mb_slices_version": net.dump.version})
+                   for n in range(1, replicas + 1)]
+    for _ in range(3):
+        net.ask()
+        drain()
+    if spent:
+        assert net.held() == false
+        assert net.sql("SELECT void, matched_ids FROM mb_slice_fetches") == [(False, 1)]
+        assert set(net.outdated()) == {"sade"}  # tomorrow's
+        return
+    assert net.held()[1] == net.dump.peer_pubkey
+    assert net.sql("SELECT wins FROM slice_clash_wins") == [(1,)]
+    net.sql("UPDATE artists SET last_album_sync = now()")
+    slice_rebuild.rebuild(net.conn)
+    assert net.sql(_TRACKS, gid("group Third Album")) == [(5,)]
+    assert net.sql("SELECT last_album_sync FROM artists WHERE name = 'Sade'") == [(None,)]
+    net.canon()
+    assert net.albums()["Third Album"] == (False, gid("group Third Album"))
 
 
 # --------------------------------------------------------------------------

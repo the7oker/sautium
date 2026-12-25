@@ -268,6 +268,7 @@ TIMES = {     # who parses a time by itself, and why it is no peer's
     ("desktop/p2p/published.py", None): "the project's own site",
     ("desktop/p2p/lb_slice_queries.py", None): _CALENDAR,
     ("desktop/p2p/slice_trust.py", "fresh"): _CALENDAR,
+    ("desktop/p2p/slice_checks.py", "is_version"): _CALENDAR,
     ("desktop/p2p/similarity.py", None): "this node's own observations",
     ("backend/routers/support.py", "support_reports"): "the owner's own question",
     ("backend/routers/support.py", "issue_warrant"): "the owner's own question",

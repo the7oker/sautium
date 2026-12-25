@@ -1157,19 +1157,20 @@ def outdated_names(conn, newest: Optional[str], limit: int = 200) -> dict:
         return dict(cur.fetchall())
 
 
-def lists_more(conn, nk: str, version: str) -> bool:
-    """MusicBrainz's list of an artist named `nk` still names a group of the
-    shelf's kinds that no tracklist here holds, though the answer of `version`
-    was cut after the list was read: the answer left it out."""
+def listed_unheld(conn, nk: str, version: str) -> dict:
+    """{MBID: whether its row is here} of the groups of the shelf's kinds that
+    MusicBrainz's list of an artist named `nk` names and no tracklist here
+    holds, though an answer of `version` was cut after the list was read."""
     with conn.cursor() as cur:
-        cur.execute(f"""SELECT EXISTS (
-                          SELECT 1 FROM artists a CROSS JOIN LATERAL (
-                                 SELECT 1 {_LISTED_UNHELD.format(a="a.id", kinds=_SHELVED)}
-                                    AND {_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))} <= %(v)s) x
-                           WHERE lower(btrim(a.name)) = %(nk)s)""",
+        cur.execute(f"""SELECT x.release_group::text,
+                               EXISTS (SELECT 1 FROM mb_release_group r WHERE r.gid = x.release_group)
+                          FROM artists a CROSS JOIN LATERAL (
+                               SELECT l.release_group {_LISTED_UNHELD.format(a="a.id", kinds=_SHELVED)}
+                                  AND {_DAY_AFTER.format(t=_UTC_DAY.format(t="l.browsed_at"))} <= %(v)s) x
+                         WHERE lower(btrim(a.name)) = %(nk)s""",
                     {"nk": nk, "v": version, "shelf": list(SHELF_PRIMARY),
                      "unshelved": list(SHELF_NOT_SECONDARY)})
-        return bool(cur.fetchone()[0])
+        return dict(cur.fetchall())
 
 
 def unanswered_artists(conn, artist_ids) -> set:

@@ -290,9 +290,10 @@ def _rebuild(conn) -> dict:
     with conn.cursor() as cur:
         if landed:
             # A name whose contested blob landed: its owned artists, stamped
-            # while their rows were missing, are taken by the canon again.
-            cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE lower(btrim(name)) = ANY(%s)",
-                        (landed,))
+            # while their rows were missing, are taken by the canon again, and
+            # what is missing of theirs is derived again.
+            cur.execute("UPDATE artists SET last_mb_sync = NULL, last_album_sync = NULL "
+                        "WHERE lower(btrim(name)) = ANY(%s)", (landed,))
         # A name whose rows no kept blob holds any more is asked again.
         cur.execute("""DELETE FROM mb_slice_fetches f
                         WHERE f.matched_ids > 0

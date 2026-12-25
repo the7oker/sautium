@@ -719,6 +719,9 @@ def clash_verdict(conn, row: tuple, need: list) -> Optional[str]:
         mine = _named_by(conn, kind, a[1], incoming_name)
         theirs = _named_by(conn, kind, a[1], held_name)
         return "won" if mine and not theirs else "lost"
+    h = mb_asks.answer(conn, kind, held)
+    if h is not None and h[0] != "unknown":
+        return "lost"        # whatever the other MBID is: a new one each time asks nothing
     a, h = _status(conn, kind, incoming, need), _status(conn, kind, held, need)
     if a is None or h is None:
         return None
@@ -772,18 +775,26 @@ def _settle_clashes(conn, key: str, b: dict, need: list) -> Optional[bool]:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM slice_clashes WHERE family = 'mb' AND key = %s AND payload_sha256 = %s",
                         (key, b["payload"]))
-        if len(won) < len(rows) or not _win_allowed(conn, b["author"]):
+        if len(won) < len(rows) or not win_allowed(conn, b["author"]):
             lose(conn, key, b["payload"])
             return True
-        for row in won:
-            _lose_held(conn, row, key)
-        with conn.cursor() as cur:
-            cur.execute("UPDATE mb_slice_fetches SET void = FALSE WHERE name_key = %s", (key,))
-        slice_rebuild.request(conn, "clash")
+        land_won(conn, key, won)
     return True
 
 
-def _win_allowed(conn, author: str) -> bool:
+def land_won(conn, key: str, won: List[tuple]) -> None:
+    """The kept blob of `key` won the clashes `won`: the kept blobs that carry
+    the held rows lose, the name is answered, and a rebuild lands it. In the
+    caller's transaction."""
+    from desktop.p2p import slice_rebuild
+    for row in won:
+        _lose_held(conn, row, key)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE mb_slice_fetches SET void = FALSE WHERE name_key = %s", (key,))
+    slice_rebuild.request(conn, "clash")
+
+
+def win_allowed(conn, author: str) -> bool:
     """One more clash win for `author` today, when it has fewer than
     CLASH_WINS_A_DAY — counted, in the caller's transaction."""
     with conn.cursor() as cur:
