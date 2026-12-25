@@ -970,6 +970,50 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
 
 
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
+@pytest.mark.parametrize("waits", ["a load's read", "what a Seek showed"])
+def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy, renderers, nodes, quality,
+                                                                monkeypatch, stored, waits):
+    """B-642: a table another session holds locked. The load that reads it
+    waits, on a thread of its own; the renderer is paused and turned down
+    meanwhile. The read stood on the output's one loop, with every word to
+    the renderer behind it. An edit of the queue in that wait moves the slot
+    asked for with its track."""
+    import routers.settings as settings_router
+    held, freed = threading.Event(), threading.Event()
+
+    def locked(run):
+        def wait(*asked):
+            held.set()
+            assert freed.wait(60)
+            return run(*asked)
+        return wait
+    r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes)
+    try:
+        if waits == "a load's read":
+            n.queue.insert_after(0, [track(tmp_path, 2, seconds=90.0), track(tmp_path, 3, seconds=90.0)])
+            n.backend.queue_changed("insert")
+            monkeypatch.setattr(dlna_backend, "stream_quality", locked(lambda: "opus_96"))
+            assert n.backend.select(2)
+        else:
+            monkeypatch.setattr(settings_router, "_write", locked(settings_router._write))
+            r.faults["Seek"] = [710]
+            assert n.backend.seek(40)
+        assert held.wait(10)
+        asked = time.monotonic()
+        assert n.backend.pause() and n.backend.set_volume(0.3)
+        assert time.monotonic() - asked < 5 and r.called("Pause") and r.called("SetVolume")
+        if waits == "a load's read":
+            n.queue.remove(1)
+            n.backend.queue_changed("remove")
+    finally:
+        freed.set()
+    if waits == "a load's read":
+        wait_for(lambda: ">Track 3<" in r.meta and n.last.queue_index == 1, what="the track asked for")
+    else:
+        wait_for(lambda: "ss=40" in r.uri, what="the stream again from 40")
+        assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
+
+
 @pytest.mark.parametrize("preload", [True, False])
 def test_a_track_is_played_where_the_database_refuses_its_picture(tmp_path, proxy, renderers, manager, quality,
                                                                   monkeypatch, preload, picture):
