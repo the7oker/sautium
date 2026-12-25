@@ -677,13 +677,16 @@ def test_the_workers_late_yes_is_not_for_the_address_or_the_key_set_meanwhile(no
         record(verified)
     monkeypatch.setattr(p2p, "_record_email_verified", recorded)
 
+    kept = moved is None
     if route == "status":
         said = node.client.get("/api/p2p/email/status").json()
+        assert (said["email"], said["verified"]) == ("first@example.org", kept)
     else:
         r, said = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": "ABC123"})
-        assert r.status_code == 200
-    kept = moved is None
-    assert (said["email"], said["verified"]) == ("first@example.org", kept)
+        if kept:
+            assert said == {"verified": True, "email": "first@example.org"}
+        else:                                        # the page says "Verified." of every other answer
+            assert (r.status_code, r.json()["detail"]) == (400, "Invalid or expired code")
     file = json.loads(info.read_text())
     assert file["email_verified"] is kept and p2p._recorded_verified() is kept
     if kept:

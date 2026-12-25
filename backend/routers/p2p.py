@@ -1865,12 +1865,15 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
         import p2p_identity
         changed = p2p_identity.save_certificate(settings, result["birth_cert"])
 
-    # Kept so that /email/status answers with no Worker round-trip; an
-    # address changed while the Worker checked the code is not this one
+    # Kept so that /email/status answers with no Worker round-trip
     verified = await asyncio.to_thread(_email_verified, identity)
     if changed:
         await _certificate_changed()
-    return reply({"verified": verified, "email": email})
+    if not verified:
+        # the address, or the key, was changed while the Worker checked: the
+        # code was the one before's
+        raise HTTPException(400, _WORKER_REASONS["invalid or expired code"])
+    return reply({"verified": True, "email": email})
 
 
 @router.post("/chat/wake")
