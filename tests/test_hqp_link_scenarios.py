@@ -82,7 +82,7 @@ import pytest
 from fastapi import HTTPException
 
 # The harness and its fixtures — importing it puts backend/ on the path
-from test_hqp_backend import (FakeHqp, _held_by, _item, _picker,  # noqa: F401
+from test_hqp_backend import (FakeHqp, _held_by, _item, _limit, _picker,  # noqa: F401
                               _poked, _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
                               fake_b, listens)
 
@@ -450,10 +450,12 @@ class World:
             if w.mgr is not None and w.mgr._mutate_lock.owner == me:
                 w.violate("I4: a wait for the build's end holds the queue lock")
             entered = w.rec("wait", link=lid(link), build=watch._builds, ended=watch._ended[0])
+            limit, out = watch._began + hl.BUILD_LIMIT_S + watch.after, None
             try:
                 out = wait_out(watch, until)
             finally:
-                w.rec("waited", link=lid(link), entered=entered)
+                w.rec("waited", link=lid(link), entered=entered, past_limit=(
+                    str(out) == hl.UNFINISHED and hl.time.monotonic() >= limit))
             return out
         mp.setattr(hl.BuildWatch, "wait_out", waited)
 
@@ -1278,7 +1280,9 @@ class World:
         """I6, the other half: the Stop a switch away owed went — unless a
         newer attach superseded it, HQPlayer stopped or played another
         entry meanwhile, stayed silent past the limit or went away, or the
-        node stopped; past a build it did not finish none is owed."""
+        node stopped; past a build it did not finish none is owed. The limit
+        is the wait's own: a build answered after it, on a host that stood
+        still meanwhile, was silent past it all the same."""
         with self._lock:
             log = list(self.log)
         for i, e in enumerate(log):
@@ -1298,6 +1302,8 @@ class World:
                               or (y["entry"] or "").find("/Elsewhere/") >= 0))
                         or (k == "accept" and y["intent"] == "attach" and y["link"][0] == fake)
                         or (k == "build-end" and y["link"][0] == fake and y["how"] != "answered")
+                        or (k == "waited" and x.thread == "hqp-late-stop"
+                            and y["link"][0] == fake and y["past_limit"])
                         or (k == "gone" and y["fake"] == fake))
             if not any(settled(x) for x in log[i + 1:]):
                 self.violate(f"I6: the Stop the switch away (event {e.seq}) owed {fake} never went")
@@ -1930,6 +1936,37 @@ def test_bytes_written_after_the_node_stop_break_invariant_5_a_gate_passed_befor
     assert judged(("send", asked), ("answered", asked)) == []
     assert judged(("send", asked), ("bytes", went), ("answered", asked)) == ["I5"]
     assert judged(("send", asked), ("bytes", went), ("bytes-lost", went), ("answered", asked)) == ["I5"]
+
+
+@pytest.mark.parametrize("at_the_limit", [True, False], ids=["at the limit", "before it"])
+def test_the_stop_a_switch_owes_is_given_up_at_the_builds_limit_never_before_it(
+        at_the_limit, fake, fake_b, listens, monkeypatch):
+    """I6 where HQPlayer answers its build after the late Stop's wait ran
+    out — the process stood still across the limit, the answer lay read by
+    nobody (seed 7 under a freezer): no Stop is owed past the limit. One
+    given up before it is the node's fault."""
+    if not at_the_limit:
+        monkeypatch.setattr(hl.BuildWatch, "wait_out", lambda watch, until=None: hl.GaveUp(
+            hl.UNFINISHED, failed=True))
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        world.player.jump(world.player.JumpRequest(index=2))
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
+        watch = world.mgr.active._link.build
+        _limit(monkeypatch, 600.0)              # minutes of the world's clock: no stall ends the build
+        fake.build("SetFilter", 300.0, answer="last")
+        threading.Thread(target=hb.change_dsp, args=({"filter": "f57", "filter1x": "f57"},),
+                         daemon=True, name="scenario-dsp").start()
+        assert _wait(lambda: watch.building() is not None)
+        if at_the_limit:
+            with watch._lock:
+                watch._began -= hl.BUILD_LIMIT_S + watch.after
+        world.mgr.activate(None)
+        assert _wait(lambda: any(e.kind == "waited" and e.thread == "hqp-late-stop"
+                                 for e in list(world.log)))
+        assert _wait(lambda: any(e.kind == "build-end" for e in list(world.log)), timeout=600)
+        assert [e.data["how"] for e in world.log if e.kind == "build-end"] == ["answered"]
+        world._owed_stops()
+        assert [v.partition(":")[0] for v in world.violations] == ([] if at_the_limit else ["I6"])
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):
