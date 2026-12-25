@@ -513,15 +513,22 @@ class ChatClient:
             self._soon(self._resolve_nudge.set)
 
     def recheck_reachability(self) -> None:
-        """Probe again, now or as the master's cooldown ends (any thread;
-        _rest): what the probe would see changed — the router mapped
-        the peer port, moved it or lost it, or the internet sees this node
-        at another address. The verdict's consumers, this client's relay
-        need among them, ask again first, at the port named now: a verdict
-        made at another port counts there for nothing until the probe's
-        (B-441)."""
+        """Probe again, now or within the minute (any thread; _rest): what
+        the probe would see changed — the router mapped the peer port, moved
+        it or lost it. The verdict's consumers, this client's relay need
+        among them, ask again first, at the port named now: a verdict made at
+        another port counts there for nothing until the probe's (B-441)."""
         if self._recheck is not None:
             self._soon(self._recheck_now)
+
+    def probe_again(self) -> None:
+        """The probe alone (any thread), at a stranger's word: the DHT's
+        voters see this node at another address. The port is as it was, so
+        the verdict's consumers hear what the probe finds; told at the word,
+        the relay need would recruit at the pace its forgers choose, not at
+        RELAY_SCAN_INTERVAL's (_relay_refused: the same rule)."""
+        if self._recheck is not None:
+            self._soon(self._recheck.set)
 
     def _recheck_now(self) -> None:
         self._recheck.set()
@@ -2305,13 +2312,15 @@ class ChatClient:
             logger.info("Delivery to friend %s: %s", friend_id, state)
 
     async def _rest(self, seconds: float) -> None:
-        """The verdict's cadence — cut short by recheck_reachability, down to
-        the master's own: it answers a key's probe once in PROBE_COOLDOWN,
-        and this node asks no oftener. A recheck wanted within it is the
-        probe at its end, one for all that asked meanwhile, so an address the
-        DHT's voters cannot agree on, or a mapping a router gives and takes,
-        costs the master one question a minute. A probe it did not answer
-        spends nothing: the network just back is asked over at once."""
+        """The verdict's cadence — cut short by a recheck, down to one
+        question in PROBE_COOLDOWN from the master's last answer, whatever it
+        said: a verdict spends its own cooldown for this key, and "no vantage"
+        or a refusal, which spend none there, are not asked for oftener
+        either. A recheck wanted within it is the probe at its end, one for
+        all that asked meanwhile, so an address the DHT's voters cannot agree
+        on, or a mapping a router gives and takes, costs the master one
+        question a minute. A probe it did not answer spends nothing: the
+        network just back is asked over at once."""
         try:
             await asyncio.wait_for(self._recheck.wait(), seconds)
         except asyncio.TimeoutError:

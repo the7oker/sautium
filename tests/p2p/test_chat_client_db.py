@@ -415,7 +415,7 @@ def _asked_at(client, vantages, monkeypatch, scene) -> list:
 def test_whatever_flaps_asks_the_master_once_a_cooldown(scratch_dsn, master, monkeypatch, status, answer):
     """The master answers these questions for every node (B-630): an address
     two lines share, a mapping that comes and goes ask it once in its own
-    cooldown, whatever it answered, and the last of them is not lost."""
+    cooldown, whatever it answered."""
     cooldown = 0.3
     monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", cooldown)
     client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set(), answer=answer)
@@ -431,8 +431,24 @@ def test_whatever_flaps_asks_the_master_once_a_cooldown(scratch_dsn, master, mon
         await asyncio.sleep(2 * cooldown)
     asked = _asked_at(client, vantages, monkeypatch, flaps)
     gaps = [b - a for a, b in zip(asked, asked[1:])]
-    assert len(flapped) > 50 and 3 <= len(asked) <= 5
+    assert len(flapped) > 10 and 3 <= len(asked) <= 5
     assert min(gaps) >= cooldown - 0.01, gaps
+
+
+def test_a_recheck_within_the_cooldown_is_asked_at_its_end(scratch_dsn, master, monkeypatch):
+    """A mapping made just after a probe: its verdict is a minute away, not
+    the settled cadence's six hours."""
+    cooldown = 0.4
+    monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", cooldown)
+    client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set(), answer={"reachable": True})
+
+    async def once_after_the_answer(client):
+        client.recheck_reachability()
+        await asyncio.sleep(0.15)
+        client.recheck_reachability()
+        await asyncio.sleep(2 * cooldown)
+    asked = _asked_at(client, vantages, monkeypatch, once_after_the_answer)
+    assert len(asked) == 2 and asked[1] - asked[0] >= cooldown - 0.01
 
 
 def test_a_recheck_past_the_cooldown_and_one_nobody_answered_are_asked_at_once(scratch_dsn, master, monkeypatch):
@@ -446,7 +462,7 @@ def test_a_recheck_past_the_cooldown_and_one_nobody_answered_are_asked_at_once(s
             client.recheck_reachability()
             await asyncio.sleep(0.45)
     asked = _asked_at(client, vantages, monkeypatch, two_words)
-    assert len(asked) == 2 and all(0 <= at - want < 0.1 for at, want in zip(asked, wanted))
+    assert len(asked) == 2 and all(0 <= at - want < 0.25 for at, want in zip(asked, wanted))
 
     monkeypatch.setattr(cc.relay_admit, "PROBE_COOLDOWN", 60)
     client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], set())

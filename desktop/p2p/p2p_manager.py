@@ -245,7 +245,7 @@ class P2PManager:
         ISP's change): what they reach there is asked again
         (backend/main._seen_elsewhere, the Docker node's)."""
         if self._chat_client:
-            self._chat_client.recheck_reachability()
+            self._chat_client.probe_again()
 
     async def _lan_moved(self, old: Optional[str], new: Optional[str]) -> None:
         """The address this machine's default route leaves from moved

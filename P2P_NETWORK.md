@@ -714,9 +714,9 @@ document of another key is moved whole to `replaced-<when>/`.
   The master answers one key once in 60 s (`relay_admit.PROBE_COOLDOWN`),
   and since 2026-12-25 (DHT-SEEN-1) the prober asks no oftener
   (`ChatClient._rest`): a recheck wanted within the minute is the probe at
-  its end, one for all that asked meanwhile. A value that flaps, an address
-  or a mapping, costs the master one question a minute; each cost it one
-  before, refused with a 429.
+  its end, one for all that asked meanwhile, whatever the last answer was. A
+  value that flaps, an address or a mapping, costs the master one question a
+  minute; each cost it one before, refused with a 429.
 
 The mapper never takes a port that is not its own (since 2026-11-22,
 `upnp_service.add_mapping`): it reads the router's mapping of the external
@@ -839,6 +839,9 @@ address is private or 100.64/10 says "cgnat" as before (`upnp_heuristic`).
   router's, where it names an internet address, and the DHT's only where it
   names none. The DHT's peers are strangers, and 60 packets nobody asked for,
   from 60 made-up addresses, moved the outcome of their vote within a second.
+  Where the DHT's word does count, a forger can have this node give one
+  chosen peer no verdict, or keep one as a relay client without the knock (a
+  client that wants the slot can as well leave the knock unanswered).
 - **A node choosing whom to ask for its verdict** gives the DHT's word no
   weight at all: a forged address of the master's would leave the master out.
   It asks, and the master says itself that it stands behind the same router.
@@ -847,14 +850,20 @@ address is private or 100.64/10 says "cgnat" as before (`upnp_heuristic`).
   vote: with voters that say nonsense, 1% of them named 6 moves of 400 wrong,
   5% 25, 20% 96. The outcome is in the session's own node ids, each drawn from
   it (BEP 42), so an address no id was drawn from is not taken, and one held
-  from before goes. The address is then unknown until the next change.
+  from before goes. The address is then unknown until the next change. The
+  ids are read at each keys' cycle too (15 min): the address of a tunnel that
+  was put down goes there, which no alert tells.
 - **A change asks the verdict again** (`DHTService.set_seen_elsewhere_listener`),
   never the first sighting at an address this node listens on. libtorrent
   holds a vote for each, so a tunnel beside the router is a second address,
-  not a move.
+  not a move. It asks the probe alone (`ChatClient.probe_again`), at most
+  once a minute: the word is strangers', and must not have the node recruit
+  relays or tell its directory entry at their pace.
 - **The vote is slow on a quiet node.** An outcome turns at 50 votes, or at
-  five minutes with a clear majority. In a closed network a busy node heard
-  its move after 10 to 21 s, a quiet one after three to four minutes.
+  two or more once five minutes have passed since the last, and only while
+  the runner-up has less than two thirds of the winner's. In a closed network
+  a busy node heard its move after 6 to 20 s, a quiet one after two and a
+  half to four minutes.
 
 What the follow does not see:
 - a VPN carrying the default route (only the address toward the router can

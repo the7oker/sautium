@@ -389,10 +389,10 @@ class DHTService:
         self._tail_enabled = False
         self._pace = lambda: 1.0     # load_meter.announce_pace when installed
         self._lane = _TraversalLane(MIN_ANNOUNCE_SPACING, lambda: self._pace())
-        # Where the DHT's peers see this node (_peers_see), for each address
-        # it listens on, each a way out of its own — None: at an address
-        # nobody could name
-        self._seen: dict[bytes, Optional[str]] = {}
+        # Where the DHT's peers see this node (_peers_see): for each address
+        # it listens on, each a way out of its own, the node id drawn there
+        # and the address it was drawn from — None: one nobody named
+        self._seen: dict[bytes, tuple[bytes, Optional[str]]] = {}
         self._seen_elsewhere_cb: Optional[Callable[[], None]] = None
         self._session: Optional[object] = None  # lt.session
         self._announced: set[str] = set()  # artist UUIDs currently announced
@@ -790,9 +790,9 @@ class DHTService:
         commonly; two on a machine with two ways out (a VPN beside its
         router); none before the first of them spoke. The word of strangers:
         chat_client.public_addresses says where it counts."""
-        return frozenset(address for address in self._seen.values() if address)
+        return frozenset(address for _id, address in self._seen.values() if address)
 
-    def _peers_see(self, named: str) -> None:
+    def _peers_see(self, named: Optional[str]) -> None:
         """An external_ip_alert: the peers' vote on where they see this node
         has another outcome, at one of the addresses it listens on. The alert
         does not say at which, and `named` is the LAST voter's word, not the
@@ -801,22 +801,30 @@ class DHTService:
         session does know the outcome: it draws its node id at each address
         from it (BEP 42). So the word is taken where an id was drawn from it,
         and what was held is let go where the id no longer is: a wrong word
-        leaves the address unknown until the next change, never a stranger's
-        in its place."""
+        leaves the address unknown until the next change. (An id holds 20 of
+        an address's 32 bits: a wrong word passes once in a million.)
+
+        None: no alert, the keys' cycle. A way out that is gone (a tunnel
+        put down) posts nothing, and its address goes here; so is a change
+        whose alert a full queue dropped heard here, without its name."""
         state = lt.bdecode(self._dht_state()).get(b"dht state") or {}
-        before, seen = self._seen, {}
+        before, self._seen = self._seen, {}
+        moved = False
         for entry in state.get(b"node-id", ()):
             node_id, at = entry[:20], entry[20:]
-            if _drawn_from(node_id, named):
-                seen[at] = named
-            elif at in before:
-                held = before[at]
-                seen[at] = held if held and _drawn_from(node_id, held) else None
-        self._seen = seen
-        moved = [at for at in seen if at in before and seen[at] != before[at]]
-        for at in moved:
-            logger.info("DHT: peers see this node at %s now (it was %s)",
-                        seen[at] or "another address, not named", before[at] or "not named")
+            id_before, held = before.get(at, (None, None))
+            seen = next((address for address in (named, held)
+                         if address and _drawn_from(node_id, address)), None)
+            if at in before:
+                if seen == held and (seen or node_id == id_before):
+                    self._seen[at] = before[at]
+                    continue
+                moved = True
+                logger.info("DHT: peers see this node at %s now (it was %s)",
+                            seen or "another address, not named", held or "not named")
+            elif not seen:
+                continue
+            self._seen[at] = (node_id, seen)
         if moved and self._seen_elsewhere_cb is not None:
             self._seen_elsewhere_cb()
 
@@ -905,9 +913,10 @@ class DHTService:
     def set_seen_elsewhere_listener(self, cb: Callable[[], None]) -> None:
         """`cb()` when the DHT's peers come to see this node at another
         internet address than they did — never at the first sighting: what
-        they reach there is the verdict's first check's to find. Its probe
-        keeps the master's own pace, so an address that flaps is one question
-        a minute (ChatClient._rest). On the loop the alerts are read on."""
+        they reach there is the verdict's first check's to find. The word is
+        strangers', who can make it as often as they forge it: it asks the
+        probe and nothing more (ChatClient.probe_again). On the loop the
+        alerts are read on."""
         self._seen_elsewhere_cb = cb
 
     async def announce_client(self, invite_code: str, pubkey: str):
@@ -1192,6 +1201,8 @@ class DHTService:
                 # fresh so the next start rejoins from nodes that are alive.
                 await asyncio.get_event_loop().run_in_executor(
                     None, self._save_state)
+            if self._session:
+                self._peers_see(None)
             # The word of a node no other reaches (a bridged container with no
             # account, the master away): a table the network left without
             # nodes heard none of the keys, and one libtorrent filled by

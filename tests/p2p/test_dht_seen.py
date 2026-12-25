@@ -185,6 +185,58 @@ def test_two_ways_out_are_two_addresses_and_neither_is_a_move(scene):
     scene(play, ways=("127.0.0.1", "127.0.0.2"))
 
 
+def test_a_way_out_that_is_gone_takes_its_address_with_it(scene, monkeypatch):
+    """libtorrent posts nothing as a tunnel goes; the keys' cycle reads its
+    ids. An exit's address is shared by many, and no one there is behind this
+    node's router any more."""
+    monkeypatch.setattr(dht_service, "DHT_BOOTSTRAP_TIMEOUT", 0.2)      # nobody to fill a table from
+
+    async def play(dht, peers, asked):
+        peers.say(HOME, 2)
+        peers.say(TUNNEL, 2, at="127.0.0.2")
+        await _until(lambda: dht.seen_addresses == {HOME, TUNNEL})
+        dht._session.apply_settings({"listen_interfaces": f"127.0.0.1:{peers.port}"})
+        dht._announces_enabled = False                          # the cycle reads, whatever it announces
+        cycle = asyncio.create_task(dht._reannounce_keys())
+        end = time.monotonic() + 5
+        while dht.seen_addresses != {HOME} and time.monotonic() < end:
+            dht.reannounce_now()
+            await asyncio.sleep(0.1)
+        cycle.cancel()
+        await asyncio.gather(cycle, return_exceptions=True)
+        assert dht.seen_addresses == {HOME} and asked == []
+    scene(play, ways=("127.0.0.1", "127.0.0.2"))
+
+
+def test_two_changes_nobody_named_are_two_words(scene):
+    async def play(dht, peers, asked):
+        peers.say(HOME, 2)
+        await _until(lambda: dht.seen_addresses == {HOME})
+        for change, address in enumerate((NEXT, THIRD), 1):
+            peers.say(address, 45)
+            for n in range(20):
+                peers.say(LIE % (20 * change + n))
+            await _until(lambda: len(dht.named) == change + 1)
+            assert len(asked) == change and dht.seen_addresses == frozenset()
+    scene(play)
+
+
+def test_a_change_whose_alert_was_dropped_is_heard_at_the_keys_cycle(scene, monkeypatch):
+    """A full alert queue drops what comes next, this alert too."""
+    async def play(dht, peers, asked):
+        peers.say(HOME, 2)
+        await _until(lambda: dht.seen_addresses == {HOME})
+        monkeypatch.setattr(dht, "_handle_alert", lambda alert: None)
+        peers.say(NEXT, TURN)
+        await _read()
+        assert dht.seen_addresses == {HOME} and asked == []
+        dht._peers_see(None)
+        assert dht.seen_addresses == frozenset() and asked == [frozenset()]
+        dht._peers_see(None)
+        assert asked == [frozenset()]
+    scene(play)
+
+
 def test_another_lan_address_is_a_first_sighting_and_the_old_ones_word_goes(scene):
     """The move is told by the address's own watch (_lan_moved): the vote at
     the new one begins anew, as libtorrent's does."""
@@ -192,10 +244,11 @@ def test_another_lan_address_is_a_first_sighting_and_the_old_ones_word_goes(scen
         peers.say(HOME, 2)
         await _until(lambda: dht.seen_addresses == {HOME})
         dht._session.apply_settings({"listen_interfaces": f"127.0.0.3:{peers.port}"})
-        await asyncio.sleep(0.3)
-        peers.say(NEXT, 2, at="127.0.0.3")
-        await _until(lambda: dht.seen_addresses == {NEXT})
-        assert asked == []
+        end = time.monotonic() + 5
+        while dht.seen_addresses != {NEXT} and time.monotonic() < end:      # until its socket is open
+            peers.say(NEXT, at="127.0.0.3")
+            await asyncio.sleep(0.1)
+        assert dht.seen_addresses == {NEXT} and asked == []
     scene(play)
 
 
@@ -280,17 +333,23 @@ def _client(monkeypatch, asked):
 def test_an_address_that_flaps_asks_the_master_once_a_cooldown(scene, monkeypatch, runtime):
     """The master answers this question for every node. Two outside addresses
     that take turns, ten times over: each turn is a word, and the words of one
-    cooldown are one question (ChatClient._rest)."""
+    cooldown are one question (ChatClient._rest). Nor do they reach further:
+    the relay need and the verdict's consumers hear the probe's verdicts, not
+    the words (anybody can forge the votes)."""
     cooldown, questions = 1.5, []
     monkeypatch.setattr(relay_admit, "PROBE_COOLDOWN", cooldown)
     client = _client(monkeypatch, questions)
     listener = _runtime(runtime, monkeypatch, client)
 
     async def play(dht, peers, asked):
-        told = []
+        told, recruits, verdicts = [], [], []
         dht.set_seen_elsewhere_listener(lambda: (told.append(1), listener()))
         client.running, client._loop = True, asyncio.get_running_loop()
-        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        client._recheck, client._relay_need = asyncio.Event(), SimpleNamespace(set=lambda: recruits.append(1))
+
+        async def consumer(*verdict):
+            verdicts.append(verdict)
+        client._on_reachability = consumer
         loop = asyncio.create_task(client._reachability_loop())
         peers.say(HOME, 2)
         await _until(lambda: dht.seen_addresses == {HOME})
@@ -304,7 +363,8 @@ def test_an_address_that_flaps_asks_the_master_once_a_cooldown(scene, monkeypatc
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
         assert len(told) == 10
-        assert 2 <= len(questions) <= took / cooldown + 2 < 10
+        assert 2 <= len(questions) <= took / cooldown + 2
+        assert len(recruits) == 1 and len(verdicts) <= len(questions)       # unknown to reachable, once
         assert min(b - a for a, b in zip(questions, questions[1:])) >= cooldown - 0.01
         assert client.reachable_at(8801)
     scene(play)

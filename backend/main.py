@@ -529,7 +529,7 @@ def _seen_elsewhere() -> None:
     from p2p_chat import chat_client
     client = chat_client()
     if client is not None:
-        client.recheck_reachability()
+        client.probe_again()
 
 
 async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
