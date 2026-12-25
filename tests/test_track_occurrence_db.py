@@ -189,6 +189,39 @@ def test_three_repeats_arriving_out_of_order_end_at_their_places_with_their_anal
     assert [(r["n"], r["chromaprint"]) for r in cur.fetchall()] == [(6, "AQAAA6"), (9, "AQAAA9")]
 
 
+@pytest.mark.parametrize("held_by", ("local", "hqplayer"))
+def test_a_file_moved_alone_takes_the_stops_of_its_track_along(cur, library, held_by):
+    """What the owner withheld of a track (withheld_records: a rightholder's
+    letter) goes with a file that leaves it to another: the letter was about
+    one of the two, and nothing says which. A track that already stands at
+    the new place takes the stop too, and keeps its own note."""
+    sink = scanner.LOCAL_FILES
+    if held_by == "hqplayer":
+        cur.execute("INSERT INTO hqp_endpoints (name, host, port) VALUES ('Study', '192.0.2.7', 4321) RETURNING id")
+        sink = scanner.FileSink("hqplayer", cur.fetchone()["id"])
+
+    def come(folder, *numbers):
+        scanner.import_metadata(_disc4(library, set(numbers), folder=folder, album=folder), sink=sink, stats={})
+
+    first, second = str(track_uuid("Pulses", REICH)), str(track_uuid("Pulses", REICH, 2))
+    come("One", 14)
+    cur.execute("INSERT INTO withheld_records (track_id, kind, note) VALUES "
+                "(%s, 'segments', 'the letter'), (%s, 'lyrics_vector', 'the letter')", (first, first))
+    come("One", 1)
+    stops = "SELECT track_id::text AS t, kind::text AS k, note FROM withheld_records ORDER BY track_id = %s, kind::text"
+    cur.execute(stops, (second,))
+    both = [(t, k, "the letter") for t in (first, second) for k in ("lyrics_vector", "segments")]
+    assert [tuple(r.values()) for r in cur.fetchall()] == both
+    # another copy of it, whose closing file leaves the first track for the
+    # second, which stands by now and has a stop of its own
+    cur.execute("DELETE FROM withheld_records WHERE track_id = %s AND kind = 'lyrics_vector'", (second,))
+    cur.execute("UPDATE withheld_records SET note = 'mine' WHERE track_id = %s", (second,))
+    come("Two", 14)
+    come("Two", 1)
+    cur.execute(stops, (second,))
+    assert [tuple(r.values()) for r in cur.fetchall()] == [*both[:3], (second, "segments", "mine")]
+
+
 def _medium(cur, names_at: dict, recordings: dict, credit=7, medium=40):
     """A MusicBrainz medium as a slice or the dump holds it: {position: name},
     {position: recording gid}."""

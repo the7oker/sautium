@@ -275,6 +275,19 @@ def lock_listens(db: Session, *track_ids) -> None:
                {"ids": sorted({str(t) for t in track_ids})})
 
 
+def carry_stops(db: Session, old: str, new: str) -> None:
+    """The kinds the owner withheld of ``old`` (withheld_records, TERMS-1: a
+    rightholder's stop) hold for ``new`` too: the survivor of a merge, and the
+    track a file goes to from one that keeps others. Which of the files the
+    letter was about is written nowhere, so both tracks stay stopped: one stop
+    too many is taken off by hand (`withhold list` names both), one too few
+    serves what was asked not to be."""
+    db.execute(text("""
+        INSERT INTO withheld_records (track_id, kind, note, withheld_at)
+        SELECT CAST(:new AS uuid), kind, note, withheld_at FROM withheld_records WHERE track_id = :old
+        ON CONFLICT (track_id, kind) DO NOTHING"""), {"old": old, "new": new})
+
+
 def _update_track_uuid(db: Session, old_id, new_id) -> str:
     """
     Update track UUID via ON UPDATE CASCADE, or merge if target exists.
@@ -395,12 +408,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             SELECT :new, provider_id, provider_ref, heard_source_id, refused_at
               FROM stream_refusals WHERE track_id = :old
             ON CONFLICT (track_id, provider_id, provider_ref) DO NOTHING"""), p)
-        # the kinds the owner withheld (TERMS-1): a rightholder's stop holds
-        # for the survivor, which now carries the old track's records
-        db.execute(text("""
-            INSERT INTO withheld_records (track_id, kind, note, withheld_at)
-            SELECT :new, kind, note, withheld_at FROM withheld_records WHERE track_id = :old
-            ON CONFLICT (track_id, kind) DO NOTHING"""), p)
+        # the survivor now carries the old track's records
+        carry_stops(db, old_str, new_str)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
         # The demo channel's ledger: one full stream per track, ever
@@ -490,11 +499,12 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     identity that exists (a phantom slot, another rip): listens, sessions,
     lyrics and analysis with it. When the track keeps other files (another
     rip, the HQPlayer's copy) only this file moves, with the analysis made
-    from its material (_move_file_analysis); the listens stay — a listen is
-    of the track. Either way the track's primary credit is the tags' artist;
-    the featured credits a renamed or merged track brings along, and those of
-    a track the file leaves to others, are the caller's settle's to derive
-    again (credits.derive_featured) and to drop (occurrence.settle_featured).
+    from its material (_move_file_analysis) and the stops on the track
+    (carry_stops); the listens stay — a listen is of the track. Either way
+    the track's primary credit is the tags' artist; the featured credits a
+    renamed or merged track brings along, and those of a track the file
+    leaves to others, are the caller's settle's to derive again
+    (credits.derive_featured) and to drop (occurrence.settle_featured).
 
     `split` (the re-read batch moves every file of the track to tracks of
     two or more identities — TITLE's values joined, CANON-CLASSICAL-DESIGN
@@ -532,6 +542,7 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
         db.execute(text("UPDATE media_files SET is_analysis_source = false, track_id = :new "
                         "WHERE id = :mf"), {"new": new, "mf": media_file_id})
         _move_file_analysis(db, media_file_id, old_track, new)
+        carry_stops(db, old_track, new)
         # what stayed (the new track holds its own analysis): the old track's,
         # no longer of a file of its — pending, and relinked by its print
         db.execute(text("UPDATE analysis_sources SET media_file_id = NULL "
