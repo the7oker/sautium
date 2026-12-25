@@ -139,6 +139,37 @@ def test_a_moved_network_draws_again_and_an_unmoved_one_asks_for_nothing(app):
 
 
 @pytest.fixture
+def copy(monkeypatch):
+    """This tree as an installer's bundled copy, which the window reads as it is built."""
+    from desktop import updater
+    monkeypatch.setattr(updater, "installed_build", lambda: "0.3.22+0123456789ab")
+    return updater
+
+
+def test_a_copys_button_looks_for_updates_and_says_why_it_found_none(copy, app, monkeypatch):
+    """It read "Refresh Registries", and nothing said that the copy takes no
+    updates (until 2026-12-26)."""
+    assert app.title() == "Sautium 0.3.22+0123456789ab" and app._btn_update.cget("text") == "Check for Updates"
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, daemon=True: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    monkeypatch.setattr(app.api_client, "refresh_gear_registries", lambda: None)
+
+    def not_a_release():
+        raise copy.NotARelease(copy.NOT_A_RELEASE)
+    for check, said in ((lambda: None, copy.CHECK_FAILED), (not_a_release, copy.NOT_A_RELEASE)):
+        monkeypatch.setattr(copy, "check_for_updates", check)
+        app._check_updates()
+        _settle(app)
+        assert app._progress_text.cget("text") == said
+        assert (app._btn_update.cget("text"), app._btn_update.cget("state")) == ("Check for Updates", "normal")
+    offered = copy.Survey(offered=copy.Release("v0.3.23", (0, 3, 23), "0" * 40))
+    monkeypatch.setattr(copy, "check_for_updates", lambda: offered)
+    app._check_updates_background()
+    _settle(app)
+    assert app._btn_update.cget("text") == "Update to v0.3.23"
+
+
+@pytest.fixture
 def saved(app, monkeypatch):
     """The window of a node that runs, and Settings & Tools › Save on another
     port: `save(postgres=…)`; `did`, what it did and on which database port."""

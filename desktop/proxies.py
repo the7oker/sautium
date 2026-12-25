@@ -12,7 +12,8 @@ through a proxy, one on the internet goes as the system says. urllib's
 clients take `opener`; an httpx or a requests one, which decides once for
 every address, is told by `trust_env`: False where it asks near addresses
 alone, `not near(...)` where the address is the owner's word. aiohttp reads no
-proxy by itself. `tests/test_proxies.py` holds every client in the tree to it.
+proxy by itself, and git the environment's alone: the updater tells it
+(`for_child`). `tests/test_proxies.py` holds every client in the tree to it.
 """
 
 import ipaddress
@@ -52,3 +53,15 @@ def opener(*handlers) -> urllib.request.OpenerDirector:
     """urllib's opener with that rule and `handlers` (an HTTPSHandler with
     the client's context)."""
     return urllib.request.build_opener(SystemProxies(), *handlers)
+
+
+def for_child(url: str) -> dict:
+    """What a program that reads the environment and not the system's settings
+    (git) needs there to go to `url` as the node's own clients do."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if near(host):
+        return {"no_proxy": "*"}
+    named = {} if urllib.request.proxy_bypass(host) else urllib.request.getproxies()
+    proxy = named.get(parts.scheme) or named.get("all")
+    return {f"{parts.scheme}_proxy": proxy} if proxy else {}

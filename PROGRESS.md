@@ -1873,6 +1873,22 @@ proxy, a long path, a first start with no network.
   Everything aiohttp asks (chat, the relay, the mailbox) reads no proxy at all
   and goes straight to the internet: behind a proxy that lets nothing past
   itself a node has no chat, as before.
+- **A bundled copy is a checkout as soon as GitHub answers**
+  (`updater._adopt_copy`). A first start that could not fetch a release laid
+  the installer's own files, and that node took no update again: its button
+  read "Refresh Registries" and only another installer moved it. Now the
+  launcher's own check at each start, beside the start, makes a repository
+  beside the files, fetches and verifies the release they are of by the same
+  chain a first clone walks, and names HEAD last; the files stay as they lie,
+  since the node runs on them, and so does everything beside them. From then on
+  it is any launcher's checkout. Both bootstraps lay the tree in place too: a
+  Mac's used to delete the whole folder first, PostgreSQL and Node with it,
+  before it knew whether a release could be had.
+- **git goes by the system's proxy** (`proxies.for_child`), which it reads from
+  the environment alone, and on Windows takes a certificate whose revocation
+  nobody answers for (`http.schannelCheckRevoke=best-effort`), as every other
+  client of the node does: an antivirus or an office that reads TLS signs such
+  ones. Either is enough to leave a first start with the copy.
 
 ### CLI agent sign-in without a console (2026-09-09)
 

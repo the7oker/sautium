@@ -10,9 +10,11 @@ who asked; the environment names it, as Windows' and macOS' settings do for
 the same `urllib.request.getproxies`."""
 
 import ast
+import contextlib
 import http.server
 import importlib.util
 import json
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -163,6 +165,49 @@ def test_the_command_line_the_ports_own_look_and_hqplayers_log_go_past_it(server
     assert hqp_diagnostics._read_web(f"{server.url}/log") == ['{"path": "/log"}']
     assert upnp_service.answers_as_peer_surface(server.port) is False       # plain HTTP: no peer surface
     assert proxy.asked == []
+
+
+def test_the_updaters_git_goes_as_the_nodes_clients_do(server, proxy, monkeypatch, tmp_path):
+    """git reads the environment and none of the system's settings: behind an
+    office's proxy no release was ever fetched, and the first start left the
+    bundled copy (until 2026-12-26)."""
+    from desktop import updater
+    commands = []
+    popen = subprocess.Popen
+
+    def ls_remote(origin):
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        subprocess.run(["git", "-C", str(tmp_path), "config", "remote.origin.url", origin], check=True)
+        monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **kw: commands.append(cmd) or popen(cmd, **kw))
+        with contextlib.suppress(updater.UpdateError):  # neither server is a git's
+            updater._remote_releases(str(tmp_path))
+        monkeypatch.setattr(updater.subprocess, "Popen", popen)
+    ls_remote(f"{server.url}/x.git")                    # the environment names the proxy
+    assert proxy.asked == [] and server.asked[0].startswith("/x.git/info/refs?")
+    for name in ("http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name)
+        monkeypatch.delenv(name.upper())
+    named = proxy.url.replace("http://", "http://me:a-password@")
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": named, "https": named})      # the settings do
+    ls_remote("http://updates.example.com/x.git")
+    assert proxy.asked[0].startswith("http://updates.example.com/x.git/info/refs?")
+    assert "a-password" not in str(commands)            # which every account of the machine can read
+
+
+def test_windows_git_takes_a_certificate_whose_revocation_nobody_answers_for(monkeypatch, tmp_path):
+    from desktop import updater
+    asked = []
+
+    def popen(cmd, env=None, **kw):
+        asked.append(cmd)
+        raise OSError("no such git here")
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(updater.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(updater.subprocess, "Popen", popen)
+    for asks in (None, "https://github.com/x/y.git"):
+        with pytest.raises(OSError):
+            updater._git_bytes(["fetch"], str(tmp_path), asks=asks)
+    assert asked == [["git", "fetch"], ["git", "-c", "http.schannelCheckRevoke=best-effort", "fetch"]]
 
 
 def test_a_model_server_of_the_owners_own_is_asked_straight_and_a_public_one_by_the_proxy(server, proxy):

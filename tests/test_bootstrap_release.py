@@ -73,8 +73,9 @@ def payload(tmp_path, key) -> Path:
     and the list of release keys."""
     root = tmp_path / "payload"
     (root / "desktop").mkdir(parents=True)
-    for name in ("__init__.py", "config_manager.py", "one_launcher.py", "updater.py", "utils.py",
-                 "release_verify.py", "requirements.txt"):
+    (root / "desktop" / "p2p").mkdir()
+    for name in ("__init__.py", "config_manager.py", "one_launcher.py", "p2p/__init__.py", "p2p/addrs.py",
+                 "proxies.py", "updater.py", "utils.py", "release_verify.py", "requirements.txt"):
         shutil.copy2(DESKTOP / name, root / "desktop" / name)
     _locks(root)
     (root / "desktop" / "release_signers").write_text(key.line() + "\n")
@@ -296,14 +297,25 @@ def test_no_signed_release_falls_back_to_the_bundled_copy(bootstrap, origin):
     assert not (bootstrap.APP_DIR / ".git").exists()
 
 
-def test_the_windows_checkout_leaves_the_launchers_downloads_beside_it(windows, origin):
+def test_a_set_up_leaves_the_launchers_downloads_beside_the_tree(bootstrap, origin):
+    """A Mac's threw them away with the tree, a try that failed as well
+    (until 2026-12-26)."""
+    for beside in ("pgsql", "node"):
+        (bootstrap.APP_DIR / beside).mkdir(parents=True)
+    old = bootstrap.APP_DIR / "backend" / "old.py"
+    old.parent.mkdir()
+    old.write_text("the copy's before this one\n")
+    (bootstrap.APP_DIR / ".sautium_build").write_text("0.1.1+bundle\n")
+
+    def beside():
+        return (bootstrap.APP_DIR / "pgsql").is_dir() and (bootstrap.APP_DIR / "node").is_dir()
+    bootstrap.sync_payload(lambda _: None)          # nothing signed yet: the copy
+    assert beside() and bootstrap.installed_build_id() == bootstrap.bundle_build_id()
+    assert not old.exists() and not (bootstrap.APP_DIR / ".git").exists()
     publish(origin, "v0.2.0")
-    windows.APP_DIR.mkdir(parents=True)
-    (windows.APP_DIR / "pgsql").mkdir()
-    (windows.APP_DIR / ".sautium_build").write_text("0.1.1+bundle\n")
-    assert windows.clone_tree(lambda _: None) is True
-    assert (windows.APP_DIR / "pgsql").is_dir()
-    assert not (windows.APP_DIR / ".sautium_build").exists()
+    bootstrap.sync_payload(lambda _: None)
+    assert beside() and bootstrap.tree_is_clone() and bootstrap.clone_reconciled()
+    assert not (bootstrap.APP_DIR / ".sautium_build").exists()
 
 
 class _Window:

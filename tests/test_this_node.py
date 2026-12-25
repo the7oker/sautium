@@ -865,9 +865,10 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                            "docs/DOCKER.md › Updating a node set up by hand says."),
         "a launcher's": (f"{head} Updates: the launcher looks for a new release each time it starts, and its "
                          "Check for Updates button looks now."),
-        "a launcher's copy": (f"{head} Updates: this copy was installed while the newest release could not be "
-                              "fetched, and it does not update itself. A newer installer from sautium.net brings "
-                              "it to the newest signed release."),
+        "a launcher's copy": (f"{head} Updates: the releases on GitHub could not be fetched when Sautium was "
+                              "installed here, and none has reached it since. The launcher tries again each time it "
+                              "starts, and its Check for Updates button tries now. If neither helps, a newer "
+                              "installer from sautium.net brings the newest release."),
         "not said yet": head,
         "never checked": f"{head} Check for updates",
         "checking": f"{head} Checking…",

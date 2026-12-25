@@ -358,8 +358,10 @@ installs; a Docker node set up by hand elsewhere (Windows, macOS, the
 Linux GPU file) has no `./sautium` — it pairs by `docker exec
 sautium-backend python -m pairing` and updates to a signed release as
 `docs/DOCKER.md` › Updating a node set up by hand says, never by a pull of
-main; a launcher's node by its own Check for Updates, a packaged copy
-(`updater.installed_build`) by a newer installer.
+main; a launcher's node by its own Check for Updates; a packaged copy
+(`updater.installed_build`, what a first start that could not reach GitHub
+leaves) becomes a clone at the first check that reaches it (since 2026-12-26,
+`updater._adopt_copy`; until then by a newer installer alone).
 User units (a path unit, a one-shot service, the probe and the restore
 units); a starter in `./host/bin/` that runs the checkout's body, updated
 by the body only under PI5-PLAN's four conditions with `OnFailure=` as the

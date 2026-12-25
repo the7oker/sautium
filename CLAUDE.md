@@ -439,7 +439,7 @@ below bind with or without it.
    (`lan_discovery`, `upnp_service`; `mb_discovery`'s reads of a slice
    source are pinned since 2026-12-05, B-257). What fetches
    through a TLS stack of its own (huggingface_hub by requests and
-   certifi, the yt-dlp build, git, pip, the agent CLIs)
+   certifi, the yt-dlp build, the agent CLIs)
    verifies with its own roots, outside this policy (O2).
 
 **Where a node may be reached** (the owner's C1 of 2026-11-18,

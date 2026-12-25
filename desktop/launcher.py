@@ -383,13 +383,11 @@ class LauncherApp(ctk.CTk):
         )
         self._btn_settings.pack(pady=3)
 
-        # A packaged install cannot pull: the button keeps its second job
-        # (refreshing the gear registries) and drops the promise it can't make.
         from desktop.updater import installed_build
         packaged = installed_build()
         if packaged:
             self.title(f"Sautium {packaged}")
-        self._update_idle_label = "Refresh Registries" if packaged else "Check for Updates"
+        self._update_idle_label = "Check for Updates"
         self._btn_update = ctk.CTkButton(
             btn_frame,
             text=self._update_idle_label,
@@ -1859,33 +1857,28 @@ class LauncherApp(ctk.CTk):
         self._update_flow_busy("Checking...")
 
         def _check():
-            from desktop.updater import NOTHING_SIGNED_YET, check_for_updates, installed_build
+            from desktop.updater import CHECK_FAILED, NOTHING_SIGNED_YET, NotARelease, check_for_updates
 
             try:
-                if installed_build():
-                    # No remote to compare against — "You're up to date!" would be
-                    # a guess worn as a fact. The registry refresh below is the
-                    # whole of what this button does on a packaged install.
-                    self.ui_call(self._update_flow_idle)
+                survey = check_for_updates()
+                if survey is None:
+                    raise RuntimeError("the releases could not be fetched")
+                if survey.offered or survey.rewrite or survey.refused:
+                    self.ui_call(lambda: self._show_update_dialog(survey))
                 else:
-                    survey = check_for_updates()
-                    if survey is None:
-                        raise RuntimeError("the releases could not be fetched")
-                    if survey.offered or survey.rewrite or survey.refused:
-                        self.ui_call(lambda: self._show_update_dialog(survey))
-                    else:
-                        verdict = ("You're up to date!" if survey.installed or survey.held
-                                   else NOTHING_SIGNED_YET)
-                        self.ui_call(self._update_flow_idle)
-                        self.ui_call(lambda: self._progress_text.configure(text=verdict))
-                        self.ui_call(lambda: self.after(
-                            3000, lambda: self._progress_text.configure(text="")))
+                    verdict = ("You're up to date!" if survey.installed or survey.held
+                               else NOTHING_SIGNED_YET)
+                    self.ui_call(self._update_flow_idle)
+                    self.ui_call(lambda: self._progress_text.configure(text=verdict))
+                    self.ui_call(lambda: self.after(
+                        3000, lambda: self._progress_text.configure(text="")))
             except Exception as e:
                 # git itself failing (a timeout, no git on PATH) used to kill
                 # this thread and leave the button on "Checking..." for good.
                 logger.error(f"Update check failed: {e}")
+                words = str(e) if isinstance(e, NotARelease) else CHECK_FAILED
                 self.ui_call(self._update_flow_idle)
-                self.ui_call(lambda: self._progress_text.configure(text="Update check failed"))
+                self.ui_call(lambda: self._progress_text.configure(text=words))
                 return
 
             # Same button also freshens the measurement registries —
@@ -1917,12 +1910,7 @@ class LauncherApp(ctk.CTk):
         """Background update check at startup."""
         def _check():
             try:
-                from desktop.updater import check_for_updates, installed_build
-                if installed_build():
-                    # Also keeps `git` from being invoked at all: on a Mac
-                    # without the command line tools, running it pops the
-                    # Xcode installer at a moment nobody asked for one.
-                    return
+                from desktop.updater import check_for_updates
                 survey = check_for_updates()
                 if survey:
                     self.ui_call(lambda: self._note_update_available(survey))
