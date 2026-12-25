@@ -478,8 +478,10 @@ def _marked(conn, name: str) -> bool:
 
 
 def _mark(conn, name: str) -> None:
+    """The step recorded done, at the time it is: the column's own default is
+    its transaction's start, which is the step's."""
     with conn.cursor() as cur:
-        cur.execute(f"INSERT INTO {db_init.MIGRATIONS_TABLE} (filename) VALUES (%s) "
+        cur.execute(f"INSERT INTO {db_init.MIGRATIONS_TABLE} (filename, applied_at) VALUES (%s, clock_timestamp()) "
                     "ON CONFLICT (filename) DO NOTHING", (name,))
     conn.commit()
 
@@ -1615,10 +1617,17 @@ def say_database_drift(dsn: str = "") -> dict:
     return {**drift, "server": server} if drift else {}
 
 
+# The steps' session, by name, for as long as they run: a node that does not
+# answer yet and one that hangs look alike to who waits for it — the host
+# agent's update, the console set-up — and this says which it is
+# (scripts/host_agent._through_steps reads it; a test holds the two together)
+STEPS_APP = "sautium-one-time-steps"
+
+
 def apply_pending() -> dict:
     """Schema deltas, then data migrations. Returns what happened."""
     out = {"adopted_baseline": False, "sql_applied": 0, "identity_renormalized": False}
-    conn = psycopg2.connect(settings.database_url)
+    conn = psycopg2.connect(settings.database_url, application_name=STEPS_APP)
     conn.autocommit = False
     try:
         out["adopted_baseline"] = db_init.adopt_baseline(conn)

@@ -261,8 +261,8 @@ def verify_sha256(path: str, expected_hex: str,
 
 
 # ── index drop/rebuild around a bulk load ────────────────────────────────────
-# COPY into indexed tables maintains every index row-by-row; dropping indexes
-# + PK/UNIQUE constraints first and rebuilding after replaces incremental
+# COPY into indexed tables maintains every index row-by-row; copying without
+# indexes + PK/UNIQUE constraints and building them after replaces incremental
 # maintenance with sorted bottom-up builds (parallel on PG18, GIN included).
 # A DDL snapshot persisted next to the archive makes a crash at any point
 # recoverable: the next run merges it with the live catalogs and rebuilds.
@@ -296,20 +296,23 @@ def saved_index_ddl(saved_ddl_path: str) -> Dict[str, Dict[str, str]]:
 
 def live_index_ddl(conn, tables) -> Dict[str, Dict[str, str]]:
     """{table: {name: DDL}} for every index and PK/UNIQUE constraint, from
-    the live catalogs."""
+    the live catalogs. A constraint is its index first, then the constraint on
+    it: whoever reads the table waits for the second alone, a moment, where an
+    ADD CONSTRAINT by itself locks the table for the whole build."""
     ddl: Dict[str, Dict[str, str]] = {}
     with conn.cursor() as cur:
         for table in tables:
             cur.execute(
-                "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
-                "WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
-            live = {name: f"ALTER TABLE {table} ADD CONSTRAINT {name} {condef}"
-                    for name, condef in cur.fetchall()}
+                "SELECT conname, pg_get_indexdef(conindid), "
+                "       CASE contype WHEN 'p' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END "
+                "  FROM pg_constraint WHERE conrelid = %s::regclass AND contype IN ('p', 'u')", (table,))
+            live = {name: f"{idxdef}; ALTER TABLE {table} ADD CONSTRAINT {name} {kind} USING INDEX {name}"
+                    for name, idxdef, kind in cur.fetchall()}
             cur.execute(
                 "SELECT indexname, indexdef FROM pg_indexes "
                 "WHERE schemaname = 'public' AND tablename = %s", (table,))
             for name, idxdef in cur.fetchall():
-                # constraint-owned indexes (pkey) keep the ALTER form from above
+                # constraint-owned indexes (pkey) keep the form from above
                 live.setdefault(name, idxdef)
             ddl[table] = live
     return ddl
@@ -336,14 +339,6 @@ def collect_index_ddl(conn, tables, saved_ddl_path: str) -> Dict[str, Dict[str, 
         os.fsync(f.fileno())
     os.replace(part, saved_ddl_path)
     return ddl
-
-
-def drop_indexes(cur, table: str, ddl: Dict[str, str]) -> None:
-    for name, stmt in ddl.items():
-        if stmt.startswith("ALTER TABLE"):
-            cur.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
-        else:
-            cur.execute(f"DROP INDEX IF EXISTS {name}")
 
 
 def watch_index_build(pid: int, i: int, n: int,
@@ -422,12 +417,13 @@ def unlock_all(conn) -> None:
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:
     """{relname: {est_rows, bytes}} from reltuples + pg_total_relation_size —
-    no count(*) scans; exact right after the loaders' ANALYZE."""
+    no count(*) scans; exact right after the loaders' ANALYZE. 0 bytes for a
+    table a load replaces at that moment: its size is NULL."""
     from db_pool import db_query
     rows = db_query("""
         SELECT c.relname,
                GREATEST(c.reltuples, 0)::bigint AS est_rows,
-               pg_total_relation_size(c.oid) AS bytes
+               coalesce(pg_total_relation_size(c.oid), 0) AS bytes
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)
     """, {"t": list(tables)})

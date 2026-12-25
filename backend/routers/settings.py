@@ -459,7 +459,7 @@ def _aicanon_should_run() -> bool:
     st = _ai_state(picks=False)
     c = st.get("canonization") or {}
     # also defer to a dump op's data phases (mb_load_active) — AI must not read a
-    # half-TRUNCATEd dump (the dump's own post-load AI trigger fires in its
+    # half-loaded dump (the dump's own post-load AI trigger fires in its
     # 'canonicalizing' phase, where mb_load_active is already False).
     return bool(c.get("available")) and bool(c.get("enabled")) and not mb_load_active()
 

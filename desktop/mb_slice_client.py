@@ -24,7 +24,7 @@ MBIDs it is about.
 Idempotent: every insert is ON CONFLICT DO NOTHING (001_initial.sql guarantees
 a unique index on each shipped table), and mb_slice_fetches records every
 queried name — including zero-match, which is a closed-world answer, not a
-retry. A later FULL dump load TRUNCATEs the slices away and supersedes them.
+retry. A later FULL dump load replaces the slices and supersedes them.
 """
 
 import hashlib
@@ -480,7 +480,7 @@ class MBSliceClient:
 
         conn = self._get_conn()
         with conn.cursor() as cur:
-            # Serialize against a concurrent full dump load (its TRUNCATE+COPY
+            # Serialize against a concurrent full dump load (its whole pass
             # holds the same lock exclusive). Shared: canon runs reading mb_*
             # meanwhile are no conflict — this batch lands in one transaction.
             # Session-scoped, released in finally.

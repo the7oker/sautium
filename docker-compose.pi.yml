@@ -73,7 +73,7 @@ services:
     # cannot cap a container's memory (the firmware boots the kernel with
     # cgroup_disable=memory), so no limit is set here.
     # wal_level=minimal: single-node appliance, no replication/PITR consumers —
-    # lets the MB-dump loader's TRUNCATE+COPY-in-one-txn skip WAL entirely.
+    # lets the MB-dump loader's COPY into a table made in its txn skip WAL.
     # max_wal_size=4GB: at the stock 1GB a 21GB dump load (or an embeddings
     # backfill) checkpoints every ~1GB written — constant dirty-page flushing
     # and re-inflated full_page_writes.
@@ -405,7 +405,9 @@ services:
     # image's 40 s and three misses would call the node unhealthy at about
     # two and the host agent's update would take it back. A failing check
     # counts after half an hour; a node that answers is healthy at once,
-    # checked every 5 s meanwhile.
+    # checked every 5 s meanwhile. A one-time step that takes longer says it
+    # is at work, and the host agent and the setup follow the start on
+    # (host_agent._through_steps).
     healthcheck:
       start_period: 1800s
       start_interval: 5s

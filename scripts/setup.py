@@ -1340,8 +1340,10 @@ def start() -> None:
             said = stopped.stderr.decode("utf-8", "replace").strip().splitlines()
             say("  the node could not be stopped before its database is made again: "
                 + (printable(said[-1]) if said else "docker compose said nothing"))
-    result = run(agent.compose_cmd(ROOT) + ["up", "-d", "--no-build", "--wait", "--wait-timeout", "2400"],
-                 timeout=2500)
+    up = agent.compose_cmd(ROOT) + ["up", "-d", "--no-build", "--wait", "--wait-timeout", "2400"]
+    result = run(up, timeout=2500)
+    if result.returncode != 0 and agent._through_steps(ROOT):
+        result = run(up, timeout=2500)          # compose's word is the last one (host_agent._up)
     if kept is not None:
         if backend_container() == before:
             kept.unlink()

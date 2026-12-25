@@ -796,7 +796,7 @@ def _run_db_steps() -> Dict[str, Any]:
     # Layer 2: distill uncanonized artists (content + phantom) BEFORE
     # discography, so a freshly-canonized artist gets its shelf this pass.
     # Defer canon while a dump op is downloading/loading — it would read a stale or
-    # half-TRUNCATEd dump and watermark artists out of the dump's own fresh pass.
+    # half-loaded dump and watermark artists out of the dump's own fresh pass.
     try:
         from routers.settings import mb_load_active
         _dump_busy = mb_load_active()

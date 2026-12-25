@@ -13,13 +13,14 @@ tarball ONCE through ``lbzip2``/``bzip2`` and pipe each needed member's TSV
 STRAIGHT into ``COPY mb_x FROM STDIN`` over a normal psycopg2 connection. Peak
 disk is just the archive; peak memory is one COPY buffer. Works in-process in
 both the Docker backend and the desktop launcher (both reach Postgres over the
-network), and as a CLI. Idempotent: ``TRUNCATE`` + reload per table.
+network), and as a CLI. Idempotent: every table is made anew.
 
-FAST load path: indexes + PK/UNIQUE constraints are dropped before each
-table's COPY and rebuilt right after (see the index drop/rebuild section). The
-drop, TRUNCATE and COPY share one transaction, so ``wal_level=minimal`` skips
-WAL for the bulk write and a failed COPY rolls back to the old rows with their
-indexes. A load the end of its process cuts — the machine switched off — is
+FAST load path: each table is copied into a new one without indexes or
+PK/UNIQUE constraints, which takes the old one's place, and they are built
+right after (see the index section). The new table and its COPY share one
+transaction, so ``wal_level=minimal`` skips WAL for the bulk write; a failed
+COPY leaves the old rows with their indexes, and whoever reads the table
+meanwhile reads the old one whole. A load the end of its process cuts — the machine switched off — is
 finished at the next start (dump_job.finish_cut): the indexes it had not built
 are built from the DDL snapshot persisted next to the archive (mend_indexes),
 before any wait, and the whole load runs again from the archives, which stay
@@ -43,10 +44,10 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
-from desktop import tls_trust
+from desktop import db_init, tls_trust
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl, discard_other_versions,
-                         NO_HOLD, Hold, disk_room, download_resumable, drop_indexes, live_index_ddl,
+                         NO_HOLD, Hold, disk_room, download_resumable, live_index_ddl,
                          noop as _noop, rebuild_indexes, saved_index_ddl, unlock_all, verify_sha256)
 
 logger = logging.getLogger("mb_dump_load")
@@ -372,8 +373,8 @@ def _verified(path: str, expected: str, progress_cb: ProgressCb, hold: Hold) -> 
 # ── streaming load ───────────────────────────────────────────────────────────
 
 # Cross-process "reload in flight" signal, a readers-writer lock: stream_load
-# (and delete_dump) hold this advisory lock EXCLUSIVE for the whole
-# TRUNCATE+COPY; everything that reads or adds to mb_* — canon runs, the
+# (and delete_dump) hold this advisory lock EXCLUSIVE for the whole pass;
+# everything that reads or adds to mb_* — canon runs, the
 # discography reconcile's probe, slice import and slice serving — takes it
 # SHARED and backs off while the loader holds it (half-loaded mb_* tables would
 # read as an empty discography and strip phantom shelves). Readers never
@@ -394,8 +395,8 @@ def _ensure_schema(cur, tables) -> None:
 # COPY into indexed tables maintains every index row-by-row — on this dump
 # that is ~7 GB of btree+GIN (mb_track alone: 3.2 GB across 4 indexes, and the
 # trigram GINs on mb_artist/mb_release_group are the worst per-row cost).
-# Dropping indexes + PK/UNIQUE constraints first and rebuilding after the COPY
-# replaces incremental maintenance with sorted bottom-up builds (parallel on
+# Copying into a table without them and building after the COPY replaces
+# incremental maintenance with sorted bottom-up builds (parallel on
 # PG18, GIN included) — several times faster end-to-end and yields compact
 # indexes. Readers seq-scan meanwhile; the advisory lock already serializes
 # every mb_* writer (slice imports block on it, reconcile skips).
@@ -546,16 +547,26 @@ def stream_load(archive: str, version: str,
                     if keep:
                         reader = _FilteredReader(reader, keep)
                     with conn.cursor() as cur:
-                        # One transaction for the drop, TRUNCATE and COPY:
-                        # under wal_level=minimal the COPY then skips WAL
-                        # entirely, readers never see a half-loaded table, and
-                        # a failed COPY rolls back to the old rows WITH their
-                        # indexes. Dropped outside it, a failed COPY left the
-                        # live table unindexed until a later load got past it.
+                        # Copied beside the live table, which is locked for
+                        # the change of place alone: a TRUNCATE held
+                        # everyone who reads it — a person's Play asks for an
+                        # artist's other names — for the whole COPY (B-626).
+                        # Made in the COPY's own transaction, so that
+                        # wal_level=minimal skips WAL entirely; committed
+                        # before the change of place, since that commit puts
+                        # the whole table on the disk. A load cut between the
+                        # two leaves it to the next.
                         cur.execute("BEGIN")
-                        drop_indexes(cur, table, ddl[table])
-                        cur.execute(f"TRUNCATE {table}")
-                        cur.copy_expert(f"COPY {table} FROM STDIN", reader)
+                        cur.execute(f"DROP TABLE IF EXISTS {table}_loading")
+                        cur.execute(f"CREATE TABLE {table}_loading "
+                                    f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
+                        cur.copy_expert(f"COPY {table}_loading FROM STDIN", reader)
+                        cur.execute("COMMIT")
+                        # The table dropped takes the assistant's grant along
+                        cur.execute("BEGIN")
+                        cur.execute(f"DROP TABLE {table}")
+                        cur.execute(f"ALTER TABLE {table}_loading RENAME TO {table}")
+                        db_init.grant_assistant_read(cur, table)
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,
@@ -933,7 +944,7 @@ def stats() -> Dict:
     rows = db_query("""
         SELECT c.relname,
                GREATEST(c.reltuples, 0)::bigint AS est_rows,
-               pg_total_relation_size(c.oid) AS bytes
+               coalesce(pg_total_relation_size(c.oid), 0) AS bytes
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relname = ANY(%(t)s)
     """, {"t": [t for t, _ in TABLES]})
@@ -1034,6 +1045,7 @@ def delete_dump() -> Dict:
             if not cur.fetchone()[0]:
                 raise RuntimeError("a dump load is running")
             try:
+                cur.execute("DROP TABLE IF EXISTS " + ", ".join(f"{t}_loading" for t, _ in TABLES))
                 cur.execute("TRUNCATE " + ", ".join(t for t, _ in TABLES))
                 cur.execute("DELETE FROM mb_slice_fetches")
                 cur.execute("DELETE FROM mb_slice_blobs")

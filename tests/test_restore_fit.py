@@ -243,15 +243,16 @@ def test_a_backup_made_while_a_dump_loads_comes_back_with_every_index(admin, tmp
     """A load takes a table's keys and indexes down and builds them again one
     by one, the key first (B-619): whatever of them was down as the backup was
     made, on either dump's tables, the restored database has them all."""
-    from dump_common import drop_indexes
     whole = _dump_indexes(TEMPLATE)
     assert {t.split("_")[0] for t in whole} == {"mb", "lb"} and all(whole.values())
     _dump_node(admin)
     conn = psycopg2.connect(dbname=SOURCE, **PG)
     with conn, conn.cursor() as cur:
         for table, ddl in whole.items():
-            drop_indexes(cur, table, {name: statement for name, statement in ddl.items()
-                                      if down == "everything" or not statement.startswith("ALTER TABLE")})
+            for name, statement in ddl.items():
+                key = "ADD CONSTRAINT" in statement
+                if down == "everything" or not key:
+                    cur.execute(f"ALTER TABLE {table} DROP CONSTRAINT {name}" if key else f"DROP INDEX {name}")
         # What ListenBrainz's load builds beside its table, under way
         cur.execute("CREATE TABLE lb_recording_new (LIKE lb_recording)")
     conn.close()

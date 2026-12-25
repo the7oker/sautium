@@ -172,6 +172,15 @@ def grant_assistant_reads(cur) -> None:
         sql.SQL(", ").join(sql.Identifier(t) for t in ASSISTANT_READS if t not in missing), role))
 
 
+def grant_assistant_read(cur, table: str) -> None:
+    """The assistant's read of one table made anew in an old one's place,
+    which took the grant with it, in the caller's transaction."""
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ASSISTANT_ROLE,))
+    if table in ASSISTANT_READS and cur.fetchone():
+        cur.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(table),
+                                                                sql.Identifier(ASSISTANT_ROLE)))
+
+
 def end_assistant_sessions(cur, keep: Optional[int] = None) -> int:
     """End every session of the assistant's login in this database but the
     one whose server pid is `keep`. Its session defaults are its own to
@@ -1241,7 +1250,7 @@ shared_preload_libraries = ''
 log_destination = 'stderr'
 logging_collector = off
 # Single-node appliance, no replication/PITR: minimal WAL lets the MB-dump
-# loader's TRUNCATE+COPY-in-one-txn skip WAL; 4GB keeps a 21GB dump load from
+# loader's COPY into a table its own transaction made skip WAL; 4GB keeps a 21GB dump load from
 # checkpointing every ~1GB written (mirrors docker-compose.yml).
 wal_level = minimal
 max_wal_senders = 0
@@ -1973,7 +1982,7 @@ def apply_migrations(conn, progress_cb: Optional[Callable] = None) -> int:
             try:
                 cur.execute(sql)
                 cur.execute(
-                    f"INSERT INTO {MIGRATIONS_TABLE} (filename) VALUES (%s)",
+                    f"INSERT INTO {MIGRATIONS_TABLE} (filename, applied_at) VALUES (%s, clock_timestamp())",
                     (filename,),
                 )
                 conn.commit()
@@ -2003,8 +2012,8 @@ def complete_dump_tables(conn) -> List[str]:
     """Build what a restored database's mb_* and lb_* tables lack of 001's
     keys and indexes, in the caller's transaction; returns their names.
 
-    A dump's load takes a table's down, fills it and builds them again one by
-    one (dump_common.drop_indexes), so a backup made meanwhile carries a schema
+    A dump's load puts a table filled without them in the old one's place and
+    builds them one by one (mb_dump_load.stream_load), so a backup made meanwhile carries a schema
     without them (B-619): no slice could land there (its ON CONFLICT names a
     key), and the next load, which builds again what it finds, would leave them
     out for good. For a schema the migrations brought up to date, and for the

@@ -216,7 +216,7 @@ def _stamp_sync(artist_id: str) -> None:
 
 def _mb_load_in_progress() -> bool:
     """True while mb_dump_load.stream_load holds the reload lock (exclusive).
-    The reconcile must not run against half-TRUNCATEd mb_* tables — it would
+    The reconcile must not run against half-loaded mb_* tables — it would
     read an empty discography and strip the artist's phantom shelf. A SHARED
     probe: canon runs holding the lock shared are readers like us, not a load.
     try-lock + unlock must happen on the SAME pooled connection."""
@@ -1681,7 +1681,7 @@ def sync_artist_discography(artist_id, artist_name: str,
         return _not_canonized(artist_id, stats)
 
     if _mb_load_in_progress():
-        # Dump reload in flight — candidates would come from TRUNCATEd
+        # Dump reload in flight — candidates would come from half-loaded
         # tables. Not stamped: retried on the next view/batch.
         stats["status"] = "mb_loading"
         return stats

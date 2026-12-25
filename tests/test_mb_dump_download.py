@@ -6,9 +6,10 @@ failed a third of the way into the load — and would at every retry, since a
 complete-size file answers the Range request with 416 and reads as done.
 
 Against a local mirror that honours Range, as the MetaBrainz one does. The
-last two tests need PostgreSQL (a scratch database from the migrations): a
-failed COPY leaves the table's rows and indexes as they were, and a failed
-pass leaves no spooled member behind.
+last tests need PostgreSQL (a scratch database from the migrations): a
+failed COPY leaves the table's rows and indexes as they were, whoever asks
+during a COPY reads the old rows at once, and a failed pass leaves no
+spooled member behind.
 """
 
 import hashlib
@@ -192,6 +193,78 @@ def test_a_failed_copy_keeps_the_old_rows_and_their_indexes(pool, tmp_path, monk
     assert cur.fetchone()[0] is True
     cur.execute("SELECT pg_advisory_unlock(%s)", (mb.MB_LOAD_LOCK_KEY,))
     conn.close()
+
+
+def _made_of(cur, table):
+    """What the catalogs hold of a table: its columns, keys, indexes, who
+    may read it — by name, as another load, a backup and the assistant see
+    them."""
+    from desktop import db_init
+    cur.execute("""
+        SELECT array(SELECT concat_ws(' ', attname, format_type(atttypid, atttypmod), attnotnull,
+                                      pg_get_expr(d.adbin, d.adrelid))
+                       FROM pg_attribute LEFT JOIN pg_attrdef d ON d.adrelid = attrelid AND adnum = attnum
+                      WHERE attrelid = %(t)s::regclass AND attnum > 0 AND NOT attisdropped
+                      ORDER BY attnum),
+               array(SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = %(t)s::regclass ORDER BY 1),
+               array(SELECT indexdef FROM pg_indexes WHERE tablename = %(t)s ORDER BY 1),
+               has_table_privilege(%(who)s, %(t)s, 'SELECT'),
+               (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = %(t)s::regclass)""",
+                {"t": table, "who": db_init.ASSISTANT_ROLE})
+    return cur.fetchone()
+
+
+def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_path, monkeypatch):
+    """A Play of a streamed track asks for an artist's other names. The load
+    held MusicBrainz's artists for the whole COPY, a minute on a small board,
+    and the Play with them (B-626): the old rows answer it until the new
+    ones are in, and the table is the same but for its rows."""
+    import db_pool
+    import mb_local
+    import psycopg2
+    import psycopg2.pool
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path))
+    # a wait for a lock is an error here, never a test that hangs
+    impatient = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=pool, options="-c lock_timeout=5s")
+    monkeypatch.setattr(db_pool, "_pool", impatient)
+    conn = psycopg2.connect(pool)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("INSERT INTO mb_artist (id, name) VALUES (1, 'Contemporary Noise Ensemble')")
+    cur.execute("INSERT INTO mb_artist_alias (id, artist, name) VALUES (1, 1, 'Contemporary Noise Quintet')")
+    cur.execute("CREATE TABLE mb_artist_loading (left_by text)")       # a load cut as it changed the places
+    before = _made_of(cur, "mb_artist")
+    assert before[3] and len(before[2]) > 5
+    # The key's own build locks nobody out either: an index, then the constraint on it
+    assert mb.live_index_ddl(conn, ["mb_artist"])["mb_artist"]["mb_artist_pkey"] == (
+        "CREATE UNIQUE INDEX mb_artist_pkey ON public.mb_artist USING btree (id); "
+        "ALTER TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY USING INDEX mb_artist_pkey")
+    none = r"\N"
+    _archive(tmp_path, [("artist", "".join(
+        "\t".join([str(i), f"7a0e6a7c-0000-4000-8000-{i:012d}", name, name, *[none] * 9, "", "0", none, "f",
+                   none, none]) + "\n"
+        for i, name in ((1, "Contemporary Noise Orchestra"), (2, "Sade"))).encode())])
+    asked = []
+
+    class Reader(mb.ProgressReader):
+        def read(self, *a):
+            if not asked:                       # the COPY has begun and holds what it holds
+                asked.append(mb_local.artist_alt_names("Contemporary Noise Quintet"))
+            return super().read(*a)
+    monkeypatch.setattr(mb, "ProgressReader", Reader)
+    try:
+        mb.stream_load("mbdump", NEW, tables=[("mb_artist", "artist")])
+        assert asked == [["Contemporary Noise Ensemble"]]
+        assert mb_local.artist_alt_names("Contemporary Noise Quintet") == ["Contemporary Noise Orchestra"]
+        assert _made_of(cur, "mb_artist") == before
+        cur.execute(r"SELECT count(*) FROM pg_class WHERE relname LIKE '%\_loading%'")
+        assert cur.fetchone()[0] == 0
+    finally:
+        cur.execute("DELETE FROM mb_artist_alias")
+        cur.execute("DELETE FROM mb_artist")
+        conn.close()
+        impatient.closeall()
 
 
 def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
