@@ -1910,6 +1910,11 @@ proxy, a long path, a first start with no network.
   `DEBUG=*` or `DEBUG=release`, which other programs ask for, stopped the
   backend before it started, and `DEBUG=true` wrote every SQL statement into
   its log. The switch is `SAUTIUM_SQL_ECHO`.
+- **The shipped tree starts in the suite** (`tests/test_shipped_tree_db.py`,
+  six seconds): the payload's folders alone, by the launcher's own code, in the
+  home "Олег О'Браєн Jr", with a proxy and `DEBUG` set; a scan, the commands
+  typed by hand and the assistant's tools. Every fault above but Windows' own
+  shows there, and none showed in a checkout.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
