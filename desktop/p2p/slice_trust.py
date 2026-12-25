@@ -380,22 +380,24 @@ def index(conn, family: str, key: str, author: str, relay: str, relay_addr: Opti
                      dump_version or "", sorted(set(artists)), sorted(set(groups))))
 
 
-def asked_about(conn, key: str, author: str, relay: str, dump_version: str, payload_sha256: str) -> bool:
+def asked_about(conn, key: str, author: str, relay: str, dump_version: str, says_sha256: str) -> bool:
     """Whether MusicBrainz is asked about this answer to a name that is held
     already: about ANSWERS_ASKED of one author's in a month, no more, whatever
     dump each says it is of — other rows in each would keep it asked for ever.
-    The answer is noted in the index with no subjects: it landed nothing."""
+    The answer is noted in the index with no subjects, by the hash of what it
+    says: it landed nothing."""
     with conn.cursor() as cur:
-        cur.execute("""SELECT count(DISTINCT payload_sha256), coalesce(bool_or(btrim(payload_sha256) = %s), FALSE)
+        cur.execute("""SELECT count(*), coalesce(bool_or(btrim(payload_sha256) = %s), FALSE)
                          FROM slice_index WHERE family = 'mb' AND key = %s AND author = %s
+                          AND subject_artists = '{}' AND subject_groups = '{}'
                           AND imported_at > now() - interval '30 days'""",
-                    (payload_sha256, key, author.lower()))
+                    (says_sha256, key, author.lower()))
         given, noted = cur.fetchone()
     if noted:
         return True
     if given >= ANSWERS_ASKED:
         return False
-    index(conn, "mb", key, author, relay, None, payload_sha256, dump_version, (), ())
+    index(conn, "mb", key, author, relay, None, says_sha256, dump_version, (), ())
     return True
 
 

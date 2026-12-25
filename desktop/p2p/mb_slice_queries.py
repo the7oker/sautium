@@ -1423,7 +1423,8 @@ def _build(conn, name: str, version: str, sign_fn, author_pubkey: str,
                            len(blob))
             return None
         sig = sign_fn(receipt_message_for(blob)).hex()
-        blob_gz = gzip.compress(blob)
+        # The same answer is the same bytes, whenever it is built
+        blob_gz = gzip.compress(blob, mtime=0)
         nk = name_key(name)
         if match and (kept < VARIANTS_PER_MATCH or replace):
             if _musicbrainz_name(conn, nk):
@@ -1434,7 +1435,7 @@ def _build(conn, name: str, version: str, sign_fn, author_pubkey: str,
                 if spelled is not None:
                     own = _respelled(blob_gz, spelled, ids)
                     store_slice_blob(conn, name_key(spelled), version, author_pubkey,
-                                     sign_fn(receipt_message_for(own)).hex(), gzip.compress(own),
+                                     sign_fn(receipt_message_for(own)).hex(), gzip.compress(own, mtime=0),
                                      cap=False, match=match)
         return {"dump_version": version, "author_pubkey": author_pubkey,
                 "sig": sig, "blob_gz": blob_gz}

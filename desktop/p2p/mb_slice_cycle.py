@@ -51,7 +51,7 @@ the whole handshake — see sync_walk).
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
 import psycopg2
@@ -81,6 +81,10 @@ FIRST_RUN_DELAY = 120                # let the first sync walk spend the peers' 
 # (measured 2026-11-14: 50 names every 120 s had 30 of each built).
 PACKET_NAMES = 25
 PACKET_GAP = 60.0
+# How long after the dump it needs an outdated name whose answers were refused
+# stays open for a source that did not answer for it: one that never does would
+# have the others asked again at every run.
+UNHEARD_DAYS = 7
 
 
 def _connect(dsn: str):
@@ -234,6 +238,7 @@ class MbSliceCycle:
         self._running = False
         self._asked_at: dict[str, float] = {}   # source -> when this node last asked it
         self._says: dict[str, object] = {}      # source -> the dump its /health says it answers from
+        self._dumps: set[str] = set()           # the sources that say they hold a dump
 
     # ------------------------------------------------------------ lifecycle
 
@@ -368,6 +373,7 @@ class MbSliceCycle:
                       for _api, node, health in sources}
         replicas = [(api, node) for api, node, health in sources if not health.get("mb_dump")]
         dumps = [(api, node) for api, node, health in sources if health.get("mb_dump")]
+        self._dumps = {node for _api, node in dumps}
         if probed:
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, write_settings, self.db_dsn, {
@@ -429,7 +435,8 @@ class MbSliceCycle:
                     f"{len(peers)} source(s) (replicas first)")
         total = {"names": 0, "matched": 0, "rows_inserted": 0}
         declined: dict[str, str] = {}
-        waiting: set[str] = set()          # for MusicBrainz's word, or a source that did not answer
+        waiting: set[str] = set()          # an answer waits for MusicBrainz's word
+        unheard: set[str] = set()          # a source did not answer for them
         imported_any = False
         last_client = None
         remaining = list(names)
@@ -522,13 +529,16 @@ class MbSliceCycle:
                     self._sources.drop(node)
                     continue
                 imported_any = True
-                answered.update(batch)
+                # A dump node has every name it is asked for: one it leaves
+                # out is past its build budget, and asked of it again
+                late = {*(stats.get("missing") or [])} - {*(stats.get("declined") or {}), *(stats.get("waiting") or [])}
+                answered.update(set(batch) - (late if node in self._dumps else set()))
                 for k in total:
                     total[k] += stats.get(k, 0)
                 leftovers.extend(stats.get("missing") or [])
                 declined.update({x: max(v, declined.get(x, "")) for x, v in (stats.get("declined") or {}).items()})
                 waiting.update(stats.get("waiting") or [])
-            waiting.update(set(asked) - answered)
+            unheard.update(set(asked) - answered)
             if imported_any and last_client is not client:
                 if last_client is not None:
                     last_client.close()
@@ -539,9 +549,12 @@ class MbSliceCycle:
         if remaining:
             logger.info(f"MB slice: {len(remaining)} name(s) not served this cycle — they stay pending")
         # What every source said of a name may not take the held answer's place:
-        # it is closed for that dump. One a source's answer waits for, or that a
-        # source did not answer, is asked again, whatever the others said.
-        closed = {x: declined[x] for x in remaining if x in declined and x not in waiting}
+        # it is closed for that dump. One a source's answer waits for is asked
+        # again, whatever the others said, and so is one that a source did not
+        # answer for, a week long.
+        lately = f"{datetime.now(timezone.utc) - timedelta(days=UNHEARD_DAYS):%Y%m%d}"
+        closed = {x: declined[x] for x in remaining if x in declined and x not in waiting
+                  and not (x in unheard and outdated.get(x, "") >= lately)}
         if closed:
             await loop.run_in_executor(None, close_outdated, self.db_dsn, closed)
         if imported_any and last_client is not None:

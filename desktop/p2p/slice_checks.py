@@ -56,7 +56,7 @@ import logging
 import random
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from desktop.p2p import mb_asks, slice_trust
 
@@ -833,13 +833,17 @@ def apply_subjects(conn, keys: List[str]) -> None:
                             WHERE i.family = 'mb' AND i.key = ANY(%s)))""", (sorted(keys),))
 
 
-def carriers(conn, row: tuple) -> set:
-    """The names whose kept blobs, none of them lost already, carry the MBID a
-    clash is held under."""
+def carriers(conn, held: Iterable[str]) -> Dict[str, set]:
+    """MBID → the names whose kept blobs, none of them lost already, carry it."""
+    out: Dict[str, set] = {}
     with conn.cursor() as cur:
-        cur.execute("""SELECT name_key FROM mb_slice_blobs
-                        WHERE mbids @> ARRAY[%s::uuid] AND NOT (suspect AND contested)""", (row[2],))
-        return {r[0] for r in cur.fetchall()}
+        # One pass over what is kept, however many are looked for: a false
+        # answer may clash in tens of thousands of rows
+        cur.execute("""SELECT u.mbid::text, b.name_key FROM mb_slice_blobs b CROSS JOIN LATERAL unnest(b.mbids) AS u(mbid)
+                        WHERE NOT (b.suspect AND b.contested) AND u.mbid = ANY(%s::uuid[])""", (sorted(held),))
+        for mbid, name_key in cur.fetchall():
+            out.setdefault(mbid, set()).add(name_key)
+    return out
 
 
 def _lose_held(conn, row: tuple, key: str) -> None:

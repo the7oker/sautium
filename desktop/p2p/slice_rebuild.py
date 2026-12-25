@@ -113,15 +113,19 @@ def _forget(conn, keys: List[str]) -> dict:
         cur.execute("""DELETE FROM slice_check_plans
                         WHERE (family = 'mb' AND key = ANY(%s)) OR (family = 'lb' AND key = ANY(%s))""",
                     (mb_keys, lb_keys))
-        cur.execute("""DELETE FROM slice_index WHERE author = ANY(%(k)s) OR relay = ANY(%(k)s)
-                    RETURNING family::text""", {"k": keys})
-        indexed = [r[0] for r in cur.fetchall()]
+        # a row about nothing brought none (slice_trust.asked_about)
+        cur.execute("""WITH gone AS (
+                           DELETE FROM slice_index WHERE author = ANY(%(k)s) OR relay = ANY(%(k)s)
+                        RETURNING family, subject_artists, subject_groups)
+                       SELECT count(*) FROM gone WHERE family = 'mb'
+                          AND (subject_artists <> '{}' OR subject_groups <> '{}')""", {"k": keys})
+        indexed = cur.fetchone()[0]
         if names:
             cur.execute("NOTIFY sautium_mb_pending")
         if lb_lost:
             cur.execute("NOTIFY sautium_lb_pending")
     return {"names": names, "blobs": len(mb_keys), "lb_names": len(lb_lost), "lb_blobs": len(lb_keys),
-            "indexed": indexed.count("mb")}
+            "indexed": indexed}
 
 
 def drop(conn, keys: Iterable[str]) -> dict:
