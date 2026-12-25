@@ -2122,23 +2122,23 @@ def test_the_album_payload_says_what_is_here_and_whether_this_node_streams_it(no
     node["gone"](True)
     out = albums.get_album(node["owned"], variant_id=None)
     assert [(t["here"], t["why"]) for t in out["tracks"]] == [(False, "disk"), (False, "disk")]
-    assert (out["away"], out["away_part"]) == ({"why": "disk", "streams": True}, None)
+    assert (out["away"], out["away_part"]) == ({"why": "disk", "refused": None, "streams": True}, None)
     assert (out["is_owned"], out["quality"]) == (True, here["quality"])      # still his, his copy's badge
     assert [t["media_file_id"] for t in out["tracks"]] == node["files"]
     node["monkeypatch"].setattr(node["streaming"], "is_enabled", lambda: False)
-    assert albums.get_album(node["owned"], variant_id=None)["away"] == {"why": "disk", "streams": False}
+    assert albums.get_album(node["owned"], variant_id=None)["away"] == {"why": "disk", "refused": None, "streams": False}
 
     other = node["copy"](0, "NW/01.flac")
     part = albums.get_album(node["owned"], variant_id=None)
     assert [(t["media_file_id"], t["here"]) for t in part["tracks"]] == [(other, True), (node["files"][1], False)]
-    assert (part["away"], part["away_part"]) == (None, {"why": "disk", "streams": False})
+    assert (part["away"], part["away_part"]) == (None, {"why": "disk", "refused": None, "streams": False})
 
     node["gone"](False)
     node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = %s",
                         (node["variant"],))
     away = albums.get_album(node["owned"], variant_id=None)
     assert [(t["here"], t["why"]) for t in away["tracks"]] == [(True, None), (False, "away")]
-    assert away["away_part"] == {"why": "away", "streams": False}
+    assert away["away_part"] == {"why": "away", "refused": None, "streams": False}
 
 
 def test_the_album_payloads_variants_say_which_copy_is_away_and_which_is_not_connected(node):

@@ -54,6 +54,25 @@ _PICKED_FILES = f"""
 """
 
 
+def _refused_folder(file_ids: list) -> Optional[dict]:
+    """The folder these files lie in where the system does not let this node
+    read it ({name, reason}: the page says it as the Library's row does).
+    None where one of them lies elsewhere: that one's disk is not connected."""
+    import library_root
+    from scanner import refused_prefixes
+    refused = refused_prefixes()
+    if not refused:
+        return None
+    under = db_query_one("""
+        SELECT r.p FROM media_files mf
+          LEFT JOIN unnest(%(refused)s::text[]) AS r(p) ON starts_with(mf.file_path, r.p)
+         WHERE mf.id = ANY(%(ids)s::int[])
+         ORDER BY r.p NULLS FIRST LIMIT 1""", {"refused": list(refused), "ids": file_ids})
+    folder = under and under["p"] and next(
+        (f for f in library_root.given() if f["path"].rstrip("/") + "/" == under["p"]), None)
+    return {"name": library_root.folder_name(folder), "reason": refused[under["p"]]} if folder else None
+
+
 def _buy_link(rg_mbid: Optional[str], artist_names: list) -> dict:
     """The Buy affordance of a phantom album, resolved from the local MB facts
     (docs/design/PHANTOM-DISCOVERY.md D5). Bandcamp is the only store the dump
@@ -667,12 +686,15 @@ def get_album(
     # An album no picked file of which opens here now — its disk out, its
     # copy away — is still the owner's: `away` says why and whether this
     # node streams it meanwhile (what the play routes ask); `away_part` the
-    # same where only some of its tracks are out.
+    # same where only some of its tracks are out. `refused`: the folder that
+    # is there and that the system does not let this node read.
     # Whether the album is away is one definition (sql_queries.album_away),
     # the tiles' too; which of its tracks are out is each row's own `here`.
     whole = db_query_one(f"SELECT {album_away('%(id)s::uuid', '%(vid)s::int')} AS why", params)["why"]
     out = [t for t in album["tracks"] if not t["here"]]
-    reach = ({"why": whole or ("disk" if any(t["why"] == "disk" for t in out) else "away"),
+    on_disk = [t["media_file_id"] for t in out if t["why"] == "disk"]
+    reach = ({"why": whole or ("disk" if on_disk else "away"),
+              "refused": _refused_folder(on_disk) if on_disk else None,
               "streams": substitute.streams()} if out else None)
     album["away"] = reach if whole else None
     album["away_part"] = reach if out and not whole else None
@@ -748,13 +770,16 @@ def get_album(
             v["hqp_label"] = labels.get(v["hqp_endpoint_id"])
     # A local copy says the folder of the library it lies in, by the name the
     # folder list gives it (a disk's label, never its UUID): two copies on
-    # two disks read apart (LIBRARY-FOLDERS-1 §5)
+    # two disks read apart (LIBRARY-FOLDERS-1 §5) — and whether the system
+    # does not let this node read that folder (scanner.folder_refused)
     import library_root
+    from scanner import folder_refused
     folders = library_root.given()
     for v in album["variants"]:
         if v["location"] == "local":
             folder = next((f for f in folders if library_root._under(v["directory_path"], f["path"])), None)
             v["folder"] = library_root.folder_name(folder) if folder else None
+            v["refused"] = bool(folder and folder_refused(folder["path"]))
     album["selected_variant_id"] = (variant_id if variant_id is not None
                                     else qrow["variant_id"])
     album["is_owned"] = True

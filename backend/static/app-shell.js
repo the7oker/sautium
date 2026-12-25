@@ -169,9 +169,20 @@
   function notHereWords(why) {
     return NOT_HERE[why] || NOT_HERE.disk;
   }
+  // A folder of the library that is there and that the system does not let
+  // Sautium read, which is not one that is not connected: the notice's words,
+  // its row's in Settings › Library, an album's page. `reason`: the system's own.
+  const REFUSED_FOLDER = {
+    title: name => `Sautium cannot read ${name}`,
+    reason: reason => `The system does not let it (${reason}). `,
+    albums: streams => (streams ? 'Its albums stream until it does: each track once in full.'
+                                : 'Its albums cannot play until it does.'),
+    mark: 'cannot be read',
+  };
   // What an owned album's page shows of files that do not open here now
   // (albums.py: `away` when none of its picked files does, `away_part` when
-  // some do not; each with `why` and whether this node `streams`): null when
+  // some do not; each with `why`, the folder the system does not let Sautium
+  // read (`refused`) and whether this node `streams`): null when
   // every file is here — the page as it always was — else the header's two
   // lines, whether the rows out stream (by track uuid, as a not-owned
   // track's) or wait, and whether Play and Queue are refused on the page
@@ -182,6 +193,12 @@
     const words = notHereWords(out.why);
     const all = !!d.away;
     const streams = !!out.streams;
+    if (out.refused) {
+      const title = REFUSED_FOLDER.title(out.refused.name);
+      return { all, streams, title,
+               text: REFUSED_FOLDER.reason(out.refused.reason) + REFUSED_FOLDER.albums(streams),
+               noPlay: all && !streams, button: title };
+    }
     return {
       all, streams,
       title: all ? words.title : words.part,
@@ -7333,9 +7350,11 @@
     // says nothing, as before.
     const at = v.location === 'hqplayer' ? `${base} · at ${v.hqp_label || 'HQPlayer'}` : base;
     // A copy that does not open here now says why, in the album page's word
-    // (albums.py: `away`, `here`) — two copies a move left alike read apart.
-    const out = v.away ? 'away' : v.here === false ? 'disk' : null;
-    return out ? `${at} · ${notHereWords(out).mark}` : at;
+    // (albums.py: `away`, `here`, `refused`) — two copies a move left alike
+    // read apart.
+    const mark = v.away ? NOT_HERE.away.mark
+      : v.here === false ? (v.refused ? REFUSED_FOLDER : NOT_HERE.disk).mark : null;
+    return mark ? `${at} · ${mark}` : at;
   }
 
   const ALL_VARIANTS_LABEL = 'All variants · best per track';
@@ -17654,9 +17673,9 @@
       const d = n.data || {};
       const albums = Number(d.albums) || 0;
       const back = d.refused ? 'until it does' : 'until it is back';
-      return { title: d.refused ? `Sautium cannot read ${escapeHtml(d.name || 'a music folder')}`
+      return { title: d.refused ? REFUSED_FOLDER.title(escapeHtml(d.name || 'a music folder'))
                                 : `${escapeHtml(d.name || 'A music folder')} is not connected`,
-               text: (d.refused ? `The system does not let it (${escapeHtml(d.refused)}). ` : '') + (albums
+               text: (d.refused ? REFUSED_FOLDER.reason(escapeHtml(d.refused)) : '') + (albums
                  ? `Its <span class="num">${fmtNum(albums)}</span> album${albums === 1 ? '' : 's'} `
                    + `${d.streams ? (albums === 1 ? 'streams' : 'stream') : 'cannot play'} ${back}.`
                  : `Its music cannot play ${back}.`),
@@ -25151,7 +25170,7 @@
     const counts = `${_count(f.albums, 'album', 'albums')} · ${_count(f.tracks, 'track', 'tracks')}`;
     const sub = f.refused
       ? `The system does not let Sautium read this ${what} (${f.refused}). `
-        + (streams ? 'Its albums stream until it does: each track once in full.' : 'Its albums cannot play until it does.')
+        + REFUSED_FOLDER.albums(streams)
       : !f.connected
       ? (streams ? `Its albums stream until the ${what} is back: each track once in full.`
                  : `Its albums cannot play until the ${what} is back.`)

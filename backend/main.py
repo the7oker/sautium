@@ -2732,7 +2732,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
     folder = plan["folder"] if plan["kind"] == "folder" else None
     try:
         import library_watch
-        from scanner import drop_look, prune_missing_files, remove_folder
+        from scanner import REMOVAL_UNREACHABLE, drop_look, prune_missing_files, remove_folder
         if plan["kind"] == "folder":
             # The folder leaves the process first: no watcher event re-reads
             # it while its rows go
@@ -2760,7 +2760,8 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         if stats.get("refused"):
             state["result"] = {"prune": stats, "plan_id": plan["id"]}
             state["progress"] = ("Nothing removed: no folder of these files is connected. "
-                                 "Reconnect it, then Rescan")
+                                 "Reconnect it, then Rescan"
+                                 if stats["refused"] == REMOVAL_UNREACHABLE else stats["refused"])
         elif stats.pop("grew", False):
             again = _new_prune_plan(stats.pop("file_ids"), stats, plan["kind"], plan["folder"], plan["elsewhere"])
             state["result"] = {"prune": stats, "prune_plan": _prune_plan_counts(again),

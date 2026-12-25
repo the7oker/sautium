@@ -392,6 +392,14 @@ def gone_prefixes() -> List[str]:
     return sorted(look.path.rstrip("/") + "/" for look in looks if look.unreachable)
 
 
+def refused_prefixes() -> Dict[str, str]:
+    """Of gone_prefixes(), those of the folders that are there and that the
+    system does not let this node read, each with its word (folder_refused)."""
+    with _looks_lock:
+        looks = list(_looks.values())
+    return {look.path.rstrip("/") + "/": look.refused for look in looks if look.unreachable and look.refused}
+
+
 def check_folder(path: Optional[str] = None, wait: bool = False) -> None:
     """A producer's look (Library opened, a library file found missing, the
     folder watcher's loss): the folder's worker — every folder's, with no

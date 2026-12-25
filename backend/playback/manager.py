@@ -35,7 +35,7 @@ from play_stats import track_now_sql
 
 from playback import sessions, tracker
 from playback.base import PlaybackStatus, PlayerBackend, ReorderPlan, Spot, new_id
-from playback.queue import CanonicalQueue, QueueItem, gone_prefixes, resolved_artwork
+from playback.queue import CanonicalQueue, QueueItem, gone_prefixes, refused_prefixes, resolved_artwork
 from playback import substitute
 from playback.substitute import LEAD, Lane
 
@@ -2698,12 +2698,14 @@ def reach_changed() -> None:
 
 def reach_key() -> str:
     """What does not answer now, as a page compares it: empty while every
-    folder answers, else a digest of the gone prefixes (no path leaves the
+    folder answers, else a digest of the gone prefixes and of the system's
+    refusals among them, which an album's page says (no path leaves the
     node in it) — the recorded fact itself, the one the album payload and
     the play routes read, so a page that follows it never waits on the
     notice, whose readers may say "unreachable" before the look has."""
-    gone = gone_prefixes()
-    return hashlib.sha256("\n".join(gone).encode()).hexdigest()[:12] if gone else ""
+    gone, refused = gone_prefixes(), refused_prefixes()
+    return (hashlib.sha256("\n".join(g + refused.get(g, "") for g in gone).encode()).hexdigest()[:12]
+            if gone else "")
 
 
 def start_files_listener() -> None:

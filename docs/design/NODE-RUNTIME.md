@@ -499,7 +499,8 @@ answer is **not connected** (its albums play as a phantom does, a warning
 toast at its onset, its dimmed row in Settings › Library). One the system
 refuses to let the node read (a permission, a share's password) is judged
 the same and said apart, with the system's own reason, on the page and in the
-log (since 2026-12-23, `scanner.folder_refused`). A folder leaves
+log (since 2026-12-23, `scanner.folder_refused`; since 2026-12-25 on its
+albums' own pages too, B-615: `away.refused`). A folder leaves
 only by the owner's confirmed "Forget this disk and its albums", connected
 or not — what only its files held goes, as every removal takes; listens and
 a heard or analysed track stay. A disk plugged in that the library never had
