@@ -5263,8 +5263,9 @@
   // itself — Han, kana, a Hangul syllable (空, 宇, 비), a sign (÷, +). The
   // engine reads the first three in Latin letters, as it reads every name, so
   // they cost what the two or three letters of the reading do (2026-12-23, a
-  // million made-up names), and looks for a sign as it is. One letter of
-  // another script is noise: below this the shuffle mosaic stays.
+  // million made-up names), and looks for a sign as it is, or by the word it
+  // is read as (♥ is hearts). One letter of another script is noise: below
+  // this the shuffle mosaic stays.
   const enoughToSearch = q => q.length >= 2
     || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]|[^\p{L}\p{N}\s]/u.test(q);
 
