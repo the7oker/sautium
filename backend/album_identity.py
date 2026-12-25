@@ -110,8 +110,8 @@ _CLOSES = dict(zip("([（［", ")]）］"))
 
 
 def _closed(title: str) -> str:
-    """The title with the brackets a cut left open closed ("What Sound
-    (Limited Edition" of "What Sound (Limited Edition CD1)")."""
+    """The title with the brackets a cut left open closed ("Harbour (Limited
+    Edition" of "Harbour (Limited Edition CD1)")."""
     due: List[str] = []
     for c in title:
         if c in _CLOSES:
