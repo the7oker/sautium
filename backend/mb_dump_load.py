@@ -561,6 +561,7 @@ def stream_load(archive: str, version: str,
     # Weights are per pass: a subset load must still walk the bar to 100.
     total_w = sum(_LOAD_WEIGHT.get(t, 0.01) for t, _ in tables) or 1.0
 
+    park = _spool_names()[0]
     decomp = _decompressor()
     proc = tar = None
     counts: Dict[str, int] = {}
@@ -664,7 +665,7 @@ def stream_load(archive: str, version: str,
                         # Its filter needs ids the archive has not delivered
                         # yet — park the raw member on disk, load it after.
                         hold()
-                        spath = os.path.join(_DATA, _spool_names()[0].replace("*", table))
+                        spath = os.path.join(_DATA, park.replace("*", table))
                         progress_cb({"phase": "loading", "table": table,
                                      "pct": min(99, round(cum_w * 100))})
                         spooled.append((table, spath, member.size or 0))
