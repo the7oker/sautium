@@ -1057,7 +1057,7 @@ comes after the control port answers again — so neither can end the wait.
     waits out — a play next already did. What the playlist holds behind that
     entry must be the queue behind the slot (since 2026-12-25, B-649): an
     entry put there in HQPlayer's own window has nothing edited by a place —
-    the edit is the queue's, the playlist drifted. Until then the place alone placed it, and a Status that
+    the edit is the queue's, the playlist drifted. Before 2026-12-19 the place alone placed it, and a Status that
     still gave the place from before a removal ahead of the entry (the
     answers in transit's shape) put the edit one entry further on. A play next whose anchor HQPlayer
     moved past since the status it came from goes behind what HQPlayer
@@ -1366,8 +1366,8 @@ comes after the control port answers again — so neither can end the wait.
   new queue refused as before its first track, no start by a place. So does
   the second part of a play press's, the tracks added while it went. A
   restart whose rest HQPlayer refuses, none taken to look for, is read at the
-  poller's first answer, at an attach too. Until
-  then the rest landed in the empty playlist and the mirror was called in
+  poller's first answer, at an attach too. Before,
+  the rest landed in the empty playlist and the mirror was called in
   step: the first tracks missing, the start on the second.
 - **What HQPlayer refuses whole** — every file it was handed (the disk or
   the proxy out of its reach, or the files themselves) — commits nothing of

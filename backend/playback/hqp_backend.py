@@ -7325,7 +7325,8 @@ class HqpBackend(PlayerBackend):
                         taken, unsent = _add_uris_with_retry(self._link, uris,
                                                              clear_first=True)
                         press.took = run, [u for u, t in zip(uris, taken) if t]
-                        self._cleared(uris, taken)
+                        if any(taken):
+                            self._cleared(uris)
                         # Nothing of the queue for this HQPlayer — emptied
                         # while the press waited its turn, every slot a gap
                         # here — has no add to carry the clear: a PlaylistClear
@@ -7340,7 +7341,9 @@ class HqpBackend(PlayerBackend):
                                     uncleared = ("refusal" if c.answered or not c.timed_out
                                                  else "silence")
                                 return took
-                            if not _hqp_safe(self._link, clear, "PlaylistClear"):
+                            if _hqp_safe(self._link, clear, "PlaylistClear"):
+                                self._cleared(uris)
+                            else:
                                 uncleared = uncleared or "silence"
                 if dead:
                     att.request_end("superseded")
@@ -8700,13 +8703,12 @@ class HqpBackend(PlayerBackend):
         self._passing = None
         self._link.left, self._found_theirs = frozenset(), False
 
-    def _cleared(self, uris: list, taken: list) -> None:
-        """The clear a hand-over of `uris` carried, on the first add HQPlayer
-        took: what it held before is gone, whoever put it there — with none
-        taken it holds it still, and what of it the node gave stays given
-        (gave)."""
-        if any(taken):
-            self._given = set(uris)
+    def _cleared(self, uris: list) -> None:
+        """HQPlayer took the clear for the queue's `uris` — on the first add
+        it took of them, or as a PlaylistClear of its own: what it held is
+        gone, whoever put it there. Until then what of it the node gave stays
+        given (gave)."""
+        self._given = set(uris)
 
     def _afresh(self, uris: list, intent: str, *, number: Optional[int] = None,
                 reading: Optional[tuple] = None) -> Optional[tuple]:
@@ -8750,9 +8752,11 @@ class HqpBackend(PlayerBackend):
                     if refusal is not None:
                         raise OutputRefused(f"HQPlayer did not clear its playlist: {refusal}")
                     return None
+                self._cleared(uris)
                 return [], 0, n
             taken, unsent = _add_uris_with_retry(self._link, uris, clear_first=True)
-            self._cleared(uris, taken)
+            if any(taken):
+                self._cleared(uris)
         return taken, unsent, n
 
     def _play_replaced(self, item: Item) -> None:

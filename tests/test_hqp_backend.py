@@ -19,6 +19,7 @@ import time
 import traceback
 import types
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -14111,10 +14112,11 @@ def test_a_connection_lost_amid_a_hand_over_goes_on_where_hqplayer_kept_what_it_
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 1), fake.track
 
 
-def test_a_hand_back_hqplayer_refuses_is_asked_once(fake, output, monkeypatch):
-    """HQPlayer missed a track, refuses a new queue whole, and refuses the
-    hand-back it was still owed as well (its disk is gone): handed once, and
-    not again till a person's Play."""
+@pytest.mark.parametrize("found", ["stopped by a refused album", "playing"])
+def test_a_hand_back_hqplayer_refuses_is_asked_once(fake, output, monkeypatch, found):
+    """HQPlayer missed a track, and refuses the hand-back it was owed (its
+    disk is gone) — stopped, a new queue it refused whole before that, or
+    playing on: handed once, and not again till a person's word."""
     from playback.manager import QueueRefused
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
     mgr, b = output
@@ -14122,17 +14124,167 @@ def test_a_hand_back_hqplayer_refuses_is_asked_once(fake, output, monkeypatch):
     b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
     assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1        # the queue's alone
     fake.refuse.add("/Music/")
-    with pytest.raises(QueueRefused):
-        mgr.replace_queue(_b_album(), play=True)
+    if found != "playing":
+        with pytest.raises(QueueRefused):
+            mgr.replace_queue(_b_album(), play=True)
     _polled(b)
     assert _wait(lambda: b._lost_by == "refusal", timeout=8), (b._mirror, b._lost_by)
     n = len(fake.commands)
     assert _read_on(fake, lambda: _statuses_after(fake, n, 6), limit=10)
     assert _edits_sent(fake, n) == [] and b._mirror == "lost" and not b._reconverge_due
     fake.refuse.clear()
-    assert b.play()
+    assert b.select(1, "track-1")
     assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)]
                  and fake.state == int(PlaybackState.PLAYING), timeout=8), fake.playlist
+
+
+def test_a_hand_back_hqplayer_goes_away_from_comes_when_it_is_back(fake, output, monkeypatch):
+    """HQPlayer answers a read, and is gone as the hand-back that read brings
+    begins: it stays due, and HQPlayer, back with what it held, gets the
+    track it missed."""
+    _away(monkeypatch, fake)
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    _unpolled(b)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    follow, due = b._follow_queue, []
+
+    def gone_first(press=False):
+        if due:
+            return follow(press)
+        fake.close()
+        try:
+            return follow(press)
+        finally:
+            due.append(b._reconverge_due)
+    begin = b._reconverge
+
+    def begun(press=False):
+        try:
+            begin(press)
+        finally:
+            due.append(b._reconverge_due)
+    monkeypatch.setattr(b, "_follow_queue", gone_first)
+    monkeypatch.setattr(b, "_reconverge", begun)
+    _polled(b)
+    assert _wait(lambda: len(due) >= 2, timeout=20)
+    assert due[1], due
+    fake.come_back()
+    assert _wait(lambda: fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)] and b._mirror == "step",
+                 timeout=30), (b._mirror, fake.playlist)
+
+
+def test_the_end_of_the_words_a_hand_back_was_left_to_asks_for_it(fake, output):
+    """A hand-back that finds words of a mutation still to be carried out
+    leaves HQPlayer to them, and stays due. They end with nothing sent —
+    dropped by a newer word: their end asks for the hand-back at once, not
+    the poller's interval."""
+    mgr, b = output
+    _unpolled(b)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    b._wake.clear()
+    dropped = threading.Event()
+    b._carry_later(lambda: dropped.wait(20))
+    b._start_reconverge()
+    assert _wait(lambda: b._left_to_carry and not b._reconverging)
+    assert b._reconverge_due and not b._wake.is_set()
+    dropped.set()
+    assert b._wake.wait(10)
+
+
+@pytest.mark.parametrize("cleared_by", ["an album", "a hand-back of an emptied queue",
+                                        "a Play of an emptied queue"])
+def test_a_file_the_node_gave_before_a_clear_is_theirs_when_it_comes_back(fake, output, monkeypatch, cleared_by):
+    """The queue was cleared for another album, or emptied; then the person
+    puts a file of the former queue into HQPlayer's own window. It is their
+    entry: a hand-back due writes nothing over it."""
+    mgr, b = output
+    if cleared_by == "an album":
+        mgr.replace_queue(_b_album(), play=True)
+        assert _wait(lambda: b._mirror == "step" and fake.state == int(PlaybackState.PLAYING))
+    else:
+        assert b.stop()
+        _stopped(mgr, fake)
+        if cleared_by == "a Play of an emptied queue":
+            b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+            begin = b._press_begin
+
+            def emptied_first(press):
+                while len(mgr.queue):
+                    mgr.queue.remove(1)
+                return begin(press)
+            monkeypatch.setattr(b, "_press_begin", emptied_first)
+            b.play()
+        else:
+            with mgr._mutate_lock:
+                mgr.queue.replace([])
+            b.lose_mirror("HQPlayer did not answer a removal")
+        assert _wait(lambda: fake.playlist == [] and b._mirror == "step"), (b._mirror, b._lost_by, fake.commands[-12:])
+    _settled(fake)
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist.append(_A.format(1))
+        if cleared_by != "an album":
+            fake.track = 1
+    left = list(fake.playlist)
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    fake.commands.clear()
+    _left_alone(mgr, b, fake, left)
+
+
+@pytest.mark.parametrize("why", ["a change of the queue in flight", "a play press", "slots to follow"])
+def test_a_count_the_nodes_own_change_explains_is_no_edit_of_theirs(fake, output, monkeypatch, why):
+    """HQPlayer's Status counts an entry more than the node's last hand-over
+    while the node itself changes its playlist: not asked for its playlist
+    over that."""
+    mgr, b = output
+    _named(mgr, "track-1")
+    _unpolled(b)
+    counted = []
+
+    def ask():
+        status = b._link.client.get_status()
+        counted.append((status.tracks_total, b._foreign_in_step(status)))
+    if why == "a change of the queue in flight":
+        real = HQPlayerClient.playlist_add
+
+        def added(self, uri, **kw):
+            took = real(self, uri, **kw)
+            ask()
+            return took
+        monkeypatch.setattr(HQPlayerClient, "playlist_add", added)
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    else:
+        with fake._lock:
+            fake.playlist.append(_A.format(4))
+        if why == "a play press":
+            b._pressed = hb._Press(b._link.item("press", b._link.accept("transport")),
+                                   mgr.queue.generation, 0)
+        else:
+            b._converge_due = True
+        ask()
+        b._pressed, b._converge_due = None, False
+    assert counted == [(4, None)], counted
+
+
+def test_a_tail_edit_of_an_hqplayer_that_names_no_file_takes_no_entry_of_theirs(fake, output, monkeypatch):
+    """HQPlayer 5 says no address of the entry it reads: before a removal by
+    place its playlist is listed all the same, and an entry the person put
+    behind the one it plays stays where it is."""
+    mgr, b = output
+    _tail(mgr, b, fake)
+    assert _named(mgr, "track-2")
+    _unpolled(b)
+    _their_entry(fake, len(fake.playlist))
+    left = list(fake.playlist)
+    status = HQPlayerClient.get_status
+    monkeypatch.setattr(HQPlayerClient, "get_status", lambda self: (
+        lambda now: now if now is None else replace(now, uri=""))(status(self)))
+    fake.commands.clear()
+    assert mgr.remove(4, "track-4")
+    assert _edits_sent(fake) == [] and fake.playlist == left, fake.playlist
 
 
 def test_a_hand_back_due_asks_nothing_of_an_hqplayer_gone_and_ends_with_the_output(
