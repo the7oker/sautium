@@ -645,9 +645,11 @@ class FakeHqp:
 
     def end_now(self) -> None:
         """The entry it plays ends now, whatever its Status says of the
-        position — a short one whose position its Status kept at 0."""
+        position — a short one whose position its Status kept at 0. Between
+        two entries already, it goes on as it was."""
         with self._lock:
-            self._end_of_track()
+            if self.track:
+                self._end_of_track()
 
     def _took(self) -> None:
         """A Play or a jump took an entry: track_serial one more. Under the lock."""
