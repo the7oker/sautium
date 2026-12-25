@@ -30,6 +30,7 @@ import psycopg2.pool  # noqa: E402
 
 from test_hqp_backend import (_attach, _item, _polls, _queue_stays_in_memory, _wait,  # noqa: E402,F401
                               fake, listens)
+from test_reach_db import _Rewriting, _waiting_on_a_lock  # noqa: E402
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
 from playback import substitute, tracker  # noqa: E402
@@ -318,36 +319,130 @@ def test_a_listen_the_database_did_not_take_is_spent_all_the_same(node, fake, mo
     """The write refused once was never made again: the track streamed in
     full a second time. It counts from the moment it is heard out, and its
     row is written when the database is back — or behind the next one's."""
-    t, cur, taken = node["tracks"], node["cur"], demo.db_execute
+    t, cur, taken = node["tracks"], node["cur"], demo.transaction
 
-    def away(*_):
+    def away(*_a, **_kw):
         raise AWAY[0]
-    monkeypatch.setattr(demo, "db_execute", away)
+    monkeypatch.setattr(demo, "transaction", away)
     demo.mark_consumed(t[0], "youtube")
     assert demo.consumed(t) == {t[0]}               # at once
     assert tracker.written(5) and "1 spent demo listen(s) not in the ledger yet" in caplog.text
     cur.execute("SELECT count(*) FROM demo_plays")
     assert cur.fetchone() == (0,)
-    monkeypatch.setattr(demo, "db_execute", taken)
+    monkeypatch.setattr(demo, "transaction", taken)
     demo.database_answers()
     assert tracker.written(5)
     cur.execute("SELECT track_id::text, provider FROM demo_plays")
     assert cur.fetchall() == [(t[0], "youtube")]
     assert demo._owed == {} and demo.consumed(t) == {t[0]}
 
-    monkeypatch.setattr(demo, "db_execute", away)
+    monkeypatch.setattr(demo, "transaction", away)
     demo.mark_consumed(t[1], "youtube")
     assert tracker.written(5)
-    monkeypatch.setattr(demo, "db_execute", taken)
+    monkeypatch.setattr(demo, "transaction", taken)
     demo.mark_consumed(t[2], "youtube")
     assert tracker.written(5) and demo._owed == {} and demo.consumed(t) == set(t)
 
 
-def test_a_spent_listen_with_no_track_left_to_name_is_owed_no_more(node, caplog):
+def _ledger(node) -> list:
+    node["cur"].execute("SELECT track_id::text, provider FROM demo_plays")
+    return node["cur"].fetchall()
+
+
+def _asks(node, tid) -> bool:
+    """The proxy's gate for a slot that knows its track by `tid`."""
+    return demo.link_admissible(node["prov"], TrackQuery(
+        artist="Artist", title="t", album="Album", duration=300.0, track_id=tid))
+
+
+@pytest.fixture(params=["a rename", "a merge", "a rename and a merge"])
+def rewritten(request, node, scratch_dsn):
+    """(the id a streamed slot keeps, what has the canon take the track to
+    another id, the id it has then)"""
+    t, minted = node["tracks"], str(uuid.uuid4())
+    hops = {"a rename": [minted], "a merge": [t[2]], "a rename and a merge": [minted, t[2]]}[request.param]
+
+    def rewrite():
+        for old, new in zip([t[0], *hops], hops):
+            _Rewriting(scratch_dsn, old, new).commit()
+    return t[0], rewrite, hops[-1]
+
+
+def test_a_listen_of_a_track_renamed_before_its_row_is_written_is_spent_under_both_ids(
+        node, rewritten, monkeypatch, caplog):
+    """The queue's slot keeps the id it was streamed by, and the canon gave
+    the track another before the row was written: the foreign key refused
+    the old id, the debt was dropped, and the track streamed in full again."""
+    old, rewrite, new = rewritten
+    taken = demo.transaction
+
+    def away(*_a, **_kw):
+        raise AWAY[0]
+    monkeypatch.setattr(demo, "transaction", away)
+    demo.mark_consumed(old, "youtube")
+    assert tracker.written(5)
+    rewrite()
+    other = node["tracks"][1]
+    assert _ledger(node) == [] and demo.consumed([old, new, other]) == {old, new}
+    assert not _asks(node, old) and not _asks(node, new)
+    monkeypatch.setattr(demo, "transaction", taken)
+    demo.database_answers()
+    assert tracker.written(5)
+    assert _ledger(node) == [(new, "youtube")] and demo._owed == {}
+    assert demo.consumed([old, new, other]) == {old, new}
+
+
+def test_a_track_renamed_after_its_listen_does_not_stream_for_the_slot_that_played_it(node, rewritten):
+    """Previous back onto the slot, which knows the track by the id it had."""
+    old, rewrite, new = rewritten
+    demo.mark_consumed(old, "youtube")
+    assert tracker.written(5) and _ledger(node) == [(old, "youtube")]
+    rewrite()
+    assert _ledger(node) == [(new, "youtube")]
+    assert not _asks(node, old) and not _asks(node, new)
+    assert demo.consumed([old, node["tracks"][1]]) == {old}
+
+
+def test_previous_back_onto_a_slot_whose_track_was_renamed_streams_nothing_again(node, fake, scratch_dsn):
+    """The whole road: the track heard out at slot 2, renamed while slot 3
+    plays, its slot tapped once more."""
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False)
+    t, prov, proxy = node["tracks"], node["prov"], node["proxy"]
+    assert _wait(lambda: mgr._latest_status.get("track_index") == 3
+                 and mgr._latest_status.get("state") == "playing", 20.0), seen
+    tok = mgr.queue.item_at(2).opener()["token"]
+    assert _wait(lambda: proxy._peek(tok).audio is None, 5.0) and tracker.written(5)
+    _Rewriting(scratch_dsn, t[1], str(uuid.uuid4())).commit()
+    b.select(2)
+    assert _wait(lambda: _row(mgr, 2) == {**_row(mgr, 2), "state": "failed", "reason": "heard"}, 10.0), _row(mgr, 2)
+    assert mgr.queue.item_at(2).track_id == t[1] and prov.fetches == {t[1]: 1}
+
+
+def test_a_listen_spent_under_a_merge_in_flight_is_written_to_the_track_it_leaves(node, scratch_dsn):
+    """Written between the merge's move of the ledger and its commit, the row
+    went with the track the merge removes."""
+    old, new = node["tracks"][0], node["tracks"][2]
+    merge = _Rewriting(scratch_dsn, old, new)
+    demo.mark_consumed(old, "youtube")
+    assert _waiting_on_a_lock(node)
+    merge.commit()
+    assert tracker.written(5)
+    assert _ledger(node) == [(new, "youtube")] and demo.consumed([old, new]) == {old, new}
+
+
+def test_a_spent_listen_with_no_track_left_to_name_counts_while_the_node_runs(node, caplog):
+    """The ledger is of tracks and cannot hold it; the slot that played it may
+    still ask. The id is made of the track's names, so the same track may be
+    there again: the next write puts its row down."""
     gone = str(uuid.uuid4())
     demo.mark_consumed(gone, "youtube")
     assert tracker.written(5)
-    assert demo._owed == {} and "has no row: it may stream again" in caplog.text
+    assert _ledger(node) == [] and "is not in the ledger" in caplog.text
+    assert not _asks(node, gone) and _asks(node, node["tracks"][0])
+    node["cur"].execute("INSERT INTO tracks (id, title) VALUES (%s, 'Stream')", (gone,))
+    demo.mark_consumed(node["tracks"][0], "youtube")
+    assert tracker.written(5) and demo._owed == {}
+    assert sorted(_ledger(node)) == sorted((t, "youtube") for t in (gone, node["tracks"][0]))
 
 
 def test_the_files_listeners_connect_writes_what_is_owed(node, monkeypatch):
