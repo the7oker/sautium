@@ -779,9 +779,8 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
                                                                            monkeypatch):
     import db_pool
     import psycopg2
-    import psycopg2.pool
     mb = pytest.importorskip("mb_dump_load")
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     row = b"1\t7a0e6a7c-0000-4000-8000-000000000001\tUkraine\t1\t0\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\tf\t\n"

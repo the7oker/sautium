@@ -432,8 +432,8 @@ def held(node):
     of ours, which would ask first."""
     conn = psycopg2.connect(node.dsn, application_name="the-holder")
 
-    def hold(table="mb_artist"):
-        conn.cursor().execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+    def hold(table="mb_artist", mode="ACCESS EXCLUSIVE"):
+        conn.cursor().execute(f"LOCK TABLE {table} IN {mode} MODE")
     hold.release = conn.close
     yield hold
     conn.close()
@@ -587,3 +587,19 @@ def test_a_stop_of_the_node_ends_a_loads_wait_for_a_backup(node):
     _ended(backup)
     _ended(node.load())                             # and the next start's load finds nothing in its way
     assert node.names() == [NEW]
+
+
+@pytest.mark.parametrize("asks", ["a load", "a Delete"])
+def test_a_stop_of_the_node_ends_a_wait_for_anybody_who_reads_the_table(node, held, asks):
+    """A psql left open, a pg_dump by hand: no backup of ours, so the lock
+    that keeps one from a change of place is free, and the table is not."""
+    held("mb_artist", "ACCESS SHARE")
+    waits = node.load() if asks == "a load" else Job(mb.delete_dump)
+    (pid, whom), = _until(node.waiting, "the wait").items()
+    db_pool.end_waits()
+    waits.join(LIMIT)
+    assert not waits.is_alive() and isinstance(waits.error, psycopg2.Error)
+    db_pool.close_pool()
+    assert not node.waiting() and node.one("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", pid) == 0
+    held.release()
+    assert node.names() == ["Contemporary Noise Ensemble"]

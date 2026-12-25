@@ -54,8 +54,7 @@ def statistics(scratch_dsn, tmp_path, monkeypatch):
     a version whose archive is on the disk already."""
     import db_pool
     import psycopg2
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 6, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(lb, "_DATA", str(tmp_path))
     monkeypatch.setattr(lb, "STAGE_BATCH_DOCS", 2)

@@ -527,10 +527,11 @@ from the sketch above, each for a reason found while building:
   (`dump_common.change_place`), and each file of the migration runner. A load
   waits with the old table whole and in use, its new one beside it, and its
   row says so; the node's stop ends the wait
-  (`db_pool.WaitedPool.waits_in_server`). A Delete of a database does not wait: it is
-  refused with the reason (`dump_common.empty_tables`). The tables a load
-  fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are in no backup:
-  neither read, nor locked, nor carried.
+  (`db_pool.WaitedPool.waits_in_server`), as it ends one for anybody else who
+  reads the table (DUMP-ROOM-1). A Delete of a database does not wait for a
+  backup: it is refused with the reason (`dump_common.empty_tables`). The
+  tables a load fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are
+  in no backup: neither read, nor locked, nor carried.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
   table by name; `library_left_out`, which a scan makes again, with them since
   2026-12-23), the slice ledgers and caches included: MusicBrainz facts

@@ -64,8 +64,7 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     """A node holding version OLD, whose update to NEW is on the disk."""
     import db_pool
     import psycopg2
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 6, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))

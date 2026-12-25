@@ -386,20 +386,21 @@ def change_place(conn, progress_cb: ProgressCb = noop):
     """A cursor in the transaction where a table in use is dropped, renamed,
     emptied whole or given a key, no backup under way
     (node_backup.take_tables). A backup may wait an evening for the music, and
-    this for it: nobody who reads the table waits meanwhile, `progress_cb`
-    hears the wait begin and end, and the node's stop ends it. ``conn``: the
-    shared pool's, in autocommit."""
+    this for it: nobody who reads the table waits meanwhile, and `progress_cb`
+    hears the wait begin and end. The node's stop ends this one, and one for
+    any other who reads the table, a pg_dump by hand or a psql left open: the
+    transaction takes nothing by halves. ``conn``: the shared pool's, in
+    autocommit."""
     from db_pool import ends_with_node
 
     @contextmanager
     def waiting():
         progress_cb({"backup_first": True})
         try:
-            with ends_with_node(conn):
-                yield
+            yield
         finally:
             progress_cb({"backup_first": False})
-    with _in_transaction(conn) as cur:
+    with ends_with_node(conn), _in_transaction(conn) as cur:
         node_backup.take_tables(cur, waiting)
         yield cur
 
@@ -407,8 +408,9 @@ def change_place(conn, progress_cb: ProgressCb = noop):
 @contextmanager
 def empty_tables(conn):
     """change_place for a Delete: a person's request, refused where a load of
-    the other dump or a backup has the tables, never left waiting."""
-    with _in_transaction(conn) as cur:
+    the other dump or a backup has the tables, never left waiting for them."""
+    from db_pool import ends_with_node
+    with ends_with_node(conn), _in_transaction(conn) as cur:
         if not node_backup.try_tables(cur):
             raise RuntimeError("A backup is being made. Wait until it has finished, or cancel it, then "
                                "delete the database." if node_backup.backup_under_way(cur)
