@@ -55,7 +55,6 @@ HOLDERS = {
     ("backend/db_migrate.py", "_end_in_server"): ("backend", 1),      # at the node's stop
     ("backend/db_pool.py", "WaitedPool._end_in_server"): ("backend", 1),
     ("backend/sign_audio.py", "connect"): ("backend", 2),             # the notary's, and a rotation's drain
-    ("backend/main.py", "test_db_connection"): ("backend", 1),
     ("backend/main.py", "_get_announce_tail_uuids"): ("docker", 1),
     ("backend/diag_node.py", "_record_started"): ("docker", 1),
     ("desktop/backend_serve.py", "announce_ready"): ("launched", 1),
@@ -100,6 +99,7 @@ HOLDERS = {
     ("backend/canon/migrations.py", "_renormalize_tracks"): None,
     ("backend/db_migrate.py", "say_database_drift"): None,
     ("backend/db_migrate.py", "apply_pending"): None,
+    ("backend/main.py", "test_db_connection"): None,
     ("backend/entrypoint.py", "_wait_for_database"): None,
     ("backend/entrypoint.py", "_settle_cut_restore"): None,
     ("desktop/db_init.py", "wait_until_accepting"): None,
