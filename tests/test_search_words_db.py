@@ -26,6 +26,7 @@ if str(BACKEND) not in sys.path:
 
 psycopg2 = pytest.importorskip("psycopg2")
 
+from discovery_engine import _typed as discovery_typed  # noqa: E402
 from transliterate import latinize  # noqa: E402
 
 # (artist, album, its tracks), what the person owns
@@ -37,6 +38,12 @@ OWNED = (
     ("Adele", "25", ("Hello", "Hello (live at home)")),
     ("R.E.M.", "Green", ("Stand",)),
     ("Pixel Radio", "Loops", ("Harvest Moon Radio Edit",)),
+    ("The Lena Orlova Strings Band", "Room", ("Hall",)),
+    ("The Tarn Valley Brass Band", "Meadow", ("Lane",)),
+    ("Quiet Harbour Ensemble of Lindholm", "Shelf", ("The Winter Road to Nowhere",)),
+    ("Marsh Choir", "Reeds", ("Marsh",)),
+    ("Aina Holm", "Opera", ("Aida", "愛の歌")),
+    ("Etta Quill", "Symphony No 5 in C", ("Symphony No 5 in C Allegro", "No Way Out of Here", "Say No")),
 )
 # and what he does not
 PHANTOM = (
@@ -54,7 +61,14 @@ PHANTOM = (
     ("Ed", "Multiply", ("÷", "+")),
     ("U2", "Boy", ("Do You Go To It",)),
     ("Offenbach", "Cancan", ("Remoteness",)),
-)
+    ("The Band", "Cahoots", ("Rag",)),
+    ("愛", "Heartline", ("愛",)),
+    ("Lindholm", "Fjord", ("Ferry",)),
+    ("Marsh", "Marsh", ("Marsh",)),
+    ("Tall Order", "No No", ("No No", "No No No")),
+) + tuple((f"The Band {n}", f"No No {n}", (f"No No {n}",)) for n in ("Alba", "Birch", "Cedar", "Dune"))
+GENRE = "Chamber Pop"       # of the albums of these
+OF_GENRE = ("Marsh Choir", "Marsh")
 
 
 def _norm(raw: float) -> float:
@@ -80,6 +94,11 @@ def library(scratch_dsn):
                 cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s) RETURNING id",
                             (album_id, f"/lib/{album_id}"))
                 variant = cur.fetchone()[0]
+            if artist in OF_GENRE:
+                cur.execute("INSERT INTO genres (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                            (str(uuid.uuid5(uuid.NAMESPACE_DNS, GENRE)), GENRE))
+                cur.execute("INSERT INTO album_genres (album_id, genre_id, source) "
+                            "SELECT %s, id, 'musicbrainz' FROM genres WHERE name = %s", (album_id, GENRE))
             for n, title in enumerate(tracks, 1):
                 track_id = str(uuid.uuid4())
                 cur.execute("INSERT INTO tracks (id, title, title_latin) VALUES (%s, %s, %s)",
@@ -118,8 +137,8 @@ def search(scratch_dsn, pool):
     mp.setattr(database, "SessionLocal", sessionmaker(bind=engine))
     from routers import discovery
 
-    def run(target, q, corpus="all", limit=50, offset=0):
-        out = discovery.run_search(q=q, target=target, limit=limit, offset=offset, corpus=corpus)
+    def run(target, q, corpus="all", limit=50, offset=0, **filters):
+        out = discovery.run_search(q=q, target=target, limit=limit, offset=offset, corpus=corpus, **filters)
         name = "artist" if target == "artist" else "album" if target == "album" else "title"
         return [(r[name], r["similarity"]) for r in out["results"]]
     yield run
@@ -164,6 +183,51 @@ def test_what_he_owns_and_is_named_so_comes_before_what_he_does_not_own(search):
     assert tracks[3:5] == ["Moon", "Moon"]
 
 
+def test_his_own_with_the_words_apart_is_no_lost_one(search):
+    """The likeness of a long name to two words of it is under the dominance
+    cut: the words themselves are what it is found by."""
+    rows = search("artist", "the band")
+    assert set(_names(rows)[:2]) == {"The Lena Orlova Strings Band", "The Tarn Valley Brass Band"}
+    assert rows[2][0] == "The Band"
+    assert [s for _, s in rows[:3]] == [_norm(0.7), _norm(0.7), 1.0]
+
+
+def test_one_word_said_over_is_looked_for_as_it_was_said(search, ask):
+    """"no no" is no title with a "no" in it, whoever owns it."""
+    assert search("track", "no no")[0] == ("No No", 1.0)
+    assert search("album", "no no")[0] == ("No No", 1.0)
+    noise = {"Say No", "No Way Out of Here", "Symphony No 5 in C Allegro"}
+    assert all(s < _norm(0.7) for name, s in search("track", "no no") if name in noise)
+    assert ask("no no", corpus="all")[0] == ("No No", False)
+
+
+def test_a_filter_leaves_the_order_as_it_was(search):
+    """Under a genre no name brings a candidate by itself, and whose name says
+    so is read of those the genre's tracks bring."""
+    assert _names(search("artist", "marsh", genres=[GENRE])) == ["Marsh Choir", "Marsh"]
+
+
+def test_what_he_owns_is_not_cut_away_by_exact_titles(search, scratch_dsn, monkeypatch):
+    """Each list is cut to its best by the same order as it is shown in."""
+    import discovery_engine
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    for table in ("tracks", "albums"):
+        cur.execute(f"INSERT INTO {table} (id, title, title_latin) "
+                    "SELECT gen_random_uuid(), 'Moon', 'moon' FROM generate_series(1, 9)")
+    try:
+        monkeypatch.setattr(discovery_engine._matched_core, "__defaults__", (3, None))
+        monkeypatch.setattr(discovery_engine._build_higher, "__defaults__", (3,))
+        assert "Under the Moon" in _names(search("track", "moon"))
+        assert _names(search("album", "moon"))[0] == "The Dark Side of the Moon"
+    finally:
+        for table, link in (("tracks", "track_artists"), ("albums", "album_artists")):
+            cur.execute(f"DELETE FROM {table} x WHERE title = 'Moon' AND NOT EXISTS "
+                        f"(SELECT 1 FROM {link} l WHERE l.{table[:-1]}_id = x.id)")
+        conn.close()
+
+
 def test_what_only_holds_a_track_named_so_passes_no_name(search):
     """Nina Vale owns "Under the Moon" and her album holds it: neither is
     named Moon, and both follow what is, owned or not. Nor does a lift raise a
@@ -182,11 +246,14 @@ def test_the_owned_corpus_is_ranked_by_the_score_alone(search):
     assert [s for _, s in rows] == sorted((s for _, s in rows), reverse=True)
 
 
-def test_the_pages_of_the_order_are_one_order(search):
+@pytest.mark.parametrize("q", ["moon", "the band", "no no"])
+def test_the_pages_of_the_order_are_one_order(search, q):
+    """And each is full: one that is not reads as the list's end."""
     for target in ("artist", "album", "track"):
-        whole = search(target, "moon")
-        paged = [row for at in range(0, len(whole), 2) for row in search(target, "moon", limit=2, offset=at)]
-        assert paged == whole, target
+        whole = search(target, q)
+        paged = [search(target, q, limit=2, offset=at) for at in range(0, len(whole), 2)]
+        assert all(len(page) == 2 for page in paged[:-1]), target
+        assert [row for page in paged for row in page] == whole, target
 
 
 @pytest.mark.parametrize("q", ["adele hello", "hello adele", "Hello, Adele"])
@@ -196,6 +263,36 @@ def test_a_title_and_its_artist_share_the_words(search, q):
     assert dict(rows)["Hello (live at home)"] >= _norm(0.7)
     assert _names(search("artist", q))[0] == "Adele"
     assert _names(search("album", q))[0] == "25"         # what holds the track
+
+
+def test_what_holds_a_title_found_so_is_found_by_it(search):
+    """Neither the album's title nor the artist's name is like the question,
+    and another Lindholm, the shorter name, is looked at first."""
+    assert _names(search("track", "lindholm winter"))[0] == "The Winter Road to Nowhere"
+    assert "Shelf" in _names(search("album", "lindholm winter"))
+    assert "Quiet Harbour Ensemble of Lindholm" in _names(search("artist", "lindholm winter"))
+
+
+def test_every_word_of_a_question_counts(search):
+    assert dict(search("track", "night end prelude")).get("The End of the Night", 0) < _norm(0.7)
+
+
+def test_the_reading_of_another_script_is_no_initials():
+    """And one word of it, read as several, is looked for side by side."""
+    reading, typed = discovery_typed("你好"), discovery_typed("ni hao")
+    assert reading.ql == typed.ql == "ni hao"
+    assert "spelt0" in typed.params and "spelt0" not in reading.params
+    assert reading.halves("tracks", "t") is None
+
+
+def test_what_only_sounds_like_the_question_is_not_named_so(search):
+    """愛 is read "ai", as Aida begins: an owned Aida is found and stands by
+    its score, and an owned 愛の歌, which has the letter, goes first."""
+    tracks = _names(search("track", "愛"))
+    assert tracks[:2] == ["愛の歌", "愛"]
+    assert "Aida" in tracks
+    assert _names(search("track", "ai"))[0] == "Aida"       # typed in letters it is what was typed
+    assert _names(search("artist", "愛"))[0] == "愛"
 
 
 def test_the_artist_a_word_names_brings_his_title_and_no_one_elses(search):
@@ -248,13 +345,34 @@ def test_the_assistant_finds_by_the_same_words_in_the_same_order(ask):
     everything = ask("moon", corpus="all")
     last_owned = max(i for i, (title, owned) in enumerate(everything) if owned and "Moon" in title)
     assert last_owned < everything.index(("Moon", False))
-    assert ask("bach", corpus="all")[0] == ("Prelude in G", True)
+    assert ask("bach", corpus="all")[0] == ("Prelude in G", True)       # his artist's, named so
+    # as likely by their own title as by their album or artist: their own first
+    assert [t for t, _ in ask("moon")][-3:] == ["Brain Damage", "Time", "First Light"]
     assert ask("hello adele")[0] == ("Hello", True)
     assert ask("metallica one", corpus="all")[0] == ("One", False)
     assert ask(artist="rem") == [("Stand", True)]
     assert ask(artist="pink", corpus="all", album="funhouse") == [("Sober", False)]
     assert ask("÷", corpus="all") == [("÷", False)]
     assert [t for t, _ in ask(album="dark side moon")] and {t for t, _ in ask(album="dark side moon")} == {"Time", "Brain Damage"}
+
+
+def test_a_title_that_is_the_word_over_again_is_not_cut(search, scratch_dsn, monkeypatch):
+    """A common word's titles are cut by their order alone (Match.order): one
+    that repeats the word is as like it as the word itself."""
+    import discovery_engine
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("INSERT INTO tracks (id, title, title_latin) SELECT gen_random_uuid(), t, lower(t) FROM "
+                "(SELECT 'Ember ' || chr(96 + g) || ' tale' FROM generate_series(1, 9) g "
+                " UNION ALL SELECT 'Ember Ember Ember') x(t) RETURNING id")
+    ids = [r[0] for r in cur.fetchall()]
+    try:
+        monkeypatch.setattr(discovery_engine._matched_core, "__defaults__", (3, None))
+        assert search("track", "ember")[0] == ("Ember Ember Ember", 1.0)
+    finally:
+        cur.execute("DELETE FROM tracks WHERE id = ANY(%s::uuid[])", (ids,))
+        conn.close()
 
 
 def test_the_assistants_own_are_cut_among_his_own(ask, scratch_dsn):

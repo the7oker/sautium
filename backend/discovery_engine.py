@@ -1080,10 +1080,10 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     # laterals for every (matched x link) pair — measured 9.2s vs 38ms isolated.
     #
     # slim stays a slim projection (id/score/uncapped/n) so L.surface's pile of
-    # correlated subqueries only runs for the rows that survive. Its pool is
-    # limit+offset, not limit: the dominance cut below divides by `SELECT MAX(score)
-    # FROM slim`, so the LEADER must stay inside slim on every page — paging slim
-    # itself would rebase the bar on each page's own top row and let junk back in.
+    # correlated subqueries only runs for the rows that survive. The dominance cut
+    # is made in `pre`, over every candidate and against the best score of all: a
+    # row it drops may stand ahead of one it keeps (`mine`), and dropped after the
+    # LIMIT it would leave its page short, which reads as the end of the list.
     # The two ORDER BYs are the same key sequence (score, uncapped, owned,
     # matched-atom count, identity, pk) — the outer one re-sorts what slim picked, so
     # a divergence would scramble the very ties slim ordered and make OFFSET pages
@@ -1111,22 +1111,21 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
            f"MAX(m.u_lex) AS ulex, COUNT(*) AS n "
            f"FROM matched m {link} "
            f"WHERE m.s_up > 0 OR m.s_lex > 0 OR m.s_name > 0 OR m.s_up IS NULL GROUP BY lk.lid), "
-           f"pre AS (SELECT s0.*, MAX(s0.score) OVER () AS top, "
-           f"rank() OVER (ORDER BY s0.mine DESC, s0.score DESC NULLS LAST, s0.uncapped DESC NULLS LAST) AS rk "
+           f"pre AS (SELECT s0.*, rank() OVER (ORDER BY s0.mine DESC, s0.score DESC NULLS LAST, s0.uncapped DESC NULLS LAST) AS rk "
+           f"FROM (SELECT s1.*, MAX(s1.score) OVER () AS top "
            f"FROM (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n, {mine} AS mine "
            f"FROM (SELECT lid, bool_or(mine) AS mine FROM ({cand}) c0 GROUP BY lid) cd "
            f"JOIN {L.table} ON {L.pk} = cd.lid "
            f"LEFT JOIN rolled r ON r.lid = {L.pk} "
-           f"{' '.join(own_lat)}{where}) s0), "
-           f"slim AS (SELECT pre.id, pre.score, pre.uncapped, pre.n, pre.mine, pre.top "
+           f"{' '.join(own_lat)}{where}) s1) s0 "
+           f"WHERE s0.score IS NULL OR s0.score >= {_DOMINANCE_CUT} * s0.top), "
+           f"slim AS (SELECT pre.id, pre.score, pre.uncapped, pre.n, pre.mine "
            f"FROM pre JOIN {L.table} ON {L.pk} = pre.id "
            f"WHERE pre.rk <= {pool} "
            f"ORDER BY {order_slim} "
            f"LIMIT {pool}) "
            f"SELECT {L.pk} AS id, {L.name_col} AS name, slim.score{L.surface} "
            f"FROM slim JOIN {L.table} ON {L.pk} = slim.id "
-           f"WHERE slim.score IS NULL "
-           f"OR slim.score >= {_DOMINANCE_CUT} * slim.top "
            f"ORDER BY {order_out} "
            f"LIMIT {int(limit)} OFFSET {int(offset)}")
     return sql, _bind_params(tools, active)

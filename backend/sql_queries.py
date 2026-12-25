@@ -347,6 +347,10 @@ _WORDS_MAX = 12     # of a longer query, its first twelve
 _SPELT_WORDS = 3
 _SIGN_FOR = {"i": "[i!¡]", "s": "[s$]"}
 
+# Han, kana and Hangul are read by syllables that many words share: 愛 is "ai",
+# and so are the beginnings of Aida and Aime.
+_BY_SOUND = re.compile("[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
 
 def _spellings(words: list[str]) -> list[str]:
     """The Latin forms of a name spelt with its letters apart, or together."""
@@ -381,8 +385,10 @@ def _signs(words: list[str]) -> tuple[list[str], str]:
 # ahead ("john williams", of the 5 000 Johns) — and their titles are read for
 # the rest. Of two words or more, and only where neither holds them all: a
 # title that does is found by itself, and an artist's name alone brings none of
-# his titles ("the beatles" is no question about their every song).
+# his titles ("the beatles" is no question about their every song). An artist is
+# looked for by the words that tell one: 20 000 names hold a "the".
 _HALVES_WORDS = 8
+_NO_ONES = frozenset("a an and at by for from in of on or the to with".split())
 _HALVES_ARTISTS = 200
 _HALVES = {"albums": ("album_artists", "album_id"), "tracks": ("track_artists", "track_id")}
 
@@ -391,7 +397,9 @@ class Match(NamedTuple):
     score: str       # 0..1
     retrieve: str    # what an index serves
     order: str       # the score, cheap enough for a common word's 350 000 titles
-    whole: str       # it holds every word typed whole, or begins with what was typed
+    whole: str       # it is named so: it holds every word typed whole (Typed._joined:
+                     # side by side) or begins with what was typed, and by its own
+                     # letters where the reading is of sounds (_BY_SOUND)
 
 
 class Typed:
@@ -406,6 +414,11 @@ class Typed:
         self.params = {f"{key}q": q}
         # The longest first: of the titles another arm brings, most lack it
         self._words = sorted(list(dict.fromkeys(ql.split()))[:_WORDS_MAX], key=len, reverse=True) if ql else []
+        # Asked for side by side alone: one word said over ("no no" is no title
+        # with a "no"), and one typed word that reads as several, as those of a
+        # script without spaces do (aoi is "qing i")
+        self._joined = len(self._words) < 2 or len(re.findall(r"\w+", q)) < 2
+        self._by_sound = bool(_BY_SOUND.search(q))
         if not ql:
             return
         self.params |= {f"{key}ql": ql, f"{key}pfx": ql + "%"}
@@ -444,7 +457,12 @@ class Typed:
                             + [f"{latin} ~ {self._p(f'w{s}')}" for s in slots])
 
     def _every(self, latin: str) -> str:
-        return self._holds(latin, *range(len(self._words)))
+        return self._holds(latin, *(("p",) if self._joined else range(len(self._words))))
+
+    def _named(self, held: str, col: Optional[str]) -> str:
+        if not self._by_sound:
+            return f"({held})"
+        return f"(({held}) AND position({self._p('q')} in {col}) > 0)" if col else "false"
 
     def name(self, latin: str, col: Optional[str] = None) -> Match:
         """A name by its Latin form `latin`: its likeness by trigrams, its
@@ -456,6 +474,8 @@ class Typed:
             # Trigrams too: an assistant's process without the transliterator
             # reads no Latin form of another script
             same = self._itself(col or latin)
+            if not any(c.isalnum() for c in self.params[f"{self._key}q"]):
+                return same     # signs have no trigram, and `%` would scan the table for none
             score = f"GREATEST({same.score}, similarity({col or latin}, {p('q')}))"
             return Match(score, f"({same.retrieve} OR {col or latin} {like} {p('q')})", score, same.whole)
         style = "psycopg" if self._psycopg else "sqlalchemy"
@@ -465,6 +485,8 @@ class Typed:
         found = [f"{latin} {like} {p('ql')}", f"{latin} LIKE {p('pfx')}",
                  word_retrieve(p("ql"), latin, style)]
         whole = [f"{latin} LIKE {p('pfx')}", f"({self._every(latin)})"]
+        if not self._joined:
+            scores.append(f"CASE WHEN {self._every(latin)} THEN {WORDS_APART} ELSE 0 END")
         if self._spelt:
             slots = [f"spelt{i}" for i in range(len(self._spelt))]
             spelt = " OR ".join(f"({self._holds(latin, slot)})" for slot in slots)
@@ -483,7 +505,7 @@ class Typed:
                 found.append(f"({signed}{p('wsigned')})")
                 whole.append(found[-1])
         score = f"GREATEST({', '.join(scores)})"
-        return Match(score, f"({' OR '.join(found)})", score, f"({' OR '.join(whole)})")
+        return Match(score, f"({' OR '.join(found)})", score, self._named(" OR ".join(whole), col))
 
     def title(self, latin: str, col: str) -> Match:
         """A title by its Latin form `latin`: its likeness by trigrams, for
@@ -492,7 +514,7 @@ class Typed:
             return self._itself(col)
         p, like = self._p, "%%" if self._psycopg else "%"
         every = self._every(latin)
-        apart = f"WHEN {every} THEN {WORDS_APART} " if len(self._words) > 1 else ""
+        apart = f"WHEN {every} THEN {WORDS_APART} " if not self._joined else ""
         tier = (f"CASE WHEN {latin} = {p('ql')} THEN 1.0 "
                 f"WHEN {latin} LIKE {p('pfx')} OR ({self._holds(latin, 'p')}) THEN {WORD_ARM_WEIGHT} "
                 f"{apart}ELSE 0 END")
@@ -500,29 +522,33 @@ class Typed:
         alike = f"{latin} {like} {p('ql')}"
         likeness = f"similarity({latin}, {p('ql')})"
         score = f"GREATEST({likeness}, {tier})"
+        named = self._named(by_words, col)
+        # A title twice as long is not likelier than its words say, unless it is
+        # them over again (Love Love Love), so a common word's titles are cut
+        # without reading their likeness
+        over = f"{latin} LIKE {p('pfx')} AND btrim(replace({latin}, {p('ql')}, '')) = ''"
         if len(self.ql) < 3:
             # Of two letters the likeness finds nothing the words do not, at
             # a second a query on 3.4 M titles
-            return Match(score, f"({by_words})", tier, f"({by_words})")
-        # A title twice as long is not likelier than its words say, so a
-        # common word's titles are cut without reading their likeness
+            return Match(score, f"({by_words})", f"CASE WHEN {over} THEN 1.0 ELSE {tier} END", named)
         # (the arm that brings the most rows is asked of them first: one common
         # word's titles, or what is like a phrase)
         found = [by_words, alike] if len(self._words) == 1 else [alike, by_words]
         return Match(score, f"({' OR '.join(found)})",
                      f"CASE WHEN length({latin}) > {2 * len(self.ql)} "
-                     f"THEN COALESCE(NULLIF({tier}, 0), {likeness}) ELSE {score} END",
-                     f"({by_words})")
+                     f"THEN CASE WHEN {over} THEN 1.0 ELSE COALESCE(NULLIF({tier}, 0), {likeness}) END "
+                     f"ELSE {score} END", named)
 
     def halves(self, table: str, row: str) -> Optional[Match]:
         """A row of `table` (albums, tracks) by its title and its primary
         artist's name together; None where there is nothing to halve. An
         artist's name is matched in the title's stead, so the row is not
         named by what was typed (`whole` is never true)."""
-        if not self.ql or not 2 <= len(self._words) <= _HALVES_WORDS:
+        if not self.ql or self._joined or len(self._words) > _HALVES_WORDS:
             return None
         link, col = _HALVES[table]
         slots = range(len(self._words))
+        tell = [i for i in slots if self._words[i] not in _NO_ONES] or slots
 
         def named(i) -> str:
             others = " + ".join(f"(hn.name_latin LIKE {self._p(f'in{j}')})::int" for j in slots if j != i)
@@ -539,7 +565,7 @@ class Typed:
                  f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql')}))) "
                  f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
                  f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
-        found = (f"{row}.id IN (SELECT ht.id FROM ({' UNION '.join(named(i) for i in slots)}) hn "
+        found = (f"{row}.id IN (SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
                  f"JOIN artists ha ON ha.id = hn.id "
                  f"JOIN {link} hl ON hl.artist_id = ha.id AND hl.role = 'primary' "
                  f"JOIN {table} ht ON ht.id = hl.{col} "

@@ -548,25 +548,32 @@ implementation details live in the code, DB and git history.
     against 0.9–1.2 s. The spaces are spelled out because pg_trgm takes no
     trigram from `\m` and `\M` (a two-letter word then scanned the table).
     The words side by side score a beginning's 0.85, every word somewhere in
-    the title 0.7. Under three letters the likeness is not asked: it found
-    nothing the words did not, at up to a second. Not found: a misspelt word
-    inside a long title, and a last word half typed.
+    the title 0.7, and in a name too ("the band" finds an owned "… Zager
+    Band"). One word said over ("no no") is asked for as it was said. Under
+    three letters the likeness is not asked: it found nothing the words did
+    not, at up to a second. Not found: a misspelt word inside a long title, and
+    a last word half typed.
   - *The order*: what he owns AND what is named so — by whole words, or
     beginning with what was typed — comes before anything he does not own, an
     exact name or title included (`discovery_engine._mine`); then the score,
     ownership breaking its ties. By the thing's own name only: what is found
-    by its tracks' titles passes nothing. With only his own shown the score
-    alone orders, as before. Where he owns 500 titles or more by one word
-    ("love", "the") the list ends before an exact title he does not own: a
+    by its tracks' titles passes nothing, nor does what only sounds like Han,
+    kana or Hangul (愛 is read "ai", as Aida begins). With only his own shown
+    the score alone orders, as before. Where he owns 500 titles or more by one
+    word ("love", "the") the list ends before an exact title he does not own: a
     word of its artist brings it.
   - *A container's lift no longer adds to its own name* (the better of the two
     counts): added, "Radar Men from the Moon", who have a track "Moon", stood
-    over the artist Moon.
+    over the artist Moon. The dominance cut is made over every candidate before
+    the page is taken: made after, a dropped row ahead of a kept one would leave
+    the page short, and the list would end there.
   - *A title and its artist share the words* ("adele hello", "hello adele"):
     each word in the title or in its primary artist's name, for two to eight
-    words. The names come first, 200 for each word, those holding more of the
-    words and the shortest ahead. 10–110 ms, up to 0.4 s for three words every
-    classical name holds.
+    words, where neither holds them all (an artist's name alone brings none of
+    his titles). The names come first, 200 for each word that tells one ("the"
+    does not), those holding more of the words and the shortest ahead. Not for
+    one word typed without a space in a script that has none (周杰倫晴天).
+    10–110 ms, up to 0.4 s for three words every classical name holds.
   - *Names of initials and signs*: "rem", "acdc", "pink" find R.E.M., AC/DC
     and P!nk by the Latin forms such a name has ("r e m", "ac dc", "p nk"), a
     few ms each. What has no Latin form ("!!!", "÷") is found typed exactly.

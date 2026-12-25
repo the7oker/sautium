@@ -29,13 +29,16 @@ from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, Typed, best_rip_order, o
 # does not own, then the score, ownership breaking its ties (CREDITS-1 Q13).
 # Asked for his own alone (`owned_only`), the cut is made among his own.
 def _matched(m: Match, table: str, row: str, name: str, owned: str, limit: int, join: str = "") -> str:
+    # The score is read of the few kept (of a common word's titles it is a third
+    # of the time), and once: a match that joins its tracks is MATERIALIZED, or
+    # the score is read again for every track of a matched artist
     return f"""
-    SELECT {row}.id, {m.score} AS s,
-           (NOT %(owned_only)s AND {m.whole} AND {owned}) IS TRUE AS mine
-    FROM {table} {row} {join}
-    WHERE {m.retrieve} AND (NOT %(owned_only)s OR {owned})
-    ORDER BY mine DESC, {m.order} DESC, ({owned}) DESC, {row}.{name}, {row}.id
-    LIMIT {limit}"""
+    SELECT {row}.id, {m.score} AS s, {row}.mine
+    FROM (SELECT {row}.*, (NOT %(owned_only)s AND {m.whole} AND {owned}) IS TRUE AS mine
+          FROM {table} {row} {join}
+          WHERE {m.retrieve} AND (NOT %(owned_only)s OR {owned})
+          ORDER BY mine DESC, {m.order} DESC, ({owned}) DESC, {row}.{name}, {row}.id
+          LIMIT {limit}) {row}"""
 
 
 def _titled(m: Match, kind: str, row: str, limit: int) -> str:
@@ -44,7 +47,9 @@ def _titled(m: Match, kind: str, row: str, limit: int) -> str:
 
 
 def _artist_match(typed: Typed) -> str:
-    return _matched(typed.name("a.name_latin", "a.name"), "artists", "a", "name", ARTIST_OWNED, 25)
+    # Asked once a row (the fence): of a composer it is a millisecond and more
+    return _matched(typed.name("a.name_latin", "a.name"), "artists", "a", "name", "own.has", 25,
+                    f"CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS has OFFSET 0) own")
 
 
 def _album_match(typed: Typed) -> str:
@@ -65,9 +70,9 @@ def _halves_match(typed: Typed) -> str | None:
 # files (here or at the HQPlayer — owned_files), a not-owned one through its
 # MusicBrainz tracklist.
 _ALB_TRACKS = """
-    SELECT atr.track_id, alb.s, alb.mine FROM alb JOIN album_tracks atr ON atr.album_id = alb.id
+    SELECT atr.track_id, alb.s, alb.mine, false AS titled FROM alb JOIN album_tracks atr ON atr.album_id = alb.id
     UNION ALL
-    SELECT f.track_id, alb.s, alb.mine FROM alb
+    SELECT f.track_id, alb.s, alb.mine, false FROM alb
       JOIN album_variants av ON av.album_id = alb.id
       JOIN owned_files f ON f.album_variant_id = av.id"""
 
@@ -415,23 +420,24 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
     if query:
         typed = _typed(query, "t_")
         params |= typed.params
-        ctes += [f"art AS ({_artist_match(typed)})", f"alb AS ({_album_match(typed)})",
-                 f"trk AS ({_track_match(typed)})"]
-        cand += ["SELECT id AS track_id, s, mine FROM trk",
-                 "SELECT ta.track_id, art.s, art.mine FROM art "
+        ctes += [f"art AS MATERIALIZED ({_artist_match(typed)})", f"alb AS MATERIALIZED ({_album_match(typed)})",
+                 f"trk AS MATERIALIZED ({_track_match(typed)})"]
+        # Among equals the one whose own title is the likelier goes first
+        cand += ["SELECT id AS track_id, s, mine, true AS titled FROM trk",
+                 "SELECT ta.track_id, art.s, art.mine, false FROM art "
                  "JOIN track_artists ta ON ta.artist_id = art.id AND ta.role = 'primary'",
                  _ALB_TRACKS]
         halves = _halves_match(typed)
         if halves:
-            ctes.append(f"hlv AS ({halves})")
-            cand.append("SELECT id, s, mine FROM hlv")
+            ctes.append(f"hlv AS MATERIALIZED ({halves})")
+            cand.append("SELECT id, s, mine, true FROM hlv")
 
     if artist:
         typed = _typed(artist, "a_")
         params |= typed.params
         if seed == "artist":
-            ctes.append(f"art AS ({_artist_match(typed)})")
-            cand.append("SELECT ta.track_id, art.s, art.mine FROM art "
+            ctes.append(f"art AS MATERIALIZED ({_artist_match(typed)})")
+            cand.append("SELECT ta.track_id, art.s, art.mine, false AS titled FROM art "
                         "JOIN track_artists ta ON ta.artist_id = art.id AND ta.role = 'primary'")
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
@@ -442,8 +448,8 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         typed = _typed(composer, "c_")
         params |= typed.params
         if seed == "composer":
-            ctes.append(f"cmp AS ({_artist_match(typed)})")
-            cand.append("SELECT tc.track_id, cmp.s, cmp.mine FROM cmp "
+            ctes.append(f"cmp AS MATERIALIZED ({_artist_match(typed)})")
+            cand.append("SELECT tc.track_id, cmp.s, cmp.mine, false AS titled FROM cmp "
                         "JOIN track_credits tc ON tc.artist_id = cmp.id AND tc.role = 'composer'")
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM track_credits tc
@@ -454,7 +460,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         typed = _typed(album, "b_")
         params |= typed.params
         if seed == "album":
-            ctes.append(f"alb AS ({_album_match(typed)})")
+            ctes.append(f"alb AS MATERIALIZED ({_album_match(typed)})")
             cand.append(_ALB_TRACKS)
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM albums al
@@ -487,6 +493,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         cand AS ({' UNION ALL '.join(cand)}),
         best AS (
             SELECT cand.track_id, MAX(cand.s) AS score, bool_or(cand.mine) AS mine,
+                   MAX(cand.s) FILTER (WHERE cand.titled) AS titled,
                    EXISTS (SELECT 1 FROM owned_files f
                            WHERE f.track_id = cand.track_id) AS is_owned
             FROM cand GROUP BY cand.track_id
@@ -494,7 +501,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         top AS (
             SELECT * FROM best
             WHERE (NOT %(owned_only)s OR is_owned){where_extra}
-            ORDER BY (mine AND is_owned) DESC, score DESC, is_owned DESC
+            ORDER BY (mine AND is_owned) DESC, score DESC, is_owned DESC, titled DESC NULLS LAST, track_id
             LIMIT %(pool)s
         )
         SELECT t.id::text AS track_id, t.title, top.is_owned,
@@ -511,7 +518,8 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
         JOIN tracks t ON t.id = top.track_id
         {_OWN_LATERAL}
         {_PH_LATERAL}
-        ORDER BY (top.mine AND top.is_owned) DESC, top.score DESC, top.is_owned DESC, artist, album
+        ORDER BY (top.mine AND top.is_owned) DESC, top.score DESC, top.is_owned DESC, top.titled DESC NULLS LAST,
+                 artist, album, t.title, t.id
         LIMIT %(limit)s
     """
     return q(sql, params)
