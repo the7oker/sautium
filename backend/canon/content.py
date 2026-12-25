@@ -22,6 +22,8 @@ Read-only `resolve_artist`; apply is separate. Indexes: `mb_recording(artist_cre
 import logging
 import re
 from collections import Counter
+from dataclasses import dataclass, field
+from typing import Optional
 
 import psycopg2.extras
 from sqlalchemy import text as _sql
@@ -34,14 +36,14 @@ from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
-from canon.match import (_candidates, _exact_mbids, match_whole_gids, _name_exact_gids, _own_spellings, part_mbids,
-                         registered_whole, respelt_whole)
+from canon.match import (SPECIAL_PURPOSE_ARTISTS, _candidates, _exact_mbids, match_whole_gids, _name_exact_gids,
+                         _own_spellings, names_nobody, part_mbids, registered_whole, respelt_whole)
 from desktop.p2p.mb_slice_queries import name_spellings
 from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
-from release_groups import names_edition, release_group_cluster, simplify_edition_name
+from release_groups import edition_clusters, names_edition, release_group_cluster, simplify_edition_name
 from uuid_utils import album_uuid, artist_uuid, normalize
 
 logger = logging.getLogger(__name__)
@@ -127,7 +129,8 @@ _UNCONFIRMED_BINDINGS = """
 # Cascade passes (cheap→specialised), each re-tried only on the prior residue:
 #   (label, exact_dur_tol, fuzzy_dur_tol, fuzzy_sim, min_matched, coverage_frac, cap_min_to_ntracks)
 # cap=True lets a single tight (title+duration) match verify a 1-track album
-# (min(minm, ntracks)); cap=False keeps minm as a hard floor so the loosest
+# (min(minm, ntracks); on a title merely alike only for who the artist is
+# already: _verify); cap=False keeps minm as a hard floor so the loosest
 # title-only pass never verifies a 1-track album on one unanchored match.
 # Exact and fuzzy carry SEPARATE duration tolerances — "weaker name ⇒ tighter
 # timing" (Valerii): an exact title plus edition/remaster drift is safe at ±25,
@@ -149,8 +152,33 @@ _CASCADE = [
 
 def _norm(col: str) -> str:
     # Unicode-safe: keep alnum (incl Cyrillic/accented); punctuation → space so
-    # "Part 1-5" → "part 1 5" (not "15"); then collapse + trim.
-    return f"btrim(regexp_replace(lower(btrim({col})),'[^[:alnum:]]+',' ','g'))"
+    # "Part 1-5" → "part 1 5" (not "15"); then collapse + trim. Composed first
+    # (NFC, as uuid_utils.normalize_key): a tag taken from a Mac's file name
+    # holds its accents as marks of their own, which are no alnum, and Hangul
+    # as single letters.
+    return f"btrim(regexp_replace(lower(btrim(normalize({col}, NFC))),'[^[:alnum:]]+',' ','g'))"
+
+
+# The mix a title names in brackets, without the word for it: "paul oakenfold"
+# of "Song (Kilnworks Remix)", NULL where none is named ("Song (Remix)").
+_MIX_WORDS = r"re-?mix|re-?mixed|rmx|mix|dub|re-?edit|edit|re-?work|re-?worked|vip|bootleg"
+_MIX_DRIFT_S = 2     # how far two cuts named otherwise may be apart and still be one
+
+
+def _mix(col: str) -> str:
+    named = rf"substring(lower({col}) from '[\(\[]([^()\[\]]*\m(?:{_MIX_WORDS})\M[^()\[\]]*)[\)\]]')"
+    whose = rf"regexp_replace({named}, '\m(?:{_MIX_WORDS}|by)\M', ' ', 'g')"
+    return f"nullif({_norm(whose)}, '')"
+
+
+def _other_mix(a: str, b: str, apart: str) -> str:
+    """Two titles that each name a mix, and different ones, are two
+    recordings of one song however alike they read ("(A Remix)", "(B
+    Remix)"), unless they last alike (L5). `apart` is the seconds between
+    them, NULL where MusicBrainz has no length: then the names alone say."""
+    return (f"({a} IS NOT NULL AND {b} IS NOT NULL AND similarity({a}, {b}) < 0.4 "
+            f"AND position({a} in {b}) = 0 AND position({b} in {a}) = 0 "
+            f"AND coalesce({apart} > {_MIX_DRIFT_S}, TRUE))")
 
 
 # Materialise the candidate artist(s)' recordings into a session temp table once.
@@ -162,7 +190,7 @@ cand_credit AS (
     FROM cand c JOIN mb_artist_credit_name acn ON acn.artist = c.id
 )
 SELECT rec.id, rec.gid::text AS rec_mbid, cc.artist_mbid,
-       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums
+       {_norm('rec.name')} AS rname, rec.length, title_numbers(rec.name) AS nums, {_mix('rec.name')} AS mix
 FROM mb_recording rec JOIN cand_credit cc ON cc.artist_credit = rec.artist_credit
 UNION
 -- per-release TRACK variants: identity stays the recording, only the matchable
@@ -176,7 +204,7 @@ UNION
 -- holds it (CANON-COST-2 §2.3: Nonesuch's "Music for 18 Musicians", its
 -- tracks credited to Steve Reich, its recordings to Steve Reich and Musicians)
 SELECT rec.id, rec.gid::text, cc.artist_mbid,
-       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name)
+       {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name), {_mix('mt.name')}
 FROM mb_track mt
 JOIN cand_credit cc ON cc.artist_credit = mt.artist_credit
 JOIN mb_recording rec ON rec.id = mt.recording
@@ -191,11 +219,11 @@ WHERE {_norm('mt.name')} <> {_norm('rec.name')}
 # materialises the producer once per album into _gtracks, indexed as _recs is)
 # and the track layer's per-file stamp: every track of the group's releases but
 # bootlegs and pseudo-releases, with its name as the cascade compares names, its
-# numbers, its length (the track's, else the recording's), its position and both
+# numbers, its mix, its length (the track's, else the recording's), its position and both
 # credits. `{rg}` is the group's MBID.
 _GROUP_TRACKS_SQL = f"""
     SELECT rec.id AS rid, rec.gid::text AS rec_mbid, {_norm('mt.name')} AS nt,
-           title_numbers(mt.name) AS nums, coalesce(mt.length, rec.length) AS len,
+           title_numbers(mt.name) AS nums, {_mix('mt.name')} AS mix, coalesce(mt.length, rec.length) AS len,
            md.position AS disc, mt.position AS pos, mt.artist_credit AS tac, rec.artist_credit AS rac
       FROM mb_release_group g
       JOIN mb_release rl ON rl.release_group = g.id
@@ -206,12 +234,14 @@ _GROUP_TRACKS_SQL = f"""
      WHERE g.gid = {{rg}}"""
 # A group track `{g}` fits an owned title `{o}` (ntitle, nums, dur) under the
 # asking layer's gate: the exact title within {tol}, a close one (pg_trgm's %%,
-# the session's threshold) within {ftol} whose numbers agree. A group track with
-# no length fits by its title alone, as a lengthless _recs row does.
+# the session's threshold) within {ftol} whose numbers agree and which names no
+# other mix. A group track with no length fits by its title alone, as a
+# lengthless _recs row does.
 _GROUP_FIT = {
     "exact": "{g}.nt = {o}.ntitle AND ({g}.len IS NULL OR abs({g}.len / 1000.0 - {o}.dur) <= {tol})",
     "close": ("{g}.nt %% {o}.ntitle AND ({g}.len IS NULL OR abs({g}.len / 1000.0 - {o}.dur) <= {ftol})"
-              " AND NOT title_numbers_disagree({g}.nums, {o}.nums)"),
+              " AND NOT title_numbers_disagree({g}.nums, {o}.nums)"
+              " AND NOT " + _other_mix("{g}.mix", "{o}.mix", "abs({g}.len / 1000.0 - {o}.dur)")),
 }
 
 
@@ -247,7 +277,8 @@ SELECT DISTINCT ag.album_id, gt.* FROM _agroup ag CROSS JOIN LATERAL ({_GROUP_TR
 # of the group's, the one at the file's own position first. A candidate
 # whose title disagrees with the file's on a catalogue number, a No. or a
 # movement numeral is no candidate in any arm (§2.2: a fuzzy "Spring: I." is
-# not "… No. 1: II. Largo"); among fuzzy hits the closer title wins first.
+# not "… No. 1: II. Largo"), nor one that names another mix (_other_mix); among
+# fuzzy hits the closer title wins first.
 # The cascade's grain is (album, track): a group track is at the track's position
 # when a file of the track on this album sits there (two "Pulses" of one title,
 # CANON-TRACKS-1's occurrences).
@@ -260,7 +291,8 @@ _GROUP_AT_POS = """(EXISTS (SELECT 1 FROM media_files pf JOIN album_variants pv 
 _MATCH_SQL = f"""
 WITH owned AS (
     SELECT a.id::text AS album_id, t.id::text AS track_id,
-           {_norm('t.title')} AS ntitle, title_numbers(t.title) AS nums, mf.duration_seconds::float AS dur
+           {_norm('t.title')} AS ntitle, title_numbers(t.title) AS nums, {_mix('t.title')} AS mix,
+           mf.duration_seconds::float AS dur
     FROM albums a
     JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
         AND aa.artist_id=%(artist)s::uuid
@@ -287,6 +319,7 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
     FROM owned o JOIN _recs r ON r.rname %% o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(fdurtol)s)
         AND NOT title_numbers_disagree(r.nums, o.nums)
+        AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- timing arm, BIDIRECTIONAL containment: dirty owned title CONTAINS the
     -- recording's full name ("artist - fever" ⊃ "fever"), or the recording
@@ -302,6 +335,7 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
         AND r.length IS NOT NULL AND o.dur IS NOT NULL
         AND abs(r.length/1000.0 - o.dur) <= 5
         AND NOT title_numbers_disagree(r.nums, o.nums)
+        AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- the album group's own tracks (_gtracks: empty while the cascade verifies);
     -- the artist a pick votes for is the candidate its recording reached _recs
@@ -328,7 +362,7 @@ grp AS (    -- the recordings of each album's group in _agroup
     JOIN mb_track mt ON mt.medium = md.id
     WHERE ag.album_id = ANY(%(albums)s::text[])
 )
-SELECT DISTINCT ON (c.album_id, c.track_id) c.album_id, c.track_id, c.rec_mbid, c.artist_mbid,
+SELECT DISTINCT ON (c.album_id, c.track_id) c.album_id, c.track_id, c.rec_mbid, c.artist_mbid, c.exact,
        c.dd IS NOT NULL AS timed
 FROM cand c LEFT JOIN grp ON grp.album_id = c.album_id AND grp.recording = c.rid
 ORDER BY c.album_id, c.track_id, c.exact DESC, (grp.recording IS NULL), c.at_pos DESC, (c.dd IS NULL),
@@ -360,7 +394,8 @@ _TRACK_MATCH = f"""
 WITH owned AS (
     SELECT t.id::text AS track_id,
            {_norm("regexp_replace(t.title, %(strip)s, '', 'i')")} AS ntitle,
-           title_numbers(t.title) AS nums, min(mf.duration_seconds::float) AS dur
+           title_numbers(t.title) AS nums, {_mix("regexp_replace(t.title, %(strip)s, '', 'i')")} AS mix,
+           min(mf.duration_seconds::float) AS dur
     FROM tracks t
     JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
         AND ta.artist_id = %(artist)s::uuid
@@ -379,6 +414,7 @@ cand AS (
     FROM owned o JOIN _recs r ON r.rname %% o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(durtol)s)
         AND NOT title_numbers_disagree(r.nums, o.nums)
+        AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
     UNION ALL
     -- timing arm (see _MATCH_SQL): bidirectional containment + REQUIRED tight duration
     SELECT o.track_id, r.rec_mbid, r.artist_mbid, FALSE,
@@ -389,6 +425,7 @@ cand AS (
         AND r.length IS NOT NULL AND o.dur IS NOT NULL
         AND abs(r.length/1000.0 - o.dur) <= 5
         AND NOT title_numbers_disagree(r.nums, o.nums)
+        AND NOT {_other_mix('r.mix', 'o.mix', 'abs(r.length/1000.0 - o.dur)')}
 )
 SELECT DISTINCT ON (track_id) track_id, rec_mbid, artist_mbid, exact, dd IS NOT NULL AS timed
 FROM cand ORDER BY track_id, exact DESC, (dd IS NULL), sim DESC, dd, rec_mbid
@@ -431,7 +468,8 @@ UPDATE {table} f SET recording_mbid = coalesce((
     SELECT g.rec_mbid::uuid
       FROM (SELECT al.musicbrainz_id AS rg,
                    {_norm("regexp_replace(t.title, %(strip)s, '', 'i')")} AS ntitle,
-                   title_numbers(t.title) AS nums, f.duration_seconds::float AS dur
+                   title_numbers(t.title) AS nums, {_mix("regexp_replace(t.title, %(strip)s, '', 'i')")} AS mix,
+                   f.duration_seconds::float AS dur
               FROM album_variants av
               JOIN albums al ON al.id = av.album_id
               JOIN tracks t ON t.id = f.track_id
@@ -481,15 +519,11 @@ WITH owned AS (
     GROUP BY a.id, t.id, t.title, mf.duration_seconds
 ),
 nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM owned GROUP BY album_id),
-atitle AS (   -- atitle = normalized title; abase = the same with edition/disc suffixes
-              -- stripped (base_title, built in _abase) so "X (Deluxe Edition)" and
-              -- "X - Esper Definitive Edition - The Score" still corroborate RG "X" by name.
-              -- A copy asked alone is named as it would be lifted (_abase.title).
-    SELECT a.id::text AS album_id, {_norm('coalesce(ab.title, a.title)')} AS atitle,
-           coalesce({_norm('ab.base')}, {_norm('coalesce(ab.title, a.title)')}) AS abase
-    FROM albums a
-    LEFT JOIN _abase ab ON ab.album_id = a.id::text
-    WHERE a.id = ANY(%(albums)s::uuid[])),
+atitle AS (   -- each name the album is asked by (_abase): atitle, normalized; abase, the
+              -- same with edition/disc suffixes stripped (base_title), so "X (Deluxe
+              -- Edition)" and "X - Esper Definitive Edition - The Score" still
+              -- corroborate RG "X" by name. Accents aside, as a tag often leaves them out
+    SELECT album_id, f_unaccent({_norm('title')}) AS atitle, f_unaccent({_norm('base')}) AS abase FROM _abase),
 cand AS (   -- title candidates within a GENEROUS duration band (the band is a perf bound on
             -- mega-bootlegged artists, not a correctness lever — studio recordings sit within
             -- seconds of the owned file); exact (=) and fuzzy (%%) each use their _recs index
@@ -507,7 +541,8 @@ fit AS (   -- per (owned album, owned track, release): how close the release's c
            -- tie-break over a timed one that fits
     SELECT c.album_id, c.track_id, md.release AS rel_id,
            min(coalesce(abs(coalesce(mt.length, c.rlen) - round(c.dur * 1000)::int),
-                        {_RG_DURTOL} * 1000)) AS d
+                        {_RG_DURTOL} * 1000)) AS d,
+           bool_or(coalesce(mt.length, c.rlen) IS NULL) AS unsaid   -- one of its tracks for it has no length
     FROM cand c
     JOIN mb_track mt ON mt.recording = c.rec_id
     JOIN mb_medium md ON md.id = mt.medium
@@ -519,10 +554,12 @@ rel_cov AS (   -- per (owned album, OFFICIAL release of ANY studio-primary type 
                -- of being forced onto a studio/live album it merely shares songs with. Early-cut to
                -- releases covering >= half the owned album: that is half the bidirectional gate, and
                -- it bounds the "a hit song rides hundreds of comps" join blow-up.
-    SELECT album_id, rg_mbid, rel_id, owned_cov, lendiff, total, is_comp, rgn FROM (
+    SELECT album_id, rg_mbid, rel_id, owned_cov, fits, off, lendiff, total, is_comp, rgn FROM (
         SELECT c.album_id, rg.gid::text AS rg_mbid, r.id AS rel_id, nt.total,
-               {_norm('rg.name')} AS rgn,
+               f_unaccent({_norm('rg.name')}) AS rgn,
                count(*) AS owned_cov, sum(c.d) AS lendiff,
+               count(*) FILTER (WHERE c.d <= {round(TRACK_LENGTH_FIT_S * 1000)}) AS fits,
+               count(*) FILTER (WHERE c.d > {round(TRACK_LENGTH_FIT_S * 1000)} AND NOT c.unsaid) AS off,
                EXISTS (SELECT 1 FROM mb_release_group_secondary_type_join j
                        JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
                        WHERE j.release_group = rg.id
@@ -547,24 +584,49 @@ rel_total AS (   -- true track count of just the candidate releases (the other h
     JOIN mb_track mt ON mt.medium = md.id
     GROUP BY d.rel_id
 ),
-valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
-             -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate
-             -- can't shadow a real lower-named match (which would wrongly NULL the album).
-    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.lendiff, rc.total, rt.n AS rel_total,
-           GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) AS namesim, rc.is_comp
+named AS (   -- the group's name against the album's: how like the likest, and whether one IS it
+    SELECT rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+           rt.n AS rel_total,
+           max(GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase))) AS namesim,
+           rc.rgn <> '' AND bool_or(rc.rgn IN (at.atitle, at.abase)) AS its_name
     FROM rel_cov rc
     JOIN rel_total rt ON rt.rel_id = rc.rel_id
     JOIN atitle at ON at.album_id = rc.album_id
-    WHERE rc.owned_cov::float >= 0.5 * rt.n   -- release-half: R is not mostly other tracks (owned-half pre-cut)
-      AND ((rc.owned_cov::float >= {_RG_OWNED_STRONG} * rc.total   -- strong content (>= a few tracks), OR
-            AND rc.owned_cov >= {_RG_MIN_CONTENT})
-           OR GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) >= {_RG_NAME_MIN})  -- name agrees (edition-stripped too)
-      AND (NOT rc.is_comp                                         -- a comp ALSO needs the name (fuzzy tracklists
-           OR GREATEST(similarity(rc.rgn, at.atitle), similarity(rc.rgn, at.abase)) >= {_RG_NAME_MIN})  -- overlap studio albums by content
+    GROUP BY rc.album_id, rc.rg_mbid, rc.rel_id, rc.owned_cov, rc.fits, rc.off, rc.lendiff, rc.total, rc.is_comp,
+             rt.n, rc.rgn
+),
+valid AS (   -- candidates passing the FULL bidirectional gate BEFORE ranking, so the name tie-break
+             -- picks the best-named VALID release and a high-name-sim near-miss that fails the gate
+             -- can't shadow a real lower-named match (which would wrongly NULL the album).
+    SELECT n.* FROM named n
+    WHERE n.owned_cov::float >= 0.5 * n.rel_total   -- release-half: R is not mostly other tracks (owned-half pre-cut)
+      AND ((n.owned_cov::float >= {_RG_OWNED_STRONG} * n.total   -- strong content (>= a few tracks), OR
+            AND n.owned_cov >= {_RG_MIN_CONTENT})
+           OR n.namesim >= {_RG_NAME_MIN})          -- name agrees (edition-stripped too)
+      AND (NOT n.is_comp                            -- a comp ALSO needs the name (fuzzy tracklists
+           OR n.namesim >= {_RG_NAME_MIN})          -- overlap studio albums by content)
+      -- an album held in part: a release of its own name holds every owned track and
+      -- more than as many again, so it fails the release-half, and a shorter live
+      -- album or EP of the same songs passed. No other name is the album's then: what
+      -- its lengths say is the positional pass's and the residue's to weigh (M1).
+      -- But for a release held whole whose lengths are no worse than that one's: a
+      -- single tagged by its A side, whose songs the album of that name has too. And a
+      -- single MusicBrainz has no lengths of: two files are seldom by chance just its two
+      AND (n.its_name OR NOT EXISTS (
+            SELECT 1 FROM named w WHERE w.album_id = n.album_id AND w.its_name
+               AND w.owned_cov = w.total AND w.owned_cov::float < 0.5 * w.rel_total
+               AND NOT (n.owned_cov = n.total AND n.rel_total = n.total
+                        AND (n.off = 0 AND n.total < {_RG_MIN_CONTENT}
+                             OR n.lendiff <= w.lendiff + {round(TRACK_LENGTH_FIT_S * 1000)} * n.total))))
 )
-SELECT album_id, rg_mbid,          -- among content-valid releases, the one whose RG NAME is most like the
+SELECT album_id, rg_mbid,          -- among content-valid releases: the one the album IS, exactly its tracks at
        (SELECT r.gid::text FROM mb_release r WHERE r.id = x.rel_id) AS rel_mbid
-FROM (                            -- owned title (tie-break, never a gate: a regional retitle with a lone
+FROM (                            -- their lengths (TRACK_LENGTH_FIT_S), whatever its name, unless one of the
+                                  -- album's own name holds every track and no length says otherwise (one
+                                  -- MusicBrainz lacks says nothing); one the content proves, or of its
+                                  -- name, before one that covers half of it and is let in by a likeness (a
+                                  -- hit collection's "Volume 1: The Record"); then the one whose RG NAME is
+                                  -- most like the owned title (tie-break, never a gate: a regional retitle with a lone
                                   -- match still wins on content; two sibling comps split by name). Then
                                   -- most covered, closest in size (rejects supersets / medleys), studio;
                                   -- then the closest by length, the MBIDs last: equal-named groups of
@@ -575,9 +637,14 @@ FROM (                            -- owned title (tie-break, never a gate: a reg
                                   -- without the dump re-checks on MusicBrainz's answer (canon.confirm).
     SELECT v.album_id, v.rg_mbid, v.rel_id,
            row_number() OVER (PARTITION BY v.album_id
-               ORDER BY v.namesim DESC, v.owned_cov DESC, abs(v.rel_total - v.total), v.is_comp,
+               ORDER BY (v.is_it AND NOT v.named_holds) DESC, (v.its_name OR v.strong) DESC,
+                        v.namesim DESC, v.owned_cov DESC, abs(v.rel_total - v.total), v.is_comp,
                         v.lendiff, v.rg_mbid, rl.gid) AS rn
-    FROM valid v JOIN mb_release rl ON rl.id = v.rel_id
+    FROM (SELECT *, fits = total AND rel_total = total AS is_it,
+                 bool_or(its_name AND owned_cov = total AND off = 0) OVER (PARTITION BY album_id) AS named_holds,
+                 owned_cov = total OR (owned_cov::float >= {_RG_OWNED_STRONG} * total
+                                       AND owned_cov >= {_RG_MIN_CONTENT}) AS strong
+            FROM valid) v JOIN mb_release rl ON rl.id = v.rel_id
 ) x WHERE x.rn = 1
 """
 
@@ -818,12 +885,20 @@ def arriving_albums(album_ids) -> set:
     return out
 
 
+# The names an album (`a`, its copies `av` that hold files) goes by: its files'
+# album tags, kept on the copies — never albums.title, which the canon writes:
+# asked by that, a group it once chose is its own best witness (M1).
+_TAGGED_AS = "coalesce(array_agg(DISTINCT av.raw_title) FILTER (WHERE av.raw_title IS NOT NULL), ARRAY[a.title])"
+
+
 def _owned_counts(artist_id):
+    """{album id: (its title, its tracks of the artist's, its files' album
+    tags)}, the artist's owned albums."""
     # Count only THIS artist's tracks (ta2): a shared/mixed album directory
     # otherwise inflates the denominator and the coverage gates become
     # unpassable — Alanis' 18 tracks inside a 38-file dir = 0.47 < every frac.
-    rows = db_query("""
-        SELECT a.id::text AS album_id, a.title, count(DISTINCT t.id) AS ntracks
+    rows = db_query(f"""
+        SELECT a.id::text AS album_id, a.title, count(DISTINCT t.id) AS ntracks, {_TAGGED_AS} AS tags
         FROM albums a
         JOIN album_artists aa ON aa.album_id=a.id AND aa.role='primary'
             AND aa.artist_id=%(id)s::uuid
@@ -834,15 +909,16 @@ def _owned_counts(artist_id):
             AND ta2.artist_id=%(id)s::uuid
         GROUP BY a.id, a.title
     """, {"id": str(artist_id)})
-    return {r["album_id"]: (r["title"], r["ntracks"]) for r in rows}
+    return {r["album_id"]: (r["title"], r["ntracks"], r["tags"]) for r in rows}
 
 
 def _group(rows):
     by_album: dict = {}
     for r in rows:
-        m = by_album.setdefault(r["album_id"], {"recs": {}, "amb": {}, "timed": 0})
+        m = by_album.setdefault(r["album_id"], {"recs": {}, "amb": {}, "timed": 0, "exact": 0})
         m["recs"][r["track_id"]] = r["rec_mbid"]
         m["timed"] += r["timed"]
+        m["exact"] += r["exact"]
         if r["artist_mbid"]:
             m["amb"][r["artist_mbid"]] = m["amb"].get(r["artist_mbid"], 0) + 1
     return by_album
@@ -884,12 +960,34 @@ def _loose_copies(artist_id, albums: list) -> list:
     return [{**r, "title": lifted_title(r["directory_path"])} for r in rows]
 
 
-def _verify(cur, artist_id, ntracks: dict, copy: int = None) -> dict:
+def _dominant(m: dict) -> str:
+    """The artist most of an album's matched recordings vote for."""
+    return max(m["amb"], key=m["amb"].get) if m["amb"] else None
+
+
+def _his_mbids(name: str, resolved: dict) -> set:
+    """Whom a one-track album's lone hit may stand for on a title merely
+    alike: the one artist MusicBrainz has under this very name, and those the
+    artist's albums name by more than one hit."""
+    alone = _name_exact_gids(name)
+    return ({alone[0]} if len(alone) == 1 else set()) | {
+        _dominant(r) for r in resolved.values() if r["matched"] > 1 and r["amb"]}
+
+
+def _verify(cur, artist_id, name: str, ntracks: dict, copy: int = None, albums: dict = None) -> dict:
     """The cascade's passes over the albums of `ntracks` ({album id: its
     tracks of the artist's}), each pass re-matching only what the earlier
     left unverified, the pass that verifies winning; `copy` asks one copy
-    of its album alone. The session's _recs and _agroup must stand."""
+    of its album alone. The session's _recs and _agroup must stand.
+
+    A one-track album has a lone hit for its evidence, which proves something
+    on an exact title, as in the track layer (_track_layer_pick). On one
+    merely alike ("Angel", "Angels", 6 s apart) it stands only for an artist
+    who is this one already (_his_mbids, with `albums`, what the artist's
+    other albums verified): never for a namesake, nor for the nearest name of
+    one MusicBrainz does not have (L5)."""
     resolved: dict = {}
+    alike: dict = {}     # {one-track album: its first lone hit on an alike title}
     pending = set(ntracks)
     cache: dict = {}
     for label, dur, fdur, sim, minm, frac, cap in _CASCADE:
@@ -909,25 +1007,32 @@ def _verify(cur, artist_id, ntracks: dict, copy: int = None) -> dict:
             nm = (len(m["recs"]) if label == "title" else m["timed"]) if m else 0
             floor = min(minm, ntr) if cap else minm
             if m and nm >= floor and nm / ntr >= frac:
-                resolved[aid] = {**m, "matched": nm, "pass": label, "key": key}
-                pending.discard(aid)
+                found = {**m, "matched": nm, "pass": label, "key": key}
+                if ntr == 1 and not m["exact"]:
+                    alike.setdefault(aid, found)
+                else:
+                    resolved[aid] = found
+                    pending.discard(aid)
+    alike = {aid: m for aid, m in alike.items() if aid not in resolved}
+    if alike:
+        his = _his_mbids(name, {**(albums or {}), **resolved})
+        resolved.update((aid, m) for aid, m in alike.items() if _dominant(m) in his)
     return resolved
 
 
-def _release_groups(cur, artist_id, titles: dict, copy: int = None) -> dict:
-    """{album id: (group, release)} for the verified albums of `titles`
-    ({album id: its title}) by _RG_SQL's bidirectional gate; `copy` asks
-    one copy of its album alone, named by its title here."""
+def _release_groups(cur, artist_id, names: dict, copy: int = None) -> dict:
+    """{album id: (group, release)} for the verified albums of `names`
+    ({album id: the names it goes by}) by _RG_SQL's bidirectional gate;
+    `copy` asks one copy of its album alone."""
     # edition-stripped titles for the RG name gate (single source of
     # truth = base_title; SQL can't strip the edition word list), folded by
     # the query as the group's name is: one fold on both sides
     cur.execute("DROP TABLE IF EXISTS _abase")
-    cur.execute("CREATE TEMP TABLE _abase (album_id text PRIMARY KEY, base text, title text)")
+    cur.execute("CREATE TEMP TABLE _abase (album_id text, base text, title text)")
     psycopg2.extras.execute_values(cur, "INSERT INTO _abase (album_id, base, title) VALUES %s",
-                                   [(aid, base_title(t), t if copy is not None else None)
-                                    for aid, t in titles.items()])
+                                   [(aid, base_title(t), t) for aid, titles in names.items() for t in titles])
     cur.execute("SET pg_trgm.similarity_threshold = %s", (_RG_SIM,))
-    cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(titles), "copy": copy})
+    cur.execute(_RG_SQL, {"artist": str(artist_id), "albums": list(names), "copy": copy})
     return {r["album_id"]: (r["rg_mbid"], r["rel_mbid"]) for r in cur.fetchall()}
 
 
@@ -984,21 +1089,22 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             cur.execute(_AGROUP_DROP)
             cur.execute(_AGROUP_SQL)
             try:
-                resolved = _verify(cur, artist_id, {aid: ntr for aid, (_t, ntr) in owned.items()})
+                resolved = _verify(cur, artist_id, name, {aid: ntr for aid, (_t, ntr, _tags) in owned.items()})
                 # each copy of the loose tracks alone, while _agroup is empty
                 for c in _loose_copies(artist_id, sorted(loose)):
-                    got = _verify(cur, artist_id, {c["album_id"]: c["ntracks"]}, copy=c["variant"])
+                    got = _verify(cur, artist_id, name, {c["album_id"]: c["ntracks"]}, copy=c["variant"],
+                                  albums=resolved)
                     if not got:
                         continue
-                    rg, rel = _release_groups(cur, artist_id, {c["album_id"]: c["title"]},
+                    rg, rel = _release_groups(cur, artist_id, {c["album_id"]: [c["title"]]},
                                               copy=c["variant"]).get(c["album_id"], (None, None))
                     if rg:
                         m = got[c["album_id"]]
                         lifts.append({**c, "rg_mbid": rg, "release_mbid": rel, "recordings": m["recs"],
-                                      "artist_mbid": max(m["amb"], key=m["amb"].get) if m["amb"] else None})
+                                      "artist_mbid": _dominant(m)})
                 # RG once over the verified albums — decoupled from the verifying pass
                 grouped_ids = [aid for aid in resolved if aid not in loose]
-                rg = _release_groups(cur, artist_id, {aid: owned[aid][0] for aid in grouped_ids}) \
+                rg = _release_groups(cur, artist_id, {aid: owned[aid][2] for aid in grouped_ids}) \
                     if grouped_ids else {}
                 for aid, r in resolved.items():
                     r["rg"], r["rel"] = rg.get(aid, (None, None))
@@ -1032,7 +1138,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                                      "durtol": dur, "fdurtol": fdur, "copy": None})
                             for aid, m in _group(cur.fetchall()).items():
                                 grouped[aid].update(recs=m["recs"], amb=m["amb"])
-                artist_mbids = ({max(r["amb"], key=r["amb"].get) for r in resolved.values() if r["amb"]}
+                artist_mbids = ({_dominant(r) for r in resolved.values() if r["amb"]}
                                 | {c["artist_mbid"] for c in lifts if c["artist_mbid"]})
                 residue = _loose_residue(cur, artist_id, resolved, artist_mbids,
                                          [c["variant"] for c in lifts])
@@ -1043,7 +1149,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                 cur.execute(_AGROUP_DROP)
 
     albums = []
-    for aid, (title, ntr) in owned.items():
+    for aid, (title, ntr, _tags) in owned.items():
         r = resolved.get(aid)
         albums.append({
             "album_id": aid, "title": title, "ntracks": ntr,
@@ -1051,7 +1157,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "rg_mbid": r["rg"] if r else None,
             "held_rg": r["held"] if r else None,
             "release_mbid": r["rel"] if r else None,
-            "artist_mbid": max(r["amb"], key=r["amb"].get) if (r and r["amb"]) else None,
+            "artist_mbid": _dominant(r) if r else None,
             "recordings": r["recs"] if r else {},
             "verified": bool(r), "pass": r["pass"] if r else None,
         })
@@ -1296,11 +1402,16 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     # the plan's verification raises a guess of the same
                     # pair — the AI canon's judgment, or the phantom
                     # canon's name and genres, written while the artist had
-                    # no file (B-487): never another's
+                    # no file (B-487): never another's. What the name tier
+                    # gave it takes from any artist: that tier takes what the
+                    # content left, and asked before this artist's files came,
+                    # or in an earlier batch, it could not know
                     cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                                 "VALUES (%s,%s,'overlap_verified') "
-                                "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence "
-                                "WHERE artist_mbids.confidence IN ('ai', 'phantom') "
+                                "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence, "
+                                "artist_id = EXCLUDED.artist_id "
+                                "WHERE artist_mbids.confidence = 'name_exact' "
+                                "OR artist_mbids.confidence IN ('ai', 'phantom') "
                                 "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, aid))
                     st["artist_mbids"] += cur.rowcount
             conn.commit()
@@ -1459,12 +1570,14 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'overlap_verified') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
+            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE
+            # what the name tier gave, as apply_artist takes it
+            + " OR artist_mbids.confidence = 'name_exact'"),
             {"m": st["artist_mbid"], "a": canon_id})
         # verified: a guess of the same pair (the AI canon's, the phantom
-        # canon's) is raised, as apply_artist raises it
+        # canon's, the name tier's) is raised, as apply_artist raises it
         db.execute(_sql("UPDATE artist_mbids SET confidence = 'overlap_verified' "
-                        "WHERE mbid = :m AND artist_id = :a AND confidence IN ('ai', 'phantom')"),
+                        "WHERE mbid = :m AND artist_id = :a AND confidence IN ('ai', 'phantom', 'name_exact')"),
                    {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
@@ -1723,6 +1836,7 @@ def _variant_fingerprints(album_id: str) -> list:
         JOIN tracks t ON t.id = mf.track_id
         WHERE av.album_id = %(a)s::uuid
         GROUP BY av.id, av.raw_title, av.directory_path
+        ORDER BY av.raw_title, av.directory_path, av.id
     """, {"a": str(album_id)})
     return [{"vid": r["vid"], "raw_title": r["raw_title"] or "",
              "dir_disc": _dir_disc(r["directory_path"]),
@@ -1810,15 +1924,16 @@ def _group_editions(variants: list) -> list:
 def _cluster_rg(album_id: str) -> str:
     """The release-group MBID of any owned sibling edition of this album (its
     cluster), so a scattered NULL-rg edition can attach to the group MB rejected
-    on name/status grounds. None when no sibling carries an RG. A group the AI
-    canon gave is its judgment of that sibling alone: never one to attach to
-    (the attach is the cascade's own, 'overlap_verified')."""
+    on name/status grounds: the primary's first, for siblings of one name can
+    hold two groups. None when no sibling carries an RG. A group the AI canon
+    gave is its judgment of that sibling alone: never one to attach to (the
+    attach is the cascade's own, 'overlap_verified')."""
     ids = release_group_cluster(album_id)
     rows = db_query("""
         SELECT musicbrainz_id::text AS mb FROM albums
         WHERE id = ANY(%(i)s::uuid[]) AND musicbrainz_id IS NOT NULL
           AND mb_match_confidence IS DISTINCT FROM 'ai'
-        LIMIT 1
+        ORDER BY array_position(%(i)s::uuid[], id) LIMIT 1
     """, {"i": ids}) if ids else []
     return rows[0]["mb"] if rows else None
 
@@ -2057,10 +2172,14 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
         return
 
     if attaching:
+        from canon.positional import OWED
         db.execute(_sql("UPDATE albums SET musicbrainz_id = :rg, "
                         "mb_match_confidence = 'overlap_verified' "
                         "WHERE id = :a AND musicbrainz_id IS NULL"),
                    {"rg": rg, "a": album_id})
+        # their settle, which reads the group: the pass's debt (canon.positional.owed)
+        db.execute(_sql("UPDATE album_variants SET positional_asked = :owed WHERE album_id = :a"),
+                   {"owed": OWED, "a": album_id})
         st["groups"].add(rg)
     for canon, qualifier, vids, release_mbid in plan:
         if release_mbid:
@@ -2167,8 +2286,41 @@ def _confirmed_edition(v: dict, release_mbid: str, group_mbid: str, asks) -> obj
     return {"name": rel.data["title"], "release_mbid": rel.mbid}
 
 
+def _bare_beside_a_group(artist_ids: list) -> list:
+    """The owned albums without a group beside an edition of theirs that has
+    one (_cluster_rg's own reading), among the albums of these artists and of
+    those they share an album with: each as the artists it is so under."""
+    rows = db_query("""
+        SELECT aa.artist_id::text AS artist, a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid, a.loose,
+               a.mb_match_confidence IS NOT DISTINCT FROM 'ai' AS ai
+          FROM albums a
+          JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
+         WHERE EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
+           AND aa.artist_id IN (
+               SELECT beside.artist_id FROM album_artists mine
+                 JOIN album_variants held ON held.album_id = mine.album_id
+                 JOIN album_artists beside ON beside.album_id = mine.album_id AND beside.role = 'primary'
+                 JOIN album_artists ba ON ba.artist_id = beside.artist_id AND ba.role = 'primary'
+                 JOIN albums b ON b.id = ba.album_id AND b.musicbrainz_id IS NULL AND NOT b.loose
+                WHERE mine.artist_id = ANY(%(ids)s::uuid[]) AND mine.role = 'primary'
+                  AND EXISTS (SELECT 1 FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+                               WHERE v.album_id = b.id))""", {"ids": artist_ids})
+    by_artist: dict = {}
+    for r in rows:
+        by_artist.setdefault(r["artist"], []).append(r)
+    judged = {r["id"] for r in rows if r["ai"]}     # no group to attach to (_cluster_rg)
+    out: dict = {}
+    for artist, albums in by_artist.items():
+        for edition in edition_clusters([{**a, "arts": [artist]} for a in albums]):
+            if any(a["mbid"] and a["id"] not in judged for a in edition):
+                for a in edition:
+                    if not a["mbid"] and not a["loose"]:
+                        out.setdefault(a["id"], set()).add(artist)
+    return list(out.values())
+
+
 def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set = None,
-                   take_arriving: bool = True) -> dict:
+                   take_arriving: bool = True, attach: bool = True) -> dict:
     """APPLY increment 2b — resolve owned albums into editions.
 
     Supersedes the flat rename-to-RG: differing-tracklist variants wrongly
@@ -2178,17 +2330,20 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
     (one tracklist) stay folded as the variants of an edition. Per-album commit
     (isolation: one pathological album can't abort the batch); reversible via
     album_variants.raw_title; local-only. artist_ids scopes to those primary
-    artists; None = whole library. dry_run logs the plan without mutating.
+    artists; None = whole library. Without `attach` an album with no group is
+    left as it is (a canon pass's batches: _positional_layer gives it one).
+    dry_run logs the plan without mutating.
     Then each group those albums hold — on a node without the dump, as
     MusicBrainz confirms it — keeps one row of this node's own beside its
-    editions (discography.fold_group_rows, `folded`)."""
+    editions (discography.fold_group_rows, `folded`). `failed` names the
+    albums whose editions raised."""
     db = SessionLocal()
     st = {"albums": 0, "editions_split": 0, "attached": 0, "anomalies": 0, "merged": 0, "folded": 0,
-          "groups": set()}
+          "failed": [], "groups": set()}
     rel_cache: dict = {}
     try:
         sql = """
-            SELECT DISTINCT a.id::text
+            SELECT a.id::text
             FROM albums a
             JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
             WHERE EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
@@ -2200,6 +2355,11 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
                 return st
             sql += " AND aa.artist_id::text = ANY(:ids)"
             params["ids"] = [str(a) for a in artist_ids]
+        if not attach:
+            sql += " AND a.musicbrainz_id IS NOT NULL"
+        # of two editions the first takes the bare name: never the plan's order.
+        # The grouped first: their names say whose edition one without a group is
+        sql += " GROUP BY a.id ORDER BY a.musicbrainz_id IS NULL, a.id"
         album_ids = [r[0] for r in db.execute(_sql(sql), params).fetchall()]
         if not take_arriving:
             arriving = arriving_albums(album_ids)
@@ -2213,6 +2373,7 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
                 db.rollback()
                 st["groups"] = before
                 st["anomalies"] += 1
+                st["failed"].append(album_id)
                 logger.error("apply_editions failed for album %s: %s", album_id, e)
         if not dry_run and st["groups"]:
             # One release group, one row: the group's other rows of this
@@ -2361,7 +2522,8 @@ WITH res AS (
      WHERE (a.musicbrainz_id IS NULL OR a.mb_match_confidence = 'ai') AND NOT a.loose
        AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
                     WHERE av.album_id = a.id)
-       AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id)
+       AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id
+                                                   AND am.mbid <> ALL(%(special)s::uuid[]))
        AND NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
        {{scope}}),
 dg AS (
@@ -2393,7 +2555,8 @@ SELECT dg.album_id::text AS album_id, dg.title, dg.ai, dg.digest, aa.artist_id::
   JOIN artists ar ON ar.id = aa.artist_id
   LEFT JOIN album_residue_asked w ON w.album_id = dg.album_id
  WHERE w.digest IS DISTINCT FROM dg.digest
-   AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id)
+   AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id
+                                               AND am.mbid <> ALL(%(special)s::uuid[]))
  ORDER BY ar.name, aa.artist_id, dg.title"""
 _RESIDUE_SCOPE = "AND (aa.artist_id = ANY(%(artists)s::uuid[]) OR a.id = ANY(%(albums)s::uuid[]))"
 
@@ -2411,7 +2574,8 @@ _RESIDUE_ABSTAIN_SQL = """
 def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                           artist_ids=None, album_ids=None) -> dict:
     """The residue tier (CANON-BIND-2): an owned album no other tier gave a
-    release group, under an artist with an MBID, bound by its positions'
+    release group, under an artist with an MBID of his own (none of MusicBrainz's
+    special-purpose artists': their recordings are strangers' music), bound by its positions'
     lengths to a group of the artist's recordings (_RESIDUE_GROUPS_SQL,
     decide_residue) — a full album ripped against a deluxe or several-disc
     release, a fragment, a vinyl rip of a reworded title. It binds only what
@@ -2432,7 +2596,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     scoped = artist_ids is not None or album_ids is not None
     mark = db_query_one(mb.MB_DATA_MARK_SQL)["v"]
     todo = db_query(_RESIDUE_TODO_SQL.format(scope=_RESIDUE_SCOPE if scoped else ""),
-                    {"rule": RESIDUE_RULE_VERSION, "mark": mark,
+                    {"rule": RESIDUE_RULE_VERSION, "mark": mark, "special": list(SPECIAL_PURPOSE_ARTISTS),
                      "artists": [str(a) for a in artist_ids or ()],
                      "albums": [str(a) for a in album_ids or ()]})
     if todo and not take_arriving:
@@ -2512,7 +2676,9 @@ def residue_drop(cur) -> None:
 def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: bool,
                     cache: dict, st: dict) -> None:
     mbids = [r["mbid"] for r in db_query(
-        "SELECT mbid::text AS mbid FROM artist_mbids WHERE artist_id = %(a)s::uuid ORDER BY mbid", {"a": aid})]
+        "SELECT mbid::text AS mbid FROM artist_mbids WHERE artist_id = %(a)s::uuid "
+        "AND mbid <> ALL(%(special)s::uuid[]) ORDER BY mbid",
+        {"a": aid, "special": list(SPECIAL_PURPOSE_ARTISTS)})]
     st["artists"] += 1
     with get_conn() as conn:
         conn.autocommit = False
@@ -2580,6 +2746,9 @@ def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str,
         cur.execute("UPDATE album_variants SET release_mbid = %s "
                     "WHERE album_id = %s AND release_mbid IS NULL", (release, album))
     cur.execute("DELETE FROM album_residue_asked WHERE album_id = %s", (album,))
+    # the group's name and editions are his next pass's to give (apply_editions):
+    # due again, or the album kept its tag's name until he had news of his own
+    cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE id = %s", (aid,))
     st["bound"] += 1
     if len(st["examples"]) < 80:
         st["examples"].append("%s — %r -> %r (%s, sim=%.2f cov=%d/%d rel=%d)" % (
@@ -3105,9 +3274,21 @@ def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
     """Split a collaboration into its MB credit members (primary = position 0),
     each stamped with its own MBID. Reuses the deterministic compound-split
     primitive (members recorded in artist_members; a row a file's identity
-    names keeps its tracks and albums, CANON-SYNC-1 Q10). Returns `plan` as
+    names keeps its tracks and albums, CANON-SYNC-1 Q10). A member one of the
+    plan's recordings is credited to is heard, 'overlap_verified'; one his
+    name alone gave (the name path) is 'name_exact', the name tier's word, and
+    takes no MBID from a row that names files: promote_name_anchors raises it
+    when his files' recordings bear it out (L6). Returns `plan` as
     the row's albums are applied by: the groups it verified and its files'
     recordings, no artist MBID — those are the members'."""
+    heard = {r["m"] for r in db_query("""
+        SELECT DISTINCT a.gid::text AS m
+          FROM mb_recording rec
+          JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+          JOIN mb_artist a ON a.id = acn.artist
+         WHERE rec.gid = ANY(%(recs)s::uuid[]) AND a.gid = ANY(%(m)s::uuid[])""",
+        {"recs": [r for alb in plan["albums"] for r in alb["recordings"].values()],
+         "m": [m for _n, m in members if m]})}
     db = SessionLocal()
     try:
         parts = [m[0] for m in members]
@@ -3123,10 +3304,13 @@ def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
         for mname, mmbid in members:
             if not mmbid:   # name-fallback member with ambiguous MB namesakes
                 continue
+            by_sound = str(mmbid) in heard
             db.execute(_sql("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
-                            "VALUES (:m, :a, 'overlap_verified') "
-                            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
-                       {"m": mmbid, "a": str(artist_uuid(mname))})
+                            "VALUES (:m, :a, CAST(:tier AS mb_match_confidence)) "
+                            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"
+                            + ("" if by_sound else _HOLDER_NAMES_NO_FILE)),
+                       {"m": mmbid, "a": str(artist_uuid(mname)),
+                        "tier": "overlap_verified" if by_sound else "name_exact"})
         db.commit()
     finally:
         db.close()
@@ -3204,14 +3388,7 @@ def _canonicalize_va() -> int:
         return 0
     db = SessionLocal()
     try:
-        kept_ids = []
-        for r in rows:
-            if r["id"] != canon_id:
-                kept_ids.append(recanonicalize_artist(db, r["id"], canonical))   # merge + watermark
-            else:
-                kept_ids.append(canon_id)
-                db.execute(_sql("UPDATE artists SET last_mb_sync = now() WHERE id = :i"),
-                           {"i": canon_id})
+        kept_ids = [recanonicalize_artist(db, r["id"], canonical) for r in rows]
         # a placeholder a file's identity names stays (CANON-SYNC-1 Q10)
         if canon_id not in kept_ids:
             canon_id = min(kept_ids)
@@ -3390,6 +3567,268 @@ def regroup_minted_tracklists(artist_ids: list) -> int:
     return len(rows)
 
 
+# A pass takes its due artists so many at a time, each batch whole: matched,
+# named, merged, settled, and only then marked done. A cut costs the batch it
+# fell in, never the pass (the first canon of 42,000 files took 39 minutes and
+# remembered nothing before its last artist: M4), and the settle reads a
+# batch's copies, not the library's.
+CANON_BATCH = 200
+
+# The watermark of an artist a batch holds: due to every reader of it, and not
+# NULL, which is a wake's word. The batch's mark is written over this alone, so
+# what woke the artist meanwhile (a group set, a file the settle moved, a
+# slice) is never marked away.
+_HELD = "'epoch'::timestamptz"
+
+# The time a batch's marks say, read before the batch reads its artists' files:
+# a file that comes later is newer than the mark. An import's files carry the
+# time its transaction began (content_at) and are seen only when it commits, so
+# a transaction still open counts from its start.
+_CANON_CLOCK_SQL = """
+    SELECT least(now(), min(xact_start)) - interval '1 microsecond' AS since
+      FROM pg_stat_activity
+     WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()"""
+
+# The copies of the artists' tracks …
+_COPIES_OF_SQL = """
+    SELECT DISTINCT f.album_variant_id AS v FROM owned_files f
+      JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+     WHERE ta.artist_id = ANY(%(ids)s::uuid[]) AND f.album_variant_id IS NOT NULL"""
+# … and with copies, every other that holds a file of a track of theirs: the
+# settle moves a track whole, its listens with it, where every file it reads
+# goes one way, so it must read them all
+_COPIES_BESIDE_SQL = """
+    SELECT DISTINCT b.album_variant_id AS v FROM owned_files f JOIN owned_files b ON b.track_id = f.track_id
+     WHERE f.album_variant_id = ANY(%(v)s::int[]) AND b.album_variant_id IS NOT NULL"""
+
+
+@dataclass
+class _Pass:
+    """What a canon pass carries over its batches."""
+    st: dict
+    artist_ids: Optional[list]
+    take_arriving: bool
+    since: dict = field(default_factory=dict)       # what each artist's mark will say (_hold)
+    waiting: set = field(default_factory=set)       # his decisions wait for MusicBrainz's answers
+    again: set = field(default_factory=set)         # an import changed a copy his lift waited for (_lift)
+    failed: set = field(default_factory=set)        # a step of his batch failed
+    unsettled: set = field(default_factory=set)     # the copies whose settle failed
+    track_only: list = field(default_factory=list)  # the track layer's artists
+    later: set = field(default_factory=set)         # the positional layer has an album of his to see (_editions_later)
+
+
+def _add(into: dict, counts: dict) -> None:
+    for k, n in counts.items():
+        if isinstance(n, dict):
+            _add(into.setdefault(k, {}), n)
+        else:
+            into[k] = into.get(k, 0) + n
+
+
+def _batches(rows: list) -> list:
+    return [rows[i:i + CANON_BATCH] for i in range(0, len(rows), CANON_BATCH)]
+
+
+def _hold(p: _Pass, artists: list, track_layer: bool = False) -> list:
+    """The batch's artists that still name a file — a settle before it may
+    have moved the last one of an artist's away —, each held (_HELD), and the
+    time his mark will say.
+
+    For the track layer, a second time: what woke an artist with no album of
+    his own since his cascade batch (a group set on an album his file is on,
+    trg_albums_group_wakes_track_layer) is what that layer reads next, so he
+    is held anew. One who has an album, or was brought one meanwhile, keeps
+    the hold of his batch and any wake that came: the cascade has not seen it.
+    So does everyone on a node fed by slices, where one may have come."""
+    clock = db_query_one(_CANON_CLOCK_SQL)["since"]
+    rows = db_query(f"""
+        WITH here AS (
+            SELECT ar.id, EXISTS (SELECT 1 FROM album_artists aa
+                                    JOIN album_variants av ON av.album_id = aa.album_id
+                                    JOIN owned_files f ON f.album_variant_id = av.id
+                                   WHERE aa.artist_id = ar.id AND aa.role = 'primary') AS has_album
+              FROM artists ar
+             WHERE ar.id = ANY(%(ids)s::uuid[]) AND EXISTS (
+                   SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                    WHERE ta.artist_id = ar.id AND ta.role = 'primary')),
+        held AS (
+            UPDATE artists ar SET last_mb_sync = {_HELD} FROM here
+             WHERE ar.id = here.id AND NOT (%(again)s AND (here.has_album OR %(slices)s)) RETURNING ar.id)
+        SELECT here.id::text AS id, held.id IS NOT NULL AS held FROM here LEFT JOIN held ON held.id = here.id""",
+                    {"ids": [a["id"] for a in artists], "again": track_layer, "slices": confirm.required()})
+    p.since.update({r["id"]: clock for r in rows if r["held"]})
+    here = {r["id"] for r in rows}
+    return [a for a in artists if a["id"] in here]
+
+
+def _mark(p: _Pass, artists) -> None:
+    """The time each was read at, over his batch's hold alone. An artist stays
+    due whose decisions wait or were overtaken, whose plan, editions or names
+    failed, or who has a file on a copy whose settle did."""
+    done = sorted(set(artists) - p.waiting - p.again - p.failed)
+    if done:
+        db_execute(f"""UPDATE artists ar SET last_mb_sync = m.since
+                         FROM unnest(%(ids)s::uuid[], %(since)s::timestamptz[]) AS m(id, since)
+                        WHERE ar.id = m.id AND ar.last_mb_sync = {_HELD}
+                          AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                                           WHERE ta.artist_id = ar.id AND ta.role = 'primary'
+                                             AND f.album_variant_id = ANY(%(unsettled)s::int[]))""",
+                   {"ids": done, "since": [p.since[a] for a in done], "unsettled": sorted(p.unsettled)})
+
+
+def _settle(p: _Pass, copies: list) -> None:
+    """Every file of the copies to the track its identity names (canon.
+    occurrence.file_identity). One transaction; where it fails, each copy
+    alone, so one costs itself and not its batch."""
+    from canon.occurrence import settle_copies
+
+    def settle(vs: list) -> None:
+        beside = [r["v"] for r in db_query(_COPIES_BESIDE_SQL, {"v": vs})]
+        with SessionLocal() as db:
+            got = settle_copies(db, beside, complete=True)
+            db.commit()
+        _add(p.st["occurrences"], got)
+
+    if not copies:
+        return
+    p.st.setdefault("occurrences", {})
+    try:
+        settle(copies)
+        return
+    except Exception as e:
+        logger.error("canon: the copies' places failed, each copy is settled alone: %s", e)
+    for v in copies:
+        try:
+            settle([v])
+        except Exception as e:
+            p.st["errors"] += 1
+            p.unsettled.add(v)
+            logger.error("canon: the places of copy %s failed: %s", v, e)
+
+
+def _editions(p: _Pass, artists: list, attach: bool = False) -> None:
+    """The editions of the artists' albums. One whose editions fail costs its
+    artists another pass."""
+    lost = apply_editions(dry_run=False, artist_ids=artists, waiting=p.waiting, take_arriving=p.take_arriving,
+                          attach=attach)["failed"]
+    if lost:
+        p.failed.update(r["id"] for r in db_query("""
+            SELECT DISTINCT artist_id::text AS id FROM album_artists
+             WHERE role = 'primary' AND album_id = ANY(%(lost)s::uuid[]) AND artist_id = ANY(%(ids)s::uuid[])""",
+            {"lost": lost, "ids": artists}))
+
+
+def _name_batch(p: _Pass, done: list) -> None:
+    """The names of the artists a batch decided, and their bindings no pass
+    confirmed."""
+    # name → MB-canonical for the matched single-MBID artists, so the artist/track
+    # UUIDs are a pure function of the MBID and converge across nodes regardless of
+    # how the source tags were spelled.
+    p.st["renamed"] += rename_to_canonical(artist_ids=done, waiting=p.waiting)["renamed"]
+    # slowest tier last — only the residue the content layers left mbid-less
+    p.st["name_exact"] += assign_name_exact(done, waiting=p.waiting)
+    settled = [a for a in done if a not in p.waiting]
+    if settled:
+        held = [] if p.take_arriving else list(arriving_albums(r["id"] for r in db_query("""
+            SELECT DISTINCT av.album_id::text AS id FROM owned_files f
+              JOIN album_variants av ON av.id = f.album_variant_id
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": settled})))
+        _add(p.st["stale_bindings"],
+             db_execute(_UNCONFIRMED_BINDINGS, {"ids": settled, "mv": MATCHER_VERSION, "held": held}))
+
+
+def _close_batch(p: _Pass, done: list, skipped: list = ()) -> None:
+    """What follows a batch's plans: the merges, the names, the bindings no
+    pass confirmed, the settle, and last the mark of `done`, the artists it
+    decided — but `later`'s, whose mark the positional layer writes. An artist
+    whose decisions wait or were left (`skipped`) is due again."""
+    # read before a rename re-ids an artist: what their files alone decide is
+    # decided for the skipped artists too
+    copies = [r["v"] for r in db_query(_COPIES_OF_SQL, {"ids": [*done, *skipped]})]
+    if done:
+        # cross-artist MBID collisions (a near-instant no-op at 0); a woken run
+        # judges only the collisions its artists are in. Any artist's: one
+        # that fails is every pass's to try again, and holds no batch
+        try:
+            merge_collisions(dry_run=False, waiting=p.waiting, artist_ids=p.artist_ids)
+        except Exception as e:
+            p.st["errors"] += 1
+            logger.error("canon: the merge of artists of one MBID failed: %s", e)
+        try:
+            _name_batch(p, done)
+        except Exception as e:
+            # one costs himself, not his batch: the held come first among the
+            # due, so under a limit he would hold up everyone behind him
+            logger.error("canon: the names of a batch failed, each artist is named alone: %s", e)
+            for a in done:
+                try:
+                    _name_batch(p, [a])
+                except Exception as e:
+                    p.st["errors"] += 1
+                    p.failed.add(a)
+                    logger.error("canon: the names of artist %s failed: %s", a, e)
+    # After every stamp of the batch (a binding no longer confirmed going): a
+    # copy held in part reads the positions it lacks off the medium its files
+    # are now bound to, and a file that moves wakes its artists' next pass,
+    # which binds it on its own evidence.
+    _settle(p, copies)
+    # A decision that waits for MusicBrainz's answers leaves its artist
+    # without a mark: the answers' arrival wakes the canon, which takes the
+    # artist again. So does a lift an import overtook, whose files came since;
+    # and a skipped artist, so the slice pool asks its name.
+    confirm.unstamp(p.waiting | p.again | set(skipped))
+    _mark(p, set(done) - p.later)
+
+
+def _editions_later(p: _Pass, batch: list) -> None:
+    """The batch's artists with an album the positional layer may give its
+    neighbour's group (_bare_beside_a_group): it marks them, so a cut before
+    it leaves them due. An album under none of the batch's artists, its own
+    share an album with them: they are held as well, for the mark they have,
+    which that layer gives back. Held, not woken: two such artists would wake
+    each other at every pass."""
+    ids, others = {a["id"] for a in batch}, set()
+    for artists in _bare_beside_a_group(sorted(ids)):
+        p.later |= artists
+        if not artists & ids:
+            others |= artists
+    p.since.update({r["id"]: r["mark"] for r in db_query(f"""
+        UPDATE artists ar SET last_mb_sync = {_HELD}
+          FROM (SELECT id, last_mb_sync AS mark FROM artists WHERE id = ANY(%(ids)s::uuid[]) FOR UPDATE) was
+         WHERE ar.id = was.id AND was.mark <> {_HELD}
+        RETURNING ar.id::text AS id, was.mark""", {"ids": sorted(others)})})
+
+
+def _positional_layer(p: _Pass) -> None:
+    """The positional pass over every copy the cascade left unbound; then the
+    editions of the albums it bound, and an edition no tier could bind takes
+    its neighbour's group (`later`): behind the positional pass, never within
+    a batch, for a copy's own lengths speak before a neighbour's title does.
+    Then the settle of all their copies, owed until it is made
+    (positional.owed), so what a cut left is paid by the next pass, and the
+    marks held back for it. The positional pass is one transaction over every
+    copy: where it fails, all that stands behind it is the next pass's, and
+    the marks and the debts stay as they are."""
+    from canon import positional
+    try:
+        p.st["positional"] = positional.run(waiting=p.waiting, take_arriving=p.take_arriving)
+    except Exception as e:
+        p.failed |= p.later
+        p.st["errors"] += 1
+        logger.error("canon: the positional pass failed: %s", e)
+        return
+    _editions(p, sorted(p.later.union(positional.owed()[1])), attach=True)
+    copies = positional.owed()[0]
+    _settle(p, copies)
+    positional.paid([v for v in copies if v not in p.unsettled])
+    # a debt's artist a cut left marked is due by his mark alone from here on
+    confirm.unstamp(p.waiting | p.failed)
+    # the track layer has yet to see its own, and marks them
+    _mark(p, (p.later & p.since.keys()) - {a["id"] for a in p.track_only})
+    p.later.clear()
+
+
 def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                          take_arriving: bool = True) -> dict:
     """Incremental canon stage — the post-scan / post-import entry point. For every OWNED
@@ -3398,8 +3837,10 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     collapse, then merge any MBID collisions surfaced across the batch.
 
     MB-OPTIONAL — a NO-OP without the local dump (sync/enrich proceed on tier-3 deterministic
-    names; MB never blocks). Idempotent: bumps last_mb_sync so a stable re-scan is free, and a
-    crash mid-run leaves un-bumped artists to retry. On a node fed by slices, an artist the
+    names; MB never blocks). Idempotent, in batches (CANON_BATCH), each whole with its settle:
+    an artist's mark (last_mb_sync) is the time read before the batch read his files, and the
+    last thing the batch writes, so a stable re-scan is free, a file that came meanwhile is
+    still due, and a cut leaves its batch to retry (L2, M4). On a node fed by slices, an artist the
     MB rows here name no candidate for, and whose name no slice has answered yet
     (mb_slice_queries.unanswered_artists), is decided by its files alone (their identities,
     canon.occurrence.file_identity) and by nothing of MusicBrainz's, and is left due — its watermark cleared if a wake
@@ -3422,7 +3863,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         if not mb.LOCAL_DUMP:
             return {"skipped": "no local MB dump", "artists": 0}
 
-    va = _canonicalize_va()   # cheapest layer first — drops VA rows out of pending
+    va = _canonicalize_va()   # cheapest layer first
     if take_arriving and artist_ids is None:
         waiting_albums = arriving_albums(r["id"] for r in db_query("""
             SELECT DISTINCT av.album_id::text AS id FROM album_variants av
@@ -3457,162 +3898,103 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         -- the artists with an album of their own first: their canon sets the
         -- groups the track layer's per-file stamp reads (a group set later
         -- wakes it again: trg_albums_group_wakes_track_layer; not one with
-        -- loose tracks alone, B-451)
+        -- loose tracks alone, B-451). One a cut left held sorts with those no
+        -- pass has marked, so the next pass goes on where it was cut
         ORDER BY NOT EXISTS (SELECT 1 FROM album_artists aa
                                JOIN album_variants av ON av.album_id = aa.album_id
                                JOIN owned_files f ON f.album_variant_id = av.id
                                JOIN track_artists ta2 ON ta2.track_id = f.track_id
                                 AND ta2.artist_id = aa.artist_id AND ta2.role = 'primary'
                               WHERE aa.artist_id = ar.id AND aa.role = 'primary'),
-                 ar.last_mb_sync NULLS FIRST, ar.name
+                 nullif(ar.last_mb_sync, {_HELD}) NULLS FIRST, ar.name
         LIMIT %(lim)s
     """, {"lim": limit or 1_000_000,
           "ids": [str(a) for a in (artist_ids if artist_ids is not None else woken) or ()]})
 
-    st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0,
+    st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0, "regrouped": 0, "unanswered": 0,
+          "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
           "va": va, "errors": 0, "held_groups_kept": 0}
-    # before the resolve, which reads a copy against the group its album holds
-    st["regrouped"] = regroup_minted_tracklists([a["id"] for a in pending])
-    done = []
-    again = []      # an import changed a copy its lift waited for (_lift)
-    waiting: set = set()
+    p = _Pass(st, artist_ids, take_arriving)
     from desktop.p2p import mb_slice_queries
-    with get_conn() as conn:
-        unanswered = mb_slice_queries.unanswered_artists(conn, [a["id"] for a in pending])
-    skipped = []
-    track_only = []
-    for a in pending:
-        aid, aname = a["id"], a["name"]
-        try:
-            if aid in unanswered and not _unrefuted(aid, _candidates(aname)):
-                skipped.append(aid)         # its facts are not here yet
-                continue
-            plan = resolve_artist(aid, aname, take_arriving=take_arriving)
-            members = _collab_members(aid, aname, plan)
-            if members is confirm.WAIT:
-                waiting.add(aid)
-                continue
-            if members:
-                # A collaboration's members are facts of the row its files'
-                # identity names (CANON-SYNC-1 Q10): no file leaves it here —
-                # only the reading moves one, at this pass's settle — so its
-                # albums take the groups its plan verified and its files the
-                # recordings, as any artist's, the MBIDs the members'. Never
-                # the track layer's, which would bind the row to a member's
-                # MBID. Until 2026-12-20 the pass went on to the primary
-                # member, who owned none of the files, and the row's albums
-                # were never bound (CANON-WITH-1, B-516).
-                plan = _split_collab(aid, aname, members, plan)
-                st["split"] += 1
-            # No release: no album, or only loose tracks (no release either,
-            # SINGLES-1) — the track layer's, after this pass's groups
-            elif not plan["albums"] or plan["no_release"]:
-                track_only.append((aid, aname))
-                continue
-            # materialize (reuses the resolve, atomic)
-            applied = apply_artist(aid, aname, plan)
-            st["held_groups_kept"] += applied["held_groups_kept"]
-            if applied["ask_again"]:
-                again.append(aid)
-            if applied.get("waiting"):
-                waiting.add(aid)
-            done.append(aid)
-            st["artists"] += 1
-        except Exception as e:
-            st["errors"] += 1
-            logger.error("canon failed for %r: %s", aname, e)
-    # After the cascade, over every copy it left unbound (CANON-CLASSICAL-
-    # DESIGN §12.6 Q13); before the editions, which then name what it bound.
-    # One transaction over every copy: a failure there is the pass's, logged
-    # and counted as an artist's is, and never stops the bookkeeping below.
-    from canon import positional
-    try:
-        st["positional"] = positional.run(waiting=waiting, take_arriving=take_arriving)
-    except Exception as e:
-        st["errors"] += 1
-        logger.error("canon: the positional pass failed: %s", e)
-    editions_for = list(dict.fromkeys(done + [a for a, _ in track_only]
-                                      + st.get("positional", {}).pop("album_artists", [])))
-    stamped = st.get("positional", {}).pop("variants", [])
-    if editions_for:
-        # scoped edition split + RG rename, the positional pass's albums' credit too
-        apply_editions(dry_run=False, artist_ids=editions_for, waiting=waiting,
-                       take_arriving=take_arriving)
-    # The track-centric layer last: its per-file stamp reads the groups this
-    # pass's album layer, positional pass and editions just set (CANON-COST-2
-    # M2); a group set by a later pass wakes it again
+    for batch in _batches(pending):
+        batch = _hold(p, batch)
+        ids = [a["id"] for a in batch]
+        # before the resolve, which reads a copy against the group its album holds
+        st["regrouped"] += regroup_minted_tracklists(ids)
+        with get_conn() as conn:
+            unanswered = mb_slice_queries.unanswered_artists(conn, ids)
+        done, skipped = [], []
+        for a in batch:
+            aid, aname = a["id"], a["name"]
+            try:
+                if aid in unanswered and not names_nobody(aname) and not _unrefuted(aid, _candidates(aname)):
+                    skipped.append(aid)         # its facts are not here yet
+                    continue
+                plan = resolve_artist(aid, aname, take_arriving=take_arriving)
+                members = _collab_members(aid, aname, plan)
+                if members is confirm.WAIT:
+                    p.waiting.add(aid)
+                    continue
+                if members:
+                    # A collaboration's members are facts of the row its files'
+                    # identity names (CANON-SYNC-1 Q10): no file leaves it here —
+                    # only the reading moves one, at the batch's settle — so its
+                    # albums take the groups its plan verified and its files the
+                    # recordings, as any artist's, the MBIDs the members'. Never
+                    # the track layer's, which would bind the row to a member's
+                    # MBID. Until 2026-12-20 the pass went on to the primary
+                    # member, who owned none of the files, and the row's albums
+                    # were never bound (CANON-WITH-1, B-516).
+                    plan = _split_collab(aid, aname, members, plan)
+                    st["split"] += 1
+                # No release: no album, or only loose tracks (no release either,
+                # SINGLES-1) — the track layer's, after every group of the pass
+                elif not plan["albums"] or plan["no_release"]:
+                    p.track_only.append(a)
+                    continue
+                # materialize (reuses the resolve, atomic)
+                applied = apply_artist(aid, aname, plan)
+                st["held_groups_kept"] += applied["held_groups_kept"]
+                if applied["ask_again"]:
+                    p.again.add(aid)
+                if applied.get("waiting"):
+                    p.waiting.add(aid)
+                done.append(aid)
+                st["artists"] += 1
+            except Exception as e:
+                st["errors"] += 1
+                p.failed.add(aid)
+                logger.error("canon failed for %r: %s", aname, e)
+        # scoped edition split + RG rename
+        _editions(p, done)
+        _editions_later(p, batch)
+        st["unanswered"] += len(skipped)
+        _close_batch(p, done, skipped)
+    # After the cascade over every due artist, once: it takes the copies the
+    # cascade left unbound (CANON-CLASSICAL-DESIGN §12.6 Q13), whoever is due.
+    _positional_layer(p)
+    # The track-centric layer last: its per-file stamp reads the groups the
+    # album layer, the positional pass and their editions set over the whole
+    # pass (CANON-COST-2 M2); a group set by a later pass wakes it again
     # (trg_albums_group_wakes_track_layer).
-    for aid, aname in track_only:
-        try:
-            if canonicalize_trackonly(aid, aname).get("waiting"):
-                waiting.add(aid)
-            else:
-                st["track_only"] += 1
-            done.append(aid)
-            st["artists"] += 1
-        except Exception as e:
-            st["errors"] += 1
-            logger.error("canon failed for %r: %s", aname, e)
-    st["unanswered"] = len(skipped)
-    if skipped:
-        # A skipped artist woken while stamped (its candidates refuted since)
-        # is due again, so the slice pool asks its name
-        db_execute("UPDATE artists SET last_mb_sync = NULL "
-                   "WHERE id::text = ANY(%(ids)s) AND last_mb_sync IS NOT NULL", {"ids": skipped})
-    # the copies of the artists taken, read before a rename re-ids an artist:
-    # what their files alone decide is decided for the skipped artists too
-    copies = [r["v"] for r in db_query("""
-        SELECT DISTINCT mf.album_variant_id AS v FROM owned_files mf
-          JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
-         WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": done + skipped})] if done or skipped else []
-    # and the copies the positional pass bound, whoever's: their files hold
-    # recordings now, whose credits say who else is on their tracks
-    copies = sorted({*copies, *stamped})
-    if done:
-        # watermark BEFORE merge: rename leaves artist ids intact, merge re-ids the rare
-        # collision survivors (they simply re-canon next scan — idempotent, cheap)
-        db_execute("UPDATE artists SET last_mb_sync = now() WHERE id::text = ANY(%(ids)s)",
-                   {"ids": done})
-        # cross-artist MBID collisions (a near-instant no-op at 0); a woken run
-        # judges only the collisions its artists are in
-        merge_collisions(dry_run=False, waiting=waiting, artist_ids=artist_ids)
-        # name → MB-canonical for the matched single-MBID artists (re-stamps via
-        # recanonicalize), so the artist/track UUIDs are a pure function of the MBID
-        # and converge across nodes regardless of how the source tags were spelled.
-        st["renamed"] = rename_to_canonical(artist_ids=done, waiting=waiting)["renamed"]
-        # slowest tier last — only the residue the content layers left mbid-less
-        st["name_exact"] = assign_name_exact(done, waiting=waiting)
-        # Last, after every stamp of the pass (the watermark, a rename's, a
-        # binding no longer confirmed going): every file of the done artists'
-        # copies to the track its identity names (canon.occurrence.
-        # file_identity) — a copy held in part reads the positions it lacks
-        # off the medium its files are now bound to —, and a file that moves
-        # wakes its artists' next pass, which binds it on its own evidence.
-        settled = [a for a in done if a not in waiting]
-        if settled:
-            held = [] if take_arriving else list(arriving_albums(r["id"] for r in db_query("""
-                SELECT DISTINCT av.album_id::text AS id FROM owned_files f
-                  JOIN album_variants av ON av.id = f.album_variant_id
-                  JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-                 WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": settled})))
-            st["stale_bindings"] = db_execute(_UNCONFIRMED_BINDINGS,
-                                              {"ids": settled, "mv": MATCHER_VERSION, "held": held})
-    if copies:
-        from canon.occurrence import settle_copies
-        try:
-            with SessionLocal() as db:
-                st["occurrences"] = settle_copies(db, copies, complete=True)
-                db.commit()
-        except Exception as e:
-            st["errors"] += 1
-            logger.error("canon: the copies' places failed: %s", e)
-    # A decision that waits for MusicBrainz's answers leaves its artist's
-    # watermark unstamped: the answers' arrival wakes the canon, which takes
-    # the artist again. So does a lift an import overtook: the import's
-    # files came before this pass's stamp, and its own canon pass would
-    # find the artist done.
-    confirm.unstamp(waiting | set(again))
-    st["waiting"] = len(waiting)
+    for batch in _batches(p.track_only):
+        batch = _hold(p, batch, track_layer=True)
+        _editions(p, [a["id"] for a in batch])
+        done = []
+        for a in batch:
+            try:
+                if canonicalize_trackonly(a["id"], a["name"]).get("waiting"):
+                    p.waiting.add(a["id"])
+                else:
+                    st["track_only"] += 1
+                done.append(a["id"])
+                st["artists"] += 1
+            except Exception as e:
+                st["errors"] += 1
+                p.failed.add(a["id"])
+                logger.error("canon failed for %r: %s", a["name"], e)
+        _close_batch(p, done)
+    st["waiting"] = len(p.waiting)
     if st["held_groups_kept"]:
         logger.info("canon: %d albums kept the group they hold over the plan's", st["held_groups_kept"])
     return st

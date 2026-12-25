@@ -1186,6 +1186,8 @@ CREATE TABLE IF NOT EXISTS album_variants (
     raw_artist TEXT,
     -- The positional pass's last abstention on this copy, as the candidates
     -- it was asked with (canon.positional): asked again only when they change.
+    -- 'owed' on a copy it bound, or one given its neighbour edition's group,
+    -- until the pass has made its settle.
     positional_asked TEXT,
     -- The positional pass bound this copy: its positions chose its release
     -- and its files' recordings, which no other tier re-decides.

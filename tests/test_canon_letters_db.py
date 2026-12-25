@@ -255,6 +255,11 @@ KITCHEN = ("Кухня", [("Поздняя (remix)", 180), ("Гость", 300), 
 DJS = dict(artist="DJ Смеш", known="DJ Грув")
 
 
+class Anyone:
+    def __contains__(self, _mbid) -> bool:
+        return True
+
+
 @pytest.mark.parametrize("library", [
     # two unknown albums were bound to one group, and a recording has one row
     dict(albums=[ALBUMS[1], ("Дача (live)", UNKNOWN), ("Причал (live)", [
@@ -298,11 +303,14 @@ DJS = dict(artist="DJ Смеш", known="DJ Грув")
         "one-too-many-last", "at-anothers-place", "on-an-anthology", "another-artist", "another-artist-to-the-second",
         "another-artist-one-title", "another-artist-one-song", "on-a-sampler", "both-artists", "both-artists-one-song",
         "both-artists-loose", "a-guess", "of-another-length"])
-def test_nothing_it_mistook_stays(node, library):
-    from canon import letters
+def test_nothing_it_mistook_stays(node, monkeypatch, library):
+    from canon import content, letters
     right = node.make_right(**library)
     names = _artists(node.dsn)
-    assert node.make(EARLIER, **library) != right
+    with monkeypatch.context() as m:
+        # the matcher of those nodes took a one-track album's lone hit for anyone's
+        m.setattr(content, "_his_mbids", lambda _name, resolved: Anyone())
+        assert node.make(EARLIER, **library) != right
     node.give_letters()
     letters.run()
     _passes(every=False)

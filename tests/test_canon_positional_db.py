@@ -913,6 +913,7 @@ def test_the_albums_own_group_ranks_before_a_timed_recording_off_it(node):
         _dump_node(cur)
         lib, album, s, c = _meyers(cur, [(n, sec) for n, sec in zip(names, (210.0, 160.0, 250.0))])
         cur.execute("UPDATE albums SET title = 'Live in Milton Keynes' WHERE id = %s", (album,))
+        cur.execute("UPDATE album_variants SET raw_title = 'Live in Milton Keynes' WHERE album_id = %s", (album,))
         g = s.release_group(str(uuid.uuid4()), "Live in Milton Keynes", c)
         live = [str(uuid.uuid4()) for _ in names]
         s.release(str(uuid.uuid4()), "Live in Milton Keynes", g, c,

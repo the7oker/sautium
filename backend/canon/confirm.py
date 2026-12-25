@@ -304,10 +304,10 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
     """canon.content._RG_SQL's own gate, on MusicBrainz's tracklist: no
     bootleg or pseudo-release, a group of the album types; the release covers
     at least half the owned album and is not mostly other tracks; and it
-    covers the album strongly or its group's title agrees with the album's —
-    a compilation always needs the title."""
+    covers the album strongly or its group's title agrees with the name its
+    files give it — a compilation always needs the title."""
     from canon.content import (_RG_DURTOL, _RG_MIN_CONTENT, _RG_NAME_MIN, _RG_OWNED_MIN,
-                               _RG_OWNED_STRONG, _RG_SIM, _norm)
+                               _RG_OWNED_STRONG, _RG_SIM, _TAGGED_AS, _norm)
     from discography import base_title
     group = rel.get("group") or {}
     tracks = rel["tracks"]
@@ -315,10 +315,13 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
         return False
     if group.get("primary_type") not in ("Album", "EP", "Single", None):   # no type: as _RG_SQL admits it
         return False
-    album = db_query_one("SELECT title FROM albums WHERE id = %(a)s::uuid", {"a": str(album_id)})
+    album = db_query_one(f"""SELECT {_TAGGED_AS} AS tags FROM albums a
+                               LEFT JOIN album_variants av ON av.album_id = a.id
+                                AND EXISTS (SELECT 1 FROM owned_files f WHERE f.album_variant_id = av.id)
+                              WHERE a.id = %(a)s::uuid GROUP BY a.id""", {"a": str(album_id)})
     if album is None:
         return False
-    rgn = _norm("CAST(%(gtitle)s AS text)")
+    rgn = f"f_unaccent({_norm('CAST(%(gtitle)s AS text)')})"
     row = db_query_one(f"""
         WITH owned AS (
             SELECT t.id, {_norm('t.title')} AS ntitle, f.duration_seconds::float AS dur
@@ -335,14 +338,14 @@ def _covers(album_id: str, artist_id: str, rel: dict) -> bool:
                (SELECT count(DISTINCT o.id) FROM owned o JOIN theirs r
                     ON (r.rname = o.ntitle OR similarity(r.rname, o.ntitle) >= %(sim)s)
                    AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= %(durtol)s)) AS cov,
-               GREATEST(similarity({rgn}, {_norm('CAST(%(atitle)s AS text)')}),
-                        similarity({rgn}, {_norm('CAST(%(abase)s AS text)')})) AS namesim""",
+               (SELECT max(GREATEST(similarity({rgn}, f_unaccent({_norm('n.title')})),
+                                    similarity({rgn}, f_unaccent({_norm('n.base')}))))
+                  FROM unnest(CAST(%(names)s AS text[]), CAST(%(bases)s AS text[])) AS n(title, base)) AS namesim""",
                        {"artist": str(artist_id), "album": str(album_id),
                         "titles": [t["title"] or "" for t in tracks],
                         "lengths": [t["length_ms"] for t in tracks],
                         "sim": _RG_SIM, "durtol": _RG_DURTOL, "gtitle": group.get("title") or "",
-                        "atitle": album["title"] or "",
-                        "abase": base_title(album["title"])})
+                        "names": album["tags"], "bases": [base_title(t) for t in album["tags"]]})
     total, cov = row["total"], row["cov"]
     if not total or cov < _RG_OWNED_MIN * total or cov < 0.5 * len(tracks):
         return False
@@ -360,7 +363,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
     (_covers); and the canon's own cascade (canon.content._CASCADE) verifies
     the album's tracks against the release's tracklist — its titles and
     lengths, the artist's own tracks only."""
-    from canon.content import _AGROUP_DROP, _AGROUP_SQL, _CASCADE, _MATCH_SQL, _norm, _owned_counts
+    from canon.content import _AGROUP_DROP, _AGROUP_SQL, _CASCADE, _MATCH_SQL, _mix, _norm, _owned_counts
     mbids = [str(m) for m in artist_mbids]
     group = rel.get("group") or {}
     credit = group.get("credit") or rel["credit"]
@@ -380,7 +383,8 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
         cur.execute(f"""
             CREATE TEMP TABLE _recs AS
             SELECT NULL::int AS id, v.rec_mbid, %(artist)s::text AS artist_mbid,
-                   {_norm('v.title')} AS rname, v.length, title_numbers(v.title) AS nums
+                   {_norm('v.title')} AS rname, v.length, title_numbers(v.title) AS nums,
+                   {_mix('v.title')} AS mix
               FROM unnest(CAST(%(r)s AS text[]), CAST(%(n)s AS text[]), CAST(%(l)s AS int[]))
                    AS v(rec_mbid, title, length)""",
                     {"artist": mbids[0], "r": [r[0] for r in recs], "n": [r[1] for r in recs],

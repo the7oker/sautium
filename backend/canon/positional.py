@@ -57,27 +57,12 @@ import psycopg2.extras
 import mb_answers
 import mb_backend
 from canon import confirm
-from db_pool import get_conn
+from canon.match import SPECIAL_PURPOSE_ARTISTS
+from db_pool import db_execute, db_query, get_conn
 from discography import base_title
 from record_sig import MATCHER_VERSION
 
 logger = logging.getLogger(__name__)
-
-# MusicBrainz's special-purpose artists: Various Artists, [anonymous],
-# [data], [dialogue], [no artist], [traditional], [unknown] — the server's
-# own list (SPECIAL_ARTIST_GIDS in musicbrainz-server's
-# lib/MusicBrainz/Server/Constants.pm, read 2026-11-18; the style page
-# "Special purpose artist" answered 404 that day). The dump carries no flag
-# for them, so the list is the code's.
-SPECIAL_PURPOSE_ARTISTS = (
-    "89ad4ac3-39f7-470e-963a-56509c546377",
-    "f731ccc4-e22a-43af-a747-64213329e088",
-    "33cf029c-63b0-41a0-9855-be2a3665fb3b",
-    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",
-    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",
-    "9be7f096-97ec-4615-8957-8d40b5dcbc41",
-    "125ec42a-7229-4250-afc5-e057484327fe",
-)
 
 # Q15's starting values for the artist-led tier (DESIGN §12.6); the replay
 # of the harness decides between them and 2 s (CANON-CLASSICAL-PROPOSAL).
@@ -334,8 +319,6 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
     from canon.content import arriving_albums
     st = {"copies": 0, "asked": 0, "bound_albums": 0, "bound_copies": 0, "abstained": 0,
           "album_conflict": 0, "waiting": 0}
-    bound: list = []
-    stamped: list = []
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -376,11 +359,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
                 decisions = {v: decide(copies[v], [f for f in fits.get(v, []) if not copies[v]["album_rg"]
                                                    or f["rg_mbid"] == copies[v]["album_rg"]], named.get(v, ()))
                              for v in ask}
-                st.update(_apply(cur, copies, decisions, digests, waiting, bound, stamped))
-                if bound:
-                    cur.execute("SELECT DISTINCT artist_id::text AS a FROM album_artists "
-                                "WHERE album_id = ANY(%s::uuid[]) AND role = 'primary'", (bound,))
-                    album_artists = [r["a"] for r in cur.fetchall()]
+                st.update(_apply(cur, copies, decisions, digests, waiting))
             conn.commit()
         except Exception:
             conn.rollback()
@@ -388,15 +367,32 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
         finally:
             conn.autocommit = True
     logger.info("positional tier: %s", st)
-    if bound:
-        # the album credit of what it bound: the editions name those albums
-        # (an ensemble's album whose tracks credit its leader is no pass's artist)
-        st["album_artists"] = album_artists
-    if stamped:
-        # the copies whose files took their recordings here, any artist's: the
-        # pass's settle reads who else is on their tracks off those
-        st["variants"] = stamped
     return st
+
+
+# What a copy that took its group here, or from an edition beside it
+# (canon.content._split_album_editions), still owes the pass, in the column that
+# says what an unbound one was asked with: written with the group, so a cut
+# before it is paid leaves it to the next pass (canon.content._positional_layer).
+OWED = "owed"
+
+
+def owed() -> tuple:
+    """(the copies that owe their settle, the primary artists of their albums'
+    credit — an ensemble's album whose tracks credit its leader is no pass's
+    artist)."""
+    rows = db_query("""SELECT av.id AS v, array_agg(aa.artist_id::text) FILTER (WHERE aa.artist_id IS NOT NULL) AS artists
+                         FROM album_variants av
+                         LEFT JOIN album_artists aa ON aa.album_id = av.album_id AND aa.role = 'primary'
+                        WHERE av.positional_asked = %(owed)s
+                        GROUP BY av.id ORDER BY av.id""", {"owed": OWED})
+    return [r["v"] for r in rows], sorted({a for r in rows for a in r["artists"] or ()})
+
+
+def paid(copies: list) -> None:
+    if copies:
+        db_execute("UPDATE album_variants SET positional_asked = NULL WHERE id = ANY(%(v)s::int[]) "
+                   "AND positional_asked = %(owed)s", {"v": copies, "owed": OWED})
 
 
 def _confirmed(copy: dict, pick: dict, asks) -> object:
@@ -425,10 +421,35 @@ def _confirmed(copy: dict, pick: dict, asks) -> object:
     return [t["recording"] for t in tracks]
 
 
-def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: list, stamped: list) -> dict:
+# An artist whose last album the cascade could decide this tier has bound is the
+# track layer's from now on, with his files on other artists' albums: his own
+# pass, which came before, never asked it for him. Due again, as a group set
+# later wakes the track layer's artists (trg_albums_group_wakes_track_layer).
+_WAKE_THE_TRACK_LAYER_SQL = """
+    UPDATE artists ar SET last_mb_sync = NULL
+     WHERE ar.id IN (SELECT aa.artist_id FROM album_artists aa
+                      WHERE aa.album_id = ANY(%(albums)s::uuid[]) AND aa.role = 'primary')
+       AND EXISTS (SELECT 1 FROM track_artists ta
+                     JOIN owned_files f ON f.track_id = ta.track_id
+                     LEFT JOIN album_variants av ON av.id = f.album_variant_id
+                    WHERE ta.artist_id = ar.id AND ta.role = 'primary'
+                      AND f.recording_mbid IS NULL AND av.positional_bound IS NOT TRUE)
+       AND NOT EXISTS (SELECT 1 FROM album_artists aa
+                         JOIN albums al ON al.id = aa.album_id AND NOT al.loose
+                         JOIN album_variants av ON av.album_id = al.id
+                         JOIN owned_files f ON f.album_variant_id = av.id
+                         JOIN track_artists ta ON ta.track_id = f.track_id
+                          AND ta.artist_id = aa.artist_id AND ta.role = 'primary'
+                        WHERE aa.artist_id = ar.id AND aa.role = 'primary'
+                          AND NOT EXISTS (SELECT 1 FROM album_variants b
+                                           WHERE b.album_id = al.id AND b.positional_bound))"""
+
+
+def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting) -> dict:
     from canon.content import _LOCAL_BINDING_WINS, _PRUNE_STALE_BINDINGS
     st = {"bound_albums": 0, "bound_copies": 0, "abstained": 0, "album_conflict": 0, "waiting": 0}
     by_album: dict = {}
+    bound = []
     for v, (pick, _why) in decisions.items():
         by_album.setdefault(copies[v]["album_id"], []).append(v)
     for album, vs in by_album.items():
@@ -475,12 +496,11 @@ def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: li
             if not cur.rowcount:
                 continue
             st["bound_albums"] += 1
-            bound.append(album)
         bound_tracks = []
         for v, pick in picks.items():
             c = copies[v]
-            cur.execute("UPDATE album_variants SET release_mbid = %s, positional_asked = NULL, "
-                        "positional_bound = TRUE WHERE id = %s", (pick["rel_mbid"], v))
+            cur.execute("UPDATE album_variants SET release_mbid = %s, positional_asked = %s, "
+                        "positional_bound = TRUE WHERE id = %s", (pick["rel_mbid"], OWED, v))
             for tbl, fid, track, rec in zip(c["tbls"], c["fids"], c["tracks"], recordings[v]):
                 cur.execute(f"UPDATE {tbl} SET recording_mbid = %s WHERE id = %s", (rec, fid))
                 cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version) "
@@ -488,6 +508,8 @@ def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: li
                             (rec, track, MATCHER_VERSION))
                 bound_tracks.append(track)
             st["bound_copies"] += 1
-            stamped.append(v)
         cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": bound_tracks})
+        bound.append(album)
+    if bound:
+        cur.execute(_WAKE_THE_TRACK_LAYER_SQL, {"albums": bound})
     return st

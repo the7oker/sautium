@@ -446,8 +446,8 @@ row's albums and files as any artist's, the MBIDs staying the members'
 member, who held none of the files, and the row's albums stayed unbound,
 split again every pass); the AI canon writes a verdict and
 settles. `occurrence.settle_copies` is the one replay: the scanner's import
-and re-read, the end of a canon pass (after an own cascade binding of an
-older matcher the pass did not state again is dropped), a slice import
+and re-read, the end of each batch of a canon pass (after an own cascade
+binding of an older matcher the batch did not state again is dropped), a slice import
 that names a file's artist, accents and punctuation aside (it wakes that
 artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
@@ -1238,7 +1238,11 @@ group track with a length only within the layer's tolerance; an album's
 group set or changed wakes the track-only artists of its files
 (`trg_albums_group_wakes_track_layer`; not one whose only albums are loose
 copies, whom the track layer takes since 2026-12-14 — B-451); `db_migrate`'s `canon_cost2_v1`
-woke the owned canon).
+woke the owned canon; 4 since 2026-12-24, CANON-MEND-1: an album's group is
+asked for by its files' own tag, a lone inexact hit is no proof of the artist
+nor one remix of another, a special-purpose artist is nobody's candidate; it
+woke nobody: an artist's bindings are restated, and sealed anew, at his next
+pass).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
 never this node's own — when a share or the seed brings it: the walk
@@ -1273,12 +1277,72 @@ of a release of several: a box's disc fits the box's group too — every
 position fits the file's length (Digital Media 0.5 s, or [−0.5, 1.5) s where MB
 keeps whole seconds; every other medium 2 s), `mb_match_confidence =
 'positional'`; MusicBrainz's special-purpose artists are never its
-candidates; the album's copies are asked together (one group per album),
+candidates, nor any tier's (`canon.match.SPECIAL_PURPOSE_ARTISTS`; the
+cascade, the name tier and the residue leave them out since 2026-12-24:
+"Unknown Artist" is an alias of "[unknown]", and an untagged disc took a
+stranger's tape for its recordings, its group and its title; a placeholder
+name, `canon.match.names_nobody`, has no candidate at all, for MusicBrainz
+has artists really called so); the album's copies are asked together (one group per album),
 an album still arriving waits as in the cascade, and a copy it abstained
 on is asked again only when what it was asked with changes
 (`album_variants.positional_asked`). A group the AI canon gave (`'ai'`) is
 no group to it: a sure fit replaces it, an abstention leaves it (since
-2026-12-14, AI-CANON-ALBUM).
+2026-12-14, AI-CANON-ALBUM). A copy it bound, or one given its neighbour
+edition's group, owes the pass its settle until it is made
+(`positional_asked = 'owed'`, written with the group), and an album artist
+it leaves with no album for the cascade is due again, the track layer's for
+his other files (since 2026-12-24, CANON-MEND-1).
+
+**A canon pass goes in batches** (`content.canonicalize_pending`, since
+2026-12-24, CANON-MEND-1). Its due artists are read once, those with an
+album of their own first, and taken `CANON_BATCH` (200) at a time, each
+batch whole before the next: the cascade, the editions, the merges and the
+names, the bindings no longer confirmed, the settle of its copies. Then
+comes the positional pass over every copy, once, and behind it an album
+still without a group takes the one an edition beside it holds, never within
+a batch: a copy's own lengths speak before a neighbour's title does. Its
+artist's mark waits for that (`_editions_later`). Last come the track
+layer's artists, in batches too, for its stamp reads the groups of the whole
+pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
+and it says the time read before the batch read its artists' files, or the
+start of the oldest transaction open then, whose files carry that time and
+are not seen yet: what an import brings while the pass runs is due. A batch
+holds its artists at 'epoch', which is due to every reader, and marks only
+those still there, so a wake (NULL) that comes meanwhile stays one. The
+track layer holds its artists anew, for the group that woke one since is
+what it reads; one with an album of his own keeps the first hold and its
+time, for the cascade has not seen what came to him since, and so does
+everyone on a node fed by slices, where a slice may be what woke him. A cut
+costs the batch it fell in, and leaves due whom a later layer had yet to
+see; the next pass goes on in the same order; until then the first pass over
+a library remembered nothing before its last artist, and the mark was the
+time of its end. What fails, an artist's plan or names, an album's editions
+or a copy's settle, costs its artists alone another pass; where the
+positional pass does, all that stands behind it is the next one's. A merge
+of two artist rows (`identity.recanonicalize_artist`) marks nobody who names
+a file. `tests/test_canon_pass_db.py` holds the pass to one outcome over
+random libraries, wherever a batch ends and however a query is planned, and
+a cut to a state the uncut library comes to by itself: not always the same
+one, for albums of an artist whose titles come out alike — two editions of
+one group, two groups of one name — trade their names, and the row they then
+share, from pass to pass (B-307).
+
+**An album's group is asked for by its files' own album tag**
+(`album_variants.raw_title`, every owned copy's; since 2026-12-24,
+CANON-MEND-1), never by `albums.title`, which the canon itself writes: an
+album once filed under a live album's group and name was asked by that name
+ever after. Of the releases that hold it both ways, first comes the one it
+is, exactly its tracks at their lengths (2 s), unless one of its own name
+holds every track and no length MusicBrainz has there says otherwise; then
+those the content proves or that bear its name; then the likest name,
+accents aside. A release of its own name that holds every owned track and
+more than as many again keeps every other name out: four files of a
+ten-track album fill less than half of it, and a shorter live album or EP of
+the same songs is not what they are. But a release the copy holds whole is
+not kept out where its lengths are no worse there than on that album, nor is
+a single MusicBrainz has no lengths of: one tagged by its A side has its
+songs on the album of that name too. An album kept from the other names is
+the positional pass's and the residue's to weigh.
 
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's
