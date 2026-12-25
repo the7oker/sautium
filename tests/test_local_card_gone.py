@@ -753,6 +753,21 @@ def test_a_skip_is_said_once_to_the_pages_that_were_there(rig, monkeypatch, bad,
     assert [step["shown"] for step in out["opened later"]] == [[], []]
 
 
+def test_a_queue_at_rest_takes_a_new_order(rig, monkeypatch):
+    """The sheet's drag after a start of the node: no slot plays, and the row
+    went back with no word."""
+    from routers import player
+    monkeypatch.setattr(player, "manager", rig.mgr)
+    rig.e._emit_status()
+    assert rig.at()[:2] == ("stopped", 0)
+    order = ["t2", "t1", "t3", "t4"]
+    assert player.reorder(player.ReorderRequest(order=order))["ok"]
+    assert [it.track_id for it in rig.mgr.queue.snapshot()] == order
+    rig.b.play()
+    rig.tick()
+    assert _on(rig)[:3] == ("playing", 1, "T2")
+
+
 # -- the listen ------------------------------------------------------------------------------
 
 def test_a_lost_card_and_the_play_after_it_are_one_listen(rig, settle):

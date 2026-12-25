@@ -651,13 +651,56 @@ def test_a_wish_from_the_registry_the_node_refuses_says_why():
                    ["Queued…", [SAID], "+ Want", False], ["Queued…", [], "Queued…", True]]
 
 
+def test_a_friend_a_history_and_a_backup_say_the_nodes_refusal():
+    """A friend's sheet closed as if he were deleted, Sync and Stop did
+    nothing. A friend the node holds no more is what Delete asked for."""
+    out = _page(r"""async () => {
+      window.confirmDestructive = async () => true;
+      const out = {};
+      for (const [how, node] of [['refused', 503], ['gone', 404], ['taken', 200]]) {
+        const overlay = el('<button data-act="delete">Delete</button>');
+        let closed = 0, changed = 0;
+        const close = () => { closed += 1; }, onChanged = () => { changed += 1; };
+        const friend = { id: 7 }, isMaster = false, name = 'Ann';
+        FRIEND
+        answers = [node]; overlay.querySelector('[data-act="delete"]').click();
+        out[how] = [await said(), closed, changed];
+      }
+      const holder = el('');
+      _paintHistory(holder, { api: '/api/h' }, 'before', 'me');
+      answers = [503]; holder.querySelector('button').click(); out.sync = [await said(), holder.textContent];
+      const start = el(''), stop = el('<button>Stop</button>').childNodes[0], painted = [], paint = d => painted.push(d);
+      BACKUP
+      answers = [503]; stop.click(); out.stop = [await said(), painted.length];
+      answers = [200]; stop.click(); out.stopped = [await said(), painted.length];
+      return out;
+    }""".replace("FRIEND", _between("""    overlay.querySelector('[data-act="delete"]')""", "\n  }\n\n  const TOKEN_EXPIRY_PRESETS"))
+         .replace("BACKUP", _between("    stop.addEventListener('click', () => onceInFlight(stop, async () => {\n      const r = await fetch('/api/backup/cancel'", "    keep.addEventListener(")),
+                _function("_paintHistory"), "const escapeProfileHtml = String, _historyHTML = (src, h) => `<button data-action=\"hist-sync\">${h}</button>`;")
+    assert out == {"refused": [[["friend.delete", "Not deleted", "Refused here."]], 0, 0],
+                   "gone": [[], 1, 1], "taken": [[], 1, 1],
+                   "sync": [[["history.sync", "Not started", "Refused here."]], "before"],
+                   "stop": [[["backup.cancel", "Not stopped", "Refused here."]], 0], "stopped": [[], 1]}
+
+
 def test_no_press_throws_the_nodes_answer_away():
-    """Read from the source: a change sent as a statement, its answer looked
-    at by nobody. The ones left stop something or mark a chat read: they have
-    no refusal of their own, and the page reads the node's state after them."""
-    dropped = [m[1] for m in re.finditer(r"(?:^ *|[;{)] )await fetch\(['`]([^'`]*)['`][^;]*?method: '(?:POST|PUT|DELETE)'", SHELL, re.M)]
+    """Read from the source, the three ways it was done: a change sent as a
+    statement, its answer looked at by nobody; one whose answer is looked at
+    when it is a yes, and no line for the no; one given back to a caller that
+    looks at none. The ones left stop something or mark what was seen: they
+    have no refusal of their own, and the page reads the node's state after
+    them, or the node sends it."""
+    sent = r"fetch\((?P<to>[^;]*?)method: '(?:POST|PUT|PATCH|DELETE)'[^;]*?"
+    address = lambda pattern: [re.match(r"['`]([^'`]*)", m["to"])[1] for m in re.finditer(pattern, SHELL, re.M)]
+    dropped = address(r"(?:^ *|[;{)] )await " + sent)
+    # `if (r.ok) return …;` goes on to the refusal
+    yes_alone = address(r"const (?P<r>\w+) = await " + sent
+                        + r"\);\n *if \((?P=r)\.ok\b(?!\) return\b)[^\n{]*;\n(?! *else\b)")
+    handed_back = address(r"'[\w-]+': (?:async )?\([^)]*\) => " + sent)
     assert dropped == ["/api/player/radio/stop", "/api/p2p/friends/${fid}/messages/read",
                        "/api/settings/library/scan/cancel", "/api/settings/library/enrich/cancel"]
+    assert yes_alone == ["/api/settings/guidance/${id}/seen"]
+    assert handed_back == ["/api/settings/library/hqp-sync/cancel", "/api/hqplayer/benchmark/cancel"]
 
 
 def test_the_queue_goes_back_unless_the_nodes_own_word_came():

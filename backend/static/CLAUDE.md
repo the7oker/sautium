@@ -834,8 +834,8 @@ and stop for the design session.
   a switch through **`flipSwitch(el, key, write, …)`** (to what the node
   last said, never to the opposite of the last tap; a refusal is said as
   "Not changed"), a row or a button through **`drawnAhead(back, send, { key,
-  title })`**. Every press says a refusal, in the node's words, by the one
-  `takenOrSaid(r, key, title)`, which those two call: an answer thrown away
+  title })`**. A press says a refusal, in the node's words: the way is
+  `takenOrSaid(r, key, title)`, which those two call. An answer thrown away
   is a press that did nothing and said nothing (until 2026-12-25,
   PLAY-MEND-2, a database's Download refused for want of room was one).
   **Two clocks more than a minute apart are not silence** (since 2026-12-23,

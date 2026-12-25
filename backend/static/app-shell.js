@@ -10800,7 +10800,8 @@
       });
       if (!ok) { close(); return; }
       const r = await fetch(`/api/p2p/friends/${friend.id}`, {method: 'DELETE'});
-      if (r.ok && onChanged) onChanged();
+      if (r.status !== 404 && !await takenOrSaid(r, 'friend.delete', 'Not deleted')) return;
+      if (onChanged) onChanged();
       close();
     }));
   }
@@ -21470,7 +21471,7 @@
     }));
     stop.addEventListener('click', () => onceInFlight(stop, async () => {
       const r = await fetch('/api/backup/cancel', { method: 'POST' });
-      if (r.ok) paint(await r.json());
+      if (await takenOrSaid(r, 'backup.cancel', 'Not stopped')) paint(await r.json());
     }));
     keep.addEventListener('click', () => onceInFlight(keep, async () => {
       const b = await (await fetch('/api/backup')).json();
@@ -24610,7 +24611,7 @@
     const sync = holder.querySelector('[data-action="hist-sync"]');
     if (sync) sync.addEventListener('click', () => onceInFlight(sync, async () => {
       const r = await fetch(src.api + '/sync', { method: 'POST' });
-      if (r.ok) _paintHistory(holder, src, await r.json(), user);
+      if (await takenOrSaid(r, 'history.sync', 'Not started')) _paintHistory(holder, src, await r.json(), user);
     }));
     const remove = holder.querySelector('[data-action="hist-remove"]');
     if (remove) remove.addEventListener('click', () => onceInFlight(remove, async () => {

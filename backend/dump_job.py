@@ -203,11 +203,11 @@ class DumpJob:
 
     def start(self, force: bool = False, until: Optional[float] = None) -> None:
         """Queue the job. Refuses synchronously — the assistant must not report
-        "started" — when the disk budget says no (surfaced in the state so
-        the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running: that first, for the
-        room the running one takes is no shortage. Not on the disk's word
-        where a load that failed left tables without their indexes: the
+        "started" — when the disk budget says no (in the state too, for every
+        page that shows the row) or when a job of this family is already
+        queued/running: that first, for the room the running one takes is no
+        shortage. Not on the disk's word where a load that failed left tables
+        without their indexes: the
         job builds those first (`pre_load`), which needs little of it, and
         asks before it loads (run). ``until``: the end of the night's window
         a nightly check queued it in — it begins only before then (a
