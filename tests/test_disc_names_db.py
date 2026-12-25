@@ -583,10 +583,12 @@ def test_the_step_leaves_an_album_whose_tags_share_no_name(cur, shelf, before):
     assert _step(cur) == {"asked": 2, "named": 0} and _cards(cur) == called
 
 
-def test_the_step_leaves_a_name_that_is_only_spelled_otherwise(cur, shelf):
+def test_the_step_leaves_a_name_that_is_only_spelled_otherwise(cur, shelf, caplog):
     _import(_disc(f"{shelf}/Harbour", 1, "Harbour: Tides CD1"), _disc(f"{shelf}/Harbour", 2, "Harbour (Tides) CD2"))
     cur.execute("UPDATE albums SET title = 'Harbour: Tides'")
-    assert _step(cur) == {"asked": 1, "named": 0}
+    with caplog.at_level("INFO", logger="scanner"):
+        assert _step(cur) == {"asked": 1, "named": 0}
+    assert not [m for m in caplog.messages if m.startswith("album ")]   # no name was refused it
     assert _cards(cur) == _one_card("Harbour: Tides", "CD1", "CD2")
 
 
