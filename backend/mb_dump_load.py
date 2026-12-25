@@ -431,17 +431,26 @@ def _lost_indexes(conn, archive: str) -> Dict[str, Dict[str, str]]:
 
 def load_cut() -> Optional[Dict]:
     """The full load this node began and has not ended (LOADING_KEY):
-    {"version", "sha256": {archive: its checksum}}. A cut one where no load
-    runs."""
+    {"version", "sha256": {archive: its checksum}, "held"}. A cut one where no
+    load runs. No version: `mend` found it, cut under a release that kept no
+    record."""
     from db_pool import db_query_one
     row = db_query_one("SELECT value FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
     return row["value"] if row else None
 
 
+def cut_on_disk() -> Optional[Dict]:
+    """load_cut, where its archives are all on the disk: it is finished with
+    no network asked."""
+    cut = load_cut()
+    here = cut and cut["version"] and all(os.path.exists(_dump_path(a, cut["version"])) for a in _archives())
+    return cut if here else None
+
+
 def cut_short() -> bool:
-    """Whether a load was cut by the end of its process: asked at the
-    backend's start, before one can run. What it left to mend says it too — of
-    a load of added tables, or of one cut before the record was kept."""
+    """Whether a load was cut by the end of its process. What it left to mend
+    says it too — of a load of added tables, or of one cut before the record
+    was kept."""
     return load_cut() is not None or to_mend()
 
 
@@ -481,6 +490,16 @@ def mend(progress_cb: ProgressCb = _noop) -> None:
                 cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
             try:
                 lost = _lost_indexes(conn, archive)
+                if lost:
+                    # A load that put a table in place and wrote no record: cut under
+                    # 0.3.19 or before, or one of added tables. The first left a
+                    # catalogue of two versions, and its marker says one: until a
+                    # whole load ends nothing is to be signed from it
+                    with conn.cursor() as cur:
+                        cur.execute("INSERT INTO user_settings (key, value) SELECT %s, %s::jsonb WHERE EXISTS "
+                                    "(SELECT 1 FROM user_settings WHERE key = 'musicbrainz.db_version') "
+                                    "ON CONFLICT (key) DO NOTHING",
+                                    (LOADING_KEY, json.dumps({"version": None, "sha256": {}})))
                 for i, (table, ddl) in enumerate(lost.items()):
                     logger.warning("%s: %d index(es) a load that was cut had not built are built now: %s",
                                    table, len(ddl), ", ".join(ddl))
@@ -732,13 +751,12 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     """Full update: pick newest version, download if needed, stream-load, stamp
     the VERSION marker; ``hold`` is where it gives way to the music. A full
     load that was cut is finished first, from the archives it left on the
-    disk where they are whole, the network not asked: a computer just
-    switched on may have none yet, and a newer version is the next check's.
+    disk where they are whole, the network not asked: a newer version is the
+    next check's. Where they are not, it takes the newest.
     Returns ``{version, loaded, skipped_download}``."""
     progress_cb({"phase": "checking"})
-    cut = load_cut()
-    here = bool(cut) and all(os.path.exists(_dump_path(a, cut["version"])) for a in _archives())
-    version = cut["version"] if here else latest_version()
+    cut, here = load_cut(), cut_on_disk()
+    version = here["version"] if here else latest_version()
     if not version:
         raise RuntimeError("could not reach the MusicBrainz mirror")
 
@@ -789,7 +807,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
                 "added": missing}
 
     with load_lock(MB_LOAD_LOCK_KEY) as take_lock:
-        if not _full_load(version, progress_cb, take_lock, hold, cut["sha256"] if here else None, force):
+        if not _full_load(version, progress_cb, take_lock, hold, here["sha256"] if here else None, force):
             progress_cb({"phase": "done", "version": version})
             return {"version": version, "loaded": True, "up_to_date": True}
     # What the node learned while it asked MusicBrainz no longer binds a node

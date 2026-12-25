@@ -364,6 +364,42 @@ def test_the_nights_job_a_person_asks_for_too_begins_past_the_windows_end(monkey
     assert _until(lambda: loader.loads and not job.state["running"])
 
 
+@pytest.mark.parametrize("asks", ["a person", "the night"])
+@pytest.mark.parametrize("comes", ["as it mends", "as it is to end", "as it has ended"])
+def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, asks, comes):
+    """The start's job only puts right what a cut load left. A request found it running, was told so, and the job
+    ended with nothing downloaded."""
+    loader = _Loader("_night_loader_mends", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    left, begun, over, asked = [True], threading.Event(), threading.Event(), []
+
+    def ask():
+        if not asked:
+            asked.append(True)
+            job.start() if asks == "a person" else asked.append(job.nightly_check(until=time.time() + 60))
+
+    def mend(progress):
+        begun.set()
+        assert over.wait(WAIT)
+        left.clear()
+    monkeypatch.setattr(loader, "cut_short", lambda: bool(left), raising=False)
+    monkeypatch.setattr(loader, "to_mend", lambda: bool(left), raising=False)
+    monkeypatch.setattr(loader, "mend", mend, raising=False)
+    # Asked last of all before the job decides, with no lock held
+    monkeypatch.setattr(loader, "cut_on_disk", lambda: begun.is_set() and comes == "as it is to end" and ask() or None,
+                        raising=False)
+    if comes == "as it has ended":
+        job._notify = lambda: begun.is_set() and not job.state["running"] and ask()
+    job.finish_cut()
+    assert begun.wait(WAIT) and not job.state["finishes_cut"]
+    if comes == "as it mends":
+        ask()
+    over.set()
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+    assert len(loader.loads) == 1 and job.state["error"] is None
+    assert asks == "a person" or asked[1] and store["test.last_check"]["outcome"] == "newer"
+
+
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     loader = _Loader("_night_loader_current", latest="v2", loaded="v2")
     job, store = _job(monkeypatch, loader)

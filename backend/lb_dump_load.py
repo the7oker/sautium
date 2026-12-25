@@ -437,10 +437,16 @@ def load_cut() -> Optional[Dict]:
     return row["value"] if row else None
 
 
+def cut_on_disk() -> Optional[Dict]:
+    """load_cut, where its archive is on the disk: it is finished with no
+    network asked."""
+    cut = load_cut()
+    return cut if cut and os.path.exists(_archive_path(cut["version"])) else None
+
+
 def cut_short() -> bool:
-    """Whether a load was cut by the end of its process: asked at the
-    backend's start, before one can run. Its working tables say it too — of
-    one cut before the record was kept."""
+    """Whether a load was cut by the end of its process. Its working tables
+    say it too — of one cut before the record was kept."""
     return load_cut() is not None or to_mend()
 
 
@@ -486,8 +492,8 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     Returns ``{version, loaded, up_to_date}``."""
     from db_pool import db_execute
     progress_cb({"phase": "checking"})
-    cut = load_cut()
-    if cut and os.path.exists(_archive_path(cut["version"])):
+    cut = cut_on_disk()
+    if cut:
         version, expected = cut["version"], cut["sha256"]
         path = verified(_archive_path(version), expected, progress_cb, hold)
     else:
@@ -495,7 +501,10 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         if not latest:
             raise RuntimeError("could not reach the ListenBrainz mirror")
         version, url = latest
-        if not force and not cut and loaded_version() == version and stats()["loaded"]:
+        if not force and loaded_version() == version and stats()["loaded"]:
+            # The record of a newer one that was cut, its archive gone from
+            # here and from the mirror: the tables in use were never touched
+            db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
             progress_cb({"phase": "done", "version": version})
             return {"version": version, "loaded": True, "up_to_date": True}
         expected = expected_sha256(url)   # before the 25 GB, not after

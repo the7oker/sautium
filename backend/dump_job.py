@@ -125,7 +125,7 @@ class Music(dump_common.Hold):
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
     ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget(*ahead)``,
-    ``to_write()``, ``cut_short()``, ``to_mend()``, ``mend(progress_cb)``,
+    ``to_write()``, ``cut_short()``, ``cut_on_disk()``, ``to_mend()``, ``mend(progress_cb)``,
     ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
     loaders implement."""
 
@@ -145,6 +145,9 @@ class DumpJob:
         # The end of the night's window the job in hand begins before (start);
         # none: a person asked for it. Under `lock`
         self._until: Optional[float] = None
+        # The job in hand is the start's (finish_cut), which downloads
+        # nothing, and nobody has asked for the family since. Under `lock`
+        self._from_disk = False
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
                                       "pct": None, "error": None, "waiting": False,
                                       "finishes_cut": False}
@@ -233,11 +236,19 @@ class DumpJob:
         and asks before it loads. ``until``: the end of the night's window
         a nightly check queued it in — it begins only before then (a
         person's Update has none, and lifts that of the night's job it
-        finds waiting)."""
+        finds waiting). A job of the start's not come to its load becomes the
+        one asked for here, and downloads what that takes."""
         with self.lock:
             if until is None:
                 self._until = None
-            self._refuse_if_running()
+            taken = self._from_disk and not force
+            if taken:
+                # One that finishes what is on the disk does it at any hour
+                self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
+            else:
+                self._refuse_if_running()
+        if taken:
+            return self._notify()
         with _asks:
             budget = self.disk_budget()
             if budget["can_fit"] or self.loader.to_mend():
@@ -255,31 +266,53 @@ class DumpJob:
         is asked for, hours before the earlier has written its tables."""
         line = tuple(_line)
         before = line[:line.index(self)] if self in line else line
-        return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before))
+        return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before
+                                         if not job._from_disk or job.loader.cut_on_disk()))
 
     def finish_cut(self) -> None:
-        """At the backend's start: a load the end of the last one cut — the
-        machine switched off, the launcher closed — is queued again, the job
-        the owner asked for then. No disk is asked for here: what the job
-        mends first needs none of it, and it asks before it loads (run)."""
-        if self.loader.cut_short():
-            logger.warning("%s: the last load was cut before its end; it is finished now", self.family)
-            self._enqueue(False, None, finishes_cut=True)
+        """At the backend's start: what a load that the last one's end cut —
+        the machine switched off, the launcher closed — left in the database is
+        put right, and the load finished where its archives are whole on the
+        disk. A start downloads nothing: any other the row says, and a person's
+        Update or the night's check finishes it. No disk is asked for here:
+        what the job mends first needs none of it, and it asks before it
+        loads (run)."""
+        on_disk = self.loader.cut_on_disk() is not None
+        if on_disk or self.loader.to_mend():
+            logger.warning("%s: the last load was cut before its end; %s now", self.family,
+                           "it is finished" if on_disk else "what it left is put right")
+            self._enqueue(False, None, from_disk=True, finishes_cut=on_disk)
 
     def _refuse_if_running(self) -> None:
         if self.state["running"]:
             raise DumpBusy(f"{self.family} update already running")
 
-    def _enqueue(self, force: bool, until: Optional[float], finishes_cut: bool = False) -> None:
+    def _enqueue(self, force: bool, until: Optional[float], from_disk: bool = False,
+                 finishes_cut: bool = False) -> None:
         with self.lock:
             self._refuse_if_running()
-            self._until = until
+            self._until, self._from_disk = until, from_disk
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
         _line.append(self)
         _queue.put((self, bool(force)))
         _ensure_worker()
         self._notify()
+
+    def _leaves(self, loads: bool = False) -> bool:
+        """Whether the start's job ends here, nothing on the disk to finish
+        and nobody having asked for more. One step with what `start` does
+        under the lock: a request finds this job and has it download, or finds
+        none and queues its own. ``loads``: the job comes to its load, and is
+        from here on the one that runs."""
+        on_disk = self._from_disk and self.loader.cut_on_disk() is not None
+        with self.lock:
+            leaves = self._from_disk and not on_disk
+            if leaves:
+                self.state.update(running=False, phase="", progress="", pct=None, finishes_cut=False)
+            if leaves or loads:
+                self._from_disk = False
+            return leaves
 
     def run(self, force: bool) -> None:
         """The worker's body. What a load that was cut left is put right first
@@ -295,6 +328,10 @@ class DumpJob:
             loader = self.loader
             if loader.cut_short():
                 loader.mend(self.progress)
+                left = self._leaves()
+                if left:
+                    logger.info("%s: what the cut load left is put right", self.family)
+                    return
                 with self.lock:
                     self.state["finishes_cut"] = True
             budget = loader.disk_budget()          # nothing runs before it now
@@ -318,6 +355,9 @@ class DumpJob:
                 logger.info("%s update not begun: the night's window ended first — "
                             "the next window's check queues it again", self.family)
                 self._note_check("deferred")
+                return
+            left = self._leaves(loads=True)     # hours may have passed, and another process's load with them
+            if left:
                 return
             result = loader.download_and_load(self.progress, force=force, hold=self.music)
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())

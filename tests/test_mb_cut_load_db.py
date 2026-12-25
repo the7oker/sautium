@@ -180,6 +180,17 @@ def _ended(job, seconds=30.0):
     return not job.state["running"]
 
 
+def _mirror(monkeypatch, version, sums):
+    """The mirror's newest, its archives on the disk already."""
+    monkeypatch.setattr(mb, "latest_version", lambda: version)
+    monkeypatch.setattr(mb, "expected_sha256", lambda _version, archive: sums[archive])
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+
+
+def _refused(node):
+    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
+
+
 def _frozen(node) -> bool:
     """Every page of every table the loader made is frozen (COPY … WITH (FREEZE)): what the index build
     after it marks on a page goes into the log, the page whole."""
@@ -249,17 +260,40 @@ def test_a_catalogue_of_two_versions_is_signed_for_nobody(node, job, monkeypatch
     assert mb_slice_queries.local_dump_available(node.conn) == NEW
 
 
-def test_a_cut_load_whose_archive_is_gone_takes_the_newest_version(node, job, monkeypatch):
-    node.cut_at("mb_tag", built=0)
+def _asked(job, by):
+    """A person's Update, or the night's check: what finishes a load the start does not."""
+    job.start() if by == "Update" else job.nightly_check(time.time() + 60)
+    return _ended(job) and job.state["error"] is None
+
+
+BY = pytest.mark.parametrize("by", ["Update", "the night"])
+
+
+@BY
+@pytest.mark.parametrize("newest", [NEWER, OLD], ids=["a newer one", "the one held"])
+def test_a_cut_load_whose_archive_is_gone_is_finished_when_asked_for(node, job, monkeypatch, by, newest):
+    """A start downloads nothing: 8 GB nobody had asked for that day, at each start until one ended well."""
+    node.cut_at("mb_artist")
     (node.data / f"mbdump-{NEW}.tar.bz2").unlink()
-    sums = node.publish(NEWER)
-    monkeypatch.setattr(mb, "latest_version", lambda: NEWER)
-    monkeypatch.setattr(mb, "expected_sha256", lambda version, archive: sums[archive])
-    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+    with monkeypatch.context() as m:
+        m.setattr(mb, "latest_version", mb.expected_sha256)     # asked, it fails the test
+        job.finish_cut()
+        assert _ended(job) and job.state["error"] is None and node.indexes() == node.whole
+        assert job.section()["cut"] and job.state["phase"] == "" and not job.state["finishes_cut"]
+        job.finish_cut()
+        assert not job.state["running"]                         # nor has the next start anything to do
+    _mirror(monkeypatch, newest, node.publish(newest))
+    assert _asked(job, by) and mb.loaded_version() == newest and not job.section()["cut"]
+    assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {newest}") == ROWS
+    assert not list(node.data.glob("*.tar.bz2"))                # the other version's is gone too
+
+
+def test_a_start_downloads_nothing_for_a_table_an_older_load_left(node, job, monkeypatch):
+    """The catalogue is whole, the automatic update off, the mirror has a newer one."""
+    monkeypatch.setattr(mb, "latest_version", mb.expected_sha256)
+    node.cur.execute("CREATE TABLE mb_artist_loading (n int)")
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None
-    assert mb.loaded_version() == NEWER and node.indexes() == node.whole
-    assert not list(node.data.glob("*.tar.bz2"))               # the other version's is gone too
+    assert _ended(job) and job.state["error"] is None and not mb.cut_short() and mb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("asked", ["finish_cut", "start"], ids=["the node's start", "Update"])
@@ -280,17 +314,6 @@ def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(node, job, mon
     assert job.state["error"] is None and loads == mb._archives()
     assert mb.loaded_version() == NEW and mb.load_cut() is None and not job.section()["cut"] and not mb.cut_short()
     assert node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
-
-
-def _mirror(monkeypatch, version, sums):
-    """The mirror's newest, its archives on the disk already."""
-    monkeypatch.setattr(mb, "latest_version", lambda: version)
-    monkeypatch.setattr(mb, "expected_sha256", lambda _version, archive: sums[archive])
-    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
-
-
-def _refused(node):
-    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
 
 
 @pytest.mark.parametrize("bad", ["a member missing", "a row short", "a broken stream", "no archive"])
@@ -367,7 +390,9 @@ def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):
     spoiled.write_bytes(spoiled.read_bytes()[:-20])
     job.finish_cut()
     assert _ended(job) and "checksum mismatch" in job.state["error"]
-    assert not spoiled.exists() and mb.stats()["cut"]          # the next one fetches it
+    assert not spoiled.exists() and mb.stats()["cut"] and _refused(node) is None
+    job.finish_cut()
+    assert not job.state["running"]                            # Update fetches it, no start
 
 
 def test_a_first_load_that_was_cut_is_finished_too(node, job):
@@ -379,13 +404,26 @@ def test_a_first_load_that_was_cut_is_finished_too(node, job):
     assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"] and _frozen(node)
 
 
-def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch):
+@BY
+def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch, by):
+    """Mended, nothing of it would say that the catalogue holds two versions, and its marker says one: the start
+    writes the record that release did not, of no version."""
+    from desktop.p2p import mb_slice_queries
+    monkeypatch.setattr(mb_slice_queries, "_WIRE_TABLES_POPULATED_SQL", "SELECT true")
     node.cut_at("mb_artist")
     node.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.load_under_way'")
     job.finish_cut()
-    assert _ended(job)
-    assert node.indexes() == node.whole
-    assert "could not reach" in job.state["error"]             # it asked for the newest version
+    assert _ended(job) and job.state["error"] is None and node.indexes() == node.whole
+    assert mb.load_cut()["version"] is None and mb.cut_short() and mb.cut_on_disk() is None
+    row = job.section()
+    assert row["cut"] and row["loaded"] and mb.disk_budget()["can_fit"]
+    assert mb_slice_queries.local_dump_available(node.conn) is None
+    assert mb_slice_queries.dump_held(node.conn) == OLD
+    job.finish_cut()
+    assert not job.state["running"]
+    _mirror(monkeypatch, OLD, node.publish(OLD))                # the version its marker names
+    assert _asked(job, by) and mb.load_cut() is None and not job.section()["cut"]
+    assert mb_slice_queries.local_dump_available(node.conn) == OLD
 
 
 def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):

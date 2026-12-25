@@ -1660,8 +1660,9 @@ async def lifespan(app: FastAPI):
     # Dump auto-updates — MusicBrainz and ListenBrainz statistics (opt-in
     # toggles in More → Offline databases), at night in the person's window:
     # a start inside it checks at once, one outside it waits for the night.
-    # A load the end of the last backend cut is finished before that, at any
-    # hour.
+    # What a load the end of the last backend cut left is put right before
+    # that, at any hour, and the load finished where its archives are whole on
+    # the disk: a start downloads nothing.
     from routers.settings import lb_job, mb_job, nightly
     for job in (mb_job, lb_job):
         await asyncio.to_thread(job.finish_cut)
