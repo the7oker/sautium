@@ -1246,6 +1246,11 @@ class World:
         for f in (self.a, self.b):
             with f._lock:
                 f._builds.clear()
+        # Nor a start: one HQPlayer took and came to nothing (its build ended
+        # it stopped) is still watched, and a tap on its track is that start
+        if not _wait(lambda: b._attempt is None or not b._attempt.under_way(), timeout=20.0):
+            self.violate("I13: at rest a start of the node's never ended")
+            return False
         link = b._link
         try:
             self.player.jump(self.player.JumpRequest(index=slot))
@@ -1742,6 +1747,27 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
             assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
             assert world._press() and not world.violations, world.violations
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
+
+
+def test_the_rests_press_is_past_a_start_that_came_to_nothing(fake, fake_b, listens, monkeypatch):
+    """A tap while HQPlayer plays another entry, its SelectTrack and its Play
+    each setting off a build that ends with HQPlayer stopped: the start came
+    to nothing, and the node watches it to its window's end — a stop there
+    is the gap between two entries. A tap on its track meanwhile is that
+    start, nothing sent: no rest yet."""
+    monkeypatch.setattr(hb.diag, "OBSERVE_S", 300.0)            # until the test has seen it
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        b, tap = world.mgr.active, lambda i: world.player.jump(world.player.JumpRequest(index=i))
+        assert tap(2)["ok"] and _wait(lambda: fake.track == 2 and not b._attempt.under_way())
+        for command in ("SelectTrack", "Play"):
+            fake.build(command, 0.01, answer="last", stops=True)
+        assert tap(1)["ok"] and _wait(lambda: not fake._builds and fake.state == int(PlaybackState.STOPPED))
+        n = len(fake.commands)
+        assert tap(1)["ok"] and b._attempt.under_way()
+        assert not {"SelectTrack", "Play"} & {c for c, _ in fake.commands[n:]}
+        monkeypatch.setattr(hb.diag, "OBSERVE_S", time.monotonic() - b._attempt.t0 + 1.0)
+        assert world._press() and not world.violations, world.violations
+        assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
 
 def test_a_loss_for_good_leaves_the_canary_nothing_to_judge_in_step(fake, fake_b, listens,
