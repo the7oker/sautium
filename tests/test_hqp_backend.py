@@ -14593,6 +14593,34 @@ def test_a_stopped_hqplayer_attached_while_it_owes_an_add_gets_the_queue_at_its_
         back.shutdown()
 
 
+def test_the_nodes_own_old_list_an_attachs_clear_did_not_reach_is_the_nodes_still(fake, output, monkeypatch):
+    """The output is switched away, another album queued, and switched back:
+    HQPlayer rests stopped on the node's former queue. The first add, the
+    clear with it, ends unanswered, nothing of it carried out: what HQPlayer
+    holds is no other controller's list, and the album goes to it at its next
+    answer, no Play needed."""
+    mgr, b = output
+    b.shutdown()
+    with fake._lock:
+        fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
+    with mgr._mutate_lock:
+        mgr.queue.replace(_b_album())
+    go = fake.probe_holds["B/01"] = threading.Event()
+    fake.probe_drops.add("B/01")
+    monkeypatch.setattr(b._link.client, "timeout", 0.4)
+    back = _attach(mgr)
+    try:
+        assert fake.playlist == [_A.format(i) for i in (1, 2, 3)] and back._mirror == "lost"
+        monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
+        fake.probe_holds.pop("B/01")
+        go.set()
+        want = [f"file:///E:/Music/B/0{i}.flac" for i in (1, 2, 3)]
+        assert _wait(lambda: fake.playlist == want and back._mirror == "step", timeout=30), (
+            back._mirror, back._reconverge_due, fake.playlist)
+    finally:
+        back.shutdown()
+
+
 def test_a_hand_back_whose_own_add_is_owed_too_comes_after_that_answer(fake, output, monkeypatch):
     """Two files in a row take HQPlayer longer to open than the node waits.
     The first one's answer brings the hand-back, which owes the second: the

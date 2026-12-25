@@ -2021,6 +2021,9 @@ class HqpBackend(PlayerBackend):
             # first slot, unless the output before stood on another (resume_at)
             self._set_spot(self._queue.item_at(1), 0)
             return True
+        # What the attachments before this left there is this one's too, till
+        # the clear is taken (_cleared): an add that never landed leaves it
+        self._given.update(_as_handed_uri(t.get("uri") or "") for t in playlist)
         self._losses = self._link.client.losses     # a restart from here on is read as one
         try:
             self._remirror()
