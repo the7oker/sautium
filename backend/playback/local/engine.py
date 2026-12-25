@@ -232,7 +232,9 @@ class Engine:
         self._held: Optional[dict] = None
         self._volume: float = 100.0
         self._error: Optional[str] = None
-        self._skipped: Optional[dict] = None    # the tracks walked past (WalkedPast.event)
+        # The tracks walked past (WalkedPast.event), by the start or the last
+        # line-up: said until the next of them, whatever the state does
+        self._skipped: Optional[dict] = None
 
         # audio pipeline (player-loop owned)
         self._stream = None
@@ -385,19 +387,22 @@ class Engine:
         unplayable tracks forward, stopping loudly after the failure cap."""
         self._resume, self._waits, self._held = 0.0, False, None
         self._teardown_pipeline()
-        walked = WalkedPast()
+        walked, self._skipped = WalkedPast(), None
+        # The queue the slot is read in: one edited while the file is opened
+        # says so behind this start, and is followed from here
+        order = self._queue.snapshot()
         while True:
-            item = self._queue.item_at(index)
-            if item is None:
-                self._set_state("stopped", skipped=walked.event)
+            if not 1 <= index <= len(order):
+                self._set_state("stopped")
                 return
+            item = order[index - 1]
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
                 # waits on the slot, slot_ready sends it on — walked past, an
                 # output switch's play skipped every slot only a stream serves
-                self._on(index, item, at=seek_to)
+                self._on(index, item, at=seek_to, order=order)
                 self._waits = True
-                self._set_state("loading", skipped=walked.event)
+                self._set_state("loading")
                 return
             src = self._source_url(item)
             probed = _probe(src) if src else None
@@ -405,17 +410,19 @@ class Engine:
                 break
             logger.error("track unplayable, skipping slot %d", index)
             seek_to = 0.0
-            if walked.add(item):
-                self._set_state("stopped", skipped=walked.event)
+            stop, self._skipped = walked.add(item), walked.event
+            if stop:
+                self._set_state("stopped")
                 return
-            index += 1
+            now = self._queue.snapshot()
+            index, order = place_behind(order[:index], now) + 1, now
         rate, channels, duration = probed
 
         cue_start = item.opener().get("cue_start") or 0.0
         cue_end = item.opener().get("cue_end")
         cue_dur = (cue_end - cue_start) if cue_end is not None else None
         # Named before the card is opened: what a refusal holds (_hold)
-        self._on(index, item, at=seek_to)
+        self._on(index, item, at=seek_to, order=order)
         self._length = self._length or cue_dur or duration or 0.0
         if not self._open_stream(rate, channels):
             return
@@ -426,7 +433,7 @@ class Engine:
         if not self._prefill_and_start():
             return
         self._resume = 0.0
-        self._set_state("playing", skipped=walked.event)
+        self._set_state("playing")
 
     def _prefill_and_start(self) -> bool:
         """Block (player-loop only) until ~1 s of audio is buffered — or the
@@ -698,7 +705,7 @@ class Engine:
 
         if self._ring.closed and drained:
             self._teardown_pipeline()
-            self._set_state("stopped", skipped=self._skipped)       # what _line_up_next walked past
+            self._set_state("stopped")
 
     def _walk_boundaries(self) -> None:
         """Consumed frames → current slot + position."""
@@ -722,8 +729,9 @@ class Engine:
         """After the current ffmpeg finished: find the next playable queue
         item; same format → gapless append into the live ring, different
         format, or a stream still to come → park a pending switch; end of
-        queue → close the ring."""
-        walked, self._skipped = WalkedPast(), None
+        queue → close the ring. Looked at again after an edit, a track this
+        run passed over already is no news: it is told of once."""
+        walked, told, self._skipped = WalkedPast(), self._skipped, None
         index = (self._boundaries[-1][0] + 1) if self._boundaries else self._index + 1
         while True:
             item = self._queue.item_at(index)
@@ -740,8 +748,11 @@ class Engine:
             if probed is not None:
                 break
             logger.error("track unplayable, skipping slot %d", index)
-            self._passed.append(item)
-            stop, self._skipped = walked.add(item), walked.event
+            stop = walked.add(item)
+            if not any(item is it for it in self._passed):
+                self._passed.append(item)
+                told = walked.event
+            self._skipped = told
             if stop:
                 self._ring.closed = True
                 return
@@ -816,12 +827,15 @@ class Engine:
                     # The stream ended before this tick saw it
                     self._start_at(last + 1)
 
-    def _on(self, index: int, item: Optional[QueueItem], at: float = 0.0) -> None:
-        """Playback is on that slot, by its track, from that second."""
+    def _on(self, index: int, item: Optional[QueueItem], at: float = 0.0,
+            order: Optional[list[QueueItem]] = None) -> None:
+        """Playback is on that slot, by its track, from that second — the slot
+        of `order`, the queue it was looked up in (None: as it is now)."""
         self._index, self._current = index, item
         self._length = (item.duration_seconds or 0.0) if item is not None else 0.0
         self._resume, self._waits, self._held = at, False, None
-        self._head, self._passed = self._queue.snapshot()[:max(0, index - 1)], []
+        order = self._queue.snapshot() if order is None else order
+        self._head, self._passed = order[:max(0, index - 1)], []
 
     def _follow(self) -> None:
         """`_index` where the current track sits now, sounding or held — one
@@ -923,9 +937,9 @@ class Engine:
         played = max(0, self._ring.frames_read - start)
         return self._position_offset + played / float(self._stream_rate or 1)
 
-    def _set_state(self, state: str, error: Optional[str] = None, skipped: Optional[dict] = None) -> None:
+    def _set_state(self, state: str, error: Optional[str] = None) -> None:
         self._state = state
-        self._error, self._skipped = error, skipped
+        self._error = error
         if state == "stopped":
             self._card = None
         if error:

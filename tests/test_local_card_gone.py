@@ -712,6 +712,31 @@ def test_a_spot_goes_with_the_queue_it_was_in(rig, hold):
     assert _play(rig) == ("playing", 1, "N1", 0.0)
 
 
+@pytest.mark.parametrize("opens", [True, False])
+@pytest.mark.parametrize("edit, follows", [("two removed", "T4"), ("a new queue", "N1")])
+def test_the_queue_edited_while_a_file_is_opened_is_followed_from_there(rig, monkeypatch, edit, follows, opens):
+    """A disk that wakes, a stream far away: up to ten seconds, and the queue
+    its slot was read in is another by then. The track that opens and the one
+    walked past alike."""
+    def probe(src):
+        if src == "/music/3.flac":
+            if edit == "two removed":
+                for slot in (3, 1):
+                    rig.mgr.queue.remove(slot)
+                    rig.b.queue_changed("remove")
+            else:
+                rig.mgr.queue.replace([_item(n, "N") for n in range(1, 5)])
+                rig.b.queue_changed("replace")
+            return (RATE, 2, LENGTH) if opens else None
+        return RATE, 2, LENGTH
+    monkeypatch.setattr(engine_mod, "_probe", probe)
+    rig.mgr.queue.append([_item(n) for n in (5, 6)])
+    rig.e.post("select", index=3)
+    rig.tick(2)
+    slot = 2 if edit == "two removed" else 1
+    assert _on(rig)[1:3] == (slot, follows)
+
+
 def test_a_track_stopped_at_and_removed_leaves_play_what_took_its_place(rig):
     rig.play(slot=4)
     rig.e.post("stop")
@@ -751,6 +776,54 @@ def test_a_skip_is_said_once_to_the_pages_that_were_there(rig, monkeypatch, bad,
     assert told[:4] == [[], [words], [words], []]
     assert told[4:] == [[]] * 6
     assert [step["shown"] for step in out["opened later"]] == [[], []]
+
+
+def _item(n, name="T"):
+    return QueueItem(track_id=f"{name.lower()}{n}", media_file_id=n, title=f"{name}{n}", duration_seconds=LENGTH,
+                     source={"kind": "file", "path": f"/music/{n if name == 'T' else name + str(n)}.flac", "format": "FLAC"})
+
+
+def _told(rig, monkeypatch, *bad):
+    """The skips the statuses name, each once; the tracks of those numbers do
+    not open."""
+    monkeypatch.setattr(engine_mod, "_probe", lambda src: None if int(src.rsplit("/", 1)[1][:-5]) in bad
+                        else (RATE, 2, LENGTH))
+    told = {}
+    rig.mgr.subscribe_status(lambda st, _item: st.get("skipped") and told.update({st["skipped"]["id"]: st["skipped"]["text"]}))
+    return told
+
+
+def test_a_skip_is_said_once_however_the_queue_is_edited_behind_it(rig, monkeypatch):
+    """Each edit looks at what follows again, and past the same track: it was
+    told of at every row removed."""
+    told = _told(rig, monkeypatch, 2, 5)
+    rig.lengths["/music/1.flac"] = 6.0
+    rig.play(slot=1, seconds=1)
+    assert list(told.values()) == ["“T2” doesn't play here — skipped"]
+    for _ in range(2):
+        rig.mgr.queue.remove(3)
+        rig.b.queue_changed("remove")
+        rig.tick(2, plays=0.25)
+    assert rig.at()[:2] == ("playing", 1) and len(told) == 1
+    rig.mgr.queue.append([_item(5)])
+    rig.b.queue_changed("append")
+    rig.tick(2, plays=0.25)
+    assert list(told.values())[1:] == ["2 tracks don't play here — skipped"]
+
+
+def test_a_skip_found_while_paused_is_said_at_the_play(rig, monkeypatch):
+    told = _told(rig, monkeypatch, 5)
+    rig.lengths["/music/4.flac"] = 2.0
+    rig.play(slot=4, seconds=1)
+    rig.e.post("pause")
+    rig.tick()
+    rig.mgr.queue.append([_item(5), _item(6)])
+    rig.b.queue_changed("append")
+    rig.tick(2)
+    rig.e.post("play")
+    rig.tick(8, plays=0.25)
+    assert _on(rig)[:3] == ("playing", 6, "T6")
+    assert list(told.values()) == ["“T5” doesn't play here — skipped"]
 
 
 def test_a_queue_at_rest_takes_a_new_order(rig, monkeypatch):
