@@ -1128,13 +1128,14 @@ async def lifespan(app: FastAPI):
     on_algo_released("artist_kin", artist_kin.kin.wake)
     # Whose photos the pictures in the library's folders are, and which
     # namesake a row shows, are derived again on the library's word (a scan's
-    # end, files removed, the listener's connect) and a canon run's end
-    # (artist_photo.recheck); a dump load's end calls it itself
+    # end, files removed, the listener's connect) and the end of a canon run
+    # that wrote something (artist_photo.recheck); a dump load's end calls it
+    # itself
     import artist_photo
     import library_counts
     library_counts.subscribe(artist_photo.recheck, library_counts.OWNED_CHANGED,
                              picks=library_counts.files_word)
-    on_algo_released("artist_photo", artist_photo.recheck)
+    on_algo_released("artist_photo", artist_photo.recheck, wrote=True)
     # The list of artist pictures on Wikimedia Commons, where this release
     # pins another than the node holds
     import commons

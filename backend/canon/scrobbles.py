@@ -60,6 +60,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from psycopg2.extras import RealDictCursor, execute_values
 
 import mb_answers
+from canon import algo_pass
 from db_pool import db_execute, db_query, db_query_one, transaction
 from discography import _MB_SOURCE_COVERS_SQL
 from play_stats import LISTENS_LOCK_KEY, SAME_LISTEN_S, refresh_play_stats, same_listen
@@ -794,6 +795,7 @@ def names_due(limit: int = _RESOLVE_PER_PASS) -> Dict[str, datetime]:
          LIMIT %(lim)s""", {"lim": limit})}
 
 
+@algo_pass()
 def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
                   names: Optional[Dict[str, datetime]] = None) -> Row:
     """Stage B for `names` (names_due when None). With `create` off (the phantom
@@ -817,9 +819,10 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
         # The canon lock per name, not per pass: it is also the dump lock
         # the mint and the discography step probe, and held for a whole
         # batch it read to them as a dump reload for tens of seconds.
-        with algo_canon() as ok:
-            if not ok:
+        with algo_canon() as run:
+            if not run:
                 break
+            run.wrote = False
             stats["decided"] += 1
             read_as, lacking = credits.names(e["credits"].most_common(1)[0][0])
             if lacking:
@@ -844,6 +847,7 @@ def resolve_names(limit: int = _RESOLVE_PER_PASS, *, create: bool = True,
                     asks.flush()
                     waiting.add(nk)
                     continue
+            run.wrote = gid is not None and gid not in anchored
             artist_id = _anchor(gid) if gid else None
         if artist_id is None:
             stats["undecided"] += 1

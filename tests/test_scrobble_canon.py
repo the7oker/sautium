@@ -326,6 +326,45 @@ def test_stage_b_waits_rather_than_pour_a_namesake_onto_an_artist(db):
         assert cur.fetchone() == (None,)
 
 
+def test_what_follows_the_canon_follows_a_batch_of_names_once_and_the_pictures_only_what_was_written(db, monkeypatch):
+    """The canon's lock is let go after each name; what follows its release
+    followed each name — the pictures' re-check alone, a second on a library
+    with thousands, was nine tenths of the pass (until 2026-12-25)."""
+    import canon
+    said = []
+    monkeypatch.setattr(canon, "_on_algo_released", {})
+    monkeypatch.setattr(canon, "_on_algo_wrote", {})
+    canon.on_algo_released("resume", lambda: said.append("over"))
+    canon.on_algo_released("pictures", lambda: said.append("written"), wrote=True)
+    others = ("Fela Kuti", "Nobody Known", "Yello")
+    with db.cursor() as cur:
+        for i, name in enumerate(others):
+            _wait(cur, 10 * i, f"A Song of {name}", name)
+        _wait(cur, 90, "Kiss of Life")
+        for n, name in ((3, "Fela Kuti"), (4, "Yello")):
+            cur.execute("INSERT INTO mb_artist (id, gid, name) VALUES (%s, %s, %s)", (n, str(uuid.uuid4()), name))
+            cur.execute("INSERT INTO mb_artist_credit_name (artist_credit, position, artist, name) "
+                        "VALUES (%s, 0, %s, %s)", (10 * n, n, name))
+            cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) VALUES (%s, %s, %s, %s, 200000)",
+                        (100 * n, str(uuid.uuid4()), f"A Song of {name}", 10 * n))
+    stats = scrobbles.resolve_names()
+    assert (stats["resolved"], stats["not_in_mb"]) == (3, 1) and said == ["over", "written"]
+
+    with db.cursor() as cur:            # a name the node has bound already: decided again, nothing written
+        cur.execute("UPDATE pending_scrobble_artists SET artist_id = NULL, checked_at = NULL")
+    said.clear()
+    assert scrobbles.resolve_names()["resolved"] == 3 and said == ["over"]
+
+    said.clear()
+    with canon.algo_pass():
+        with canon.algo_canon() as run:         # one that says nothing of itself is a word to everyone
+            assert run
+        assert said == []
+        with canon.algo_canon() as run:
+            run.wrote = False
+    assert said == ["over", "written"]
+
+
 def test_stage_d_places_through_the_catalogue(db):
     with db.cursor() as cur:
         _wait(cur, 0, "Kiss of Life (Live at the Albert Hall)")

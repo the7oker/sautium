@@ -2026,7 +2026,9 @@ too, for the albums' covers —
 (`library_pictures`), never a byte; whose they are is derived again
 (`artist_photo.recheck`) at a scan's end, files removed, each start's connect
 sweep, a canon run's end and a dump load, so an alias that comes later needs
-no walk. The first walk after the update is the one each start queues where
+no walk. A batch of imported names is one run here and not one a name, and
+one that bound no artist anew asks for nothing (`canon.algo_pass`, since
+2026-12-25). The first walk after the update is the one each start queues where
 the folder watch is armed; where no events come a start queues one, once a
 folder (`scanner.reread_due`), and no audio file is opened again for it. A
 picture is read when a page first shows its artist.
