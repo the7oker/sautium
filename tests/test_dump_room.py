@@ -191,6 +191,19 @@ def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, t
     assert dump_job._line == [catalogue, statistics]
 
 
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_a_starts_job_that_only_mends_keeps_no_room_from_the_other(monkeypatch, disks, line, on_disk):
+    """It writes nothing: 32.1 GB were kept from the statistics for a catalogue nobody was loading."""
+    catalogue, statistics = line
+    disks.update(archive=60 * GB, database=60 * GB)
+    monkeypatch.setattr(mb, "to_mend", lambda: True)
+    monkeypatch.setattr(mb, "cut_on_disk", lambda: {"version": "20261215-000000"} if on_disk else None)
+    catalogue.finish_cut()
+    assert catalogue.state["running"] and statistics.disk_budget()["can_fit"] is not on_disk
+    catalogue.start()                                       # asked for: it is to download, and takes its room
+    assert not statistics.disk_budget()["can_fit"]
+
+
 def test_the_archive_that_goes_before_the_second_begins_is_its_room(monkeypatch, disks, line):
     """60 GB were free: 24.9 are the statistics' archive, which goes as their load ends. The catalogue was
     refused for its 42."""
