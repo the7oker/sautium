@@ -634,22 +634,25 @@ def drop_working(lock_key: int, tables, parked=()) -> None:
     gone before the disk is asked for the next: gigabytes no page shows. Not
     while a load runs in another process, whose they are then: its lock,
     `lock_key`, is asked for as the readers of the tables hold it, shared, and
-    never waited for."""
-    from db_pool import get_conn
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
-        if not cur.fetchone()[0]:
-            return
+    never waited for. A pg_dump by hand reads these tables too: the wait for
+    it ends with the node, as a change of place's does."""
+    from db_pool import ends_with_node, get_conn
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (lock_key,))
+            if not cur.fetchone()[0]:
+                return
         try:
             for path in parked:
                 os.remove(path)
             left = table_stats(tables)
             if left:
-                cur.execute("DROP TABLE " + ", ".join(left))
+                with ends_with_node(conn), conn.cursor() as cur:
+                    cur.execute("DROP TABLE " + ", ".join(left))
                 logger.warning("dropped what a load that was cut left: %s (%.1f GB)", ", ".join(sorted(left)),
                                sum(t["bytes"] for t in left.values()) / 1e9)
         finally:
-            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (lock_key,))
+            unlock_all(conn)
 
 
 def table_stats(tables) -> Dict[str, Dict[str, int]]:

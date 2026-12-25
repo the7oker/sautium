@@ -9,7 +9,9 @@ byte of the archives and of the tables here stands for some ten thousand, so
 that the whole of each family is as large as desktop/dump_sizes.py says, and
 the disk has the room the load asks for, to the byte."""
 
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -24,6 +26,13 @@ import dump_job  # noqa: E402
 mb, lb = cut_db.mb, lb_db.lb
 GB = 10 ** 9
 OTHERS = GB // 2                # what the rest of the machine writes while the load runs: under its spare
+
+
+def until(holds, seconds=20.0):
+    deadline = time.monotonic() + seconds
+    while not holds() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return holds()
 
 
 class Steps(dump_common.Hold):
@@ -224,3 +233,28 @@ def test_a_running_loads_working_tables_are_its_own(node, scratch_dsn):  # noqa:
     node.cur.execute("SELECT pg_advisory_lock_shared(%s)", (mb.MB_LOAD_LOCK_KEY,))
     mb.mend()
     assert node.one("SELECT to_regclass('mb_artist_loading')") is None and not spool.exists()
+
+
+@pytest.mark.parametrize("load,table", [("musicbrainz", "mb_artist_loading"), ("listenbrainz", "lb_stage_recording")])
+def test_the_nodes_stop_ends_the_clearing_of_a_table_someone_reads(request, load, table, scratch_dsn):
+    """A pg_dump by hand reads every table there is, a working one too."""
+    import db_pool
+    import psycopg2
+    f = request.getfixturevalue(load)
+    f.node.cur.execute(f"CREATE TABLE {table} (n int)")
+    reader = psycopg2.connect(scratch_dsn)
+    try:
+        reader.cursor().execute(f"LOCK TABLE {table} IN ACCESS SHARE MODE")
+        with ThreadPoolExecutor(1) as other:
+            mend = other.submit(f.loader.mend)
+            assert until(lambda: f.node.one("SELECT count(*) FROM pg_locks WHERE NOT granted "
+                                            "AND relation = to_regclass(%s)", table))
+            try:
+                db_pool.end_waits()
+                with pytest.raises(psycopg2.Error):
+                    mend.result(10)
+            finally:
+                reader.close()
+    finally:
+        reader.close()
+        f.node.cur.execute(f"DROP TABLE IF EXISTS {table}")
