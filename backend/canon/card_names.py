@@ -865,14 +865,12 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
 def _name(records: List[_Record], fixed: List[Card], held: Dict[str, List[Copy]], taken: Set[str]) -> List[Edition]:
     """Every record's title first, then what the other editions are called:
     each the first name nobody has."""
-    records.sort(key=lambda r: r.rank)
     # The one edition he has of a record is called as the record, but where its
     # tag says more and another record's tag is that title ("Mosh (Remixes)"
     # beside "Mosh")
     exact = {normalize(r.title) for r in records if r.lead and r.lead.exact}
-    for r in records:
-        if r.lead and r.lead.of_tag and normalize(r.title) in exact and not (r.group and r.group.known):
-            r.lead = None
+    records.sort(key=lambda r: (bool(r.lead and r.lead.of_tag and normalize(r.title) in exact
+                                     and not (r.group and r.group.known)), r.rank))
     used = {normalize(t) for t in taken} | {normalize(c.title) for c in fixed}
     out = [Edition(held[c.id], c.title, "stays", c.group, card=c) for c in fixed]
     first: Dict[str, _Record] = {}
