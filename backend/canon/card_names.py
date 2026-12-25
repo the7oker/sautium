@@ -363,6 +363,15 @@ def _one_edition(a: _Copies, b: _Copies) -> bool:
             or _one_length_each(_in_order(a.copies), _in_order(b.copies)))
 
 
+def _one_album(a: Sequence[Copy], b: Sequence[Copy]) -> float:
+    """How far the copies of one key are one album, where no group says it:
+    wholly by one tag, or as discs of one set; else as their songs are one
+    list. "Kitchen Tapes (Deluxe Edition)" may be another evening."""
+    if any(normalize(x.tag) == normalize(y.tag) or _discs_of_one(x, y) for x in a for y in b):
+        return 1.0
+    return _alike(_Copies(a), _Copies(b))
+
+
 def _editions(copies: Sequence[Copy], group: Group, artist: str) -> List[_Copies]:
     """The copies of a group as its editions, by the owner's tags and songs:
     MusicBrainz's word on the discs of a set comes after (_by_medium)."""
@@ -865,21 +874,29 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
         if editions:
             records.append(_record_of(group, editions, artist, weights))
 
-    # What leaves a group is, by its tag, an album like any other of that tag.
-    # Two cards of one title and one tag are one album under two spellings of
-    # its artist: an id is made of a title and an artist
+    # What leaves a group is, by its tag and its songs, an album like any other
+    # of that tag. Two cards of one title and one tag are one album under two
+    # spellings of its artist: an id is made of a title and an artist
     apart: List[Tuple[Optional[Card], List[Copy]]] = []
-    of_tag: Dict[tuple, List[Copy]] = {}
+    called: Dict[Tuple[str, str], List[Copy]] = {}
+    of_tag: Dict[Tuple[str, str], List[List[Copy]]] = defaultdict(list)
     for card, mine in sorted(alone, key=lambda x: (x[0] is None, min(v.id for v in x[1]))):
-        keys = sorted({v.key for v in mine if v.key[0]} if card is None else
-                      {(v.key[0], normalize(card.title), "card") for v in mine if v.key[0]})
-        home = next((of_tag[k] for k in keys if k in of_tag), None)
+        keys = sorted({v.key for v in mine if v.key[0]})
+        if card is None:
+            home = max((h for k in keys for h in of_tag[k]), key=lambda h: _one_album(mine, h), default=None)
+            home = home if home and _one_album(mine, home) >= _HALF else None
+        else:
+            title = normalize(card.title)
+            home = next((called[key, title] for key, _credit in keys if (key, title) in called), None)
         if home is None:
             home = []
             apart.append((card, home))
         home += mine
-        for k in {*keys, *(v.key for v in mine if v.key[0])}:
-            of_tag.setdefault(k, home)
+        for k in keys:
+            if not any(h is home for h in of_tag[k]):
+                of_tag[k].append(home)
+            if card is not None:
+                called.setdefault((k[0], title), home)
     for card, mine in apart:
         tag = _tag_of(mine, weights)[:TITLE_MAX]
         title = _given_title(card.title, tag) if card else tag or by_id[mine[0].album].title

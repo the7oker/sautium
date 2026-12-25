@@ -354,6 +354,16 @@ def test_songs_musicbrainz_does_not_list_stay_where_their_tag_says(shelf, tag, b
     shelf.stays()
 
 
+@pytest.mark.parametrize("deluxe, one", [(NIGHT, False), (DEMOS + NIGHT[:2], True)])
+def test_what_leaves_a_group_joins_a_card_of_its_songs(shelf, deluxe, one):
+    group = shelf.group("Tidewater", ("Tidewater", STUDIO))
+    shelf.copy("Kitchen Tapes", DEMOS, "Tidewater", group, tier=None)
+    shelf.copy("Kitchen Tapes (Deluxe Edition)", deluxe)
+    shelf.step()
+    assert (shelf.album("Kitchen Tapes") == shelf.album("Kitchen Tapes (Deluxe Edition)")) == one
+    shelf.stays()
+
+
 @pytest.mark.parametrize("tier", [None, "overlap_verified"])
 def test_a_tag_that_says_another_record_s_title_is_no_edition(shelf, tier):
     """A copy on the album's card by the first words of its tag, whose others

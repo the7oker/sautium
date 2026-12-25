@@ -259,6 +259,17 @@ def test_a_tag_that_says_another_group_s_title_is_of_it_with_its_songs(shelf, ti
     assert (ids(e), e.group) == ((a,), None if leaves else tidewater)
 
 
+@pytest.mark.parametrize("tag, folder, songs, one", [
+    ("Kitchen Tapes (Deluxe Edition)", None, OTHERS[:2] + MORE, False),
+    ("Kitchen Tapes (Deluxe Edition)", None, OTHERS, True),
+    ("Kitchen Tapes", None, MORE, True),
+    ("Kitchen Tapes (CD2)", "/m/Kitchen Tapes/CD2", MORE, True)])
+def test_what_leaves_a_group_joins_a_card_of_its_songs(shelf, tidewater, tag, folder, songs, one):
+    a = shelf.own("Kitchen Tapes", OTHERS, tidewater, key="own", tier=None, folder="/m/Kitchen Tapes/CD1")
+    b = shelf.own(tag, songs, card="card", folder=folder)
+    assert sorted(map(ids, shelf.deal())) == ([(a, b)] if one else [(a,), (b,)])
+
+
 @pytest.mark.parametrize("tier", ["overlap_verified", "positional", "user", "ai"])
 def test_a_verdict_of_a_tier_stands(shelf, tidewater, tier):
     shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier)
