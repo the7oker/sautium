@@ -156,6 +156,7 @@ def saved(app, monkeypatch):
         dialog = app._settings_dialog
         dialog._pg_port_var.set(str(ports.get("postgres", 15432)))
         dialog._web_port_var.set(str(ports.get("web", 18000)))
+        dialog._tracker_port_var.set(str(ports.get("tracker", 8765)))
         dialog._rows["backup"].running = running
         dialog._save()
         app.update_idletasks()
@@ -182,6 +183,20 @@ def test_a_save_that_did_not_start_the_node_leaves_the_settings_open_to_another(
     monkeypatch.setattr(app.service_manager, "restart", refused)
     saved.save(postgres=15999)
     assert app._progress_text.cget("text") == "Port 15999 is used" and app._btn_settings.cget("state") == "normal"
+
+
+@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("tracker", "99999"),
+                                          ("postgres", ""), ("web", "18000a")])
+def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field, typed):
+    """A number no server can listen on stopped the database and then failed
+    to start it; a word was passed over, and the window closed as if saved."""
+    from desktop.config_manager import get_config_path
+    before = dict(app.config["ports"])
+    dialog = saved.save(**{field: typed})
+    assert dialog.winfo_exists() and dialog._save_error.cget("text") == "A port is a number from 1 to 65535."
+    assert saved.did == [] and not get_config_path().exists()
+    assert app.config["ports"] == dialog.config["ports"] == before
+    dialog.destroy()
 
 
 def test_the_database_does_not_move_under_a_backup(app, saved):

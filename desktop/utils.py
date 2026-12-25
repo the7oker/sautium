@@ -959,6 +959,15 @@ def _windows_console_events(heard, stop_now) -> None:
 
 
 PORT_ADVICE = "Close it, or choose another port in Settings & Tools."
+NOT_A_PORT = "A port is a number from 1 to 65535."
+
+
+def read_port(typed: str) -> int:
+    """The port a person typed, ValueError where it is none."""
+    port = int(typed)
+    if not 1 <= port <= 65535:
+        raise ValueError(NOT_A_PORT)
+    return port
 
 
 def _bind_error(port: int, host: str) -> Optional[OSError]:
