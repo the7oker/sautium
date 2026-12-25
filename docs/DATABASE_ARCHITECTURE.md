@@ -290,7 +290,10 @@ part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of th
 part as "CD 2" is among files the folder rule has made one album; it joins
 nothing, and two volumes that are two albums stay two. A name the tags spell
 two ways is one id, spelled as the first by the alphabet. The album is re-keyed and what
-names it follows; where another card has the name already the two are one
+names it follows, all that one walk names at once
+(`canon.identity.rename_albums`, since 2026-12-25, CANON-ROADS-1): two albums
+that trade their marks, or a row that moves on by one, stay as many albums,
+each with its rating and sessions. Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something

@@ -445,6 +445,93 @@ def test_a_disc_retagged_into_a_set_names_it(cur, shelf, library, template):
     assert _cards(cur) == {**_one_card("Harbour (CD1)", "CD1"), **_one_card("Something Else", "CD2")}
 
 
+def _two_rips(template, library, name, form):
+    """Two rips that say one disc number each, so that every one is an album by its own tag."""
+    return [[_flac(template, library / BAND / name / rip / f"{i:02d}.flac", f"{rip} {i}", BAND, form % (name, n), track=i)
+             for i in (1, 2)] for n, rip in enumerate(("one", "two"), 1)]
+
+
+def _lives(cur):
+    """{the rip: (its card's title, its evening, its rating, pick, refusals, cover, the evening's slots on the card)}"""
+    cur.execute("""SELECT split_part(min(t.title), ' ', 1), al.id::text, al.title,
+                          (SELECT string_agg(s.title, ', ') FROM listening_sessions s WHERE s.origin_album_id = al.id),
+                          al.user_rating::float, (SELECT sp.rank FROM seed_picks sp WHERE sp.album_id = al.id),
+                          (SELECT array_agg(left(r.mbid::text, 1)) FROM ai_album_refusals r WHERE r.album_id = al.id),
+                          al.cover_url,
+                          (SELECT count(*) FROM session_tracks st WHERE st.album_id = al.id
+                              AND st.media_file_id = ANY(array_agg(f.id)))
+                     FROM albums al JOIN album_variants av ON av.album_id = al.id
+                     JOIN media_files f ON f.album_variant_id = av.id JOIN tracks t ON t.id = f.track_id
+                    GROUP BY al.id""")
+    rows = cur.fetchall()
+    assert all(album == str(album_uuid(title, BAND)) for _r, album, title, *_ in rows), rows
+    assert len({r[0] for r in rows}) == len(rows), rows
+    return {rip: (title, *life) for rip, _album, title, *life in rows}
+
+
+def _live(cur, rips):
+    """Each rip's album with a life of its own; what _lives is to say of them under the titles given."""
+    for n, rip in enumerate(rips, 1):
+        cur.execute("""SELECT av.album_id FROM album_variants av JOIN media_files f ON f.album_variant_id = av.id
+                         JOIN tracks t ON t.id = f.track_id WHERE t.title = %s""", (f"{rip} 1",))
+        (album,), = cur.fetchall()
+        cur.execute("UPDATE albums SET user_rating = %s, cover_url = %s WHERE id = %s", (n, f"cover {n}", album))
+        cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, %s)", (album, n))
+        cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, str(n) * 32))
+        cur.execute("""WITH s AS (INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at)
+                                  VALUES ('album', %s, %s, now()) RETURNING id)
+                       INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id)
+                       SELECT s.id, row_number() OVER (ORDER BY f.id), f.track_id, f.id, av.album_id
+                         FROM s, media_files f JOIN album_variants av ON av.id = f.album_variant_id WHERE av.album_id = %s""",
+                    (f"evening {n}", album, album))
+    return lambda *titles: {rip: (title, f"evening {n}", float(n), n, [str(n)], f"cover {n}", 2)
+                            for n, (rip, title) in enumerate(zip(rips, titles), 1)}
+
+
+MARKS = ["%s (CD%d)", "%s, Part %d"]
+MARKS_IN_ORDER = {("Haven", MARKS[1]), ("Tidewater", MARKS[0]), ("Tidewater", MARKS[1])}    # by the ids of 1 and 2
+
+
+@pytest.mark.parametrize("name", ["Harbour", "Haven", "Tidewater"])     # their ids sort either way
+@pytest.mark.parametrize("form", MARKS)
+@pytest.mark.parametrize("to", [(2, 1), (2, 3), (0, 1)])
+def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, library, template, name, form, to):
+    """Marks put right on a shelf: two trade them, all move on by one, or the
+    first gives its up. The names are one answer: no album is met by a card
+    that is on its way to another name, and what is on each stays with its
+    files."""
+    def tag(n):
+        return form % (name, n) if n else name
+    assert (album_uuid(tag(1), BAND) < album_uuid(tag(2), BAND)) == ((name, form) in MARKS_IN_ORDER)
+    rips = _two_rips(template, library, name, form)
+    _walk()
+    said = _live(cur, ("one", "two"))
+    assert _lives(cur) == said(tag(1), tag(2))
+    for files, n in zip(rips, to):
+        for f in files:
+            _tag(f, album=tag(n))
+    _walk()
+    assert _lives(cur) == said(*map(tag, to))
+    with scanner.get_db_context() as db:
+        assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
+
+
+def test_a_card_that_gives_up_no_name_is_met_in_the_walk_that_moves_others(cur, shelf, library, template):
+    """One of two that trade places ends under the name of an album no tag
+    changed for: the two are one album in two copies, with both lives."""
+    one, two = _two_rips(template, library, "Harbour", "%s (CD%d)")
+    _flac(template, library / BAND / "Harbour" / "plain" / "01.flac", "plain 1", BAND, "Harbour", track=1)
+    _walk()
+    _live(cur, ("one", "two"))
+    for files, tag in ((one, "Harbour (CD2)"), (two, "Harbour")):
+        for f in files:
+            _tag(f, album=tag)
+    _walk()
+    assert _cards(cur) == {**_one_card("Harbour (CD2)", "one"), **_one_card("Harbour", "plain", "two")}
+    cur.execute("SELECT title, user_rating::int FROM albums ORDER BY 1")
+    assert cur.fetchall() == [("Harbour", 2), ("Harbour (CD2)", 1)]
+
+
 def test_the_discs_of_cue_sheets(cur, shelf, library, template):
     """An image a disc, each with its sheet; and a sheet that goes with its
     disc's slices leaves the image, tagged as another album, by itself."""

@@ -1890,9 +1890,9 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     asks here in the transaction that changes them.
 
     The album is re-keyed, and everything that names it follows
-    (canon.identity._update_album_uuid); where another card has that name
-    already the two are one album in two copies, as two folders of one tag
-    are. Where the copies of an album belong in two, it goes with the larger
+    (canon.identity.rename_albums: the names of a round are one answer, so two
+    that trade their marks stay two); where another card has that name already
+    the two are one album in two copies, as two folders of one tag are. Where the copies of an album belong in two, it goes with the larger
     part, and the others get their own with the sessions played from their
     files. ``touched_albums`` takes the ids they have now. An album of a
     release group is called what MusicBrainz calls it, and is not asked.
@@ -1906,18 +1906,13 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     none is no better a name, and a spelling is no other name. Returns how many
     albums were renamed."""
     from canon.album_titles import _sessions_follow
-    from canon.identity import _merge_album_variants, _update_album_uuid
+    from canon.identity import _merge_album_variants, rename_albums
     from transliterate import latinize
     due = _disc_names_due(db, album_ids, shared_only)
-    met: Set[str] = set()       # the cards that stood under the name already
-    for album, (title, to) in due.items():
-        (main, called, _copies), *others = to
-        if main != album:
-            met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": main}).scalars())
-            _update_album_uuid(db, album, main, retagged=True)
-        if main not in met:
-            db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :a"),
-                       {"t": called, "tl": latinize(called), "a": main})
+    # the cards that stood under the name already
+    met = rename_albums(db, {album: to[0][:2] for album, (_title, to) in due.items()}, retagged=True)
+    for title, to in due.values():
+        (main, _called, _copies), *others = to
         for own, its_title, copies in others:
             met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": own}).scalars())
             db.execute(text("""
