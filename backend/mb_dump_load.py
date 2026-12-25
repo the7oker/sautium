@@ -27,10 +27,10 @@ whoever reads the table meanwhile reads the old one whole — but for what a cut
 first load had brought (stream_load's ``anew``). The change of place
 waits for a backup under way (dump_common.change_place). A load the end of
 its process cuts — the machine switched off — is finished at the next start
-(dump_job.finish_cut): its working tables go and the indexes it had not built
+where its archives are on the disk (dump_job.finish_cut): its working tables go and the indexes it had not built
 are built from the DDL snapshot persisted next to the archive (mend), before
 any wait, and the whole load runs again from the archives, which stay on the
-disk until it is done (LOADING_KEY).
+disk until it is done (LOADING_KEY), or one is no good (dump_common.refusing).
 
 Column order in the headerless dump TSV == MB ``CreateTables.sql`` order; the
 ``mb_*`` definitions (001_initial.sql) mirror it, so a default ``COPY`` round-

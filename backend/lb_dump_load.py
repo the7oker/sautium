@@ -30,9 +30,10 @@ value ever signed into a slice and the only "loaded here" truth (the MB
 loader's file + key pair is what let its signed version and its serve gate
 disagree). The archive name carries the version for download resume.
 
-A load the end of its process cuts is finished at the next start, as the
-MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
-runs again from the archive, which stays on the disk until it is done. Its
+A load the end of its process cuts is finished at the next start where its
+archive is on the disk, as the MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
+runs again from the archive, which stays on the disk until it is done, or is no
+good (dump_common.refusing). Its
 record (LOADING_KEY) says nothing of the tables in use, which stood whole all
 the while.
 """

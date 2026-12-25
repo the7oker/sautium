@@ -1121,7 +1121,8 @@ load running at its end goes on. A backend started inside the window
 checks at once, one started outside it waits for the night.
 
 **A MusicBrainz load the machine's end cuts is finished at the next start**
-(since 2026-12-24, BACKGROUND-1; `DumpJob.finish_cut`), at any hour and with
+where its archives are whole on the disk (since 2026-12-24, BACKGROUND-1;
+`DumpJob.finish_cut`), at any hour and with
 the automatic update off: it is the job the owner asked for. The load leaves
 three things for it: a record of its version and its archives' checksums
 (`musicbrainz.load_under_way`, written before the first COPY, deleted in the
@@ -1131,15 +1132,28 @@ the tables the load had begun to fill (since 2026-12-25) and builds the lost
 indexes, before the disk is asked and before any wait
 (`mb_dump_load.mend`) — a table without them is read whole at each
 lookup —, then the job loads the version again from the archives on the disk,
-checked against their checksums, no network asked; where one is gone it takes
-the mirror's newest. While the record stands the catalogue holds two versions:
+checked against their checksums, no network asked. **A start downloads
+nothing** (since 2026-12-25, DUMP-ROOM-2): where an archive is gone, or the
+load left tables to put right and no record, the start's job ends with the
+mending, the row says the cut load, and a person's Update or the night's check
+takes the mirror's newest, the version the marker names included. One asked
+for while that job mends takes it over, decided under the job's lock
+(`DumpJob._leaves`), so it is neither lost nor made twice. Until then a start
+fetched up to 25 GB nobody had asked for that day, again at each start where it
+failed. The download a person ticked in the setup is another road: it is asked
+for until it has begun. A load cut under 0.3.19 or before kept no record: where
+indexes are missing and the completion marker stands, the mending writes one of
+no version, for the catalogue may hold two. A load of added tables alone cannot
+be told from it and is taken for one. While the record stands the catalogue holds two versions:
 the node serves no slice from it (`local_dump_available`) and asks no peer
 (`dump_held`), and the row says it. Between a table's COPY and its last index
 the load gives way to nothing: until then the quiet hours beginning there
 left a table without its indexes for the night, when machines are switched
 off. It waits there for a backup under way alone (since 2026-12-25), before
 the new table takes the old one's place: the old one is whole and in use
-until then. An update asks the disk for the room its largest table takes twice
+until then. Nobody waits for a key to be built (since 2026-12-25, DUMP-ROOM-2):
+its unique index is made first and then attached, and the page asks a working
+table nothing. An update asks the disk for the room its largest table takes twice
 (`desktop/dump_sizes.py`): its old rows stand until the new ones commit.
 
 **A ListenBrainz load is finished the same way** (since 2026-12-25,
@@ -1147,7 +1161,9 @@ DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
 left, its archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
 once, so the older statistics stand whole, are served to peers all the while,
-and the row says a cut load only where there are none. A download of either
+and the row says a cut load only where there are none: of a cut update whose
+archive is gone nothing is said, and Update or the night's check finishes it. A
+download of either
 database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete
 removes it. No start goes on with a download by itself: until its load begins
@@ -1173,7 +1189,34 @@ by since it began (the record says what it found). So a load that was let in
 once is let in again on the same disk, wherever the machine went off in it, and
 `tests/test_dump_cut_room_db.py` cuts it at every step to hold that. A first
 load of MusicBrainz that was cut empties each table of what it had brought
-before the rows come again: twice at once, the largest would not fit. Of two
+before the rows come again: twice at once, the largest would not fit. That
+table is empty until its own load is in, a wait for a backup included, and what
+peers' slices had put there is gone with it, so their ledger
+(`mb_slice_fetches`) goes in the same transaction and they are asked again if
+the load never ends (since 2026-12-25, DUMP-ROOM-2). Of two
 loads asked for together the second counts what the first has still to write as
-taken (`dump_job.DumpJob.disk_budget`), as either counts the AI models being
-installed, and a refusal says whose that room is.
+taken, and what it gives back, its archive, as free
+(`dump_job.DumpJob.disk_budget`), as either counts the AI models being
+installed, and a refusal says whose the taken room is. A database that gives no
+connection is an error, not a disk that does not say.
+
+**An archive that cannot be loaded is removed** (since 2026-12-25, DUMP-ROOM-2;
+`dump_common.refusing`), as one that fails its checksum is: it lacks a table, is
+no archive, breaks off, or holds rows the database refuses. Kept, it was tried
+by each later load before a newer one was asked for, and nothing but Delete
+ended that. MusicBrainz's record stays, for its tables may hold two versions;
+ListenBrainz's goes, its tables in use were never touched. The version is kept
+(`<family>.refused`) until a load ends well or Delete, and the night's check
+does not fetch it again; a person's Update does. A full disk, the database's
+too, a database that went away, or an unpacker the system ended is no fault of
+the archive, and it stays. A file whose download had begun before may have been
+spoiled on this disk: one checksum that does not match does not refuse the
+version, one of a file fetched whole does.
+
+**One load of a family at a time, across processes too**: the load's lock is
+taken before its first COPY, and whoever waited for it asks again what stands;
+the version loaded meanwhile is up to date. What a load parks in the archives'
+folder says in its name whose database it is of, for a launcher and a Docker
+node of one checkout have that folder in common (since 2026-12-25,
+DUMP-ROOM-2). The archives themselves and the saved definitions of the dropped
+indexes are still the folder's.
