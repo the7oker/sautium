@@ -146,7 +146,9 @@ def test_one_subtree_per_match_set_kept_under_musicbrainz_s_spellings_alone(conn
         _serve(conn, ["SIGUR ROS"])                          # now one of MusicBrainz's spellings
         assert _kept(conn) == ["sigur ros", "sigur rós"]
         with conn.cursor() as cur:
-            cur.execute("SELECT bool_and(created_at = date_trunc('day', now())) FROM mb_slice_blobs")
+            # The days the test ran in: two, where a midnight fell inside it (`conn` connects as it begins)
+            cur.execute("SELECT bool_and(created_at IN (SELECT date_trunc('day', t) FROM pg_stat_activity, "
+                        "unnest(ARRAY[backend_start, now()]) t WHERE pid = pg_backend_pid())) FROM mb_slice_blobs")
             assert cur.fetchone()[0] is True
     finally:
         with conn.cursor() as cur:
