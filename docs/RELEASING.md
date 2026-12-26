@@ -771,10 +771,10 @@ of them is in the release the master runs before it is in a bundle. Seed v5
 is of 48 (2026-12-26, SEED-V5-2), each read from a copy the owner has, with
 its key, tempo and loudness by the third method. Four of the 52 went, a track
 of each being in no file and on no provider, and one album was replaced;
-v4 had shipped 48 of the 52. A node that took v4 loses nothing by it: the
-import adds, and leaves the picks, tracklists and records of an earlier
-bundle where they are; a record of a newer method replaces an imported older
-one. A new pick takes a rank never used before (`seed_picks.rank` is unique,
+v4 had shipped 48 of the 52. A node that took v4 keeps the album that is in
+v5 no more, its tracklist and its records with it; a pick in both takes v5's
+tracklist, and its records of a newer method replace the imported older ones.
+A new pick takes a rank never used before (`seed_picks.rank` is unique,
 and at an old pick's rank it would land on no node that took the earlier
 seed, whose import would then never end).
 
