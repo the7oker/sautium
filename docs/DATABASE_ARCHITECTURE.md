@@ -974,10 +974,11 @@ in the next).
 - **The words of the others**: its release's title in MusicBrainz, its tag's,
   the disc's mark, the year; of a second record of one title MusicBrainz's
   comment on the group first (`mb_release_group.comment`,
-  `mbws_release_groups.comment`), its kind (Single, EP) and its year. Words that
-  are all the title's, the artist's name, a year alone or one letter are none,
-  and words two editions share tell nothing apart. "(Alt)" is what is left when
-  all are taken.
+  `mbws_release_groups.comment`, where NULL is an answer of before 0.3.23, which
+  says nothing of it: the slice's stands), its kind (Single, EP) and its year.
+  Words that are all the title's, the artist's name, a year alone or one letter
+  are none, and words two editions share tell nothing apart. "(Alt)" is what is
+  left when all are taken.
 
 A row known elsewhere by its id (another author's, a seed pick's) keeps it and
 its title: it is of the edition of that name, and the copies are what moves,

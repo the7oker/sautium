@@ -457,6 +457,26 @@ def test_two_groups_of_one_name_are_told_apart_by_what_musicbrainz_says(shelf):
     s.stays()
 
 
+@pytest.mark.parametrize("node", ["slices"], indirect=True)
+def test_an_answer_of_before_the_comment_was_kept_leaves_the_slices_word(shelf):
+    """NULL is an answer that says nothing of it (a node of before delta 146),
+    '' one that says there is none; neither asks MusicBrainz anew."""
+    s = shelf
+    first = s.group("Oak Assembly", ("Oak Assembly", STUDIO))
+    second = s.group("Oak Assembly", ("Oak Assembly", NIGHT), comment="green cover", kind="EP")
+    s.copy("Oak Assembly", STUDIO, group=first)
+    s.copy("Oak Assembly EP", NIGHT, "Oak Assembly (Alt)", second)
+    s.step()
+    named = {"Oak Assembly": "Oak Assembly", "Oak Assembly EP": "Oak Assembly (green cover)"}
+    assert s.titles() == named
+    s.cur.execute("SELECT mbid::text, comment FROM mbws_release_groups")
+    assert {r["mbid"]: r["comment"] for r in s.cur.fetchall()} == {first: "", second: "green cover"}
+    s.cur.execute("UPDATE mbws_release_groups SET comment = NULL")
+    asked = len(s.node.fake.asked)
+    s.stays()
+    assert s.titles() == named and len(s.node.fake.asked) == asked
+
+
 # -- the rows that stand in the way --------------------------------------------------
 
 def test_three_records_of_one_title_have_three_cards(shelf):
