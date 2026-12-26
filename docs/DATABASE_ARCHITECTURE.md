@@ -1062,9 +1062,11 @@ lay beside each other once, or a length is another, it is a disc that is away
 numbers beside it until it is removed. The removal, and a Rescan once it has
 marked what is gone, have the canon deal those albums at once
 (`scanner._deal_again`), and ask before that whether a copy that lost files
-stands whole at an edition by those it has. An album all of whose files are gone is as it was.
-An album's songs are in its order, then the
-file's own disc number, then the track's, on the page, in the queue and in a
+stands whole at an edition by those it has. From the scan that missed it a
+gone file has no say in what its folder is, a compilation or one album
+(`LibraryScanner._missed`): its mark comes only at that scan's end. An album
+all of whose files are gone is as it was. An album's songs are in its order,
+then the file's own disc number, then the track's, on the page, in the queue and in a
 session kept (`sql_queries.song_order`): two folders of a set whose tags both
 say disc 1 were listed and played 1, 1, 2, 2. A list has a row for a song **on
 each disc it is on** (`sql_queries.song_place`): a file's track is its artist's
