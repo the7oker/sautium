@@ -749,6 +749,7 @@ def test_an_album_whose_title_another_card_has_stays_where_it_is(node, how):
 
 
 def test_an_album_one_right_recording_vouches_for_keeps_its_group(node):
+    """Letters have nothing against it. A song of four names no album, says the pass after them (CANON-FLOOR-1)."""
     from canon import letters
     song = ("Звезда по имени Солнце (live)", 233)
     blind = node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", [*UNKNOWN, song])],
@@ -756,10 +757,11 @@ def test_an_album_one_right_recording_vouches_for_keeps_its_group(node):
     assert [blind[f"/music/Кино/Дача (live)/{n:02d}.flac"][3] for n in range(1, 5)] == ["Завод (live)"] * 4
     node.give_letters()
     letters.run()
-    _passes(every=False)
-    now = _decided(node.dsn)
-    assert [now[f"/music/Кино/Дача (live)/{n:02d}.flac"][1:] for n in range(1, 5)] == [
-        (None, None, "Завод (live)", "Завод (live)")] * 3 + [(song[0], True, "Завод (live)", "Завод (live)")]
+    for group, title in (("Завод (live)", "Завод (live)"), (None, "Дача (live)")):
+        now = _decided(node.dsn)
+        assert [now[f"/music/Кино/Дача (live)/{n:02d}.flac"][1:] for n in range(1, 5)] == [
+            (None, None, group, title)] * 3 + [(song[0], True, group, title)]
+        _passes(every=False)
 
 
 @pytest.mark.parametrize("title", ["RГЄverie", "Lyubov Navsegda (Ladytron Remix)"])

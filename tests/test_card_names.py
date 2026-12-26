@@ -270,11 +270,112 @@ def test_what_leaves_a_group_joins_a_card_of_its_songs(shelf, tidewater, tag, fo
     assert sorted(map(ids, shelf.deal())) == ([(a, b)] if one else [(a,), (b,)])
 
 
-@pytest.mark.parametrize("tier", ["overlap_verified", "positional", "user", "ai"])
-def test_a_verdict_of_a_tier_stands(shelf, tidewater, tier):
-    shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier)
+@pytest.mark.parametrize("tag, tier, given, stands", [
+    ("Quarry", "overlap_verified", False, False), ("Quarry", "positional", False, False),
+    ("Quarry", "user", False, True), ("Quarry", "ai", False, True), ("Quarry", "overlap_verified", True, True),
+    ("Tidewater", "overlap_verified", False, True)])
+def test_a_tier_s_verdict_stands_under_the_group_s_own_name(shelf, tidewater, tag, tier, given, stands):
+    """Under another it stands where a person or the AI canon gave it, or where
+    the row is known elsewhere."""
+    shelf.own(tag, OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier, given=given)
     (e,) = shelf.deal()
-    assert (e.name, e.group) == ("Tidewater (Alt)" if tier == "ai" else "Tidewater", tidewater)
+    assert (e.name, e.group) == ({"ai": "Tidewater (Alt)"}.get(tier, "Tidewater"), tidewater) if stands else (tag, None)
+
+
+@pytest.mark.parametrize("tag, theirs, stands", [
+    ("The Legendary Oak Assembly", 7, False), ("The Legendary Oak Assembly", 8, True),
+    ("Oak Assembly", 1, True), ("Oak Assembly (Deluxe) [Disc 1]", 5, True), ("Oak Assembly - Oak Assembly", 5, True)])
+def test_another_record_s_name_takes_four_songs_of_five(shelf, tag, theirs, stands):
+    """Of ten songs, where MusicBrainz has them all and says how long each is."""
+    group = shelf.group(BAND, [(BAND, [SONGS + MORE], 1999)])
+    own = songs(SONGS[:theirs], key=BAND) + songs([f"Reel {n}" for n in range(10 - theirs)], disc=3, key="own")
+    a = shelf.own(tag, [], group)
+    shelf.copies[tag] = [cn.Copy(a, tag, tag, BAND, "/m", own)]
+    (e,) = shelf.deal()
+    assert (e.name, e.group) == ((BAND, group) if stands else (tag, None))
+    # on a slice's few releases of the group nothing says no
+    weights = shelf.weights()
+    weights.whole = False
+    assert [x.group for x in cn.deal(shelf.cards, shelf.copies, weights, BAND)] == [group]
+
+
+@pytest.mark.parametrize("tag, group, release, so", [
+    ("Ballads 1", "Ballads 1 & 2", None, True), ("Self Control CDS", "Self Control", None, True),
+    ("Tidewater (Vinyl, ZL 37.391)", "Tidewater", None, True), ("Oak Assembly IV", "IV", None, True),
+    ("IV", "Oak Assembly IV", None, True), ("Quarry", "Tidewater", "Quarry", True),
+    ("Tidewater, Vol. 2 (CD1)", "Tidewater, Vol. 2", None, True), ("Ballads 1 CD1", "Ballads 1 & 2", None, True),
+    ("CD1 - Tidewater", "Tidewater", None, True),
+    ("", "Tidewater", None, True),
+    ("The Very Best of Tidewater", "Tidewater", None, False), ("Quarry", "Tidewater", None, False),
+    ("Quarry", "Oak Assembly", None, False), ("Tide", "Tidewater", None, False), ("CD 2", "Tidewater", None, False)])
+def test_what_a_tag_calls_as_musicbrainz_does(shelf, tag, group, release, so):
+    g = shelf.group(group, [(release or group, [SONGS], 2004)])
+    shelf.own(tag, SONGS[:3], g, card="card")
+    assert shelf.weights().called_so(shelf.copies["card"], g) == so
+
+
+REELS = [f"Reel {n}" for n in range(1, 13)]
+SMALL = [SONGS[i] for i in (6, 2, 8, 0, 4, 9, 1, 7, 3, 5)]       # his songs as a best-of has them
+
+
+def own(titles, disc=1, first=1):
+    return [s._replace(number=s.number + first - 1) for s in songs(titles, disc, "Tidewater")]
+
+
+@pytest.mark.parametrize("what, discs, copies, stands", [
+    ("bonus songs behind it", [SONGS], [own(SONGS + REELS[:5])], True),
+    ("as many as it has", [SONGS], [own(SONGS + REELS[:10])], True),
+    ("more than it has", [SONGS], [own(SONGS + REELS[:11])], False),
+    ("a song before it, bonus songs behind", [SONGS], [own(REELS[:1] + SONGS + REELS[1:5])], True),
+    ("a song in the middle of it", [SONGS], [own(SONGS[:5] + REELS[:1] + SONGS[5:] + REELS[1:5])], True),
+    ("two of its songs moved", [SONGS], [own(SONGS[8:] + SONGS[:8] + REELS[:5])], True),
+    ("three of its songs moved", [SONGS], [own(SONGS[7:] + SONGS[:7] + REELS[:5])], False),
+    ("a song of it is not there", [SONGS], [own(SONGS[:9] + REELS[:5])], False),
+    ("a folder of extras beside it", [SONGS], [own(SONGS), own(REELS[:4])], True),
+    ("a rip of it twice, and extras", [SONGS], [own(SONGS), own(SONGS), own(REELS[:7])], True),
+    ("half of it in each of two folders", [SONGS], [own(SONGS[:5]), own(SONGS[5:]), own(REELS[:5])], False),
+    ("a small best-of in a larger one", [SONGS], [own(SMALL + REELS[:5])], False),
+    ("a single at the head of an album", [SONGS[:2]], [own(SONGS[:2] + REELS[:2])], False),
+    ("an EP at the head of a best-of", [SONGS[:4]], [own(SONGS[:4] + REELS[:5])], False),
+    ("an EP and as many bonus songs", [SONGS[:3]], [own(SONGS[:3] + REELS[:3])], True),
+    ("two discs and bonus songs", [SONGS[:5], SONGS[5:]], [own(SONGS[:5]) + own(SONGS[5:] + REELS[:5], 2)], True),
+    ("its second disc first", [SONGS[:5], SONGS[5:]], [own(SONGS[5:]) + own(SONGS[:5] + REELS[:5], 2)], False),
+    ("files with no number", [SONGS], [[s._replace(number=None) for s in own(SONGS + REELS[:5])]], False),
+    ("one file with no number", [SONGS], [own(SONGS[:9] + REELS[:5]) + [own(SONGS[9:])[0]._replace(number=None)]], True),
+])
+def test_a_release_that_stands_whole_names_the_card(shelf, what, discs, copies, stands):
+    """Called otherwise, with less than four of every five of its songs on the
+    release: the songs beside a whole record are bonus songs, or extras."""
+    group = shelf.group("Tidewater", [("Tidewater", discs, 2004)])
+    shelf.own("Hochwasser", [], group)
+    shelf.copies["Hochwasser"] = [cn.Copy(n, "Hochwasser", "Hochwasser", BAND, f"/m/{n}", listed)
+                                  for n, listed in enumerate(copies, 1)]
+    dealt = shelf.deal()
+    assert {(e.name, e.group) for e in dealt} == {("Tidewater", group) if stands else ("Hochwasser", None)}
+
+
+@pytest.mark.parametrize("folders", (("CD1", "CD2", "CD3"), ("CD9", "CD10", "CD11")))
+def test_the_folders_of_a_set_are_one_copy_in_the_order_of_its_discs(shelf, folders):
+    group = shelf.group("Tidewater", [("Tidewater", [SONGS[:5], SONGS[5:]], 2004)])
+    shelf.own("Hochwasser", [], group)
+    shelf.copies["Hochwasser"] = [cn.Copy(n, "Hochwasser", "Hochwasser", BAND, f"/m/{folder}", own(titles))
+                                  for n, (folder, titles) in enumerate(zip(folders, (SONGS[:5], SONGS[5:], REELS[:5])), 1)]
+    assert {(e.name, e.group) for e in shelf.deal()} == {("Tidewater", group)}
+
+
+def test_of_two_copies_the_one_of_another_name_leaves_alone(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater)
+    b = shelf.own("Harbour Songs", SONGS[:3] + ["Reel", "Spool"], tidewater, card="Tidewater")
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {
+        (a,): ("Tidewater", tidewater), (b,): ("Harbour Songs", None)}
+
+
+def test_the_discs_of_a_set_are_asked_together(shelf):
+    """Nine of ten songs are on the group, all but one of the second disc's three."""
+    group = shelf.group("The Tidewater Years", [("The Tidewater Years", [SONGS[:7], SONGS[7:9]], 2004)])
+    a = shelf.own("Harbour Songs (CD1)", SONGS[:7], group)
+    b = shelf.own("Harbour Songs (CD2)", ["Reel", *SONGS[7:9]], group, card="other")
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {(a, b): ("The Tidewater Years", group)}
 
 
 def test_a_set_of_discs_is_asked_as_a_whole(shelf):

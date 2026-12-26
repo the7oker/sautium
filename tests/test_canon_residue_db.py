@@ -283,6 +283,32 @@ def test_content_the_album_only_partly_is_binds_nothing(node):
         assert _residue()["abstained"] == {"weak_content": 1}
 
 
+@pytest.mark.parametrize("dump, title, four, bound", (
+    (True, "Hesitation Mark Sessions", False, False), (True, "Hesitation Mark Sessions", True, True),
+    (True, "Hesitation Marks CDS", False, True), (False, "Hesitation Mark Sessions", False, True)))
+def test_a_group_of_a_like_name_takes_four_songs_of_five(node, dump, title, four, bound):
+    """CANON-FLOOR-1. A name like the album's is not the album's; a slice does
+    not say that the group has no more songs."""
+    conn, fake = node
+    with conn.cursor() as cur:
+        _lib, album, s, c = _reich(cur, title=title, files=SIX_FILES[:5], titles=SIX[:5])
+        # the last is a song the album has not: one that has all of a release is called by it
+        rg, rel, recs = _group(s, cur, "Hesitation Marks", c, (0, 0, 0, 0 if four else None, None, 0 if dump else None),
+                               files=(*SIX_FILES[:5], 300.0), titles=(*SIX[:5], "Zero-Sum"))
+        if dump:
+            _dump_node(cur)
+    if not dump:
+        _answered(fake, rg, rel, recs[:3], title="Hesitation Marks", files=SIX_FILES[:3], titles=SIX[:3])
+        _residue()
+        drain()
+    st = _residue()
+    with conn.cursor() as cur:
+        assert (st["bound"], _of_the_files(cur)[1]) == ((1, rg) if bound else (0, None))
+        if not bound:
+            assert _asked(cur, album) == ("weak_content", rg, None)
+            assert _residue()["asked"] == 0
+
+
 def test_a_release_within_the_band_but_out_of_fit_is_no_fit_not_no_candidate(node):
     conn, _fake = node
     with conn.cursor() as cur:
@@ -690,12 +716,12 @@ def test_the_dumps_post_load_binds(node, monkeypatch):
 
 # ── a node fed by slices: the pick re-made on MusicBrainz's answers ──────
 
-def _answered(fake, rg, rel, recs, title="Drumming", offsets=(0, 0, 0, 0)):
+def _answered(fake, rg, rel, recs, title="Drumming", offsets=(0, 0, 0, 0), files=FILES, titles=TITLES):
     who = credit(("Steve Reich", REICH))
     fake.artist(REICH, "Steve Reich")
     fake.release_group(rg, title, who)
     fake.release(rel, title, rg, who, [{"title": t, "length": round(f * 1000) + o, "recording": r}
-                                       for t, f, o, r in zip(TITLES, FILES, offsets, recs)])
+                                       for t, f, o, r in zip(titles, files, offsets, recs)])
 
 
 def test_on_a_slice_fed_node_the_bind_waits_for_musicbrainz_and_then_binds(node):

@@ -414,7 +414,11 @@ fed by slices the release groups are MusicBrainz's to confirm, and the canon
 deals: the artists of the albums the slices' rows would change are due again.
 It touches no file; what the owner gave a card (a rating, sessions, a
 description) goes with the songs it was given for, and each card it changed is
-named in the log.
+named in the log. Since 2026-12-26 (CANON-FLOOR-1), before a release had it, the
+rule takes the name of a record with less than four of five of an album's songs
+from it, where the files call it otherwise, and no release of it stands whole
+among them; and an artist who has an MBID nothing says is his is due again, for
+his pass to drop it. The canon's passes do both from then on.
 
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
@@ -2479,7 +2483,9 @@ def _name_cards() -> dict:
     word on its own before the step ends, or it would be called one thing now
     and another at the next pass. The artists of the albums whose deal is the
     canon's to do are due again: where it failed, and on a node fed by slices
-    where the slices' rows say a card would change."""
+    where the slices' rows say a card would change. So is an artist with an
+    MBID nothing says is his (CANON-FLOOR-1): his pass has to ask the tiers
+    that find an album by it before it goes."""
     from sqlalchemy import text
     from canon import card_names, confirm, content
     from database import get_db_context
@@ -2492,11 +2498,12 @@ def _name_cards() -> dict:
         if regrouped:
             content.canonicalize_pending(artist_ids=regrouped)
             out["bound"] = content.distill_album_residue(dry_run=False, artist_ids=regrouped)["bound"]
+    silent = sorted({r["artist"] for r in content.silent_mbids()})
     with get_db_context() as db:
-        out["woken"] = db.execute(text(content.WAKE_OWNED_SQL + """ AND ar.id IN (
+        out["woken"] = db.execute(text(content.WAKE_OWNED_SQL + """ AND (ar.id = ANY(CAST(:silent AS uuid[])) OR ar.id IN (
             SELECT ta.artist_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
               JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-             WHERE v.album_id = ANY(CAST(:due AS uuid[])))"""), {"due": due}).rowcount
+             WHERE v.album_id = ANY(CAST(:due AS uuid[]))))"""), {"due": due, "silent": silent}).rowcount
         db.commit()
     return out
 
