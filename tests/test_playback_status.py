@@ -468,7 +468,7 @@ def test_a_renderer_names_as_a_gap_the_very_slots_its_load_walks_past(monkeypatc
     assert backend._parked == (queue.item_at(6), 0.0)                   # waits on the stream to come
     assert [backend.beside(queue.snapshot(), s, 1) for s in (1, 4)] == [5, 5]
     loaded = []
-    monkeypatch.setattr(backend, "_load_and_play", lambda index, **kw: loaded.append(index))
+    monkeypatch.setattr(backend, "_load_and_play", lambda item, **kw: loaded.append(queue.index_of(item)))
     monkeypatch.setattr(backend, "_call_async", lambda _coro: True)
     for at in (5, 1):
         backend._index = at

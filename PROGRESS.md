@@ -5212,6 +5212,14 @@ finished callback, and nothing watched the count of frames it took.
   (`sounding`, as the browser's), by the clock and the renderer's own word — its
   pause, its end, the RelTime read as the stream lands — and the listen ends
   where the track was heard to.
+- **A start is asked for a track, not for a slot's number (2026-12-26, B-635).**
+  A start waits its turn: on DLNA for the load before it, on the built-in
+  player for a file being opened — seconds — and the queue is edited meanwhile.
+  By the number it had, a tap played the track that had moved there, a landed
+  stream was taken for another slot's, and a slot held for Play lay past the
+  queue's end, where Play did nothing. The word names the track, and its slot
+  is read as its turn comes; a tapped track gone by then starts nothing, a held
+  one leaves what took its place, from its top.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called
