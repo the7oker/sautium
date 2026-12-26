@@ -2864,8 +2864,9 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
             st["folded"], st["failed"] = named["folded"], st["failed"] + named["anomalies"]
             from canon.occurrence import ids_follow_artists
             with SessionLocal() as db:
-                st["rekeyed"] = ids_follow_artists(db, copies)[0]
+                st["rekeyed"], again = ids_follow_artists(db, copies)
                 db.commit()
+            confirm.unstamp(again)
             materialize_artists_genres(bound)
         except Exception:
             st["failed"] += 1

@@ -140,10 +140,13 @@ def test_an_album_it_binds_goes_into_the_row_that_has_its_artists_id(node):
         cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Drumming', %s, true)", (pick, HIGH))
         cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists", (pick,))
         cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 7)", (pick,))
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
         st = _residue()
         assert (st["bound"], st["rekeyed"]) == (1, 1)
         cur.execute("SELECT id::text, (SELECT count(*) FROM album_variants v WHERE v.album_id = a.id) FROM albums a")
         assert cur.fetchall() == [(pick, 1)]
+        cur.execute("SELECT DISTINCT ar.last_mb_sync IS NULL FROM artists ar JOIN track_artists ta ON ta.artist_id = ar.id")
+        assert cur.fetchall() == [(True,)]          # the joined card is dealt with its fellows at his next pass
 
 
 def test_two_groups_too_close_to_tell_apart_abstain_with_both_named(node):
