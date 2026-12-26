@@ -415,6 +415,35 @@ def test_radio_start_with_the_switch_off_and_nothing_owned_names_the_switch(node
     mgr.set_radio_mode(False)
 
 
+@pytest.mark.parametrize("analysed", [True, False])
+def test_a_radio_is_like_the_track_the_queue_kept_and_holds_it_once(node, monkeypatch, analysed):
+    """Radio pressed right after a tap: the page still names the track before
+    it, and the queue keeps the tapped one. The first batch is of tracks like
+    that one, and it is in the queue once — till 2026-12-26 the batch was the
+    old track's and could hold the tapped one again. One not analysed yet
+    names none like it: the batch is of tracks like the page's then."""
+    mgr, player, owned = node["mgr"], node["player"], node["owned"]
+    before, kept = owned[0]["track_id"], owned[1]["track_id"]
+    _embed(node, before)
+    node["pool"][:] = owned
+    scorer, seeds = player.track_similarity.similar_tracks, []
+
+    def similar(seed, **kw):
+        seeds.append(seed)
+        return scorer(seed, **kw) if analysed or seed != kept else []
+    monkeypatch.setattr(player.track_similarity, "similar_tracks", similar)
+    mgr.replace_queue(player.queue_mod.items_for_owned_rows(
+        [{"id": r["file_id"], "location": "local"} for r in owned[:3]]), play=False)
+    monkeypatch.setattr(mgr._active, "queue_clear_after_current",
+                        lambda archive, at: (archive(), (True, 2))[1])     # the tapped slot, on its way
+    assert player.radio_start(player.RadioStartRequest(track_uuid=before))["ok"]
+    assert _wait(lambda: len(mgr.queue) >= 9)
+    ids = [it.track_id for it in mgr.queue.snapshot()]
+    assert ids[0] == kept and len(set(ids)) == len(ids) and before not in ids, ids
+    assert seeds[1:] == ([kept] if analysed else [kept, before])
+    mgr.set_radio_mode(False)
+
+
 def test_play_similar_follows_the_switch(node):
     from fastapi import HTTPException
     mgr, player = node["mgr"], node["player"]
