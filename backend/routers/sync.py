@@ -594,13 +594,15 @@ async def lb_slice(request: Request, body: dict = Depends(_json_body)) -> Respon
 
 
 @mb_router.get("/search")
-async def mb_search(q: str = Query(..., min_length=2, max_length=255)) -> dict:
+async def mb_search(q: str = Query(..., min_length=1, max_length=255)) -> dict:
     """Artist candidates from the FULL local dump — mirrors
     desktop/p2p/sync_server.handle_mb_search. Full-dump only: a replica's
     partial mb_* world would answer "not found" for names it never saw.
     Indexed-only matching keeps the volunteer cost of one human search
-    at a few index probes."""
+    at a few thousand index probes."""
     _require_sharing()
+    if not mb_slice_queries.searchable(q):
+        raise HTTPException(status_code=400, detail="q must be 2..255 chars, or one of Han, kana or Hangul")
 
     def _run():
         if not mb_dump_version():

@@ -2264,6 +2264,15 @@ reconnect. Until then a launcher read the MB capability at its start alone,
 and a dump loaded under a running launcher stayed unannounced until a
 restart.
 
+**The catalogue's search gives the likeliest ten** (2026-12-26, NET-SEARCH-1;
+`mb_slice_queries.search_artists`): of the 2,000 names and 2,000 aliases that
+begin as typed, nearest first in the index's order, those with the most
+listeners in the node's ListenBrainz dump — with no such dump, the most record
+groups — after the name itself, which takes half of the ten at most while
+others wait. Any hundred names were taken before. One character of Han, kana or
+Hangul is answered (`searchable`); a node up to 0.3.23 refuses it, and the
+asker goes to the next one.
+
 **v4 (2026-12-10, VOICE-BUILD): a matched group's voice subtree rides in the
 slice.** A Group's or a Choir's gender is its own singers' voice
 (DATABASE_ARCHITECTURE, `mb_artist_voice`), which a dump-less node derives

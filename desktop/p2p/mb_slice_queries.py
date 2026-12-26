@@ -630,19 +630,56 @@ def _match_artist_ids(cur, name: str) -> list:
 
 SEARCH_LIMIT_MAX = 10
 
+# What one search may read. A name typed in part begins a hundred thousand
+# others ("the"), and an artist's row is a block of the disk: so many names and
+# as many aliases are read, those nearest to what was typed in the index's
+# order, and out of them SEARCH_WEIGHED that are the name and as many that
+# begin with it are weighed for the answer. Measured 2026-12-26 on the whole
+# dump: 2 to 40 ms and a few thousand blocks for any beginning, with the
+# listening statistics; to 70 ms without them. Reading every name instead finds
+# the artist meant one to three times more in a hundred from three letters on.
+SEARCH_READ = 2000
+SEARCH_WEIGHED = 50
+# An orchestra stands in thousands of credits; its first ones tell it from a
+# stranger as well as all of them do.
+SEARCH_CREDITS = 32
+
+# One character that is a word by itself: Han, kana, a Hangul syllable.
+_WORD_CHAR = re.compile("[\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
+                        "\uac00-\ud7a3\uf900-\ufaff\uff66-\uff9d\U00020000-\U000323af]")
+
+
+def searchable(q: str) -> bool:
+    """A question a dump node searches its catalogue by: two characters or
+    more, or one that is a word by itself. Nodes up to 0.3.23 refuse any one
+    character (HTTP 400, the Docker node 422)."""
+    q = q.strip()
+    return len(q) <= NAME_MAX_CHARS and (len(q) >= 2 or _WORD_CHAR.match(q) is not None)
+
 
 def search_artists(conn, q: str, limit: int = SEARCH_LIMIT_MAX) -> list:
-    """P2P search serve path: artist candidates for one interactive query.
+    """P2P search serve path: artist candidates for one interactive query,
+    the likeliest first.
 
     Indexed arms only — the slice matcher's lower/f_unaccent EXACT probes
-    (incl. aliases, via the same deterministic variants) plus a lower()
-    PREFIX arm riding the trigram GIN indexes. No similarity scan: the
+    (incl. aliases, via the same deterministic variants) plus the names and
+    aliases that begin with `q`, SEARCH_READ of each. No similarity scan: the
     volunteer-cost rule of the slice path applies to search too, so remote
-    search trades typo tolerance for a guaranteed-cheap probe. Namesakes
-    all surface; disambiguation is the requester's UI job (comment and
-    rg_count travel along, same fields the local scope renders)."""
+    search trades typo tolerance for a guaranteed-cheap probe.
+
+    Likelier is who has more listeners, where this node holds the
+    ListenBrainz statistics; the few rows a node without them got as slices
+    are its owner's own artists, and an order by those would tell of him. An
+    artist with no listeners known goes by his record groups. The name itself
+    comes before the names that begin with it, but takes half of the answer at
+    most while others wait: there are 254 called Indigo. MusicBrainz's
+    special-purpose artists are nobody to look for, and to count Various
+    Artists' records reads 45,000 blocks. Disambiguation is the requester's UI
+    job (comment and rg_count travel along, same fields the local scope
+    renders)."""
+    from desktop.p2p.lb_slice_queries import DB_VERSION_KEY as LISTENS_HELD
     q = (q or "").strip()
-    if len(q) < 2:
+    if not searchable(q):
         return []
     limit = max(1, min(int(limit), SEARCH_LIMIT_MAX))
     with conn.cursor() as cur:
@@ -660,29 +697,69 @@ def search_artists(conn, q: str, limit: int = SEARCH_LIMIT_MAX) -> list:
                 UNION
                 SELECT al.artist FROM mb_artist_alias al JOIN vars v ON f_unaccent(al.name) = v.f
             ),
-            prefix_ids AS (
-                (SELECT a.id FROM mb_artist a
-                 WHERE lower(a.name) LIKE lower(%(q)s) || '%%' LIMIT 100)
-                UNION
-                (SELECT al.artist FROM mb_artist_alias al
-                 WHERE lower(al.name) LIKE lower(%(q)s) || '%%' LIMIT 100)
-            ),
-            best AS (
-                SELECT id, MIN(rank) AS rank FROM (
-                    SELECT id, 0 AS rank FROM exact_ids
+            named AS (
+                SELECT id, gid, bool_or(exact) AS exact FROM (
+                    SELECT a.id, a.gid, true AS exact FROM exact_ids e JOIN mb_artist a ON a.id = e.id
                     UNION ALL
-                    SELECT id, 1 FROM prefix_ids
-                ) c GROUP BY id
+                    (SELECT a.id, a.gid, false FROM mb_artist a
+                      WHERE lower(a.name) ^@ lower(%(q)s)
+                      ORDER BY lower(a.name) USING ~<~ LIMIT %(read)s)
+                    UNION ALL
+                    SELECT a.id, a.gid, false
+                      FROM (SELECT al.artist FROM mb_artist_alias al
+                             WHERE lower(al.name) ^@ lower(%(q)s)
+                             ORDER BY lower(al.name) USING ~<~ LIMIT %(read)s) p
+                      JOIN mb_artist a ON a.id = p.artist
+                ) n GROUP BY id, gid
+            ),
+            held AS (
+                SELECT EXISTS (SELECT 1 FROM user_settings WHERE key = %(listens)s) AS listens
+            ),
+            known AS (
+                SELECT id, exact,
+                       CASE WHEN (SELECT listens FROM held) THEN
+                           (SELECT l.user_count FROM lb_artist l WHERE l.artist_mbid = n.gid)
+                       END AS listeners,
+                       CASE WHEN NOT (SELECT listens FROM held) THEN
+                           (SELECT COUNT(*) FROM mb_artist_credit_name acn WHERE acn.artist = n.id)
+                       END AS credits
+                FROM named n
+            ),
+            likeliest AS (
+                SELECT * FROM (
+                    SELECT id, exact, listeners,
+                           ROW_NUMBER() OVER (PARTITION BY exact
+                                              ORDER BY listeners DESC NULLS LAST, credits DESC, id) AS place
+                    FROM known) k
+                WHERE place <= %(weighed)s
+            ),
+            placed AS (
+                SELECT id, exact,
+                       ROW_NUMBER() OVER (PARTITION BY exact
+                                          ORDER BY listeners DESC NULLS LAST, records DESC, id) AS place
+                FROM (SELECT k.id, k.exact, k.listeners,
+                             CASE WHEN k.listeners IS NULL THEN
+                                 (SELECT COUNT(*) FROM mb_release_group rg WHERE rg.artist_credit IN (
+                                     SELECT acn.artist_credit FROM mb_artist_credit_name acn
+                                     WHERE acn.artist = k.id LIMIT %(credits)s))
+                             END AS records
+                      FROM likeliest k JOIN mb_artist a ON a.id = k.id
+                      WHERE a.type IS DISTINCT FROM 3 OR lower(a.name) !~ %(special)s) w
+            ),
+            answer AS (
+                SELECT id, exact, place FROM placed
+                ORDER BY (exact AND place <= %(namesakes)s) DESC, exact, place
+                LIMIT %(limit)s
             )
             SELECT a.gid::text, a.name, a.comment,
-                   (SELECT COUNT(DISTINCT rg.id)
-                    FROM mb_artist_credit_name acn
-                    JOIN mb_release_group rg ON rg.artist_credit = acn.artist_credit
-                    WHERE acn.artist = a.id) AS rg_count
-            FROM best b JOIN mb_artist a ON a.id = b.id
-            ORDER BY b.rank, rg_count DESC, a.name
-            LIMIT %(limit)s
-        """, {"vs": name_spellings(q), "q": q, "limit": limit})
+                   (SELECT COUNT(*) FROM mb_release_group rg WHERE rg.artist_credit IN (
+                       SELECT acn.artist_credit FROM mb_artist_credit_name acn
+                       WHERE acn.artist = a.id)) AS rg_count
+            FROM answer w JOIN mb_artist a ON a.id = w.id
+            ORDER BY w.exact DESC, w.place
+        """, {"vs": name_spellings(q), "q": q, "read": SEARCH_READ, "weighed": SEARCH_WEIGHED,
+              "credits": SEARCH_CREDITS, "listens": LISTENS_HELD, "special": _SPECIAL_PURPOSE.pattern,
+              "namesakes": (limit + 1) // 2, "limit": limit})
         return [{"gid": r[0], "name": r[1], "comment": r[2],
                  "rg_count": int(r[3] or 0)} for r in cur.fetchall()]
 
