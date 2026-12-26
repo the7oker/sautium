@@ -476,6 +476,17 @@ def test_a_whole_rip_beside_a_rip_of_each_disc_is_no_disc_of_them(shelf):
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == {whole: 1, left: 1, right: 1, film: 2}
 
 
+def test_a_concert_s_film_in_two_sides_is_no_part_of_its_album(shelf):
+    """The canon gives the film's songs the album's recordings; their lengths
+    are its own, and an album's page that takes them for one lists one."""
+    live = shelf.own("Tidewater (Disc 1)", SONGS, card="card", folder="/m/Tidewater/CD1")
+    still = shelf.own("Tidewater (Disc 2)", OTHERS, card="card", folder="/m/Tidewater/CD2")
+    film = shelf.own("Tidewater (DVD)", {1: SONGS[:5] + MORE[:1], 2: SONGS[5:] + MORE[1:2]}, card="card", folder="/m/Tidewater/DVD")
+    held = shelf.copies["card"][-1]
+    held.songs = [s._replace(seconds=s.seconds + 9) for s in held.songs]
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {live: 1, still: 2, (film, 1): 3, (film, 2): 4}
+
+
 def test_a_record_cut_in_two_discs_and_whole_is_one_disc(shelf):
     lp = shelf.own("Tidewater", {1: SONGS[:5], 2: SONGS[5:]}, card="card", folder="/m/Tidewater [LP]")
     cd = shelf.own("Tidewater", SONGS, card="card", folder="/m/Tidewater [CD]")

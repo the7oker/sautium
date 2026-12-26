@@ -637,10 +637,13 @@ def _one_disc(a: _Disc, b: _Disc) -> bool:
 
 def _with_the_whole(discs: List[List[_Disc]]) -> List[List[_Disc]]:
     """A rip of a whole set as one disc is, by its recordings, two of them at
-    least: no disc beside them, and they none beside it."""
+    least: no disc beside them, and they none beside it. A vinyl's lengths are
+    not the CD's; between a DVD and a CD they are asked, for the canon gives
+    the songs of a concert's film the recordings of its album."""
     def within(d: _Disc, whole: _Disc) -> bool:
-        return d.copy.id != whole.copy.id and len(d.songs) < len(whole.songs) and d.shares(
-            whole, lambda a, b: bool(a.recording and a.recording == b.recording) or _one_take(a, b)) >= _HALF
+        one = _one_take if (d.mark == "dvd") != (whole.mark == "dvd") else (
+            lambda a, b: bool(a.recording and a.recording == b.recording) or _one_take(a, b))
+        return d.copy.id != whole.copy.id and len(d.songs) < len(whole.songs) and d.shares(whole, one) >= _WHOLE
     for whole in [d for disc in discs for d in disc]:
         its = [disc for disc in discs if any(within(d, whole) for d in disc)]
         if len(its) > 1:
