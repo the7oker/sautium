@@ -1924,3 +1924,70 @@ def test_a_copy_nobody_installed_is_left_alone(copy, tmp_path):
     elsewhere = tmp_path / "unpacked"
     shutil.copytree(copy.tree, elsewhere)
     assert copy.world.check(elsewhere) is None and not (elsewhere / ".git").exists()
+
+
+# ── a junction of the person's in the tree ────────────────────────────────
+
+@pytest.fixture
+def led_away(copy, monkeypatch):
+    """docs, a folder of the release, and backend/mine, none of it, lead out
+    of the tree to a person's own. A link to every other git, which parts it
+    by itself; MinGit sees a folder there and goes in."""
+    theirs = copy.world.tmp / "theirs"
+    theirs.mkdir()
+    for name in ("read me.md", "keep.txt"):
+        (theirs / name).write_text("a person's\n")
+    (copy.tree / "backend").mkdir()
+    (copy.tree / "backend" / "gone.py").write_text("of the copy alone\n")
+    for link in ("docs", "backend/mine"):
+        (copy.tree / link).symlink_to(theirs)
+    real, listed = updater._git_bytes, updater._listed
+
+    def goes_in(args, cwd):
+        found = listed(args, cwd)
+        return [name.replace("backend/mine", "backend/mine/keep.txt") for name in found]
+
+    def lays(args, *rest, **how):
+        if args[0] in ("checkout-index", "reset", "checkout"):
+            assert not (copy.tree / "docs").is_symlink()
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_listed", goes_in)
+    monkeypatch.setattr(updater, "_git_bytes", lays)
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(Path, "is_junction", Path.is_symlink, raising=False)
+    return theirs
+
+
+@pytest.mark.parametrize("road", ["the look", "an update", "a cut update", "a first checkout"])
+def test_what_a_junction_leads_to_is_no_file_of_the_trees(copy, led_away, monkeypatch, road):
+    """Git's files were laid over the person's of the same names, and what a
+    first checkout clears took the others (until 2026-12-26)."""
+    world, docs = copy.world, copy.tree / "docs"
+    if road == "a first checkout":
+        monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
+        (copy.tree / ".sautium_build").unlink()
+        git(copy.tree, "init", "-q")
+        git(copy.tree, "config", "remote.origin.url", str(world.origin))
+        assert updater.install_release(str(copy.tree), str(copy.tree / "desktop" / "release_signers"))
+        assert not (copy.tree / "backend" / "gone.py").exists()
+    else:
+        assert world.check().installed.name == "v0.2.0"
+    if "update" in road:
+        (docs / "read me.md").unlink()
+        docs.rmdir()
+        docs.symlink_to(led_away)
+        (world.seed / "docs" / "read me.md").write_text("the next release's\n")
+        git(world.seed, "add", "docs")
+        tip = world.commit("v3\n", version="0.3.0")
+        world.tag("v0.3.0", tip)
+        if road == "an update":
+            assert world.update()[1].name == "v0.3.0"
+        else:
+            world.check()
+            updater._write_mark(copy.tree / ".git" / updater.MOVE_MARK, copy.release, tip, "v0.3.0")
+            assert updater.settle() == tip
+    assert docs.is_dir() and not docs.is_symlink() and (docs / "read me.md").exists()
+    assert {p.name: p.read_text() for p in led_away.iterdir()} == {"read me.md": "a person's\n",
+                                                                  "keep.txt": "a person's\n"}
+    assert (copy.tree / "backend" / "mine").is_symlink()

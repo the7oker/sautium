@@ -380,6 +380,7 @@ def _move_tree(args: List[str], release: Release, cwd: Optional[str] = None) -> 
     if (git_dir / "index.lock").exists():
         # Not one a cut move of ours left (settled before): a git at work here
         raise UpdateError(f"another git is at work in this checkout, or one was cut: {git_dir / 'index.lock'}")
+    _part_junctions(release.commit, cwd)
     mark = git_dir / MOVE_MARK
     _write_mark(mark, _rev("HEAD", cwd), release.commit, release.name)
     try:
@@ -416,16 +417,32 @@ def _clear_the_copy(tree: Path) -> None:
     """What the bundled copy under a first checkout has and the release has
     not goes: git never knew it, and it would run beside the release (a
     migration taken back, say). Under the folders an installer carries alone,
-    and nothing git ignores there, which is the node's own."""
+    and nothing git ignores there, which is the node's own. git on Windows
+    lists what a junction leads to as if it lay here: a person's folder
+    elsewhere, left alone."""
     left = _listed(["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS], str(tree))
     if not left:
         return
     logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
     for name in left:
         try:
-            (tree / name).unlink()
+            if (tree / name).parent.resolve().is_relative_to(tree):
+                (tree / name).unlink()
         except OSError as exc:
             logger.warning(f"{name} stays: {exc}")
+
+
+def _part_junctions(commit: str, cwd: Optional[str]) -> None:
+    """A junction where `commit` has a folder goes, and what it leads to
+    stays: git on Windows would lay its files through it, over a person's of
+    the same names. A link elsewhere git parts by itself."""
+    if sys.platform != "win32":
+        return
+    tree = _top(cwd)
+    for folder in _listed(["ls-tree", "-r", "-d", "-z", "--name-only", commit], cwd):
+        if (tree / folder).is_junction():
+            (tree / folder).unlink()
+            logger.warning(f"{folder} led out of the tree: the link is removed, what it led to is not")
 
 
 def _flush(tree: Path, names: List[str]) -> None:
@@ -519,6 +536,7 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
         # A first checkout has no HEAD to reset yet
         there = ["reset", "--hard", commit] if head else ["checkout", "--force", "-B", "main", commit]
         try:
+            _part_junctions(commit, cwd)
             result = _git_cmd(there, cwd, timeout=_MOVE_SECONDS, flushed=True)
         except UpdateError as exc:
             said = str(exc)
@@ -1461,6 +1479,7 @@ def _adopt_copy() -> None:
     commit = _rev(f"{RELEASE_REFS}{name}^{{commit}}")       # the survey keeps the chain's own refs alone
     if commit is None:
         raise NotARelease(NOT_A_RELEASE)
+    _part_junctions(commit, None)
     _done(["read-tree", commit])
     _git_cmd(["update-index", "-q", "--refresh"], timeout=300)      # fails where a file differs, as an edit does
     beside = [".", *(f":(exclude){folder}" for folder in PAYLOAD_ROOTS)]
