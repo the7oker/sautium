@@ -351,14 +351,20 @@ def test_a_start_after_a_node_that_went_amid_a_cancel_takes_nothing_up(monkeypat
     assert _ended(job) and len(loader.loads) == 1 and not store[STOPPED] and not store["test.dump_wished"]
 
 
-@pytest.mark.parametrize("comes", ["in the block", "behind its commit", "behind the block"])
+@pytest.mark.parametrize("comes", ["in the block", "heard in the block", "behind its commit", "behind the block"])
 def test_a_cancel_ends_the_block_it_comes_in_and_nothing_after_it(monkeypatch, comes):
-    """The block's session goes back to the pool, and serves somebody else by the next press."""
+    """The block's session goes back to the pool, and serves somebody else by the next press: or by the end of this one,
+    where the load hears the word itself, at a hold amid the block, before who pressed comes to end it."""
     job, store = _job(monkeypatch, (loader := _Loader("_cancel_block", latest="v2", loaded="v1")))
-    ended, done = [], []
+    ended, done, go, who = [], [], threading.Event(), threading.Thread(target=job.cancel)
 
     def load(progress, force, hold):
         with hold.ended_by(lambda: ended.append("the block's session")):
+            if comes == "heard in the block":
+                monkeypatch.setattr(load_meter.listening, "interrupt", lambda: go.wait(WAIT))
+                who.start()
+                assert _until(lambda: job.in_hand.cancelled)
+                hold()
             if comes == "behind its commit":
                 hold.before_commit()
             if comes != "behind the block":
@@ -372,6 +378,11 @@ def test_a_cancel_ends_the_block_it_comes_in_and_nothing_after_it(monkeypatch, c
     loader.download_and_load = load
     job.start()
     assert _ended(job) and _is_stopped(job, store)
+    if comes == "heard in the block":
+        go.set()
+        who.join(WAIT)
+        assert not ended and not done
+        return
     in_it = comes == "in the block"
     assert ended == ["the block's session"] * in_it
     assert done == ["the block"] + ["what stands behind it"] * (not in_it)
