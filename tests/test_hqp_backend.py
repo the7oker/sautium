@@ -15030,6 +15030,37 @@ def test_a_plays_repair_goes_on_over_a_list_no_read_had_told_of(fake, output, mo
                  timeout=40), (b._mirror, b._reconverge_due, fake.playlist)
 
 
+def test_a_play_that_ends_a_pause_leaves_no_spot_under_what_plays(fake, output, monkeypatch):
+    """HQPlayer rests paused on track 2, an entry of the person's own behind
+    it, and is started again with the playlist it had: the spot stays at the
+    pause's second. Play is pressed as the node has only just read that, its
+    status saying paused still, and HQPlayer takes it from its first entry.
+    What plays is that one: a Pause then a Play go on with it, never at the
+    spot."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)], track=2)
+    fake.restart(playlist_kept=True)
+    go = _holding_ticks(monkeypatch)
+    try:
+        assert b._spot_at() == (2, 10) and b._last_tick.state == "paused", (b._spot_at(), b._last_tick)
+        assert b.play()
+    finally:
+        go.set()
+    assert _read_on(fake, lambda: b._mirror == "step" and mgr._latest_status.get("state") == "playing",
+                    limit=20), (b._mirror, fake.state)
+    assert fake.track == 1 and b._spot_at() is None, (fake.track, b._spot_at())
+    assert b.pause()
+    _polls(fake, 2)
+    n = len(fake.commands)
+    assert b.play()
+    _polls(fake, 2)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 1)
+    assert "SelectTrack" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
+
+
+
+
 def test_a_play_pressed_as_an_older_one_is_judged_is_a_word_on_the_list_there_is(fake, output, monkeypatch):
     """A Play's repair is held up, and the person changes the playlist in
     HQPlayer's own window: that Play is no word on it. Play is pressed again

@@ -7264,6 +7264,7 @@ class HqpBackend(PlayerBackend):
                         return self._start_held(h, *owed, fallback=True, spends=None)
                 if not h.play():
                     return HQPlayerClient.refusal(h)
+                self._spent(None)
                 if last.state == "paused" and self._mirror in ("lost", "drift"):
                     self._list_found(h)
                 return None
