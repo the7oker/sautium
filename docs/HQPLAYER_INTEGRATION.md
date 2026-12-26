@@ -1298,7 +1298,10 @@ comes after the control port answers again — so neither can end the wait.
     is taken for the start the Next began and kept with it (`Attempt.play`,
     B-678; until then it was taken and dropped, and an HQPlayer that stayed
     paused stayed silent): where a status says HQPlayer is paused, it goes, a
-    start of that track; where HQPlayer plays, or stands stopped between the
+    start of that track — not on another controller's playlist, nor once a
+    newer word superseded it (since 2026-12-27) — so a pause made in
+    HQPlayer's own window before any status says it plays is undone: nothing
+    tells the two apart; where HQPlayer plays, or stands stopped between the
     two tracks — they differ in rate, and it builds — nothing more is sent. A
     status within a second of the Next that says paused on the take from
     before it is no answer yet (`UNSAID_S`).
@@ -1313,7 +1316,9 @@ comes after the control port answers again — so neither can end the wait.
   (`CanonicalQueue.replaced_since`; the assistant's queue, an album's Play,
   a session played again). While HQPlayer still holds the list the queue has
   left by such an edit, Next and Previous press the slot beside that track:
-  HQPlayer's own would move it in the old list. Until then the radio was a
+  HQPlayer's own would move it in the old list. A start whose track the queue
+  dropped meanwhile takes no Play there (since 2026-12-27): HQPlayer is
+  handed the queue. Until 2026-12-26 the radio was a
   new queue: begun right after a tap, it dropped the start or cleared its
   entry, and stood complete and stopped at its first row till a Play; and a
   "play next" went behind the track before, to be passed over. On HQPlayer 6 a status that names the
