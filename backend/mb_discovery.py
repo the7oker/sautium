@@ -152,19 +152,26 @@ def remote_search(q: str, limit: int = 10) -> dict:
 
     Returns {"status": "ok", "artists": [...], "node": url} |
     {"status": "no_peers"} | {"status": "cooldown", "retry_in": seconds} |
-    {"status": "sharing_off"}. Rotation + failover: start at the
-    round-robin cursor, skip nodes whose burst is exhausted, take the
-    first that answers; 429 or transport errors move to the next node. An
-    empty list is the word of one node, whose catalogue may be older or
-    partial, so another is asked before it is given (SEARCH-WORDS-1): in
-    what is left of the empty one's own REMOTE_SEARCH_S, so nobody waits
-    longer than for one slow node, and not where that is too short to reach
-    one. A name no node has costs two nodes a search each. Failed attempts count as spend — a dead
-    node must not be free to hammer. Each read is the pinned peer client's,
-    signed when this node has an identity (B-147, B-257)."""
+    {"status": "sharing_off"} | {"status": "too_short"}: nobody is asked what
+    a dump node refuses (mb_slice_queries.searchable), and one character of
+    Han or kana is refused by the nodes up to 0.3.23 alone. Rotation +
+    failover: start at the round-robin cursor, skip nodes whose burst is
+    exhausted, take the first that answers; 429, such a refusal or a
+    transport error moves to the next node. An empty list is the word of one
+    node, whose catalogue may be older or partial, so another is asked before
+    it is given (SEARCH-WORDS-1): in what is left of the empty one's own
+    REMOTE_SEARCH_S, so nobody waits longer than for one slow node, and not
+    where that is too short to reach one. A name no node has costs two nodes a
+    search each. Failed attempts count as spend — a dead node must not be free
+    to hammer. Each read is the pinned peer client's, signed when this node
+    has an identity (B-147, B-257). The order is the answering node's: up to
+    0.3.23 it says nothing of who is likely."""
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}
+    from desktop.p2p.mb_slice_queries import searchable
+    if not searchable(q):
+        return {"status": "too_short"}
     listed = _listed_sources()
     keys = {s["url"]: s["node"] for s in listed or [] if s.get("kind") == "dump"}
     dumps = list(keys)
@@ -200,6 +207,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
             del _remote_clients[gone]
     none_found = None           # the answer of a node that found nothing
     until = None                # and the time its search had, for the next one's
+    too_short = False
     for url in ready:
         deadline = until or time.monotonic() + REMOTE_SEARCH_S
         if until and until - time.monotonic() < REMOTE_CONNECT_S:
@@ -235,6 +243,9 @@ def remote_search(q: str, limit: int = 10) -> dict:
             continue
         if refused == 429:
             continue
+        if refused in (400, 422) and len(q) == 1:
+            too_short = True
+            continue
         if kept:
             with _remote_lock:
                 _remote_clients.pop(source, None)
@@ -245,6 +256,8 @@ def remote_search(q: str, limit: int = 10) -> dict:
         logger.info(f"MB remote search via {url} failed: {why}")
     if none_found:
         return none_found
+    if too_short:
+        return {"status": "too_short"}
     # Every known source failed — the "dump node disappeared" moment: the
     # fresh map is likely [], and the chip goes to disabled.
     _ask_for_sources()

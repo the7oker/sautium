@@ -1041,9 +1041,9 @@ class SyncServer:
                 request, {"error": "no full dump"}, status=404)
 
         q = (request.query.get("q") or "").strip()
-        if len(q) < 2 or len(q) > 255:
+        if not mb_slice_queries.searchable(q):
             return self._json_response(
-                request, {"error": "q must be 2..255 chars"}, status=400)
+                request, {"error": "q must be 2..255 chars, or one of Han, kana or Hangul"}, status=400)
 
         try:
             artists = await self._run_query(
