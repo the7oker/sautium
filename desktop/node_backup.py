@@ -72,7 +72,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -254,6 +254,10 @@ class Tampered(BackupError):
 class Refused(BackupError):
     """A pre-check said no: an older or newer format, a newer schema, an
     existing database, another identity's backup, no key here to open one."""
+
+
+class RestoreAtWork(Refused):
+    """Another restore of the same database is under way (hold_restore)."""
 
 
 class Cancelled(BackupError):
@@ -759,6 +763,17 @@ class PgTarget:
             password=(self.admin_password if self.admin_user else self.password) if admin else self.password,
             **kw)
 
+    def reach(self, dbname: Optional[str] = None, *, admin: bool = False):
+        """`connect` for a restore's first sessions, asked for while nothing is
+        touched yet: a server that does not answer or refuses the password is
+        said in words (Refused), the driver's own going to the log."""
+        from desktop import db_init
+        try:
+            return self.connect(dbname, admin=admin)
+        except psycopg2.OperationalError as e:
+            logger.error("no session for a restore: %s", str(e).strip())
+            raise Refused(PASSWORD_REFUSED if db_init.login_refused(e) else NOT_ACCEPTING) from e
+
     def tool(self, name: str) -> str:
         exe = name + (".exe" if sys.platform == "win32" else "")
         if self.pg_bin:
@@ -776,6 +791,9 @@ class PgTarget:
         env["PGCLIENTENCODING"] = "UTF8"
         return env
 
+
+NOT_ACCEPTING = "PostgreSQL does not accept connections. Nothing was changed."
+PASSWORD_REFUSED = "PostgreSQL refuses the password Sautium has for it. Nothing was changed."
 
 # What ends the making, the reading or the merging of a file with words for the
 # person, never a traceback: said_failure has them
@@ -1415,6 +1433,15 @@ _WHOLE_ONE_KEPT = _WHOLE + "; the one of before is kept"
 # RESTORE_LOCK_KEY, shared, for as long as it runs.
 RESTORE_LOCK_KEY = 0x53425253         # "SBRS"
 _FILLING = "Sautium: a restore is filling this database"
+# One restore of a database at a time, whoever began it: they fill one copy, and
+# a second's first act is to drop it, however long the first one worked on it.
+# Held alone, beside the database's name, by the session a restore does its
+# maintenance in (hold_restore), so one that dies leaves none. A key of its own:
+# RESTORE_LOCK_KEY is any restore's on the server, and a node's start takes it
+# to remove what a cut one left, which is no reason to refuse.
+RESTORING_LOCK_KEY = 0x5342524E       # "SBRN"
+RESTORE_AT_WORK = ("Another restore of this database is under way. Wait until it has finished. "
+                   "This one did not start, and nothing was changed.")
 # A cut restore's end, told on the page (backend/entrypoint.py writes it)
 SETTLED_REPORT = "restore.settled"
 
@@ -1530,6 +1557,25 @@ def free_where_kept(admin_conn) -> Optional[int]:
         except (OSError, ValueError, psycopg2.Error) as e:
             logger.warning("the free space where the database is kept is not known: %s", e)
             return None
+
+
+def hold_restore(target: PgTarget):
+    """The place of the one restore of `target.dbname`: the session it does its
+    maintenance in, held until that closes. RestoreAtWork, at once, beside
+    another. Asked for by a caller with something to stop first (the launcher's
+    services), who hands it to restore_database; else by that itself."""
+    admin = target.reach(target.maintenance_db, admin=True)
+    try:
+        admin.autocommit = True
+        with admin.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s, hashtext(%s))", (RESTORING_LOCK_KEY, target.dbname))
+            if not cur.fetchone()[0]:
+                raise RestoreAtWork(RESTORE_AT_WORK)
+            cur.execute("SELECT pg_advisory_lock_shared(%s)", (RESTORE_LOCK_KEY,))
+    except BaseException:
+        admin.close()
+        raise
+    return admin
 
 
 def _room_to_restore(admin_conn, manifest: dict, file_size: Optional[int], leftover: str) -> None:
@@ -1828,8 +1874,12 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                      file_size: Optional[int] = None,
                      identity_sink: Optional[Callable[[str, bytes], None]] = None,
                      before_swap: Optional[Callable[[], None]] = None,
-                     machine: Optional[dict] = None) -> dict:
+                     machine: Optional[dict] = None, place=None) -> dict:
     """Rebuild `target.dbname` from an unlocked reader.
+
+    One restore of a database at a time: `place` is hold_restore's session of
+    a caller that asked before this, closed here; without one it is asked for
+    here, before anything is touched (RestoreAtWork beside another).
 
     The dump lands in `<dbname>__restore` first; only a complete, migrated
     restore is swapped into place, so a failure half-way leaves the node's
@@ -1863,14 +1913,11 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     if not target.admin_user:
         target.admin_user, target.admin_password = target.user, target.password
 
-    admin = target.connect(target.maintenance_db, admin=True)
-    admin.autocommit = True
+    admin = place or hold_restore(target)
     staging, previous = _staging(target.dbname), _previous(target.dbname)
     kept_previous: Optional[str] = None
     exists = had_data = False
     try:
-        with admin.cursor() as cur:
-            cur.execute("SELECT pg_advisory_lock_shared(%s)", (RESTORE_LOCK_KEY,))
         exists = _db_exists(admin, target.dbname)
         if not exists:
             settled = settle_swap(target, again=True)
@@ -1879,7 +1926,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                 exists = True
         held = None
         if exists:
-            probe = target.connect()
+            probe = target.reach()
             try:
                 had_data = has_own_data(probe)
                 held = machine_state(probe)
@@ -2181,24 +2228,19 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
                            user=target.user, password=target.password,
                            admin_user=target.admin_user, admin_password=target.admin_password,
                            maintenance_db=target.maintenance_db, pg_bin=target.pg_bin)
-    # A test database left by an earlier --keep is dropped outright — the
-    # "kept as __previous" courtesy is for a node's own database, not a copy.
-    admin = test_target.connect(test_target.maintenance_db, admin=True)
-    admin.autocommit = True
-    try:
-        _drop_database(admin, test_db)
-        _drop_database(admin, test_db + "__previous")
-    finally:
-        admin.close()
     identity: Dict[str, bytes] = {}
-    t1 = time.monotonic()
-    with open(path, "rb") as fp:
+    with closing(hold_restore(test_target)) as place, open(path, "rb") as fp:
+        # A test database left by an earlier --keep is dropped outright — the
+        # "kept as __previous" courtesy is for a node's own database, not a copy.
+        _drop_database(place, test_db)
+        _drop_database(place, test_db + "__previous")
+        t1 = time.monotonic()
         reader = BackupReader(fp)
         reader.unlock_with_seeds([seed])
         manifest = reader.read_manifest()
         restored = restore_database(reader, test_target, manifest=manifest, replace=True,
                                     progress=show, file_size=path.stat().st_size,
-                                    identity_sink=identity.__setitem__, machine=machine)
+                                    identity_sink=identity.__setitem__, machine=machine, place=place)
     log(f"[selftest] restored into {test_db} in {time.monotonic() - t1:,.0f} s "
         f"({restored['migrations_applied']} newer migration(s) applied)")
 

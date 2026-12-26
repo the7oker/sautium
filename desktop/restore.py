@@ -20,7 +20,8 @@ nickname and password); a restore never changes the node's identity.
 
 The restore never runs beside a serving backend: the database is renamed
 under it. Callers stop services first (LauncherApp does), and the CLI on
-Docker says so.
+Docker says so. Nor beside another restore, a console's: LauncherApp asks for
+its place (node_backup.hold_restore) before it stops anything.
 """
 
 import logging
@@ -50,6 +51,27 @@ def launcher_target(config: Optional[dict] = None, dbname: str = "sautium") -> n
     return nb.PgTarget(host="localhost", port=port, dbname=dbname, user="sautium",
                        password=password, admin_user="postgres", admin_password=password,
                        pg_bin=pg_bin)
+
+
+def stop_server(config: dict) -> None:
+    """The server of a set-up that failed is stopped, so that it neither
+    outlives the window nor holds the port: never under another restore, a
+    console's on a server an earlier set-up left running. Its place is held
+    until the server is down, so none begins meanwhile."""
+    from desktop.db_init import stop_postgres
+    place = None
+    try:
+        place = nb.hold_restore(launcher_target(config))
+    except nb.RestoreAtWork:
+        logger.info("PostgreSQL is left running: another restore is at work on it")
+        return
+    except nb.Refused:
+        pass                    # it lets no restore in, or does not run
+    try:
+        stop_postgres()
+    finally:
+        if place is not None:
+            place.close()
 
 
 def identity_dir() -> Path:
@@ -89,13 +111,14 @@ def describe(manifest: dict) -> str:
 
 
 def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace: bool = False,
-                          progress: Optional[ProgressFn] = None) -> dict:
+                          progress: Optional[ProgressFn] = None, place=None) -> dict:
     """Replace the launcher's database with the backup's — a backup of this
     node's identity, opened with the seeds it holds — fitted to this machine
     (node_backup.fit_to_machine: `result["fit"]["notes"]` say what the
     restore did not bring and what stayed this machine's), and fill in what
     the identity folder lacks of it (node_backup.write_identity). Services
-    must be stopped by the caller."""
+    must be stopped by the caller; `place`: node_backup.hold_restore's,
+    where it asked for it before that."""
     progress = progress or (lambda _m: None)
     target = launcher_target(config)
     total = path.stat().st_size
@@ -137,7 +160,7 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
         result = nb.restore_database(reader, target, manifest=manifest, replace=replace,
                                      progress=show, file_size=total,
                                      identity_sink=identity_files.__setitem__, before_swap=fill_identity,
-                                     machine=nb.machine_facts(get_data_dir()))
+                                     machine=nb.machine_facts(get_data_dir()), place=place)
     result["identity"] = filled
     for line in result["fit"]["notes"]:
         logger.info("restore: %s", line)
