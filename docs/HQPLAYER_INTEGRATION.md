@@ -957,96 +957,68 @@ comes after the control port answers again — so neither can end the wait.
   stream that landed once whose refetch fails. With no other controller a
   streamed album empties the playlist at the tap, as before.
 - **The mirror's state** (`HqpBackend._mirror`): in step; a tail mirror;
-  lost; drifted.
-  - **Lost** when a build ran out or HQPlayer went away under a queue edit,
-    when an append or a "play next" found it not answering (a "play next"
-    whose playlist read HQPlayer did not give included — no reading is no
-    shorter playlist — and one read while HQPlayer opens an entry it names
-    no slot of yet), when it left a
-    removal or the radio's clear unanswered within its wait (it carries
-    them out once its silence is over: the slot leaves the queue, the radio
-    goes on) or their connection ended before the answer (since 2026-12-25:
-    it may have carried them out, and such an end is no refusal, in any step
-    of a hand-over), when a replace was cut short by a silence (the queue takes
-    every track of it), when a radio began while HQPlayer was stopped (its
-    clear keeps no entry of the seed the queue keeps) or had moved on from
-    the slot the queue keeps since its last status, when a step of a new
-    order or of this repair went unanswered so — a Play's
-    repair of a drifted playlist included (the repair is then due again),
-    when a re-bind's read of HQPlayer's playlist went unanswered or was
-    refused, when a new order was made while a start waits for its stream —
-    it is planned around the slot that waits, no entry HQPlayer reads, and its
-    rebuild was newer than that start and dropped it (since 2026-12-25) —
-    when HQPlayer moved on from the slot a new order was planned on,
-    or reads none such an edit may go by — another controller's entry and,
-    in step, a state the SDK does not name or a stop under way — read in the
-    edit's own sequence (since 2026-10-14): the entry it plays is never
-    removed, nor restarted by a rebuild (a "play next" that finds it moved
-    on to a slot of the queue's loses nothing: it goes behind the entry it
-    reads, in the queue as in HQPlayer) — or when it came
-    back restarted — through a silence: from then on appends, inserts,
-    removals and new orders are the queue's alone, and once HQPlayer answers
-    again it gets the queue back, once per loss (`HqpBackend._reconverge`):
-    playing or paused on an entry of ours, what lies behind that entry is
-    replaced by remove-after / re-append, the sound never stopped — unless an
-    entry the node never gave HQPlayer is among it (put there in HQPlayer's
-    own window, by another controller; since 2026-12-25, B-649: until then it
-    was removed): the playlist is left as it is, drifted, and the next Play
-    takes HQPlayer back; stopped,
-    it takes the queue afresh; playing or paused on an entry not ours, or on
-    a file queued at more than one slot it holds (no verdict which one it
-    reads), it stays lost — stopped there it takes the queue afresh, at no
-    spot; the repair reads HQPlayer's entry again in its own sequence, and
-    one that moved on meanwhile is repaired at its next answer. A
-    reconverge whose read HQPlayer does not give — an error answer to its
-    playlist, its Status unanswered, a state the SDK does not name — is due
-    again at the poller's next read that hears HQPlayer, which the poller's
-    interval brings (a second while HQPlayer answers, the back-off after a
-    miss), never sooner by its own asking; a build it meets is waited out on
-    the build watch's event and asked again at its end; one reconverge runs
-    at a time (since 2026-11-29: before, its end asked for the next read at
-    once, and a playlist refused while Status was answered was asked over a
-    thousand times a second; a Status it left unanswered ended it due no
-    more, the mirror lost until a Play). The hand-back has one owner at a
-    time (since 2026-12-25, B-649, B-528): a play press under way; else the
-    words and the start of the queue mutation that lost the mirror, until they
-    are carried out — a hand-back in between was a rebuild newer than they
-    were, and dropped a Play made while a radio's clear was on its way — or
-    the resume of a DSP change that stopped HQPlayer; else, on a stopped
-    HQPlayer, a start on its way — a tap that waits for its stream, a start
-    HQPlayer builds stopped on no entry, its own advance between two tracks:
-    the queue taken afresh sent a Stop into each — else
-    the reconverge, which leaves it to any of them and is asked for at their end.
-    A stream that came back in another shape is handed to a stopped HQPlayer
-    by the same rule: a start that waits for those very bytes hands the queue
-    over itself, and behind any other the entry is handed again once that
-    start is over (`_converge_due`, since 2026-12-25: it waited for the next
-    hand-over that read the playlist, which none need bring).
-    It stays due until the queue is handed over (HQPlayer refusing that
-    hand-over ends it: the next Play; so does a fault of the node's own, a URI
-    it cannot make), a press takes it on, or the playlist
-    proves another's: a new queue HQPlayer refuses whole meanwhile leaves it
-    due, as the queue it was for stays, and so does a silence, a build it
-    waited out in vain or an owed add that cuts the hand-back short, or a read
-    that names no entry while HQPlayer opens one. What a
-    person's Play had still to repair is a Play's still when it comes again,
-    on the playlist that Play found or what the repair left of it
+  lost; drifted. One rule tells the last two apart (since 2026-12-26,
+  B-671): what the node itself leaves undone is **lost**, and one hand-over,
+  the reconverge, gives it to HQPlayer; **drifted** is only what HQPlayer's
+  playlist was read to be, or a step HQPlayer refused in its words, and is
+  the person's Play's.
+  - **Lost**: the queue took what HQPlayer did not get, and appends, inserts,
+    removals and new orders are the queue's alone from then on. Through
+    (`_lost_by`):
+    - *a silence*: HQPlayer went away, its build ran out, or it did not answer
+      a step of an edit, of a hand-over or of a repair — nor said what it
+      holds, where the edit had to know. A connection that ended before the
+      answer is one (since 2026-12-25): the step may have been carried out,
+      and that is no refusal. So is an edit with no entry of HQPlayer's to go
+      by: it moved on from the slot the edit was planned on, reads no slot of
+      the queue's or a file queued at more than one, or stood stopped as a
+      radio began (its clear keeps no entry of the seed) — and a new order
+      made while a start waits for its stream, planned around that slot;
+    - *a restart*, HQPlayer back empty or on the node's own older entries;
+    - *an add it owes the answer to* (since 2026-10-31, below): till then no
+      step and no tail mirror either;
+    - *a start on its way* ("behind"), which a hand-over would stop or drop:
+      the queue was re-bound, or a stream came back in another shape, as
+      HQPlayer stood stopped with one — a tap that waits for its stream or
+      that HQPlayer builds stopped on no entry, its own advance between two
+      tracks, read or not — or the queue changed, but by an append, while
+      HQPlayer took it for a play press;
+    - *a refusal* of every file of a mirror, or of a person's replace after
+      its Stop: no slot becomes a gap (every slot a gap would read as an empty
+      queue held), and the next Play hands the queue over again.
+
+    After any but the last HQPlayer gets the queue by itself, once per loss
+    (`_reconverge`). Playing or paused on an entry of ours, what lies behind
+    that entry is replaced by remove-after / re-append, the sound never
+    stopped; HQPlayer's entry is read again in the repair's own sequence, and
+    one that moved on is repaired at its next answer. Stopped, it takes the
+    queue afresh. Nothing is sent where its playlist holds an entry the node
+    never gave it (since 2026-12-25, B-649): drifted, the next Play takes
+    HQPlayer back. Playing or paused on an entry not ours, or on a file queued
+    at more than one slot, it stays lost; stopped there it takes the queue, at
+    no spot.
+
+    The hand-over has one owner at a time (since 2026-12-25, B-649, B-528): a
+    play press under way; else the words and the start of the queue mutation
+    that lost the mirror, or the resume of a DSP change that stopped HQPlayer;
+    else, on a stopped HQPlayer, a start on its way; else the reconverge, which
+    leaves it to any of them and is asked for at their end. A start that waits
+    for the very bytes that landed hands the queue over itself. It stays due
+    until the queue is handed over or a press takes it on: through another
+    silence, a build waited out in vain, a new queue refused whole, a read that
+    names no entry. An answer HQPlayer does not give is asked for again at the
+    poller's next read, never sooner (since 2026-11-29). HQPlayer refusing
+    the hand-over ends it — the next Play —, so does a fault of the node's own
+    (a URI it cannot make), and a detach.
+
+    What a person's Play had still to repair is a Play's still when it comes
+    again, on the playlist that Play found or what the repair left of it
     (`_Found`, read right behind a Play that takes a pause off, else as last
     judged): however long HQPlayer was away, and cut at any step of the
-    repair. Any other playlist was made since: a drifted one is left as it
-    is — lost amid that repair too (since 2026-12-26: the queue went back over
-    the person's edit), but lost to nothing else: a restart, a radio's clear or
-    a new queue left unanswered make the list no person's — a lost one gets
-    the queue back as the node's own hand-back does, nothing of another's
+    repair. Any other playlist was made since: a drifted one, lost amid that
+    repair too, is left as it is (since 2026-12-26); one lost to anything else
+    gets the queue as the node's own hand-over does, nothing of another's
     taken out.
-    With the backend detached it is over.
-    Lost too
-    when HQPlayer refused every file of a mirror, or of a person's replace
-    after its Stop: no slot becomes a gap (every slot a gap would read as an
-    empty queue held), and the next Play hands the queue over again. Lost
-    too to an add HQPlayer owes the answer to (since 2026-10-31, below): no
-    step and no tail mirror until it answers, and the reconverge waits for
-    that answer.
   - **A tail mirror** when that repair leaves a difference before the entry
     HQPlayer reads: what touches only the tail (an append, a "play next",
     HQPlayer's own advance) goes to HQPlayer as on a mirror, the entry it
@@ -1069,14 +1041,9 @@ comes after the control port answers again — so neither can end the wait.
     sounds keeps its way in until HQPlayer leaves it — through a new order's
     rebuild around it too — and is read then (a status that says a start
     under way, HQPlayer between two entries, is no leaving yet). Stopped,
-    HQPlayer takes the queue afresh as before — unless a start waits for
-    its stream (the playlist is marked no mirror, and that start hands the
-    queue over as a play press) or is on its way, HQPlayer's own advance the
-    node has not read yet too (since 2026-12-26: a scan that ended between two
-    tracks stopped the music): the playlist follows once it is over
-    (`_converge_due`), what it holds of the node's own meanwhile no edit to
-    the canary, and a tap hands HQPlayer the queue from its track. On an
-    HQPlayer another controller holds nothing is sent.
+    HQPlayer takes the queue afresh — unless a start is on its way: the mirror
+    is lost till that one is over. On an HQPlayer another controller holds
+    nothing is sent.
     A start that waits goes at once where its slot opens a file again —
     the folder back, or found by the end of a scan
     (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a
@@ -1252,9 +1219,11 @@ comes after the control port answers again — so neither can end the wait.
     supersedes nothing, and a DSP change's resume still goes. While the
     press drives HQPlayer the play gate asks it nothing (a question would
     wait behind its Stop and adds). A queue edit meanwhile is the queue's: an
-    append follows behind what HQPlayer took (in step); anything else leaves
-    the playlist drifted, the start going at HQPlayer's own entry for the
-    target — a target removed starts the next track still queued. A queue
+    append follows behind what HQPlayer took (in step); anything else loses
+    the mirror, the start going at HQPlayer's own entry for the target — a
+    target removed starts the next track still queued — and what lies behind
+    it is the queue's once that start is over (since 2026-12-26, B-671: a row
+    removed right after a tap played all the same, till the next Play). A queue
     that holds nothing for HQPlayer by the time the press hands it over
     (emptied while the press waited its turn, every slot left a gap there)
     is handed as an empty queue is: Stop, then a PlaylistClear of its own,
