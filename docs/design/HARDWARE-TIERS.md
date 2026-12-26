@@ -612,7 +612,8 @@ track needs 0.8 and 0.9 GB of the computer's own memory.
     (P2P_NETWORK § the mapping follows the LAN address).
 16. ✅ Dead `audio_analysis_batch_size` removed.
 17. ✅ MADLAD translator off the GPU (SHIPPED 2026-07-21): CTranslate2 int8
-    CPU (~3 GB RAM, 0 VRAM — backend resident VRAM 1.44 GB measured, was
+    CPU (~3 GB RAM — on Windows with an Intel processor 9.6 GB of commit
+    until 2026-12-26, PROGRESS § The translator's weights are not packed —, 0 VRAM — backend resident VRAM 1.44 GB measured, was
     ~7 GB with torch bf16 MADLAD); a fresh node downloads the prebuilt
     conversion at a pinned revision, and converting the BYO HF source
     locally (fp16 staging, tmp-dir + rename) is the fallback; the warm-up call at load pays the

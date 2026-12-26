@@ -287,9 +287,14 @@ def run_parallel_enrichment(
     # instruments of any track. The instrument pass asks at each of its
     # batch seams whether a file newer than the sonic pass's queue waits
     # for it (a scan added files) and gives way, as the run gives way to a
-    # stream; then the sonic pass takes those new files alone, and the
-    # instruments go on without trying again what they already took. A
-    # forced, limited or timed run reads each queue once.
+    # stream; then the sonic pass takes what it has not tried, and the
+    # instruments go on without trying again what they already took. At the
+    # instruments' end the sonic queue is asked once more, for the instrument
+    # pass registers files too: a received record of a file's length counts
+    # as its analysis until the file's print shows it to be another
+    # recording's, and that one is this run's to make. Each round needs a file
+    # the sonic pass has not tried, so the rounds end. A forced, limited or
+    # timed run reads each queue once.
     can_give_way = not (skip_sonic or force_sonic or force_instruments or limit
                         or max_duration_seconds)
 
@@ -305,17 +310,17 @@ def run_parallel_enrichment(
         return force_instruments or instruments_on()
 
     def _audio_half(combined):
-        seen = since = None
-        taken = set()               # the files this run's instrument pass took
+        # the files this run's sonic pass and its instrument pass took
+        heard, taken = set(), set()
         while True:
             if not skip_sonic:
                 from embeddings import AudioEmbeddingGenerator, newest_file_id
                 with get_db_context() as db:
-                    since, seen = seen, newest_file_id(db)
+                    seen = newest_file_id(db)
                 pipeline_progress["gpu"] = "Sonic analysis..."
                 _update_progress()
                 _counted(combined, "sonic", AudioEmbeddingGenerator().sonic_pass(
-                    **gpu_kwargs, cancel_flag=_seam, force=force_sonic, since_file_id=since,
+                    **gpu_kwargs, cancel_flag=_seam, force=force_sonic, attempted=heard,
                     on_batch=_progress("Sonic analysis"), end_batch=_ends_batch))
                 pipeline_progress["gpu"] = (f"GPU: {combined['sonic'].get('success', 0)} sonic"
                                             + refused_said(combined["sonic"]))
@@ -328,20 +333,22 @@ def run_parallel_enrichment(
 
             gave_way = []
 
+            def _sonic_waits(since):
+                import analysis_pace
+                from embeddings import sonic_work_since
+                with get_db_context() as db:
+                    return sonic_work_since(db, since, track_ids, analysis_pace.longest_track_seconds(
+                        [analysis_pace.SONIC]), heard)
+
             def _instrument_seam():
                 if _seam():
                     return True
                 if not _instruments_wanted():
                     logger.info("Recognise instruments was switched off: the instrument pass ends")
                     return True
-                if can_give_way:
-                    import analysis_pace
-                    from embeddings import sonic_work_since
-                    with get_db_context() as db:
-                        if sonic_work_since(db, seen, track_ids, analysis_pace.longest_track_seconds(
-                                [analysis_pace.SONIC])):
-                            gave_way.append(True)
-                            return True
+                if can_give_way and _sonic_waits(seen):
+                    gave_way.append(True)
+                    return True
                 return False
 
             from audio_analysis import AudioAnalyzer
@@ -354,9 +361,14 @@ def run_parallel_enrichment(
                                         f"{refused_said(combined.get('sonic', {}))}, "
                                         f"{combined['instruments'].get('success', 0)} instruments")
             _update_progress()
-            if not gave_way or _halted():
+            if _halted() or "stopped" in combined["instruments"]:
                 return
-            logger.info("The instrument pass gives way: new files wait for the sonic pass")
+            if gave_way:
+                logger.info("The instrument pass gives way: new files wait for the sonic pass")
+            elif can_give_way and _sonic_waits(0):
+                logger.info("The sonic pass once more: files it has not tried wait for it")
+            else:
+                return
 
     # --- Pipeline C: Lyrics fetching ---
     def _run_lyrics_pipeline():

@@ -35,7 +35,7 @@ CODE = "\n".join((
     _block("const typedHere = {", "\n  };\n"), _block("function fieldLimit("), _block("function httpError("),
     _block("function unreachableCopy("), _block("function unansweredWords("),
     _block("function cameTooLate("), _block("const CAME_TOO_LATE", ";\n"), _block("async function refusalWords("),
-    _block("const enoughToSearch", ";\n")))
+    _block("const enoughToSearch", ";\n"), _block("const enoughForNetwork", ";\n")))
 
 DRIVER = r"""
 'use strict';
@@ -67,7 +67,9 @@ const window = { Sautium: { auth: { clocksApart: () => null } } };
   out.refused = [await refusalWords(answer(403, { detail: 'You blocked them.' })),
                  await refusalWords(answer(422, { detail: [{ msg: 'x' }] })), await refusalWords(answer(502))];
 
-  out.search = ['', 'a', 'і', 'ab', '空', 'あ', 'ア', '비', 'ㅂ', '1', '々', '÷', '+', ' '].map(enoughToSearch);
+  const asked = ['', 'a', 'і', 'ab', '空', 'あ', 'ア', '비', 'ㅂ', '1', '々', '÷', '+', ' '];
+  out.search = asked.map(enoughToSearch);
+  out.network = asked.map(enoughForNetwork);
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -117,3 +119,10 @@ def test_a_character_that_is_a_name_by_itself_is_a_search(out):
     assert out["search"] == [False, False, False, True, True, True, True, True, False, False, True,
                              True, True, False]
     assert "q.length < 2" not in SOURCE        # every field that searches the library asks the one rule
+
+
+def test_another_nodes_catalogue_is_asked_what_it_answers(out):
+    """One Han, kana or Hangul character, as the node that answers has it
+    (mb_slice_queries.searchable); a lone sign it would refuse."""
+    assert out["network"] == [False, False, False, True, True, True, True, True, False, False, True,
+                              False, False, False]

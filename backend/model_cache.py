@@ -19,7 +19,7 @@ hold is the event: one residency thread is woken by it, never a timer, and
 gives the model back unless a hold took it meanwhile — its wrappers and its
 module cache dropped, the accelerator's free blocks and the C library's free
 heap returned (measured: without `malloc_trim` a given-back MADLAD keeps
-half its 6 GB). Load/give-back cycles leave nothing behind
+2.4 of its 2.9 GB). Load/give-back cycles leave nothing behind
 (expandable_segments, five cycles flat, 2026-11-28). A process that never
 reads the setting (the CLI) keeps what it loads.
 
@@ -211,9 +211,9 @@ def _ask_commit(megabytes: float, what: str) -> None:
 # its file, and on a card they are the card's. Measured 2026-12-23 in the
 # release image on a CPU: 53 for CLAP and 302 for BGE-M3 at their loads' peaks;
 # the tagger's is what a node's peak rose by with it (analysis_pace.
-# MODEL_RAM_GB), the translator's its 3 GB and the 2.3 GB of heap its load
-# frees only at its end (2026-11-28).
-LOAD_ROOM_MB = {"clap": 60, "text": 320, "tagger": 1000, "translate": 5300}
+# MODEL_RAM_GB), the translator's its peak over the asking, its weights unpacked
+# (translation.py): 3084 at the load, 3154 with its first queries (2026-12-26).
+LOAD_ROOM_MB = {"clap": 60, "text": 320, "tagger": 1000, "translate": 3200}
 
 
 def ask_room(model: str) -> None:
@@ -623,8 +623,8 @@ def holders(model: str) -> list:
 
 def after_load(model: str) -> None:
     """A module's load of `model` is done: the heap its loading freed goes
-    back to the system — MADLAD's load leaves ~2.3 GiB of it, in either
-    mode — and a model nothing holds is owed back."""
+    back to the system, in either mode, and a model nothing holds is owed
+    back."""
     trim()
     _owe_if_unheld(model)
 
@@ -682,8 +682,9 @@ def _changed() -> None:
 def trim() -> None:
     """The C library's free heap returned to the system (glibc's
     malloc_trim). Python's and CTranslate2's freed allocations otherwise stay
-    in the process for its next ones: a given-back MADLAD kept 3.3 of its
-    6.2 GB, a given-back tagger on the CPU all of its 1 GB (2026-11-28)."""
+    in the process for its next ones: a given-back MADLAD kept 2.4 of its
+    2.9 GB (2026-12-26), a given-back tagger on the CPU all of its 1 GB
+    (2026-11-28)."""
     global _trim
     if _trim is None:
         if platform.libc_ver()[0] == "glibc":

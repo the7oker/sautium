@@ -34,6 +34,16 @@ from pathlib import Path
 # thread-safe across sibling pre-warm threads (see main.py startup).
 from transformers import AutoTokenizer
 
+# On an Intel processor CTranslate2 packs every int8 weight for MKL, into
+# buffers of about four times what it writes there. Linux gives only the pages
+# written; Windows counts the whole promise against every other program: 11.8 GB
+# at the load and 9.6 kept, of a 2.75 GB model (B-558). Unpacked, as it runs on
+# any other make, it takes 2.8 GB, says the same words, and a warm query is
+# about 0.1 s slower (measured on Linux, 2026-12-26). The library reads this
+# once a process, at its first model; this module alone imports it. A value of
+# the owner's stands.
+os.environ.setdefault("CT2_PACKED_GEMM", "0")
+
 logger = logging.getLogger(__name__)
 
 MODEL_ID = "google/madlad400-3b-mt"
@@ -179,8 +189,6 @@ class QueryTranslator:
         self._cache.clear()
         logger.info(f"Translation model loaded (warm-up "
                     f"{time.monotonic() - warm:.1f}s)")
-        # Its load leaves ~2.3 GiB of freed heap in the process: 6.2 GB held
-        # before the trim, 3.9 after (2026-11-28)
         model_cache.after_load("translate")
 
     def to_english(self, text: str) -> str:

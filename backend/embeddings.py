@@ -118,21 +118,26 @@ def newest_file_id(db: Session) -> int:
 
 
 def sonic_work_since(db: Session, file_id: int, track_ids: Optional[list] = None,
-                     longest: float = float("inf")) -> bool:
+                     longest: float = float("inf"), attempted: Optional[set] = None) -> bool:
     """Whether a file newer than `file_id` waits for the sonic pass — a scan
     added it after the pass read its queue — among `track_ids` when the run
     is scoped to them. The instrument pass asks at each of its batch seams
     and gives way: the sonic pass of any track goes before the instruments of
     any track. A file the pass has seen and could not analyse stays pending
-    without calling it back, nor does one longer than the pass may take
-    (`longest`)."""
+    without calling it back (`attempted`, those the run's sonic pass took),
+    nor does one longer than the pass may take (`longest`). At the instrument
+    pass's end the run asks it of every file, `file_id` 0: that pass's
+    registration of a file can show its received embedding or features to be
+    another recording's (provenance.file_material_sql)."""
     scope = "" if track_ids is None else " AND p.track_id = ANY(:track_ids)"
+    if attempted is not None:
+        scope += " AND p.media_file_id <> ALL(CAST(:attempted AS integer[]))"
     return bool(db.execute(sa_text(
         f"SELECT EXISTS (SELECT 1 FROM ({PENDING_SQL}) p WHERE p.media_file_id > :since{scope}"
         f"{analysis_pace.within_reach_sql('p')})"),
         {"since": file_id, "min_seconds": provenance.MIN_MATERIAL_SECONDS,
          "reanalyze": provenance.reanalyze_imported(), "track_ids": track_ids,
-         "longest": longest}).scalar())
+         "longest": longest, "attempted": sorted(attempted or ())}).scalar())
 
 
 class NotUnitVectors(ValueError):
@@ -430,7 +435,7 @@ class AudioEmbeddingGenerator:
                    max_duration_seconds: Optional[int] = None, track_ids: Optional[list] = None,
                    worker_id: Optional[int] = None, worker_count: Optional[int] = None,
                    cancel_flag=None, force: bool = False, on_batch=None,
-                   since_file_id: Optional[int] = None, end_batch=None) -> Dict[str, int]:
+                   attempted: Optional[set] = None, end_batch=None) -> Dict[str, int]:
         """The sonic pass over the tracks whose embedding or features are
         pending (PENDING_SQL): the registration of the track's analysis-
         source file (the fingerprint, once per file), one decode, then what
@@ -451,9 +456,11 @@ class AudioEmbeddingGenerator:
             cancel_flag: Asked before every batch; True ends the pass there.
             force: Re-analyse every analysis-source track regardless of state.
             on_batch: Called with (tracks done, tracks queued) after each batch.
-            since_file_id: only files newer than this media_files id — the
-                files a scan added since the run's sonic pass read its queue,
-                when the instrument pass gave way to them.
+            attempted: media_files ids this run's earlier sonic pass took
+                already — left out, and every file this one takes, or leaves
+                out as too long, is added: a pass that comes back for the
+                files a scan added, or the instrument pass registered, tries
+                nothing twice.
             end_batch: `end_batch(worked)`, asked before each track a batch
                 works on with how many of it were worked, never waiting: True
                 ends the batch there (B-295), and the seam (`cancel_flag`,
@@ -510,9 +517,9 @@ class AudioEmbeddingGenerator:
             if track_ids is not None:
                 query_sql += " AND q.track_id = ANY(:track_ids)"
                 params["track_ids"] = track_ids
-            if since_file_id is not None:
-                query_sql += " AND q.media_file_id > :since"
-                params["since"] = since_file_id
+            if attempted is not None:
+                query_sql += " AND q.media_file_id <> ALL(CAST(:attempted AS integer[]))"
+                params["attempted"] = sorted(attempted)
 
             # A track longer than this machine can hold now is left out by
             # its known duration (analysis_pace.longest_track_seconds), and
@@ -520,9 +527,10 @@ class AudioEmbeddingGenerator:
             # waits for free memory; what it needs, the run and the Library
             # screen say (analysis_pace.waiting)
             params["longest"] = analysis_pace.longest_track_seconds([analysis_pace.SONIC])
-            stats["too_long"] = db.execute(sa_text(
-                f"SELECT count(*) FROM ({query_sql}{analysis_pace.beyond_reach_sql('q')}) b"),
-                params).scalar()
+            beyond = db.execute(sa_text(
+                f"SELECT b.media_file_id FROM ({query_sql}{analysis_pace.beyond_reach_sql('q')}) b"),
+                params).scalars().all()
+            stats["too_long"] = len(beyond)
             if stats["too_long"]:
                 logger.info(f"Sonic pass: {stats['too_long']} track(s) wait for free memory — this "
                             f"machine can hold one of {params['longest'] / 60:.0f} min now")
@@ -541,6 +549,8 @@ class AudioEmbeddingGenerator:
 
             rows = db.execute(sa_text(query_sql), params).fetchall()
             total = len(rows)
+            if attempted is not None:
+                attempted.update(beyond, (r.media_file_id for r in rows))
 
             if total == 0:
                 (logger.debug if track_ids is not None else logger.info)(
@@ -550,8 +560,7 @@ class AudioEmbeddingGenerator:
             # CLAP is loaded by the first batch that embeds (below), after
             # the seam's wait for the music — never at the pass's start, where
             # a run begun while HQPlayer plays would load it only to give it
-            # back at that wait; a queue of features alone (an imported record
-            # deleted) loads none
+            # back at that wait; a pass that makes features alone loads none
             analyzer = AudioAnalyzer(device=self.device)
 
             logger.info(f"Sonic pass: {total} tracks (batch_size={self.batch_size})")
@@ -589,7 +598,7 @@ class AudioEmbeddingGenerator:
                 stats["too_long"] += len(over)
                 todo, outcomes = [], []
                 for row in batch_rows:
-                    planned = self._plan_track(db, row, embedding_model, force)
+                    planned = self._plan_track(db, row, embedding_model, force, params["reanalyze"])
                     if not isinstance(planned, str) and row.media_file_id in described:
                         # its features saved where a batch ended at it: the
                         # embedding alone is left — under `force` too
@@ -664,13 +673,13 @@ class AudioEmbeddingGenerator:
             # audio duration: whole tracks are held decoded in RAM per batch,
             # and a batch of Schulze-length pieces would be gigabytes.
             # CLAP loads at the first batch that embeds, after the batches
-            # are cut: the budget leaves room for it while it is to load, as
-            # the instrument pass's does for the tagger
+            # are cut: the budget leaves room for it while it is not loaded, as
+            # the instrument pass's does for the tagger — whatever the queue
+            # says, for a track's registration may find its embedding to make
+            # (_plan_track)
             from device import audio_batch_budget_seconds
-            clap_to_load = ((force or any(r.embedding_pending for r in rows))
-                            and not analysis_pace.resident("clap"))
             batch_budget_seconds = audio_batch_budget_seconds(
-                reserve_gb=analysis_pace.model_gb("clap") if clap_to_load else 0.0)
+                reserve_gb=0.0 if analysis_pace.resident("clap") else analysis_pace.model_gb("clap"))
             batch_slices, cur, cur_seconds = [], [], 0.0
             for row in rows:
                 dur = analysis_pace.audio_seconds(row)
@@ -930,12 +939,16 @@ class AudioEmbeddingGenerator:
 
         return stats
 
-    def _plan_track(self, db: Session, row, model, force: bool):
+    def _plan_track(self, db: Session, row, model, force: bool, reanalyze: bool):
         """A queued track registered before anything is decoded or computed:
         (row, source id, make the segments, make the features), or the
         outcome when there is nothing to make — no_address's with no
         fingerprint, "skipped" when the file's material group already holds
-        both records at a rank no lower."""
+        both records at a rank no lower. What is to be made is the rule's
+        answer once the file is registered (PENDING_SQL's, asked again), never
+        the queue's: until then a received record of the file's length counts
+        as its material, and the print may show it to be another recording's
+        (provenance.file_material_sql)."""
         try:
             with db.begin_nested():
                 src_id = provenance.get_or_create_local(
@@ -946,10 +959,17 @@ class AudioEmbeddingGenerator:
                     src_id = no_address(db, row)
                 if isinstance(src_id, str):
                     return src_id
-                embed = force or (row.embedding_pending and not provenance.held_in_group(
-                    db, src_id, "embeddings", model_id=model.id))
-                describe = force or (row.features_pending and not provenance.held_in_group(
-                    db, src_id, "audio_features"))
+                if force:
+                    return row, src_id, True, True
+                pending = db.execute(sa_text(f"""
+                    SELECT bool_or(p.embedding_pending) AS embedding, bool_or(p.features_pending) AS features
+                      FROM ({SOURCE_FILES_SQL} AND q.media_file_id = :file) p"""),
+                    {"file": row.media_file_id, "reanalyze": reanalyze,
+                     "min_seconds": provenance.MIN_MATERIAL_SECONDS}).one()
+                embed = pending.embedding and not provenance.held_in_group(
+                    db, src_id, "embeddings", model_id=model.id)
+                describe = pending.features and not provenance.held_in_group(
+                    db, src_id, "audio_features")
         except Exception as e:
             logger.error(f"Registration failed for {row.track_id}: {e}", exc_info=True)
             return "failed"

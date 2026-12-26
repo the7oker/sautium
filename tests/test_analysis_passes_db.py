@@ -550,6 +550,94 @@ def test_with_the_switch_off_the_run_makes_no_instruments_and_removes_none(
     assert cur.fetchone() == ({"harp": 0.3},)
 
 
+# -- A received record of the file's length and another print (ANALYSE-ONCE-1) -------
+#
+# Until the file is registered its length is all that speaks for the record
+# (provenance.file_material_sql); its print then says it is another recording's,
+# and the record is pending. The run that registered the file makes it too.
+
+NOTHING = {"embeddings": False, "features": False, "instruments": False}
+
+
+def _heard_elsewhere(cur, prints, name, fp=OTHER) -> tuple:
+    """A track whose sonic records came from another node, of the length of its
+    file `name` here, whose print is `fp`; and their source."""
+    track = _track(cur, name)
+    _file(cur, track, f"/music/{name}.flac")
+    prints[f"/music/{name}.flac"] = fp
+    theirs = _source(cur, track, FP, imported=True)
+    _sonic(cur, track, theirs)
+    return track, theirs
+
+
+@pytest.mark.parametrize("features", ["none", "another cut's"])
+def test_the_sonic_pass_makes_the_embedding_its_own_registration_asks_for(cur, prints, models, features):
+    """The queue held the track for its features alone; the registration shows
+    the received embedding to be another recording's."""
+    track, theirs = _heard_elsewhere(cur, prints, "a")
+    if features == "none":
+        cur.execute("DELETE FROM audio_features WHERE track_id = %s", (track,))
+    else:
+        cur.execute("UPDATE audio_features SET analysis_source_id = %s WHERE track_id = %s",
+                    (_source(cur, track, NEAR, imported=True, duration=298), track))
+    assert _queued(track) == {"embeddings": False, "features": True, "instruments": True}
+    stats = models.sonic()
+    assert (stats["processed"], stats["success"], stats["embeddings"], stats["features"]) == (1, 1, 1, 1)
+    assert _decodes(models) == [("sonic", "a.flac")]            # both of the one decode
+    assert _queued(track) == {**NOTHING, "instruments": True}
+    records = _records(cur, track)
+    assert records["embeddings"] == records["features"] != theirs
+
+
+def test_the_received_embedding_of_the_files_own_material_is_left(cur, prints, models, run):
+    """The print joins: the features are made, the embedding stands as it
+    came, CLAP is not loaded, and the run's end asks for nothing more."""
+    track, theirs = _heard_elsewhere(cur, prints, "a", fp=NEAR)
+    cur.execute("DELETE FROM audio_features WHERE track_id = %s", (track,))
+    cur.execute("SELECT xmin::text FROM embeddings WHERE track_id = %s", (track,))
+    was = cur.fetchone()
+    result = run.go()
+    assert (result["gpu"]["sonic"]["embeddings"], result["gpu"]["sonic"]["features"]) == (0, 1)
+    assert _decodes(models) == [("sonic", "a.flac"), ("instrument", "a.flac")]
+    assert ("load", "CLAP") not in models.calls and _queued(track) == NOTHING
+    cur.execute("SELECT xmin::text FROM embeddings WHERE track_id = %s", (track,))
+    assert cur.fetchone() == was and _records(cur, track)["embeddings"] == theirs
+
+
+@pytest.mark.parametrize("ends", ["at the last track", "switched off"])
+def test_a_run_makes_what_its_instrument_pass_found_to_be_another_recordings(cur, prints, models, run, ends):
+    """The sonic queue held neither track: the instrument pass registers them,
+    and the run's sonic pass comes back for what that showed, once — also
+    where the switch ended the instruments. The next run finds nothing."""
+    tracks = dict(sorted((_heard_elsewhere(cur, prints, n)[0], n) for n in ("a", "b")))
+    assert all(_queued(t) == {**NOTHING, "instruments": True} for t in tracks)
+    if ends == "switched off":
+        models.tagger.on_tag = lambda call: run.switch.update(on=False)
+    gpu, (first, second) = run.go()["gpu"], tracks.values()
+    if ends == "switched off":
+        assert _decodes(models) == [("instrument", f"{first}.flac"), ("sonic", f"{first}.flac")]
+        assert [_queued(t) for t in tracks] == [NOTHING, {**NOTHING, "instruments": True}]
+        return
+    assert (gpu["sonic"]["success"], gpu["sonic"]["embeddings"], gpu["sonic"]["features"],
+            gpu["instruments"]["success"]) == (2, 2, 2, 2)
+    assert _decodes(models) == [(kind, f"{n}.flac") for kind in ("instrument", "sonic") for n in (first, second)]
+    assert all(_queued(t) == NOTHING and len(set(_records(cur, t).values())) == 1 for t in tracks)
+    models.calls.clear()
+    records = [_records(cur, t) for t in tracks]
+    run.go()
+    assert models.calls == [] and [_records(cur, t) for t in tracks] == records
+
+
+def test_a_file_the_returning_sonic_pass_cannot_read_is_tried_once(cur, prints, models, run):
+    """The rounds end: what the sonic pass took once it does not take again."""
+    track, _ = _heard_elsewhere(cur, prints, "a")
+    models.unreadable.add("a.flac")
+    result = run.go()
+    assert (result["gpu"]["sonic"]["failed"], result["gpu"]["instruments"]["failed"]) == (1, 1)
+    assert _decodes(models) == [("instrument", "a.flac"), ("sonic", "a.flac")]
+    assert _queued(track) == {"embeddings": True, "features": True, "instruments": True}
+
+
 # -- The switch ------------------------------------------------------------------
 
 @pytest.mark.parametrize("name,ml,stored,on", [
@@ -1814,6 +1902,13 @@ def test_the_sonic_passs_batches_leave_room_for_clap_while_it_is_to_load(cur, pr
     resident["clap"] = True
     models.sonic([uuid.UUID(track)])
     assert asked == [0.0]                       # loaded: nothing to leave room for
+    asked.clear()
+    # queued for its features alone, it may owe its embedding once registered
+    resident["clap"] = False
+    track, _ = _heard_elsewhere(cur, prints, "received")
+    cur.execute("DELETE FROM audio_features WHERE track_id = %s", (track,))
+    assert models.sonic([uuid.UUID(track)])["embeddings"] == 1
+    assert asked == [analysis_pace.model_gb("clap")]
 
 
 def test_the_batch_decoded_ahead_is_dropped_at_the_musics_wait_and_decoded_again(

@@ -201,6 +201,38 @@ def test_an_empty_answer_of_one_node_is_not_the_last_word(node, monkeypatch):
         ["Nina Vale"], "ok", "c", [("a", 5.0), ("b", 5.0), ("c", 4.0)])
 
 
+@pytest.mark.parametrize("status", [400, 422])
+def test_a_node_that_refuses_one_character_is_still_a_source(node, monkeypatch, status):
+    """The nodes up to 0.3.22, the launcher's surface and the Docker node's:
+    another is asked, its client stays, no new probe is called for, and where
+    no other answers the person hears that two characters are needed."""
+    import mb_discovery
+    from fastapi import HTTPException
+    from routers import discovery
+    calls, answers = [], {"old": status, "new": [{"name": "椎名林檎"}]}
+
+    class Client:
+        def __init__(self, url, **kwargs):
+            self.url, self.peer_pubkey, self.seen_pubkey, self.last_http_error = url, "k", "k", None
+
+        def mb_search(self, q):
+            calls.append((self.url, q))
+            answer = answers[self.url]
+            self.last_http_error = answer if isinstance(answer, int) else None
+            return None if isinstance(answer, int) else {"artists": answer}
+    import desktop.api_client as api_client
+    monkeypatch.setattr(api_client, "BackendAPIClient", Client)
+    monkeypatch.setattr(mb_discovery, "_ask_for_sources", lambda: pytest.fail("the sources were asked for again"))
+    _list(node, [{"url": u, "kind": "dump", "node": "k"} for u in ("old", "new")])
+    assert mb_discovery.remote_search("椎") == {"status": "ok", "artists": [{"name": "椎名林檎"}], "node": "new"}
+    assert calls == [("old", "椎"), ("new", "椎")]
+    _list(node, [{"url": "old", "kind": "dump", "node": "k"}])
+    with pytest.raises(HTTPException) as refused:
+        discovery.mb_search(q="椎", limit=5)
+    assert refused.value.status_code == 422 and "two characters" in refused.value.detail
+    assert [url for url, *_ in mb_discovery._remote_clients] == ["old"]
+
+
 def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch, caplog):
     """Listed under STRANGER's key: the peer at that address is DUMP, so the
     pin refuses the handshake, no search is sent, the log says which node
