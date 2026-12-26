@@ -380,3 +380,27 @@ def test_a_copy_stands_whole_at_its_edition_beside_the_names_it_had(house, road,
     h.remove(road)
     assert here() == its
     h.settled()
+
+
+@pytest.mark.parametrize("known", (True, False), ids=("MusicBrainz has it", "MusicBrainz has it not"))
+@pytest.mark.parametrize("road", ROADS)
+def test_an_artist_put_right_makes_no_compilation_of_the_folder(house, road, known):
+    """CANON-WHOLE-1: the old names, gone, were of another credit, and the scan
+    that met the new ones called the album by its folder, "Various Artists"'."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater" if known else "Salt", ONE if known else [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, artist=f"{BAND}, Ingrid Moss & Harbour Choir")
+    h.scan()
+    for n, (title, _seconds) in enumerate(ONE, 1):
+        path = h.root / "rip" / f"Track {n:02d}.flac"
+        _tag(path, title=title, artist=BAND, albumartist=BAND)
+        path.rename(path.with_name(f"{n:02d} {title}.flac"))
+    h.scan(road)
+    new = [r for r in h.rows() if r["absent_since"] is None]
+    assert {(r["title"], r["raw_title"]) for r in new} == {("Tidewater", "Tidewater")}
+    h.node.cur.execute("SELECT DISTINCT ar.name FROM artists ar JOIN album_artists aa ON aa.artist_id = ar.id")
+    assert "Various Artists" not in {r["name"] for r in h.node.cur.fetchall()}
+    h.scan(road)
+    h.remove()          # the old copy is away whole: the Library's to remove
+    assert h.page() == ("Tidewater", {1: _titles(ONE)}) and len({r["album"] for r in h.rows()}) == 1
+    h.settled()

@@ -629,7 +629,7 @@ def folder_stripes(sink: FileSink, dirs: Iterable[str]) -> Iterator[None]:
                 cur.execute("SELECT pg_advisory_unlock_all()")
 
 
-def _classify_dirs(entries, sink: FileSink):
+def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lambda path: False):
     """How each directory's files map to albums (album_identity.
     assign_dir_albums), over the WHOLE folder: this batch's files and the
     rows its folders already hold. ``entries`` = ``(dir_path, metadata)``
@@ -650,7 +650,11 @@ def _classify_dirs(entries, sink: FileSink):
     Cue slices take their sheet's album and are left out: the sheet is the
     album authority for its image, and the renumber-fold is keyed by path.
     The canon's verdict on the folders' copies (bound_files) is the rule's
-    input: an artist's loose tracks leave a copy it bound alone."""
+    input: an artist's loose tracks leave a copy it bound alone. A file that
+    is away, or that this very scan's walk ``missed`` (marked only once the
+    scan is over), says nothing of its folder's shape and stays where it is:
+    the tags put right and the files renamed at once, an album of one artist
+    was a compilation of the old credit and the new, called by its folder."""
     by_dir = defaultdict(list)
     batch: Dict[str, Tuple] = {}
     for dir_path, md in entries:
@@ -665,7 +669,6 @@ def _classify_dirs(entries, sink: FileSink):
     if by_dir:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
-        # a file that is away says nothing of its folder's shape, and stays where it is
         cue_filter = "AND f.cue_start_seconds IS NULL AND f.absent_since IS NULL" if local else ""
         # a folder's rows are its own: the folders a part at a time
         # (db_pool.ID_BATCH, MEM-BOUND-1)
@@ -681,7 +684,7 @@ def _classify_dirs(entries, sink: FileSink):
     existing: Dict[int, Tuple[str, str]] = {}
     for hd, mds in by_dir.items():
         batch_paths = {md.get("file_path") for md in mds}
-        others = [e for e in existing_rows[hd] if e["file_path"] not in batch_paths]
+        others = [e for e in existing_rows[hd] if e["file_path"] not in batch_paths and not missed(e["file_path"])]
         files = [{"album": md.get("album"), "disc": md.get("disc_number"),
                   "track": md.get("track_number"),
                   "artist_key": md.get("album_artist") or md.get("artist"),
@@ -862,7 +865,8 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                     stats: Dict[str, int], progress_cb: Optional[callable] = None,
                     cancel_check: Optional[callable] = None,
                     entered_at: Optional[datetime] = None,
-                    not_taken: Optional[Dict[str, str]] = None) -> None:
+                    not_taken: Optional[Dict[str, str]] = None,
+                    missed: Callable[[str], bool] = lambda path: False) -> None:
     """Phase 2 of a scan: canonical entities and file rows from extracted
     metadata. ``entries`` = ``(dir_path, metadata)`` — the directory in DB
     form (the variant key) and the metadata as extract_metadata returns it
@@ -878,7 +882,8 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
     own.
 
     ``not_taken``: filled with the path of each entry no row was made of and
-    the reason (left_out).
+    the reason (left_out). ``missed``: whether the walk this import follows
+    did not find a file the library has (_classify_dirs).
     """
     not_taken = {} if not_taken is None else not_taken
     for key in ("added", "errors", "unique_tracks"):
@@ -911,7 +916,7 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
     # The folder → albums pre-pass over each whole folder (box sets,
     # singles, mixes); the moves it asks of rows already held are the
     # caller's (LibraryScanner.scan_and_import → move_albums).
-    dir_albums, _existing = _classify_dirs(entries, sink)
+    dir_albums, _existing = _classify_dirs(entries, sink, missed)
     batch_discs: Dict[str, Set[int]] = defaultdict(set)
     for dir_path, md in entries:
         ov = dir_albums.get(md.get("file_path"), (None, None, None, None))[3]
@@ -2618,6 +2623,7 @@ class LibraryScanner:
         # for a Rescan's question (plan_prune)
         self.last_uncut: Set[str] = set()
         self._walked: Dict[str, Path] = {}
+        self._walked_folders: Set[str] = set()
         self._walk_stats: Dict[str, file_stat.FileStat] = {}
 
     @staticmethod
@@ -2896,6 +2902,19 @@ class LibraryScanner:
                     + (f", {len(unread)} folders unread" if unread else ""))
         return audio_files, cue_files, unread
 
+    def _missed(self, path: str) -> bool:
+        """Whether a file the library has is not where the walk met others of
+        its folder: gone, though its mark comes with the scan's end
+        (_set_aside). Nothing a limited walk or a folder it could not read
+        whole does not show is."""
+        if self.last_disk_paths is None or path in self._walked:
+            return False
+        folder = path.rpartition("/")[0]
+        if folder not in self._walked_folders:
+            return False
+        return not any(u == path or f"{folder}/".startswith(u.rstrip("/") + "/")
+                       for u in map(settings.translate_to_host_path, self.last_unread))
+
     def _hand_in_pictures(self, pictures: Dict[str, "folder_pictures.Seen"], unread: List[str]) -> None:
         """The walk's pictures, to be matched with the library as this round
         leaves it (artist_photo.recheck, at the scan's end). A folder that
@@ -3128,6 +3147,7 @@ class LibraryScanner:
         sheets = {settings.translate_to_host_path(str(c.absolute())): c for c in cue_files}
         judged = {settings.translate_to_host_path(path): Path(path) for path in never if path in disk_stats}
         self._walked, self._walk_stats = {**walked, **sheets, **judged}, disk_stats
+        self._walked_folders = {path.rpartition("/")[0] for path in self._walked}
         if not audio_files:
             logger.warning("No audio files found")
             return stats
@@ -3356,7 +3376,7 @@ class LibraryScanner:
         # From the folders' classification to the last write it decided, no
         # lift of their copies (folder_stripes)
         with folder_stripes(LOCAL_FILES, (d for d, _md in entries)):
-            assignments, existing = _classify_dirs(entries, LOCAL_FILES)
+            assignments, existing = _classify_dirs(entries, LOCAL_FILES, self._missed)
             rereads, new_entries = [], []
             for dir_path, md in entries:
                 row = held_rows.get((md["file_path"], md.get("cue_start_seconds")))
@@ -3370,7 +3390,7 @@ class LibraryScanner:
                 reread_metadata(rereads, assignments, stats, moves, touched_albums)
             import_metadata(new_entries, sink=LOCAL_FILES, stats=stats, progress_cb=progress_cb,
                             cancel_check=None if cancelled_in_phase1 else cancel_check,
-                            entered_at=round_started, not_taken=self.last_not_taken)
+                            entered_at=round_started, not_taken=self.last_not_taken, missed=self._missed)
             # The rows of the same folders whose folder now makes another album
             # of them: the shape changed as files arrived or were re-tagged.
             if existing:
