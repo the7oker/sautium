@@ -15521,11 +15521,13 @@ def test_a_stopped_hqplayer_picked_again_takes_the_queue_over_what_the_node_gave
 @pytest.mark.parametrize("word", ["next", "previous", "seek"])
 def test_a_word_with_no_place_in_the_queue_moves_nothing_in_the_older_queue(fake, output, word):
     """None of the older queue is in the queue, and it has stopped: there is
-    no slot to count from and no track of the queue to seek in."""
+    no slot to count from and no track of the queue to seek in. (HQPlayer does
+    not say what it holds, or the stop would bring it the queue.)"""
     mgr, b = output
     b = _attached_again(mgr, b, [4, 5])
     try:
         assert _read_on(fake, lambda: b._mirror == "lost")
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
         with fake._lock:
             fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
         assert _read_on(fake, lambda: b._last_tick.state == "stopped")
@@ -15533,6 +15535,47 @@ def test_a_word_with_no_place_in_the_queue_moves_nothing_in_the_older_queue(fake
         assert (b.seek(5) if word == "seek" else getattr(b, word)()) is False
         assert "Play replaces it with this queue" in b.refusal()
         assert not {c for c, _ in fake.commands[n:]} - _QUESTIONS
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("then", ["goes on", "goes on, a stop between", "stops", "the queue takes its track"])
+def test_the_older_queue_is_followed_once_hqplayer_leaves_a_track_the_queue_has_not(fake, output, then, protocol):
+    """Picked again, HQPlayer plays track 1 of the older queue [1, 2, 3]; the
+    queue is [4, 2, 5]. There is nothing in it to go on from — till HQPlayer
+    goes on to track 2, which 5 follows and not 3, or stops, where it takes
+    the queue; or till the queue takes track 1 itself. Asked of HQPlayer at
+    those events, never at every read. Till 2026-12-26 it was asked once, and
+    track 3 followed."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+        _polls(fake, 2)
+    b = _attached_again(mgr, b, [4, 2, 5])
+    try:
+        _polls(fake, 3)
+        n = len(fake.commands)
+        _polls(fake, 6)
+        assert b._reconverge_due and [c for c, _ in fake.commands[n:] if c == "Status"] == ["Status"] * 6, (
+            b._reconverge_due, fake.commands[n:])
+        n = len(fake.commands)
+        if then == "stops":
+            with fake._lock:
+                fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+            assert _read_on(fake, lambda: b._mirror == "step"), (b._mirror, b._reconverge_due)
+            assert fake.playlist == [_A.format(i) for i in (4, 2, 5)] and fake.state == int(PlaybackState.STOPPED)
+            return
+        if then == "the queue takes its track":
+            assert mgr.append([_item(_A.format(1)[8:], 1)]) == 1
+            behind = [_A.format(1)]
+        else:
+            fake.advance_polls = 4 if then != "goes on" else 0
+            fake.length = int(fake.position) + 3
+            behind = [_A.format(2), _A.format(5)]
+        assert _read_on(fake, lambda: b._mirror == "tail" and fake.playlist[fake.track - 1:] == behind, limit=20), (
+            b._mirror, fake.track, fake.playlist)
+        assert "Stop" not in _edits_sent(fake, n) and fake.state == int(PlaybackState.PLAYING), _edits_sent(fake, n)
     finally:
         b.shutdown()
 

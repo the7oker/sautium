@@ -1864,6 +1864,9 @@ class HqpBackend(PlayerBackend):
         # after it. Until HQPlayer plays or pauses again, or was restarted
         # (_start_on_its_way)
         self._unheard: Optional[tuple] = None
+        # The entry the reconverge found HQPlayer on with no place in the
+        # queue to go on from (_stands): it stays due till HQPlayer leaves it
+        self._stands_on: Optional[tuple] = None
         # The latest status HQPlayer answered the poller, as (status, its
         # state's name), kept under _att_lock the moment it is in — while
         # `_before` waits for its tick's end: what an attempt watched from
@@ -3178,7 +3181,9 @@ class HqpBackend(PlayerBackend):
         it is replaced, the sound never stopped; stopped, it takes the queue
         afresh and the play press resumes its slot. Never on a playlist that
         holds an entry the node never gave: that one drifts (_holds_theirs),
-        and the play press re-mirrors. After a Play that resumed
+        and the play press re-mirrors; on an entry the queue has no slot of —
+        an older queue's — it stays due till HQPlayer leaves it (_stands_on).
+        After a Play that resumed
         a pause a drifted playlist is repaired the same way. Its end asks the
         poller for a read at once — of what it sent or found — but not where
         it waits (`_local.waits`) and stays due: what it asked HQPlayer for
@@ -3288,8 +3293,13 @@ class HqpBackend(PlayerBackend):
         stopped = status.state == PlaybackState.STOPPED
         if not stopped and self._follow_behind(status, playlist, press=owed == "press") is not None:
             return
-        if self._holds_theirs(playlist, status, layout) or not stopped:
+        if self._holds_theirs(playlist, status, layout):
             self._handed_back(owed)     # the play press re-mirrors
+        elif not stopped:
+            # An entry of an older queue, or one file at more than one slot:
+            # nothing to go on from. It stays due till HQPlayer leaves it
+            self._stands_on = self._stands(status)
+            self._local.waits = True
         else:
             playing = self._playing(status, mutating=True)
             # The same file at more than one slot it holds: which one HQPlayer
@@ -6525,10 +6535,17 @@ class HqpBackend(PlayerBackend):
         hands it? Asked by the poller of each reading, so that one that waits
         costs no request and no thread, and by the reconverge of the one it
         acts on. Not while a stop is under way, nor stopped with a start on
-        its way into it (_start_on_its_way)."""
+        its way into it (_start_on_its_way); nor while it reads the entry the
+        reconverge found no place for in the queue (_stands_on): that one is
+        asked for again once HQPlayer leaves it, stops, or the queue changes."""
         if status.state == PlaybackState.STOPPED:
             return not self._start_on_its_way()
-        return status.state != PlaybackState.STOPREQ
+        return status.state != PlaybackState.STOPREQ and self._stands(status) != self._stands_on
+
+    def _stands(self, status) -> tuple:
+        """The entry HQPlayer reads, on this take of it, and the queue it was
+        looked for in (_stands_on)."""
+        return status.track_serial, status.track_index, status.uri, self._queue.version
 
     def _start_is_this_play(self, n: Optional[int]) -> bool:
         """A Play numbered `n` (None: a held one carried out), its turn come:

@@ -1005,8 +1005,10 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer plays or pauses is the past, theirs too: a hand-over due goes
     behind it, a tail mirror. Playing or paused on an entry of the node's the
     queue has no slot of (an older queue's), or on a file queued at more than
-    one slot, HQPlayer is sent nothing and the mirror stays lost, the next
-    Play's; stopped there it takes the queue, at no spot.
+    one slot, HQPlayer is sent nothing and the hand-over stays due: asked for
+    again once HQPlayer leaves that entry, or the queue changes, never at every
+    read (since 2026-12-26; it was asked once); stopped there HQPlayer takes
+    the queue, at no spot.
 
     The hand-over has one owner at a time (since 2026-12-25, B-649, B-528): a
     play press under way; else the words and the start of the queue mutation
