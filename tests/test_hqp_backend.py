@@ -19805,6 +19805,65 @@ def test_a_word_held_by_an_edit_is_kept_with_the_step_it_is_taken_for(fake, outp
         fake.state, fake.track)
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("read", [False, True], ids=["at once", "a status later"])
+def test_a_play_kept_with_a_next_leaves_another_apps_list_alone(fake, output, read, protocol):
+    """Paused, Next onto a track of another sample rate, and Play: before
+    HQPlayer says what became of the Next another app gives it a list of its
+    own and stands paused on it. That list stays as it is, and nothing of
+    the queue plays."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _paused_on(fake, mgr, b, 2)
+    _another_rate(fake, 3, polls=1000)
+    assert b.next() and b.play()
+    if read:
+        _polls(fake, 1)
+    assert b._attempt.play is not None
+    n, theirs = len(fake.commands), "http://10.0.0.9:9200/stream/roon.flac"
+    with fake._lock:
+        fake.playlist, fake._advancing = [theirs], None
+        fake.track, fake.position, fake.state = 1, 3.0, int(PlaybackState.PAUSED)
+        fake._took()
+    _polls(fake, 4)
+    _settled(fake)
+    assert not {"Stop", "PlaylistAdd", "SelectTrack", "Play"} & {c for c, _ in fake.commands[n:]}
+    assert (fake.playlist, fake.state) == ([theirs], int(PlaybackState.PAUSED)) and b._taken()
+
+
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("second", [None, 60])
+def test_a_play_a_pause_took_back_leaves_no_spot(fake, output, second, protocol):
+    """Paused, Next onto a track of another sample rate, Play, and Pause
+    before HQPlayer said it plays: the Pause stands. A Play after it goes on
+    from where HQPlayer is, a Seek made in that pause kept, and builds
+    nothing again."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _paused_on(fake, mgr, b, 2)
+    _another_rate(fake, 3, polls=1000)
+    assert b.next() and b.play()
+    _polls(fake, 1)
+    assert b._attempt.play is not None and b.pause()
+    with fake._lock:
+        fake._advancing = None
+        fake.track, fake.position, fake.state = 3, 0.0, int(PlaybackState.PAUSED)
+    _polls(fake, 2)
+    _settled(fake)
+    assert fake.state == int(PlaybackState.PAUSED)
+    n = len(fake.commands)
+    if second is not None:
+        assert b.seek(second)
+        _polls(fake, 1)
+    assert b.play()
+    _settled(fake)
+    assert [c for c, _ in fake.commands[n:] if c in ("Seek", "SelectTrack", "Play")] == (
+        ["Play"] if second is None else ["Seek", "Play"])
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 3)
+
+
 @pytest.mark.parametrize("start", ["a tap", "Next"])
 def test_a_pause_in_hqplayers_window_is_not_undone_by_a_play_taken_for_a_start(fake, output, monkeypatch, start):
     """A Play right behind a tap, or a Next, is that start; then somebody

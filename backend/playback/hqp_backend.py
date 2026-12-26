@@ -6631,9 +6631,11 @@ class HqpBackend(PlayerBackend):
         """The Play, or the tap, taken for a start that left HQPlayer paused
         — a Next it moves at and stays paused, or does not move at
         (Attempt.play_due) — goes now, under the number it had: a start of
-        that start's track. Called on the poller, its tick said."""
+        that start's track. None on another controller's playlist, whose
+        pause this is, nor for a Play a newer word superseded, whose spot
+        would outlive it. Called on the poller, its tick said."""
         n = att.play_due()
-        if n is None:
+        if n is None or self._taken() or self._link.superseded(Item("start", n)) is not None:
             return
         target, last = att.target, self._last_tick
         if target is not None and self._queue.index_of(target[0]) is not None:
