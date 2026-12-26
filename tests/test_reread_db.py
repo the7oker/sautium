@@ -530,11 +530,13 @@ def test_a_file_registered_before_is_not_printed_again(cur, node):  # noqa: F811
     assert cur.fetchone() == (mine,)
 
 
-def test_a_received_record_that_is_another_recording_is_replaced_and_the_passes_say_so(cur, node):  # noqa: F811
+def test_a_received_record_that_is_another_recording_is_replaced_and_the_passes_say_so(
+        cur, node, request):  # noqa: F811
     """The lengths agreed, the prints do not: the file's own record stands,
     and its registration tells the passes that the received embedding and
     instruments are of another recording — their work, as wherever a pass
-    registers such a file."""
+    registers such a file. The Library is told, its figures and the trail to
+    its button say so, and one analysis makes both."""
     track = _received(cur, "other.flac")
     node.prints["/music/other.flac"] = OTHER
     assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
@@ -543,6 +545,14 @@ def test_a_received_record_that_is_another_recording_is_replaced_and_the_passes_
     one.join()
     assert _state(cur, track) == IS and _sources(cur, track)["embeddings"] == THEIRS
     assert _queued(track) == {"embeddings": True, "features": False, "instruments": True}
+    import main
+    assert node.told and settings_router._analysis_pending()
+    assert main.library_figures()["tracks_with_embeddings"] == 0
+    models = request.getfixturevalue("models")                  # its librosa is not the re-read's
+    models.sonic()
+    models.instruments()
+    assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
+    assert main.library_figures()["tracks_with_embeddings"] == 1 and not settings_router._analysis_pending()
 
 
 @pytest.mark.parametrize("newer", ["an analysis run's", "a peer's"])
