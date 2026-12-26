@@ -10,7 +10,10 @@ gone, never on a network that failed, and reads the pinned source's own
 folder. On Windows a load's weights are a read-only view of their file
 (CRASH-BGE-1)."""
 
+import ast
 import hashlib
+import os
+import subprocess
 import sys
 import threading
 import types
@@ -609,6 +612,42 @@ def test_the_translator_asks_for_its_room_before_its_weights(tmp_path, monkeypat
     linux_with.left += 2
     translation.QueryTranslator().load_model()
     assert len(built) == 1
+
+
+@pytest.mark.parametrize("owners, stands", [(None, "0"), ("1", "1")])
+def test_the_translators_weights_are_not_packed(tmp_path, owners, stands):
+    """Packed for MKL, they promise Windows 9.6 GB for a 2.75 GB model
+    (COMMIT-1). The library reads the variable by the C runtime's getenv, once
+    a process: it stands there before the library's import, and a value of the
+    owner's is left."""
+    pytest.importorskip("transformers")
+    (tmp_path / "ctranslate2.py").write_text(
+        "import ctypes, sys\n"
+        "getenv = ctypes.CDLL('ucrtbase' if sys.platform == 'win32' else None).getenv\n"
+        "getenv.restype = ctypes.c_char_p\n"
+        "sys.exit('packed=' + (getenv(b'CT2_PACKED_GEMM') or b'unset').decode())\n")
+    env = {k: v for k, v in os.environ.items() if k != "CT2_PACKED_GEMM"}
+    if owners is not None:
+        env["CT2_PACKED_GEMM"] = owners
+    out = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path[:0] = sys.argv[1:]; import translation; "
+                               "translation.QueryTranslator().load_model()", str(tmp_path), str(REPO / "backend")],
+        env=env, cwd=REPO, capture_output=True, text=True, timeout=120)
+    assert out.stderr.strip().splitlines()[-1:] == [f"packed={stands}"], out.stderr[-2000:]
+
+
+def test_the_translators_module_alone_imports_its_library():
+    """What sets the variable is what imports the library: an import from
+    elsewhere could load a model first, packed."""
+    importers = set()
+    for top in ("backend", "desktop", "mcp", "scripts"):
+        for path in (REPO / top).rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                         else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                if any(n.partition(".")[0] == "ctranslate2" for n in names):
+                    importers.add(path.relative_to(REPO).as_posix())
+    assert importers == {"backend/translation.py"}
 
 
 def test_a_searchs_load_refused_for_memory_is_said_and_ends_nothing(hub, commit, linux_with, monkeypatch):
