@@ -429,6 +429,14 @@ one: a title's spelling, a tracklist's slots, a card's edition. On a node fed
 by slices it asks the editions the slices brought. A copy that agrees wakes
 nobody, so the step run again finds none.
 
+The album ids' step (`album_ids_v1`, 2026-12-26, CANON-WHOLE-1) only wakes,
+once, the artists of the owned albums whose id is still made with the credit
+their tags give, though the canon has them under another artist
+(canon.occurrence.ids_of_a_tag): their pass's settle gives each the id its
+artist makes, into the row that has it already — the release group's phantom, a
+seed pick — where one does (ids_follow_artists). Until then an artist's page
+showed such an album twice, owned and missing. Run again it finds none.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -723,6 +731,26 @@ def _wake_copy_slots(conn) -> int:
         woken = cur.rowcount
     conn.commit()
     return woken
+
+
+def _wake_under_a_tags_id(conn) -> dict:
+    """album_ids_v1 (CANON-WHOLE-1): the artists of the files of the albums
+    canon.occurrence.ids_of_a_tag names, due again. {albums, artists}."""
+    from canon.occurrence import ids_of_a_tag
+    from database import get_db_context
+    with get_db_context() as db:
+        albums = [album for album, _new in ids_of_a_tag(db)]
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE artists ar SET last_mb_sync = NULL
+             WHERE ar.last_mb_sync IS NOT NULL AND ar.id IN (
+                   SELECT ta.artist_id FROM album_variants av
+                     JOIN owned_files f ON f.album_variant_id = av.id
+                     JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                    WHERE av.album_id = ANY(%s::uuid[]))""", (albums,))
+        woken = cur.rowcount
+    conn.commit()
+    return {"albums": len(albums), "artists": woken}
 
 
 def _wake_stamped_without_facts(conn) -> int:
@@ -2046,6 +2074,11 @@ def apply_pending() -> dict:
             logger.info("artists of the copies that stand whole at an edition and are not bound to its "
                         "recordings, woken once: %s", out["whole_copies_woken"])
             _mark(conn, "whole_copies_v1")
+
+        if not _marked(conn, "album_ids_v1"):
+            out["album_ids_woken"] = _wake_under_a_tags_id(conn)
+            logger.info("artists of the albums whose id is still their tags', woken once: %s", out["album_ids_woken"])
+            _mark(conn, "album_ids_v1")
 
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):

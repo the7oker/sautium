@@ -772,6 +772,12 @@ def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> s
                                  THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END,
                 user_rating = COALESCE(n.user_rating, o.user_rating)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
+        rated = db.execute(text("""
+            SELECT n.user_rating, o.user_rating FROM albums n, albums o
+             WHERE n.id = :new AND o.id = :old AND n.user_rating <> o.user_rating"""), p).first()
+        if rated:
+            logger.warning("two rows of one album were rated %s and %s: the first stays, that of the row the "
+                           "other goes into (%s)", *rated, new_str)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
         if left:
             db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "

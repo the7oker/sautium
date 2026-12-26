@@ -58,7 +58,7 @@ import logging
 import re
 import unicodedata
 from collections import defaultdict
-from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import psycopg2.extras
 from sqlalchemy import text
@@ -67,7 +67,7 @@ from sqlalchemy.orm import Session
 from album_identity import dir_disc, group_key
 from db_pool import id_batches
 from transliterate import latinize
-from uuid_utils import artist_uuid, normalize, song_key, track_uuid
+from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -1557,6 +1557,99 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
+
+
+# The albums (all, or those of `:copies`) that are under one artist, their
+# group (the evidence's, not the AI canon's) and what their copies' tags call
+# him. None whose id is known elsewhere (another node gave the row, the seed picked
+# it), none of a special-purpose artist (Various Artists), who is nobody.
+_CREDITED_ALBUMS_SQL = """
+    SELECT a.id::text AS album, a.title, min(ar.name) AS name,
+           CASE WHEN a.mb_match_confidence IS DISTINCT FROM 'ai' THEN a.musicbrainz_id::text END AS grp,
+           ARRAY(SELECT DISTINCT v.raw_artist FROM album_variants v
+                  WHERE v.album_id = a.id AND v.raw_artist IS NOT NULL) AS tags
+      FROM albums a
+      JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
+      JOIN artists ar ON ar.id = aa.artist_id
+     WHERE a.id IN (SELECT album_id FROM album_variants
+                     WHERE CAST(:copies AS int[]) IS NULL OR id = ANY(CAST(:copies AS int[])))
+       AND NOT a.loose AND NOT {given}
+       AND NOT EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = a.id)
+     GROUP BY a.id
+    HAVING count(*) = 1 AND NOT bool_or(EXISTS (SELECT 1 FROM artist_mbids am
+                                WHERE am.artist_id = ar.id AND am.mbid = ANY(CAST(:nobody AS uuid[]))))
+     ORDER BY a.id"""
+
+
+def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tuple[str, str]]:
+    """(album, the id its title and artist make) of the albums (all, or those
+    of `copies`) whose id is still made with their tags' credit though they
+    are under another artist: an album's id is its title and its first
+    artist's name (uuid_utils.album_uuid), the scanner has only the tag's, and
+    a reading that puts the files under a name inside it ("X, Y & Z" → X) or
+    MusicBrainz's own (_album_credit_follows) leaves the id behind. Only a row
+    of the same release group is this album: one of another group, or of none,
+    keeps the id, and the album its own. One with no group itself is no
+    record MusicBrainz's evidence knows and keeps the tag's id, by which its
+    next copy finds it — unless the copies of that very tag are at the other
+    row already, which it joins as it would have by the id they had."""
+    from canon.identity import AUTHORED_ELSEWHERE
+    from canon.match import SPECIAL_PURPOSE_ARTISTS
+    due = [(r["album"], str(album_uuid(r["title"], r["name"])), r["grp"]) for r in db.execute(
+        text(_CREDITED_ALBUMS_SQL.format(given=AUTHORED_ELSEWHERE.format(a="a"))),
+        {"copies": None if copies is None else list(copies),
+         "nobody": list(SPECIAL_PURPOSE_ARTISTS)}).mappings()
+        if r["album"] in {str(album_uuid(r["title"], t)) for t in r["tags"]}]
+    due = [d for d in due if d[0] != d[1]]
+    if not due:
+        return []
+    there: Dict[str, Optional[str]] = {}
+    of_tag: Set[Tuple[str, str]] = set()
+    for r in db.execute(text("""
+            SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS grp,
+                   ARRAY(SELECT DISTINCT v.raw_artist FROM album_variants v
+                          WHERE v.album_id = a.id AND v.raw_artist IS NOT NULL) AS tags
+              FROM albums a WHERE a.id = ANY(CAST(:ids AS uuid[]))"""),
+            {"ids": [new for _album, new, _group in due]}).mappings():
+        there[r["id"]] = r["grp"]
+        of_tag |= {(r["id"], str(album_uuid(r["title"], t))) for t in r["tags"]}
+    got = []
+    for album, new, group in sorted(due, key=lambda d: (d[2] is None, d[0])):
+        # (the first of two such albums of one id is the row the second meets)
+        if group is not None and there.setdefault(new, group) == group:
+            of_tag.add((new, album))
+        elif group is not None or (new, album) not in of_tag:
+            continue
+        got.append((album, new))
+    return got
+
+
+def ids_follow_artists(db: Session, copies: Sequence[int]) -> Tuple[int, Set[str]]:
+    """The albums of `copies` whose id is a tag's (ids_of_a_tag) take the id
+    their artist makes, as an artist's rename re-keys his albums
+    (canon.identity.recanonicalize_artist), into the row of that id where one
+    stands: the group's phantom, a seed pick, another copy's card. Left apart
+    the two were one record twice on the artist's page, owned and missing, and
+    nothing folds a pick into the copy's (discography.fold_group_rows). The
+    merged album's slots go onto its copies' tracks. Returns how many took
+    one, and the artists of their files: due again, for a card that took
+    another's copies in is to be dealt with them. The caller commits."""
+    from canon.identity import _update_album_uuid
+    from credits import lock_credits
+    lock_credits(db)
+    due = ids_of_a_tag(db, copies)
+    if not due:
+        return 0, set()
+    for album, new in due:
+        _update_album_uuid(db, album, new)
+    albums = sorted({new for _album, new in due})
+    slots_onto_copies(db, albums)
+    logger.info("albums under the id their artist makes, no longer the tag's: %d", len(due))
+    return len(due), set(db.execute(text("""
+        SELECT DISTINCT ta.artist_id::text FROM album_variants v
+          JOIN owned_files f ON f.album_variant_id = v.id
+          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+         WHERE v.album_id = ANY(CAST(:a AS uuid[]))"""), {"a": albums}).scalars())
 
 
 # A track's featured credits of no file's (the mint's, a share's, an earlier

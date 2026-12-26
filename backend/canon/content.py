@@ -4065,18 +4065,21 @@ def _mark(p: _Pass, artists) -> None:
 def _settle(p: _Pass, copies: list) -> None:
     """The recordings of the copies that stand whole at an edition, where no
     plan of the pass wrote them (canon.whole_copies.settle); then every file of the
-    copies to the track its identity names (canon.occurrence.file_identity).
+    copies to the track its identity names (canon.occurrence.file_identity),
+    and an album left under its tag's id to its artist's (ids_follow_artists).
     Where it fails, each copy alone, so one costs itself and not its batch."""
     from canon import whole_copies
-    from canon.occurrence import settle_copies
+    from canon.occurrence import ids_follow_artists, settle_copies
 
     def settle(vs: list) -> None:
         _add(p.st["whole"], whole_copies.settle(vs))
         beside = [r["v"] for r in db_query(_COPIES_BESIDE_SQL, {"v": vs})]
         with SessionLocal() as db:
             got = settle_copies(db, beside, complete=True)
+            got["albums_rekeyed"], again = ids_follow_artists(db, beside)
             db.commit()
         _add(p.st["occurrences"], got)
+        p.again |= again
 
     if not copies:
         return
