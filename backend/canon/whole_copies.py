@@ -34,7 +34,7 @@ content.canonicalize_trackonly) leave the files it answers to it, and
 `settle` puts it on the copies no plan of theirs holds.
 """
 from collections import Counter, defaultdict
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 import psycopg2.extras
 
@@ -150,10 +150,11 @@ def answered(rows: Iterable[dict]) -> Dict[str, List[int]]:
     return out
 
 
-def write(cur, rows: List[dict]) -> dict:
+def write(cur, rows: List[dict]) -> Tuple[dict, Set[str]]:
     """The recordings of `rows` (standing) on their files, and the bindings of
     the tracks they are on, this node's of what no file carries any more gone.
-    Returns its counts; nothing is written where all of it stands."""
+    Returns its counts and the artists of the files it wrote; nothing is
+    written where all of it stands."""
     st: Counter = Counter()
     moved: set = set()
     by_table: Dict[str, list] = defaultdict(list)
@@ -167,22 +168,32 @@ def write(cur, rows: List[dict]) -> dict:
                     {"ids": [i for i, _r in files], "recs": [r for _i, r in files]})
         st["files"] += cur.rowcount
         moved.update(r["track_id"] if isinstance(r, dict) else r[0] for r in cur.fetchall())
+    artists: Set[str] = set()
     if moved:
         cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": sorted(moved)})
         st["pruned"] += cur.rowcount
+        cur.execute("SELECT DISTINCT artist_id::text AS id FROM track_artists "
+                    "WHERE track_id = ANY(%s::uuid[]) AND role = 'primary'", (sorted(moved),))
+        artists = {r["id"] if isinstance(r, dict) else r[0] for r in cur.fetchall()}
     st["bound"] += _bind(cur, [(r["recording"], r["track"]) for r in rows])
-    return dict(st)
+    return dict(st), artists
 
 
-def settle(copies: List[int]) -> dict:
+def settle(copies: List[int]) -> Tuple[dict, Set[str]]:
     """The rule over `copies`, against the groups their albums hold: what no
     plan of the matcher's writes — a copy of an album it did not verify, or of
-    another artist's (a compilation), and one a later tier gave its group."""
+    another artist's (a compilation), and one a later tier gave its group.
+    Returns its counts and the artists of the files it wrote, who are due
+    again: the editions of their albums and the deal of their cards read the
+    recordings before it."""
     st: Counter = Counter()
+    artists: Set[str] = set()
     for i in range(0, len(copies), COPIES_AT_ONCE):
         with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            st.update(write(cur, standing(cur, copies[i:i + COPIES_AT_ONCE])))
-    return dict(st)
+            got, whose = write(cur, standing(cur, copies[i:i + COPIES_AT_ONCE]))
+        st.update(got)
+        artists |= whose
+    return dict(st), artists
 
 
 def wake() -> dict:

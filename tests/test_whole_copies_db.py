@@ -52,6 +52,12 @@ def _bound(node, tag=ALBUM) -> list:  # noqa: F811
     return [names.get(r["rec"], r["rec"]) for r in node.cur.fetchall()]
 
 
+def _due(node) -> list:  # noqa: F811
+    node.cur.execute("SELECT DISTINCT ar.name FROM artists ar JOIN track_artists ta ON ta.artist_id = ar.id "
+                     "JOIN media_files f ON f.track_id = ta.track_id WHERE ar.last_mb_sync IS NULL ORDER BY 1")
+    return [r["name"] for r in node.cur.fetchall()]
+
+
 def _state(node) -> list:  # noqa: F811
     """Every file's recording and track, every binding and its row's own version."""
     node.cur.execute("SELECT id, recording_mbid::text, track_id::text FROM media_files ORDER BY id")
@@ -152,6 +158,7 @@ def test_the_songs_without_their_voice_are_the_second_disc(node, word, key):  # 
 def test_a_compilation_of_a_known_group_is_bound_song_by_song(node):  # noqa: F811
     """No plan of any one artist's holds another's album: each singer has a
     record of his own, so the track layer never asked for his song here."""
+    from canon import content
     singers = [f"Singer {n}" for n in "ABC"]
     credits = [node.by(s) for s in singers]
     rel_group = node.mb.release_group(gid("group hits"), "Harbour Hits", node.by(BAND))
@@ -165,8 +172,15 @@ def test_a_compilation_of_a_known_group_is_bound_song_by_song(node):  # noqa: F8
     node.canon()
     node.cur.execute("UPDATE albums a SET musicbrainz_id = %s, mb_match_confidence = 'user' FROM album_variants av "
                      "WHERE av.album_id = a.id AND av.raw_title = 'Harbour Hits'", (gid("group hits"),))
-    node.whole_pass()
+    assert _due(node) == []
+    node.cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = 'Singer A'")
+    content.canonicalize_pending()
     assert _bound(node, "Harbour Hits") == [gid(f"hits/{i}") for i in range(3)]
+    # the settle wrote them, behind the editions and the deal of the cards
+    # that read them: whose they are is due once more, and nobody after it
+    assert _due(node) == singers
+    node.canon()
+    assert _due(node) == []
     before = _state(node)
     for s in reversed(singers):
         node.cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = %s", (s,))

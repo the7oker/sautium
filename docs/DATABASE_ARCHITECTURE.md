@@ -1802,16 +1802,18 @@ titles; the places the rest answer differently stay the matcher's, and so do a
 song short, a song over, one length off, and a title that names another song of
 the edition. It reads files, groups and MusicBrainz's rows, never a binding, so
 no pass undoes another's. The writers of bindings leave those files to it
-(`content.apply_artist`, the track layer), the settle asks it for the rest. A
-file's track, listens, lyrics and analysis stay where they are; the binding of a
-recording no file carries any more goes, its new one is sealed at the next
-signing, and a peer's copy of the old one says of a recording what it said
-before. So `MATCHER_VERSION` stays 5: which recording a file has moved, not whose
-a recording is, and a gate of an older release takes the bindings as they are.
-The files that carry a recording MBID of their own agree with it: 203 of 214
-have the edition's, and in none of the rest was the matcher's the tag's.
-`db_migrate`'s `whole_copies_v1` wakes the artists of the copies it would
-change.
+(`content.apply_artist`, the track layer), the settle asks it for the rest. The
+editions and the deal of names read recordings before both, so whoever's files
+the settle or the track layer wrote is due once more: his disc may be, song for
+song, a record of its own. A file's track, listens, lyrics and analysis stay
+where they are; the binding of a recording no file carries any more goes, its
+new one is sealed at the next signing, and a peer's copy of the old one says of
+a recording what it said before. So `MATCHER_VERSION` stays 5: which recording a
+file has moved, not whose a recording is, and a gate of an older release takes
+the bindings as they are. The files that carry a recording MBID of their own
+agree with it: 203 of 214 have the edition's, and in none of the rest was the
+matcher's the tag's. `db_migrate`'s `whole_copies_v1` wakes the artists of the
+copies it would change.
 
 **An artist only near in name** (`canon.match.bearers`, `content._whom`,
 `_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other

@@ -1842,7 +1842,7 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     if cur.fetchone():
                         strays.append((h["rec_mbid"], h["track_id"]))
                 _name_by_content(cur, aid, plan["artist_mbids"], set(plan.get("near") or ()), st)
-                st["whole"] = whole_copies.write(cur, stands)
+                st["whole"] = whole_copies.write(cur, stands)[0]
                 if bound or strays:
                     # first: a binding its files have moved from is no rival's
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": [t for _rec, t in bound + strays]})
@@ -1916,7 +1916,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
     tracks; albums/RG don't apply here."""
     from canon import whole_copies
     cand_mbids, near = _whom(artist_id, name)
-    st = {"total": 0, "matched": 0, "artist_mbid": None, "files": 0, "artist_mbids": 0}
+    st = {"total": 0, "matched": 0, "artist_mbid": None, "files": 0, "artist_mbids": 0, "again": set()}
     if not cand_mbids:
         return st
     aid = str(artist_id)
@@ -1960,7 +1960,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                                 "WHERE track_id = ANY(%s::uuid[])", (tracks,))
                     stands = whole_copies.standing(cur, [r["v"] for r in cur.fetchall()])
                     left = whole_copies.answered(stands)
-                    whole_copies.write(cur, stands)
+                    st["again"] = whole_copies.write(cur, stands)[1]
                     for h in dom_hits:
                         for table in ("media_files", "hqp_library_files"):
                             cur.execute(_TRACK_STAMP_SQL[table],
@@ -2851,7 +2851,9 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     if st["bound"] and not dry_run:
         # An album has its group's name and genres in the pass that gave it the
         # group; a phantom of the group minted under another key folds into it
-        # (B-519), and it goes into the row that has its artist's id
+        # (B-519), and it goes into the row that has its artist's id. The rest
+        # of what its recordings say is his next pass's, which it left him due
+        from canon.occurrence import ids_follow_artists
         try:
             bound = [r["id"] for r in db_query("""
                 SELECT DISTINCT aa.artist_id::text AS id FROM albums a
@@ -2862,11 +2864,9 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                                                 {"ids": sorted({r["album_id"] for r in todo})})]
             named = apply_editions(dry_run=False, artist_ids=bound, take_arriving=take_arriving, attach=False)
             st["folded"], st["failed"] = named["folded"], st["failed"] + named["anomalies"]
-            from canon.occurrence import ids_follow_artists
             with SessionLocal() as db:
-                st["rekeyed"], again = ids_follow_artists(db, copies)
+                st["rekeyed"] = ids_follow_artists(db, copies)[0]
                 db.commit()
-            confirm.unstamp(again)
             materialize_artists_genres(bound)
         except Exception:
             st["failed"] += 1
@@ -4084,14 +4084,15 @@ def _settle(p: _Pass, copies: list) -> None:
     from canon.occurrence import ids_follow_artists, settle_copies
 
     def settle(vs: list) -> None:
-        _add(p.st["whole"], whole_copies.settle(vs))
+        whole, wrote = whole_copies.settle(vs)
+        _add(p.st["whole"], whole)
         beside = [r["v"] for r in db_query(_COPIES_BESIDE_SQL, {"v": vs})]
         with SessionLocal() as db:
             got = settle_copies(db, beside, complete=True)
             got["albums_rekeyed"], again = ids_follow_artists(db, beside)
             db.commit()
         _add(p.st["occurrences"], got)
-        p.again |= again
+        p.again |= wrote | again
 
     if not copies:
         return
@@ -4480,7 +4481,9 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         done = []
         for a in batch:
             try:
-                if canonicalize_trackonly(a["id"], a["name"]).get("waiting"):
+                got = canonicalize_trackonly(a["id"], a["name"])
+                p.again |= got["again"]
+                if got.get("waiting"):
                     p.waiting.add(a["id"])
                 else:
                     st["track_only"] += 1
