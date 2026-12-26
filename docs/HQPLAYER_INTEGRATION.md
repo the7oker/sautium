@@ -788,7 +788,10 @@ comes after the control port answers again — so neither can end the wait.
   the refused track), never a takeover's; on HQPlayer 6 the take that plays
   tells who made it, so a filter change of the node's at the spot before the
   person's start spends it all the same, and a Seek, Next or Previous that
-  moved the spot (sending nothing) leaves it the rest rule's on either. HQPlayer's own advance onto the next entry of ours,
+  moved the spot (sending nothing) leaves it the rest rule's on either. A
+  status HQPlayer was asked for before the rule left the spot spends none
+  (since 2026-12-26: the track played before a tap that failed took the
+  tap's place). HQPlayer's own advance onto the next entry of ours,
   stopped on the same way, leaves it too, at that slot at 0 (since
   2026-11-01): an album boundary into a rate the output family refuses — a
   44.1 kHz album, then a 96 kHz one — is the commonest road there. An
@@ -1031,8 +1034,10 @@ comes after the control port answers again — so neither can end the wait.
     (`_Found`, read right behind a Play that takes a pause off, else as last
     judged): however long HQPlayer was away, and cut at any step of the
     repair. Any other playlist was made since: a drifted one is left as it
-    is, a lost one gets the queue back as the node's own hand-back does,
-    nothing of another's taken out.
+    is — lost amid that repair too, unless HQPlayer was started again (since
+    2026-12-26: the queue went back over the person's edit) — a lost one gets
+    the queue back as the node's own hand-back does, nothing of another's
+    taken out.
     With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
@@ -1065,8 +1070,12 @@ comes after the control port answers again — so neither can end the wait.
     under way, HQPlayer between two entries, is no leaving yet). Stopped,
     HQPlayer takes the queue afresh as before — unless a start waits for
     its stream (the playlist is marked no mirror, and that start hands the
-    queue over as a play press) or is under way (the playlist follows once
-    it is over); on an HQPlayer another controller holds nothing is sent.
+    queue over as a play press) or is on its way, HQPlayer's own advance the
+    node has not read yet too (since 2026-12-26: a scan that ended between two
+    tracks stopped the music): the playlist follows once it is over
+    (`_converge_due`), what it holds of the node's own meanwhile no edit to
+    the canary, and a tap hands HQPlayer the queue from its track. On an
+    HQPlayer another controller holds nothing is sent.
     A start that waits goes at once where its slot opens a file again —
     the folder back, or found by the end of a scan
     (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a
