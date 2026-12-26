@@ -251,7 +251,7 @@ def test_a_night_that_asked_its_mirror_as_a_person_cancelled_queues_nothing(monk
         def load(progress, force, hold):
             loader.loads.append(1)
             begun.set()
-            while True:
+            while not over.is_set():
                 hold()
                 over.wait(0.01)
         loader.download_and_load = load
