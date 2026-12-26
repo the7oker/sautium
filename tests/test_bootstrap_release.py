@@ -7,6 +7,7 @@ signature check needs them. Each bootstrap loaded as the file it is, on this
 interpreter, against a bare origin with throwaway keys."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -837,6 +838,12 @@ def test_what_git_ignores_in_the_code_outlives_every_road(bootstrap, origin, mon
         (app / name).parent.mkdir(parents=True, exist_ok=True)
         (app / name).write_text("the owner's\n")
 
+    theirs = bootstrap.ROOT.parent / "theirs"
+    theirs.mkdir()
+    (theirs / "keep.txt").write_text("a person's\n")
+    (app / "backend" / "linked").symlink_to(theirs)
+    monkeypatch.setattr(os.path, "islink", lambda path: False)     # a junction, to os.walk
+
     if road.startswith("a copy over"):
         installer(bootstrap.PAYLOAD, "0.3.0")
         offline()
@@ -872,6 +879,7 @@ def test_what_git_ignores_in_the_code_outlives_every_road(bootstrap, origin, mon
                 assert updater.reset_to_release()[1].name == "v0.3.0"
     assert bootstrap.is_installed() or installed()[-1] == ("done", None) and bootstrap.is_installed()
     assert [name for name in kept if not (app / name).exists()] == []
+    assert (theirs / "keep.txt").read_text() == "a person's\n"
     if road in ("a copy over the copy", "one cut, then a start with no network",
                 "a first checkout that cannot be finished"):
         assert not bootstrap.tree_is_clone() and bootstrap.installed_build_id() == bootstrap.bundle_build_id()

@@ -341,10 +341,11 @@ def lay_whole(source: Path, place: Path) -> None:
 def clear_copy(folder: Path) -> None:
     """The files of the copy before this one go: they would run beside the
     new ones (a migration taken back, say). NODES_OWN stays, in its place: a
-    start cut here finds it there."""
+    start cut here finds it there. So does what a link leads to elsewhere."""
     own = {path for pattern in NODES_OWN for path in APP_DIR.glob(pattern)}
     for parent, folders, files in os.walk(folder):
-        folders[:] = [name for name in folders if Path(parent, name) not in own]
+        folders[:] = [name for name in folders if Path(parent, name) not in own
+                      and Path(parent, name).resolve().is_relative_to(folder.resolve())]
         for file in {Path(parent, name) for name in files} - own:
             file.unlink()
 
