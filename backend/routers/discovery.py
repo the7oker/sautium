@@ -27,6 +27,7 @@ import model_cache
 from database import search_session
 from db_pool import Listener, db_query
 from discovery_engine import RETRIEVE_K
+from playback.queue import reach_params
 from sql_queries import SearchTooLong, album_away, loose_artist
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,6 @@ def shuffle_albums(
     # UUID inputs. Postgres can't index this expression usefully, but a
     # 3.5k-row seq scan + sort costs <50ms and avoids the seed-bleed
     # issues setseed has with pooled connections.
-    from scanner import gone_prefixes
     albums = db_query(f"""
         SELECT al.id::text AS id,
                al.title,
@@ -178,7 +178,7 @@ def shuffle_albums(
         ORDER BY md5(al.id::text || %(seed)s::text)
         OFFSET %(offset)s
         LIMIT %(limit)s
-    """, {"limit": limit, "seed": seed, "offset": offset, "gone": gone_prefixes()})
+    """, {"limit": limit, "seed": seed, "offset": offset, **reach_params()})
 
     next_cursor = None
     if len(albums) == limit:

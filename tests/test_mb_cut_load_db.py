@@ -187,8 +187,21 @@ def _mirror(monkeypatch, version, sums):
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
 
 
+def _failed(node, kept):
+    return node.one("SELECT max(value ->> 'version') FROM user_settings WHERE key LIKE '%%.dump_refused' "
+                    "AND (value ->> 'kept')::boolean = %s", kept)
+
+
 def _refused(node):
-    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
+    return _failed(node, kept=False)
+
+
+def _night(node, job, prefix, after=0):
+    """The night's check over the loader's own record, its window's end `after` hours from now."""
+    value = node.one("SELECT max(value::text) FROM user_settings WHERE key = %s", f"{prefix}.dump_refused")
+    job._write(f"{prefix}.dump_refused", json.loads(value))
+    queued = job.nightly_check(time.time() + after * 3600)
+    return queued or job._read(f"{prefix}.last_check")["outcome"]
 
 
 def _frozen(node) -> bool:
@@ -242,7 +255,7 @@ def test_the_lost_indexes_are_built_before_the_job_waits_or_is_refused_its_disk(
     node.cut_at("mb_artist", version=NEWER)
     monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": False, "required_gb": 20, "free_gb": 3})
     job.finish_cut()
-    assert _ended(job) and "insufficient disk" in job.state["error"]
+    assert _ended(job) and "Not enough room" in job.state["error"]
     assert node.indexes() == node.whole
     section = job.section()
     assert section["cut"] and section["loaded"]            # and the row says it is not finished
@@ -328,25 +341,73 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
         path.write_text("<html>Not found</html>")
     else:
         with tarfile.open(path, "w:bz2") as tar:
-            info = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw"))
-            info.size = 7
-            tar.addfile(info, io.BytesIO(b"1\trock\n"))
+            info, rows = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw")), b"1\trock\t5\n2\tpop\n"
+            info.size = len(rows)
+            tar.addfile(info, io.BytesIO(rows))
     sums["mbdump-derived"] = hashlib.sha256(path.read_bytes()).hexdigest()
     _mirror(monkeypatch, NEW, sums)
-    job.start()
-    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
-    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
-
     fetched = []
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
-    job._write("musicbrainz.refused", _refused(node))
-    assert not job.nightly_check(time.time() + 60)                  # nor is it fetched anew each night
-    assert job._read("musicbrainz.last_check")["outcome"] == "failed" and not fetched
+    job.start()
+    # Its bytes are the mirror's: it is given a second try, not this night's again
+    assert _ended(job) and job.state["error"] and path.exists() and _failed(node, kept=True) == NEW
+    assert len(fetched) == 2 and _refused(node) is None and job.section()["cut"]
+    assert _night(node, job, "musicbrainz", after=4) == "refused" and not job.state["running"]
+    assert _night(node, job, "musicbrainz", after=24) is True
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
+    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
+    assert _night(node, job, "musicbrainz", after=48) == "refused"   # nor is it fetched anew each night
+    assert len(fetched) == 2 and not job.state["running"]
 
     _mirror(monkeypatch, NEWER, node.publish(NEWER))
     job.start()
     assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEWER
     assert not mb.stats()["cut"] and _refused(node) is None and not list(node.data.glob("*.tar.bz2"))
+
+
+@pytest.mark.parametrize("columns", [1, -1], ids=["a column more", "a column fewer"])
+def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypatch, columns):
+    """A column MusicBrainz added read as a bad archive: 8 GB fetched and thrown away with each version after it."""
+    sums, fetched = node.publish(NEW), []
+    path = Path(mb._dump_path("mbdump", NEW))
+    with tarfile.open(path) as tar:
+        rows = {m.name: tar.extractfile(m).read().splitlines() for m in tar}
+    rows["mbdump/area"] = [row + b"\tnew" if columns > 0 else row.rsplit(b"\t", 1)[0] for row in rows["mbdump/area"]]
+    with tarfile.open(path, "w:bz2") as tar:
+        for name, lines in rows.items():
+            info, text = tarfile.TarInfo(name), b"\n".join(lines) + b"\n"
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text))
+    _mirror(monkeypatch, NEW, {**sums, "mbdump": hashlib.sha256(path.read_bytes()).hexdigest()})
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    monkeypatch.setattr(mb.dump_common, "SAUTIUM", "0.3.22", raising=False)
+    job.start()
+    assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium" and len(fetched) == 2
+
+    read, load = [], mb.stream_load
+    monkeypatch.setattr(mb, "stream_load", lambda *a, **k: read.append(a) or load(*a, **k))
+    _mirror(monkeypatch, NEWER, {})                                 # the next version has it too
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    for hours in (4, 24, 240):
+        assert _night(node, job, "musicbrainz", after=hours) == "needs_newer"
+    job.finish_cut()
+    assert not job.state["running"]                                 # nor does each start load it again
+    job.start()
+    assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium"
+    row = job.section()
+    assert row["needs_newer"] and row["loaded"] and node.one("SELECT count(*) FROM mb_area WHERE name LIKE %s", f"%{OLD}")
+    assert not read and len(fetched) == 2 and len(list(node.data.glob("*.tar.bz2"))) == 2
+
+    monkeypatch.setattr(mb.dump_common, "SAUTIUM", "0.3.23", raising=False)
+    node.cur.execute("ALTER TABLE mb_area " + ("ADD COLUMN new text" if columns > 0 else "DROP COLUMN comment"))
+    try:
+        assert not job.section()["needs_newer"]
+        job.finish_cut()                                            # it knows them, and has them on the disk
+        assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW and len(fetched) == 2
+        assert _failed(node, kept=True) is None and not list(node.data.glob("*.tar.bz2"))
+    finally:
+        node.cur.execute("ALTER TABLE mb_area " + ("DROP COLUMN new" if columns > 0
+                                                   else "ADD COLUMN comment text"))
 
 
 def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
@@ -363,20 +424,41 @@ def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monk
         job.start()
         assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
         assert _refused(node) == refused
-    job._write("musicbrainz.refused", _refused(node))
-    assert not job.nightly_check(time.time() + 60) and len(fetched) == 2 and mb.loaded_version() == OLD
+    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 2 and mb.loaded_version() == OLD
 
 
-@pytest.mark.parametrize("fault", ["the disk is full", "the unpacker is stopped", "a statement of our own"])
+@pytest.mark.parametrize("ends", ["kill -9 $$", "exit 1", "head -c 40 \"$1\"; exit 1"],
+                         ids=["killed", "no memory", "part-way"])
+def test_an_unpacker_that_ends_leaves_the_archive_to_pythons_own(node, job, monkeypatch, ends):
+    """lbzip2 with no memory for its threads exits with 1: 8 GB went for it. Killed, it was tried anew at each start,
+    killed at each."""
+    _mirror(monkeypatch, NEW, node.publish(NEW))
+    monkeypatch.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", ends, "lbzip2"])
+    job.start()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert _failed(node, kept=True) is None and node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
+
+
+def test_the_second_pass_of_a_first_load_empties_what_the_first_brought(node, monkeypatch):
+    """Beside it, the largest table would not fit on the disk that was asked for."""
+    passes = []
+
+    def load(archive, version, progress_cb, **kw):
+        passes.append(kw)
+        if len(passes) == 1:
+            raise mb._UnpackerEnded("lbzip2 ended")
+    monkeypatch.setattr(mb, "stream_load", load)
+    mb._load_archive("mbdump", NEW, lambda update: None, first=True, anew=False, locked=True)
+    assert passes == [{"anew": False, "locked": True}, {"anew": True, "locked": True, "in_process": True}]
+
+
+@pytest.mark.parametrize("fault", ["the disk is full", "a statement of our own"])
 def test_an_archive_that_did_nothing_wrong_is_kept(node, job, monkeypatch, fault):
     import psycopg2
     _mirror(monkeypatch, NEW, node.publish(NEW))
     with monkeypatch.context() as m:
-        if fault == "the unpacker is stopped":
-            m.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", "kill -9 $$"])
-        else:
-            m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
-                psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
+        m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
+            psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
         job.start()
         assert _ended(job) and job.state["error"] is not None
     assert len(list(node.data.glob("*.tar.bz2"))) == 2 and _refused(node) is None
@@ -617,7 +699,7 @@ def test_a_first_download_that_was_cut_is_said_and_deleted(node, job):
     partial = node.data / f"mbdump-{NEW}.tar.bz2"
     partial.write_bytes(b"BZh9" * 100)
     row = job.section()
-    assert row["cut"] and not row["loaded"]
+    assert row["cut"] and not row["loaded"] and row["cut_bytes"] == 400
     job.delete()
     assert not partial.exists() and not job.section()["cut"]
 

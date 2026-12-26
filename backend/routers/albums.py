@@ -27,6 +27,7 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from genre_queries import album_genre_chips
 from playback import substitute
 from playback.manager import active_hqp_endpoint
+from playback.queue import reach_params
 from sql_queries import (ALBUM_FILES, ARTIST_LATIN, ARTIST_OWNED, album_away, best_rip_order, loose_artist,
                          not_here_why, owned_rank, rip_quality)
 
@@ -603,8 +604,7 @@ def get_album(
             )
 
     hqp_id = active_hqp_endpoint()
-    from scanner import gone_prefixes
-    params = {"id": album_id, "vid": variant_id, "hqp_id": hqp_id, "gone": gone_prefixes()}
+    params = {"id": album_id, "vid": variant_id, "hqp_id": hqp_id, **reach_params()}
 
     album = db_query_one(f"""
         SELECT al.id::text AS id,
@@ -692,9 +692,9 @@ def get_album(
     # the tiles' too; which of its tracks are out is each row's own `here`.
     whole = db_query_one(f"SELECT {album_away('%(id)s::uuid', '%(vid)s::int')} AS why", params)["why"]
     out = [t for t in album["tracks"] if not t["here"]]
-    on_disk = [t["media_file_id"] for t in out if t["why"] == "disk"]
-    reach = ({"why": whole or ("disk" if on_disk else "away"),
-              "refused": _refused_folder(on_disk) if on_disk else None,
+    unread = [t["media_file_id"] for t in out if t["why"] != "away"]
+    refused = _refused_folder(unread) if unread else None
+    reach = ({"why": "refused" if refused else "disk" if unread else "away", "refused": refused,
               "streams": substitute.streams()} if out else None)
     album["away"] = reach if whole else None
     album["away_part"] = reach if out and not whole else None

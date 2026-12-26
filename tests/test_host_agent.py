@@ -1191,6 +1191,11 @@ def test_the_steps_word_is_asked_again_while_the_start_is_followed(slow_start, c
     seen = slow_start("sleep 1.2", word=["t", "t", "f"])
     assert ha._healthy(checkout) == UP_SAID
     assert len(seen["asked"]) == 3
+    seen["word"], told = ["t", "t", "f"], []
+    assert ha._through_steps(checkout, lambda: told.append(len(seen["asked"]))) is False
+    assert told == [4]                                          # heard once, as it is first said
+    seen["word"] = ["f"]
+    assert ha._through_steps(checkout, lambda: 1 / 0) is False
 
 
 @pytest.mark.parametrize("said, changed", [

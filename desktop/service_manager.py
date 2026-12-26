@@ -39,6 +39,7 @@ _MAX_CRASH_RESTARTS = 3
 # The backend announces itself bound (desktop/backend_serve.py). The window
 # hears "down" after this patience, but the wait goes on (_await_ready).
 _READY_PATIENCE_SECONDS = 120
+_AT_A_STEP = "Preparing the database for this version. This can take a while on a large library."
 # The wait for the backend's own stop, which ends on an event: open requests
 # get two seconds (desktop/backend_serve.py), the event streams end at once
 # (backend/serving.py), the lifespan's waits run side by side, the longest a
@@ -588,13 +589,14 @@ class ServiceManager:
             if late is None or late.proc is not self.backend_proc:
                 logger.info("Backend already running")
                 return None
-            # Asked for again: never stopped for it, it may be minutes into a
-            # data migration; Quit is the way out of one that hangs
+            # Asked for again: never stopped for it, it may be minutes into its
+            # start; Quit is the way out of one that hangs
             logger.info("The backend that missed its start window is still waited for")
             if progress_cb:
                 progress_cb("Waiting for backend to be ready...")
-            if not late.ended.wait(_READY_PATIENCE_SECONDS):
-                return _START_FAILED[None]
+            while not late.ended.wait(_READY_PATIENCE_SECONDS):
+                if not self._at_a_step(progress_cb):
+                    return _START_FAILED[None]
             return late.failure
 
         port = self.ports.get("web", 8000)
@@ -738,20 +740,25 @@ class ServiceManager:
 
         if progress_cb:
             progress_cb("Waiting for backend to be ready...")
-        return self._await_ready(self.backend_proc, listener, token)
+        return self._await_ready(self.backend_proc, listener, token, progress_cb)
 
-    def _await_ready(self, proc: subprocess.Popen, listener, token: str) -> Optional[str]:
+    def _await_ready(self, proc: subprocess.Popen, listener, token: str,
+                     progress_cb: Optional[Callable] = None) -> Optional[str]:
         """None once the backend is up, otherwise why not. Two events end the
         wait, no /health poll: the announcement that carries this start's
         token, sent once uvicorn is bound (desktop/backend_serve.py), or the
         process ending first (_signal_exit). After _READY_PATIENCE_SECONDS the
         caller is told it is down, but the wait goes on behind it — a backend
-        that answers late (a data migration, a slow first seed) is reported up
-        the moment it does."""
+        that answers late (a slow first seed) is reported up the moment it
+        does. Not while a one-time step of the start is at work, which runs as
+        long as the library makes it (B-618): that is said, and the patience
+        begins again."""
         wake_r, wake_w = socket.socketpair()
         threading.Thread(target=self._signal_exit, args=(proc, wake_w),
                          daemon=True, name="backend-exit").start()
         verdict = self._next_verdict(listener, wake_r, token, _READY_PATIENCE_SECONDS)
+        while verdict is None and self._at_a_step(progress_cb):
+            verdict = self._next_verdict(listener, wake_r, token, _READY_PATIENCE_SECONDS)
         if verdict is None:
             logger.error(f"Backend did not become ready within {_READY_PATIENCE_SECONDS}s "
                          f"— still waiting for it. Log: {self._read_backend_log_tail()}")
@@ -769,6 +776,22 @@ class ServiceManager:
             return _START_FAILED["lost"]
         self._backend_up(proc)
         return None
+
+    def _at_a_step(self, progress_cb: Optional[Callable]) -> bool:
+        """Whether a one-time step of the backend's start is at work, said to
+        the window where it is."""
+        import psycopg2
+
+        from desktop.backend_serve import steps_at_work
+        from desktop.config_manager import local_db_dsn
+        try:
+            at_work = steps_at_work(local_db_dsn(self.config))
+        except psycopg2.Error as e:
+            logger.warning(f"Whether the node is at a one-time step is not known: {e}")
+            return False
+        if at_work and progress_cb:
+            progress_cb(_AT_A_STEP)
+        return at_work
 
     @staticmethod
     def _next_verdict(listener, wake_r: socket.socket, token: str,

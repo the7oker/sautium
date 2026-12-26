@@ -29,6 +29,7 @@ from typing import Dict, List, Optional
 from compare_key import compare_key
 from db_pool import db_query, db_query_one
 from discography import release_match_key, split_edition, title_residual
+from sql_queries import NOT_HERE
 from uuid_utils import artist_uuid
 
 logger = logging.getLogger(__name__)
@@ -273,8 +274,8 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
             # The group's tile is out only when no edition of it opens here:
             # each row's mark is sql_queries.album_away of an owned album (a
             # file at least), so this is album_away of the editions' copies
-            # together — 'disk' where one of them lies on a disk that is out
+            # together
             whys = marks[ci]
-            prow["not_here"] = None if None in whys else ("disk" if "disk" in whys else "away")
+            prow["not_here"] = None if None in whys else min(whys, key=NOT_HERE.index)
         out.append(prow)
     return out

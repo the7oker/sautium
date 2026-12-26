@@ -50,9 +50,9 @@ from typing import Dict, Optional, Tuple
 
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
-from dump_common import (NO_HOLD, BadArchive, Hold, ProgressCb, ProgressReader, change_place, copy_rows,
+from dump_common import (NO_HOLD, BadArchive, Hold, ProgressCb, ProgressReader, answered, change_place, copy_rows,
                          discard_other_versions, download_resumable, empty_tables, load_lock, noop as _noop,
-                         reading, rebuild_indexes, record_load, refusing, standing, table_stats, unlock_all,
+                         reading, rebuild_indexes, record_load, refusing, silent, standing, table_stats, unlock_all,
                          verified)
 
 logger = logging.getLogger("lb_dump_load")
@@ -101,8 +101,9 @@ DB_VERSION_KEY = "listenbrainz.db_version"
 # the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
 LOADING_KEY = "listenbrainz.load_under_way"
 # The version whose archive was no good (dump_common.refusing), until a load
-# ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
-REFUSED_KEY = "listenbrainz.refused"
+# ends well. A restore takes it away too (node_backup.DUMP_REFUSED). The
+# account's own refusal is `listenbrainz.refused` (listenbrainz_auth)
+REFUSED_KEY = "listenbrainz.dump_refused"
 
 
 # What a load fills before its tables take the old ones' places (_stage, _aggregate)
@@ -121,8 +122,9 @@ _ANY_VERSION = re.compile(r"listenbrainz-statistics-dump-.+\.tar\.zst")
 
 def latest_version() -> Optional[Tuple[str, str]]:
     """(dump_version, archive url) of the newest complete statistics dump, or
-    None if the mirror is unreachable. The version is the archive's own
-    timestamp — the one that ends up in the DB marker and in every slice.
+    None if the mirror does not answer (`silent`); an answer without one
+    raises. The version is the archive's own timestamp — the one that ends up
+    in the DB marker and in every slice.
     Retried like the MB check: the mirror intermittently drops the TLS
     handshake, and one blip shouldn't fail the whole update."""
     import httpx
@@ -145,6 +147,8 @@ def latest_version() -> Optional[Tuple[str, str]]:
                         return version, f"{_FULLEXPORT}/{d}/{archive}"
                 raise RuntimeError("no complete statistics dump in the newest ListenBrainz exports")
         except Exception as e:
+            if not silent(e):
+                raise
             logger.warning("LB latest-version check failed (try %d/3): %s", attempt + 1, e)
             if attempt < 2:
                 time.sleep(2)
@@ -498,9 +502,9 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         version, expected = cut["version"], cut["sha256"]
         path = verified(_archive_path(version), expected, progress_cb, hold)
     else:
-        latest = latest_version()
+        latest = answered(latest_version, hold)
         if not latest:
-            raise RuntimeError("could not reach the ListenBrainz mirror")
+            raise ConnectionError("could not reach the ListenBrainz mirror")
         version, url = latest
         if not force and loaded_version() == version and stats()["loaded"]:
             # The record of a newer one that was cut, its archive gone from
@@ -508,7 +512,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
             progress_cb({"phase": "done", "version": version})
             return {"version": version, "loaded": True, "up_to_date": True}
-        expected = expected_sha256(url)   # before the 25 GB, not after
+        expected = answered(lambda: expected_sha256(url), hold)   # before the 25 GB, not after
         path = download(version, url, expected, progress_cb, hold)  # resumes a partial; complete → 416, instant
     with load_lock(LB_LOAD_LOCK_KEY) as take_lock:
         take_lock()
@@ -518,7 +522,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
             # The tables in use were never touched: a load of a bad archive is
             # over, not one to finish
-            with refusing(REFUSED_KEY, version, path, LOADING_KEY):
+            with refusing(REFUSED_KEY, version, path, LOADING_KEY, checked=True):
                 kept = stream_load(version, progress_cb, hold, locked=True)
             _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update
@@ -554,10 +558,9 @@ def stats() -> Dict:
         "version": version,
         "total_records": sum(v["est_rows"] for v in by.values()),
         "size_bytes": size,
-        # A load begun and not ended, or what one left on the disk: where none
-        # runs now it was cut. Not of an update, whose old tables stand whole:
-        # the page's words for that one are of a catalogue of two versions
-        "cut": not loaded and bool(cut or to_mend() or dump_common.bytes_of(_DATA, _ARCHIVES)),
+        # A load begun and not ended: where none runs now it was cut. A first
+        # one that never came to a table left no record: its archive tells of it
+        "cut": bool(cut or to_mend() or not loaded and dump_common.bytes_of(_DATA, _ARCHIVES)),
         # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
         "tables": len(by),
@@ -578,12 +581,20 @@ def to_write() -> Tuple[int, int]:
     return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), stats()["size_bytes"] + working_bytes())
 
 
+def _brought(held: Dict) -> int:
+    """What a load that has not ended put into the database so far, of `held` (stats)."""
+    return max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes()
+
+
+def cut_bytes(held: Dict) -> int:
+    """What a load that was cut has on the disk: its archive and what it brought."""
+    return dump_common.bytes_of(_DATA, _ARCHIVES) + _brought(held)
+
+
 def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
     staging + the new tables, built beside the old ones until the swap."""
-    held = stats()
-    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
+    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables, _brought(stats()), ahead)
 
 
 def delete_dump() -> Dict:

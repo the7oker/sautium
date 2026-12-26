@@ -1133,15 +1133,20 @@ indexes, before the disk is asked and before any wait
 (`mb_dump_load.mend`) — a table without them is read whole at each
 lookup —, then the job loads the version again from the archives on the disk,
 checked against their checksums, no network asked. **A start downloads
-nothing** (since 2026-12-25, DUMP-ROOM-2): where an archive is gone, or the
+nothing of itself** (since 2026-12-25, DUMP-ROOM-2): where an archive is gone, or the
 load left tables to put right and no record, the start's job ends with the
 mending, the row says the cut load, and a person's Update or the night's check
 takes the mirror's newest, the version the marker names included. One asked
 for while that job mends takes it over, decided under the job's lock
 (`DumpJob._leaves`), so it is neither lost nor made twice. Until then a start
 fetched up to 25 GB nobody had asked for that day, again at each start where it
-failed. The download a person ticked in the setup is another road: it is asked
-for until it has begun. A load cut under 0.3.19 or before kept no record: where
+failed. A download a person asked for, in the setup or at the button, is another
+road (since 2026-12-26, DUMP-ROOM-3): the job may wait for the music, the quiet
+hours or the network for hours, and the wish was over once it was queued. The
+node keeps it (`<family>.dump_wished`, `DumpJob._wished`) until the job begins
+to download or to load, ends, or is refused, or until Delete or a restore; the
+next start queues it again, asks the disk first, and says a refusal in the row
+once. A load cut under 0.3.19 or before kept no record: where
 indexes are missing and the completion marker stands, the mending writes one of
 no version, for the catalogue may hold two. A load of added tables alone cannot
 be told from it and is taken for one. While the record stands the catalogue holds two versions:
@@ -1160,9 +1165,10 @@ table nothing. An update asks the disk for the room its largest table takes twic
 DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
 left, its archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
-once, so the older statistics stand whole, are served to peers all the while,
-and the row says a cut load only where there are none: of a cut update whose
-archive is gone nothing is said, and Update or the night's check finishes it. A
+once, so the older statistics stand whole and are served to peers all the while.
+Of a cut update whose archive is gone the row said nothing until 2026-12-26; it
+says that the older ones are still in use, and Update or the night's check
+finishes it. A
 download of either
 database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete
@@ -1200,18 +1206,48 @@ taken, and what it gives back, its archive, as free
 installed, and a refusal says whose the taken room is. A database that gives no
 connection is an error, not a disk that does not say.
 
-**An archive that cannot be loaded is removed** (since 2026-12-25, DUMP-ROOM-2;
-`dump_common.refusing`), as one that fails its checksum is: it lacks a table, is
-no archive, breaks off, or holds rows the database refuses. Kept, it was tried
-by each later load before a newer one was asked for, and nothing but Delete
-ended that. MusicBrainz's record stays, for its tables may hold two versions;
-ListenBrainz's goes, its tables in use were never touched. The version is kept
-(`<family>.refused`) until a load ends well or Delete, and the night's check
-does not fetch it again; a person's Update does. A full disk, the database's
-too, a database that went away, or an unpacker the system ended is no fault of
-the archive, and it stays. A file whose download had begun before may have been
+**An archive that cannot be loaded is removed the second time** (since
+2026-12-25, DUMP-ROOM-2; the second time since 2026-12-26, DUMP-ROOM-3;
+`dump_common.refusing`): it lacks a table, is no archive, breaks off, or holds
+rows the database refuses. Kept for good, it was tried by each later load before
+a newer one was asked for, and nothing but Delete ended that. Removed at once,
+25 GB went for a machine short of memory, which the libraries that unpack it
+call a broken archive: its bytes had matched the mirror's checksum a moment
+before. So the first failure keeps it, and the next start, Update or night
+tries it once more with nothing to fetch, the night's check not twice in a
+night. One that fails its checksum is removed at once. After the second
+MusicBrainz's record stays, for its tables may hold two versions; ListenBrainz's
+goes, its tables in use were never touched. The version, when it failed and
+whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
+is the ListenBrainz account's) until a load ends well, Delete or a restore, and
+the night's check does not fetch a removed one again; a person's Update does. A
+full disk, the database's
+too, or a database that went away is no fault of the archive, and it stays. An
+unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many
+cores) is none either: the archive is read once more in the same load, by
+Python's own bz2 (`mb_dump_load._load_archive`). A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
-version, one of a file fetched whole does.
+version, one of a file fetched whole does. A table
+whose rows have another number of columns than ours is no bad archive either:
+MusicBrainz changed its schema, and the versions after it have them so
+(`dump_common.NewerFormat`). Nothing is removed and nothing fetched, by the
+night's check, a start or an Update, until another Sautium runs: that one finds
+the archive on the disk. The row says "The newest one needs a newer Sautium".
+Of a partial another process began
+the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
+`dump_common._TAIL`): a power cut leaves a file its length and not its last
+bytes, and gone on with it cost the whole archive a second time.
+
+**A mirror that does not answer is waited for** (since 2026-12-26,
+DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone or a
+5xx ends no job, where 45 s of the one and a single answer of the other did, and
+nothing went on with it. The job waits as "queued", so the scan and the canon go
+on, for 3 s and then twice as long each time, 5 minutes at most, and asks at
+once when the node hears that the internet is there
+(`seed_import.internet_answers`). It waits as long as the node runs, one the
+night's check queued to the end of its window. The room is asked again after
+each wait. A 4xx, a full disk and a certificate that is not the mirror's fail at
+once, with their reason.
 
 **One load of a family at a time, across processes too**: the load's lock is
 taken before its first COPY, and whoever waited for it asks again what stands;

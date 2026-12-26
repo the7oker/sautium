@@ -76,9 +76,11 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
   first checkout laid over the bundled copy ends, cut or not, with the copy's
   files the release has not removed from the folders an installer carries.
   Where neither works nothing starts, and the window says so with Try Again.
-  An installed bootstrap gains this with a newer installer only: under one
-  from before 0.3.20, a cut that leaves a new `launcher.py` without a module
-  it needs ends in "Sautium could not start", and a newer installer mends it.
+  An installed bootstrap gains this with a newer installer only. Under one
+  from before 0.3.20 a cut that leaves a new `launcher.py` without a module it
+  needs is mended by the release's own `desktop/__main__.py` since 0.3.22
+  (`back_to_one_version`), which git lays before it: the files go back to the
+  version HEAD names, and that launcher goes on from there.
 - **The floor.** `v0.1.0` and `v0.1.1` are lightweight and unsigned, made
   before releases were signed. Nothing at or below `0.1.1` is ever a release.
 

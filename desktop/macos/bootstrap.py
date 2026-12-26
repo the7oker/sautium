@@ -91,6 +91,11 @@ LOG_PATH = ROOT / "bootstrap.log"
 # is a reinstall, and a reinstall moves the clone to the newest release the
 # new payload's keys verify (see sync_payload).
 PAYLOAD_SEEN = ROOT / ".payload_build"
+# What git ignores under the folders an installer carries (.gitignore): the
+# node's own, and a provider plugin its owner put there. A copy laid over
+# another leaves it where it lies.
+NODES_OWN = ("backend/data", "backend/streaming/providers", "backend/.cache", "backend/mcp-*.json",
+             "backend/.hqp_atlas*", "backend/seed/*.json.gz")
 DATA = APP_DIR / "backend" / "data"
 DATA_ASIDE = ROOT / ".backend_data_stash"
 # Sautium's own git, ffmpeg and ffprobe (desktop/macos_tools), beside the tree:
@@ -182,8 +187,12 @@ def tree_is_clone() -> bool:
 def tree_cut() -> bool:
     """A git that moved the tree was cut — a power cut, a session's end in the
     middle of an update: its own lock, or the updater's mark (desktop/updater.py
-    MOVE_MARK), is still there, and the files are of two versions."""
+    MOVE_MARK), is still there, and the files are of two versions. Not in a
+    copy that was becoming a checkout (updater._adopt_copy): its files are the
+    copy's until HEAD is named, and the launcher's next check begins again."""
     git = APP_DIR / ".git"
+    if installed_build_id() and not head_born():
+        return False
     return (git / "sautium-move").exists() or (git / "index.lock").exists()
 
 
@@ -302,12 +311,12 @@ def copy_payload(report: Callable[[str], None]) -> None:
     report("Installing application files…")
     stamp = ".sautium_build"
     (APP_DIR / stamp).unlink(missing_ok=True)
-    set_data_aside()
     for entry in PAYLOAD.iterdir():
         if entry.name == stamp:
             continue
         if entry.is_dir():
-            lay_whole(entry, APP_DIR / entry.name)
+            clear_copy(APP_DIR / entry.name)
+            shutil.copytree(entry, APP_DIR / entry.name, symlinks=True, dirs_exist_ok=True)
         else:
             shutil.copy2(entry, APP_DIR / entry.name)
     shutil.copy2(PAYLOAD / stamp, APP_DIR / stamp)
@@ -329,16 +338,22 @@ def lay_whole(source: Path, place: Path) -> None:
     os.replace(staging, place)
 
 
-def set_data_aside() -> None:
-    """backend/data holds the peer surface's own node key: the code around it
-    is replaced, that identity is not. What is aside already is the older
-    truth — a start cut before it was given back — and is never written
-    over."""
-    if DATA.exists() and not DATA_ASIDE.exists():
-        shutil.move(str(DATA), str(DATA_ASIDE))
+def clear_copy(folder: Path) -> None:
+    """The files of the copy before this one go: they would run beside the
+    new ones (a migration taken back, say). NODES_OWN stays, in its place: a
+    start cut here finds it there. So does what a link leads to elsewhere."""
+    own = {path for pattern in NODES_OWN for path in APP_DIR.glob(pattern)}
+    for parent, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if Path(parent, name) not in own
+                      and Path(parent, name).resolve().is_relative_to(folder.resolve())]
+        for file in {Path(parent, name) for name in files} - own:
+            file.unlink()
 
 
 def give_data_back() -> None:
+    """A bootstrap of 0.3.21 or before moved backend/data, which holds the
+    peer surface's own node key, out of the way of a copy, and a start cut
+    then left it there."""
     if DATA_ASIDE.exists():
         if DATA.exists():
             shutil.rmtree(DATA)

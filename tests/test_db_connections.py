@@ -108,6 +108,7 @@ HOLDERS = {
     ("desktop/db_init.py", "settle_engine.session"): None,
     ("desktop/db_init.py", "run_migrations"): None,
     ("desktop/service_manager.py", "ServiceManager._wait_for_postgres"): None,
+    ("desktop/backend_serve.py", "steps_at_work"): None,       # asked while the backend is not up yet
     # Commands by hand, and the selftests'
     ("backend/migrate_paths.py", "migrate_paths"): None,
     ("backend/readings.py", "main"): None,

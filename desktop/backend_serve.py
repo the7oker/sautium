@@ -51,6 +51,31 @@ def listen_for_ready(dsn: str):
     return conn
 
 
+# Whether a one-time step of the node's start is at work: scripts/host_agent.
+# _steps_sql's question, whose module no Windows can import, asked here for the
+# last two minutes (a test holds the two together)
+STEPS_SQL = """
+    SELECT (coalesce(bool_or(application_name = 'sautium-one-time-steps'), false)
+            AND coalesce(bool_or(state_change > clock_timestamp() - interval '120 seconds'
+                                 OR (state = 'active' AND wait_event_type IS DISTINCT FROM 'Lock')), false))
+        OR EXISTS (SELECT FROM _schema_migrations
+                   WHERE applied_at > clock_timestamp() - interval '120 seconds')
+      FROM pg_stat_activity
+     WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()"""
+
+
+def steps_at_work(dsn: str) -> bool:
+    """The launcher's end: STEPS_SQL, asked of the node's own database."""
+    import psycopg2
+    conn = psycopg2.connect(dsn, connect_timeout=5)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(STEPS_SQL)
+            return cur.fetchone()[0]
+    finally:
+        conn.close()
+
+
 def announce_ready(dsn: str, token: str) -> None:
     """The backend's end, once uvicorn is bound."""
     import psycopg2

@@ -21,7 +21,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 import dump_job  # noqa: E402
-from tests.test_mb_cut_load_db import BY, ByHand, Cut, _asked, _ended, _refused  # noqa: E402
+from tests.test_mb_cut_load_db import BY, ByHand, Cut, _asked, _ended, _failed, _night, _refused  # noqa: E402
 
 lb = pytest.importorskip("lb_dump_load")
 zstandard = pytest.importorskip("zstandard")
@@ -118,6 +118,8 @@ def test_a_cut_first_load_is_said_and_finished_at_the_next_start_with_no_network
     statistics.cut_at(place)
     row = job.section()
     assert row["cut"] and not row["loaded"]
+    archive = Path(lb._archive_path(NEW)).stat().st_size
+    assert row["cut_bytes"] >= archive + lb.working_bytes() > 0
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and job.state["finishes_cut"]
     row = job.section()
@@ -128,13 +130,13 @@ def test_a_cut_first_load_is_said_and_finished_at_the_next_start_with_no_network
 
 
 def test_a_cut_update_leaves_the_older_version_whole(statistics, job):
-    """The page's words for a cut update are of a catalogue of two versions:
-    these tables change place both at once, so the row says nothing of it."""
+    """These tables change place both at once: the row says that the older
+    ones are still in use."""
     statistics.publish(OLD)
     lb.download_and_load()
     statistics.cut_at("change_place")
     row = job.section()
-    assert row["loaded"] and row["version"] == OLD and not row["cut"]
+    assert row["loaded"] and row["version"] == OLD and row["cut"] and row["cut_bytes"] is None
     assert statistics.one("SELECT array_agg(DISTINCT dump_version) FROM lb_recording") == [OLD]
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
@@ -175,8 +177,8 @@ def test_a_cut_update_whose_archive_is_gone_is_finished_when_asked_for(statistic
     assert not job.state["running"]
     statistics.publish(newest)
     assert _asked(job, by) and lb.loaded_version() == newest and lb.stats()["loaded"]
-    # The older one held is the mirror's newest: these tables were never touched, and Update says so
-    assert (by, newest) == ("the night", OLD) or lb.load_cut() is None
+    # The older one held is the mirror's newest: these tables were never touched, and nothing is left to finish
+    assert lb.load_cut() is None and not job.section()["cut"]
 
 
 def test_a_cut_load_whose_archive_is_spoiled_takes_the_newest_version_when_asked(statistics, job):
@@ -206,12 +208,56 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(statistic
                       "no archive": lambda: b"<html>Not found</html>"}[bad]())
     monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
     job.start()
+    assert _ended(job) and job.state["error"] and path.exists() and _failed(statistics, kept=True) == NEW
+    assert _night(statistics, job, "listenbrainz", after=4) == "refused" and not job.state["running"]
+    assert _refused(statistics) is None and lb.loaded_version() == OLD and lb.stats()["loaded"]
+    assert _night(statistics, job, "listenbrainz", after=24) is True
     assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
     assert lb.loaded_version() == OLD and lb.load_cut() is None and lb.stats()["loaded"]
+    assert _night(statistics, job, "listenbrainz", after=48) == "refused" and not job.state["running"]
     statistics.publish(NEWER)
     job.start()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER
     assert _nothing_left(statistics) and _refused(statistics) is None
+
+
+def test_a_machine_short_of_memory_costs_no_download(statistics, job, monkeypatch):
+    """What zstd says of memory it was not given is an error of the archive's kind: 25 GB went for it, and their
+    version was refused."""
+    def broken(*a, **k):
+        raise zstandard.ZstdError("zstd decompress error: Allocation error : not enough memory")
+    statistics.publish(NEW)
+    with monkeypatch.context() as m:
+        m.setattr(zstandard, "ZstdDecompressor", lambda: types.SimpleNamespace(stream_reader=broken))
+        job.start()
+        assert _ended(job) and "not enough memory" in job.state["error"]
+    assert Path(lb._archive_path(NEW)).exists() and job.section()["cut"]
+    job.finish_cut()                                        # the next start: with no network, and it has the memory
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
+    assert statistics.one("SELECT count(*) FROM user_settings WHERE key = 'listenbrainz.dump_refused'") == 0
+
+
+def test_a_bad_archive_says_nothing_of_the_persons_account(statistics, job, monkeypatch):
+    """One key held both until 2026-12-26: a bad archive read as the account's token refused, and no listen was
+    kept for it any more; a good load took a true refusal away."""
+    import listenbrainz_auth
+    listenbrainz_auth.connect("a-token", "listener", True)
+    statistics.publish(NEW)
+    path = Path(lb._archive_path(NEW))
+    path.write_bytes(b"<html>Not found</html>")
+    monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
+    for _ in range(2):                                      # refused at the second, where the first is forgiven
+        job.start()
+        assert _ended(job) and job.state["error"]
+    assert listenbrainz_auth.submitting() and not listenbrainz_auth.refused() and _refused(statistics) == NEW
+
+    listenbrainz_auth.token_refused(listenbrainz_auth.credentials()[1])
+    statistics.publish(NEWER)
+    job.start()
+    assert _ended(job) and lb.loaded_version() == NEWER and _refused(statistics) is None
+    assert listenbrainz_auth.refused()
+    lb.delete_dump()
+    assert listenbrainz_auth.refused() and not listenbrainz_auth.submitting()
 
 
 @pytest.mark.parametrize("place", ["lb_dump_load.rebuild_indexes", "lb_dump_load._mark_loaded"],

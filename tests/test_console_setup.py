@@ -1384,7 +1384,7 @@ def test_a_first_start_has_no_log_to_keep(checkout, monkeypatch):
     assert docker.asked == ["ps", "up"] and not (checkout / "host" / "logs").exists()
 
 
-def test_a_start_past_composes_wait_is_followed_while_a_one_time_step_is_at_work(checkout, monkeypatch):
+def test_a_start_past_composes_wait_is_followed_while_a_one_time_step_is_at_work(checkout, monkeypatch, capsys):
     """B-618: a release's one-time step on a large library outlasts
     `up --wait`; the setup asks as the host agent's update does, and stops
     with compose's words only where no step is at work."""
@@ -1393,14 +1393,20 @@ def test_a_start_past_composes_wait_is_followed_while_a_one_time_step_is_at_work
     monkeypatch.setattr(setup, "run", lambda args, **kw: (
         subprocess.CompletedProcess(args, 0 if up and followed else 1, b"", b"container sautium-backend is unhealthy")
         if "up" in args else run(args, **kw)))
-    monkeypatch.setattr(setup.agent, "_through_steps", lambda root: followed.append(root) or True)
+
+    def follows(root, at_work):
+        followed.append(root)
+        at_work()
+        return True
+    monkeypatch.setattr(setup.agent, "_through_steps", follows)
     up = True
     setup.start()
     assert followed == [checkout]
+    assert "Sautium is still preparing its database: the start goes on." in capsys.readouterr().out
     up = False                                  # an `up` that failed before it reached the node fails again
     with pytest.raises(setup.Stop, match="Sautium did not start"):
         setup.start()
-    monkeypatch.setattr(setup.agent, "_through_steps", lambda root: False)
+    monkeypatch.setattr(setup.agent, "_through_steps", lambda root, at_work: False)
     with pytest.raises(setup.Stop, match="Sautium did not start:\n    container sautium-backend is unhealthy"):
         setup.start()
 

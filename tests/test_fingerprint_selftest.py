@@ -332,6 +332,28 @@ def test_a_long_file_prints_though_its_decode_ends_on_the_broken_pipe(monkeypatc
 
 
 @needs_the_tools
+def test_a_slice_prints_through_an_ffprobe_that_ends_its_csv_line_with_a_comma(monkeypatch, tmp_path):
+    """A slice of a DJ mix, one long MP3 with its cue sheet: its stream has a
+    Replay Gain's side data, and FFmpeg builds of 2024 end the csv line of
+    such a stream with a comma ("fltp,"). It read as a sample format nobody
+    knows, and no slice had an address. (The image's ffmpeg writes no MP3 and
+    its ffprobe no comma: that ffprobe is made here.)"""
+    import subprocess
+    mix = tmp_path / "mix.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=60:c=pink:r=44100:a=0.3",
+                    "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", str(mix)], check=True, timeout=120)
+    fpcalc = shutil.which("fpcalc")
+    here = provenance._run_piped(fpcalc, str(mix), 10.0, 50.0)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _tool(tools / "ffprobe", f"""said=$({shutil.which("ffprobe")} "$@") || exit $?
+case "$*" in *csv=*) echo "$said," ;; *) echo "$said" ;; esac
+""")
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    assert provenance._run_piped(fpcalc, str(mix), 10.0, 50.0) == here
+
+
+@needs_the_tools
 @pytest.mark.parametrize("written, printed", [
     ("head -c 7056044", False),     # 40 s of the window, then an error: fpcalc would print those 40 s
     ("cat", True),                   # the whole window and more: the error comes after fpcalc stopped reading

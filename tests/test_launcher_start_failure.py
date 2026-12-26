@@ -6,7 +6,10 @@ says where the log is when the report itself cannot be made."""
 
 import ast
 import logging
+import os
 import re
+import subprocess
+import sys
 import threading
 import types
 
@@ -235,3 +238,109 @@ def test_a_report_that_cannot_be_made_says_where_the_log_is(data_dir, monkeypatc
     assert entry.save_report(data_dir, "ImportError: x") == (
         f"Report not saved: [Errno 28] No space left on device. "
         f"The log: {data_dir / 'launcher.log'}")
+
+
+# ── a tree an update left of two versions ─────────────────────────────────
+
+@pytest.fixture
+def half_laid(tmp_path, monkeypatch):
+    """`<data>/app` as `git reset --hard` leaves it when it is cut in the
+    middle of desktop/: this release's __main__.py and launcher.py, not yet
+    the module they came with, git's lock, HEAD at the release before."""
+    for key, value in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                       "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+                       "XDG_DATA_HOME": str(tmp_path), "LOCALAPPDATA": str(tmp_path), "DISPLAY": "",
+                       "SAUTIUM_BOOTSTRAP": "an older installer's"}.items():
+        monkeypatch.setenv(key, value)
+    app = tmp_path / "Sautium" / "app"
+    desktop = app / "desktop"
+    desktop.mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=app, check=True, capture_output=True, text=True).stdout.strip()
+
+    def lay(**files):
+        for name, text in files.items():
+            (desktop / f"{name}.py").write_text(text)
+    git("init", "-q", "-b", "main")
+    lay(__init__="", __main__="the old one's\n", launcher="def main():\n    print('the old launcher starts')\n",
+        utils="OLD = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "the release before")
+    lay(__main__=(REPO_ROOT / "desktop" / "__main__.py").read_text(),
+        launcher="from desktop import proxies\nfrom desktop.utils import OLD\n", proxies="", new_step="")
+    (desktop / "lent").mkdir()
+    (desktop / "lent" / "keep.txt").write_text("the release's\n")
+    git("add", ".")
+    git("commit", "-qm", "this release")
+    git("update-ref", "refs/sautium/releases/v0.3.22", "HEAD")
+    git("update-ref", "refs/sautium/releases/v0.3.9", "HEAD~1")
+    git("reset", "-q", "HEAD~1")
+    (desktop / "proxies.py").unlink()
+    (desktop / "mine.py").write_text("the owner's\n")
+    theirs = (desktop / "lent").rename(tmp_path / "theirs")
+    (desktop / "lent").symlink_to(theirs)
+    (app / ".git" / "index.lock").write_text("")
+
+    def start():
+        ran = subprocess.run([sys.executable, "-m", "desktop"], cwd=app, capture_output=True, text=True, timeout=60)
+        return ran.stdout.strip()
+    return types.SimpleNamespace(app=app, git=git, start=start, lock=app / ".git" / "index.lock",
+                                 kept=app.parent / "local-edits", theirs=theirs / "keep.txt",
+                                 mixed=lambda: "proxies" in (desktop / "launcher.py").read_text())
+
+
+@pytest.mark.parametrize("also", ["", "the index damaged", "this mending cut too"])
+def test_a_half_laid_tree_starts_as_the_version_it_was(half_laid, also):
+    """Its bootstrap is the installer's, and one from before 0.3.20 looks for
+    no cut: every start said "Sautium could not start" until a reinstall."""
+    git_dir = half_laid.app / ".git"
+    if also == "the index damaged":
+        (git_dir / "index").write_bytes(bytes((git_dir / "index").stat().st_size))
+    elif also:
+        for name in ("index.whole", "index.whole.lock"):
+            (git_dir / name).write_text("half")
+    assert half_laid.start() == "the old launcher starts"
+    assert half_laid.git("status", "--porcelain", "--untracked-files=no") == "" and not half_laid.lock.exists()
+    assert not list(git_dir.glob("index.*"))
+    assert half_laid.git("ls-files", "--others", "--", "desktop/*.py") == "desktop/mine.py"
+    assert half_laid.theirs.exists()                # a link's: not laid here
+    if also != "the index damaged":
+        [patch] = half_laid.kept.iterdir()
+        assert "+from desktop import proxies" in patch.read_text()
+
+
+def test_a_half_laid_tree_that_cannot_be_put_back_is_tried_again(half_laid, monkeypatch):
+    objects = half_laid.app / ".git" / "objects"
+    objects.rename(objects.with_name("away"))
+    objects.mkdir()
+    assert half_laid.start() == "" and half_laid.lock.exists()
+    monkeypatch.setattr(entry, "__file__", str(half_laid.app / "desktop" / "__main__.py"))
+    with pytest.raises(RuntimeError, match="its files could not be put back: fatal"):
+        entry.back_to_one_version()
+    objects.rmdir()
+    objects.with_name("away").rename(objects)
+    assert half_laid.start() == "the old launcher starts"
+
+
+def test_a_git_still_laying_the_files_is_waited_for(half_laid):
+    at_work = subprocess.Popen(["git", "cat-file", "--batch"], cwd=half_laid.app, stdin=subprocess.PIPE)
+    found = []
+    start = threading.Thread(target=lambda: found.append(half_laid.start()))
+    start.start()
+    start.join(2)
+    assert start.is_alive() and half_laid.mixed()
+    at_work.stdin.close()
+    at_work.wait(10)
+    start.join(30)
+    assert found == ["the old launcher starts"]
+
+
+@pytest.mark.parametrize("whose", ["a developer's", "a copy's on its way to a checkout"])
+def test_a_lock_in_another_tree_is_not_this_ones_to_mend(half_laid, monkeypatch, whose):
+    if whose == "a developer's":
+        monkeypatch.delenv("SAUTIUM_BOOTSTRAP")
+    else:
+        (half_laid.app / ".git" / "refs" / "heads" / "main").unlink()
+    half_laid.start()
+    assert half_laid.mixed() and half_laid.lock.exists() and not half_laid.kept.exists()

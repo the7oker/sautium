@@ -117,7 +117,7 @@ class SettingsDialog(ctk.CTkToplevel):
             row.pack(fill="x", pady=2)
             ctk.CTkLabel(row, text=label, width=100, anchor="w").pack(side="left")
             ctk.CTkEntry(row, textvariable=var, width=80).pack(side="left")
-        self._hint(tab, "Save restarts the backend on the new ports.")
+        self._hint(tab, "Save restarts Sautium on the new ports.")
         ctk.CTkButton(tab, text="Save", width=100, command=self._save).pack(
             anchor="w", padx=10, pady=(8, 0))
         self._save_error = ctk.CTkLabel(tab, text="", text_color=_RED, wraplength=470, justify="left")

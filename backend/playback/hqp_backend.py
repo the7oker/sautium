@@ -1557,7 +1557,9 @@ class HqpBackend(PlayerBackend):
         self._mirror = "step"
         self._lost_by: Optional[str] = None
         # What the mirror was when it was lost: only a tail mirror's playlist
-        # holds HQPlayer's own entries beside ours (_follow_queue)
+        # holds HQPlayer's own entries beside ours, and only a drift's is the
+        # person's own — lost amid the repair behind a Play, and by no word
+        # that hands HQPlayer a list of the node's own (_follow_queue)
         self._lost_from = "step"
         # HQPlayer is to get the queue back at its next answer, and as whose
         # word: "loss", the node's own, made by a loss through a silence or an
@@ -3041,7 +3043,7 @@ class HqpBackend(PlayerBackend):
         self._wake.set()
 
     def _move_mirror(self, state: str, *, by: Optional[str] = None, only_from: tuple = (),
-                     expect: Optional[int] = None) -> bool:
+                     expect: Optional[int] = None, repairs: bool = False) -> bool:
         """Every change of the mirror's state (_mirror), under one lock: to
         `state` — `by`, what a lost one was lost through; a reconverge is due
         after a silence (_reconverge_due), and stays due when HQPlayer refuses
@@ -3072,8 +3074,9 @@ class HqpBackend(PlayerBackend):
                 due = "press" if "press" in (due, self._lost_by) else "loss"
             elif by != "refusal" and (state, due) != ("drift", "press"):
                 due = None
-            if state == "lost" and self._mirror != "lost":
-                self._lost_from = self._mirror
+            if state == "lost":
+                was = self._lost_from if self._mirror == "lost" else self._mirror
+                self._lost_from = "step" if was == "drift" and not repairs else was
             self._mirror, self._lost_by, self._reconverge_due = state, by, due
             if by == "press":
                 self._found = _Found(self._listed, len(self._listed), [])
@@ -3083,7 +3086,7 @@ class HqpBackend(PlayerBackend):
             return asked
 
     def lose_mirror(self, why: str, *, by: str = "silence",
-                    expect: Optional[int] = None) -> bool:
+                    expect: Optional[int] = None, repairs: bool = False) -> bool:
         """HQPlayer's playlist is no mirror of the queue any more: queue edits
         are the queue's alone from now on. Lost through a silence (an
         unanswered add, a filler whose wait gave up, a restart) HQPlayer gets
@@ -3091,8 +3094,10 @@ class HqpBackend(PlayerBackend):
         lost through a refusal of everything — it answered, and took nothing
         — the next play press tries again; lost to an add HQPlayer owes
         (HqpLink.owe), it gets the queue back once it answers that add.
-        `expect`: see _move_mirror. Returns whether it was lost here."""
-        if not self._move_mirror("lost", by=by, expect=expect):
+        `repairs`: amid the repair behind the entry HQPlayer reads, so a drift
+        lost here is the person's list still. `expect`: see _move_mirror.
+        Returns whether it was lost here."""
+        if not self._move_mirror("lost", by=by, expect=expect, repairs=repairs):
             return False
         by = self._lost_by
         logger.warning("%s — %s", why, "HQPlayer gets the queue back once it answers again"
@@ -3256,13 +3261,17 @@ class HqpBackend(PlayerBackend):
             self._in_step()                             # it holds the queue as it is
             return
         if owed == "press" and not found.left(_uris(playlist)):
-            # Made since that Play, which is no word on it: a drift stays, and
-            # to a lost mirror the queue goes back as the node's own word
+            # Made since that Play, which is no word on it: a drift stays —
+            # lost amid the repair behind that Play, it is one again — and to
+            # any other lost mirror the queue goes back as the node's own word
             with self._mirror_lock:
                 if self._found is not found:
                     return                              # a Play since: due as its own
-                self._reconverge_due = owed = "loss" if self._mirror == "lost" else None
+                lost = self._mirror == "lost" and self._lost_from != "drift"
+                self._reconverge_due = owed = "loss" if lost else None
             if owed is None:
+                self._drifted("HQPlayer's playlist was changed since the Play that was to mend it",
+                              only_from=("lost",))
                 return
         if status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             if self._follow_behind(status, playlist, press=owed == "press") is None:
@@ -3408,14 +3417,14 @@ class HqpBackend(PlayerBackend):
             # A drifted playlist a Play's repair met a silence on — its Status,
             # or a removal HQPlayer carries out once it is free: lost through
             # that silence, it gets the queue back at its next answer
-            self.lose_mirror("HQPlayer did not answer the repair behind the entry it reads")
+            self.lose_mirror("HQPlayer did not answer the repair behind the entry it reads", repairs=True)
         elif out == "silent":
             self._local.waits = True
         elif out == "moved":
             pass        # judged again at the pass its end asks for: HQPlayer moved on, an event of its own
         elif out is None:
             self._drifted("HQPlayer did not take a removal behind the entry it reads")
-        elif self._took(items, *out, "behind the entry it reads"):
+        elif self._took(items, *out, "behind the entry it reads", repairs=True):
             head = (not plays_out and reads == layout.entry(q) and self._first_divergence(
                 playlist[:reads.n], layout.before(q) + [layout.items[q - 1]]) is None)
             if head:
@@ -3479,7 +3488,7 @@ class HqpBackend(PlayerBackend):
                     len(layout.items))
         return True
 
-    def _took(self, items: list, taken: list, unsent: int, what: str) -> bool:
+    def _took(self, items: list, taken: list, unsent: int, what: str, *, repairs: bool = False) -> bool:
         """The outcome of a mirror batch — `items` the slots handed over, which
         the queue holds already — under the queue lock: what HQPlayer refused
         while it took others of the batch is a gap of this output, in the
@@ -3488,8 +3497,8 @@ class HqpBackend(PlayerBackend):
         whole, lost by the refusal and no gap — the next play press hands the
         queue over again (every slot a gap would leave nothing to hand, and an
         empty playlist would read as the queue). One notice for what it
-        refused — a batch it took whole ends the last one. Returns whether
-        HQPlayer holds them now."""
+        refused — a batch it took whole ends the last one. `repairs`: see
+        lose_mirror. Returns whether HQPlayer holds them now."""
         sent, answered = items[:unsent], taken[:unsent]
         self._reshaped.difference_update(it.opener().get("token") for it, t in zip(sent, answered) if t)
         self._note_refused(sent, answered)
@@ -3499,9 +3508,9 @@ class HqpBackend(PlayerBackend):
         if unsent < len(items):
             if self._link.owed is not None:
                 self.lose_mirror(f"HQPlayer took {sum(taken)} of the {len(items)} tracks {what}, "
-                                 "an add of them not answered yet", by="owed")
+                                 "an add of them not answered yet", by="owed", repairs=repairs)
             else:
-                self.lose_mirror(f"HQPlayer took {sum(taken)} of the {len(items)} tracks {what}")
+                self.lose_mirror(f"HQPlayer took {sum(taken)} of the {len(items)} tracks {what}", repairs=repairs)
             return False
         if items and not any(taken):
             self.lose_mirror(f"HQPlayer refused all {len(items)} tracks {what}", by="refusal")
@@ -3753,7 +3762,8 @@ class HqpBackend(PlayerBackend):
                                 and self._queue.view()[1:] == (version, False)
                                 and link.edits == edits):
                             self._foreign_judged = foreign or self._foreign_judged
-                            if self._judge_mirror(hqp_playlist, status, expect=mirror):
+                            if self._judge_mirror(hqp_playlist, status, expect=mirror,
+                                                  follows=self._converge_due):
                                 with self._verify_lock:
                                     self._verify_mirror = self._take_unread = self._return_may_be_restart = False
                                 edited, judged = self._edited, listed
@@ -3870,16 +3880,18 @@ class HqpBackend(PlayerBackend):
                     if self._judge_rest(status, playing):
                         # The spot set on this reading: what HQPlayer reads, said with it
                         playing = self._playing(status) or playing
-                    if self._converge_due and not self._start_under_way():
-                        self._converge_due = False
-                        threading.Thread(target=self._converge_after_build, daemon=True,
-                                         name="hqp-rebind").start()
                     link.build.answering(_building(status) and self._embedded())
                     hqp_meter.meter.set_gain(None if status.track_gain is None
                                              else status.volume + status.track_gain)
                     self._last_entry = Entry.read(status) or self._last_entry
                     prev, prev_at = self._before, self._before_at
                     self._before, self._before_at = (status, playing), read_at
+                    if self._converge_due and not self._start_under_way():
+                        # Behind the reading kept: it asks whether HQPlayer was
+                        # read stopped (_start_on_its_way)
+                        self._converge_due = False
+                        threading.Thread(target=self._converge_after_build, daemon=True,
+                                         name="hqp-rebind").start()
                     if prev is not None:
                         self._at_horizon(prev, status)
                     if (parked and self._rate_refused and not self._rate_woken
@@ -3954,7 +3966,7 @@ class HqpBackend(PlayerBackend):
                         if moving and not runs_on:
                             # A transit answer's position is the entry before's,
                             # running on: nothing of this one played yet
-                            self._spot_played(playing)
+                            self._spot_played(playing, read_at)
                         self._read_ours = playing[1]
                         self._last_tick = self._status_of(
                             status, playing, position, length,
@@ -4888,7 +4900,7 @@ class HqpBackend(PlayerBackend):
         logger.info("another controller took HQPlayer while slot %s waited for its stream — "
                     "Play starts it there", slot)
 
-    def _spot_played(self, playing: tuple) -> None:
+    def _spot_played(self, playing: tuple, read_at: float) -> None:
         """HQPlayer plays the spot's very item — its position moving on the
         same take since the tick before, the evidence a start was taken after
         all: an advance or a start of ours judged before HQPlayer played it
@@ -4901,11 +4913,14 @@ class HqpBackend(PlayerBackend):
         HQPlayer plays another entry of ours on a take no command of the
         node's made since (the person's start in its own window: ROON-COEX
         §6.1 P8) — Pause then Play restarted the refused track — never a
-        takeover's: another controller's entry is not ours. Called on the
-        poller."""
+        takeover's: another controller's entry is not ours. An answer asked
+        for (`read_at`) before that rule left the spot tells of what played
+        before it, and spends none. Called on the poller."""
         with self._spot_lock:
             held = self._spot
             if held is None or playing[1] is None or playing[2]:
+                return
+            if read_at <= self._rest_left:
                 return
             # HQPlayer 5 names no take: a take command of the node's since the
             # rest made the one that plays
@@ -6567,7 +6582,7 @@ class HqpBackend(PlayerBackend):
         return None
 
     def _judge_mirror(self, playlist: list, status, *, expect: int,
-                      layout: Optional[_Layout] = None) -> bool:
+                      layout: Optional[_Layout] = None, follows: bool = False) -> bool:
         """The canary: HQPlayer's playlist against the queue without its gaps,
         read together while the mirror's state had changed `expect` times. The
         same, it is in step. Otherwise, back from a silence (_verify_mirror)
@@ -6590,7 +6605,10 @@ class HqpBackend(PlayerBackend):
         emptied or cut short — and stays one though the queue takes that
         file later. `layout`: what HQPlayer was handed, where an
         edit judges the playlist it listed before the queue it acts on
-        changes (_entry_read); the queue's own by default."""
+        changes (_entry_read); the queue's own by default. `follows`: slots
+        re-bound under it are still to be handed over (_converge_due), so a
+        playlist of the node's own entries is what they have yet to change,
+        no edit."""
         if layout is None:
             layout = self._layout()
         self._listed = _uris(playlist)
@@ -6643,7 +6661,7 @@ class HqpBackend(PlayerBackend):
                 return False
         elif self._mirror == "tail" and self._tail_holds(playlist, layout, status):
             return True
-        elif self._mirror in ("step", "tail"):
+        elif self._mirror in ("step", "tail") and (self._edited or not follows):
             self._drifted("HQPlayer's playlist drifted from the canonical queue (an external edit?)",
                           expect=expect)
         if restarted and not same and status.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
@@ -7126,6 +7144,10 @@ class HqpBackend(PlayerBackend):
             # the mirror, HQPlayer is handed the queue from this slot afresh
             self._move_mirror("lost", by="press")
             return self._press(item, 0)
+        if self._converge_due and not self._starts_already(item):
+            # Slots re-bound are still to be handed over: HQPlayer's entries
+            # do not stand at the queue's places
+            return self._press(item, 0, afresh=True)
         if self._mirror != "step" or self._live(self._pressed) is not None or self._taken():
             if not self._link.word_waiting() and self._starts_already(item):
                 return True                 # decided as it is asked: a press waits for no turn
@@ -7264,6 +7286,7 @@ class HqpBackend(PlayerBackend):
                         return self._start_held(h, *owed, fallback=True, spends=None)
                 if not h.play():
                     return HQPlayerClient.refusal(h)
+                self._spent(None)
                 if last.state == "paused" and self._mirror in ("lost", "drift"):
                     self._list_found(h)
                 return None
@@ -8527,11 +8550,11 @@ class HqpBackend(PlayerBackend):
         resumes at the slot it was on — the spot it held, if one — unless a
         start waits for its stream: a hand-over would supersede it, so the
         playlist is marked no mirror and that start hands HQPlayer the queue
-        as a play press once it lands; nor while a start is under way (the
-        node's own, HQPlayer between two entries as it moves on by itself):
-        a hand-over would stop it, and the playlist follows once it is over
-        (_converge_due). Raises Building while HQPlayer builds: the caller
-        follows up once it is done."""
+        as a play press once it lands; nor while a start is on its way (the
+        node's own, HQPlayer between two entries as it moves on by itself,
+        read or not: _start_on_its_way): a hand-over would stop it, and the
+        playlist follows once it is over (_converge_due). Raises Building
+        while HQPlayer builds: the caller follows up once it is done."""
         if self._mirror not in ("step", "tail"):
             return
         if self._taken():
@@ -8586,7 +8609,7 @@ class HqpBackend(PlayerBackend):
                 if self._parked_now() is not None:
                     self._drifted("the queue changed under a start that waits for its stream")
                     return
-                if self._start_under_way():
+                if self._start_on_its_way():
                     self._converge_due = True
                     return
                 playing = self._playing(status, mutating=True)

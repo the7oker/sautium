@@ -217,7 +217,9 @@ failed start: the steps run in a session named for them
 (`db_migrate.STEPS_APP`), and while it is there and the database was asked
 something in the last ten minutes — or a step was recorded done in them — the
 agent and the console setup follow the container by Docker's events, an hour
-and a half more at the longest; a container that died and started again is not followed;
+and a half more at the longest (since 2026-12-26 the setup says so, and the
+launcher asks its own node the same past its two minutes, says it in the
+window and waits on: `backend_serve.steps_at_work`); a container that died and started again is not followed;
 since 2026-11-29 what needs no build is asked before the
 survey and the build — the database up (started by the update where the
 node was stopped and stopped again where nothing moved; a running one is
@@ -523,7 +525,8 @@ toast at its onset, its dimmed row in Settings › Library). One the system
 refuses to let the node read (a permission, a share's password) is judged
 the same and said apart, with the system's own reason, on the page and in the
 log (since 2026-12-23, `scanner.folder_refused`; since 2026-12-25 on its
-albums' own pages too, B-615: `away.refused`). A folder leaves
+albums' own pages too, B-615: `away.refused`, and since 2026-12-26 on a tile,
+in a row and at a refused tap, B-633: why `refused`, `sql_queries.NOT_HERE`). A folder leaves
 only by the owner's confirmed "Forget this disk and its albums", connected
 or not — what only its files held goes, as every removal takes; listens and
 a heard or analysed track stay. A disk plugged in that the library never had

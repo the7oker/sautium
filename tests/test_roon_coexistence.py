@@ -6471,9 +6471,11 @@ def _the_folder_went_unseen(monkeypatch) -> list:
     would start is not there (scanner.check_folder) finds the folder gone
     and records it. The ways in then follow the record as the database's
     query does — a file under a folder that does not answer is a stream to
-    come (playback.substitute.native_plays; the query itself is
-    tests/test_reach_db.py's). Returns the looks asked for (each: whether it
-    was waited for)."""
+    come (playback.substitute.native_plays) — and so does the lane's word on
+    a slot where nothing streams (not_here_whys): asked of no database, it
+    broke, and the row's "could not be fetched" raced the Play's refusal. The
+    queries themselves are tests/test_reach_db.py's. Returns the looks asked
+    for (each: whether it was waited for)."""
     import scanner
     from playback import substitute
     monkeypatch.setattr(scanner, "_looks", {})
@@ -6491,6 +6493,8 @@ def _the_folder_went_unseen(monkeypatch) -> list:
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
         substitute._stream_play(it) if it.source.get("kind") == "track" or under_it(it) else None
         for it in items])
+    monkeypatch.setattr(substitute, "not_here_whys", lambda items: [
+        "disk" if under_it(it) else None for it in items])
     return looks
 
 
@@ -6568,6 +6572,15 @@ def test_a_play_of_the_queue_held_whose_folder_went_unseen_sends_a_shared_hqplay
                                                              for r in rows), rows
         else:
             monkeypatch.setattr(streaming_service, "is_enabled", lambda: False)
+            refuse = mgr._refuse_if_none_opens
+
+            def once_the_lane_said_why(backend, items):
+                # The ways in read again wake the lane, which settles the
+                # slots beside this Play: the refusal is the same after it
+                assert _wait(lambda: all((it.play or {}).get("kind") == "unplayable" for it in items)), [
+                    it.play for it in items]
+                refuse(backend, items)
+            monkeypatch.setattr(mgr, "_refuse_if_none_opens", once_the_lane_said_why)
             with pytest.raises(HTTPException) as refused:
                 player_router.play()
             assert (refused.value.status_code, refused.value.detail) == (409, _NOT_HERE)
