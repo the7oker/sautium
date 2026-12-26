@@ -1903,6 +1903,12 @@ proxy, a long path, a first start with no network.
   whose checkout was cut is a copy still: the launcher starts on it, where a
   bootstrap took git's lock for a cut update and, with no network, laid the
   installer's files again.
+- **git on Windows goes through a junction as through a folder**: it lists what
+  one leads to as the tree's, and lays its own files there. So a listed name is
+  deleted only where its folder resolves inside the tree
+  (`updater._unlink_ours`), and a junction where the release has a folder is
+  removed before git lays anything, what it leads to left as it is
+  (`_part_junctions`, since 2026-12-26).
 - **The looks for updates and the update take the tree in turn**
   (`updater._in_turn`). The look at the start does not take the button; one
   that lagged went on after the update the person had made meanwhile and put
