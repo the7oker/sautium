@@ -1205,7 +1205,7 @@ class HqpLink:
         for n, kind in self._pending.items():
             if n > item.n and kind in by:
                 return _WHY[kind]
-        if item.generation is not None and item.queue.generation != item.generation:
+        if item.generation is not None and item.queue.replaced_since(item.generation):
             return _WHY["queue"]
         return None
 

@@ -2775,7 +2775,7 @@ class HqpBackend(PlayerBackend):
                 return
             with self._intent("select", slot=start[0].n) as att:
                 # Aimed as it is watched: the window keeps the bytes for it
-                # until HQPlayer reads them (_start_slot)
+                # until HQPlayer reads them (_start_target)
                 att.aim(park.item, park.second)
                 self._start_entry(*start, fallback=False, item=park.start)
         background(f"HQPlayer: the start of slot {self._queue.index_of(park.item)} that "
@@ -6410,7 +6410,8 @@ class HqpBackend(PlayerBackend):
         # new album's Play, or another slot of a mixed queue, builds before a
         # tick judges the check again (_rate_notice_now's guard)
         check = self._rate_check
-        command, slot = building.get("command"), self._start_slot()
+        target = self._start_target()
+        command, slot = building.get("command"), target[0] if target is not None else None
         if (command not in _START_COMMANDS or check is None
                 or self._rate_gen != self._queue.generation
                 or not (slot == self._rate_slot or (slot is None and command == "Play"))):
@@ -6499,10 +6500,32 @@ class HqpBackend(PlayerBackend):
         slot = self._queue.index_of(target[0]) if target is not None and target[0] is not None else None
         return (slot, target[0], target[1]) if slot is not None else None
 
-    def _start_slot(self) -> Optional[int]:
-        """The queue slot a start under way goes to (_start_target), or None."""
-        target = self._start_target()
-        return target[0] if target is not None else None
+    def start_slot(self) -> Optional[int]:
+        return self._heads_for()
+
+    def _heads_for(self, now: Optional[TrackStatus] = None) -> Optional[int]:
+        """The slot a start on its way goes to (PlayerBackend.start_slot):
+        one that waits for its stream, a play press's — or the spot a Pause
+        or a Stop it holds leaves — the attempt's, one nothing watches any
+        more that HQPlayer may still be making (_unheard), or HQPlayer's own
+        advance no tick has read, as `now`, the Status of the caller's own
+        sequence, finds it. A queue mutation asks it of the queue as it
+        stands, whatever words it holds itself."""
+        park = self._parked_now()
+        if park is not None:
+            return self._queue.index_of(park.item)
+        with self._press_lock:
+            press = self._leading()
+            newest = press.newest() if press is not None else None
+        if press is not None:
+            at = self._resolved(newest)
+        else:
+            att = self._attempt
+            at = att.target if att is not None and att.under_way() else self._unheard
+            before, played = self._before or (None, None)
+            if at is None and now is not None and before is not None and self._goes_on(before, now):
+                at = (self._moves_on_to(played),)
+        return self._queue.index_of(at[0]) if at is not None and at[0] is not None else None
 
     def _start_under_way(self) -> bool:
         """Is a start under way? One a play press or a queue mutation holds,
@@ -6540,12 +6563,17 @@ class HqpBackend(PlayerBackend):
         hands it? Asked by the poller of each reading, so that one that waits
         costs no request and no thread, and by the reconverge of the one it
         acts on. Not while a stop is under way, nor stopped with a start on
-        its way into it (_start_on_its_way); nor while it reads the entry the
+        its way into it (_start_on_its_way), nor playing what it leaves for
+        one (start_slot); nor while it reads the entry the
         reconverge found no place for in the queue (_stands_on): that one is
         asked for again once HQPlayer leaves it, stops, or the queue changes."""
         if status.state == PlaybackState.STOPPED:
             return not self._start_on_its_way()
-        return status.state != PlaybackState.STOPREQ and self._stands(status) != self._stands_on
+        if status.state == PlaybackState.STOPREQ or self._stands(status) == self._stands_on:
+            return False
+        starts = self.start_slot() if self._parked_now() is None else None
+        playing = self._playing(status, mutating=True) if starts is not None else None
+        return starts is None or (playing is not None and playing[0] == starts)
 
     def _stands(self, status) -> tuple:
         """The entry HQPlayer reads, on this take of it, and the queue it was
@@ -7649,13 +7677,13 @@ class HqpBackend(PlayerBackend):
 
     def _press_begin(self, press: _Press):
         """The press's first step, under the queue lock. A new queue since
-        (a replace, the radio) took HQPlayer itself: nothing (None). In step
+        (a replace) took HQPlayer itself: nothing (None). In step
         again meanwhile — a reconverge, the canary — nothing is rebuilt
         (_IN_STEP). Otherwise each slot's way in is read again and HQPlayer
         is handed the queue as it stands; the queue's edits are its own until
         the press ends (the mirror lost to it). Returns the layout handed
         over and each slot's way in as it was (_slot_key)."""
-        if self._queue.generation != press.generation:
+        if self._queue.replaced_since(press.generation):
             return None
         if self._mirror == "step":
             return _IN_STEP
@@ -7681,7 +7709,7 @@ class HqpBackend(PlayerBackend):
         intent came last: HQPlayer stays stopped where the press was asked to
         start, and a Pause or a Stop stops it there when the press rebuilt
         nothing."""
-        void = (self._queue.generation != press.generation
+        void = (self._queue.replaced_since(press.generation)
                 or self._link.superseded(press.item) is not None)
         took, holds = not void, None
         if not void and taking is not _IN_STEP:
@@ -7798,7 +7826,7 @@ class HqpBackend(PlayerBackend):
         nothing superseded its hand-over (a new queue's intent, a switch
         away); None for one overtaken: no play intent joins it, and it hands
         HQPlayer no queue the reconverge should wait for."""
-        if (press is None or press.generation != self._queue.generation
+        if (press is None or self._queue.replaced_since(press.generation)
                 or self._link.superseded(press.item) is not None):
             return None
         return press
@@ -8618,10 +8646,9 @@ class HqpBackend(PlayerBackend):
                         self._parked = None
                     self._park(took, 0, _PENDING, start=park.start)
         if kind == "clear":
-            # The radio's clear keeps the playing slot alone: nothing behind it
-            self._horizon = None
-            with self._late_lock:
-                self._late = []
+            # The radio's clear keeps one slot alone, nothing behind it: the
+            # horizon where a start on its way waits for that slot's stream
+            self._place_horizon(self._queue.snapshot(), None)
         if kind == "rebind":
             try:
                 self._converge_mirror()
@@ -9493,33 +9520,69 @@ class HqpBackend(PlayerBackend):
             raise OutputRefused(f"HQPlayer did not remove it: {refusal}")
         return True
 
-    def queue_clear_after_current(self, archive: Callable[[], None]) -> bool:
+    def queue_clear_after_current(self, archive: Callable[[], None], at: Optional[int]) -> tuple:
         """Radio start. PlaylistClear keeps the reading slot intact — it
         erases everything queued around the current track while the seed
-        plays on. A new queue: what was left to start is superseded. The
-        session rotation (`archive`, handed to the writer) runs in the same
-        command sequence, before the clear: busy or lent, the sequence is
-        refused before either; a clear HQPlayer
-        refuses leaves the queue as it is (mirror-first), and the radio
-        follows it, history rotated; one it leaves unanswered within its wait
-        is the queue's — the radio goes on, the mirror lost, and HQPlayer
-        clears once its silence is over. Playing or paused on the slot the
-        queue keeps, HQPlayer holds the queue after it — in step, a tail
-        mirror too; moved on from that slot meanwhile, the mirror is lost.
-        Stopped, HQPlayer reads no entry its clear would keep: what it left
-        is no mirror of the queue's seed, and it gets the queue back at its
-        next answer (_reconverge). While another controller holds HQPlayer
-        (_taken) the clear is the queue's alone — nothing sent — and the
-        press that takes HQPlayer back hands the radio's queue over."""
+        plays on. The seed is the track of a start on its way (start_slot),
+        else the one HQPlayer reads in the clear's own sequence, else `at`: a
+        queue edit as any other, it supersedes no start. The session rotation
+        (`archive`, handed to the writer) runs in the same command sequence,
+        before the clear: busy or lent, the sequence is refused before
+        either; a clear HQPlayer refuses leaves the queue as it is
+        (mirror-first), and the radio follows it, history rotated; one it
+        leaves unanswered within its wait is the queue's — the radio goes on,
+        the mirror lost, and HQPlayer clears once its silence is over.
+        Reading the seed, HQPlayer holds the queue after it — in step, a tail
+        mirror too. With a start on its way into HQPlayer to an entry it does
+        not read yet, the clear would take that entry away: it is the queue's
+        alone, and HQPlayer gets the queue behind that start ("behind",
+        _reconverge) — or from the play press that makes it. What HQPlayer
+        still plays then, as under a start that waits for its stream, is the
+        node's own removal playing out (_Passing). Stopped with no start,
+        HQPlayer reads no entry its clear would keep: what it left is no
+        mirror of the queue's seed, and it gets the queue back at its next
+        answer. While another controller holds HQPlayer (_taken) the clear is
+        the queue's alone — nothing sent — and the press that takes HQPlayer
+        back hands the radio's queue over."""
+        starts, passing = self.start_slot(), None
+        at = starts if starts is not None else at
+
+        def keep(reads: Optional[int] = None, now: Optional[TrackStatus] = None) -> Optional[int]:
+            """The seed, and the person's words held from here on, counted
+            from it: a tap that waited its turn ahead of the clear went first,
+            a start of its own, and none comes between the hold and the look
+            for one. Returns the slot of a start on its way."""
+            nonlocal at
+            seed, last = self._queue.item_at(at) if at is not None else None, self._last_tick
+            second = int(last.position) if last is not None and last.queue_index == at else 0
+            self._hold_words([seed] if seed is not None else [], stops=False,
+                             base=(seed, second) if seed is not None else None, owes=False)
+            starts = self._heads_for(now)
+            slot = starts if starts is not None else reads
+            if slot is not None and slot != at:
+                at, seed = slot, self._queue.item_at(slot)
+                self._held_from([seed], seed)
+            return starts
+
         def clear(h: HQPlayerClient) -> tuple:
+            nonlocal passing
             self._link.refuse_edits()           # before the rotation: neither goes
             archive()
-            now = h.get_status()
+            now, asked = h.get_status(), h.sent_at
             playing = self._playing(now, mutating=True) if now is not None else None
-            if now is not None and self._plays_out(now) is not None:
+            passing = self._plays_out(now) if now is not None else None
+            if passing is not None:
                 playing = None                  # the node's own removal: no slot it keeps
-            return _hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear"), now, playing
-        self._link.refuse_edits()           # before it is numbered: it supersedes nothing
+            busy = now is not None and now.state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+            reads = playing[0] if busy and playing is not None and not playing[2] else None
+            starts = keep(reads, now)
+            if reads and reads != at:
+                passing = _Passing(self._queue.item_at(reads), (), now.track_serial, Entry.read(now), asked)
+            if starts is not None and reads != at and self._parked_now() is None:
+                return True, now, None, True
+            return (_hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear"), now,
+                    reads if passing is None else None, False)
+        self._link.refuse_edits()
         if self._taken() or self._rests_on_another():
             # Another controller holds HQPlayer, or HQPlayer rests on its
             # playlist (Roon's stream before its Play): that playlist is not
@@ -9528,39 +9591,41 @@ class HqpBackend(PlayerBackend):
             archive()
             self._drifted("another controller holds HQPlayer")
             self.poke()
-            return True
-        last = self._last_tick
-        seed = self._queue.item_at(last.queue_index) if last is not None else None
-        with self._handing([seed] if seed is not None else [], stops=False,
-                           base=(seed, int(last.position)) if seed is not None else None,
-                           owes=False, intent="queue") as n:
-            cleared, now, playing = self._cmd(clear, "queue", number=n)
-        if cleared is None:
+            return True, at
+        with self._press_lock:
+            pressed = self._leading() is not None
+        if pressed:
+            # The play press hands HQPlayer the queue as it then stands, or
+            # finds it changed at its end (_follow_edits)
+            archive()
+            keep()
+            if self._mirror != "lost":
+                self.lose_mirror("a radio began while a play press ran", by="behind")
+            return True, at
+        cleared, now, reads, behind = self._cmd(clear)
+        if cleared is not False and passing is not None:
+            with self._passing_lock:
+                self._passing = passing
+        if behind:
+            self.lose_mirror("a radio began with a start on its way", by="behind")
+        elif cleared is None:
             # HQPlayer clears once its silence is over: the radio goes on, and
             # HQPlayer gets the queue back once it answers again
             self.lose_mirror("HQPlayer did not answer the radio's clear")
-            self.poke()
-            return True
-        busy = now is not None and now.state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
-        passing = self._plays_out(now) if busy else None
-        # The queue keeps the slot its last status named (clear_for_radio)
-        kept = self._last_tick.queue_index if self._last_tick is not None else None
-        if cleared and passing is not None:
-            # The node's own removal plays out: the clear kept its entry —
+        elif cleared and passing is not None:
+            # What the queue let go plays out: the clear kept its entry —
             # HQPlayer's first now — and what the radio adds goes behind it
             # (the queue keeps nothing before it): a tail mirror, never in step
             passing.entry = Entry(1)
             self._move_mirror("tail")
-        elif cleared and busy and playing is not None and not playing[2] and playing[0] == kept:
+        elif cleared and reads is not None:
             # It kept the entry it reads, the slot the queue keeps: whatever
             # the mirror was (a tail), HQPlayer holds the queue now
             self._in_step()
-        elif cleared and busy and playing is not None and not playing[2]:
-            self.lose_mirror("a radio began while HQPlayer moved on from the slot it keeps")
-        elif cleared and not busy:
+        elif cleared and (now is None or now.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED)):
             self.lose_mirror("a radio began while HQPlayer read no entry to keep")
         self.poke()
-        return cleared
+        return cleared is not False, at
 
     def queue_reorder(self, plan: ReorderPlan) -> dict:
         """Execute a validated reorder plan against HQPlayer's append/remove

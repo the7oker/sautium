@@ -2476,8 +2476,9 @@ class PlaybackManager:
             return step()
 
     def clear_for_radio(self, archive: Callable[[], None], station: Callable[[], None]) -> int:
-        """Radio start: clear everything after the playing slot (the seed
-        plays on). `archive` — the session rotation radio starts with — runs
+        """Radio start: clear everything around the playing slot — the seed
+        plays on — or around the one a start on its way goes to: a queue edit
+        as any other, it takes no start back. `archive` — the session rotation radio starts with — runs
         in the output's own clear, before it (queue_clear_after_current): an
         output that cannot be asked (busy, lent, gone) refuses before either.
         `station`, the radio entry, makes the queue a station in the same
@@ -2491,8 +2492,7 @@ class PlaybackManager:
         is: around the deck's track, its second kept, nothing playing."""
         with self._output_mutation(self._attached) as backend:
             if backend is not None:
-                cleared = backend.queue_clear_after_current(archive)
-                at = self._latest_status.get("track_index")
+                cleared, at = backend.queue_clear_after_current(archive, self._latest_status.get("track_index"))
             else:
                 archive()
                 cleared, at, spot = True, self._last_slot if self._last_slot >= 1 else 1, self.spot()

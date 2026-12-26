@@ -983,10 +983,13 @@ comes after the control port answers again — so neither can end the wait.
       that HQPlayer builds stopped on no entry, its own advance between two
       tracks, read or not (on HQPlayer 5, which names no take, told by the
       last seconds of an entry with one after it) — or the queue changed, but
-      by an append, while HQPlayer took it for a play press; and so is a queue
-      that moved on over a list that stands exactly as the node left it (the
-      attach, below). While HQPlayer stands on no entry so, Next and Previous
-      count from that start's slot, as from a parked start's;
+      by an append, while HQPlayer took it for a play press — or a radio
+      began with a start on its way to an entry HQPlayer did not read yet
+      (since 2026-12-26, B-678: its clear would take that entry away, so
+      nothing is sent); and so is a queue that moved on over a list that
+      stands exactly as the node left it (the attach, below). While HQPlayer
+      stands on no entry so, Next and Previous count from that start's slot,
+      as from a parked start's;
     - *a refusal* of every file of a mirror, or of a person's replace after
       its Stop: no slot becomes a gap (every slot a gap would read as an empty
       queue held), and the next Play hands the queue over again.
@@ -1104,7 +1107,9 @@ comes after the control port answers again — so neither can end the wait.
     repair, Previous (the slot before it, as a press: HQPlayer's own would
     leave the removed entry behind the one it lands on) and Next (HQPlayer's
     own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
-    entry then, the radio behind it. A new order made while it plays out is
+    entry then, the radio behind it — and what HQPlayer still plays under a
+    radio begun on another track's start is known the same way (since
+    2026-12-26). A new order made while it plays out is
     refused: the reorder route asks for a playing slot (409). Left with it
     (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
     answered late — or a tick read just before it — loses it, reported as
@@ -1159,9 +1164,9 @@ comes after the control port answers again — so neither can end the wait.
     about to hand. The reconverge's repair lists the playlist again with its
     Status: one that changed since its first read has nothing removed
     from it — the entry playing least of all. A radio begun on
-    it while HQPlayer reads the slot the queue keeps leaves it in step — the
-    clear keeps the entry HQPlayer reads, the queue the slot it reads; begun
-    once HQPlayer moved on from that slot, it loses it.
+    it leaves it in step: the clear keeps the entry HQPlayer reads, and the
+    queue that entry's slot — the one HQPlayer moved on to since its last
+    status too (since 2026-12-26; till then the mirror was lost there).
   - **Drifted** by an edit made outside this node or a mirror step HQPlayer
     did not take: never reconciled on its own, and never edited by the
     queue's places — a remove, a reorder, a "play next" are the queue's
@@ -1250,8 +1255,8 @@ comes after the control port answers again — so neither can end the wait.
     stops HQPlayer for a Pause or a Stop made meanwhile. A Seek decides
     nothing about playing: it changes the second of the newest word — the
     newest start's (a start of its own, the same target), or after a Pause
-    or a Stop only the spot the press leaves. A new queue (a replace, the
-    radio) is the newest word as it is asked: what the hand-over still had
+    or a Stop only the spot the press leaves. A new queue (a replace) is the
+    newest word as it is asked: what the hand-over still had
     to send is dropped, a press it overtook takes no more words — a Play, a
     tap or a DSP change's resume made then is one of its own — and hands
     HQPlayer nothing the reconverge should wait for. One the command lock
@@ -1259,8 +1264,9 @@ comes after the control port answers again — so neither can end the wait.
     supersedes nothing, and a DSP change's resume still goes. While the
     press drives HQPlayer the play gate asks it nothing (a question would
     wait behind its Stop and adds). A queue edit meanwhile is the queue's: an
-    append follows behind what HQPlayer took (in step); anything else loses
-    the mirror, the start going at HQPlayer's own entry for the target — a
+    append follows behind what HQPlayer took (in step); anything else — a
+    radio begun meanwhile too, which keeps the track the press starts (since
+    2026-12-26) — loses the mirror, the start going at HQPlayer's own entry for the target — a
     target removed starts the next track still queued — and what lies behind
     it is the queue's once that start is over (since 2026-12-26, B-671: a row
     removed right after a tap played all the same, till the next Play). A queue
@@ -1451,7 +1457,8 @@ comes after the control port answers again — so neither can end the wait.
   rotates under HQPlayer's command hold, before its PlaylistClear: busy or
   lent, refused before either; a clear HQPlayer refuses leaves the queue as
   it is and the radio follows it, history rotated (one it leaves unanswered
-  is the queue's: the radio goes on, the mirror lost).
+  is the queue's: the radio goes on, the mirror lost). With a start on its way
+  the clear is the queue's alone, and the history is rotated all the same.
 - **Embedded answers through its builds**, saying it plays with nothing out
   yet (`hqp_benchmark._building`, 25–70 s on a Pi 5): the poller reports that
   as a build too, and refuses nothing — there is no silence to queue into.
