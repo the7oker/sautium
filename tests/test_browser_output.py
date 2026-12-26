@@ -1864,6 +1864,23 @@ def _paused_in_an_answer(output, known=False) -> Tab:
     return tab
 
 
+@pytest.mark.parametrize("word, answer", [("pause", _PAUSE), ("stop", _STOP)])
+def test_a_tick_that_comes_amid_the_press_is_past_it(output, monkeypatch, word, answer):
+    """The word is owed before the state is said: a phone out of hearing had the
+    node play on, and the page with it, by the tick between the two."""
+    tab = _playing(output)
+    tab.hears = False
+    emit, told = output.b._emit_now, []
+
+    def ticks():
+        monkeypatch.setattr(output.b, "_emit_now", emit)
+        told.append(tab.post("timeupdate", 2, 41.0))
+        emit()
+    monkeypatch.setattr(output.b, "_emit_now", ticks)
+    assert getattr(output.b, word)()
+    assert told == [answer] and output.said()[0] == {"pause": "paused", "stop": "stopped"}[word]
+
+
 @pytest.mark.parametrize("known", [False, True], ids=["", "the node knows"])
 def test_a_play_after_a_pause_a_phone_took_reaches_it(output, known):
     """Told on the dead channel alone, it was lost for good: the phone stayed
@@ -2074,6 +2091,15 @@ def test_a_page_loaded_again_is_primed_whatever_started_before(output):
     tab.took = 0
     tab.attach(claims=False)
     assert tab.words() == [("load", 2, False, 40.0)] and output.said()[0] == "paused"
+
+
+def test_a_tab_that_takes_the_output_of_a_playing_one_is_primed(output):
+    """It had words of its own to come to, once; what plays was never a start of its."""
+    _playing(output)
+    other = Tab(output, "t2")
+    other.took = 1
+    other.attach(claims=True)
+    assert other.words()[-1] == ("load", 2, False, 40.0) and output.said()[0] == "paused"
 
 
 def test_a_start_that_waits_for_a_tab_leaves_the_listen_of_the_one_out_of_hearing(output, listens):
