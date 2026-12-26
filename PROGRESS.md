@@ -1906,7 +1906,7 @@ proxy, a long path, a first start with no network.
 - **git on Windows goes through a junction as through a folder**: it lists what
   one leads to as the tree's, and lays its own files there. So a listed name is
   deleted only where its folder resolves inside the tree
-  (`updater._unlink_ours`), and a junction where the release has a folder is
+  (`updater._in_tree`), and a junction where the release has a folder is
   removed before git lays anything, what it leads to left as it is
   (`_part_junctions`, since 2026-12-26).
 - **The looks for updates and the update take the tree in turn**

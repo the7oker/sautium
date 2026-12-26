@@ -2088,10 +2088,11 @@ def led_away(copy, monkeypatch):
 
 
 @pytest.mark.parametrize("road", ["the look", "an update", "a cut update", "a first checkout"])
-def test_what_a_junction_leads_to_is_no_file_of_the_trees(copy, led_away, monkeypatch, road):
+def test_what_a_junction_leads_to_is_no_file_of_the_trees(copy, led_away, monkeypatch, caplog, road):
     """Git's files were laid over the person's of the same names, and what a
     first checkout clears took the others (until 2026-12-26)."""
     world, docs = copy.world, copy.tree / "docs"
+    caplog.set_level("INFO", "desktop.updater")
     if road == "a first checkout":
         monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
         (copy.tree / ".sautium_build").unlink()
@@ -2099,6 +2100,7 @@ def test_what_a_junction_leads_to_is_no_file_of_the_trees(copy, led_away, monkey
         git(copy.tree, "config", "remote.origin.url", str(world.origin))
         assert updater.install_release(str(copy.tree), str(copy.tree / "desktop" / "release_signers"))
         assert not (copy.tree / "backend" / "gone.py").exists()
+        assert "backend/gone.py" in caplog.text and "keep.txt" not in caplog.text
     else:
         assert world.check().installed.name == "v0.2.0"
     if "update" in road:

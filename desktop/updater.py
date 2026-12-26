@@ -436,21 +436,21 @@ def _clear_the_copy(tree: Path) -> None:
     and nothing git ignores there, which is the node's own. git on Windows
     lists what a junction leads to as if it lay here: a person's folder
     elsewhere, left alone."""
-    left = _listed(["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS], str(tree))
+    others = ["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS]
+    left = [name for name in _listed(others, str(tree)) if _in_tree(tree, name)]
     if not left:
         return
     logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
     for name in left:
         try:
-            _unlink_ours(tree, name)
+            (tree / name).unlink()
         except OSError as exc:
             logger.warning(f"{name} stays: {exc}")
 
 
-def _unlink_ours(tree: Path, name: str) -> None:
-    """A file git listed goes, unless a link on its way leads out of the tree."""
-    if (tree / name).parent.resolve().is_relative_to(tree):
-        (tree / name).unlink(missing_ok=True)
+def _in_tree(tree: Path, name: str) -> bool:
+    """Whether no link on the way to a file git listed leads out of the tree."""
+    return (tree / name).parent.resolve().is_relative_to(tree)
 
 
 def _part_junctions(commit: str, cwd: Optional[str]) -> None:
@@ -567,7 +567,8 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
                     # git does not know them at this version, and they would
                     # run beside it: a migration, say
                     for name in _files_between(commit, move["to"], cwd, "--diff-filter=A"):
-                        _unlink_ours(tree, name)
+                        if _in_tree(tree, name):
+                            (tree / name).unlink(missing_ok=True)
                 _strike_off(mark, cwd)
                 logger.info(f"a move of the tree that was cut is settled: the tree is at {commit[:12]}")
                 return commit
