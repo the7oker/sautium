@@ -6,6 +6,7 @@ network. The payload's packages go in before that checkout, since the
 signature check needs them. Each bootstrap loaded as the file it is, on this
 interpreter, against a bare origin with throwaway keys."""
 
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -635,7 +636,8 @@ def test_what_the_setup_runs_ends_with_its_window(bootstrap, tmp_path, monkeypat
             return real(cmd, **how)
         asked.append(cmd)               # Windows' own way to end a process with its children
         for process in [*psutil.Process(int(cmd[-1])).children(recursive=True), psutil.Process(int(cmd[-1]))]:
-            process.kill()
+            with contextlib.suppress(psutil.NoSuchProcess):     # its child killed, the parent ends by itself
+                process.kill()
     monkeypatch.setattr(subprocess, "run", run)
     how = {"env": None} if "windows" in bootstrap.__name__ else {}
     ended = []
