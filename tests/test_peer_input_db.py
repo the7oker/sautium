@@ -52,6 +52,13 @@ def conn(scratch_dsn, monkeypatch):
     conn.close()
 
 
+def _heard(conn) -> int:
+    """How many notices `conn` has been told: the round trip brings every one
+    committed before it, which a bare poll() may miss (seen 2026-12-26)."""
+    conn.cursor().execute("SELECT 1")
+    return len(conn.notifies)
+
+
 def _tracks(conn, n) -> list:
     tracks = sorted(str(uuid.uuid4()) for _ in range(n))
     with conn.cursor() as cur:
@@ -303,16 +310,14 @@ def test_a_short_disk_stops_a_pull_between_pages_and_says_so_once(conn, scratch_
         for free in (intake.FLOOR_BYTES - 1, intake.FLOOR_BYTES + 1, intake.REOPEN_BYTES - 1):
             roomy.free = free
             assert not intake.has_room(scratch_dsn)
-        conn.poll()
-        assert len(conn.notifies) == 1                      # a disk about the floor is one condition
+        assert _heard(conn) == 1                            # a disk about the floor is one condition
         monkeypatch.setattr(intake, "_short", None)         # a process started again finds it standing
         assert not intake.has_room(scratch_dsn)
         roomy.free = intake.REOPEN_BYTES
         assert intake.has_room(scratch_dsn)
         roomy.free = intake.FLOOR_BYTES
         assert intake.has_room(scratch_dsn)
-    conn.poll()
-    assert len(conn.notifies) == 2
+    assert _heard(conn) == 2
     assert [r.levelname for r in caplog.records if r.name == intake.__name__] == ["WARNING", "INFO"]
 
 
@@ -325,8 +330,7 @@ def test_a_shortage_the_database_does_not_take_down_is_told_by_the_next_look(con
     with conn.cursor() as cur:
         cur.execute("LISTEN sautium_notices")
     assert not intake.has_room(scratch_dsn)
-    conn.poll()
-    assert len(conn.notifies) == 1
+    assert _heard(conn) == 1
     with intake._settling:                                  # another thread at the row: nobody waits for it
         roomy.free = intake.REOPEN_BYTES
         assert intake.has_room("not a dsn")

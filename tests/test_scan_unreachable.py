@@ -1734,7 +1734,8 @@ def test_a_queued_file_of_a_copy_set_aside_moves_to_a_present_copy(
 
     _rescan(main_module, monkeypatch)
 
-    listener.poll()
+    # a round trip: every notice committed before it is here, which a bare poll() may miss
+    listener.cursor().execute("SELECT 1")
     assert [n.channel for n in listener.notifies] == ["sautium_files_removed"]
     listener.close()
     moved, kept = rebind_origins(slots)

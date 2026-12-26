@@ -85,7 +85,7 @@ def _first(what):
 
 
 def _killed(rows):
-    rows[0]["verdict"] = "killed: over 2048 MB"
+    rows[0].update(verdict="killed: over 2048 MB", tail=["its last words"])
     return rows
 
 
@@ -102,10 +102,12 @@ def _left_behind(rows):
     (_first(_killed), (), "killed: over 2048 MB"),
     (_first(_left_behind), (), "green alone: another file of it left something behind"),
 ], ids=["a shard left no report", "a container never ran", "a container was killed", "red beside others only"])
-def test_a_run_that_was_not_whole_or_not_clean_is_red(joined, edit, without, why):
+def test_a_run_that_was_not_whole_or_not_clean_is_red(joined, tmp_path, edit, without, why):
     code, said = joined(edit or (lambda shard, rows: rows), without)
     assert code == 1 and said.startswith("# red: ")
     assert [line for line in said.splitlines() if line.startswith("- **") and why in line]
+    told = (tmp_path / "reds.md").read_text(encoding="utf-8")
+    assert (why in told) == (why != "did not run") and ("    its last words\n" in told) == why.startswith("killed")
 
 
 def test_the_verdict_is_a_word_of_the_api_one_line_whatever_it_holds(capsys):
@@ -166,11 +168,14 @@ def test_a_private_runs_verdict_is_a_note_that_git_fetches(tmp_path, monkeypatch
     if said:
         (runner / "verdict").mkdir()
         (runner / "verdict" / "verdict.md").write_text(said)
+        if code == remote.RED:
+            (runner / "verdict" / "reds.md").write_text("\n## a: b\n\n    E   assert 1 == 2\n")
     lines = re.search(r"- name: note\n +run: \|\n((?: {10}.*\n)+)", WORKFLOW)[1]
     subprocess.run(["bash", "-e", "-c", lines], cwd=runner, check=True, capture_output=True,
                    env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GITHUB_SHA": commit})
     got, words = remote.of_the_note(str(there), commit)
-    assert got == code and words == (said or "# red: no verdict was written").strip()
+    reds = "\n\n## a: b\n\n    E   assert 1 == 2" if said and code == remote.RED else ""
+    assert got == code and words == (said or "# red: no verdict was written").strip() + reds
 
 
 def test_a_private_repositorys_job_alone_may_write():

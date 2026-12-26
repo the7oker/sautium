@@ -1188,7 +1188,7 @@ class World:
             if (not snapshot and b._mirror in ("lost", "drift")
                     and any("/Elsewhere/" in u for u in playlist)):
                 return      # another controller's playlist and no queue: nothing to give it
-            if (b._mirror == "drift" and not pressed and self._drift_unexplained(b, playlist)):
+            if (b._mirror == "drift" and not pressed and self._drift_unexplained(b)):
                 self.violate(f"I13: HQPlayer holds {playlist}, the queue {want}: a divergence "
                              "of the node's own, taken for an edit made elsewhere")
                 return
@@ -1204,21 +1204,19 @@ class World:
                 return
             time.sleep(0.1)
 
-    def _drift_unexplained(self, b: HqpBackend, playlist: list) -> bool:
-        """Did the canary make the drift that stands — "an external edit?" —
-        over a playlist with no entry of anyone else's, as it read it then?
-        Judged by the move that made the state: every other drift is the
-        node's own (a removal, a new order HQPlayer did not take, a press's
-        edits followed)."""
+    def _drift_unexplained(self, b: HqpBackend) -> bool:
+        """Was the drift that stands read off a playlist (_judge_mirror: the
+        canary's, a return's, an attach's) that held no entry of anyone
+        else's? By what was read, never by the words the backend says it in:
+        an older queue of the node's own, said as "another controller's
+        playlist" at a return, went unseen till 2026-12-26 (B-672). Every
+        other drift is the node's own (a removal, a new order HQPlayer did
+        not take)."""
         with self._lock:
             moves = [e for e in self.log
                      if e.kind == "mirror" and e.data["link"] == self.lid(b._link)]
         last = moves[-1].data if moves else None
-        if (last is None or last["state"] != "drift"
-                or not (last["why"] or "").startswith("HQPlayer's playlist drifted")):
-            return False
-        foreign = last["foreign"]
-        return not (foreign if foreign is not None else any("/Elsewhere/" in u for u in playlist))
+        return last is not None and last["state"] == "drift" and last["foreign"] is False
 
     def _gaps(self, b: HqpBackend, hqp: FakeHqp, snapshot: list) -> None:
         """I13's gaps: a slot is one exactly when HQPlayer cannot open it — a

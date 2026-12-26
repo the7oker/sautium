@@ -4,7 +4,8 @@
     suite.py images                          fetch what a shard runs on
     suite.py plan --of N                     which shard runs what, by the seconds in seconds.json
     suite.py run --shard K --of N --out DIR  one shard: its report, junit files and outputs in DIR
-    suite.py join DIR                        every shard's report into one verdict: DIR/verdict.md
+    suite.py join DIR                        every shard's report into one verdict: DIR/verdict.md, and what the reds
+                                             say of themselves: DIR/reds.md
 
 The tests run in the node's published image (desktop/release_images.json) and what it lacks for them (DOCKERFILE), from
 an export of HEAD mounted read-only, beside a PostgreSQL of their own on an internal Docker network: no test reaches
@@ -494,7 +495,8 @@ def cmd_join(a):
     of = next(iter(reports.values()))["of"]
     planned = plan(REPO, of)
     rows = [row for r in reports.values() for row in r["rows"]]
-    red = [(what, why) for row in rows for what, why, _ in reds(row)]
+    told_of = [red for row in rows for red in reds(row)]
+    red = [(what, why) for what, why, _ in told_of]
     ran = Counter(row["label"] for row in rows)
     red += [(u.label, "did not run") for units in planned for u in units if not ran[u.label]]
     lists = {}
@@ -547,6 +549,9 @@ def cmd_join(a):
     text = "\n".join(said) + "\n"
     print(text)
     (Path(a.dir) / "verdict.md").write_text(text, encoding="utf-8")
+    (Path(a.dir) / "reds.md").write_text("".join(
+        f"\n## {what}: {why}\n\n" + "".join(f"    {line}\n" for line in tail) for what, why, tail in told_of),
+        encoding="utf-8")
     if on_github():
         annotate("error" if red else "notice", "verdict", text)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:

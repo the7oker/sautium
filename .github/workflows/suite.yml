@@ -71,13 +71,14 @@ jobs:
           name: verdict
           path: |
             reports/verdict.md
+            reports/reds.md
             reports/seconds.json
           retention-days: 14
           overwrite: true       # a re-run of the job uploads under the same name
 
   # A private repository's run is read by nobody without a sign-in: its verdict
-  # goes back as a note on the commit, which git fetches by the credential it
-  # pushes with. In a public one this job, and its right to write, never is
+  # goes back as a note on the commit, with what the reds say of themselves,
+  # which git fetches by the credential it pushes with. In a public one this job, and its right to write, never is
   note:
     needs: verdict
     if: ${{ !cancelled() && github.event.repository.private }}
@@ -97,6 +98,7 @@ jobs:
       - name: note
         run: |
           [ -f verdict/verdict.md ] || { mkdir -p verdict; echo "# red: no verdict was written" > verdict/verdict.md; }
+          if [ -f verdict/reds.md ]; then cat verdict/reds.md >> verdict/verdict.md; fi
           # -C: as it stands, whatever a git's -F makes of lines that begin with #
           said=$(git hash-object -w verdict/verdict.md)
           git -c user.name=suite -c user.email=suite@suite.invalid notes --ref="suite/$GITHUB_SHA" add -f -C "$said"
