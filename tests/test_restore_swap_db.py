@@ -7,12 +7,18 @@ Until 0.3.19 the next start found no database, a launcher made an empty one,
 and the restore after that dropped the only copy left. Each cut point is tried
 on a real PostgreSQL: the server's connection goes as the statement before it
 returns, and what the next start (node_backup.settle_swap) does is read off
-the server."""
+the server. Two restores of one database at once (B-634) are begun here too,
+every way one begins."""
 
+import ast
+import dataclasses
+import logging
 import re
+import subprocess
 import sys
 import threading
 import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -544,3 +550,244 @@ def test_the_server_says_what_is_free_where_it_keeps_its_databases(admin, tmp_pa
         def execute(self, query, *_a): assert query == "SHOW data_directory"
         def fetchone(self): return (str(tmp_path),)
     assert nb.free_where_kept(types.SimpleNamespace(cursor=Cursor)) == len(str(tmp_path))
+
+
+# ─── Two at once (DATA-LOWS-2, B-634) ─────────────────────────────────────
+
+def _cut_out(monkeypatch, name: str):
+    """A method of the launcher's window, cut out of the file: the test image
+    has no customtkinter to import it with. desktop.restore names it too."""
+    try:
+        import customtkinter  # noqa: F401
+    except ImportError:
+        monkeypatch.setitem(sys.modules, "customtkinter", types.SimpleNamespace(CTkToplevel=object))
+    source = (REPO / "desktop" / "launcher.py").read_text(encoding="utf-8")
+    window = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "LauncherApp")
+    method = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    scope = {"logger": logging.getLogger("desktop.launcher"), "threading": threading, "closing": closing}
+    exec(compile(ast.Module([method], []), "desktop/launcher.py", "exec"), scope)
+    return scope[name]
+
+
+@pytest.fixture()
+def ways(monkeypatch, backup, tmp_path, capsys):
+    """Every way a restore of the node begins: {way: what it said, None where
+    it was done}. A node that runs is left as it is where it is refused."""
+    from_the_window = _cut_out(monkeypatch, "_restore_from_backup")
+    from desktop import restore
+    import backup as cli
+    for name, value in {"launcher_target": lambda _config=None: _of(NODE), "held_seeds": lambda: [SEED],
+                        "identity_dir": lambda: tmp_path, "get_data_dir": lambda: tmp_path}.items():
+        monkeypatch.setattr(restore, name, value)
+    for name, value in {"pg_target": lambda _db=None: _of(NODE), "held_seeds": lambda _to: [SEED],
+                        "identity_dir": lambda: None, "this_machine": lambda: None}.items():
+        monkeypatch.setattr(cli, name, value)
+    monkeypatch.setattr("serving.hold_secrets", lambda: set())
+
+    def window():
+        done, stopped, texts, shown, states = threading.Event(), [], [], [], {}
+
+        def button(name):
+            def configure(state):
+                states[name] = state
+                if name == "settings" and state == "normal":
+                    done.set()
+            return types.SimpleNamespace(configure=configure)
+        app = types.SimpleNamespace(
+            _jobs={}, config={}, _services_ready=True, ui_call=lambda fn: fn(),
+            p2p_manager=types.SimpleNamespace(stop=lambda: stopped.append("p2p")),
+            service_manager=types.SimpleNamespace(stop_backend=lambda: stopped.append("backend"),
+                                                  start_backend=lambda progress_cb: stopped.clear()),
+            _btn_open=button("open"), _btn_scan=button("scan"), _btn_settings=button("settings"),
+            _set_status=lambda state, text: shown.append((state, text)), _forget_unfinished_restore=lambda: None,
+            _show_notes=lambda *_a: None,
+            _progress_text=types.SimpleNamespace(configure=lambda text: texts.append(text)))
+        from_the_window(app, backup, {"node": {"username": "me"}, "created_at": "2026-12-26T00:00:00Z"})
+        assert done.wait(60)
+        if shown[-1] != ("error", "Restore failed"):
+            return None
+        assert stopped == [] and app.p2p_manager is not None and set(states.values()) == {"normal"}
+        return texts[-1]
+
+    def console():
+        try:
+            assert cli.main(["restore", str(backup), "--replace", "--yes"]) == 0
+        except SystemExit as end:
+            return end.code.removeprefix("error: ")
+
+    def first_start():
+        try:
+            restore.restore_launcher_node(backup, config={}, replace=True)
+        except nb.BackupError as e:         # the set-up's window shows it as it is (wizard._init_failed)
+            return str(e)
+    return {"window": window, "console": console, "first start": first_start}
+
+
+WAYS = ("window", "console", "first start")
+AT_WORK = ("Another restore of this database is under way. Wait until it has finished. This one did not start, "
+           "and nothing was changed.")
+
+
+@pytest.mark.parametrize("first, second", [(a, b) for a in WAYS for b in WAYS])
+def test_a_second_restore_is_refused_whichever_way_each_began(admin, ways, monkeypatch, first, second):
+    """It dropped the copy the first one filled, and that one failed."""
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    filling, go, said = threading.Event(), threading.Event(), []
+
+    def stands(*_a):
+        if not filling.is_set():
+            filling.set()
+            assert go.wait(60)
+        return {}
+    monkeypatch.setattr(nb, "_build_session", stands)
+    begun = threading.Thread(target=lambda: said.append(ways[first]()))
+    begun.start()
+    try:
+        assert filling.wait(60)
+        assert ways[second]() == AT_WORK
+        assert _names(admin) == {NODE, STAGING} and not said
+    finally:
+        go.set()
+        begun.join(120)
+    assert said == [None] and _says(admin) == {NODE: "restored", PREVIOUS: HAD}
+
+
+def test_one_begun_amid_the_firsts_swap_is_refused_at_once(admin, backup, monkeypatch):
+    """The node's name is free for that moment: a second waited it out, did all
+    its work, and failed at the end on the name it had taken for free."""
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    moved, go, second = threading.Event(), threading.Event(), []
+    real = nb._rename_database
+
+    def stands(conn, old, new):
+        real(conn, old, new)
+        if (old, new) == (NODE, PREVIOUS) and not moved.is_set():
+            moved.set()
+            assert go.wait(60)
+
+    def begin():
+        try:
+            second.append(_restore(backup)["previous"])
+        except (nb.Refused, psycopg2.Error) as e:
+            second.append(str(e))
+    monkeypatch.setattr(nb, "_rename_database", stands)
+    runs = [threading.Thread(target=_restore, args=(backup,)), threading.Thread(target=begin)]
+    runs[0].start()
+    try:
+        assert moved.wait(60) and NODE not in _names(admin)
+        runs[1].start()
+        runs[1].join(10)
+    finally:
+        go.set()
+        for run in runs:
+            run.join(120)
+    assert _says(admin) == {NODE: "restored", PREVIOUS: HAD} and second == [AT_WORK]
+
+
+def _place_is_free(admin, name: str = NODE) -> None:
+    """Once the server has let go of what a session that ended held."""
+    with admin.cursor() as cur:
+        for ask in ("pg_advisory_lock", "pg_advisory_unlock"):
+            cur.execute(f"SELECT {ask}(%s, hashtext(%s))", (nb.RESTORING_LOCK_KEY, name))
+
+
+@pytest.mark.parametrize("phase", ["preparing", "building", "swapping"])
+def test_a_restore_that_was_killed_leaves_its_place_to_the_next(admin, backup, phase):
+    """In a process of its own, killed outright: pg_restore is left at work."""
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    first = subprocess.Popen([sys.executable, "-c", (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests import test_restore_swap_db as t\n"
+        "def stands(phase, **_f):\n"
+        "    if phase == sys.argv[2]:\n"
+        "        print('at it', flush=True)\n"
+        "        sys.stdin.read()\n"
+        "t._restore(Path(sys.argv[1]), progress=stands)\n"), str(backup), phase],
+        cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert first.stdout.readline() == "at it\n"
+        with pytest.raises(nb.Refused) as said:
+            _restore(backup)
+        assert str(said.value) == AT_WORK and _names(admin) == {NODE, STAGING}
+    finally:
+        first.kill()
+        first.communicate()
+    _place_is_free(admin)
+    assert _restore(backup)["previous"] == PREVIOUS
+    assert _says(admin) == {NODE: "restored", PREVIOUS: HAD}
+
+
+@pytest.fixture()
+def plain(admin):
+    """A login that is no superuser, as the node's own is on a launcher."""
+    with admin.cursor() as cur:
+        cur.execute("DROP ROLE IF EXISTS sautium_swap_plain")
+        cur.execute("CREATE ROLE sautium_swap_plain LOGIN NOSUPERUSER PASSWORD 'plain'")
+    yield dataclasses.replace(_of(NODE), user="sautium_swap_plain", password="plain")
+    with admin.cursor() as cur:
+        cur.execute("DROP ROLE sautium_swap_plain")
+
+
+def test_the_place_is_one_whoever_the_login_is(admin, plain):
+    for first, second in ((_of(NODE), plain), (plain, _of(NODE)), (plain, plain)):
+        with closing(nb.hold_restore(first)):
+            with pytest.raises(nb.Refused, match="Another restore of this database is under way"):
+                nb.hold_restore(second)
+            nb.hold_restore(dataclasses.replace(second, dbname=SOURCE)).close()     # another database's is its own
+        _place_is_free(admin)
+        nb.hold_restore(second).close()
+        _place_is_free(admin)
+
+
+def test_a_start_that_removes_a_cut_ones_copy_is_waited_for_and_no_reason_to_refuse(admin):
+    """The node starts again and the person restores again: the start holds
+    every restore off for the moment its DROP takes (_drop_left)."""
+    start = psycopg2.connect(dbname="postgres", **PG)
+    start.autocommit = True
+    with start.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (nb.RESTORE_LOCK_KEY,))
+        assert cur.fetchone() == (True,)
+    places = []
+    asking = threading.Thread(target=lambda: places.append(nb.hold_restore(_of(NODE))))
+    asking.start()
+    with admin.cursor() as cur:
+        for _ in range(2000):
+            cur.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                        "AND objid = %s", (nb.RESTORE_LOCK_KEY,))
+            if cur.fetchone()[0]:
+                break
+        else:
+            raise AssertionError("the restore did not wait for the start")
+    assert places == []
+    start.close()
+    asking.join(30)
+    [place] = places
+    place.close()
+
+
+@pytest.mark.parametrize("wrong, words", [
+    ({"port": 1}, "PostgreSQL does not accept connections. Nothing was changed."),
+    ({"password": "another"}, "PostgreSQL refuses the password Sautium has for it. Nothing was changed."),
+], ids=["no answer", "the password"])
+def test_a_server_that_does_not_let_a_restore_in_is_said_in_words(admin, ways, monkeypatch, caplog, wrong, words):
+    """B-596: PostgreSQL's own text, its address and login with it. The log keeps it."""
+    from desktop import restore
+    import backup as cli
+    nb._drop_database(admin, STAGING)
+    nb._drop_database(admin, PREVIOUS)
+    _made(admin, NODE, HAD, own=True)
+    target = dataclasses.replace(_of(NODE), **wrong)
+    monkeypatch.setattr(restore, "launcher_target", lambda _config=None: target)
+    monkeypatch.setattr(cli, "pg_target", lambda _db=None: target)
+    for way in WAYS:
+        caplog.clear()
+        assert ways[way]() == words
+        assert "failed:" in caplog.text
+    assert _says(admin) == {NODE: HAD}
