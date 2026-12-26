@@ -74,7 +74,7 @@ def _track(cur, title="Held", artist_name="An Artist") -> str:
     cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path) VALUES (%s, %s, %s)",
                 (track, cur.fetchone()[0], f"/m/{track}.flac"))
     seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), first_hand=True,
-               instruments={"piano": 0.5})
+               instruments={"piano": 0.5}, analysis_version=rs.FEATURES_ANALYSIS_VERSION)
     item, batches = lyric_set(AUTHOR, track, chunks=1)
     hold_lyric_set(cur, item, batches, first_hand=True)
     return track
@@ -174,7 +174,7 @@ def test_all_withholds_every_kind_and_the_seed_ships_none_of_it(conn, cli):
 
 @pytest.mark.parametrize("kind, waiver", [
     ("segments", False), ("audio_features", False), ("segments", True), ("instruments", False)])
-def test_the_seeds_coverage_says_what_its_bundle_leaves_out(conn, cli, monkeypatch, kind, waiver):
+def test_the_seeds_coverage_says_what_its_bundle_leaves_out(conn, cli, kind, waiver):
     """W0 of WRONG-REC-1: the coverage counted the sealed rows while the bundle
     left the withheld out, so a report said green of a bundle with a hole. Both
     are read off one thing now, kind by kind: what is missing of a pick is a
@@ -193,7 +193,6 @@ def test_the_seeds_coverage_says_what_its_bundle_leaves_out(conn, cli, monkeypat
     pick = {"rank": 1, "tier": 1, "artist": "a", "title": "Pick", "analysis_waiver": waiver, "album_id": album,
             "owned_on_master": False, "_found": True,
             "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}}
-    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [{"rank": 1, "owned_on_master": False}]})
 
     def said() -> tuple:
         fatal, warns, [row] = seed_export._coverage(conn, [pick])

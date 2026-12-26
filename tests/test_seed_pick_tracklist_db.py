@@ -7,7 +7,8 @@ receiver takes it whole from the seed and its run never re-mints it (a
 re-mint would re-key the author's tracks and shed the seals of their
 analysis). The seed's import lands a pick's tracklist as the bundle states
 it, and a bundle of seed v4's shape (seal columns on its albums and slots)
-still imports. On a real PostgreSQL built from the migrations, a node with the
+still imports. The release a pick's manifest entry names is the pick's
+tracklist, and nothing else's (SEED-V5-2). On a real PostgreSQL built from the migrations, a node with the
 dump (tests/mb_fakes.py) — skipped without a cluster."""
 
 import sys
@@ -227,6 +228,184 @@ def test_a_copied_picks_tracklist_is_musicbrainzs_on_its_files_tracks_and_a_bonu
     assert (again["status"], again["picks"]) == ("success", 0)
     with node.cursor() as cur:
         assert _written(cur, album) == written
+
+
+def _two_editions(cur) -> tuple:
+    """The group's releases of two tracks (R, R2) and of three (R3), a copy of
+    the pick whose files are bound to the three, and another card of the same
+    group with the same files. (artist, pick, the other card)."""
+    cur.execute("SELECT release_group, artist_credit FROM mb_release WHERE gid = %s", (R,))
+    group, credit = cur.fetchone()
+    s = Slice(cur)
+    for gid, extra in ((R2, []), (R3, [("Bonus Demo", 100000, REC3)])):
+        s.release(gid, "Out of My Province", group, credit,
+                  [("Get the Devil Out", 200000, REC1), ("Other Side", 180000, REC2)] + extra)
+    lib = Library(cur, ARTIST)
+    _bound(cur, lib.id)
+    files = [("Get the Devil Out", 200.0), ("Other Side", 180.0), ("Bonus Demo", 100.0)]
+    album, other = lib.album("Out of My Province", files), lib.album("Out of My Province (Deluxe)", files)
+    cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id IN (%s, %s)", (RG, album, other))
+    cur.execute("""UPDATE media_files mf SET recording_mbid = v.rec::uuid
+                     FROM tracks t, (VALUES ('Get the Devil Out', %s), ('Other Side', %s),
+                                            ('Bonus Demo', %s)) v(title, rec)
+                    WHERE t.id = mf.track_id AND t.title = v.title""", (REC1, REC2, REC3))
+    _pick(cur, album)
+    return lib.id, album, other
+
+
+def _names(monkeypatch, release: str) -> dict:
+    """The manifest, whose one pick names `release`."""
+    import seed_manifest
+    manifest = {"picks": [{"rank": 1, "tier": 1, "artist": ARTIST, "title": "Out of My Province",
+                           "release": release}]}
+    monkeypatch.setattr(seed_manifest, "load", lambda: manifest)
+    return manifest
+
+
+def _copies(cur) -> list:
+    cur.execute("""SELECT al.id::text, mf.track_number, mf.track_id::text, mf.recording_mbid::text, al.title,
+                          al.musicbrainz_id::text
+                     FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                     JOIN albums al ON al.id = av.album_id ORDER BY 1, 2""")
+    return cur.fetchall()
+
+
+def _edition_words(conn, manifest: dict) -> list:
+    """What the seed's report says of the pick's release."""
+    import seed_export
+    fatal, _warns, _report = seed_export._coverage(conn, seed_export._resolve_picks(conn, manifest))
+    return [f for f in fatal if "manifest names" in f]
+
+
+def test_the_release_a_pick_names_is_its_tracklist_whatever_its_copy_holds(node, master, monkeypatch):
+    """The copy's files hold the release of three; the manifest names one of
+    two: the pick's tracklist is the two, on the files' own tracks. The copy
+    and the other card of the group stay as the canon has them, the next run
+    writes nothing, and the report, which said the tracklist was another
+    release's, has nothing to say."""
+    from discography import sync_artist_discography
+    with node.cursor() as cur:
+        aid, album, other = _two_editions(cur)
+        copies = _copies(cur)
+    assert sync_artist_discography(aid, ARTIST)["picks"] == 1
+    with node.cursor() as cur:
+        assert _slots(cur, album) == MUSICBRAINZ + [(3, "Bonus Demo", REC3, 100000)]
+        elsewhere = _slots(cur, other)
+
+    manifest = _names(monkeypatch, R2)
+    assert _edition_words(node, manifest) == [
+        f"# 1 {ARTIST} — Out of My Province: its tracklist is not the release's the manifest names, {R2} "
+        "— run --derive"]
+    assert sync_artist_discography(aid, ARTIST)["picks"] == 1
+    with node.cursor() as cur:
+        assert _slots(cur, album) == MUSICBRAINZ
+        cur.execute("SELECT track_id::text FROM album_tracks WHERE album_id = %s ORDER BY position", (album,))
+        assert [t for t, in cur.fetchall()] == [t for a, _, t, *_ in copies if a == album][:2]
+        assert (_copies(cur), _slots(cur, other)) == (copies, elsewhere)
+        written = _written(cur, album)
+    assert _edition_words(node, manifest) == []
+    assert sync_artist_discography(aid, ARTIST)["picks"] == 0
+    with node.cursor() as cur:
+        assert _written(cur, album) == written
+
+
+@pytest.mark.parametrize("why", ["unknown", "another group's", "a slot untimed"])
+def test_a_named_release_that_is_not_here_is_an_error_and_never_another_release(
+        node, master, monkeypatch, caplog, why):
+    """The pick keeps the rows it has: no fall back to the likeness, which
+    would ship another edition with no word."""
+    from discography import sync_artist_discography
+    absent = "5a1d0000-0000-4000-8000-0000000001ff"
+    with node.cursor() as cur:
+        aid, album = _pick_with_rows(cur, imported=False)
+        held = _slots(cur, album)
+        if why != "unknown":
+            cur.execute("SELECT release_group, artist_credit FROM mb_release WHERE gid = %s", (R,))
+            group, credit = cur.fetchone()
+            s, tracks = Slice(cur), [("Get the Devil Out", 200000, REC1), ("Other Side", 180000, REC2)]
+            if why == "another group's":
+                group = s.release_group("5a1d0000-0000-4000-8000-000000000112", "Elsewhere", credit)
+            else:
+                tracks.append(("Bonus Demo", None, REC3))
+            s.release(absent, "Out of My Province", group, credit, tracks)
+    manifest = _names(monkeypatch, absent)
+
+    run = sync_artist_discography(aid, ARTIST)
+
+    assert (run["status"], run["picks"]) == ("success", 0)
+    with node.cursor() as cur:
+        assert _slots(cur, album) == held
+    assert [r.levelname for r in caplog.records if absent in r.getMessage()] == ["ERROR"]
+    assert _edition_words(node, manifest) == [
+        f"# 1 {ARTIST} — Out of My Province: the manifest names the release {absent}, which MusicBrainz's "
+        "data here does not hold as a fully timed release of the album's group"]
+
+
+def test_a_master_without_the_dump_asks_musicbrainz_for_the_named_release_alone(node, master, monkeypatch):
+    """On slices the release is MusicBrainz's answer: until it is here the
+    pick keeps its rows and the report says what it waits for; then the
+    tracklist is that release's, though the slice's likeness is another's."""
+    import mb_answers
+    from discography import named_edition
+    from mb_fakes import credit, drain
+    fake = FakeMusicBrainz()
+    fake.install(monkeypatch)
+    fake.artist(A, ARTIST)
+    by = credit((ARTIST, A))
+    fake.release_group(RG, "Out of My Province", by)
+    for gid, title, length in ((REC1, "Get the Devil Out", 200000), (REC2, "Other Side", 180000)):
+        fake.recording(gid, title, length, by)
+    fake.release(R2, "Out of My Province", RG, by,
+                 [{"title": "Get the Devil Out", "length": 200000, "recording": REC1},
+                  {"title": "Other Side", "length": 180000, "recording": REC2}])
+    with node.cursor() as cur:
+        cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+        _aid, album = _pick_with_rows(cur, imported=False)
+    manifest = _names(monkeypatch, R2)
+    assert _edition_words(node, manifest) == [
+        f"# 1 {ARTIST} — Out of My Province: MusicBrainz's answer for the release the manifest names, {R2}, "
+        "is not here yet — run --derive"]
+
+    asks = mb_answers.Asks("discography", _aid, mb_answers.PRIORITY_DISCOVERY)
+    from canon import confirm
+    assert named_edition(RG, R2, asks) is confirm.WAIT
+    assert asks.missing == {("release", R2)}
+    asks.flush()
+    drain()
+    named = named_edition(RG, R2, mb_answers.Asks(None, None, mb_answers.PRIORITY_CHECK))
+    assert (named["release_mbid"], [t["recording_mbid"] for t in named["tracks"]]) == (R2, [REC1, REC2])
+
+
+def test_derive_writes_the_picks_on_the_master_alone(node, monkeypatch, capsys):
+    """--derive is the discography run of each pick's artist, now, a pick no
+    seed brought here yet among them: written once, nothing at the second;
+    any other node is told where its picks come from, and keeps them."""
+    import json
+    import seed_export
+    from desktop.p2p import master_node
+    monkeypatch.setattr(master_node, "_role", None)
+    with node.cursor() as cur:
+        cur.execute("DELETE FROM user_settings WHERE key = 'identity.signing_key'")
+        _aid, album = _pick_with_rows(cur, imported=False)
+        cur.execute("DELETE FROM seed_picks")
+        held = _slots(cur, album)
+    picks = seed_export._resolve_picks(node, _names(monkeypatch, R))
+    assert seed_export.derive(node, picks) == 1
+    assert "only the master" in capsys.readouterr().out
+    with node.cursor() as cur:
+        assert _slots(cur, album) == held
+        cur.execute("SELECT count(*) FROM seed_picks")
+        assert cur.fetchone() == (0,)
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('identity.signing_key', %s)",
+                    (json.dumps(master_node.MASTER_PUBKEY_HEX),))
+    for written in (1, 0):
+        assert seed_export.derive(node, picks) == 0
+        assert capsys.readouterr().out == f"{written} tracklist(s) written\n"
+    with node.cursor() as cur:
+        assert _slots(cur, album) == MUSICBRAINZ
+        cur.execute("SELECT album_id::text, tier, rank FROM seed_picks")
+        assert cur.fetchall() == [(album, 1, 1)]
+        cur.execute("DELETE FROM user_settings WHERE key = 'identity.signing_key'")
 
 
 def _bundle(album: str, tracks: list, seals: bool) -> dict:

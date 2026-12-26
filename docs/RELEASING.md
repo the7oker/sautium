@@ -763,33 +763,40 @@ container on Docker's own network, which hears no address but its own.
 
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has
-re-sealed, and the coverage report is green. Seed v5 is built once the master
-runs 0.3.7, the release that carries CARRY-BY-ID-1 (B-310, decided
-2026-12-08: a seed pick's tracklist is MusicBrainz's, written whole, and the
-tag rows are gone): on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
-a track no provider streams, and the owner waived them in the manifest
-(`analysis_waiver`), which the master reads from its own release's tree.
-Four more are waived since 2026-12-08 for another reason: Songs in the Key
-of Life, Discovery, The Dark Side of the Moon and Music for 18 Musicians are
-owned on the master, and a few of their files are bound to recordings that
-MusicBrainz's slots for the pick do not name, so those slots carry none of
-the master's analysis. The waiver is temporary, until the identity slice
-binds an album's files coherently (B-301). On the master's data of
-2026-11-30 the report then read 51/52: The Dark Side of the Moon was held by
-two of the master's own bindings still unsealed, which its notary seals; the
-report is green before the build, as step 1 says.
+re-sealed, and the coverage report is green.
+
+**The picks** (`backend/seed/manifest_v1.json`; `backend/seed_manifest.py` says
+what each field does) are read from the master's own release's tree: a change
+of them is in the release the master runs before it is in a bundle. Seed v5
+is of 48 (2026-12-26, SEED-V5-2), each read from a copy the owner has, with
+its key, tempo and loudness by the third method. Four of the 52 went, a track
+of each being in no file and on no provider, and one album was replaced;
+v4 had shipped 48 of the 52. A node that took v4 keeps the album that is in
+v5 no more, its tracklist and its records with it; a pick in both takes v5's
+tracklist, and its records of a newer method replace the imported older ones.
+A new pick takes a rank never used before (`seed_picks.rank` is unique,
+and at an old pick's rank it would land on no node that took the earlier
+seed, whose import would then never end).
 
 **The build** is the owner's alone. No agent builds or publishes a bundle.
 
 1. On the master:
 
+       docker exec -u agent sautium-backend python seed_export.py --derive
        docker exec -u agent sautium-backend python seed_export.py --report
        docker exec -u agent sautium-backend python seed_export.py
 
-   The first command prints the coverage, the second writes
-   `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. Both
-   exit 1 while a pick is excluded, and only a bundle whose export ended 0 is
-   published. An unsealed track binding of the master's own means its
+   The first (since 2026-12-26) writes the picks' tracklists as they stand
+   now: each pick's artist's discography run, which comes by itself within a
+   month and which the arrival of a copy does not wake. The second prints the
+   coverage, the third writes
+   `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. The
+   last two exit 1 while a pick is excluded, and only a bundle whose export
+   ended 0 is published. A pick's line names what it waits for: among others a
+   tracklist that is not the release's the manifest names, and a track whose
+   key and tempo are of an older method than the release's — the stream's
+   record of before, while the pass has not read the file or no file holds
+   the track. An unsealed track binding of the master's own means its
    notary is behind: wait for it and run them again. The report reads a
    pick's analysis off the envelopes the bundle is made of (since 2026-12-23,
    WRONG-REC-1), so the two say one thing: a record the owner withheld

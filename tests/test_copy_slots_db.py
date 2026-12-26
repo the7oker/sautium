@@ -625,7 +625,7 @@ def test_a_bought_copy_of_a_phantom_keeps_its_group_and_takes_its_slots(node, st
         assert (_group(cur, album), _bindings(cur), _slots(cur, album)) == held
 
 
-def test_the_seed_report_finds_the_copy_s_analysis_on_the_pick_its_group_and_no_hole(node, monkeypatch):
+def test_the_seed_report_finds_the_copy_s_analysis_on_the_pick_its_group_and_no_hole(node):
     """The pick as the seed export reads it, after the canon, the copy
     analysed (sealed, first-hand): the group as the mint wrote it, no
     position gap, and the analysis on every slot whose recording a file
@@ -645,13 +645,13 @@ def test_the_seed_report_finds_the_copy_s_analysis_on_the_pick_its_group_and_no_
                     "ON CONFLICT DO NOTHING", (model, rs.SEGMENT_MODEL_NAME))
         cur.execute("SELECT DISTINCT track_id::text AS t FROM media_files")
         for r in cur.fetchall():
-            seal_track(node.cursor(), author, r["t"], model, recording=mbid(), first_hand=True)
+            seal_track(node.cursor(), author, r["t"], model, recording=mbid(), first_hand=True,
+                       analysis_version=rs.FEATURES_ANALYSIS_VERSION)
         cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'test', 'A pick')",
                     (album,))
     label = "#49 Vesper Lane — Halden Nights"
     manifest = {"picks": [{"rank": 49, "tier": 1, "artist": ARTIST, "title": "Halden Nights",
                            "analysis_waiver": True, "owned_on_master": True}]}
-    monkeypatch.setattr(seed_export, "_manifest_cache", manifest)
     picks = seed_export._resolve_picks(node, manifest)
     assert picks[0]["album_id"] == album
     fatal, warns, _report = seed_export._coverage(node, picks)
