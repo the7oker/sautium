@@ -420,6 +420,15 @@ from it, where the files call it otherwise, and no release of it stands whole
 among them; and an artist who has an MBID nothing says is his is due again, for
 his pass to drop it. The canon's passes do both from then on.
 
+The whole copies' step (`whole_copies_v1`, 2026-12-26, CANON-WHOLE-1 B-301)
+only wakes, once, the artists of the files that an edition of their album's
+group answers otherwise than they are bound (canon.whole_copies): every file
+of their copy lies at its place of that edition at its length. Their canon pass
+gives those files the edition's recordings, their bindings and what follows
+one: a title's spelling, a tracklist's slots, a card's edition. On a node fed
+by slices it asks the editions the slices brought. A copy that agrees wakes
+nobody, so the step run again finds none.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -2028,6 +2037,15 @@ def apply_pending() -> dict:
             out["card_names"] = _name_cards()
             logger.info("which copies are one card, and what each is called, dealt anew once: %s", out["card_names"])
             _mark(conn, "card_names_v1")
+
+        # After every step that gives an album its group or parts its copies.
+        # Wakes only: the canon's own background pass does the work
+        if not _marked(conn, "whole_copies_v1"):
+            from canon import whole_copies
+            out["whole_copies_woken"] = whole_copies.wake()
+            logger.info("artists of the copies that stand whole at an edition and are not bound to its "
+                        "recordings, woken once: %s", out["whole_copies_woken"])
+            _mark(conn, "whole_copies_v1")
 
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):

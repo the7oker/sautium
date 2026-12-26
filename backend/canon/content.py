@@ -642,6 +642,7 @@ _LOOSE_MATCH_SQL = _TRACK_MATCH.format(scope="""
 # (D2's ranking: "Part 2" is no group pick for an exact "Part 8"). A group the
 # AI canon's album tier gave is a judgment, never the source of a recording
 # (AI-CANON-ALBUM Q1): its album's files are stamped as an ungrouped album's.
+# A file an edition its copy stands whole at answers (canon.whole_copies) is left to it.
 _TRACK_STAMP_SQL = {table: f"""
 UPDATE {table} f SET recording_mbid = coalesce((
     SELECT g.rec_mbid::uuid
@@ -664,7 +665,7 @@ UPDATE {table} f SET recording_mbid = coalesce((
               coalesce(coalesce(f.disc_number, 1) = g.disc AND f.track_number = g.pos, FALSE) DESC,
               (g.len IS NULL), similarity(g.nt, o.ntitle) DESC, abs(g.len / 1000.0 - o.dur), g.rec_mbid
      LIMIT 1), %(rec)s::uuid)
- WHERE f.track_id = %(track)s::uuid{_NOT_POSITIONAL.format(f="f")}""" for table in ("media_files", "hqp_library_files")}
+ WHERE f.track_id = %(track)s::uuid AND f.id <> ALL(%(whole)s::int[]){_NOT_POSITIONAL.format(f="f")}""" for table in ("media_files", "hqp_library_files")}
 
 
 # RG resolution, run ONCE post-cascade over the verified albums — decoupled from which pass
@@ -1370,8 +1371,11 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     MBID the plan binds the artist to: `loose`, which apply_artist binds.
     A group that may not name an album or a lift (card_names.of_another_name)
     is none of theirs here, and the recordings are what they are without it.
+    An album's `whole`: its copies' files an edition of its group answers
+    (canon.whole_copies), over what `recordings` says of their tracks.
     `no_release`: every album he owns is loose tracks, of which the plan
     verifies and lifts nothing — the track layer's (canonicalize_pending)."""
+    from canon import whole_copies
     from canon.card_names import of_another_name
     cands, near = _whom(artist_id, name)
     owned = _owned_counts(artist_id)
@@ -1424,7 +1428,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                     if grouped_ids else {}
                 for aid, r in resolved.items():
                     r["rg"], r["rel"] = rg.get(aid, (None, None))
-                    r["held"] = None
+                    r["held"], r["whole"] = None, []
                 if resolved:
                     # A group apply_artist leaves as it is stays the album's
                     # whatever this plan finds (B-299): the mint's, whose
@@ -1471,12 +1475,16 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                 # length where the title pass verified, any length good enough
                                 if 2 * sum(m["amb"].values()) >= sum(r["amb"].values()):
                                     r["amb"] = m["amb"]
+                    for w in whole_copies.standing(
+                            cur, albums={aid: r["held"] or r["rg"] for aid, r in resolved.items()}):
+                        resolved[w["album"]]["whole"].append(w)
                     # with the recordings the group gives them, which the files
                     # will have when their card is dealt
-                    for aid in of_another_name({aid: (r["rg"], r["recs"]) for aid, r in resolved.items()
-                                                if r["rg"] and not r["held"]}):
+                    for aid in of_another_name({
+                            aid: (r["rg"], {**r["recs"], **{w["track"]: w["recording"] for w in r["whole"]}})
+                            for aid, r in resolved.items() if r["rg"] and not r["held"]}):
                         r = resolved[aid]
-                        r.update(rg=None, rel=None, unmint=False)
+                        r.update(rg=None, rel=None, unmint=False, whole=[])
                         r["recs"], r["amb"] = groupless[aid]
                 # with neither a group nor a recording nothing of the album's
                 # would bear out whom its titles were found under
@@ -1503,7 +1511,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "held_rg": r["held"] if r else None, "unmint": bool(r) and r.get("unmint", False),
             "release_mbid": r["rel"] if r else None,
             "artist_mbid": _dominant(r) if r and r.get("proved", True) else None,
-            "recordings": r["recs"] if r else {},
+            "recordings": r["recs"] if r else {}, "whole": r["whole"] if r else [],
             "verified": bool(r), "pass": r["pass"] if r else None,
         })
     return {"artist_id": str(artist_id), "name": name, "albums": albums,
@@ -1732,7 +1740,11 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     lifts is in no residue, its recordings the cascade's. On a
     node without the dump the layer's own verdict decides it first
     (_trackonly_verdict, by MBID through mb_answers); while an answer is
-    missing nothing of it is bound and `waiting` says so."""
+    missing nothing of it is bound and `waiting` says so.
+
+    A file the plan's `whole` answers takes that recording, another artist's
+    on the same copy too, and its track's pick stays the other files' alone."""
+    from canon import whole_copies
     plan = plan or resolve_artist(artist_id, name)
     aid = str(artist_id)
     checked = confirm.required()
@@ -1761,6 +1773,9 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                 st["albums"] += 1
             else:
                 st["waiting"] = True
+    stands = [w for a in albums if a["verified"] for w in a.get("whole") or ()]
+    left = whole_copies.answered(stands)
+    bound: list = []
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -1818,12 +1833,16 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                                     (a["artist_mbid"], a["album_id"], aid, aid, a["artist_mbid"]))
                         st["album_artists"] += cur.rowcount
                     for tid, rec in a["recordings"].items():
+                        took = 0
                         for table in ("media_files", "hqp_library_files"):
                             cur.execute(f"UPDATE {table} f SET recording_mbid=%s "
                                         "FROM album_variants av WHERE f.album_variant_id=av.id "
-                                        "AND av.album_id=%s AND f.track_id=%s",
-                                        (rec, a["album_id"], tid))
-                            st["files"] += cur.rowcount
+                                        "AND av.album_id=%s AND f.track_id=%s AND f.id <> ALL(%s)",
+                                        (rec, a["album_id"], tid, left[table]))
+                            took += cur.rowcount
+                        st["files"] += took
+                        if took:
+                            bound.append((rec, tid))
                 # the residue's copies while they are loose tracks: one an
                 # import moved since the resolve is no residue of this plan
                 strays = []
@@ -1844,7 +1863,7 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     if cur.fetchone():
                         strays.append((h["rec_mbid"], h["track_id"]))
                 _name_by_content(cur, aid, plan["artist_mbids"], set(plan.get("near") or ()), st)
-                bound = [(rec, t) for a in albums if a["verified"] for t, rec in a["recordings"].items()]
+                st["whole"] = whole_copies.write(cur, stands)
                 if bound or strays:
                     # first: a binding its files have moved from is no rival's
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": [t for _rec, t in bound + strays]})
@@ -1916,6 +1935,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
     gates are _track_layer_pick's. Materializes artist_mbids +
     media_files.recording_mbid + track_mbids for the dominant artist's
     tracks; albums/RG don't apply here."""
+    from canon import whole_copies
     cand_mbids, near = _whom(artist_id, name)
     st = {"total": 0, "matched": 0, "artist_mbid": None, "files": 0, "artist_mbids": 0}
     if not cand_mbids:
@@ -1954,17 +1974,23 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                     # survives a track-UUID move.
                     # never a file of a copy the positional pass bound: its
                     # position chose that recording (canon.positional); a file
-                    # of a grouped album its group's own (_TRACK_STAMP_SQL)
+                    # of a grouped album its group's own (_TRACK_STAMP_SQL), of
+                    # a copy that stands whole its edition's (canon.whole_copies)
+                    tracks = [h["track_id"] for h in dom_hits]
+                    cur.execute("SELECT DISTINCT album_variant_id AS v FROM owned_files "
+                                "WHERE track_id = ANY(%s::uuid[])", (tracks,))
+                    stands = whole_copies.standing(cur, [r["v"] for r in cur.fetchall()])
+                    left = whole_copies.answered(stands)
+                    whole_copies.write(cur, stands)
                     for h in dom_hits:
                         for table in ("media_files", "hqp_library_files"):
                             cur.execute(_TRACK_STAMP_SQL[table],
                                         {"rec": h["rec_mbid"], "track": h["track_id"],
-                                         "hit_exact": h["exact"], "dom": dom,
+                                         "hit_exact": h["exact"], "dom": dom, "whole": left[table],
                                          "strip": _TRACK_STRIP, "durtol": _TRACK_DURTOL})
                             st["files"] += cur.rowcount
                     # this node's bindings the stamps just moved away from
                     # (CANON-CLASSICAL-DESIGN §5.2, as apply_artist prunes)
-                    tracks = [h["track_id"] for h in dom_hits]
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": tracks})
                     st["track_mbids_pruned"] = cur.rowcount
                     cur.execute(f"""SELECT DISTINCT f.recording_mbid::text AS rec FROM owned_files f
@@ -4037,12 +4063,15 @@ def _mark(p: _Pass, artists) -> None:
 
 
 def _settle(p: _Pass, copies: list) -> None:
-    """Every file of the copies to the track its identity names (canon.
-    occurrence.file_identity). One transaction; where it fails, each copy
-    alone, so one costs itself and not its batch."""
+    """The recordings of the copies that stand whole at an edition, where no
+    plan of the pass wrote them (canon.whole_copies.settle); then every file of the
+    copies to the track its identity names (canon.occurrence.file_identity).
+    Where it fails, each copy alone, so one costs itself and not its batch."""
+    from canon import whole_copies
     from canon.occurrence import settle_copies
 
     def settle(vs: list) -> None:
+        _add(p.st["whole"], whole_copies.settle(vs))
         beside = [r["v"] for r in db_query(_COPIES_BESIDE_SQL, {"v": vs})]
         with SessionLocal() as db:
             got = settle_copies(db, beside, complete=True)
@@ -4051,6 +4080,7 @@ def _settle(p: _Pass, copies: list) -> None:
 
     if not copies:
         return
+    p.st.setdefault("whole", {})
     p.st.setdefault("occurrences", {})
     try:
         settle(copies)
