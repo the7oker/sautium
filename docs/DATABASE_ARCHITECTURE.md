@@ -930,9 +930,10 @@ in the next).
   (`_Weights.leave`, `is_edition`; CARD-NAME-2, 2026-12-26). The discs of a set
   are asked as a whole. A group MusicBrainz knows neither the titles nor a
   length of says nothing. Since 2026-12-26 an edition the files call otherwise
-  than MusicBrainz does leaves it with less than four of five of its songs there,
-  whatever tier weighed it and whether or not it is alone there ("A record's
-  name takes four songs of five" below, under the canon's tiers).
+  than MusicBrainz does leaves it with less than four of five of its songs there
+  and no release that stands whole among them, whatever tier weighed it and
+  whether or not it is alone there ("A record's name takes four songs of five"
+  below, under the canon's tiers).
 - **Which copies are one card.** Of a group: the discs of a set, by the folder
   rule's own reading; copies of the same tracks, of one tag, with eight tenths
   of their songs in common, or of the same lengths place by place; and
@@ -973,8 +974,9 @@ a start, `db_migrate`'s `card_names_v1`, the owner's yes of 2026-12-25 on its
 list. That step asks the canon of the artists an album of whose left its group,
 and the residue's tier names what it binds, so that no album is called one
 thing by one pass and another by the next. It takes back what the canon of
-before 2026-12-26 named by a part of the songs too, and an MBID nothing on an
-artist's files is (CANON-FLOOR-1): both rules came before the step's first
+before 2026-12-26 named by a part of the songs too, and makes an artist with an
+MBID nothing says is his due again, for his pass to drop it (CANON-FLOOR-1, and
+since the same day CANON-FLOOR-2): both rules came before the step's first
 release and have none of their own. On a node fed by slices
 MusicBrainz's answers bear out each group, by one card of it, its name and the
 releases a name or a set leans on, and an artist with an answer missing stays
@@ -1477,6 +1479,9 @@ cascade, the name tier and the residue leave them out since 2026-12-24:
 stranger's tape for its recordings, its group and its title; a placeholder
 name, `canon.match.names_nobody`, has no candidate at all, for MusicBrainz
 has artists really called so); the album's copies are asked together (one group per album),
+and since 2026-12-26 (CANON-FLOOR-2) the album whether the group may name it at
+all ("A record's name takes four songs of five" below), for what lies beside
+the copy that fits is on it too;
 an album still arriving waits as in the cascade, and a copy it abstained
 on is asked again only when what it was asked with changes
 (`album_variants.positional_asked`). A group the AI canon gave (`'ai'`) is
@@ -1652,10 +1657,20 @@ half its songs. A group may name an album that its files call so — either titl
 goes on where the other ends, the artist's name and a shop's or a disc's mark
 aside ("Ballads 1" and "Ballads 1 & 2", `called_so`) —, or one release of which
 has four of every five of all the album's songs, by recording, title, or place
-and length: the count the cards are dealt by (`_Weights.cover`), and there is no
-other. The cascade, its lifts out of the loose tracks, the residue (it abstains
-with `weak_content`, and the AI canon's album tier may weigh the album) and the
-group a neighbour's edition gives ask it before they give a group, with the
+and length: the count the cards are dealt by (`_Weights.cover`). Or one release
+of it stands whole in the album (`_Weights.stands_whole`, since the same day,
+CANON-FLOOR-2): a record with bonus songs behind it, or beside a folder of
+extras. Every song of the release is there, counted the same way, three of them
+at the least; half of the album's songs are its; and four of every five of its
+songs follow one another in one copy as on the release, whatever lies between
+them, by the numbers of the files (the folders of a set are one copy; a file
+with no number says no order). The order is asked because a larger best-of has
+all the songs of a small one too: "Jump-The Very Best Of" of The Pointer Sisters
+was called "The Very Best". The cascade, its lifts out of the loose tracks, the
+positional tier (it says what fits one copy, and the album may have others), the
+residue (it abstains with `weak_content`, and the AI canon's album tier may weigh
+the album) and the group a neighbour's edition gives ask it before they give a
+group, with the
 recordings they are about to write; and the cards' deal asks it of the groups
 the cards have, so that a pass over an artist takes a group back that is not
 good enough any more, for what the tiers find is written over what is held and
@@ -1668,18 +1683,27 @@ record of its name in other letters is read as another name, and has to have the
 songs. Never asked is a group a person or the AI canon gave, or one of a row
 known elsewhere by its id (a seed pick's, another node's); nor any on a node fed
 by slices, which has some of a group's releases and is never told which it
-lacks: there a group stands as its tiers gave it. The positional tier's binds
-hold every position by its rule.
+lacks: there a group stands as its tiers gave it.
 
-**An MBID nothing on his files is** (`content.drop_silent_mbids`, since
-2026-12-26, CANON-FLOOR-1). An artist's second MBID, a namesake's or another
+**An MBID nothing says is his** (`content.drop_silent_mbids`, since
+2026-12-26, CANON-FLOOR-1 and -2). An artist's second MBID, a namesake's or another
 line-up's that a name or an album of before gave him, listed its records as
-those he lacks. It goes at a pass over him, where no recording of his files and
-no group of his albums is credited to it, and one is to another MBID of his; the
-credit of his albums that named it is emptied, and his shelf is derived anew. An artist of two bands' records keeps both. Never one of the
+those he lacks. It goes where another MBID of his is said and it is not: no
+recording of a file he is on, as a guest too, no group of an album of his, and
+no track he was heard on to the end, with a file here or none, is credited to
+it. The credit of his albums that named it is emptied, and his shelf is derived
+anew. An artist of two bands' records keeps both. Never one of the
 `user` or `ai` tier, never one MusicBrainz's rows here do not have, and never on
-a node fed by slices. His name and his tracks' ids stay: an artist a file names
-is named by the file and MusicBrainz, never by the MBIDs he holds.
+a node fed by slices. It is asked behind the residue, the last of a canon run's
+tiers, of the artists no pass is due for and none of whose albums is still
+arriving: the positional tier and the residue look among the records of the
+MBIDs an artist has, and a namesake's album whose lengths alone name it had lost
+them its name when the MBID went first. Nor does an album give its artist an
+MBID when it is left with neither a group nor a recording: nothing would bear it
+out, and he had it given and taken at each pass. A listen of an imported history
+that is not placed yet does not count. His name and his tracks' ids stay: an
+artist a file names is named by the file and MusicBrainz, never by the MBIDs he
+holds.
 
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's

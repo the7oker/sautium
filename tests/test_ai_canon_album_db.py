@@ -81,12 +81,13 @@ def _run(**kw):
 
 def _lantern(cur, dump=True):
     """An album of six positions four of which a studio group of another
-    title carries: the rule abstains (weak_content). (artist, album, group,
-    release, recordings)."""
+    title carries, with a song the album has not: the rule abstains
+    (weak_content). (artist, album, group, release, recordings)."""
     if dump:
         _dump_node(cur)
     lib, album, s, c = _reich(cur, title="Lantern Nine", files=SIX_FILES, titles=SIX)
-    rg, rel, recs = _group(s, cur, "Quiet Harbour", c, (0, 0, 0, 0, None, None), files=SIX_FILES, titles=SIX)
+    rg, rel, recs = _group(s, cur, "Quiet Harbour", c, (0, 0, 0, 0, None, None, 0 if dump else None),
+                           files=(*SIX_FILES, 300.0), titles=(*SIX, "Harbour Lights"))
     return lib, album, rg, rel, recs
 
 

@@ -10,7 +10,7 @@ one no release group vouches for, whose name has no other source.
 
   whose    a copy whose songs are not the group's leaves the group, and so
            does one its files call otherwise where no release of the group has
-           four of five of its songs (CANON-FLOOR-1);
+           four of five of its songs or stands whole in it (CANON-FLOOR-1);
   one card which copies are one edition, the discs of a set among them;
   title    the plain one goes to the edition whose tag is the title and says
            nothing more, else to nobody;
@@ -25,6 +25,7 @@ nothing. docs/DATABASE_ARCHITECTURE.md § "Whose the plain title is".
 """
 import logging
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import groupby
@@ -359,6 +360,27 @@ def _one_length_each(a: Sequence[Song], b: Sequence[Song]) -> bool:
         x.seconds and y.seconds and abs(x.seconds - y.seconds) <= _LENGTH_FIT_S for x, y in zip(a, b))
 
 
+def _is_song(x: Song, s: Song) -> bool:
+    """A release's song is a copy's, as `_Weights.cover` counts them."""
+    return bool(x.recording and x.recording == s.recording or x.title and x.title == s.title
+                or (x.disc, x.number) == (s.disc, s.number) and x.seconds and s.seconds
+                and abs(x.seconds - s.seconds) <= _LENGTH_FIT_S)
+
+
+def _run(theirs: Sequence[Song], discs: Sequence[Copy]) -> int:
+    """How many of a release's songs stand in its order in one copy, the
+    folders of whose discs are `discs`: the longest run, whatever lies between
+    them. A song whose file has no number stands nowhere."""
+    discs = sorted(discs, key=lambda c: (_number(c.folder_disc) or 0, c.folder, c.id))
+    places = [((n, s.disc, s.number), s) for n, c in enumerate(discs) for s in c.songs if s.number is not None]
+    ends: List[Tuple[int, int, int]] = []       # the first place a run of each length can end at
+    for x in sorted((x for x in theirs if x.number is not None), key=lambda x: (x.disc, x.number)):
+        for place in sorted({at for at, s in places if _is_song(x, s)}, reverse=True):
+            i = bisect_left(ends, place)
+            ends[i:i + 1] = [place]
+    return len(ends)
+
+
 def _in_order(copies: Iterable[Copy]) -> List[Song]:
     return [s for c in sorted(copies, key=lambda c: (c.folder, c.id))
             for s in sorted(c.songs, key=lambda s: (s.disc, s.number or 0))]
@@ -457,13 +479,28 @@ class _Weights:
             or any(names_edition(x, n) or names_edition(n, x) for x in {tag, _own_name(tag, credit)} for n in names)
             for tag, credit in said)
 
+    def stands_whole(self, copies: Sequence[Copy], group: str) -> bool:
+        """A release of the group is there from its first song to its last, and
+        what is beside it are bonus songs or a folder of extras: every song of
+        it on the copies, half of theirs at least, and four of five of them one
+        after another in one copy, as on the release. A larger best-of has a
+        small one's songs too, in an order of its own; and any has the two of
+        a single. Files with no number say no order."""
+        songs = [s for c in copies for s in c.songs]
+        return any(
+            len(r.songs) > 2 and sum(any(_is_song(x, s) for x in r.songs) for s in songs) >= _HALF * len(songs)
+            and all(any(_is_song(x, s) for s in songs) for x in r.songs)
+            and any(_run(r.songs, c) >= _WHOLE * len(r.songs) for c in _discs(copies))
+            for r in self.groups[group].releases)
+
     def of_another_name(self, copies: Sequence[Copy], group: str, slots: Tuple[Song, ...] = ()) -> bool:
         """The files call it otherwise than MusicBrainz calls the group, and no
-        release of the group has four of every five of its songs: the group may
-        not name it. "The Legendary Oak Assembly" with seven of its fourteen
-        songs on "Oak Assembly" is another record."""
+        release of the group has four of every five of its songs or stands
+        whole in it: the group may not name it. "The Legendary Oak Assembly"
+        with seven of its fourteen songs on "Oak Assembly" is another record."""
         cover = self.cover(copies, group, slots) if self.whole else None
-        return cover is not None and cover < _WHOLE and not self.called_so(copies, group)
+        return (cover is not None and cover < _WHOLE and not self.called_so(copies, group)
+                and not self.stands_whole(copies, group))
 
     def of_another_title(self, copies: Sequence[Copy], group: str) -> bool:
         """What a tag of the copies says is the title of another of the

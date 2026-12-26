@@ -795,6 +795,66 @@ def test_a_record_of_its_name_or_of_its_songs_names_the_card(shelf, tag, record,
     s.stays()
 
 
+REELS = [(f"Reel {i}", 331 + 13 * i) for i in range(10)]
+SMALL = [STUDIO[i] for i in (6, 2, 8, 0, 4, 9, 1, 7, 3, 5)]
+WHOLE = {"bonus songs behind it": (True, STUDIO + REELS[:5]), "a song before it": (True, REELS[:1] + STUDIO + REELS[1:5]),
+         "a folder of extras": (True, STUDIO, REELS[:4]), "a small best-of in a larger": (False, SMALL + REELS[:5]),
+         "no track numbers": (False, STUDIO + REELS[:5])}
+
+
+@pytest.mark.parametrize("first", ("the deal", "a tier"))
+@pytest.mark.parametrize("shape", list(WHOLE))
+def test_a_release_that_stands_whole_names_the_card(shelf, shape, first):
+    """Two of three of its songs or so are the record's, which is there from the
+    first to the last. A larger best-of has a small one's songs in an order of
+    its own; and files with no number say no order."""
+    s = shelf
+    stands, *folders = WHOLE[shape]
+    if s.node.fake and not stands and first == "a tier":
+        pytest.skip("there a tier's gates are all that is asked")
+    group = s.group("Tidewater", ("Tidewater", STUDIO))
+    for i, songs in enumerate(folders):
+        s.node.bring(BAND, "Hochwasser", songs, folder=f"set/{i}")
+    if shape == "no track numbers":
+        s.cur.execute("UPDATE media_files SET track_number = NULL")
+    if first == "the deal":
+        s.card("Hochwasser", "Tidewater", group)
+        s.step()
+    s.node.canon()
+    assert s.names() == {"Hochwasser": ("Tidewater", "Tidewater") if stands or s.node.fake else ("Hochwasser", None)}
+    assert s.settled()
+    s.stays()
+
+
+@pytest.mark.parametrize("before", ("nothing", "the group it has"))
+@pytest.mark.parametrize("shape", ("a disc of a set of two", "extras in the folder beside"))
+def test_the_positional_tier_gives_no_name_the_deal_would_take(shelf, shape, before):
+    """Every position of one copy is the release's; its album has the songs of
+    the other too, and was given the group at each pass and lost it."""
+    s = shelf
+    whole = shape == "extras in the folder beside"
+    group = s.group("Tidewater", ("Tidewater", STUDIO) if whole else ("Tidewater", STUDIO, NIGHT + REELS[8:]))
+    beside = REELS[:4] if whole else NIGHT[:3] + REELS[:7]
+    tags = ("Hochwasser", "Hochwasser") if whole else ("Hochwasser (CD1)", "Hochwasser (CD2)")
+    for i, (tag, songs) in enumerate(zip(tags, (STUDIO, beside))):
+        s.node.bring(BAND, tag, [(f"{t}s", sec) for t, sec in songs], folder=f"set/{i}")
+    # by whose MBID the tier finds the release
+    s.group("Low Tide", ("Low Tide", DAWN))
+    s.node.bring(BAND, "Low Tide", DAWN)
+    if before == "the group it has":
+        s.node.canon()
+        s.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'positional' WHERE title LIKE 'Hoch%%' OR title = 'Tidewater'", (group,))
+        s.cur.execute("UPDATE album_variants SET positional_bound = TRUE WHERE directory_path LIKE '%%set/0'")
+        s.cur.execute("UPDATE artists SET last_mb_sync = now()")
+        s.step()
+    s.node.canon()
+    s.node.canon()      # the first makes one card of two discs
+    named = {tag: ("Tidewater", "Tidewater") if whole or s.node.fake else ("Hochwasser", None) for tag in tags}
+    assert {t: n for t, n in s.names().items() if t != "Low Tide"} == named
+    assert s.settled()
+    s.stays()
+
+
 def test_a_release_not_here_yet_takes_no_name_away(shelf):
     """A node fed by slices has one release of the group's three, a third of
     the album on it, and says nothing. Where the dump is, there are no more."""

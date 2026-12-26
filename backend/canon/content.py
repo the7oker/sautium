@@ -1455,6 +1455,11 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                         r = resolved[aid]
                         r.update(rg=None, rel=None, unmint=False)
                         r["recs"], r["amb"] = groupless[aid]
+                # with neither a group nor a recording nothing of the album's
+                # would bear out whom its titles were found under
+                for r in resolved.values():
+                    if not (r["recs"] or r["rg"] or r["held"]):
+                        r["amb"] = {}
                 artist_mbids = ({_dominant(r) for r in resolved.values() if r["amb"]}
                                 | {c["artist_mbid"] for c in lifts if c["artist_mbid"]})
                 residue = _loose_residue(cur, artist_id, resolved, artist_mbids,
@@ -2831,6 +2836,13 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
         except Exception:
             st["failed"] += 1
             logger.error("album residue: the bound albums' names or genres failed", exc_info=True)
+    if not dry_run:
+        # behind the last tier that can find a file to be an MBID's
+        try:
+            st["silent_mbids"] = drop_silent_mbids(artist_ids if scoped else None, take_arriving)
+        except Exception:
+            st["failed"] += 1
+            logger.error("canon: the MBIDs nothing says were not looked for", exc_info=True)
     st["abstained"] = dict(st["abstained"])
     logger.info("distill_album_residue: %s",
                 {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})
@@ -4009,48 +4021,84 @@ _HEARD = f"""(
                  JOIN mb_artist_credit_name c ON c.artist_credit = rg.artist_credit
                 WHERE aa.artist_id = {{artist}} AND aa.role = 'primary' AND c.artist = {{mb}}
                   AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = b.id)))"""
-# Of the artists with several MBIDs, each of them, and whether it is heard. An
-# MBID MusicBrainz has no row of is not asked.
+# … or one of a file he is a guest on, or of a track heard out with no file of
+# it here: streamed, or in a history he imported
+_SAID = f"""({_HEARD} OR EXISTS (
+    SELECT 1 FROM track_artists ta CROSS JOIN LATERAL (
+        SELECT f.recording_mbid FROM owned_files f WHERE f.track_id = ta.track_id
+        UNION ALL
+        SELECT x.recording_mbid FROM (SELECT recording_mbid FROM track_mbids WHERE track_id = ta.track_id
+                                      UNION ALL SELECT recording_mbid FROM album_tracks WHERE track_id = ta.track_id) x
+         WHERE EXISTS (SELECT 1 FROM listening_history lh
+                        WHERE lh.track_id = ta.track_id AND lh.completed AND NOT lh.skipped)) r
+     WHERE ta.artist_id = {{artist}} AND {{mb}} IN {_CREDITED.format(rid=_RECORDING_OF.format(f='r'))}))"""
+# The MBIDs nothing says of the artists something says another of. One
+# MusicBrainz has no row of is not asked, nor one a person or the AI canon gave
 _SILENT_MBIDS = f"""
     WITH his AS (
-        SELECT am.artist_id, am.mbid, am.confidence, {_HEARD.format(artist='am.artist_id', mb='m.id')} AS heard
+        SELECT am.artist_id, am.mbid, am.confidence, m.name, {_SAID.format(artist='am.artist_id', mb='m.id')} AS said
           FROM artist_mbids am JOIN mb_artist m ON m.gid = am.mbid
          WHERE (%(ids)s::uuid[] IS NULL OR am.artist_id = ANY(%(ids)s::uuid[]))
            AND EXISTS (SELECT 1 FROM artist_mbids o WHERE o.artist_id = am.artist_id AND o.mbid <> am.mbid))
-    DELETE FROM artist_mbids am USING his h
-     WHERE am.mbid = h.mbid AND NOT h.heard AND h.confidence NOT IN ('user', 'ai')
-       AND EXISTS (SELECT 1 FROM his o WHERE o.artist_id = h.artist_id AND o.heard)
-    RETURNING am.artist_id::text AS artist, am.mbid::text AS mbid, am.name"""
+    SELECT h.artist_id::text AS artist, h.mbid::text AS mbid, h.name,
+           a.last_mb_sync IS NULL OR a.last_mb_sync = {_HELD} OR EXISTS (
+               SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                WHERE ta.artist_id = a.id AND ta.role = 'primary' AND f.content_at > a.last_mb_sync) AS due
+      FROM his h JOIN artists a ON a.id = h.artist_id
+     WHERE NOT h.said AND h.confidence NOT IN ('user', 'ai')
+       AND EXISTS (SELECT 1 FROM his o WHERE o.artist_id = h.artist_id AND o.said)
+     ORDER BY h.artist_id, h.mbid"""
 
 
-def drop_silent_mbids(artist_ids: list = None) -> int:
-    """An artist's MBID goes where nothing on his files is its — no recording,
-    no album's group — and something is another of his MBIDs' (CANON-FLOOR-1):
-    a namesake's, or another line-up's, whose records he would be shown as
-    lacking. An artist of two bands' records keeps both. Never one a person
-    or the AI canon gave (a person's Apply is the AI's tier too), nor on a node
-    fed by slices, where a recording's credit may not be here. The shelf of
-    the artist it went from is derived anew; no track's id hangs on it."""
-    if confirm.required():
+def silent_mbids(artist_ids: list = None) -> list:
+    """[{artist, mbid, name, due}]: the MBIDs drop_silent_mbids asks of. None
+    on a node fed by slices, where a recording's credit may not be here."""
+    return [] if confirm.required() else db_query(_SILENT_MBIDS, {"ids": artist_ids})
+
+
+def drop_silent_mbids(artist_ids: list = None, take_arriving: bool = True) -> int:
+    """An artist's MBID goes where nothing says it is his — no recording of a
+    file he is on, no album's group, nothing he was heard on — and something
+    says another of his MBIDs is (CANON-FLOOR-1): a namesake's, or another
+    line-up's, whose records he would be shown as lacking. An artist of two
+    bands' records keeps both.
+
+    Asked at the end of a canon run, for the positional tier and the residue
+    find an album's songs by the MBIDs its artist has: an MBID that went before
+    them took its album's name with it. So an artist whose pass is to come
+    keeps his (`due`), and, without `take_arriving`, one with an album still
+    arriving. The shelf of the artist it went from is derived anew; no track's
+    id hangs on it."""
+    gone = [r for r in silent_mbids(artist_ids) if not r["due"]]
+    if gone and not take_arriving:
+        albums: dict = {}
+        for r in db_query("""SELECT DISTINCT ta.artist_id::text AS artist, av.album_id::text AS album
+                               FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                               JOIN album_variants av ON av.id = f.album_variant_id
+                              WHERE ta.role = 'primary' AND ta.artist_id = ANY(%(ids)s::uuid[])""",
+                          {"ids": [r["artist"] for r in gone]}):
+            albums.setdefault(r["album"], set()).add(r["artist"])
+        wait = {a for album in arriving_albums(albums) for a in albums[album]}
+        gone = [r for r in gone if r["artist"] not in wait]
+    if not gone:
         return 0
-    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(_SILENT_MBIDS, {"ids": artist_ids})
-        gone = cur.fetchall()
+    ids = sorted({r["artist"] for r in gone})
+    with transaction() as cur:
         for r in gone:
+            cur.execute("DELETE FROM artist_mbids WHERE artist_id = %(artist)s::uuid AND mbid = %(mbid)s::uuid", r)
             cur.execute(f"""UPDATE album_artists aa SET mbid = NULL FROM albums b
                              WHERE b.id = aa.album_id AND aa.artist_id = %(artist)s::uuid AND aa.mbid = %(mbid)s::uuid
                                AND NOT {AUTHORED_ELSEWHERE.format(a='b')}""", r)
-            logger.info("canon: artist %s is no longer %r (%s): nothing on his files is", r["artist"], r["name"],
-                        r["mbid"])
-        cur.execute("UPDATE artists SET last_album_sync = NULL WHERE id = ANY(%s::uuid[])",
-                    ([r["artist"] for r in gone],))
+            logger.info("canon: artist %s is no longer %r (%s): nothing says he is", r["artist"], r["name"], r["mbid"])
+        cur.execute("UPDATE artists SET last_album_sync = NULL WHERE id = ANY(%s::uuid[])", (ids,))
+    # the one MBID left may write his name in other capitals
+    write_mb_capitals(ids)
     return len(gone)
 
 
 def _name_batch(p: _Pass, done: list, track_layer: bool = False) -> None:
     """The names of the artists a batch decided, and their bindings no pass
     confirmed."""
-    p.st["silent_mbids"] += drop_silent_mbids(done)
     # name → MB-canonical for the matched single-MBID artists, so the artist/track
     # UUIDs are a pure function of the MBID and converge across nodes regardless of
     # how the source tags were spelled.
@@ -4243,7 +4291,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
           "ids": [str(a) for a in (artist_ids if artist_ids is not None else woken) or ()]})
 
     st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0, "regrouped": 0, "unanswered": 0,
-          "silent_mbids": 0, "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
+          "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
           "va": va, "errors": 0, "held_groups_kept": 0}
     p = _Pass(st, artist_ids, take_arriving)
     from desktop.p2p import mb_slice_queries

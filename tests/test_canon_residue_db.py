@@ -292,7 +292,9 @@ def test_a_group_of_a_like_name_takes_four_songs_of_five(node, dump, title, four
     conn, fake = node
     with conn.cursor() as cur:
         _lib, album, s, c = _reich(cur, title=title, files=SIX_FILES[:5], titles=SIX[:5])
-        rg, rel, recs = _group(s, cur, "Hesitation Marks", c, (0, 0, 0, 0 if four else None, None), files=SIX_FILES[:5], titles=SIX[:5])
+        # the last is a song the album has not: one that has all of a release is called by it
+        rg, rel, recs = _group(s, cur, "Hesitation Marks", c, (0, 0, 0, 0 if four else None, None, 0 if dump else None),
+                               files=(*SIX_FILES[:5], 300.0), titles=(*SIX[:5], "Zero-Sum"))
         if dump:
             _dump_node(cur)
     if not dump:

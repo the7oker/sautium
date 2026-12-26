@@ -28,7 +28,9 @@ The rule (§3.1, the tolerances of §12.6 Q15):
     makes a candidate and never binds alone; a witness naming a candidate
     release that does not fit, while another group's release does, is a
     contradiction and abstains (§3.3, §12.9);
-  - an album whose copies fit different groups is bound to none (§3.1.6).
+  - an album whose copies fit different groups is bound to none (§3.1.6), and
+    so is one its files call otherwise where the group has too few of all its
+    songs (canon.card_names.of_another_name, CANON-FLOOR-2).
 
 What it binds: the group (`mb_match_confidence = 'positional'`), the copy's
 release, each position's recording on its file and in track_mbids. No artist
@@ -474,6 +476,7 @@ _WAKE_THE_TRACK_LAYER_SQL = """
 
 
 def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting) -> dict:
+    from canon.card_names import of_another_name
     from canon.content import _LOCAL_BINDING_WINS, _PRUNE_STALE_BINDINGS
     st = {"bound_albums": 0, "bound_copies": 0, "abstained": 0, "album_conflict": 0, "waiting": 0}
     by_album: dict = {}
@@ -489,6 +492,10 @@ def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting) -> dict:
         groups = {p["rg_mbid"] for p in picks.values()} | ({held} if held else set())
         if len(groups) > 1:
             st["album_conflict"] += 1
+            picks = {}
+        elif picks and not held and of_another_name({album: (next(iter(groups)), {
+                track: rec for v, p in picks.items() for track, rec in zip(copies[v]["tracks"], p["recordings"])})}):
+            # every position of a copy is the release's; its album has the songs beside it
             picks = {}
         recordings, waits = {}, set()
         for v, pick in list(picks.items()):
