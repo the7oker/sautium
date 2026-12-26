@@ -2573,6 +2573,68 @@ def test_the_chain_replays_unaligned_sends_no_pause_and_its_next_silence_starts_
                 "replays_first + replays_second FROM hqp_ab_duels") == [(2, 2)]
 
 
+def _said_of_the_sound(ab, monkeypatch):
+    """What the hold's progress says of each fragment's sound, as it is
+    pushed: [(the clock then, the progress)]."""
+    pushed = []
+    real = ab.mgr.update_hold
+
+    def update(**progress):
+        pushed.append((ab.clock.monotonic(), progress))
+        real(**progress)
+    monkeypatch.setattr(ab.mgr, "update_hold", update)
+    return pushed
+
+
+@pytest.mark.parametrize("form, d", [("pair", 0.3), ("chain", 0.3), ("chain", 0.0)])
+def test_each_sound_is_said_by_its_number_and_the_moment_it_leaves_the_output(ab, monkeypatch, form, d):
+    """AB-BAR-1 (the owner, 2026-12-26: the bar ran behind the sound). The
+    status pushed as a fragment's sound shows says which play it is and when
+    its sound leaves the output, with the sitting's clock at that moment; a
+    view read at any time says the same with its own. A sound already out
+    when it is said (a short output delay) is said as that, never as one
+    starting now; two plays alike are two plays."""
+    fake = ab.fake
+    for name in TimedHqp.FILTERS:
+        fake.params[name] = Params(d=d)
+    pushed = _said_of_the_sound(ab, monkeypatch)
+    hqp_ab.open_sitting(form, "ext2" if form == "pair" else None)
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    ab.begin()
+    t0 = ab.t_test()
+    _answerable(ab)
+    mid = 0
+    for _ in range(2):                                  # the same side twice: alike but for the number
+        n = len(s.fragments)
+        hqp_ab.command("replay", side="second")
+        assert ab.wait(lambda: len(s.fragments) > n and s.sounding and s.sounding["which"], 20)
+        said = s.sounding
+        ab.wait(lambda: ab.clock.monotonic() > said["at_s"] + 0.1, 5)
+        v = hqp_ab.view()                               # a sheet opened in the middle of it
+        if v["sounding"] is not None:
+            mid += 1
+            assert v["sounding"] == said and 0.1 <= v["clock_s"] - said["at_s"] < s.length_s + 0.2
+        _answerable(ab)
+        assert hqp_ab.view()["sounding"] is None        # it is over: nothing sounds
+    assert mid                                          # at least one was read as it sounded
+    sounds = [(at, p) for at, p in pushed if p["sounding"] and p["sounding"]["which"]
+              and p["sounding"]["which"] != "yours"]
+    outs = [on for on, _, _ in fake.output(t0)]
+    assert len(sounds) == len(outs) == 4
+    plays = [p["sounding"]["play"] for _, p in sounds]
+    assert plays == list(range(plays[0], plays[0] + 4))
+    assert [p["sounding"]["which"] for _, p in sounds] == ["A", "B", "B", "B"]
+    for (at, p), on in zip(sounds, outs):
+        assert abs(p["clock_s"] - at) < 0.01 and p["sounding"]["length_s"] == s.length_s
+        assert abs(p["sounding"]["at_s"] - on) <= 0.1, (p, on)          # the meter's burst and hop
+        if d == 0.0:
+            assert p["sounding"]["at_s"] < p["clock_s"]
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert pushed[-1][1]["sounding"] is None and hqp_ab.view()["sounding"] is None
+
+
 def test_a_build_slower_than_its_warm_up_is_no_slip_in_the_chain(ab, monkeypatch):
     """2026-12-08: the chain has no silence to miss — a build slower than
     the warm-up measured is heard as a longer silence, kept on the duel:
