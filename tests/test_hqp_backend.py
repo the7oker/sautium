@@ -18241,6 +18241,30 @@ def test_a_start_hqplayer_refused_is_said_so_before_the_queue_goes_to_it(fake, o
     assert fake.playlist == [_A.format(1), _A.format(2)], fake.playlist
 
 
+def test_a_previous_hqplayer_starts_its_own_track_over_at_is_said_of_that_track(fake, output, monkeypatch):
+    """The node counts a Previous onto the track before, and HQPlayer starts
+    the one it is on over: the trace names the track that played, not the
+    one the node counted to."""
+    mgr, b = output
+    _moving_transport(fake, monkeypatch)
+    assert b.select(3, "track-3")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-3" and not b._start_under_way())
+    real = fake._dispatch
+
+    def over(cmd, attrs):
+        if cmd != "Previous":
+            return real(cmd, attrs)
+        said = real("SelectTrack", {"index": "3"})
+        real("Play", {})
+        return said.replace("SelectTrack", "Previous")
+    fake._dispatch = over
+    assert b.previous()
+    att = b._attempt
+    assert att.target[0].track_id == "track-2"
+    assert _read_on(fake, lambda: att.verdict is not None, limit=20)
+    assert (att.facts["item"]["track_id"], diag.summary(att)["title"]) == ("track-3", "Song 3"), att.verdict
+
+
 @pytest.mark.parametrize("protocol", [6, 5])
 @pytest.mark.parametrize("rests", ["on it", "on no entry"])
 @pytest.mark.parametrize("since", ["a radio", "a row above removed"])
