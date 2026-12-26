@@ -3878,16 +3878,18 @@ class HqpBackend(PlayerBackend):
                     if self._judge_rest(status, playing):
                         # The spot set on this reading: what HQPlayer reads, said with it
                         playing = self._playing(status) or playing
-                    if self._converge_due and not self._start_under_way():
-                        self._converge_due = False
-                        threading.Thread(target=self._converge_after_build, daemon=True,
-                                         name="hqp-rebind").start()
                     link.build.answering(_building(status) and self._embedded())
                     hqp_meter.meter.set_gain(None if status.track_gain is None
                                              else status.volume + status.track_gain)
                     self._last_entry = Entry.read(status) or self._last_entry
                     prev, prev_at = self._before, self._before_at
                     self._before, self._before_at = (status, playing), read_at
+                    if self._converge_due and not self._start_under_way():
+                        # Behind the reading kept: it asks whether HQPlayer was
+                        # read stopped (_start_on_its_way)
+                        self._converge_due = False
+                        threading.Thread(target=self._converge_after_build, daemon=True,
+                                         name="hqp-rebind").start()
                     if prev is not None:
                         self._at_horizon(prev, status)
                     if (parked and self._rate_refused and not self._rate_woken

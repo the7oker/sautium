@@ -2736,6 +2736,30 @@ def test_a_restart_while_a_rebind_is_due_is_a_restart(fake, output, monkeypatch)
     assert b._spot_at() == (2, 0) and fake.state == int(PlaybackState.STOPPED), (b._spot_at(), fake.state)
 
 
+def test_a_rebind_before_a_stop_is_read_follows_on_the_read_that_tells_it(fake, output, monkeypatch):
+    """HQPlayer is stopped in its own window and a scan ends before the node
+    has read that: what was re-bound goes to it on the very read that tells
+    the stop — kept before the hand-over asks for it — not a read later."""
+    mgr, b = output
+    assert _read_on(fake, lambda: b._before is not None and b._before[0].state == PlaybackState.PLAYING)
+    told, held = b._link.build.answering, list(fake.playlist)
+
+    def answers(building):
+        # A hand-over started before the reading is kept has asked by now
+        for t in threading.enumerate():
+            if t.name == "hqp-rebind":
+                t.join(10)
+        return told(building)
+    monkeypatch.setattr(b._link.build, "answering", answers)
+    with fake.world.stepping():
+        fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+        _rebound(mgr, b, 3, "E:/Music/B/03.flac", 30)
+        assert b._converge_due and fake.playlist == held, fake.playlist
+        fake.world.reads(1)
+        assert fake.playlist == [_A.format(1), _A.format(2), "file:///E:/Music/B/03.flac"], fake.playlist
+    assert b._mirror == "step" and fake.state == int(PlaybackState.STOPPED)
+
+
 def test_a_rebind_leaves_a_drifted_playlist_to_the_canary(fake):
     mgr = _album(2)
     b = _mirrored(mgr)

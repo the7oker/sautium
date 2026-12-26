@@ -406,8 +406,8 @@ def test_a_stopped_hqplayer_takes_the_queue_afresh_when_what_opens_here_changes(
     queue afresh as before: emptied while every slot is a stream to come,
     the four files again when the folder is back."""
     items = items_for_media_ids(node["files"])
-    node["attach"](items)
-    assert _wait(lambda: fake.playlist == FILES), fake.playlist
+    b = node["attach"](items)
+    assert _wait(lambda: fake.playlist == FILES and b._before), fake.playlist     # handed over, and read at rest
     n = len(fake.received)
     node["gone"](True)
     assert fake.playlist == [] and [c for c, _ in _sent(fake, n)] == ["Stop", "PlaylistClear"]
@@ -429,8 +429,8 @@ def test_a_read_the_lane_raced_writes_nothing_until_it_is_read_again_whole(node,
     afresh behind those three adds."""
     mgr, monkeypatch = node["mgr"], node["monkeypatch"]
     items = items_for_media_ids(node["files"])
-    node["attach"](items)
-    assert _wait(lambda: fake.playlist == FILES), fake.playlist
+    b = node["attach"](items)
+    assert _wait(lambda: fake.playlist == FILES and b._before), fake.playlist     # handed over, and read at rest
     proxy, tracks = streaming_service._proxy, node["tracks"]
     at_4, read, named = threading.Event(), threading.Event(), threading.Event()
     mint, swap = proxy.mint, mgr.queue.swap_play
