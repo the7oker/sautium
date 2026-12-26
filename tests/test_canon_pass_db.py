@@ -666,6 +666,115 @@ def test_a_file_of_it_that_comes_while_the_pass_runs_has_it_asked_again(node, ar
         assert albums(cur)["First"] == (5, 5, True)
 
 
+def test_a_file_that_goes_behind_a_pass_that_read_it_has_it_asked_again(node, arriving, monkeypatch):
+    """The removal is made before the pass takes the artist and committed when
+    it has read his files, and he was due before either: no mark tells that
+    the album was asked with a song it has no more."""
+    import threading
+    import scanner
+    from canon import content
+    made, read = threading.Event(), threading.Event()
+
+    def names(*args, _real=scanner.name_by_discs, **kwargs):       # the removal's last step before its commit
+        made.set()
+        assert read.wait(60)
+        return _real(*args, **kwargs)
+
+    def hold(*args, _real=content._hold, **kwargs):
+        if not made.is_set():
+            removal.start()
+            assert made.wait(60)
+        return _real(*args, **kwargs)
+
+    def resolve(aid, name, *args, _real=content.resolve_artist, **kwargs):
+        got = _real(aid, name, *args, **kwargs)
+        if name == "Nova":
+            read.set()
+            removal.join()
+        return got
+    monkeypatch.setattr(scanner, "name_by_discs", names)
+    monkeypatch.setattr(content, "_hold", hold)
+    monkeypatch.setattr(content, "resolve_artist", resolve)
+    with node.cursor() as cur, node.cursor() as other:
+        removal = threading.Thread(target=_a_file_went, args=(other, arriving))
+        assert ("Nova", True) in arriving.take()
+        assert arriving.take() == [("Nova", True)]
+        assert albums(cur)["First"] == (3, 3, True)
+        assert arriving.take() == []
+
+
+def test_no_removal_waits_for_who_holds_an_artist(node, arriving, scratch_dsn):
+    """A pass that gives an album its group holds artists to its commit and
+    may want the files the removal has: each would wait for the other."""
+    import threading
+    import psycopg2
+    arriving.take()
+    a_pass = psycopg2.connect(scratch_dsn)
+    try:
+        a_pass.cursor().execute("UPDATE artists SET last_mb_sync = last_mb_sync")
+        removal = threading.Thread(target=lambda: _a_file_went(node.cursor(), arriving))
+        removal.start()
+        removal.join(20)
+        waited = removal.is_alive()
+    finally:
+        a_pass.close()
+    removal.join()
+    assert not waited
+    assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
+@pytest.mark.parametrize("held, wanted", [("Marlow", "Nova"), ("Nova", "Marlow")])
+def test_a_scan_that_waits_for_an_artist_holds_no_other(node, arriving, scratch_dsn, held, wanted):
+    """It clears the marks of all who are on such albums, beside passes and
+    removals that hold artists in an order of their own."""
+    import threading
+    import time
+    import psycopg2
+    from canon import content
+    bring([World._file("Nova/First", 5, 6, "A duet", "Marlow", "Nova", "First", 200)])
+    arriving.take()
+    other = psycopg2.connect(scratch_dsn)
+    ended = []
+    scan = threading.Thread(target=lambda: ended.append(content._ask_the_arriving()))
+    mine = "UPDATE artists SET last_mb_sync = last_mb_sync WHERE name = %s"
+    with node.cursor() as cur, other.cursor() as oc:
+        _a_file_changed(cur, arriving)
+        oc.execute("SET lock_timeout = '5s'")
+        oc.execute(mine, (held,))
+        scan.start()
+        while scan.is_alive():
+            cur.execute("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)")
+            if cur.fetchone()[0]:
+                break
+            time.sleep(0.01)
+        try:
+            oc.execute(mine, (wanted,))
+        finally:
+            other.close()
+            scan.join()
+    assert ended
+    assert sorted(arriving.take()) == [("Marlow", True), ("Nova", True)] and arriving.take() == []
+
+
+def test_a_scan_cut_before_it_wrote_when_it_began_asks_again(node, arriving, monkeypatch):
+    from canon import content
+    arriving.take()
+    real = content.db_execute
+
+    def execute(sql, *args):
+        if "INSERT INTO user_settings" in sql:
+            raise PowerCut()
+        return real(sql, *args)
+    with node.cursor() as cur:
+        _a_file_went(cur, arriving)
+        monkeypatch.setattr(content, "db_execute", execute)
+        with pytest.raises(PowerCut):
+            content.canonicalize_pending()
+        monkeypatch.setattr(content, "db_execute", real)
+        assert arriving.take(take_arriving=False) == [("Nova", False)]
+        assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
 # -- the layers of a pass ------------------------------------------------------------
 
 def test_a_copys_own_lengths_speak_before_its_neighbours_title(node):
