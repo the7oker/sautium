@@ -24,7 +24,7 @@ for p in (REPO, REPO / "backend", REPO / "tests"):
 psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("mutagen")
 
-from mb_fakes import FakeMusicBrainz, dump_fed, record, slice_fed  # noqa: E402
+from mb_fakes import FakeMusicBrainz, dump_fed, gid, record, slice_fed  # noqa: E402
 from tests.test_canon_takes_db import BAND, Node  # noqa: E402
 from tests.test_scan_unreachable import _answer, _job_ended, _remove_away, library, main_module  # noqa: E402,F401
 from tests.test_unread_files_db import _tag  # noqa: E402
@@ -345,3 +345,38 @@ def test_what_is_left_names_a_copy_only_where_it_names_an_album():
         assert tag_left("Tidewater", {"Tidewater"}, left) == "Tidewater"
     # no gone file's word: the folder's, or what the discs' tags share
     assert tag_left("rip", {"Tidewater (Disc 1)"}, ["Tidewater"]) == "rip"
+
+
+@pytest.mark.parametrize("own", (1, 2), ids=("the disc's number stood", "the disc's number put right"))
+@pytest.mark.parametrize("road", ROADS)
+def test_a_copy_stands_whole_at_its_edition_beside_the_names_it_had(house, road, own):
+    """CANON-WHOLE-1: a file whose place another has taken is no file of the
+    copy's to the edition, before the removal as after it. MusicBrainz prints
+    Birch otherwise, so only the edition tells what the file is."""
+    h = house
+    first = [("Harbour", 21), ("Pier", 24), ("Quay", 27)]
+    credit = h.node.by(BAND)
+    printed = [("Bříza" if t == "Birch" else t, s * 1000, gid(f"cd/{t}")) for t, s in ONE]
+    others = [(t, s * 1000, gid(f"cd/{t}")) for t, s in first]
+    group = h.node.mb.release_group(gid("group Tidewater"), "Tidewater", credit)
+    release = h.node.mb.release(gid("release Tidewater"), "Tidewater", group, credit, others if own == 2 else printed)
+    if own == 2:
+        h.node.mb.disc(release, 2, None, credit, printed)
+        h.rip("first", "Tidewater", first, titles="{title}")
+    h.rip("rip", "Tidewater", ONE, titles="{title} (rip)")
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE, disc=own)
+
+    def here() -> list:
+        h.node.cur.execute("SELECT recording_mbid::text AS rec FROM media_files WHERE absent_since IS NULL "
+                           "AND file_path LIKE '%/rip/%' ORDER BY track_number")
+        return [r["rec"] for r in h.node.cur.fetchall()]
+    h.scan(road)
+    its = [gid(f"cd/{t}") for t, _s in ONE]
+    assert here() == its
+    h.node.whole_pass()
+    assert here() == its
+    h.scan(road)
+    h.remove(road)
+    assert here() == its
+    h.settled()

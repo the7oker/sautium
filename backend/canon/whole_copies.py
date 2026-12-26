@@ -12,7 +12,10 @@ The rule:
   - asked: a copy of an album whose release group is known — not the AI
     canon's (a judgment, never the source of a recording), nor a copy the
     positional tier bound, nor loose tracks — of MIN_FILES files at least,
-    each with a number, a length and a place of its own;
+    each with a number, a length and a place of its own. A file that is gone
+    (absent_since) and has another here at its place, or come in its place
+    under another disc number (card_names._in_their_place), is none of the
+    copy's: a tagger that renames files leaves the old names beside the new;
   - an edition it stands whole at: a release of the group (Bootleg and
     Pseudo-Release excluded) whose discs of the copy's numbers hold the copy's
     places and no other (data tracks are no place), every length within
@@ -57,10 +60,17 @@ def _song(col: str) -> str:
 
 
 def _files(table: str) -> str:
+    gone = "" if table != "media_files" else f"""
+     WHERE x.absent_since IS NULL OR NOT EXISTS (
+           SELECT 1 FROM media_files y
+            WHERE y.album_variant_id = x.album_variant_id AND y.absent_since IS NULL AND y.track_number = x.track_number
+              AND (coalesce(y.disc_number, 1) = coalesce(x.disc_number, 1)
+                   OR y.created_at >= x.absent_since
+                      AND abs(y.duration_seconds - x.duration_seconds) <= {TRACK_LENGTH_FIT_S}))"""
     return f"""
     SELECT a.v, '{table}' AS tbl, x.id, x.track_id, coalesce(x.disc_number, 1) AS d, x.track_number AS n,
            x.duration_seconds::float AS dur, coalesce(nullif(x.raw_track_name, ''), t.title) AS title
-      FROM asked a JOIN {table} x ON x.album_variant_id = a.v JOIN tracks t ON t.id = x.track_id"""
+      FROM asked a JOIN {table} x ON x.album_variant_id = a.v JOIN tracks t ON t.id = x.track_id{gone}"""
 
 
 _STANDING_SQL = f"""

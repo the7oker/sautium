@@ -1061,7 +1061,8 @@ lay beside each other once, or a length is another, it is a disc that is away
 (a drive unplugged, a folder moved), and the discs that are here keep their
 numbers beside it until it is removed. The removal, and a Rescan once it has
 marked what is gone, have the canon deal those albums at once
-(`scanner._deal_again`). An album all of whose files are gone is as it was.
+(`scanner._deal_again`), and ask before that whether a copy that lost files
+stands whole at an edition by those it has. An album all of whose files are gone is as it was.
 An album's songs are in its order, then the
 file's own disc number, then the track's, on the page, in the queue and in a
 session kept (`sql_queries.song_order`): two folders of a set whose tags both
@@ -1820,21 +1821,21 @@ titles, then the one whose recordings the most releases of the group carry (a
 by song, 18 of the 28 copies that stand between such editions were a mixture of
 two); the places that editions carried alike answer differently stay the
 matcher's, and so do a song short, a song over, one length off, and a title that
-names another song of the edition. It reads files, groups and MusicBrainz's
-rows, never a binding, so no pass undoes another's. The writers of bindings
-leave those files to it (`content.apply_artist`, the track layer), the settle
-asks it for the rest. The editions and the deal of names read recordings before
-both, so whoever's files the settle or the track layer wrote is due once more:
-his disc may be, song for song, a record of its own. A file's track, listens,
-lyrics and analysis stay where they are; the binding of a recording no file
-carries any more goes, its new one is sealed at the next signing, and a peer's
-copy of the old one says of a recording what it said before. So
-`MATCHER_VERSION` stays 5: which recording a file has moved, not whose a
-recording is, and a gate of an older release takes the bindings as they are. The
-files that carry a recording MBID of their own agree with it: 203 of 214 have
-the edition's, and in none of the rest was the matcher's the tag's.
-`db_migrate`'s `whole_copies_v1` wakes the artists of the copies it would
-change.
+names another song of the edition. A file that is gone and has another in its
+place is none of the copy's. It reads files, groups and MusicBrainz's rows,
+never a binding, so no pass undoes another's. The writers of bindings leave
+those files to it (`content.apply_artist`, the track layer), the settle asks it
+for the rest. The editions and the deal of names read recordings before both, so
+whoever's files the settle or the track layer wrote is due once more: his disc
+may be, song for song, a record of its own. A file's track, listens, lyrics and
+analysis stay where they are; the binding of a recording no file carries any
+more goes, its new one is sealed at the next signing, and a peer's copy of the
+old one says of a recording what it said before. So `MATCHER_VERSION` stays 5:
+which recording a file has moved, not whose a recording is, and a gate of an
+older release takes the bindings as they are. The files that carry a recording
+MBID of their own agree with it: 203 of 214 have the edition's, and in none of
+the rest was the matcher's the tag's. `db_migrate`'s `whole_copies_v1` wakes the
+artists of the copies it would change.
 
 **An artist only near in name** (`canon.match.bearers`, `content._whom`,
 `_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other

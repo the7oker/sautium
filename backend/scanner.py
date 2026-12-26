@@ -3899,10 +3899,10 @@ def plan_prune(
     left = _set_aside(missing_ids, stats, began or datetime.now(timezone.utc), progress_cb, cancel_check)
     # A Rescan's canon ran before the marks, and dealt the gone files as here
     with get_db_context() as db:
-        copies = _with_a_disc_gone(db)
-    if not _deal_again(copies):
+        copies, lost = _with_a_disc_gone(db), _with_files_gone(db)
+    if not _deal_again(copies, lost):
         with get_db_context() as db:
-            _due_again(db, copies)
+            _due_again(db, [*copies, *lost])
             db.commit()
     return _prune_files(left, stats, dry_run=True, uncut=slices, progress_cb=progress_cb, cancel_check=cancel_check)
 
@@ -3920,15 +3920,24 @@ def _with_a_disc_gone(db: Session) -> List[int]:
                                    AND coalesce(o.disc_number, 1) = coalesce(f.disc_number, 1)))""")).scalars().all()
 
 
-def _deal_again(copies: List[int]) -> bool:
+def _with_files_gone(db: Session) -> List[int]:
+    """The copies that are here and lack a file they had."""
+    return db.execute(text("""
+        SELECT DISTINCT av.id FROM album_variants av JOIN media_files f ON f.album_variant_id = av.id
+         WHERE av.absent_since IS NULL AND f.absent_since IS NOT NULL""")).scalars().all()
+
+
+def _deal_again(copies: List[int], lost: List[int]) -> bool:
     """The names and discs of these copies' albums as their files now are
-    (canon.card_names): which files are gone is the scan's word and the
+    (canon.card_names), and first the recordings of those, and of the copies
+    that `lost` files, that stand whole at an edition without them
+    (canon.whole_copies): which files are gone is the scan's word and the
     removal's, and the canon's pass takes only artists with a file that is
     new. False where that is the next pass's to do: another runs now, the dump
     loads, MusicBrainz is to be asked, or it failed."""
     import mb_backend
-    from canon import algo_canon, card_names
-    if not copies or not (mb_backend.LOCAL_DUMP or mb_backend.refresh()):
+    from canon import algo_canon, card_names, confirm, whole_copies
+    if not (copies or lost) or not (mb_backend.LOCAL_DUMP or mb_backend.refresh()):
         return True
     waiting: Set[str] = set()
     try:
@@ -3938,11 +3947,15 @@ def _deal_again(copies: List[int]) -> bool:
                   JOIN album_artists aa ON aa.album_id = v.album_id AND aa.role = 'primary'
                  WHERE v.id = ANY(CAST(:v AS int[]))"""), {"v": part}).scalars()}
         with algo_canon(stop=lambda: True) as may:
-            st = card_names.run(artists, waiting) if may else None
+            if not may:
+                return False
+            _st, written = whole_copies.settle(sorted({*copies, *lost}))
+            st = card_names.run(artists | written, waiting)
+            confirm.unstamp(written)        # their editions read the recordings before it
     except Exception as e:
         logger.error(f"The albums with files gone were not dealt again: {e}", exc_info=True)
         return False
-    return bool(st) and not (waiting or st["failed"] or st["regrouped"])
+    return not (waiting or st["failed"] or st["regrouped"])
 
 
 def _due_again(db: Session, copies: List[int]) -> None:
@@ -4441,7 +4454,12 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
                             for vid in db.execute(text("""
             SELECT id FROM album_variants WHERE album_id = ANY(CAST(:a AS uuid[])) AND absent_since IS NULL
         """), {"a": part}).scalars()]
-        _due_again(db, short)
+        # what is left of a copy that stood whole at an edition may not
+        # (canon.whole_copies), and what is left of another may now
+        lost = [vid for part in id_batches(variants_named) for vid in db.execute(text("""
+            SELECT id FROM album_variants WHERE id = ANY(CAST(:v AS int[])) AND absent_since IS NULL
+        """), {"v": part}).scalars()]
+        _due_again(db, sorted({*short, *lost}))
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)
@@ -4451,7 +4469,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
     if committed is not None:
         committed()
 
-    _deal_again(short)
+    _deal_again(short, lost)
     stats["relinked"] = _relink(still_held, progress_cb, cancel_check)
     logger.info(f"Prune complete: {stats}")
     return stats
